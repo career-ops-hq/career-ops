@@ -64,3 +64,26 @@ test("the tracker URL wins over the fallback", async () => {
     fixture.restore();
   }
 });
+
+// The index is cached per version of the two files (a scan history can run to
+// hundreds of MB). An edit to either file has to show on the next read.
+test("an edited liveness log or scan history is read again", async () => {
+  const fixture = useRoot();
+  const data = join(process.env.CAREER_OPS_ROOT, "data");
+  try {
+    writeFileSync(join(data, "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2026-11-20\n`);
+    let ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].open.state, "closed");
+    assert.equal(ages["1"].foundDays, 3);
+
+    writeFileSync(join(data, "liveness-checks.tsv"), `url\tchecked_at\tresult\n${POSTING}\t2026-11-22\tactive\n`);
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].open.state, "open");
+
+    writeFileSync(join(data, "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2026-11-13\n# edited\n`);
+    ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].foundDays, 10);
+  } finally {
+    fixture.restore();
+  }
+});

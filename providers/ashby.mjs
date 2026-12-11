@@ -161,8 +161,9 @@ export function parseCompensation(job) {
   const rawCurrency = source.currencyCode ?? source.currency ?? comp.currency;
   const currency = typeof rawCurrency === 'string' ? rawCurrency.trim() : '';
 
-  // If neither min nor max is provided, no valid compensation
-  if (minValue == null && maxValue == null) return null;
+  // A { min: 0, max: 0 } range (seen live) is a placeholder, not a salary:
+  // emitting { min: 0, max: 0 } makes salary_filter drop the posting.
+  if ((minValue ?? 0) <= 0 && (maxValue ?? 0) <= 0) return null;
 
   // Annualize the values
   const min = minValue != null ? minValue * multiplier : null;
@@ -209,7 +210,9 @@ function assertAshbyUrl(url, hosts = ALLOWED_ASHBY_HOSTS) {
   } catch {
     throw new Error(`ashby: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`ashby: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`ashby: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!hosts.has(parsed.hostname))
     throw new Error(`ashby: untrusted hostname "${parsed.hostname}" — must be one of: ${[...hosts].join(', ')}`);
   return url;
@@ -220,11 +223,12 @@ function resolveApiUrl(entry) {
   // Explicit api: wins — lets an entry keep a human-facing corporate
   // careers_url (e.g. https://openai.com/careers) while still pinning the
   // Ashby posting-api board (mirrors greenhouse's api: precedence).
-  if (entry.api) {
-    assertAshbyUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertAshbyUrl(api);
+    return api;
   }
-  const slug = boardSlugFromCareersUrl(entry.careers_url || '');
+  const slug = boardSlugFromCareersUrl(entry?.careers_url || '');
   if (!slug) return null;
   return `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`;
 }
@@ -451,7 +455,7 @@ function formatLocation(j) {
   }
   const wt = typeof j.workplaceType === 'string' ? j.workplaceType.trim().toLowerCase() : '';
   const isRemote = wt ? wt === 'remote' : j.isRemote === true;
-  if (isRemote && !parts.some((p) => /remote/i.test(p))) parts.push('Remote');
+  if (isRemote && !parts.some((p) => containsWholeWord(p, 'remote'))) parts.push('Remote');
   return [...new Set(parts)].join(' · ');
 }
 

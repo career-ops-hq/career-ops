@@ -32,10 +32,10 @@
  * import. Zero LLM, zero network.
  */
 
-import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
-import { basename, dirname, join, relative, sep } from 'path';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
-import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { parseTrackerRows, parsePdfIndex } from './find.mjs';
 import { applyManifestRow } from './generate-pdf.mjs';
@@ -210,6 +210,14 @@ export async function main(argv = process.argv.slice(2)) {
 
   const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
   const outputDir = join(workspaceRoot, 'output');
+  if (lstatSync(outputDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error('❌ output/ is a symbolic link; refusing to attach PDF into it.');
+    return 1;
+  }
+  if (lstatSync(manifestPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error(`❌ ${relative(workspaceRoot, manifestPath).split(sep).join('/')} is a symbolic link; refusing to modify it.`);
+    return 1;
+  }
   const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
   const key = indexKeyFor(row);
   const nameOpts = { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') };
@@ -217,12 +225,22 @@ export async function main(argv = process.argv.slice(2)) {
   let name = attachedName(row, nameOpts);
   // Another row at the same company, attached the same day, holds the plain name:
   // name this one by its role too. A row attaching again keeps the refusal below.
-  const owner = existsSync(join(outputDir, name)) ? otherKeyFor(readIndex(), relOf(name), key) : null;
+  const firstCandidate = join(outputDir, name);
+  const owner = lstatSync(firstCandidate, { throwIfNoEntry: false }) ? otherKeyFor(readIndex(), relOf(name), key) : null;
   if (owner && row.role) name = attachedName(row, { ...nameOpts, withRole: true });
   const target = join(outputDir, name);
   const relTarget = relOf(name);
 
-  if (existsSync(target)) {
+  const targetStat = lstatSync(target, { throwIfNoEntry: false });
+  if (targetStat?.isSymbolicLink()) {
+    console.error(`❌ ${relTarget} is a symbolic link; nothing was copied.`);
+    return 1;
+  }
+  if (!pathIsInside(resolve(target), resolve(outputDir)) || !pathIsInsideCanonical(target, workspaceRoot)) {
+    console.error(`❌ Refusing to write ${relTarget} outside ${workspaceRoot}.`);
+    return 1;
+  }
+  if (targetStat) {
     const holder = otherKeyFor(readIndex(), relTarget, key);
     console.error(`❌ ${relTarget} already exists${holder ? ` (indexed under ${holder})` : ''}; nothing was copied. `
       + 'Move it away first, or attach under the row it belongs to.');
@@ -245,7 +263,9 @@ export async function main(argv = process.argv.slice(2)) {
   } catch (err) {
     // Not indexed: remove the copy made above, so running the command again is not
     // stopped by its own leftover file.
-    try { unlinkSync(target); } catch { /* already gone */ }
+    try {
+      if (!lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target);
+    } catch { /* already gone */ }
     console.error(`❌ Could not update ${relative(workspaceRoot, manifestPath).split(sep).join('/')}: ${err.message}. Nothing was attached.`);
     return 1;
   }

@@ -46,6 +46,9 @@ test('Mon D uses this year, and rolls to next year only past the grace window', 
   assert.deepEqual(dates('closes Dec 1', december), ['2026-12-01']);
   // Time of day after the date does not make it malformed.
   assert.deepEqual(dates('deadline Nov 4 11:59pm'), ['2026-11-04']);
+  assert.deepEqual(dates('deadline Nov 4, 5pm'), ['2026-11-04']);
+  assert.deepEqual(dates('deadline Nov 4, 5:30 PM'), ['2026-11-04']);
+  assert.deepEqual(dates('deadline Nov 4, 17:30'), ['2026-11-04']);
 });
 
 test('MM/DD/YYYY only when unambiguous', () => {
@@ -63,6 +66,11 @@ test('markers without a readable date are unparsed, never guessed', () => {
     const r = extractClosingDates(text, TODAY);
     assert.deepEqual(r.dates, [], text);
     assert.equal(r.unparsed.length, 1, text);
+  }
+  for (const text of ['apply by Oct 22, 26', 'closes April 12thousand', 'deadline Nov 4, 2026ish']) {
+    const result = extractClosingDates(text, TODAY);
+    assert.deepEqual(result.dates, [], text);
+    assert.equal(result.unparsed.length, 1, text);
   }
   // A bare "closing" with no date-shaped text is ordinary prose.
   assert.deepEqual(extractClosingDates('closing the loop with recruiter', TODAY), { dates: [], unparsed: [] });

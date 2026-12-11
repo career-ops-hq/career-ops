@@ -80,7 +80,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { machineSummarySection } from './lib/machine-summary-section.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { parseAmount, compensationPeriod, isCurrencyCode } from './providers/_salary-text.mjs';
+import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
@@ -210,7 +210,7 @@ export function parseObservations(content) {
     if (!VALID_TYPES.has(type)) continue;
     // blank currency cell -> UNKNOWN, so the fold's currency guard excludes it from
     // gap math ('' === '' would otherwise pass the strict-equality comparability check)
-    out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAmount(amount) });
+    out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAnnualCompensation(amount) });
   }
   return out;
 }
@@ -265,16 +265,12 @@ export function reportToObservation(content, num, date) {
   // (CNY, TWD, HKD, JPY), so it stays UNKNOWN like a bare $. Two different
   // codes ("USD equivalent: 100k CAD", "USD 60-80 万人民币") are UNKNOWN too:
   // which one the parsed amount is in cannot be told from the text.
-  const codes = new Set([
-    ...(adv?.match(/\b[A-Z]{3}\b/g) ?? []).map((c) => (c === 'RMB' ? 'CNY' : c)).filter(isCurrencyCode),
-    ...(adv && /人民[币幣]/.test(adv) ? ['CNY'] : []),
-  ]);
-  const currencyGuess = adv ? (codes.size === 1 ? [...codes][0] : 'UNKNOWN') : null;
+  const currencyGuess = adv ? (compensationCurrency(adv) || 'UNKNOWN') : null;
   return {
     company, role, postingLocation,
     observation: adv === null ? null : {
       num, date, type: 'advertised', amount: adv, currency: currencyGuess,
-      source: 'jd', note: 'from report Machine Summary', parsed: parseAmount(adv),
+      source: 'jd', note: 'from report Machine Summary', parsed: parseAnnualCompensation(adv),
       period: compensationPeriod(adv), postingLocation,
     },
   };
@@ -571,8 +567,9 @@ function pickEffective(type, candidates) {
   // check via Object.prototype and poison the trust sort with a function value.
   const usable = candidates.filter(o => o.type === type && o.parsed !== null && Object.hasOwn(tiers, o.source));
   if (!usable.length) return null;
-  usable.sort((a, b) => (tiers[b.source] - tiers[a.source]) || (a.date < b.date ? 1 : -1));
-  const top = usable[0];
+  const ranked = usable.map((o, i) => ({ o, i }));
+  ranked.sort((a, b) => (tiers[b.o.source] - tiers[a.o.source]) || (a.o.date < b.o.date ? 1 : a.o.date > b.o.date ? -1 : 0) || (b.i - a.i));
+  const top = ranked[0].o;
   return {
     value: top.parsed.mid, source: top.source, date: top.date,
     currency: top.currency, raw: top.amount,
@@ -610,9 +607,13 @@ export function fold(observations, apps, profileDesired) {
     .filter(o => TRUST[o.type] && !Object.hasOwn(TRUST[o.type], o.source))
     .map(o => ({ num: normalizeId(o.num), type: o.type, source: o.source }));
 
+  const explicitProfileCurrency = String(profileDesired?.currency ?? '').trim();
   const profileObs = profileDesired?.amount ? {
     num: '*', date: '0000-00-00', type: 'desired', amount: profileDesired.amount,
-    currency: (profileDesired.currency || 'UNKNOWN').toUpperCase(), source: 'profile', note: '', parsed: parseAmount(profileDesired.amount),
+    currency: explicitProfileCurrency
+      ? explicitProfileCurrency.toUpperCase()
+      : (compensationCurrency(profileDesired.amount) || 'UNKNOWN'),
+    source: 'profile', note: '', parsed: parseAnnualCompensation(profileDesired.amount),
   } : null;
   // a garbage profile target (e.g. "competitive") would otherwise vanish silently:
   // quality.unparseable above is built from TSV/report observations only
@@ -623,7 +624,7 @@ export function fold(observations, apps, profileDesired) {
   for (const [num, obs] of byNum) {
     const meta = appsByNum.get(num);
     if (!meta) { orphans.push({ num, count: obs.length }); continue; }
-    const trail = [...obs].sort((a, b) => (a.date < b.date ? -1 : 1));
+    const trail = [...obs].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const desired = pickEffective('desired', profileObs ? [...obs, profileObs] : obs);
     const advertised = pickEffective('advertised', obs);
     const actual = pickEffective('actual', obs);
@@ -1626,7 +1627,9 @@ function printSummary(result) {
       }
       if (a.relocation?.ok) {
         const r = a.relocation;
-        console.log(`      relocation: ~$${fmtMoney(r.home.takeHome)} take-home in ${r.home.jurisdiction} vs ~$${fmtMoney(r.dest.takeHome)} in ${r.dest.jurisdiction} (bracket-tax estimate only, not financial/tax advice)`);
+        const cur = a.advertised?.currency && a.advertised.currency !== 'UNKNOWN' ? ` ${a.advertised.currency}` : '';
+        const prefix = cur ? '' : '$';
+        console.log(`      relocation: ~${prefix}${fmtMoney(r.home.takeHome)}${cur} take-home in ${r.home.jurisdiction} vs ~${prefix}${fmtMoney(r.dest.takeHome)}${cur} in ${r.dest.jurisdiction} (bracket-tax estimate only, not financial/tax advice)`);
       }
     }
 
@@ -1728,7 +1731,8 @@ function main() {
     // directly from CLI inputs. This is what a FRESH evaluation uses —
     // before anything has been written to reports/ or the tracker, there is
     // no tracker# to fold against yet.
-    const gross = relocGrossRaw !== undefined ? parseAmount(relocGrossRaw)?.mid ?? null : null;
+    const gross = relocGrossRaw !== undefined ? parseAnnualCompensation(relocGrossRaw)?.mid ?? null : null;
+    const grossPeriod = relocGrossRaw !== undefined ? compensationPeriod(relocGrossRaw) : null;
     // --posting-location-file wins when both forms are given (#4696 CWE-78
     // fix): the file is the safe, non-shell-interpolated path, so prefer it
     // over the inline flag rather than silently falling back to the one a
@@ -1783,12 +1787,16 @@ function main() {
     const homeLocation = relocHomeLocationFlag ?? loadProfileLocation();
     const homeCode = matchJurisdiction(homeLocation, jurisdictions);
     const destCode = matchJurisdiction(postingLocation, jurisdictions);
-    const result = computeRelocationAdjustment({
-      grossAnnual: gross, homeCode, destCode, jurisdictions, currency: relocCurrency,
-    });
+    const inferredRelocCurrency = compensationCurrency(relocGrossRaw);
+    const effectiveRelocCurrency = relocCurrency || (inferredRelocCurrency || null);
+    const result = grossPeriod === null && !(gross >= 10000)
+      ? { ok: false, reason: 'below-annual-scale' }
+      : computeRelocationAdjustment({
+        grossAnnual: gross, homeCode, destCode, jurisdictions, currency: effectiveRelocCurrency,
+      });
     console.log(JSON.stringify({
       inputs: {
-        grossAnnual: gross, currency: relocCurrency,
+        grossAnnual: gross, currency: effectiveRelocCurrency,
         homeLocation, postingLocation, homeCode, destCode,
       },
       ...result,

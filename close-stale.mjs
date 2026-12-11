@@ -92,6 +92,7 @@ const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 
 export const DEFAULT_DAYS = 60;
+export const MAX_DAYS = 36500;
 export const DEFAULT_TARGET_STATUS = 'Discarded';
 /** The status-log `source` for these transitions; a member of VALID_SOURCES in funnel-velocity.mjs. */
 export const LEDGER_SOURCE = 'close-stale';
@@ -127,7 +128,15 @@ export function daysBetween(fromIso, toIso) {
 /** The ISO day `days` before `iso`. */
 export function isoMinusDays(iso, days) {
   const d = parseDate(iso);
-  return new Date(d.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  if (!d) throw new RangeError(`Invalid ISO date: "${iso}".`);
+  if (!Number.isSafeInteger(days) || days < 0) {
+    throw new RangeError(`Days offset must be a non-negative safe integer, received "${days}".`);
+  }
+  const shifted = new Date(d.getTime() - days * 86_400_000);
+  if (!Number.isFinite(shifted.getTime()) || shifted.getUTCFullYear() < 0 || shifted.getUTCFullYear() > 9999) {
+    throw new RangeError(`Resulting cutoff date is outside ISO YYYY-MM-DD bounds (${iso} - ${days} days).`);
+  }
+  return shifted.toISOString().slice(0, 10);
 }
 
 /** First valid YYYY-MM-DD in a cell, or null. */
@@ -411,10 +420,15 @@ if (isMainModule(import.meta.url)) {
   let days = DEFAULT_DAYS;
   const daysArg = valueOf('--days');
   if (daysArg !== null) {
-    if (!/^\d+$/.test(daysArg) || !Number.isSafeInteger(Number(daysArg)) || Number(daysArg) < 1) {
-      fail(`--days expects a positive whole number of days, received "${daysArg}".`);
+    if (!/^\d+$/.test(daysArg) || !Number.isSafeInteger(Number(daysArg)) || Number(daysArg) < 1 || Number(daysArg) > MAX_DAYS) {
+      fail(`--days expects a whole number of days between 1 and ${MAX_DAYS}, received "${daysArg}".`);
     }
     days = Number(daysArg);
+  }
+  try {
+    isoMinusDays(today, days);
+  } catch (err) {
+    fail(err.message);
   }
 
   let states;

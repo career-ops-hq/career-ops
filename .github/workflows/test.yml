@@ -108,12 +108,12 @@ jobs:
       # moves the floor but a person;
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
       - name: Set up the Node floor (22.13) for syntax compatibility
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.13'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       # Skip the postinstall (npx playwright install chromium): the ~170 MB
@@ -235,12 +235,12 @@ jobs:
       # Renovate is told to leave node-version in this file alone (renovate.json);
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
       - name: Set up the Node floor (22.13) for syntax compatibility
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.13'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       # Skip the postinstall (npx playwright install chromium): the ~170 MB
@@ -336,12 +336,12 @@ jobs:
       # Renovate is told to leave node-version in this file alone (renovate.json);
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
       - name: Set up the Node floor (22.13) for syntax compatibility
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.13'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       # Skip the postinstall (npx playwright install chromium): the ~170 MB
@@ -529,7 +529,7 @@ jobs:
         with:
           fetch-depth: 0            # harness needs release tags
           persist-credentials: false # the harness only ever touches a local mirror
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -572,7 +572,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: npm install --ignore-scripts

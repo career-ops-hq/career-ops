@@ -36,6 +36,15 @@ test('a requirement that opens "Excel at" or "Excel in" opens with the verb, not
   }
 });
 
+test('a requirement that opens "Go above", "Go the" or "Go to" opens with the verb, not the language', () => {
+  for (const marker of ['- ', '']) {
+    assert.deepEqual(skillsOf(`${marker}Go above and beyond for our customers`), [], marker);
+    assert.deepEqual(skillsOf(`${marker}Go the extra mile for a colleague`), [], marker);
+    assert.deepEqual(skillsOf(`${marker}Go to market with new products`), [], marker);
+    assert.deepEqual(skillsOf(`${marker}Go or Rust in production`), ['Go', 'Rust'], marker);
+  }
+});
+
 test('a capitalized word followed by another one is a name, not an opener', () => {
   assert.ok(skillsOf('- Microsoft Excel and Word').includes('Microsoft'));
   assert.ok(skillsOf('- Apache Kafka in production').includes('Apache'));

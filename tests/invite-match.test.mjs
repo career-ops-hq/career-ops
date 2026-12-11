@@ -510,7 +510,8 @@ eq('strips chained suffixes', normalizeCompanyName('Acme Technologies Inc.'), 'a
 eq('drops parenthetical branding', normalizeCompanyName('Acme (Example Group)'), 'acme');
 eq('"&" normalizes the same as "and"', normalizeCompanyName('Acme & Co') === normalizeCompanyName('Acme and Co'), true);
 eq('trims and lowercases whitespace-padded input', normalizeCompanyName('  ACME   '), 'acme');
-eq('a Japanese company name survives normalization', normalizeCompanyName('アクメ株式会社'), 'アクメ株式会社');
+eq('a Japanese company name survives normalization, minus its trailing legal form', normalizeCompanyName('アクメ株式会社'), 'アクメ');
+eq('a Japanese name with no legal form is unchanged', normalizeCompanyName('アクメ'), 'アクメ');
 eq('a Cyrillic company name survives normalization and case-folds', normalizeCompanyName('Яндекс'), 'яндекс');
 eq('two different non-Latin companies keep distinct keys', normalizeCompanyName('北京字节跳动') !== normalizeCompanyName('アクメ株式会社'), true);
 eq('NFKC folds full-width to half-width', normalizeCompanyName('ＡＣＭＥ') === normalizeCompanyName('ACME'), true);

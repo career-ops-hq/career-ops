@@ -1277,6 +1277,27 @@ reserve_report_num_retrying() {
   return 1
 }
 
+# Print the hold line for a posting on data/blacklist.md, or nothing (#8735).
+# scan.mjs owns the match (#1742): a domain rule against the URL's host, a
+# company rule against the company in the notes, read the way --company reads
+# them (batch/company-scope.mjs). The URL and notes reach node as argv, never
+# as code. Tabs and line breaks are collapsed so the line fits one state cell.
+blacklist_hold_line() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, project, file, url, notes] = process.argv;
+    const { loadBlacklist, findBlacklistEntry } = await import(pathToFileURL(`${project}/scan.mjs`).href);
+    const { companyOfNotes } = await import(pathToFileURL(`${project}/batch/company-scope.mjs`).href);
+    const entry = findBlacklistEntry(loadBlacklist(file), companyOfNotes(notes).trim(), url);
+    if (entry) {
+      const one = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
+      const since = entry.since ? ` (since ${one(entry.since)})` : "";
+      const reason = entry.reason ? `: ${one(entry.reason)}` : "";
+      process.stdout.write(`blacklist "${one(entry.company)}"${since}${reason} - rerun in a session with "evaluate anyway" to evaluate`);
+    }
+  ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
+}
+
 # Process a single offer
 process_offer() {
   local id="$1" url="$2" source="$3" notes="$4"
@@ -1285,6 +1306,37 @@ process_offer() {
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local retries
   retries=$(get_retries "$id")
+
+  # Blacklist gate (#8735, the batch side of #1742). A posting on the
+  # candidate's data/blacklist.md is held before a report number, a worker or
+  # any artifact exists, the same needs_confirmation hold an agency posting
+  # gets. A domain rule matches the URL; a company rule matches the company in
+  # the notes. The worker checks the JD's company again (batch-prompt.md Step
+  # 1.4). No file means no gate; a check that cannot run leaves the offer
+  # pending.
+  local blacklist_hold=""
+  if [[ -f "$DATA_ROOT/data/blacklist.md" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes"); then
+    echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$blacklist_hold" ]]; then
+    # A failed earlier attempt can leave its report and tracker addition. The
+    # failed row's report number is what keeps merge-tracker.mjs from merging
+    # them, and the hold row replaces it, so move them aside first.
+    local report_num
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
+    quarantine_attempt_artifacts blacklist-hold
+    local blacklist_rc=0
+    update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
+    echo "    Needs confirmation: $url — $blacklist_hold"
+    if (( blacklist_rc == 2 )); then
+      echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
+
   local report_num
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
@@ -1979,10 +2031,10 @@ process_offer() {
     if [[ "$parsed_status" == "needs_confirmation" ]]; then
       local question="${parsed_error:-Which agency did this posting come through?}"
       # A malformed/misattributed handoff stays held, never becomes retryable
-      # and never supplies an agency answer for a different posting.
+      # and never supplies an answer for a different posting.
       if ! node -e '
         const result = JSON.parse(process.argv[1]);
-        process.exit(result.reason === "agency_confirmation" &&
+        process.exit(["agency_confirmation", "blacklist"].includes(result.reason) &&
           result.url === process.argv[2] && String(result.id) === process.argv[3] ? 0 : 1);
       ' "$worker_result_json" "$url" "$id"; then
         question="Invalid confirmation handoff identity/reason; parent must inspect the job log and ask for this URL"

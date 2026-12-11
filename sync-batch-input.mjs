@@ -217,7 +217,8 @@ export function buildNotes(labels) {
  * @returns {Array<{url:string, company:string, title:string, notes:string}>}
  */
 export function parsePending(text, { includeUnsafe = false } = {}) {
-  const lines = text.split(/\r?\n/);
+  // A BOM on the first line would hide a `## Pending` heading placed there.
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let pendStart = -1;
   for (let i = 0; i < lines.length; i++) {
     if (sectionKind(lines[i]) === 'pending') { pendStart = i; break; }
@@ -307,7 +308,7 @@ export function dropAggregatorDuplicates(pending) {
  * @returns {boolean}
  */
 export function hasPendingSection(text) {
-  return text.split(/\r?\n/).some((line) => sectionKind(line) === 'pending');
+  return text.replace(/^\uFEFF/, '').split(/\r?\n/).some((line) => sectionKind(line) === 'pending');
 }
 
 /**

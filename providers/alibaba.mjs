@@ -84,7 +84,8 @@ export function parseAlibabaResponse(json, companyName) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p.name || '';
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.name === 'string' ? p.name : '';
     const id = p.id;
     if (!title || id == null) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
@@ -116,20 +117,22 @@ export default {
   id: 'alibaba',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     // Match the host, not a path segment, to avoid spoofed URLs.
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (u.protocol !== 'https:' || u.username || u.password || host !== API_HOST) return null;
     return { url };
   },
 
   async fetch(entry, ctx) {
-    const keywords = Array.isArray(entry.keywords) && entry.keywords.length
+    const keywords = Array.isArray(entry?.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
     const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
@@ -163,6 +166,12 @@ export default {
           }));
           // The API reports failures in-band with HTTP 200; surface them so a
           // dead board doesn't read as an empty-but-alive one.
+          // A response that is not the documented envelope (no content.datas array)
+          // is a failure too: without it there is no row count, and the walk would
+          // run to the page cap on an empty body. `datas: []` is a normal empty page.
+          if (json?.success !== false && !Array.isArray(json?.content?.datas)) {
+            throw new Error('API error: response does not match the documented envelope (content.datas is not an array)');
+          }
           if (json?.success === false) {
             throw new Error(`API error: ${json.errorMsg || json.errorCode || 'success=false'}`);
           }
@@ -179,7 +188,9 @@ export default {
         }
         succeededOnce = true;
         const { jobs, total, rawCount } = parseAlibabaResponse(json, entry.name || '阿里巴巴');
-        if (jobs.length === 0) break;
+        // An empty page by the source's own row count ends the keyword; a page whose
+        // rows were all rejected does not, since later pages may hold valid ones.
+        if (rawCount === 0) break;
 
         for (const job of jobs) {
           if (!seen.has(job.url)) seen.set(job.url, job);

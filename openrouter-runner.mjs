@@ -24,7 +24,8 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
 import {
@@ -32,6 +33,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { anonymizeContext } from './utils/privacy-filter.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
@@ -629,6 +631,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
 // against the real rotation and blacklist logic without a network or a CLI run.
 export {
   callOpenRouter,
+  loadContext,
   rateLimitCounts,
   blacklistedModels,
   getModelTimeoutMs,
@@ -640,13 +643,32 @@ export {
 // ---------------------------------------------------------------------------
 // Context loading
 // ---------------------------------------------------------------------------
+function readRequiredSystemFile(relPath) {
+  const text = readSystemFile(relPath);
+  if (text === null) throw new Error(`${relPath} is missing from the career-ops checkout`);
+  return text;
+}
+
 function loadContext() {
+  const profile = readProfile() ?? '';
+  // language.modes_dir picks the market layers read on top of the English canon.
+  const modeFiles = resolveEvalModeFiles(CODE_ROOT, parseModesDir(profile));
+  for (const warning of modeFiles.warnings) console.warn(`⚠️  ${warning}`);
+  // Strip each file before layering: a tool section at the end of the canon
+  // would otherwise run on through the market layer appended after it, and a
+  // heading an English market file repeats would survive the one strip.
+  const { sharedContent, evaluationContent } = assembleEvalModeText(
+    modeFiles,
+    (rel) => stripToolInstructions(readRequiredSystemFile(rel)),
+  );
+  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
   // Opt-in (privacy.redact_contact_info in config/profile.yml): keep name and
   // contact details out of the prompt sent to the model.
   return anonymizeContext({
     cv:          readFile('cv.md')               ?? 'CV not found.',
-    profile:     readProfile()                   ?? '',
-    shared:      readSystemFile('modes/_shared.md') ?? '',
+    profile,
+    shared:      sharedContent,
+    evaluation:  evaluationContent,
     profileMode: readFile('modes/_profile.md')   ?? '',
   });
 }
@@ -1137,7 +1159,7 @@ async function cmdScan() {
 async function cmdEvaluate(input, ctx) {
   tracker.recordZeroToken('scan');
   tracker.recordZeroToken('pdf payload');
-  const modeContent = readSystemFile('modes/oferta.md') ?? readSystemFile('modes/auto-pipeline.md') ?? '';
+  const modeContent = ctx.evaluation;
 
   let jdText = input;
   // The posting text alone, for the report's verbatim archive: jdText gains a
@@ -1177,7 +1199,7 @@ async function cmdEvaluate(input, ctx) {
 
   let resultObj;
   try {
-    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:\n\n${jdText}`);
+    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:${untrustedInput(jdText)}`);
   } catch (e) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;

@@ -189,6 +189,17 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url.includes('g-1'),
   );
 
+  // tiktok.parseTikTokResponse: for…of over data.job_post_list; id builds the posting URL.
+  const { parseTikTokResponse } = await load('tiktok.mjs');
+  check(
+    'tiktok.parseTikTokResponse',
+    () => parseTikTokResponse(
+      { code: 0, data: { job_post_list: [{ title: 'Bad', id: `${LONE}bad` }, { title: 'Good', id: '7100' }], count: 2 } },
+      'Acme',
+    ).jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url.endsWith('/7100'),
+  );
+
   // dover.parseDoverPage — for…of over results[]; id builds the apply URL (the dedup key).
   const { parseDoverPage } = await load('dover.mjs');
   check(
@@ -391,6 +402,14 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.zohorecruit.com/jobs/Careers/101',
   );
 
+  // manatal.parseManatalResponse — for…of over results[]; hash feeds the posting URL.
+  const { parseManatalResponse } = await load('manatal.mjs');
+  check(
+    'manatal.parseManatalResponse',
+    () => parseManatalResponse({ results: [{ hash: `${LONE}bad`, position_name: 'Bad Id' }, { hash: 'AB12', position_name: 'Good Id' }] }, 'Acme', 'acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.careers-page.com/acme/job/AB12',
+  );
+
   // paycom.parsePaycom — for…of over jobPostingPreviews; jobId feeds the posting URL.
   const { parsePaycom } = await load('paycom.mjs');
   check(
@@ -547,6 +566,7 @@ try {
     'jibeapply.mjs',
     'kalibrr.mjs',
     'keka.mjs',
+    'manatal.mjs',
     'manfred.mjs',
     'meituan.mjs',
     'mokahr.mjs',
@@ -560,6 +580,7 @@ try {
     'talentlink.mjs',
     'techinasia.mjs',
     'thehub.mjs',
+    'tiktok.mjs',
     'tkms.mjs',
     'trakstar.mjs',
     'turbohire.mjs',

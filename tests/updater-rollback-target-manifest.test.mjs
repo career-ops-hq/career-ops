@@ -8,6 +8,7 @@
  * a target-only file replaced by a directory.
  */
 
+import { execFileSync } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -26,10 +27,14 @@ import {
   MANIFEST_USER_PATH_OVERLAPS,
   isSafeManifestPath,
   manifestTreeFiles,
+  pruneOldBackupBranches,
   pruneStaleTargetRefs,
   targetRefForBackup,
 } from '../update-system.mjs';
-import { fail, makeUpdaterRepo, pass, rmSync } from './helpers.mjs';
+import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
+
+sealProcessGitEnv();
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const updaterSource = readFileSync(join(ROOT, 'update-system.mjs'), 'utf8');
@@ -227,6 +232,94 @@ function rejectedBy(fn) {
   }
 }
 
+// ── 5b. Old backup branches are deleted; what a user or rollback needs is kept ──
+{
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-backup-retention-' });
+  const linked = mkdtempSync(join(tmpdir(), 'co-backup-retention-wt-'));
+  try {
+    writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+    g('add', 'seed.txt');
+    g('commit', '-qm', 'seed');
+    const commit = g('rev-parse', 'HEAD');
+    const name = (n, version = '1.2.3') => `backup-pre-update-${version}-2026090${n}T120000Z`;
+    const addBackup = (branch) => {
+      g('branch', branch, commit);
+      g('update-ref', targetRefForBackup(branch), commit);
+    };
+    const hasRef = (ref) => {
+      try { g('show-ref', '--verify', '--quiet', ref); return true; }
+      catch { return false; }
+    };
+    const hasBranch = (branch) => hasRef(`refs/heads/${branch}`);
+
+    // The version sorts against the date, so ordering by name would keep the wrong ones.
+    const backups = [name(1, '9.0.0'), name(2, '8.0.0'), name(3), name(4), name(5), name(6)];
+    backups.forEach(addBackup);
+    const handNamed = [
+      'backup-pre-update-manual',
+      'backup-pre-update-1.2.3',
+      `${name(1)}-keep`,
+      `my-${name(1)}`,
+    ];
+    handNamed.forEach((branch) => g('branch', branch, commit));
+    g('worktree', 'add', '-q', join(linked, 'wt'), backups[0]);
+    g('checkout', '-q', backups[1]);
+
+    const deleted = pruneOldBackupBranches(ctx);
+    check(
+      JSON.stringify(deleted) === JSON.stringify([backups[2]])
+        && !hasBranch(backups[2]) && !hasRef(targetRefForBackup(backups[2])),
+      'a backup branch beyond the newest 3 is deleted with its target ref',
+      `wrong branches deleted: ${JSON.stringify(deleted)}`,
+    );
+    check(
+      backups.slice(3).every((branch) => hasBranch(branch) && hasRef(targetRefForBackup(branch))),
+      'the newest 3 backups keep their branch and target ref',
+      'a retained backup or its target ref was removed',
+    );
+    check(
+      hasBranch(backups[0]) && hasBranch(backups[1]),
+      'an old backup checked out here or in a linked worktree is kept',
+      'a checked-out backup branch was deleted',
+    );
+    check(
+      handNamed.every(hasBranch),
+      'hand-named branches that only resemble a backup survive',
+      `a hand-named branch was deleted: ${handNamed.filter((branch) => !hasBranch(branch)).join(', ')}`,
+    );
+
+    g('checkout', '-q', 'HEAD~0');
+    g('update-ref', '-d', targetRefForBackup(backups[4]));
+    g('update-ref', '-d', targetRefForBackup(backups[5]));
+    pruneOldBackupBranches(ctx, 0);
+    check(
+      hasBranch(backups[5]) && hasBranch(backups[3]) && !hasBranch(backups[4]),
+      'retention never drops the newest backup or the one rollback would restore',
+      'retention removed the newest backup or the newest paired one',
+    );
+
+    // Same stamp: the commit date decides, and here it runs against the name order.
+    const tied = ['1.0.0', '2.0.0', '3.0.0', '4.0.0'].map((version) => name(9, version));
+    tied.forEach((branch, i) => {
+      const date = `2026-09-09T12:00:0${i}Z`;
+      const tip = execFileSync('git', ['commit-tree', `${commit}^{tree}`, '-m', 'backup'], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date },
+      }).trim();
+      g('branch', branch, tip);
+      g('update-ref', targetRefForBackup(branch), tip);
+    });
+    pruneOldBackupBranches(ctx);
+    check(
+      JSON.stringify(tied.map(hasBranch)) === JSON.stringify([false, true, true, true]),
+      'backups with the same stamp are kept in the order rollback lists them',
+      `wrong same-stamp backups kept: ${JSON.stringify(tied.map(hasBranch))}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(linked, { recursive: true, force: true });
+  }
+}
+
 // ── 6. Tree expansion yields concrete, safe files only ──
 {
   const { dir, g, ctx } = makeUpdaterRepo({
@@ -338,18 +431,17 @@ function rollbackChildEnv() {
   return env;
 }
 
-function runRollback(dir, timeout = 30_000) {
+function runRollback(dir, timeout = 30_000, extraEnv = {}) {
   return spawnSync(process.execPath, ['update-system.mjs', 'rollback'], {
     cwd: dir,
     encoding: 'utf8',
     timeout,
-    env: rollbackChildEnv(),
+    env: { ...rollbackChildEnv(), ...extraEnv },
   });
 }
 
 // Long names, so a couple of hundred files overflow the 32,767-character
-// Windows command line when passed as one argv. Rollback restores one file per
-// git call, so the count is kept low and the length is carried by the names.
+// Windows command line when passed as one argv.
 const bulkFile = (i) => `system/nested/bulk/${'argv-length-'.repeat(11)}${String(i).padStart(4, '0')}.txt`;
 
 function seedRollbackRepo(prefix, { paired, fetchTarget, targetChangesPreExisting = false, bulkFiles = 0, backupLayout = 'module' }) {
@@ -972,12 +1064,29 @@ function readMaybe(path) {
       'the bulk fixture is longer than the Windows command-line limit',
       `bulk fixture is only ${argvChars} characters`,
     );
-    const result = runRollback(dir, 180_000);
+    const trace = join(dir, '.git', 'rollback-trace.json');
+    const result = runRollback(dir, 180_000, { GIT_TRACE2_EVENT: trace });
     const output = outputOf(result);
     check(
       result.status === 0 && !result.error,
       'rollback succeeds with more restored files than one command line can name',
       `bulk rollback failed (status ${result.status}): ${output.slice(-600)}`,
+    );
+    const checkouts = readFileSync(trace, 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((event) => event.event === 'start' && event.argv.includes('checkout')
+        && event.argv.includes(fixture.backup))
+      .map((event) => event.argv.slice(1));
+    check(
+      checkouts.length > 0 && checkouts.length <= 10,
+      'bulk rollback restores files in bounded checkout batches',
+      `bulk rollback used ${checkouts.length} checkout commands`,
+    );
+    check(
+      checkouts.every((args) => args[0] === '--literal-pathspecs'
+        && args[3] === '--' && args.join(' ').length <= 8000),
+      'each rollback checkout keeps literal file paths within the argv budget',
+      'a rollback checkout lost literal paths, the option terminator, or the argv bound',
     );
     check(
       /rollback system files/.test(g('log', '-1', '--format=%s')),
@@ -994,6 +1103,58 @@ function readMaybe(path) {
         && readMaybe(join(dir, bulkFile(BULK - 1))) === `backup ${BULK - 1}\n`,
       'the bulk files carry their backup bytes after rollback',
       'bulk files were not restored from the backup',
+    );
+    check(
+      readMaybe(join(dir, 'cv.md')) === 'user cv current\n'
+        && readMaybe(join(dir, 'writing-samples/private.md')) === 'user sibling current\n',
+      'bulk rollback leaves protected user files byte-identical',
+      'bulk rollback changed a protected user file',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A post-checkout hook fails after git has written the index and worktree.
+{
+  const { dir, g, backup, backupCommit, targetCommit } = seedRollbackRepo('co-rollback-checkout-fails-', {
+    paired: true,
+    fetchTarget: false,
+  });
+  try {
+    put(dir, 'update-system.mjs', `${updaterSource}\n// fixture local edit\n`);
+    g('update-ref', 'refs/career-ops/staged-update', targetCommit);
+    g('update-ref', 'refs/career-ops/overlay-base', targetCommit);
+    const hooks = join(dir, '.git', 'failing-checkout-hooks');
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\necho "post-checkout failure after writes" >&2\nexit 1\n', { mode: 0o755 });
+    g('config', 'core.hooksPath', hooks);
+
+    const result = runRollback(dir);
+    const output = outputOf(result);
+    check(
+      result.status !== 0 && /post-checkout failure after writes/.test(output)
+        && !/Rollback complete/.test(output),
+      'a checkout failure after writes aborts rollback without reporting success',
+      `unexpected checkout failure result: ${result.status} ${output}`,
+    );
+    check(
+      readMaybe(join(dir, 'update-system.mjs')) === updaterSource,
+      'the failing checkout can already have restored worktree bytes',
+      'the checkout failure did not exercise a write before the error',
+    );
+    check(
+      g('rev-parse', 'HEAD') === targetCommit && g('rev-parse', backup) === backupCommit
+        && g('rev-parse', targetRefForBackup(backup)) === targetCommit,
+      'a failed checkout leaves HEAD, the backup, and the paired target unchanged',
+      'a failed checkout advanced HEAD or changed a rollback ref',
+    );
+    check(
+      existsSync(join(dir, 'target-only.mjs'))
+        && g('rev-parse', 'refs/career-ops/staged-update') === targetCommit
+        && g('rev-parse', 'refs/career-ops/overlay-base') === targetCommit,
+      'a failed checkout skips target-only removal and update-state clearing',
+      'rollback continued downstream after its checkout failed',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1077,8 +1238,8 @@ function readMaybe(path) {
     const result = runRollback(dir);
     const output = outputOf(result);
     check(
-      result.status !== 0,
-      'rollback exits non-zero when its commit fails',
+      refused(result, { stderr: 'the rollback commit failed' }),
+      'rollback exits 1 when its commit fails',
       `rollback reported success although the commit failed: ${output.slice(-400)}`,
     );
     check(

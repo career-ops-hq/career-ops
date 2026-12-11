@@ -406,32 +406,136 @@ function buildViaChannelAnalysis(submitted, isAdvanced, minSample = MIN_VENDOR_N
 // Canonical display spelling keyed by lowercased alias, so "react native" /
 // "NODEJS" collapse into one bucket rather than one per case variant.
 const TECH_CANONICAL = new Map([
-  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Go', 'Rust',
-  'React Native', 'React', 'Angular', 'Django', 'Flask', 'Rails', 'PHP',
-  'Laravel', 'Symfony', 'Kotlin', 'Swift', 'C++', 'C#', '.NET', 'MongoDB',
-  'MySQL', 'PostgreSQL', 'Redis', 'GraphQL', 'REST', 'AWS', 'GCP', 'Azure',
-  'Docker', 'Kubernetes', 'Terraform', 'Supabase', 'Inngest',
+  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Rust',
+  'React Native', 'React', 'Angular', 'Next.js', 'Django', 'Flask', 'FastAPI',
+  'Rails', 'PHP', 'Laravel', 'Symfony', 'Kotlin', 'Swift',
+  'C++', 'C#', '.NET', 'MongoDB', 'MySQL', 'PostgreSQL', 'Elasticsearch', 'Redis',
+  'Snowflake', 'BigQuery', 'Databricks', 'Airflow', 'dbt', 'gRPC',
+  'GraphQL', 'REST', 'AWS', 'GCP', 'Azure', 'Docker', 'Kubernetes', 'Terraform',
+  'CI/CD', 'PyTorch', 'TensorFlow', 'Supabase', 'Inngest',
 ].map(t => [t.toLowerCase(), t]));
 TECH_CANONICAL.set('node.js', 'Node.js').set('nodejs', 'Node.js');
 TECH_CANONICAL.set('vue.js', 'Vue.js').set('vuejs', 'Vue.js');
+TECH_CANONICAL.set('next.js', 'Next.js').set('nextjs', 'Next.js');
+TECH_CANONICAL.set('reactjs', 'React').set('react.js', 'React');
+TECH_CANONICAL.set('golang', 'Go');
+TECH_CANONICAL.set('k8s', 'Kubernetes');
+TECH_CANONICAL.set('postgres', 'PostgreSQL');
+TECH_CANONICAL.set('mongo', 'MongoDB');
+TECH_CANONICAL.set('c sharp', 'C#');
+TECH_CANONICAL.set('dotnet', '.NET');
+TECH_CANONICAL.set('cicd', 'CI/CD').set('ci cd', 'CI/CD');
 
 // (?<!\w) / (?!\w) lookarounds, NOT \b: a trailing \b never matches after a
 // symbol edge, so "C++", "C#" and ".NET" — three of the most common stacks —
-// were silently never extracted, vanishing from the tech-gap rollup and the
-// "filter out roles requiring X" recommendation. Same symbol-edge fix that
-// skill-extract.mjs and upskill.mjs already carry. Ordered longest-first
-// (React Native before React) so the specific alternative wins at a position.
-const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Go|Rust|Node\.?js|React Native|React|Angular|Vue\.?js|Django|Flask|Rails|PHP|Laravel|Symfony|Kotlin|Swift|C\+\+|C#|\.NET|MongoDB|MySQL|PostgreSQL|Redis|GraphQL|REST|AWS|GCP|Azure|Docker|Kubernetes|Terraform|Supabase|Inngest)(?!\w)/gi;
+// were silently never extracted. Bare "Go" stays OUT of this case-insensitive
+// pattern so prose ("ready to go", "go-to-market", "GO") never false-fires;
+// GO_MENTION_RE below handles exact-case "Go" safely in a separate pass.
+const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Golang|Rust|Node\.?js|React Native|ReactJS|React\.js|React|Angular|Vue\.?js|Next\.?js|NextJS|Django|Flask|FastAPI|Rails|PHP|Laravel|Symfony|Kotlin|Swift|C\+\+|C#|C Sharp|\.NET|dotnet|MongoDB|Mongo|MySQL|PostgreSQL|Postgres|Elasticsearch|Redis|Snowflake|BigQuery|Databricks|Airflow|dbt|gRPC|GraphQL|REST|AWS|GCP|Azure|Docker|Kubernetes|k8s|Terraform|CI\/CD|CICD|PyTorch|TensorFlow|Supabase|Inngest)(?!\w)/gi;
+// Case-insensitive spelling of a literal word, so "Go-To-Market" and "Go To
+// Market" read as prose too while the "Go" itself stays exact-case.
+const ci = (w) => w.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+// "Go-based" is the language; "Go-to-market" and friends are prose compounds.
+const GO_COMPOUND_PROSE = `(?!-(?:${ci('to')}-|${['getter', 'between', 'live', 'ahead', 'around', 'kart'].map(ci).join('|')})\\b)`;
+const GO_PROSE_NEXT = ['live', 'ahead', 'beyond', 'deeper', 'back', 'forward', 'through', 'on-?site'].map(ci).join('|');
+const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${ci('to')}|${GO_PROSE_NEXT})\b)`, 'g');
+// "using Go to build ..." names the language even though "Go to" alone is
+// imperative prose ("Go to production ownership"): a language-use word before
+// Go lets the "to" through, unless the phrase is the "go to market" idiom.
+const GO_USE_WORDS = [['using'], ['in'], ['with'], ['of'], ['writing'], ['write'], ['knowing'], ['know'], ['proficient', 'in'], ['experience', 'in'], ['experience', 'with']]
+  .map(ws => ws.map(ci).join('\\s+')).join('|');
+const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:${GO_USE_WORDS})\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${GO_PROSE_NEXT})\b)(?!\s+${ci('to')}\s+${ci('market')}\b)`, 'g');
+// Words that are also ordinary English. They count as a technology only in the
+// spelling the technology uses (REST, Swift) and not before a prose noun that
+// makes them an adjective ("Swift turnaround"); "the rest of the week" and
+// "swift turnaround" must never read as a stack requirement.
+const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift'], ['rails', 'Rails'], ['ruby', 'Ruby'], ['java', 'Java']]);
+// A lowercase "rest" or "swift" is still the technology when the next word
+// says so ("rest API", "swift programming").
+const AMBIGUOUS_TECH_CONTEXT = {
+  rest: /^\s+(?:apis?|services?|endpoints?|architecture|backends?|clients?|framework|interfaces?)\b/i,
+  // "guard rails", "rails against" and "a cup of java" / "ruby red" are prose;
+  // a lowercase rails/ruby/java names the stack only when the next words say
+  // so ("rails framework", "ruby on rails", "java developer", "java 17").
+  rails: /^\s+(?:framework|developers?|development|engineers?|engineering|apps?|applications?|code|api|backends?|web|projects?|experience|\d+)\b/i,
+  ruby: /^\s+(?:on\s+rails\b|developers?|development|engineers?|engineering|programming|gems?|code|backends?|experience)/i,
+  java: /^\s+(?:developers?|development|engineers?|engineering|programming|code|backends?|spring(?:boot)?|jdk|jvm|ee|se|experience|\d+)\b/i,
+  // "swift programming" names the language outright. "swift development",
+  // "swift engineers" and the like name it too, unless the phrase goes on as an
+  // adjective ("swift development cycles", "swift code reviews").
+  swift: new RegExp(
+    String.raw`^\s+(?:(?:programming|ios|language|codebase|swiftui)\b|(?:development|developers?|engineers?|engineering|apps?|code)\b(?!\s+(?:of(?!\s+(?:ios|ipados|macos|watchos|swiftui|mobile|apps?|applications?|software|iphone)\b)|cycles?|turnaround|delivery|iterations?|reviews?|sprints?|loops?|pace|releases?|response|feedback|process|strateg(?:y|ies)|plans?)\b))`,
+    'i'),
+};
+// "ruby on rails" names both stacks even all-lowercase: the rails half carries
+// no following tech word, so the context rule above cannot see it. The Rails
+// mention is added from the "ruby on " prefix, deduped by index below.
+const RUBY_ON_RAILS_RE = /(?<=\bruby\s+on\s+)rails(?!\w)/gi;
+// "ruby red" is a colour, whatever the capitalization.
+// The one exception is the data structure: "Ruby red-black tree" is not the colour.
+// Any other "red-..." (red-colored, red-hot) and any "red" word stays prose.
+const RUBY_PROSE_NEXT = /^\s+red\b(?!-black(?:-tree)?\b)/i;
+// An all-caps JAVA / RUBY / RAILS is a deliberate spelling, not lowercase prose.
+const SHOUTED_TECH = new Set(['java', 'ruby', 'rails']);
+// A lowercase java / ruby / rails also names the stack in a skills phrase
+// ("lack of java", "experience with rails") or in a list next to another
+// technology ("java, spring", "python, java", "ruby/rails").
+const STACK_LEAD_IN = /(?:\b(?:lack\s+of|knowledge\s+of|experience\s+(?:with|in)|proficien(?:t|cy)\s+(?:in|with)|skills?\s+(?:in|with)|expertise\s+(?:in|with)|familiar(?:ity)?\s+with|background\s+in|strong|missing|without))\s+(?:(?:and|or)\s+)?$/i;
+const LIST_SEP = String.raw`\s*(?:,|/|&|\+|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?`;
+const LIST_AFTER = new RegExp(`^${LIST_SEP}(${TECH_MENTION_RE.source}|spring(?:\\s*boot)?)`, 'i');
+const LIST_BEFORE = new RegExp(`(${TECH_MENTION_RE.source})${LIST_SEP}$`, 'i');
+/** Is the tech word a plain, unambiguous technology (not itself a lowercase ambiguous word)? */
+function isPlainTech(word) {
+  const lower = word.toLowerCase();
+  // java / ruby / rails vouch for one another in a list ("ruby/rails"); rest and
+  // swift do not, since they are ordinary words more often than not.
+  return !AMBIGUOUS_TECH.has(lower) || word === AMBIGUOUS_TECH.get(lower) || SHOUTED_TECH.has(lower);
+}
+/** Does a lowercase ambiguous word sit in a skills phrase or a list of technologies? */
+function inStackList(text, start, end) {
+  if (STACK_LEAD_IN.test(text.slice(0, start))) return true;
+  const after = LIST_AFTER.exec(text.slice(end));
+  if (after && isPlainTech(after[1])) return true;
+  const before = LIST_BEFORE.exec(text.slice(0, start));
+  return Boolean(before && isPlainTech(before[1]));
+}
+const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
 /**
  * Canonical tech names mentioned in a gap description.
  * @param {string} description
- * @returns {string[]} Canonical tech names, one entry per mention (may repeat).
+ * @returns {string[]} Canonical tech names, one entry per mention in source order (may repeat).
  */
-function extractTechMentions(description) {
-  const matches = String(description ?? '').match(TECH_MENTION_RE);
-  if (!matches) return [];
-  return matches.map(m => TECH_CANONICAL.get(m.toLowerCase()) || m);
+export function extractTechMentions(description) {
+  const text = String(description ?? '');
+  const hits = [];
+  for (const m of text.matchAll(TECH_MENTION_RE)) {
+    const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
+    if (exact) {
+      const tail = text.slice(m.index + m[0].length);
+      const lower = m[0].toLowerCase();
+      const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
+      if (m[0] !== exact && !shouted && !AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
+        && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
+      if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
+      if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
+    }
+    hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
+  }
+  const goAt = new Set();
+  for (const m of text.matchAll(RUBY_ON_RAILS_RE)) {
+    if (hits.some((h) => h.index === m.index)) continue;
+    hits.push({ index: m.index, tech: 'Rails' });
+  }
+  for (const re of [GO_MENTION_RE, GO_USE_RE]) {
+    for (const m of text.matchAll(re)) {
+      if (goAt.has(m.index)) continue;
+      goAt.add(m.index);
+      hits.push({ index: m.index, tech: 'Go' });
+    }
+  }
+  if (hits.length === 0) return [];
+  return hits.sort((a, b) => a.index - b.index).map(h => h.tech);
 }
 
 /**
@@ -1030,8 +1134,10 @@ const REPORT_ARCHETYPE_RE = new RegExp(
 );
 
 function parseReport(reportPath) {
-  const content = readTextIfExists(reportPath);
-  if (content === null) return null;
+  const raw = readTextIfExists(reportPath);
+  if (raw === null) return null;
+  // Reports saved with CRLF endings: the gap-table pattern's `.*?\n` cannot cross a CR.
+  const content = raw.replace(/\r\n?/g, '\n');
   const report = {
     company: null,
     role: null,
@@ -1224,12 +1330,15 @@ function classifyCompanySize(teamSize) {
 }
 
 // --- Extract hard blocker keywords from gaps ---
-function extractBlockerType(gap) {
-  const desc = gap.description.toLowerCase();
-  const sev = gap.severity.toLowerCase();
+export function extractBlockerType(gap) {
+  const rawDesc = String(gap?.description ?? '');
+  const desc = rawDesc.toLowerCase();
+  const sev = String(gap?.severity ?? '').toLowerCase();
   if (sev.includes('nice') || sev.includes('soft')) return null; // skip soft gaps
   if (/\b(residency|us[- ]only|canada|location|visa|geo|country|region)\b/.test(desc)) return 'geo-restriction';
-  if (/\b(javascript|typescript|python|ruby|java|go|rust|node|react|angular|vue|django|flask|rails)\b/.test(desc)) return 'stack-mismatch';
+  // Check exact-case Go / shared tech mentions before fallback short keywords so
+  // English phrases ("ready to go on-site", "go-to-market") never shadow onsite-requirement.
+  if (extractTechMentions(rawDesc).length > 0 || /\b(node|vue)\b/.test(desc)) return 'stack-mismatch';
   if (/\b(senior|staff|lead|principal|director|manager|head)\b/.test(desc)) return 'seniority-mismatch';
   if (/\b(hybrid|on-?site|office|relocat)\b/.test(desc)) return 'onsite-requirement';
   // Chinese hard stops, in the same order as the English checks above.

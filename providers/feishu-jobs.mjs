@@ -73,10 +73,11 @@ function resolveFeishuOrigin(value) {
   if (typeof value !== 'string') return null;
   let url;
   try { url = new URL(value); } catch { return null; }
-  if (url.protocol !== 'https:') return null;
-  const isByteDanceOwn = url.hostname === 'jobs.bytedance.com';
-  const isSharedTenant = url.hostname.endsWith('.jobs.feishu.cn');
-  return isByteDanceOwn || isSharedTenant ? url.origin : null;
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  const hostname = url.hostname.replace(/\.$/, '').toLowerCase();
+  const isByteDanceOwn = hostname === 'jobs.bytedance.com';
+  const isSharedTenant = hostname.endsWith('.jobs.feishu.cn') && hostname.length > '.jobs.feishu.cn'.length && !hostname.startsWith('.');
+  return isByteDanceOwn || isSharedTenant ? `https://${hostname}` : null;
 }
 
 /**
@@ -92,8 +93,9 @@ export function parseFeishuJobsResponse(json, companyName, origin) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p?.title;
-    const id = p?.id;
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    const id = p.id;
     if (!title || id == null) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
     // aborts this loop, losing every job on the page. Drop just this one.
@@ -128,6 +130,7 @@ export default {
   id: 'feishu-jobs',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const origin = resolveFeishuOrigin(entry.careers_url);
     return origin ? { url: origin } : null;
   },

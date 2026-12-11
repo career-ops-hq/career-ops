@@ -201,7 +201,9 @@ function lineUrl(body) {
 // appended in between — and the .pre-reconcile.bak, copied before they
 // landed, did not have them either.
 function reconcile() {
-  const lines = readFileSync(PIPELINE_FILE, 'utf-8').split(/\r?\n/);
+  const source = readFileSync(PIPELINE_FILE, 'utf-8');
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const lines = source.split(/\r?\n/);
 
   let pendStart = -1, procStart = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -320,7 +322,7 @@ function reconcile() {
     out.push(processedHeadingFor(lines[pendStart]), '', ...movedProcLines);
   }
 
-  const newContent = out.join('\n');
+  const newContent = out.join(eol);
 
   const newCount = (() => {
     let n = 0, inPend = false;

@@ -43,4 +43,6 @@ test('the No score text does not say every unscored role is closed', () => {
     assert.match(text, /also show/);
   }
   assert.doesNotMatch(NO_SCORE_TITLE, /notes/);
+  // A posting that closed stops at the liveness gate and never reaches the table.
+  for (const text of [NO_SCORE_KEY, NO_SCORE_TITLE]) assert.doesNotMatch(text, /closed/);
 });

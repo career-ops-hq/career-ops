@@ -16,6 +16,7 @@ import { companyPresentation, companySearchText } from "@/lib/company-presentati
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
+import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
@@ -38,11 +39,12 @@ import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
+import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted"] as const;
 const VIEWS_KEY = "career-ops:pipeline-views";
 type SortKey = (typeof SORT_KEYS)[number];
 type TranslateFn = ReturnType<typeof useT>;
@@ -65,10 +67,17 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("evaluated");
     case "applied":
       return t("applied");
+    case "posted":
+      return t("posted");
+    case "reposted":
+      return t("reposted");
   }
 }
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
+// The filter with no limit: every row passes. Used when the plugin is absent,
+// so a commute limit left in the URL cannot hide rows nobody can see a time for.
+const NO_COMMUTE_FILTER = { max: null, remote: true, unknown: true } as const;
 
 export function PipelineView({
   applications,
@@ -79,6 +88,8 @@ export function PipelineView({
   cvRows = [],
   inboxAges = {},
   hiddenRows = NO_HIDDEN_ROWS,
+  commute = null,
+  commuteError = null,
   triage,
 }: {
   applications: Application[];
@@ -92,6 +103,11 @@ export function PipelineView({
   inboxAges?: Record<string, AwaitingAge>;
   /** Tracker rows whose posting is closed, by row number. Listed only on the Discarded and Skip tabs, or with `?closed=1`. */
   hiddenRows?: Record<string, string>;
+  /** Drive time per tracker row number from the commute plugin's data/commute.tsv; a row
+   *  with no entry is unknown. null when the plugin wrote no file: no column, no filter. */
+  commute?: Record<string, CommuteCell> | null;
+  /** Why data/commute.tsv could not be used, shown above the table. */
+  commuteError?: string | null;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
 }) {
@@ -138,10 +154,12 @@ export function PipelineView({
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
-  const pSort = params.get("sort") ?? "";
-  const sortKey: SortKey = (SORT_KEYS as readonly string[]).includes(pSort) ? (pSort as SortKey) : "score";
-  const sortDir: 1 | -1 = params.get("dir") === "1" ? 1 : -1;
+  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS);
+  const sortKey = resolvedSort.key as SortKey;
+  const sortDir = resolvedSort.dir;
   const sort = { key: sortKey, dir: sortDir };
+  const commuteOn = commute != null;
+  const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
 
   // Search filters locally. The URL catches up once typing pauses, so a
   // reload or the browser Back button still has it. Tab changes include the
@@ -419,9 +437,10 @@ export function PipelineView({
         const n = scoreOf(r.score);
         if (Number.isNaN(n) || n < minFilter) return false;
       }
+      if (maxCommute != null && !commutePasses(commute?.[r.n], { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown })) return false;
       return !needle || searchTextOf(r).includes(needle);
     },
-    [minFilter, needle, scoreOf, searchTextOf],
+    [minFilter, needle, scoreOf, searchTextOf, commute, maxCommute, commuteRemote, commuteUnknown],
   );
 
   const onTab = useMemo(() => {
@@ -449,7 +468,7 @@ export function PipelineView({
   const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
   const cursorKey = filteredKeys[cursor] ?? "";
 
-  const filtering = query !== "" || minFilter != null;
+  const filtering = query !== "" || minFilter != null || maxCommute != null;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
   // The empty state needs the All-tab match count. Memoize it with the same
   // inputs as the table filter so a keystroke, while the deferred query is
@@ -465,12 +484,16 @@ export function PipelineView({
   const emptyState =
     filtered.length > 0
       ? null
-      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches });
+      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches, maxCommute });
   const searchInput = useRef<HTMLInputElement>(null);
 
   function clearSearch() {
     setQ("");
     searchInput.current?.focus();
+  }
+
+  function clearCommute() {
+    setParams({ commute: null, noremote: null, nounknown: null });
   }
 
   const empty =
@@ -479,10 +502,12 @@ export function PipelineView({
       tabLabel,
       query,
       minFilter,
+      maxCommute,
       showAll: () => setParams({ tab: "ALL" }),
       showHidden: () => setParams({ tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
+      clearCommute,
     });
   const filterStatus = isPending || !filtering
     ? ""
@@ -490,7 +515,7 @@ export function PipelineView({
       ? empty.heading
       : t("{shown} of {total} shown", { shown: filtered.length, total: tabRows.length });
 
-  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${filtered.length}`;
+  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
   const [windowState, setWindowState] = useState<{ key: string; span: { start: number; end: number } } | null>(null);
   // Until the next measurement after a filter change, keep the last measured
   // rows (fitted to the new count) so a row on screen keeps its editor state.
@@ -507,8 +532,8 @@ export function PipelineView({
   const [rowPx, setRowPx] = useState(TRACKER_ROW_PX);
   const mountedRows = filtered.slice(span.start, span.end);
   const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
-  // The checkbox, the sortable columns and the resume column.
-  const columnCount = SORT_KEYS.length + 2;
+  // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
+  const columnCount = SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
   const hasSelection = filtered.some((r) => selected.has(applicationKey(r)));
 
@@ -836,6 +861,46 @@ export function PipelineView({
             ))}
           </select>
         </label>}
+        {visibleTab !== "INBOX" && commuteOn && (
+          <fieldset className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+            <legend className="sr-only">{t("Commute filter")}</legend>
+            <label className="inline-flex items-center gap-2">
+              {t("Commute")}
+              <select
+                aria-label={t("Maximum commute")}
+                value={maxCommute ?? ""}
+                onChange={(event) => setParams({ commute: event.target.value === "" ? null : event.target.value })}
+                className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+              >
+                <option value="">{t("Any")}</option>
+                {maxCommute != null && !COMMUTE_LIMITS.includes(maxCommute) && (
+                  <option value={String(maxCommute)}>{t("≤ {minutes} min", { minutes: maxCommute })}</option>
+                )}
+                {COMMUTE_LIMITS.map((limit) => (
+                  <option key={limit} value={String(limit)}>{t("≤ {minutes} min", { minutes: limit })}</option>
+                ))}
+              </select>
+            </label>
+            <label className={cn("inline-flex items-center gap-1.5 max-sm:min-h-[44px]", maxCommute == null && "opacity-60")} title={maxCommute == null ? t("Set a maximum commute first") : undefined}>
+              <input
+                type="checkbox"
+                checked={commuteRemote}
+                disabled={maxCommute == null}
+                onChange={(event) => setParams({ noremote: event.target.checked ? null : "1" })}
+              />
+              {t("Include remote")}
+            </label>
+            <label className={cn("inline-flex items-center gap-1.5 max-sm:min-h-[44px]", maxCommute == null && "opacity-60")} title={maxCommute == null ? t("Set a maximum commute first") : undefined}>
+              <input
+                type="checkbox"
+                checked={commuteUnknown}
+                disabled={maxCommute == null}
+                onChange={(event) => setParams({ nounknown: event.target.checked ? null : "1" })}
+              />
+              {t("Include unknown")}
+            </label>
+          </fieldset>
+        )}
         {views.map((view) => {
           const active = view.tab === tab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
           return (
@@ -962,18 +1027,37 @@ export function PipelineView({
 
       <p role="status" className="sr-only">{announcement}</p>
 
-      {visibleTab !== "INBOX" && minFilter != null && (
-        <div className="mt-3 flex items-center gap-2">
+      {visibleTab !== "INBOX" && commuteError && (
+        <p role="alert" className="mt-3 text-xs text-red-500">{commuteError}</p>
+      )}
+
+      {visibleTab !== "INBOX" && (minFilter != null || maxCommute != null) && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-xs text-faint">{t("Filtered:")}</span>
-          <button
-            type="button"
-            onClick={() => setParams({ min: null })}
-            className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
-            title={t("Clear score filter")}
-          >
-            {t("score ≥ {min}", { min: minFilter.toFixed(1) })}
-            <X className="size-3" />
-          </button>
+          {minFilter != null && (
+            <button
+              type="button"
+              onClick={() => setParams({ min: null })}
+              className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
+              title={t("Clear score filter")}
+            >
+              {t("score ≥ {min}", { min: minFilter.toFixed(1) })}
+              <X className="size-3" />
+            </button>
+          )}
+          {maxCommute != null && (
+            <button
+              type="button"
+              onClick={clearCommute}
+              className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
+              title={t("Clear commute filter")}
+            >
+              {t("commute ≤ {minutes} min", { minutes: maxCommute })}
+              {!commuteRemote && <span className="font-normal">{t("· no remote")}</span>}
+              {!commuteUnknown && <span className="font-normal">{t("· no unknown")}</span>}
+              <X className="size-3" />
+            </button>
+          )}
         </div>
       )}
 
@@ -1091,7 +1175,15 @@ export function PipelineView({
           <table
             aria-label={t("Tracked applications")}
             aria-rowcount={filtered.length + 1}
-            className="w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(3)]:w-[26%] min-[1440px]:[&_th:nth-child(4)]:w-[28%] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[4.75rem]"
+            className={cn(
+              "w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem]",
+              // The commute column sits before the resume column, so the resume width
+              // sits after the Posted and Reposted columns. Fixed widths are laid out first and company and role
+              // split what is left, so the new column's width comes out of those two.
+              commuteOn
+                ? "min-[1440px]:[&_th:nth-child(3)]:w-[16%] min-[1440px]:[&_th:nth-child(4)]:w-[22%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(12)]:w-[4.75rem]"
+                : "min-[1440px]:[&_th:nth-child(3)]:w-[20%] min-[1440px]:[&_th:nth-child(4)]:w-[24%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[4.75rem]",
+            )}
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr aria-rowindex={1}>
@@ -1109,7 +1201,7 @@ export function PipelineView({
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
                       "whitespace-nowrap px-4 py-2.5 font-medium",
-                      (k === "date" || k === "applied") && "hidden lg:table-cell",
+                      (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
                     )}
                   >
                     <button
@@ -1122,6 +1214,7 @@ export function PipelineView({
                     </button>
                   </th>
                 ))}
+                {commuteOn && <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("commute")}</th>}
                 <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("resume")}</th>
               </tr>
             </thead>
@@ -1145,6 +1238,7 @@ export function PipelineView({
                     selected={selected.has(key)}
                     isCursor={cursor === index}
                     hasCv={hasCv.has(r.n)}
+                    commute={commuteOn ? (commute[r.n] ?? null) : undefined}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
                     onToggle={toggleRow}
@@ -1204,6 +1298,7 @@ const TrackerRow = memo(function TrackerRow({
   selected,
   isCursor,
   hasCv,
+  commute,
   detailQuery,
   heldSave,
   onToggle,
@@ -1217,6 +1312,8 @@ const TrackerRow = memo(function TrackerRow({
   selected: boolean;
   isCursor: boolean;
   hasCv: boolean;
+  /** Drive time, or null when unknown. undefined: no commute plugin, so no cell. */
+  commute?: CommuteCell | null;
   detailQuery: string;
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onToggle: (key: string, shift: boolean) => void;
@@ -1266,6 +1363,7 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
+          {isReposted(r) && <Badge tone="info" title={t("Reposted {date}", { date: r.repostedAt ?? "" })}>{t("Reposted")}</Badge>}
           {posting && (
             <a
               href={posting}
@@ -1302,6 +1400,11 @@ const TrackerRow = memo(function TrackerRow({
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.postedAt || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.repostedAt || "—"}</td>
+      {commute !== undefined && (
+        <td data-commute className="whitespace-nowrap px-4 py-3 text-muted tabular-nums">{commuteLabel(commute)}</td>
+      )}
       <td className="whitespace-nowrap px-4 py-3">
         {hasCv ? (
           <a
@@ -1327,18 +1430,21 @@ function emptyStateView(
     tabLabel: string | null;
     query: string;
     minFilter: number | null;
+    maxCommute: number | null;
     showAll: () => void;
     showHidden: () => void;
     clearSearch: () => void;
     clearMin: () => void;
+    clearCommute: () => void;
   },
 ): { heading: string; actions: { label: string; run: () => void }[] } {
-  const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter });
+  const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter, maxCommute: ctx.maxCommute });
   const run = {
     "show-all": ctx.showAll,
     "show-hidden": ctx.showHidden,
     "clear-search": ctx.clearSearch,
     "clear-min": ctx.clearMin,
+    "clear-commute": ctx.clearCommute,
   };
   return {
     heading: copy.heading,

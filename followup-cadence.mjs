@@ -369,7 +369,7 @@ const CROSS_REF_TOKEN_RE = new RegExp(String.raw`(?<![\w-])#\d+\b|${ROW_WORD_REF
 // separator excludes `.!?` so a sentence boundary cannot be swallowed into it.
 // Same vocabulary as tracker-parse.mjs's REQ_NUMBER_RE (used by merge-tracker.mjs), which reads the same
 // Notes column.
-const REQ_LABELLED_HASH_RE = /\b(?:job\s*id|posting\s*id|requisition|req|jr|job|posting|ref(?:erence)?|r_)[\s:_-]*$/i;
+const REQ_LABELLED_HASH_RE = /\b(?:(?:requisition|req|job|posting|ref(?:erence)?)(?:\s*(?:id|number|no\.?))?|jr|r_)[\s:_-]*$/i;
 
 // Clause boundaries. A sentence break needs trailing whitespace, so "4.6/5" and
 // "e.g." are not boundaries; `;` and `|` never appear inside numbers or
@@ -839,6 +839,41 @@ export function isRetired(cleared, lastFollowupDate) {
   return true;
 }
 
+// --- Redirect directives ---
+// When dedup-tracker removes a duplicate row, the follow-ups already sent for
+// it still sit under the removed number. The log is append-only, so they are
+// not rewritten; a redirect line records where they now belong:
+//   - moved #9 → #7 (2026-12-02)
+// The cadence reads follow-ups, pins and retirements filed under #9 as #7's.
+// A number that is a live application again (reused) is never redirected.
+const MOVED_RE = /^-\s+moved\s+#(\d+)\s*(?:→|->)\s*#(\d+)(?:\s+\(\d{4}-\d{2}-\d{2}\))?(?:\s*[—–-].*)?\s*$/i;
+
+export function parseRedirects(content) {
+  const byApp = new Map();
+  for (const line of String(content ?? '').split('\n')) {
+    const m = line.match(MOVED_RE);
+    if (!m) continue;
+    const from = parseInt(m[1]);
+    const to = parseInt(m[2]);
+    if (from !== to) byApp.set(from, to);
+  }
+  return byApp;
+}
+
+// Follows a chain of redirects (#9 → #7 → #3) to the row that holds the
+// history. Stops at a live application, on a loop, or after a bounded walk.
+export function resolveRedirect(num, redirects, live) {
+  let current = num;
+  const seen = new Set([current]);
+  while (redirects.has(current) && !(live && live.has(current))) {
+    const next = redirects.get(current);
+    if (seen.has(next)) break;
+    seen.add(next);
+    current = next;
+  }
+  return current;
+}
+
 // --- Extract contacts from notes ---
 // Outreach recorded in notes is usually a NAME, not an email — LinkedIn, the
 // most common channel, never produces one. An email-only parser therefore
@@ -1135,15 +1170,34 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
   }
 
   const followups = parseFollowups(followupsContent);
-  const overrides = parseNextOverrides(String(followupsContent ?? ''));
-  const cleared = parseClearedDirectives(followupsContent);
+  const overridesRaw = parseNextOverrides(String(followupsContent ?? ''));
+  const clearedRaw = parseClearedDirectives(followupsContent);
   const appliedOn = statusLogAppliedDates(statusLogContent);
+
+  // Follow-ups, pins and retirements filed under a removed duplicate belong to
+  // the row that kept its place (redirect lines in follow-ups.md).
+  const redirects = parseRedirects(followupsContent);
+  const liveNums = new Set(apps.map(a => a.num));
+  const homeOf = (n) => resolveRedirect(n, redirects, liveNums);
+  // The kept row's own pin or retirement wins over one carried from a removed row.
+  const carry = (map) => {
+    const out = new Map();
+    for (const [n, v] of map) if (homeOf(n) === n) out.set(n, v);
+    for (const [n, v] of map) {
+      const home = homeOf(n);
+      if (home !== n && !out.has(home)) out.set(home, v);
+    }
+    return out;
+  };
+  const overrides = carry(overridesRaw);
+  const cleared = carry(clearedRaw);
 
   // Group follow-ups by app number
   const followupsByApp = new Map();
   for (const fu of followups) {
-    if (!followupsByApp.has(fu.appNum)) followupsByApp.set(fu.appNum, []);
-    followupsByApp.get(fu.appNum).push(fu);
+    const home = homeOf(fu.appNum);
+    if (!followupsByApp.has(home)) followupsByApp.set(home, []);
+    followupsByApp.get(home).push(fu);
   }
 
   const now = today();
