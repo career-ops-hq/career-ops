@@ -34,6 +34,9 @@ func TestLocalizedTrackerHeaders(t *testing.T) {
 		{"pt/oferta", "Data", "Empresa", "Vaga"},
 		{"da/oferta", "Dato", "Virksomhed", "Rolle"},
 		{"id/lowongan", "Tanggal", "Perusahaan", "Role"},
+		// The Swedish mode ships Datum / Företag / Roll, with diacritics, so
+		// the header must survive ToLower and NFC before the alias lookup.
+		{"sv/annons", "Datum", "Företag", "Roll"},
 	}
 	for _, market := range markets {
 		t.Run(market.mode, func(t *testing.T) {
