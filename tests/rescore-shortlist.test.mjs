@@ -1,0 +1,153 @@
+// tests/rescore-shortlist.test.mjs — build-features.mjs turns report Machine
+// Summaries into data/features.json, and shortlist.mjs ranks those rows with
+// rescore.mjs. No network and no model call anywhere in the chain.
+//
+// Run:  node --test tests/rescore-shortlist.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildRow } from '../build-features.mjs';
+import { resolveRules } from '../lib/scoring-profile.mjs';
+import { compVerdict } from '../shortlist.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+function report(summary, url = 'https://jobs.example.com/1') {
+  return [
+    '# Evaluation: Fixture', '', `**URL:** ${url}`, '', '## Machine Summary', '', '```yaml',
+    ...summary, '```', '',
+  ].join('\n');
+}
+
+const POSTED = report([
+  'company: Northwind Labs',
+  'role: Staff Platform Engineer',
+  'score: 3.8',
+  'archetype: Platform',
+  'final_decision: Apply',
+  'advertised_comp: "$180,000 - $220,000 per year"',
+  'comp_min: 180000',
+  'comp_max: 220000',
+  'comp_currency: USD',
+  'comp_period: year',
+  'comp_type: base',
+  'comp_source: jd_stated',
+]);
+
+const UNPOSTED = report([
+  'company: Contoso Staffing',
+  'role: Platform Engineer',
+  'score: 3.1',
+  'final_decision: Skip',
+  'advertised_comp: "Not stated"',
+  'comp_source: none',
+], 'https://jobs.example.com/2');
+
+const PROFILE = { currency: 'USD', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
+
+test('buildRow: posted pay becomes annual comp_* figures in the profile currency', () => {
+  const row = buildRow('/x/reports/007-northwind.md', POSTED, { profile: PROFILE, rules: resolveRules(undefined) });
+  assert.equal(row.report_num, 7);
+  assert.equal(row.company, 'Northwind Labs');
+  assert.equal(row.url, 'https://jobs.example.com/1');
+  assert.equal(row.existing_score, 3.8);
+  assert.equal(row.comp_low, 180000);
+  assert.equal(row.comp_high, 220000);
+  assert.equal(row.comp_mid, 200000);
+  assert.equal(row.salary_posted, true);
+  assert.equal(row.ic_vs_mgmt, 'ic');
+  assert.equal(row.company_type, 'other');
+});
+
+test('buildRow: pay that is not posted stays null, never estimated', () => {
+  const row = buildRow('/x/reports/008-contoso.md', UNPOSTED, { profile: PROFILE, rules: resolveRules(undefined) });
+  assert.equal(row.comp_low, null);
+  assert.equal(row.comp_mid, null);
+  assert.equal(row.salary_posted, false);
+});
+
+test('buildRow: a report with no Machine Summary is skipped', () => {
+  const row = buildRow('/x/reports/009-x.md', '# Evaluation\n\nNo summary here.\n', { profile: PROFILE, rules: resolveRules(undefined) });
+  assert.equal(row.skipped, true);
+});
+
+test('buildRow: company_type and preferred_employer come from scoring.rules', () => {
+  const rules = resolveRules({ rules: { preferred_employer: 'northwind', company_type: [{ type: 'startup', match: '\\blabs\\b' }] } });
+  const row = buildRow('/x/reports/007-northwind.md', POSTED, { profile: PROFILE, rules });
+  assert.equal(row.preferred_employer, true);
+  assert.equal(row.company_type, 'startup');
+});
+
+test('compVerdict: posted pay is judged against the floor and target; unposted pay says so', () => {
+  const posted = { advertised_comp: '$180,000 - $220,000', comp_source: 'jd_stated', comp_mid: 200000, comp_high: 220000 };
+  assert.equal(compVerdict(posted, PROFILE).bucket, 'aboveTarget');
+  assert.equal(compVerdict({ ...posted, comp_mid: 120000, comp_high: 140000 }, PROFILE).status, 'below');
+  assert.equal(compVerdict({ advertised_comp: 'Not stated', comp_source: 'none' }, PROFILE).label, 'pay not posted');
+});
+
+function withDataRoot(fn) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-rescore-'));
+  try {
+    mkdirSync(join(dataRoot, 'config'), { recursive: true });
+    mkdirSync(join(dataRoot, 'reports'), { recursive: true });
+    writeFileSync(join(dataRoot, 'config', 'profile.yml'),
+      'compensation:\n  currency: "USD"\n  minimum: "$150K"\n  target_range: "$170K-$200K"\nscoring:\n  apply_bar: 2.0\n');
+    writeFileSync(join(dataRoot, 'reports', '001-northwind.md'), POSTED);
+    writeFileSync(join(dataRoot, 'reports', '002-contoso.md'), UNPOSTED);
+    return fn(dataRoot);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
+function run(dataRoot, script, args) {
+  return spawnSync(process.execPath, [join(ROOT, script), ...args], {
+    cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
+    env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+  });
+}
+
+test('build-features then shortlist: ranked rows, and a report that decided Skip is left out', () => {
+  withDataRoot((dataRoot) => {
+    const built = run(dataRoot, 'build-features.mjs', []);
+    assert.equal(built.status, 0, built.stderr);
+    const features = JSON.parse(readFileSync(join(dataRoot, 'data', 'features.json'), 'utf-8'));
+    assert.deepEqual(features.map((r) => r.report_num), [1, 2]);
+
+    const listed = run(dataRoot, 'shortlist.mjs', ['--json']);
+    assert.equal(listed.status, 0, listed.stderr);
+    const out = JSON.parse(listed.stdout);
+    assert.equal(out.minFit, 2);
+    assert.deepEqual(out.rows.map((r) => r.report_num), [1]);
+    assert.equal(out.skippedByReport, 1);
+    assert.equal(out.rows[0].comp_bucket, 'aboveTarget');
+
+    const all = JSON.parse(run(dataRoot, 'shortlist.mjs', ['--json', '--include-skipped']).stdout);
+    assert.deepEqual(all.rows.map((r) => r.report_num), [1, 2]);
+    assert.equal(all.rows[1].comp_label, 'pay not posted');
+  });
+});
+
+test('build-features --help prints usage and writes nothing', () => {
+  withDataRoot((dataRoot) => {
+    const r = run(dataRoot, 'build-features.mjs', ['--help']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^Usage:/m);
+    assert.equal(existsSync(join(dataRoot, 'data', 'features.json')), false);
+  });
+});
+
+test('rescore and shortlist without features.json name the command that builds it', () => {
+  withDataRoot((dataRoot) => {
+    for (const script of ['rescore.mjs', 'shortlist.mjs']) {
+      const r = run(dataRoot, script, ['--json']);
+      assert.equal(r.status, 1, `${script}: ${r.stdout}`);
+      assert.match(r.stderr, /node build-features\.mjs/);
+    }
+  });
+});
