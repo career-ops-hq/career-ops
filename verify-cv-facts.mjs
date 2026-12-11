@@ -3888,11 +3888,32 @@ const FRENCH_SHARED_FUNCTION_WORDS = new Set(['la', 'de', 'en', 'a', 'le']);
 // The words that vote French on their own, for the mixed-language test below.
 const FRENCH_VOTE_WORDS = new Set([...FRENCH_FUNCTION_WORDS].filter(word => !FRENCH_SHARED_FUNCTION_WORDS.has(word)));
 
+// The words a role line is built from, in the languages the checks read. Only
+// these make a capitalised run a title: "Head of Engineering" and "VP of Sales"
+// are metadata, "Built with React." is a sentence.
+const TITLE_WORDS = new Set([
+  'head', 'vp', 'svp', 'evp', 'vice', 'president', 'director', 'directrice', 'directeur',
+  'manager', 'management', 'lead', 'leader', 'chief', 'officer', 'ceo', 'cto', 'cfo', 'coo',
+  'engineer', 'engineering', 'developer', 'architect', 'consultant', 'analyst', 'designer',
+  'scientist', 'specialist', 'coordinator', 'owner', 'founder', 'partner', 'associate',
+  'intern', 'internship', 'stagiaire', 'chef', 'cheffe', 'responsable', 'ingénieur',
+  'ingénieure', 'développeur', 'développeuse', 'sales', 'operations', 'marketing', 'finance',
+  'product', 'design', 'support', 'success', 'growth', 'data', 'platform', 'security',
+  'quality', 'research', 'principal', 'senior', 'junior', 'staff', 'group', 'global',
+  'regional', 'technique', 'sénior',
+]);
+
 /**
- * Whether a word sits between two capitalised ones, the shape of a job title
- * ("Head of Engineering", "Directeur de l'Ingenierie"). A title is metadata the
- * template prints, not prose the checks read, so its connectives are evidence
- * for neither language.
+ * Whether a word sits inside a run of capitalised words that names a job title
+ * ("Head of Engineering", "VP of Sales") rather than prose. A title is metadata
+ * the template prints, not a sentence the checks read, so its connectives are
+ * evidence for neither language.
+ *
+ * The run alone is not enough: "Built with React." has the same shape as "Head
+ * of Engineering", and dropping its vote made a French CV with one English
+ * sentence read as pure French, so the checks ran on half the document
+ * (CodeRabbit on #8926). The connective counts as title metadata only when a
+ * neighbour is a word titles are built from.
  *
  * @param {string[]} words the statement's words, in order
  * @param {number} index position of the word being weighed
@@ -3900,7 +3921,9 @@ const FRENCH_VOTE_WORDS = new Set([...FRENCH_FUNCTION_WORDS].filter(word => !FRE
  */
 function insideCapitalisedRun(words, index) {
   const capitalised = word => /^\p{Lu}/u.test(word ?? '');
-  return capitalised(words[index - 1]) && capitalised(words[index + 1]);
+  if (!capitalised(words[index - 1]) || !capitalised(words[index + 1])) return false;
+  const titleWord = word => TITLE_WORDS.has(String(word ?? '').toLowerCase());
+  return titleWord(words[index - 1]) || titleWord(words[index + 1]);
 }
 
 /** A text with addresses and host names removed, for the function-word votes. */

@@ -335,6 +335,26 @@ try {
     );
   });
 
+  ok('an English sentence whose capitalised words are not a title still votes', () => {
+    // "with" sits between two capitalised words, the shape the title guard
+    // looks for, but "Built with React." is a sentence: the guard dropped its
+    // vote, so the document read as pure French and the checks ran on half of
+    // it (#8926 review).
+    const result = check(cv('mars 2021 - aujourd\'hui', [
+      'Participé à la migration du système de facturation pour cette équipe.',
+      'Built with React.',
+    ]));
+    assert.ok(result.coverage, 'a mixed document must not read as checked and clean');
+    assert.strictEqual(result.coverage.reason, 'scope-not-checked');
+    assert.match(result.coverage.message, /mixes more than one language/);
+  });
+
+  ok('a title that is not an engineering one is still metadata', () => {
+    const bullets = ['Participé à la migration du système de facturation pour cette équipe.'];
+    const titled = check(cv('mars 2021 - aujourd\'hui', bullets, { role: 'VP of Sales' }));
+    assert.strictEqual(titled.coverage, null, 'a title is metadata, not a sentence');
+  });
+
   ok('company-wide reach needs reach evidence, not a mention of the company', () => {
     const result = check(frCv({ bullets: [
       FR_BULLETS[0],
