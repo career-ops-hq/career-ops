@@ -1156,3 +1156,19 @@ test('a comparative another job uses with the same figure is not a moved outcome
   assert.deepEqual(attributionProblems(cv('Achieved 30% lower latency'), source), []);
   assert.deepEqual(attributionProblems(cv('Achieved 30% lower error rate'), source).map((p) => p.type), ['attribution']);
 });
+
+test('concurrent roles with the same dates keep their bullets apart (#6792)', () => {
+  const role = (title, ...bullets) => `### Acme — Remote\n**${title}**\n2020 - 2022\n\n${bullets.map((b) => `- ${b}`).join('\n')}\n\n`;
+  const doc = (...roles) => `# J\n\n## Experience\n\n${roles.join('')}`;
+  const types = (v, s) => attributionProblems(v, s).map((p) => p.type);
+  const platform = role('Platform Engineer', 'Managed 4 engineers');
+  const source = doc(platform, role('Support Engineer', 'Answered customer tickets'));
+  assert.deepEqual(types(source, source), []);
+  assert.deepEqual(types(doc(role('Support Engineer', 'Answered customer tickets')), source), []);
+  assert.deepEqual(types(doc(role('Support Engineer', 'Managed 4 engineers')), source), ['attribution']);
+  // A title that names neither role cannot say whose bullet it is: review it, do not block.
+  assert.deepEqual(types(doc(role('Engineer', 'Managed 4 engineers')), source), ['unverified']);
+  // A bullet both roles hold belongs to either.
+  const both = doc(platform, role('Support Engineer', 'Managed 4 engineers'));
+  assert.deepEqual(types(doc(role('Support Engineer', 'Managed 4 engineers')), both), []);
+});
