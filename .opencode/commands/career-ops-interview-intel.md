@@ -1,6 +1,7 @@
 ---
 name: career-ops-interview-intel
 description: Show the saved interview prep report for a company
+argument-hint: "[company]"
 ---
 
 # Show Saved Interview Prep
