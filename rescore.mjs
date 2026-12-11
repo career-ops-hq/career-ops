@@ -68,7 +68,7 @@ function loadProfile() {
 
 /** Midpoint the "above target" bucket asks for: middle of the target range, else floor x 1.2. */
 export function compTargetLine(profile) {
-  if (profile?.targetMin != null && profile?.targetMax != null && profile.targetMax > profile.targetMin) {
+  if (profile?.targetMin != null && profile?.targetMax != null && profile.targetMax >= profile.targetMin) {
     return (profile.targetMin + profile.targetMax) / 2;
   }
   return profile?.floor != null ? profile.floor * 1.2 : null;

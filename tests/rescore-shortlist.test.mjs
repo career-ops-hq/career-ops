@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { buildRow } from '../build-features.mjs';
 import { resolveRules } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
+import { classifyComp, compTargetLine } from '../rescore.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -101,6 +102,12 @@ test('compVerdict: posted pay is judged against the floor and target; unposted p
   assert.equal(compVerdict(posted, PROFILE).bucket, 'aboveTarget');
   assert.equal(compVerdict({ ...posted, comp_mid: 120000, comp_high: 140000 }, PROFILE).status, 'below');
   assert.equal(compVerdict({ advertised_comp: 'Not stated', comp_source: 'none' }, PROFILE).label, 'pay not posted');
+});
+
+test('compTargetLine: a single-value target is the line, the floor fallback only applies with no target', () => {
+  assert.equal(compTargetLine({ floor: 150000, targetMin: 200000, targetMax: 200000 }), 200000);
+  assert.equal(compTargetLine({ floor: 150000, targetMin: 170000, targetMax: 200000 }), 185000);
+  assert.equal(compTargetLine({ floor: 150000, targetMin: null, targetMax: null }), 180000);
 });
 
 function withDataRoot(fn) {
