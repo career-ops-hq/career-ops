@@ -78,14 +78,15 @@ export function recordBoardResult(rows, ats, board, status, now = Date.now()) {
  * back: a sweep that is going to fetch the board again must not count the same
  * 404 twice toward retiring it.
  *
- * @returns {() => void} Puts the row back as it is now.
+ * @returns {(target?: Map<string, any>) => void} Puts the row back as it is now,
+ *   in `rows` or in a copy of it.
  */
 export function boardRestorer(rows, ats, board) {
   const rowKey = key(ats, board);
   const previous = rows.get(rowKey);
-  return () => {
-    if (previous) rows.set(rowKey, previous);
-    else rows.delete(rowKey);
+  return (target = rows) => {
+    if (previous) target.set(rowKey, previous);
+    else target.delete(rowKey);
   };
 }
 
