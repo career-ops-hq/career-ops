@@ -245,34 +245,28 @@ const ZH_WINDOW_LEAD = /(?:近|过去|未来|今后|此前|每|满|過去|未來
 // The company's own history: a history verb right before the figure
 // ("成立5年", "深耕行业25年"), whoever its subject is.
 const ZH_HISTORY_LEAD = /(?:成立|创立|创办|上市|运营|深耕|沉淀|平均|創立|創辦)(?:已|了|至今|已经|已有|超过|逾)*\s*$/;
-// Who holds the years when a holding verb carries them ("X拥有5年经验"): the
-// subject nearest that verb. A company, team or founder there means the years
-// are theirs; a candidate word, or a request verb between that subject and the
-// holding verb, hands them to someone else ("集团要求候选人拥有5年以上经验").
-const ZH_OTHER_OWNER = /我们|我司|本公司|公司|集团|团队成员|创始团队|团队|创始人|我們|集團|團隊/g;
-const ZH_CANDIDATE_OWNER = /候选人|应聘|求职|申请人|人选|你|您|候選人|應聘|求職|申請人/;
-const ZH_REQUEST_VERB = /要求|希望|需要|期望|期待|寻找|招聘|欢迎|邀请|尋找|歡迎|邀請/;
-const ZH_HOLD_TO_FIGURE = /(?:拥有|具有|具备|积累了?|有|深耕|沉淀|扎根|专注|成立|创立|运营|擁有|具備|積累|專注)[^，,；;。]{0,6}$/;
-// The figure inside a phrase whose head noun is the company
-// ("这是一家拥有25年行业经验的企业"): the years describe that company.
-const ZH_COMPANY_HEAD_TRAIL = /^[^，,；;。！？!?]{0,12}的(?:企业|公司|集团|团队|品牌|机构|厂商|服务商|企業|集團|團隊|機構|廠商)(?=$|[，,；;。！？!?\s])/;
+// Whose years a holding verb carries ("X拥有5年经验") is read from the slot
+// the owner fills, never from words nearby. Parties other than the candidate:
+const ZH_OTHER_PARTY = '(?:我们|我司|本公司|公司|集团|企业|团队成员|创始团队|团队|创始人|品牌|机构|厂商|服务商|专家|导师|顾问|讲师|老师|教练|客户|合作伙伴|伙伴|成员|同事|我們|集團|企業|團隊|機構|廠商|專家|導師|顧問|講師|老師|教練|夥伴|成員)';
+const ZH_HOLD_VERB = '(?:拥有|具有|具备|积累了?|有|深耕|沉淀|扎根|专注|擁有|具備|積累|專注)';
+// The verb's subject is the noun right before it, adverbs aside
+// ("我们团队拥有10年", "公司深耕行业25年"). A candidate there ("集团要求候选人拥有"),
+// or no noun at all ("具有团队管理经验且拥有5年"), leaves the years the candidate's.
+const ZH_OTHER_SUBJECT_LEAD = new RegExp(`${ZH_OTHER_PARTY}(?:已经|已|均|都|共|也|还|曾|同时)*${ZH_HOLD_VERB}[^，,；;。]{0,6}$`);
+// A figure in a "…的N" phrase belongs to its head noun N: "这是一家拥有25年行业经验
+// 的企业", "邀请拥有25年行业经验的专家". N must end the noun phrase, so
+// "…的公司财务人员" is a role, not the company.
+const ZH_OTHER_HEAD_TRAIL = new RegExp(`^[^，,；;。！？!?的]{0,12}的${ZH_OTHER_PARTY}(?=$|[\\s，,；;。！？!?为為是将將会會在与與和给給对對来來带帶])`);
 
 /**
  * True when the clause around a Chinese figure gives its years to someone
- * other than the candidate: the company's history, its team's experience.
+ * other than the candidate: the company's history, its team's or an expert's
+ * experience.
  * @param {string} lead clause text before the figure
  * @param {string} trail clause text after the figure
  */
 function zhYearsBelongToOthers(lead, trail) {
-  if (ZH_HISTORY_LEAD.test(lead) || ZH_COMPANY_HEAD_TRAIL.test(trail)) return true;
-  const hold = lead.match(ZH_HOLD_TO_FIGURE);
-  if (!hold) return false;
-  const beforeVerb = lead.slice(0, hold.index);
-  const owners = [...beforeVerb.matchAll(ZH_OTHER_OWNER)];
-  const owner = owners.at(-1);
-  if (!owner) return false;
-  const between = beforeVerb.slice((owner.index ?? 0) + owner[0].length);
-  return between.length <= 8 && !ZH_CANDIDATE_OWNER.test(between) && !ZH_REQUEST_VERB.test(between);
+  return ZH_HISTORY_LEAD.test(lead) || ZH_OTHER_SUBJECT_LEAD.test(lead) || ZH_OTHER_HEAD_TRAIL.test(trail);
 }
 // A contract, service or probation term: "合同期5年以上", "服务期不少于3年".
 // The word has to name the term itself, right before the figure:

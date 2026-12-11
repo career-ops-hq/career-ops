@@ -41,6 +41,11 @@ const CASES = [
   ['公司要求应聘人员具备5年以上工作经验', 'stated', 5, null, true, '5+'],
   ['我们希望你拥有3年以上产品经验', 'stated', 3, null, true, '3+'],
   ['具有5年以上经验的候选人优先考虑', 'preferred-only', null, null, false, 'pref 5+'],
+  // A team named as a skill is not the subject of the holding verb.
+  ['任职要求：具有团队管理经验且拥有5年以上工作经验', 'stated', 5, null, true, '5+'],
+  ['具备团队管理经验，拥有5年以上工作经验', 'stated', 5, null, true, '5+'],
+  // A head noun that is a role, not the company.
+  ['拥有5年以上经验的公司财务人员', 'stated', 5, null, true, '5+'],
   ['合同管理5年以上工作经验', 'stated', 5, null, true, '5+'],
   ['十五年以上从业经验', 'stated', 15, null, true, '15+'],
   // No size cap: a figure above 20 is read whole, whose it is decides.
@@ -104,6 +109,8 @@ const NOT_A_BAR = [
   '这是一家拥有25年行业经验的企业。',      // the years describe the company
   '这是一家拥有15年行业经验的企业。',
   '我们是一家拥有10年以上经验的公司',
+  '我们邀请拥有25年行业经验的专家为你提供指导。', // the expert's years
+  '我们邀请拥有10年行业经验的导师带教',
   '5年内有相关经验',                      // a time window
   '近3年有互联网行业经验',
   '过去五年的项目经验',
