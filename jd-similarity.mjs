@@ -26,7 +26,13 @@ const LEVELS = [
   ['staff', 'principal', 'lead', '负责人'],
 ];
 
-const HAN_RUN = /\p{Script=Han}+/gu;
+// The edge of a Han run, except where it meets kana: a Japanese word mixes kanji
+// and kana ("設計を行う") and stays one token, as before.
+const KANA = String.raw`\p{Script=Hiragana}\p{Script=Katakana}\u30FC`;
+const HAN_EDGE = new RegExp(
+  String.raw`(?<=\p{Script=Han})(?=[^\p{Script=Han}${KANA}])|(?<=[^\p{Script=Han}${KANA}])(?=\p{Script=Han})`,
+  'gu',
+);
 
 /**
  * Overlapping character pairs of a Han run. Chinese puts no spaces between
@@ -47,7 +53,7 @@ export function tokenize(text) {
   const tokens = String(text ?? '')
     .toLowerCase()
     // Separate Han runs from the Latin terms written next to them ("使用go和kubernetes").
-    .replace(HAN_RUN, ' $& ')
+    .replace(HAN_EDGE, ' ')
     .match(/[\p{L}\p{N}+#./-]+/gu)
     ?.map(token => token.replace(/^[./-]+|[./-]+$/g, ''))
     .flatMap(token => (/^\p{Script=Han}+$/u.test(token) ? hanPairs(token) : [token]))

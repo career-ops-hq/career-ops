@@ -42,6 +42,10 @@ ok('Chinese text is tokenized into character pairs', tokenize('后端开发').ha
   ok('a Han character outside the BMP pairs whole',
     tokens.length === 2 && tokens[0] === '𠮷野' && tokens[1] === '野家');
 }
+// Japanese mixes kanji and kana in one word, so the verbs must not be cut off.
+ok('a Japanese word that mixes kanji and kana stays whole',
+  tokenize('設計を行う').has('設計を行う')
+  && recommendCvReuse('ソフトウェア 設計を行う', 'ソフトウェア 設計を学ぶ').decision !== 'reuse');
 ok('Chinese stop words are removed inside a run', !tokenize('负责后端开发').has('负责'));
 ok('one changed character in a Chinese posting keeps the reuse recommendation',
   recommendCvReuse(ZH_POSTING, ZH_POSTING.replace('三年', '五年')).decision === 'reuse');
