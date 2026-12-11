@@ -207,8 +207,9 @@ function stripMarkup(content) {
  * @param {{cap?: number}} [options] - `cap`: maximum length of the result.
  *   No limit by default: the description filters (content_filter,
  *   visa_filter, country eligibility) read the end of a JD too, where visa
- *   and location wording usually sits, and scan.mjs keeps only a fingerprint
- *   of the text, never the text itself.
+ *   and location wording usually sits. Scan history keeps only a fingerprint
+ *   of the text; the HTTP cache stores the raw response body, before any
+ *   conversion.
  * @returns {string}
  */
 export function htmlToText(content, { cap = Infinity } = {}) {
