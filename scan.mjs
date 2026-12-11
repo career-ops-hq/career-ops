@@ -5678,7 +5678,13 @@ async function main() {
     // LinkedIn, Indeed and Glassdoor are not on that list, and their hits are
     // kept on purpose (tests/websearch-queries.test.mjs guards it).
     const aggregators = loadAggregatorDomains();
-    const websearchProvider = makeWebsearchProvider({ skipUrl: (url) => checkAggregatorRepost({ url }, aggregators), company: filterCompany });
+    const websearchProvider = makeWebsearchProvider({
+      skipUrl: (url) => checkAggregatorRepost({ url }, aggregators),
+      // Same match --company applies to tracked companies, legal suffixes included.
+      companyMatches: filterCompanyRaw == null ? null : (name) => name.toLowerCase().includes(filterCompany)
+        || normalizeCompany(name) === normalizeCompany(filterCompanyRaw)
+        || companiesMatchIgnoringCorporateForm(name, filterCompanyRaw, legalSuffixes),
+    });
     for (const t of searchQueryTargets(config)) {
       if (filterCompany && !t.name.toLowerCase().includes(filterCompany)) continue;
       targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _isWebsearch: true, _targetId: targets.length });
