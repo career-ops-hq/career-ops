@@ -27,13 +27,13 @@ const FEATURES_PATH = path.join(getCareerOpsRoot(), 'data', 'features.json');
 
 let weightsCache = null;
 function loadWeights() {
-  if (!weightsCache) weightsCache = readScoringWeights(getCareerOpsRoot());
+  if (!weightsCache) weightsCache = readScoringWeights();
   return weightsCache;
 }
 
 let rulesCache = null;
 function loadRules() {
-  if (!rulesCache) rulesCache = readScoringRules(getCareerOpsRoot());
+  if (!rulesCache) rulesCache = readScoringRules();
   return rulesCache;
 }
 
@@ -62,7 +62,7 @@ function classifySeniority(row, rules) {
 
 let profileCache = null;
 function loadProfile() {
-  if (!profileCache) profileCache = readProfileTarget(getCareerOpsRoot());
+  if (!profileCache) profileCache = readProfileTarget();
   return profileCache;
 }
 

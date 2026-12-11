@@ -21,7 +21,6 @@
 
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
 import { readScoringWeights } from './lib/scoring-profile.mjs';
 import { classifyComp, loadFeatures, rescoreAll } from './rescore.mjs';
 import { isPosted } from './lib/comp-fields.mjs';
@@ -159,7 +158,7 @@ function main() {
   }
 
   const minRaw = flagValue(args, '--min');
-  const minFit = minRaw !== undefined ? Number(minRaw) : readScoringWeights(getCareerOpsRoot()).apply_bar;
+  const minFit = minRaw !== undefined ? Number(minRaw) : readScoringWeights().apply_bar;
   if (!Number.isFinite(minFit)) fail(`--min value "${minRaw}" is not a valid number`);
 
   const topRaw = flagValue(args, '--top');
