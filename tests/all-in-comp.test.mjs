@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -141,4 +141,10 @@ test('--self-test passes', () => {
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /self-test OK/);
   });
+});
+
+test('the usage header single-quotes the dollar range so the shell keeps it', () => {
+  const src = readFileSync(SCRIPT, 'utf-8');
+  assert.ok(src.includes("--range '$168,000 - $210,000'"));
+  assert.ok(!src.includes('--range "$'));
 });

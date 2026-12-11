@@ -21,7 +21,7 @@
  * with an assumed value.
  *
  * Run: node all-in-comp.mjs --base 190000 --bonus 15 --match 4 --health 12000 --pto 15 --summary
- *      node all-in-comp.mjs --range "$168,000 - $210,000" --json
+ *      node all-in-comp.mjs --range '$168,000 - $210,000' --json
  */
 
 import { readFileSync } from 'node:fs';
