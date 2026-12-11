@@ -8,7 +8,8 @@
 // scan --verify wrote the live posting to scan-history as skipped_expired.
 // And genericDeadlinePassed cut the scan at the first "similar jobs", even
 // mid-sentence, so a posting that mentioned similar jobs before its own
-// "Application deadline: ..." kept a passed deadline from closing it.
+// "Application deadline: ..." kept a passed deadline from closing it. The
+// labelled read only applies where the page offers no apply control (#8339).
 //
 // Run:  node --test tests/liveness-channel-removal-prose-deadline.test.mjs
 
@@ -54,9 +55,13 @@ test('a related-jobs phrase in prose does not hide the posting deadline', () => 
     'Unlike similar jobs, this one closes soon.\nApplication deadline: 10 June 2020',
     'We also hire for similar jobs across teams.\nClosing date: 10 June 2020',
   ]) {
-    const v = classify(text);
+    // No apply control: the labelled date is the only evidence there is.
+    const v = classify(text, []);
     assert.equal(v.result, 'expired', text);
     assert.equal(v.code, 'deadline_passed', text);
+    // With a live Apply control the same date no longer closes the posting:
+    // the labelled read sits below the apply-control check (#8339).
+    assert.equal(classify(text).result, 'active', text);
   }
 });
 
