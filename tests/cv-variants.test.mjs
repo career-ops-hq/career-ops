@@ -448,6 +448,30 @@ test('a moved bullet whose number only loses its thousands comma is an attributi
   assert.equal(attributionProblems(variant, cv).length, 1);
 });
 
+test('a figure that moved to another outcome held by another employer is an attribution problem (#6792)', () => {
+  const pairs = [
+    ['Cut latency 30%', 'Reduced costs 30%', 'Cut costs 30%'],
+    ['Cut US latency 30%', 'Cut EU costs 30%', 'Cut US costs 30%'],
+    ['Improved test coverage 30%', 'Grew revenue 30%', 'Improved revenue 30%'],
+    ['Cut latency by 30% for US customers', 'Cut costs by 30%', 'Cut costs by 30% for US customers'],
+  ];
+  for (const [own, other, variant] of pairs) {
+    assert.deepEqual(attributionProblems(twoJobs(variant, other), twoJobs(own, other)).map((p) => p.type), ['attribution'], variant);
+  }
+});
+
+test('a figure that keeps its own outcome words, or is a metric change, is not an attribution problem (#6792)', () => {
+  const cv = twoJobs('Cut latency 30% for US customers', 'Cut costs 30%');
+  for (const variant of ['Cut latency 30%', 'Reduced latency by 30%']) {
+    assert.deepEqual(attributionProblems(twoJobs(variant, 'Cut costs 30%'), cv), [], variant);
+  }
+  const both = twoJobs('Cut US latency 30% and EU costs 30%', 'Built APIs in Python');
+  assert.deepEqual(attributionProblems(twoJobs('Cut EU costs 30%', 'Built APIs in Python'), both), []);
+  assert.deepEqual(attributionProblems(twoJobs('Cut US costs 30%', 'Built APIs in Python'), both).map((p) => p.type), ['metric']);
+  // Another job holds "costs" but with 12%, not the variant's 30%: no figure is shared.
+  assert.deepEqual(attributionProblems(twoJobs('Cut costs 30%', 'Reduced costs 12%'), twoJobs('Cut latency 30%', 'Reduced costs 12%')), []);
+});
+
 test('concurrent roles with the same company and dates are not attribution problems (#6792)', () => {
   const cv = `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- Led the platform team through two cloud migrations\n\n### Acme Corp -- Sydney\n\n**Board Advisor**\n2020-2024\n\n- Advised the board on cloud strategy and annual spend\n`;
   assert.deepEqual(attributionProblems(cv, cv), []);
