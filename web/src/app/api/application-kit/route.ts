@@ -24,6 +24,7 @@ import {
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
+import { kitCliArgs } from "@/lib/application-kit-cli-args.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -491,7 +492,7 @@ ${formQuestions || "No questions supplied."}`;
 
   let stdout: string;
   try {
-    const result = await runCli(resolved.binPath, prompt, (text) => resolved.spec.args(text), root, resolved.spec.id);
+    const result = await runCli(resolved.binPath, prompt, (text) => kitCliArgs(resolved.spec, text), root, resolved.spec.id);
     stdout = result.stdout;
   } catch (error: any) {
     return Response.json({ error: error?.message || "Generation failed" }, { status: 500 });

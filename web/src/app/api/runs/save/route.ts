@@ -4,6 +4,7 @@ import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { readJsonObject } from "@/lib/json-body";
 import { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
+import { boundedOutput, oneLine } from "@/lib/run-log-format.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,10 +22,15 @@ type Body = {
   output?: string;
 };
 
+// The client sends at most the last 8,000 characters of a run's output; the
+// cap (with the output cap in run-log-format.mjs) only bounds what an
+// arbitrary local request can make this route hold and write.
+const MAX_BODY_BYTES = 1024 * 1024;
+
 // Persist a finished worker's log as markdown under a web-managed dir so the CLI
 // assistant can read past runs ("what did we find on that Anthropic role?").
 export async function POST(req: Request) {
-  const b = await readJsonObject<Body>(req);
+  const b = await readJsonObject<Body>(req, { maxBytes: MAX_BODY_BYTES });
   if (!b) return NextResponse.json({ error: "bad json" }, { status: 400 });
   const safeId = String(b.id ?? "").replace(/[^a-z0-9_-]/gi, "");
   if (!safeId) return NextResponse.json({ error: "id required" }, { status: 400 });
@@ -42,13 +48,17 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "mkdir failed" }, { status: 500 });
   }
-  const steps = (Array.isArray(b.steps) ? b.steps : []).map((s) => `- ${s.kind === "tool" ? `🔧 ${s.label}` : s.label}`).join("\n");
-  const verdict = b.result?.score != null ? `${b.result.score}/5 — ${b.result.summary || ""}` : "—";
-  const md = `# Web run · ${b.title || b.id}
+  // A step that is not an object has no kind or label to write: skip it.
+  const steps = (Array.isArray(b.steps) ? b.steps : [])
+    .filter((s): s is { kind: string; label: string } => s !== null && typeof s === "object" && !Array.isArray(s))
+    .map((s) => `- ${s.kind === "tool" ? "🔧 " : ""}${oneLine(s.label)}`)
+    .join("\n");
+  const verdict = b.result?.score != null ? `${oneLine(b.result.score)}/5 — ${oneLine(b.result.summary)}` : "—";
+  const md = `# Web run · ${oneLine(b.title) || safeId}
 
-- id: ${b.id}
-- page: ${b.page || "-"}
-- input: ${b.input || "-"}
+- id: ${safeId}
+- page: ${oneLine(b.page) || "-"}
+- input: ${oneLine(b.input) || "-"}
 ${b.status ? `- status: ${b.status}\n` : ""}- verdict: ${verdict}
 ${gate ? `
 ## Evaluation stop
@@ -62,7 +72,7 @@ ${gate.message.trim()}
 ${steps}
 
 ## Output
-${b.output || ""}
+${boundedOutput(b.output)}
 `;
   try {
     fs.writeFileSync(path.join(dir, `${safeId}.md`), md);

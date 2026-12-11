@@ -47,14 +47,15 @@ export function evaluateRunOutcome({ envelope, noOutputMessage, sawError, cleanE
     if (stopped) return { ok: false, gated: true, ...stopped };
   }
   // A clean exit with no envelope at all is the agent's own decision (e.g. it
-  // could not read the posting): say so instead of asking for a re-run. A
-  // malformed envelope (unclosed, duplicated, missing sections) is not a
-  // decision and keeps the re-run advice.
+  // could not read the posting): say so and point at what the job page shows,
+  // instead of asking for a plain re-run. A malformed envelope (unclosed,
+  // duplicated, missing sections) is not a decision and keeps the re-run advice.
+  // The message names no internal markers: the envelope error is not screen text.
   if (envelope?.ok === false && cleanExit && !sawError
       && envelope.error === "The agent emitted no <<report-md>> envelope, so there is no report to save.") {
     return {
       ok: false,
-      message: `This evaluation didn't produce a report, so it isn't in your tracker. Check the run log for what the agent saw. Re-running won't help if it could not read the posting. (${envelope.error})`,
+      message: "This evaluation didn't produce a report, so it isn't in your tracker. To see why, read the steps listed above and the Output section below. If the agent could not read the posting, paste the job text or give the employer's link, then run it again. Running it unchanged will most likely stop the same way.",
     };
   }
   if (envelope?.ok !== true || !cleanExit || sawError) {

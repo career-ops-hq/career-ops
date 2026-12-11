@@ -9,7 +9,8 @@ import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
-import { cvUploadError, MAX_CV_SOURCE_CHARS } from "@/lib/cv/upload.mjs";
+import { cvUploadError, MAX_CV_SOURCE_CHARS, MAX_CV_UPLOAD_BYTES } from "@/lib/cv/upload.mjs";
+import { readBytesUpTo } from "@/lib/json-body";
 import { pdfText } from "@/lib/cv/pdf-text.mjs";
 import { cvOutputReader } from "@/lib/cv/ingest-output.mjs";
 
@@ -71,6 +72,15 @@ ${source}`;
 const TEXT_SRC = (t: string) => `SOURCE (the user's CV text or LaTeX source — convert it):\n"""\n${t}\n"""`;
 const FILE_SRC = (p: string) => `SOURCE: the user's CV is the file at this local path — READ it with your file/Read tool, then convert it:\n${p}`;
 
+// The body is read with a cap, so an oversized request is never held in full.
+// JSON text: MAX_CV_SOURCE_CHARS characters at up to six bytes each once
+// JSON-escaped, plus the CLI id. Upload: the 10 MB file rule plus room for the
+// multipart boundaries and the cliId field.
+const MAX_JSON_BODY_BYTES = 6 * MAX_CV_SOURCE_CHARS + 64 * 1024;
+const MAX_UPLOAD_BODY_BYTES = MAX_CV_UPLOAD_BYTES + 64 * 1024;
+const TOO_MUCH_TEXT = "That CV contains too much text. Upload a shorter CV.";
+const uploadTooLarge = () => Response.json({ error: "That file is too large. Choose a CV under 10 MB." }, { status: 413 });
+
 export async function POST(req: Request) {
   const ctype = req.headers.get("content-type") || "";
   let cliId = "";
@@ -80,14 +90,22 @@ export async function POST(req: Request) {
 
   try {
     if (ctype.includes("application/json")) {
-      const body = (await req.json()) as { text?: string; cliId?: string };
+      // Counted as it arrives: a body past the cap cannot hold an acceptable CV.
+      const raw = await readBytesUpTo(req, MAX_JSON_BODY_BYTES);
+      if (raw === null) return Response.json({ error: TOO_MUCH_TEXT }, { status: 413 });
+      const body = JSON.parse(new TextDecoder().decode(raw)) as { text?: string; cliId?: string };
       cliId = body.cliId || "";
       const text = (body.text || "").trim();
       if (!text) return Response.json({ error: "empty cv text" }, { status: 400 });
-      if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: "That CV contains too much text. Upload a shorter CV." }, { status: 413 });
+      if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: TOO_MUCH_TEXT }, { status: 413 });
       promptSource = TEXT_SRC(text);
     } else if (ctype.includes("multipart/form-data")) {
-      const form = await req.formData();
+      // Counted as it arrives and dropped past the 10 MB rule, as /api/jd/extract does.
+      const declared = Number(req.headers.get("content-length"));
+      if (Number.isFinite(declared) && declared > MAX_UPLOAD_BODY_BYTES) return uploadTooLarge();
+      const raw = await readBytesUpTo(req, MAX_UPLOAD_BODY_BYTES);
+      if (raw === null) return uploadTooLarge();
+      const form = await new Response(raw as BodyInit, { headers: { "content-type": ctype } }).formData();
       cliId = String(form.get("cliId") || "");
       const file = form.get("file");
       if (!(file instanceof File)) return Response.json({ error: "no file" }, { status: 400 });
@@ -103,7 +121,7 @@ export async function POST(req: Request) {
           const bytes = await file.arrayBuffer();
           const text = /\.pdf$/i.test(file.name) ? await pdfText(bytes) : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
           if (!text.trim() || text.includes("\0")) return Response.json({ error: "That file contains no readable CV text." }, { status: 400 });
-          if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: "That CV contains too much text. Upload a shorter CV." }, { status: 413 });
+          if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: TOO_MUCH_TEXT }, { status: 413 });
           promptSource = TEXT_SRC(text);
         } catch (error) {
           return Response.json({ error: error instanceof Error ? error.message : "Couldn't read that CV file." }, { status: 400 });

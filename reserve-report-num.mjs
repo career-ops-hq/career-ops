@@ -22,8 +22,8 @@
  */
 
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-  statSync, unlinkSync, writeFileSync,
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
+  openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
@@ -260,18 +260,37 @@ function claimSlot(reportsDir, num, occupied, token) {
   }
 }
 
+const UNSAFE_SENTINEL = Symbol('unsafe-sentinel');
+
 function readSentinelOwner(sentinel) {
+  let fd;
   try {
-    return JSON.parse(readFileSync(sentinel, 'utf-8'));
-  } catch {
+    const st = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!st) return null;
+    if (st.isSymbolicLink() || !st.isFile()) return UNSAFE_SENTINEL;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    fd = openSync(sentinel, flags);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.size > 65536) return UNSAFE_SENTINEL;
+    return JSON.parse(readFileSync(fd, 'utf-8'));
+  } catch (err) {
+    if (err?.code === 'ELOOP') return UNSAFE_SENTINEL;
     return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
   }
 }
 
 function releaseSlot(reportsDir, num, { token, force = false } = {}) {
   const sentinel = sentinelPath(reportsDir, num);
   try {
-    if (!force && readSentinelOwner(sentinel)?.token !== token) return false;
+    const owner = readSentinelOwner(sentinel);
+    if (owner === UNSAFE_SENTINEL) return false;
+    if (!force && owner?.token !== token) return false;
+    const unlinkStat = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) return false;
     unlinkSync(sentinel);
     return true;
   } catch (err) {
@@ -408,9 +427,13 @@ export async function gcStaleReportReservations(options = {}) {
       if (!/^\d+-RESERVED\.md$/.test(name)) continue;
       const fullPath = join(reportsDir, name);
       try {
-        if (now - statSync(fullPath).mtimeMs > maxAgeMs) {
+        const st = lstatSync(fullPath, { throwIfNoEntry: false });
+        if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+        if (now - st.mtimeMs > maxAgeMs) {
           const owner = readSentinelOwner(fullPath);
-          if (owner?.pid && processIsAlive(owner.pid)) continue;
+          if (owner === UNSAFE_SENTINEL || (owner?.pid && processIsAlive(owner.pid))) continue;
+          const unlinkStat = lstatSync(fullPath, { throwIfNoEntry: false });
+          if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) continue;
           unlinkSync(fullPath);
           removed++;
           process.stderr.write(`reserve-report-num: GC stale sentinel ${name}\n`);
@@ -433,20 +456,19 @@ async function runCli() {
   const [cmd, arg] = args;
   const options = {};
 
-  if (cmd === '--help' || cmd === '-h') {
-    process.stdout.write(USAGE_LINES.join('\n'));
-    return 0;
-  }
-
-  // Each command takes a fixed number of arguments. Anything else (an unknown
-  // word, `--count=3`, a stray extra argument) would fall through to the
-  // reserve-1 path and claim a number the caller did not ask for.
-  const argCounts = new Map([['--count', 2], ['--release', 2], ['--gc', 1]]);
+  // Each command takes a fixed number of arguments, including --help / -h so
+  // `--help --bogus` fails fast rather than printing usage with exit 0.
+  const argCounts = new Map([['--count', 2], ['--release', 2], ['--gc', 1], ['--help', 1], ['-h', 1]]);
   const allowed = cmd === undefined ? 0 : argCounts.get(cmd);
   const offending = allowed === undefined ? cmd : args[allowed];
   if (offending !== undefined) {
     process.stderr.write(`reserve-report-num: unrecognized argument: ${offending}\n${USAGE_LINES.join('\n')}`);
     return 1;
+  }
+
+  if (cmd === '--help' || cmd === '-h') {
+    process.stdout.write(USAGE_LINES.join('\n'));
+    return 0;
   }
 
   if (cmd === '--release') {

@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { buildConversationContext } from "@/lib/assistant-history.mjs";
+import { buildConversationContext, MAX_CHAT_BYTES } from "@/lib/assistant-history.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
@@ -42,8 +42,12 @@ export const maxDuration = 120;
 
 type Msg = { role: "user" | "assistant"; content: string };
 
+// A request carries the whole saved conversation (up to MAX_CHAT_BYTES) plus
+// the new message and the page context: more than the 1 MiB default.
+const MAX_BODY_BYTES = 4 * MAX_CHAT_BYTES;
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ message?: string; cliId?: string; history?: Msg[]; pageContext?: string }>(req);
+  const body = await readJsonObject<{ message?: string; cliId?: string; history?: Msg[]; pageContext?: string }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
   const { message, cliId: requestedCliId, pageContext } = body;
   if (!message || !requestedCliId) {
