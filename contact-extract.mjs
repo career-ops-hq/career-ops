@@ -103,11 +103,14 @@ const USAGE = `Usage:
  */
 export function parseFromHeader(from) {
   if (!from || !from.trim()) return { name: '', email: null };
-  const angleMatch = from.match(/^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/);
+  // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
+  const quoted = from.match(/^\s*"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>\s*$/);
+  const angleMatch = quoted ?? from.match(/^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/);
   if (angleMatch) {
+    const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
     const email = angleMatch[2].trim();
     return {
-      name: angleMatch[1].trim(),
+      name: name.trim(),
       email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
     };
   }
