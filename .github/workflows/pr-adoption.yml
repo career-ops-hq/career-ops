@@ -31,7 +31,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const LADDER = ['adoption/track', 'adoption/pinged', 'adoption/warned', 'adoption/ready'];
+            const LADDER = ['adoption/track', 'adoption/pinged', 'adoption/warned', 'adoption/ready', 'adoption/notice'];
 
             // Every open PR carrying any ladder label (the labels filter is an AND, so one query per label).
             let failures = 0;
