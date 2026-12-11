@@ -110,12 +110,15 @@ function resolveLocation(categories, workplaceType) {
 
 /**
  * The text the description filters (content_filter, its by_title_keyword
- * gates, visa_filter) match against: the same three parts browser-extract's
+ * gates, visa_filter) match against: the same four parts browser-extract's
  * normalizeLeverJob() builds a JD from, in page order. `descriptionPlain` alone
- * is the intro only; the requirements live in `lists` and the trailing copy in
- * `additionalPlain`, both already in this board-wide payload. Lever can leave
- * a plain-text field empty while still providing its HTML counterpart
- * (`description` for the intro, `additional` for the closing copy).
+ * is the intro only; the requirements live in `lists`, the pay section in
+ * `salaryDescriptionPlain` and the trailing copy in `additionalPlain`, all
+ * already in this board-wide payload. The pay section is free text: most
+ * boards put a pay range or a pay-transparency note there, but some put the
+ * whole responsibilities and requirements block in it. Lever can leave a
+ * plain-text field empty while still providing its HTML counterpart
+ * (`description`, `salaryDescription`, `additional`).
  *
  * Exported for tests.
  *
@@ -128,8 +131,9 @@ export function leverDescription(j) {
   const lists = Array.isArray(j?.lists)
     ? j.lists.map((/** @type {any} */ l) => [str(l?.text), htmlToText(l?.content)].filter(Boolean).join('\n'))
     : [];
+  const pay = str(j?.salaryDescriptionPlain) || htmlToText(j?.salaryDescription);
   const closing = str(j?.additionalPlain) || htmlToText(j?.additional);
-  return [intro, ...lists, closing].filter(Boolean).join('\n\n');
+  return [intro, ...lists, pay, closing].filter(Boolean).join('\n\n');
 }
 
 // Annualization multipliers for Lever's salaryRange.interval values
