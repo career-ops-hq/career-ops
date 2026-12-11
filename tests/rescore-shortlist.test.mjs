@@ -71,6 +71,19 @@ test('buildRow: pay that is not posted stays null, never estimated', () => {
   assert.equal(row.salary_posted, false);
 });
 
+test('buildRow: a posted advertised_comp outranks a stale none marker', () => {
+  const stale = report([
+    'company: Northwind Labs', 'role: Staff Platform Engineer', 'score: 3.8',
+    'advertised_comp: "$180,000 - $220,000 per year"', 'comp_source: none',
+  ]);
+  const row = buildRow('/x/reports/009-northwind.md', stale, { profile: PROFILE, rules: resolveRules(undefined) });
+  assert.equal(row.comp_low, 180000);
+  assert.equal(row.comp_high, 220000);
+  assert.equal(row.comp_source, 'jd_stated');
+  const unposted = buildRow('/x/reports/010-contoso.md', UNPOSTED, { profile: PROFILE, rules: resolveRules(undefined) });
+  assert.equal(unposted.comp_high, null);
+});
+
 test('buildRow: a report with no Machine Summary is skipped', () => {
   const row = buildRow('/x/reports/009-x.md', '# Evaluation\n\nNo summary here.\n', { profile: PROFILE, rules: resolveRules(undefined) });
   assert.equal(row.skipped, true);
