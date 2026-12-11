@@ -396,6 +396,24 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
+> IteraCompute (`https://api.iteracompute.com/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `deepseek/deepseek-v4.1-flash-1017` or `anthropic/claude-sonnet-5-5`. Live vendor-prefixed model ids are listed at `https://iteracompute.com/models/` (and `https://api.iteracompute.com/v1/models`):
+> ```bash
+> OPENAI_BASE_URL=https://api.iteracompute.com/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash-1017 \
+> OPENAI_API_KEY=your_iteracompute_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. IteraCompute forwards each request to the model's upstream provider, and request-content handling is described at `https://iteracompute.com/privacy.html`.
+>
+> Lunomi (`https://api.lunomi.io/v1`) is another OpenAI-compatible endpoint, serving 1M-context open-weight FP8 models (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, and `qwen4-35b-a3b-uncensored-nothink`) with automatic prefix caching. Models and prices are listed at `https://lunomi.io/pricing`:
+> ```bash
+> OPENAI_BASE_URL=https://api.lunomi.io/v1 \
+> OPENAI_MODEL=deepseek-v4.1-flash-uncensored-nothink \
+> OPENAI_API_KEY=your_lunomi_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How Lunomi handles request content is described at `https://lunomi.io/privacy`.
+>
 > Atlara (`https://api.atlara.ai/v1`) is an OpenAI-compatible endpoint: one key serves open models such as DeepSeek and Qwen alongside Claude, GPT and Gemini. `GET /v1/models` with your key lists the model ids; docs are at `https://cloud.atlara.ai/docs`:
 > ```bash
 > OPENAI_BASE_URL=https://api.atlara.ai/v1 \
