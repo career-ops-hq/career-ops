@@ -470,6 +470,18 @@ try {
     assert.strictEqual(drift('Dirigé la migration du système de facturation avec le prestataire', source)[0]?.blocking, true);
   });
 
+  ok('"par" + a manner phrase is not a passive agent: the active predicate is still read', () => {
+    const source = 'Utilisé Kafka pour les équipes du service de paiement.';
+    for (const manner of ['par étapes', 'par itérations', 'par la suite', 'par ailleurs', 'par exemple', 'par défaut']) {
+      const found = drift(`Développé ${manner} un service de paiement avec Kafka pour les équipes`, source);
+      assert.deepStrictEqual(found.map(claim => [claim.added, claim.blocking]), [[['developpe'], true]], manner);
+    }
+    // An agent after "par" still removes the predicate: a determiner, a name, a plural.
+    for (const agent of ['par le prestataire', 'par Acme', 'par des consultants', "par l'équipe"]) {
+      assert.deepStrictEqual(drift(`Développé ${agent} un service de paiement avec Kafka pour les équipes`, source), [], agent);
+    }
+  });
+
   ok('an allow_swaps entry that holds a function word matches a source that says it', () => {
     const source = 'Utilisé l’outil Kafka pour le traitement des événements dans le service de paiement.';
     const target = list('Supervisé le traitement des événements Kafka dans le service de paiement');
