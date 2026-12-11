@@ -45,7 +45,7 @@ import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity }
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, stripNationalAssociation } from './tracker-utils.mjs';
+import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
 import { inviteEvidence } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
@@ -223,7 +223,7 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
 
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
-  const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(String(name ?? '').normalize('NFKC').trim());
+  const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(foldLatin1Accents(name));
   // Folding "The" off "The (US)" leaves only a parenthetical, which the strip
   // below empties; keep the original so a bare "The" keeps a non-empty key.
   const pre = (folded.replace(/\([^)]*\)/g, '').trim() ? folded : String(name ?? ''))

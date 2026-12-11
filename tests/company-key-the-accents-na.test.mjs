@@ -116,3 +116,8 @@ test('The plus only a Latin legal form keeps the bare The key', () => {
   assert.equal(normalizeCompanyName('The Co'), 'the');
   assert.equal(normalizeCompanyName('The Acme Inc.'), 'acme');
 });
+
+test('an accented article folds like a plain one before the bare-The fallback', () => {
+  assert.equal(normalizeCompanyName('Thé Inc.'), normalizeCompanyName('The Inc.'));
+  assert.equal(normalizeCompanyName('Thé Inc.'), 'the');
+});

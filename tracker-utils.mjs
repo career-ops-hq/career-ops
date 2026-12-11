@@ -255,6 +255,17 @@ export function stripNationalAssociation(name) {
   return String(name ?? '').replace(NATIONAL_ASSOCIATION_RE, '');
 }
 
+/** NFKC plus Latin-1 accent folding, trimmed; the first step of foldCompanyText(). */
+export function foldLatin1Accents(name) {
+  return String(name ?? '')
+    .normalize('NFKC')
+    .replace(/[\u00C0-\u00FF]/g, (ch) => {
+      const base = ch.normalize('NFD');
+      return base.length > 1 ? base[0] : ch;
+    })
+    .trim();
+}
+
 /**
  * The three spellings of one employer that case and punctuation folding miss:
  * a leading "The", a Latin-1 accent ("Café"), and a trailing "N.A." after bank
@@ -265,13 +276,7 @@ export function stripNationalAssociation(name) {
  * @returns {string}
  */
 export function foldCompanyText(name) {
-  return String(name ?? '')
-    .normalize('NFKC')
-    .replace(/[\u00C0-\u00FF]/g, (ch) => {
-      const base = ch.normalize('NFD');
-      return base.length > 1 ? base[0] : ch;
-    })
-    .trim()
+  return foldLatin1Accents(name)
     .replace(NATIONAL_ASSOCIATION_RE, '')
     .replace(/^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu, '');
 }
