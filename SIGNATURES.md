@@ -245,3 +245,4 @@ public commit with a stated reason.
 - @vchance | Von Chance | 2026-12-11 | "Definitely getting more engagement using this tool. Now if it can get me an offer..." | id:25701533 | src:https://github.com/career-ops-hq/career-ops/discussions/8714 | n:197
 - @Lucidd2k | 2026-12-11 | "Finding Jobs become more easier" | id:113582895 | src:https://github.com/career-ops-hq/career-ops/discussions/8717 | n:198
 - @davelin18yufan | Dave Lin | 2026-12-11 | "Landing a job is rough af right now." | id:113662980 | src:https://github.com/career-ops-hq/career-ops/discussions/8724 | n:199
+- @Aniruth-raman | Aniruth | 2026-12-11 | "Respect everyone's time. Make hiring simple and provide meaningful feedback to candidates" | id:22245222 | src:https://github.com/career-ops-hq/career-ops/discussions/8729 | n:200
