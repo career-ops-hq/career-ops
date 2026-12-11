@@ -66,9 +66,10 @@ employers/
 Every release carries the registry to existing installs: the updater copies
 `boards/`, `contributions/` (the manifests, with the attribution some sources
 require), `LICENSE` and `THIRD_PARTY_NOTICES.md`. `inbox/` stays in this
-repository. An install uses its copy only to compare (see
-[Boards your install knows](#boards-your-install-knows)); the scanner does not
-read boards from it. CI warns when `boards/` passes 25 MB, so a maintainer can
+repository. An install uses its copy to compare (see
+[Boards your install knows](#boards-your-install-knows)) and to pick boards
+into `portals.yml` (see [Picking boards](#picking-boards)); the scanner does
+not read boards from it. CI warns when `boards/` passes 25 MB, so a maintainer can
 look at how the data is stored; past that size the release could carry only the
 sorted `careers_url` keys, or a compressed copy.
 
@@ -98,6 +99,27 @@ set aside with their reason.
 What it would share is the board address only (`careers_url`), never a
 posting, a title, your tracker or which file it came from. `--out <file>`
 writes that list, one URL per line; the script itself sends nothing.
+
+## Picking boards
+
+```
+node employers-pick.mjs --name telefonica
+node employers-pick.mjs --name telefonica --write
+```
+
+adds boards from the registry to your `portals.yml`, where the scanner reads
+them as any other `tracked_companies` entry. It uses no network and no AI.
+Choose with names, `--name`, `--website`, `--country` or `--ats`; at least one
+is needed, and several must all match. Without `--write` it only shows what it
+would add. With `--write` it keeps a copy of the file next to it
+(`portals.yml.bak-<time>`) and adds the entries at the end of
+`tracked_companies`, leaving the rest of the file as it was.
+
+It never picks a retired row, nor a board on a system whose terms of use
+prohibit automated extraction (Rippling today). A board `portals.yml` already
+has, by name or by board, is skipped. It adds at most 25 boards a run
+(`--max`, up to 100): when more would be added, `--write` adds none and asks
+for a narrower filter.
 
 ## Contributing boards
 
