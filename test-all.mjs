@@ -5364,6 +5364,9 @@ if (
 console.log('\n9. Local parser contract');
 
 const scanScript = readFile('scan.mjs');
+// The do-not-apply list's two names and the two flag spellings live in one
+// helper since #8638, so the wiring guards below follow the call there.
+const blocklistPathScript = readFile('lib/blocklist-path.mjs');
 if (
   scanScript.includes('typeof entry.name !== \'string\'') &&
   scanScript.includes('entry.name.trim()') &&
@@ -5712,7 +5715,9 @@ try {
 // Blacklist wiring: skips are counted and reported (never silent), persisted to
 // scan-runs.tsv by header name, and --include-blacklisted bypasses the filter.
 if (
-  scanScript.includes("args.includes('--include-blacklisted')") &&
+  (scanScript.includes("args.includes('--include-blacklisted')") || scanScript.includes('includeBlocklisted(args)')) &&
+  blocklistPathScript.includes("'--include-blacklisted'") &&
+  blocklistPathScript.includes("'--include-blocklisted'") &&
   scanScript.includes('findBlacklistEntry(blacklist') &&
   scanScript.includes('totalFilteredBlacklist') &&
   scanScript.includes('skipped (blacklist)') &&
@@ -5730,14 +5735,17 @@ if (
   const ofertaGate = readFile('modes/oferta.md');
   const autoGate = readFile('modes/auto-pipeline.md');
   const applyGate = readFile('modes/apply.md');
+  // Both names since #8638: a gate that names only the legacy file does not run
+  // for a user who renamed the list, which is the gap this guard exists for.
+  const gateNames = (src) => src.includes('data/blacklist.md') && src.includes('data/blocklist.md');
   if (
-    ofertaGate.includes('## Blacklist gate') && ofertaGate.includes('data/blacklist.md') &&
-    autoGate.includes('Blacklist gate') && autoGate.includes('data/blacklist.md') &&
-    applyGate.includes('Blacklist check') && applyGate.includes('data/blacklist.md')
+    ofertaGate.includes('## Blacklist gate') && gateNames(ofertaGate) &&
+    autoGate.includes('Blacklist gate') && gateNames(autoGate) &&
+    applyGate.includes('Blacklist check') && gateNames(applyGate)
   ) {
-    pass('modes gate on data/blacklist.md before evaluation and form filling (#1742)');
+    pass('modes gate on the do-not-apply list (blocklist.md or blacklist.md) before evaluation and form filling (#1742, #8638)');
   } else {
-    fail('modes missing the data/blacklist.md gate (oferta/auto-pipeline/apply)');
+    fail('modes missing the do-not-apply list gate (oferta/auto-pipeline/apply), or naming only one of its files');
   }
 }
 
@@ -19839,7 +19847,7 @@ try {
     fail('followup mode missing the rejection-latency.mjs check step');
   }
 
-  if (/Never write to `data\/blacklist\.md`/.test(followupModeDoc)) {
+  if (/Never write to the do-not-apply list \(`data\/blocklist\.md` or `data\/blacklist\.md`\)/.test(followupModeDoc)) {
     pass('followup mode restates the suggestion-only blacklist guarantee (#1742)');
   } else {
     fail('followup mode missing the never-write blacklist guarantee for latency flags');

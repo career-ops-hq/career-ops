@@ -51,7 +51,7 @@
  *   node scan-ats-full.mjs --limit 200          # max companies per ATS (default: all)
  *   node scan-ats-full.mjs --dry-run            # preview without writing files
  *   node scan-ats-full.mjs --liveness           # Playwright-verify matches before writing
- *   node scan-ats-full.mjs --include-blacklisted # audit: let data/blacklist.md matches through, annotated
+ *   node scan-ats-full.mjs --include-blacklisted # audit: let the do-not-apply list's matches through (annotated; --include-blocklisted works too)
  *   node scan-ats-full.mjs --verbose            # log per-board fetch failures
  *   node scan-ats-full.mjs --md-out <dir>       # also write a dated markdown digest to <dir>
  *   node scan-ats-full.mjs --resume             # continue an interrupted sweep from its checkpoint
@@ -65,6 +65,7 @@ import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
 import path from 'path';
+import { includeBlocklisted } from './lib/blocklist-path.mjs';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
@@ -739,7 +740,7 @@ export const SOURCES = {
 
 const KNOWN_FLAGS = [
   '--since', '--limit', '--ats', '--vendors', '--skip-vendors', '--seeds', '--history-seeds', '--probe-unknown-hosts', '--dry-run', '--liveness',
-  '--verbose', '--md-out', '--json', '--include-undated', '--include-blacklisted',
+  '--verbose', '--md-out', '--json', '--include-undated', '--include-blacklisted', '--include-blocklisted',
   '--shuffle', '--resume', '--resume-if-compatible', '--help', '-h',
 ];
 
@@ -759,7 +760,7 @@ const USAGE = `Usage:
   node scan-ats-full.mjs --limit 200          # max companies per ATS (default: all)
   node scan-ats-full.mjs --dry-run            # preview without writing files
   node scan-ats-full.mjs --liveness           # Playwright-verify matches before writing
-  node scan-ats-full.mjs --include-blacklisted # audit: let data/blacklist.md matches through, annotated
+  node scan-ats-full.mjs --include-blacklisted # audit: let the do-not-apply list's matches through (annotated; --include-blocklisted works too)
   node scan-ats-full.mjs --verbose            # log per-board fetch failures
   node scan-ats-full.mjs --md-out <dir>       # also write a dated markdown digest to <dir>
   node scan-ats-full.mjs --resume             # continue an interrupted sweep from its checkpoint
@@ -918,7 +919,7 @@ export function parseArgs(argv) {
     mdOut: valueOf('--md-out'),
     json: args.includes('--json'),
     includeUndated: args.includes('--include-undated'),
-    includeBlacklisted: args.includes('--include-blacklisted'),
+    includeBlacklisted: includeBlocklisted(args),
     shuffle: args.includes('--shuffle'),
     resume: args.includes('--resume'),
     resumeIfCompatible: args.includes('--resume-if-compatible'),

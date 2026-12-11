@@ -33,7 +33,7 @@
 
 import { readFileSync, existsSync, writeFileSync, rmSync } from 'fs';
 import { randomUUID } from 'crypto';
-import { dirname, join, resolve } from 'path';
+import { dirname, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { renameSyncWithRetry } from './tracker-utils.mjs';
@@ -57,11 +57,14 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
+import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
-const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
+// data/blocklist.md when the user has renamed the list, data/blacklist.md
+// otherwise, and CAREER_OPS_BLOCKLIST / CAREER_OPS_BLACKLIST when set (#8638).
+const BLACKLIST_PATH = resolveBlocklistPath(DATA_ROOT);
 
 // Safe charset for a slug that will be interpolated into an ATS URL. Consistent
 // with the SLUG_RE guard in scan-ats-full.mjs and seeds/vc-portfolios.mjs — a
@@ -938,6 +941,19 @@ export async function runDiscovery(companies, { vendors = VENDOR_ORDER, ctx, con
 
 // ── Summary output ────────────────────────────────────────────────────
 
+/**
+ * How the report names the do-not-apply list: the file this run read, relative
+ * to the data root when it lives there. Naming `data/blacklist.md` after a user
+ * renamed the list points them at a file that does not exist (#8638 review).
+ *
+ * @param {string} file resolved list path
+ * @param {string} [dataRoot]
+ * @returns {string}
+ */
+export function blocklistLabel(file, dataRoot = DATA_ROOT) {
+  return file.startsWith(dataRoot + sep) ? relative(dataRoot, file) : file;
+}
+
 function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
   console.log(`\n${'='.repeat(78)}`);
   console.log('  ATS Discovery — career-ops');
@@ -965,7 +981,7 @@ function printSummary({ resolved, unresolved, duplicates, blacklisted = [] }) {
   }
 
   if (blacklisted.length) {
-    console.log('  Skipped — on data/blacklist.md (never added):');
+    console.log(`  Skipped — on ${blocklistLabel(BLACKLIST_PATH)} (never added):`);
     for (const b of blacklisted) {
       console.log(`    - ${b.name} (matched "${b.entry}")${b.reason ? `: ${b.reason}` : ''}`);
     }
