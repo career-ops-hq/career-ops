@@ -423,6 +423,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How Atlara handles request content is described at `https://atlara.ai/privacy`.
 >
+> airub (`https://api.airub.ru/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `gpt-5.4-mini` or `claude-sonnet-5-5`. Model ids are listed at `https://airub.ru/models` (in Russian) and at `https://api.airub.ru/v1/models` (needs a key):
+> ```bash
+> OPENAI_BASE_URL=https://api.airub.ru/v1 \
+> OPENAI_MODEL=gpt-5.4-mini \
+> OPENAI_API_KEY=your_airub_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Request-content handling is described at `https://airub.ru/privacy` (in Russian).
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
