@@ -213,6 +213,43 @@ try {
     assert.strictEqual(numbered.verdict, 'block');
   });
 
+  ok('a bold or italic label alone on its line, or a hard break, keeps "Chez Acme" a sentence start', () => {
+    const src = join(work, 'fr-label.md');
+    writeFileSync(src, '- Chez Acme, participé à la migration pour le client.');
+    for (const target of [
+      '**Expérience**\nChez Acme, dirigé la migration pour le client.',
+      '__Expérience__\nChez Acme, dirigé la migration pour le client.',
+      '*Expérience*\nChez Acme, dirigé la migration pour le client.',
+      'Travaillé sur la migration.  \nChez Acme, dirigé la migration pour le client.',
+      'Travaillé sur la migration.\\\nChez Acme, dirigé la migration pour le client.',
+    ]) {
+      const result = check(target, src);
+      assert.strictEqual(result.coverage, null, target);
+      assert.strictEqual(result.verdict, 'block', target);
+      assert.strictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1, target);
+    }
+  });
+
+  ok('a real continuation line stays joined: a wrapped name is not French evidence, under a label or inline emphasis too', () => {
+    const enSrc3 = join(work, 'en-soft-wrap-2.md');
+    writeFileSync(enSrc3, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
+    // A pair of soft wraps, and the same pair under a bold label: the label is a boundary, the wraps are not.
+    for (const target of [
+      '- Led migrations in\nDes Moines, working with\nChez Panisse.',
+      '**Experience**\n- Led migrations in\nDes Moines, working with\nChez Panisse.',
+    ]) {
+      const result = check(target, enSrc3);
+      assert.strictEqual(result.coverage, null, target);
+      assert.strictEqual(result.verdict, 'block', target);
+    }
+    // In French text a name a wrap puts at the start of a line is still a name, after a label too.
+    const name = check('**Expérience**\nTravaillé à la migration à\nDes Moines, dirigé la migration pour le client.', frSrc);
+    assert.strictEqual(name.coverage?.reason, 'scope-not-checked');
+    // An emphasised word inside a line is no label.
+    const inline = check('Travaillé à la **migration** à\nDes Moines, dirigé la migration pour le client.', frSrc);
+    assert.strictEqual(inline.coverage?.reason, 'scope-not-checked');
+  });
+
   ok('a paragraph, bullet or heading boundary is kept: "Chez Acme" there is French evidence, a wrapped name is not', () => {
     const src = join(work, 'fr-boundaries.md');
     writeFileSync(src, '- Chez Acme, participé à la migration pour le client.');
