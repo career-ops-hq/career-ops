@@ -3555,7 +3555,14 @@ const FR_DRIFT_KNOWN_ADVERBS = new Set([
   'egalement', 'notamment', 'principalement', 'activement', 'entierement', 'totalement', 'pleinement',
   'personnellement', 'directement', 'successivement', 'concretement', 'reellement', 'efficacement',
 ]);
-const FR_DRIFT_LINK_NEUTRAL = new Set(['utilisant', 'suivant', 'concernant', 'excluant']);
+// What follows "par" in a manner or sequence phrase, not an agent: "par
+// étapes", "par la suite", "par ailleurs", "par exemple", "par défaut".
+const FR_DRIFT_MANNER_PHRASES = new Set([
+  'etapes', 'etape', 'iterations', 'iteration', 'phases', 'phase', 'lots', 'lot', 'increments', 'increment',
+  'paliers', 'palier', 'vagues', 'vague', 'sprints', 'sprint', 'cycles', 'cycle', 'ailleurs', 'exemple', 'defaut',
+  'la suite',
+]);
+const FR_DRIFT_LINK_NEUTRAL =new Set(['utilisant', 'suivant', 'concernant', 'excluant']);
 
 /**
  * The words in predicate position in a French statement: the first word of
@@ -3588,6 +3595,10 @@ function frPredicateWords(statement) {
   // "poker" end in "-er" too.
   const isInfinitive = raw => (/er$/u.test(raw) && raw.length > 4) || FR_DRIFT_INFINITIVES.has(frFold(raw));
   const opensObject = word => FR_DRIFT_OBJECT_OPENERS.has(frFold(word ?? '')) || /^\d/u.test(word ?? '');
+  // What follows "par": a closed list of adverbial phrases, so that any other
+  // word, a determiner or a name, stays an agent ("par le prestataire").
+  const isMannerPhrase = following => FR_DRIFT_MANNER_PHRASES.has(following.slice(0, 2).map(frFold).join(' '))
+    || FR_DRIFT_MANNER_PHRASES.has(frFold(following[0] ?? ''));
   const text = stripListMarker(statement);
   const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
   if (label) {
@@ -3615,7 +3626,8 @@ function frPredicateWords(statement) {
     const folded = frFold(first);
     if (FR_DRIFT_FUNCTION_WORDS.has(folded) || !/\p{L}/u.test(first)) return;
     // The subject of a passive is not the candidate: "Dirigée par le prestataire".
-    if (isAnyParticiple(first) && frFold(next ?? '') === 'par') return;
+    // "par étapes" is a manner, not an agent: "Développé par étapes un service".
+    if (isAnyParticiple(first) && frFold(next ?? '') === 'par' && !isMannerPhrase(raw.slice(2))) return;
     const takesObject = opensObject(next);
     if (index === 0) {
       let certain = takesObject || (hadSubject && isAnyParticiple(first)) || isIrregular(first);
