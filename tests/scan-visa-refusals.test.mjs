@@ -84,6 +84,8 @@ const OFFERS = [
   // "include" refuses only visa sponsorship, not other kinds.
   'We offer visa sponsorship. The benefits package does not include sponsorship for conferences.',
   'Not sure whether you qualify? We provide visa sponsorship for every hire.',
+  // "without need for" refuses only as a US work requirement.
+  'We offer visa sponsorship and welcome candidates who can work without need for sponsorship.',
   // Only the refused form of the immigration-case wording is a refusal.
   'We sponsor H-1B visas and will commence an immigration case for the selected candidate.',
 ];

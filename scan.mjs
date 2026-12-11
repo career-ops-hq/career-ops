@@ -1517,9 +1517,12 @@ function visaRefusalPhrases() {
       ],
       anySponsorship,
     ),
-    // "you must be able to work without requiring visa sponsorship", "ability
-    // to legally work in the US without need for Visa Sponsorship"
-    ...cross(['without requiring', 'without needing', 'without the need for', 'without need for'], anySponsorship),
+    // "you must be able to work without requiring visa sponsorship"
+    ...cross(['without requiring', 'without needing', 'without the need for'], anySponsorship),
+    // "Ability to legally work in the US without need for Visa Sponsorship".
+    // Only as a US work requirement: "we welcome candidates who can work
+    // without need for sponsorship" can sit in a posting that sponsors.
+    ...cross(['work in the us without need for', 'work in the united states without need for'], anySponsorship),
     // "You must be work authorized in the United States without the need for
     // new visa sponsorship". Only in this measured framing, because "we
     // welcome candidates who can work without the need for new visa
