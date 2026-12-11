@@ -4049,6 +4049,34 @@ function looksFrench(text) {
   return french >= 2 && french > english && french > other;
 }
 
+/**
+ * Whether a text carries a little French evidence, too little for looksFrench:
+ * an accented scope-verb participle ("Dirigé la migration.", "Contribué à la
+ * migration.") and no more English function words than such participles.
+ *
+ * looksEnglish answers true by default when it finds fewer than two foreign
+ * words, and a short French bullet has none of them, so the default would read
+ * it as English and pass it unchecked. Only an accented participle counts: a
+ * name such as "Des Moines" or "Chez Panisse" is a function word to French and
+ * an ordinary place to English, and must not take an English document out of
+ * the English checks.
+ *
+ * @param {string} text plain text, after stripMarkup
+ * @returns {boolean}
+ */
+function hintsFrench(text) {
+  let french = 0;
+  let english = 0;
+  for (const word of proseWords(text)) {
+    const lower = word.toLowerCase();
+    if (FR_ACCENTED_PARTICIPLES.has(lower)) french++;
+    else if (ENGLISH_FUNCTION_WORDS.has(lower)) english++;
+  }
+  return french > english;
+}
+// The scope-verb participles that carry an accent: no English word spells them.
+const FR_ACCENTED_PARTICIPLES = new Set([...FR_VERB_TIERS.keys()].filter(form => /[éèêàç]/u.test(form) && /(?:é|ée|és|ées|çu|çue|çus|çues)$/u.test(form)));
+
 // Characters whose Traditional and Simplified forms differ, paired by
 // position, picked from the words a CV uses. Traditional Chinese has no
 // profile yet, so a Traditional document must not be read with the Simplified
@@ -4059,16 +4087,17 @@ const SIMPLIFIED_HAN = '们这个与为开发实现设计负责参协经验从�
 
 /**
  * The language the scope and adoption checks read a text in: 'en', 'fr',
- * 'zh' (Simplified Chinese), or null when no profile covers it.
+ * 'zh' (Simplified Chinese), 'fr-short' (French, but with too little text to
+ * be sure, so no profile reads it) or null when no profile covers it.
  *
  * Chinese is Han script above 30% of the letters, the bar looksEnglish already
  * uses for "not English", with almost no kana (Japanese mixes kanji and kana)
- * and more Simplified than Traditional forms. Everything else is decided by
- * looksEnglish exactly as before, and a text it rejects is French when
- * looksFrench finds it so.
+ * and more Simplified than Traditional forms. Everything else is French when
+ * looksFrench finds it so, else decided by looksEnglish as before, except that
+ * an English-looking text with an accented French verb in it is 'fr-short'.
  *
  * @param {string} text plain text, after stripMarkup
- * @returns {'en'|'fr'|'zh'|null}
+ * @returns {'en'|'fr'|'fr-short'|'zh'|null}
  */
 function scopeLanguage(text) {
   const letters = text.match(/\p{L}/gu) ?? [];
@@ -4080,8 +4109,12 @@ function scopeLanguage(text) {
     if (kana.length <= han.length * 0.05 && traditional <= simplified) return 'zh';
     return null;
   }
-  if (looksEnglish(text)) return 'en';
-  return looksFrench(text) ? 'fr' : null;
+  // French evidence comes before the English default: looksEnglish is true
+  // whenever it finds fewer than two foreign words, and "cette", "chez", "ces"
+  // or "sont" are not among the words it counts.
+  if (looksFrench(text)) return 'fr';
+  if (looksEnglish(text)) return hintsFrench(text) ? 'fr-short' : 'en';
+  return null;
 }
 
 /**
@@ -4093,13 +4126,22 @@ function scopeLanguage(text) {
  * document they could not read. Reporting the gap through `coverage` keeps
  * that from reading as "checked and clean".
  *
- * @param {'en'|'fr'|'zh'|null} targetLanguage
- * @param {'en'|'fr'|'zh'|null} sourceLanguage
+ * @param {'en'|'fr'|'fr-short'|'zh'|null} targetLanguage
+ * @param {'en'|'fr'|'fr-short'|'zh'|null} sourceLanguage
  * @returns {string|null}
  */
 function scopeLanguageGap(targetLanguage, sourceLanguage) {
-  if (targetLanguage && targetLanguage === sourceLanguage) return null;
   const advice = 'Check ownership verbs and adoption claims by hand.';
+  // French too short to be sure of: say so, rather than read it as English
+  // (a clean pass) or as a language the checks do not cover.
+  if (targetLanguage === 'fr-short' || sourceLanguage === 'fr-short') {
+    const subject = targetLanguage === 'fr-short' && sourceLanguage === 'fr-short'
+      ? 'The document and its sources'
+      : targetLanguage === 'fr-short' ? 'The document' : 'Its sources';
+    return `${subject} read as French, but too short to confirm it, so the scope-verb, bullet-drift and adoption ` +
+      `checks did not run. ${advice}`;
+  }
+  if (targetLanguage && targetLanguage === sourceLanguage) return null;
   // Only English and an uncovered language: the one pairing with nothing
   // else to name. A pairing with French or Chinese says which one.
   const plain = language => language !== 'zh' && language !== 'fr';
