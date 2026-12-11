@@ -129,6 +129,11 @@ for (const [name, profile] of [["flexible", flexible], ["missing", undefined], [
   });
 }
 
+test("a CR-only strict profile after a comment is still parsed", async t => {
+  fixture(t, "# header\rlocation:\r  explore_filter: strict\r");
+  assert.equal(countHardFilters((await search()).prompt), 1);
+});
+
 test("malformed profile is reported and no search starts", async t => {
   fixture(t, "location: [");
   const response = await POST(new Request("http://fixture.invalid/api/explore/ai", {
