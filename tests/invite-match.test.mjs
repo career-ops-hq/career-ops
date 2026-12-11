@@ -744,6 +744,17 @@ eq('extractInterviewDate: a cancelled date is not read after a vague cue',
     'Your earlier interview on December 7, 2026 was cancelled.',
   ].join('\n')),
   null);
+{
+  const vague = 'We would like to invite you to interview with Acme.\nYour interview on a weekday is not yet scheduled.\n';
+  for (const [label, line, expected] of [
+    ['keeps the new date when it was rescheduled from an earlier one', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026).', '2026-12-16'],
+    ['keeps a date that is "not cancelled"', 'Your interview on December 16, 2026 is not cancelled.', '2026-12-16'],
+    ['reads a cancellation written before the cue', 'We cancelled your interview on December 7, 2026.', null],
+    ['reads a cancellation after a.m.', 'Your interview on December 7, 2026 at 10 a.m. was cancelled.', null],
+  ]) {
+    eq('extractInterviewDate: after a vague cue, ' + label, extractInterviewDate(vague + line), expected);
+  }
+}
 eq('extractInterviewDate: after vague cues, the earliest dated mention wins',
   extractInterviewDate([
     'We can hold an interview on a weekday or see you on a call.',
