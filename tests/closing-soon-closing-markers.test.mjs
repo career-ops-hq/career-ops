@@ -47,6 +47,14 @@ test('a month word inside prose after a bare close is not a date', () => {
   assert.deepEqual(unparsed('close 4 Nov 2026'), ['unrecognized date format']);
 });
 
+test('a month-first date with an ordinal day is still a date claim', () => {
+  // "close Nov 4th, 26" cannot be read, but it is a date, not prose: it belongs
+  // in the unparsed list beside the day-first spelling.
+  assert.deepEqual(unparsed('close Nov 4th, 26'), ['unrecognized date format']);
+  assert.deepEqual(unparsed('close Nov 4, 26'), ['unrecognized date format']);
+  assert.deepEqual(unparsed('close the loop, we may follow up'), []);
+});
+
 test('closed stays a past fact, not a closing date', () => {
   assert.deepEqual(dates('closed on 2026-12-01'), []);
 });
