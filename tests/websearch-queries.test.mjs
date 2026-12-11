@@ -112,8 +112,14 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   {
     const result = '[{"title":"A","url":"https://jobs.ashbyhq.com/acme/1"},{"title":"B","url":"https://jobs.ashbyhq.com/other/2"}]';
     const run = async () => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result });
-    const scoped = await m.makeWebsearchProvider({ run, log: () => {}, company: 'acme' }).fetch(targets[0]);
+    const scoped = await m.makeWebsearchProvider({ run, log: () => {}, companyMatches: (n) => n.toLowerCase().includes('acme') }).fetch(targets[0]);
     check(scoped.length === 1 && scoped[0].company === 'acme', 'a company filter keeps only results from that company', scoped);
+    const { normalizeCompany, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } = await import('../tracker-utils.mjs');
+    const raw = 'Acme, Inc.';
+    const suffixes = new Set(LEGAL_SUFFIXES);
+    const trackedMatch = (n) => n.toLowerCase().includes(raw.toLowerCase()) || normalizeCompany(n) === normalizeCompany(raw) || companiesMatchIgnoringCorporateForm(n, raw, suffixes);
+    const suffixed = await m.makeWebsearchProvider({ run, log: () => {}, companyMatches: trackedMatch }).fetch(targets[0]);
+    check(suffixed.length === 1 && suffixed[0].company === 'acme', 'a legal-suffix company filter still keeps the bare company name', suffixed);
     const open = await m.makeWebsearchProvider({ run, log: () => {} }).fetch(targets[0]);
     check(open.length === 2, 'no company filter keeps every result', open);
   }
