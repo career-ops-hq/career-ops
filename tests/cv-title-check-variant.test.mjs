@@ -185,3 +185,45 @@ test('dates on the title line are the header, not a claim (#6792)', () => {
   const r = run(['--variant', 'a', '--summary'], { 'a.md': job('**Engineer** (2020 - 2024)') }, job('**Engineer**\n2020 - 2024'));
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+
+// Two roles under one ### heading, as cv.md writes a promotion (#6792).
+const TWO_ROLES = '## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2022 – Present\n\n- Led a team of 4 engineers\n\n**Engineer**\n2019 – 2022\n\n- Built the onboarding tool\n';
+
+test('a variant repeating both roles under one heading, as cv.md does, passes (#6792)', () => {
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': TWO_ROLES }, TWO_ROLES);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /No title drift/);
+});
+
+test('a variant keeping only the second role under its own heading passes (#6792)', () => {
+  const variant = '## Work Experience\n\n### Acme Corp -- Sydney\n\n**Engineer**\n2019 – 2022\n\n- Built the onboarding tool\n';
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': variant }, TWO_ROLES);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('a variant repeating the heading for each role passes (#6792)', () => {
+  const variant = '## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2022 – Present\n\n- Led a team of 4 engineers\n\n### Acme Corp -- Sydney\n\n**Engineer**\n2019 – 2022\n\n- Built the onboarding tool\n';
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': variant }, TWO_ROLES);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('a second role that cv.md lacks under the same heading fails and is named (#6792)', () => {
+  const variant = `${TWO_ROLES}\n**Analyst**\n2015 – 2017\n\n- Ran the helpdesk\n`;
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': variant }, TWO_ROLES);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /❌ Not in cv\.md: Acme Corp \(2015 – 2017\)/);
+});
+
+test('a title changed on the second role is reported as title drift (#6792)', () => {
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': TWO_ROLES.replace('**Engineer**', '**CTO**') }, TWO_ROLES);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /"Engineer"/);
+  assert.match(r.stdout, /"CTO"/);
+});
+
+test('a later heading with no title or dates is reported even after an earlier heading yields two roles (#6792)', () => {
+  const variant = `${TWO_ROLES}\n### Acme Corp -- Sydney\n\n- Built something with no title\n`;
+  const r = run(['--variant', 'a', '--summary'], { 'a.md': variant }, TWO_ROLES);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /no title or dates found for Acme Corp/);
+});

@@ -472,6 +472,15 @@ test('a figure that keeps its own outcome words, or is a metric change, is not a
   assert.deepEqual(attributionProblems(twoJobs('Cut costs 30%', 'Reduced costs 12%'), twoJobs('Cut latency 30%', 'Reduced costs 12%')), []);
 });
 
+// Two roles under one ### heading: each role's bullets belong to that role (#6792).
+const TWO_ROLES = '# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2022 – Present\n\n- Led a team of 4 engineers\n\n**Engineer**\n2019 – 2022\n\n- Built the onboarding tool\n';
+
+test('a bullet moved from the senior role to the earlier role under one heading is an attribution problem (#6792)', () => {
+  assert.deepEqual(attributionProblems(TWO_ROLES, TWO_ROLES), []);
+  const variant = TWO_ROLES.replace('- Led a team of 4 engineers\n\n', '').replace('- Built the onboarding tool', '- Built the onboarding tool\n- Led a team of 4 engineers');
+  assert.deepEqual(attributionProblems(variant, TWO_ROLES).map((p) => p.type), ['attribution']);
+});
+
 test('concurrent roles with the same company and dates are not attribution problems (#6792)', () => {
   const cv = `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- Led the platform team through two cloud migrations\n\n### Acme Corp -- Sydney\n\n**Board Advisor**\n2020-2024\n\n- Advised the board on cloud strategy and annual spend\n`;
   assert.deepEqual(attributionProblems(cv, cv), []);
