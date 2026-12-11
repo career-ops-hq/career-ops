@@ -36,6 +36,11 @@ const CASES = [
   ['十年以上经验', 'stated', 10, null, true, '10+'],
   ['任职要求：五年以上经验', 'stated', 5, null, true, '5+'],
   ['团队希望候选人拥有10年经验', 'stated', 10, null, true, '10+'],
+  // A request verb or a candidate word hands the years to the candidate.
+  ['集团要求候选人拥有5年以上工作经验', 'stated', 5, null, true, '5+'],
+  ['公司要求应聘人员具备5年以上工作经验', 'stated', 5, null, true, '5+'],
+  ['我们希望你拥有3年以上产品经验', 'stated', 3, null, true, '3+'],
+  ['具有5年以上经验的候选人优先考虑', 'preferred-only', null, null, false, 'pref 5+'],
   ['合同管理5年以上工作经验', 'stated', 5, null, true, '5+'],
   ['十五年以上从业经验', 'stated', 15, null, true, '15+'],
   // No size cap: a figure above 20 is read whole, whose it is decides.
@@ -96,6 +101,9 @@ const NOT_A_BAR = [
   '我们团队拥有25年行业经验',
   '公司深耕行业25年以上，经验丰富',
   '公司深耕行业10年以上，经验丰富',           // the same at any size
+  '这是一家拥有25年行业经验的企业。',      // the years describe the company
+  '这是一家拥有15年行业经验的企业。',
+  '我们是一家拥有10年以上经验的公司',
   '5年内有相关经验',                      // a time window
   '近3年有互联网行业经验',
   '过去五年的项目经验',
