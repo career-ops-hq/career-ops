@@ -1,0 +1,44 @@
+// tests/generate-pdf-no-report.test.mjs: --no-report turns off taking a report
+// number from the file name (#8918). The web's application-kit CV belongs to no
+// report; a kit for a company called "123 Labs" must not replace report 123's
+// row in data/pdf-index.tsv. The inference runs, and prints its warning, before
+// any rendering, so these runs need no browser: each stops at the workspace
+// guard because the temp directory is not a tracker workspace.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ROOT } from './helpers.mjs';
+
+function run(args) {
+  const dir = mkdtempSync(join(tmpdir(), 'gen-pdf-no-report-'));
+  try {
+    mkdirSync(join(dir, 'output'));
+    writeFileSync(join(dir, 'in.html'), '<html><head><title>x</title></head><body><h1>Jane</h1></body></html>');
+    const r = spawnSync(process.execPath, [join(ROOT, 'generate-pdf.mjs'), 'in.html', 'output/cv-jane-kit-123-labs.pdf', '--skip-fact-check', ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, CAREER_OPS_ROOT: dir },
+      timeout: 60_000,
+    });
+    return { code: r.status, out: `${r.stdout}\n${r.stderr}` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('without --no-report, a three-digit token in the file name is taken as the report', () => {
+  assert.match(run([]).out, /No --report given: using report 123/);
+});
+
+test('--no-report takes no report number from the file name', () => {
+  assert.doesNotMatch(run(['--no-report']).out, /using report/);
+});
+
+test('--no-report with --report is refused before any work', () => {
+  const r = run(['--no-report', '--report=5']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /--no-report and --report contradict each other/);
+});

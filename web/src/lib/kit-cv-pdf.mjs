@@ -25,8 +25,9 @@ import { failureReason, spawnGeneratePdf, undeliveredRenderError } from "./pdf-r
 /** Kit ids are written by the application-kit route: a timestamp and a company slug. */
 export const KIT_ID_RE = /^[a-z0-9-]{1,120}$/;
 
+/** The start of the error for a kit CV the builder cannot read; the reason follows. */
 export const UNREADABLE_KIT_CV =
-  "This tailored CV is not in a layout the PDF builder can read: it needs a `# Name` heading and an Experience section whose `###` entries name a company and a role. Download the Markdown instead, or generate the kit again.";
+  "This tailored CV is not in a layout the PDF builder can read without leaving something out.";
 
 /**
  * Where a kit's PDF and its scratch HTML go. One PDF per kit, so Regenerate
@@ -80,9 +81,13 @@ function removeOverflowDraft(stderr, finalPdf) {
  * @returns {Promise<{ok: true, pdf: string, warnings: string[]} | {ok: false, error: string}>}
  */
 export async function renderKitCvPdf({ markdown, coreRoot, dataRoot, cvTemplate, userTemplatesDir, format, paths, spawnFn, execPath }) {
-  const cvMarkdown = await import(/* webpackIgnore: true */ pathToFileURL(path.join(coreRoot, "lib", "cv-markdown.mjs")).href);
-  const payload = kitMarkdownToPayload(markdown, cvMarkdown);
-  if (!payload) return { ok: false, error: UNREADABLE_KIT_CV };
+  const core = (file) => import(/* webpackIgnore: true */ pathToFileURL(path.join(coreRoot, "lib", file)).href);
+  const [cvMarkdown, aliases] = await Promise.all([core("cv-markdown.mjs"), core("cv-section-aliases.mjs")]);
+  const read = kitMarkdownToPayload(markdown, cvMarkdown, aliases.aliasSectionKey);
+  if (!read.ok) {
+    return { ok: false, error: `${UNREADABLE_KIT_CV} ${read.reason} Download the Markdown instead, or generate the kit again.` };
+  }
+  const { payload } = read;
 
   const built = await materializeTailoredCv({
     envelope: { kind: "json", payload, format },
@@ -107,6 +112,7 @@ export async function renderKitCvPdf({ markdown, coreRoot, dataRoot, cvTemplate,
       finalPdf: paths.finalPdf,
       format,
       strictPages: true,
+      noReport: true,
       dataRoot,
     });
     if (!render.delivered) {

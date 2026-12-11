@@ -116,10 +116,11 @@ test("an over-budget kit CV is refused with the generator's own error, and outpu
     assert.deepEqual(readdirSync(path.join(dir, "output")), [], "no PDF and no overflow draft is left behind");
     assert.equal(existsSync(paths.html), false, "the scratch HTML is removed");
 
-    // The page budget is strict, and no report is named: a kit has none, and
-    // --report would repoint data/pdf-index.tsv at this file.
+    // The page budget is strict, and no report is named or inferred: a kit has
+    // none, and a report number would repoint data/pdf-index.tsv at this file.
     assert.equal(calls.length, 1);
     assert.ok(calls[0].includes("--strict-pages"));
+    assert.ok(calls[0].includes("--no-report"), "no report number is taken from the file name");
     assert.ok(!calls[0].some((a) => a.startsWith("--report")));
     assert.ok(calls[0].includes(paths.finalPdf));
   } finally {
@@ -151,7 +152,9 @@ test("a kit CV the parser cannot read is refused before anything is rendered", a
 
     const result = await render(dir, paths, spawnFn, "Just a paragraph, no headings.");
 
-    assert.deepEqual(result, { ok: false, error: UNREADABLE_KIT_CV });
+    assert.equal(result.ok, false);
+    assert.ok(result.error.startsWith(UNREADABLE_KIT_CV));
+    assert.match(result.error, /no `# Name` heading/);
     assert.equal(calls.length, 0);
     assert.equal(existsSync(paths.finalPdf), false);
   } finally {

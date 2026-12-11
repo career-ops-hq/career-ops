@@ -1,6 +1,6 @@
 // kit-cv-payload.mjs reads an application kit's tailored CV (Markdown in
 // cv.md's shape) into the build-cv-html.mjs payload (#8918). It copies text
-// as written and returns null for Markdown it cannot read.
+// as written, and refuses (with the reason) Markdown it cannot read whole.
 //
 // Run:  node --test tests/lib/kit-cv-payload.test.mjs
 
@@ -8,6 +8,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { kitMarkdownToPayload } from "../../src/lib/kit-cv-payload.mjs";
 import * as cvMarkdown from "../../../lib/cv-markdown.mjs";
+import { aliasSectionKey } from "../../../lib/cv-section-aliases.mjs";
+
+const read = (md) => kitMarkdownToPayload(md, cvMarkdown, aliasSectionKey);
+function payloadOf(md) {
+  const r = read(md);
+  assert.equal(r.ok, true, r.reason);
+  return r.payload;
+}
+function reasonOf(md) {
+  const r = read(md);
+  assert.equal(r.ok, false, "expected the read to fail");
+  return r.reason;
+}
 
 // The shape of examples/cv-example.md: `### Company -- Location`, then the
 // role in bold and the dates on their own lines.
@@ -91,8 +104,7 @@ PhD, Statistics | Graduate Certificate in Data Analytics | Example University, E
 `;
 
 test("reads the examples/cv-example.md shape into the payload, text unchanged", () => {
-  const p = kitMarkdownToPayload(EXAMPLE_SHAPE, cvMarkdown);
-  assert.ok(p);
+  const p = payloadOf(EXAMPLE_SHAPE);
   assert.equal(p.candidate.name, "Jane Doe");
   assert.equal(p.candidate.email, "jane@example.com");
   assert.equal(p.candidate.location, "Example City, EX");
@@ -126,8 +138,7 @@ test("reads the examples/cv-example.md shape into the payload, text unchanged", 
 });
 
 test("reads the `### Role | Company | Location | Dates` shape and drops HTML comments", () => {
-  const p = kitMarkdownToPayload(PIPE_SHAPE, cvMarkdown);
-  assert.ok(p);
+  const p = payloadOf(PIPE_SHAPE);
   assert.equal(p.candidate.name, "Jane Doe, PhD");
   assert.equal(p.candidate.location, "Example City, EX");
   assert.equal(p.candidate.phone, "+1 555 010 0100");
@@ -148,16 +159,92 @@ test("reads the `### Role | Company | Location | Dates` shape and drops HTML com
   assert.ok(!JSON.stringify(p).includes("note to the author"));
 });
 
-test("returns null for Markdown it cannot read, rather than guessing", () => {
-  // No `# Name`.
-  assert.equal(kitMarkdownToPayload(EXAMPLE_SHAPE.replace("# CV -- Jane Doe\n", ""), cvMarkdown), null);
-  // No Experience section.
-  assert.equal(kitMarkdownToPayload("# Jane Doe\n\n## Summary\n\nAnalyst.\n", cvMarkdown), null);
-  // An Experience section with no `###` entries.
-  assert.equal(kitMarkdownToPayload("# Jane Doe\n\n## Experience\n\n- Did things\n", cvMarkdown), null);
-  // An entry with a company but no role.
-  assert.equal(kitMarkdownToPayload("# Jane Doe\n\n## Experience\n\n### Globex -- Remote\n\n2020 - 2024\n\n- Did things\n", cvMarkdown), null);
-  // Not Markdown at all.
-  assert.equal(kitMarkdownToPayload("", cvMarkdown), null);
-  assert.equal(kitMarkdownToPayload(undefined, cvMarkdown), null);
+test("reads translated section titles through the core's aliases", () => {
+  const p = payloadOf(`# Juana Pérez
+
+## Resumen profesional
+
+Analista de datos.
+
+## Experiencia laboral
+
+### Globex -- Remoto
+
+**Analista**
+2020 - 2024
+
+- Publicó el informe semanal
+
+## Educación
+
+- MS Estadística, Universidad Ejemplo (2016)
+
+## Habilidades
+
+- **Lenguajes:** Python, SQL
+`);
+  assert.equal(p.summary, "Analista de datos.");
+  assert.deepEqual(p.education, [{ title: "MS Estadística", org: "Universidad Ejemplo", year: "2016" }]);
+  assert.deepEqual(p.skills, [{ category: "Lenguajes", items: "Python, SQL" }]);
+  assert.deepEqual(p.sections, { experience: "Experiencia laboral", summary: "Resumen profesional", education: "Educación", skills: "Habilidades" });
+});
+
+test("keeps content in the other layouts a CV uses instead of dropping it", () => {
+  const p = payloadOf(`# Jane Doe
+
+## Summary
+
+- Analyst who ships reports
+
+## Experience
+
+### Globex -- Remote
+
+**Analyst**
+2020 - 2024
+
+- Shipped the weekly report
+
+## Projects
+
+### Report Kit
+
+A small reporting library.
+
+- Used by three teams
+
+## Education
+
+### MS Statistics
+
+Example University, Example City
+2016
+
+## Certifications
+
+- Example Cloud Practitioner | Example Cloud | 2023
+`);
+  assert.equal(p.summary, "Analyst who ships reports");
+  // The builder renders a project's description OR its bullets, so the
+  // paragraph goes in as the first bullet.
+  assert.deepEqual(p.projects, [{ name: "Report Kit", bullets: ["A small reporting library.", "Used by three teams"] }]);
+  assert.deepEqual(p.education, [{ title: "MS Statistics", org: "Example University", location: "Example City", year: "2016" }]);
+  assert.deepEqual(p.certifications, [{ title: "Example Cloud Practitioner", org: "Example Cloud", year: "2023" }]);
+});
+
+test("refuses Markdown it cannot read whole, and says why", () => {
+  assert.match(reasonOf(EXAMPLE_SHAPE.replace("# CV -- Jane Doe\n", "")), /no `# Name` heading/);
+  assert.match(reasonOf("# Jane Doe\n\n## Summary\n\nAnalyst.\n"), /no Experience section/);
+  assert.match(reasonOf("# Jane Doe\n\n## Experience\n\n- Did things\n"), /text before its first `###` entry/);
+  assert.match(reasonOf("# Jane Doe\n\n## Experience\n\n"), /no `###` entries/);
+  assert.match(reasonOf("# Jane Doe\n\n## Experience\n\n### Globex -- Remote\n\n2020 - 2024\n\n- Did things\n"), /no company or no role/);
+  // A section the template has no place for is refused, not silently dropped.
+  assert.match(
+    reasonOf(EXAMPLE_SHAPE.replace("## Skills", "## Volunteering\n\n- Ran the food bank\n\n## Skills")),
+    /"Volunteering" has no place in the CV template/,
+  );
+  // An empty one is fine.
+  assert.equal(read(EXAMPLE_SHAPE.replace("## Skills", "## Volunteering\n\n## Skills")).ok, true);
+  assert.equal(read("").ok, false);
+  assert.equal(read(undefined).ok, false);
 });

@@ -741,7 +741,7 @@ function KitView({
         <div className="flex items-center justify-between text-xs text-muted">
           <span><FileText className="mr-1 inline size-4" />{kit.cvFileUsed || kit.cvFile}</span>
           <div className="flex items-center gap-2">
-            <KitPdfButton key={kit.id} kitId={kit.id} initialPdf={kit.cvPdf} announce={announce} />
+            <KitPdfButton key={kit.id} kitId={kit.id} initialPdf={kit.cvPdf} onGenerated={(pdf) => updateActiveKit({ ...kit, cvPdf: pdf })} announce={announce} />
             <a
               href="/api/cv-pdf?type=cv"
               target="_blank"
@@ -1017,7 +1017,10 @@ function DownloadButton({ text, filename, label = "Download" }: { text: string; 
 // Render this kit's tailored CV to PDF the way the Pipeline PDF is rendered:
 // the user's template, the CV fact gate, locked sections and the page budget
 // (#8918). An over-budget CV is refused, not trimmed.
-function KitPdfButton({ kitId, initialPdf, announce }: { kitId: string; initialPdf?: string; announce: (msg: string) => void }) {
+// The PDF is recorded on the active kit (onGenerated), not only in this
+// button's state: the button remounts per kit, and switching kits and back
+// would otherwise lose Open PDF.
+function KitPdfButton({ kitId, initialPdf, onGenerated, announce }: { kitId: string; initialPdf?: string; onGenerated: (pdf: string) => void; announce: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [pdf, setPdf] = useState<string | undefined>(initialPdf);
   const [error, setError] = useState<string | null>(null);
@@ -1036,6 +1039,7 @@ function KitPdfButton({ kitId, initialPdf, announce }: { kitId: string; initialP
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "PDF generation failed.");
       setPdf(data.pdf);
+      onGenerated(data.pdf);
       setWarnings(Array.isArray(data.warnings) ? data.warnings : []);
       announce(`Tailored CV PDF ready: ${data.pdf}`);
     } catch (e: any) {

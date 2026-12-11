@@ -6,9 +6,10 @@
  *
  * It copies text as written. Nothing is reworded, ranked or trimmed: an
  * over-budget CV is refused by generate-pdf.mjs, not shortened here. When the
- * Markdown is not in a shape this can read (no `# Name`, or no Experience
- * section with `###` entries carrying a company and a role), it returns null
- * and the caller says so instead of guessing.
+ * Markdown is not in a shape this can read (no `# Name`, no Experience
+ * section with `###` entries carrying a company and a role, or a section the
+ * template has no place for), it returns the reason and the caller says so,
+ * instead of guessing or leaving content out.
  *
  * cv.md's shape knowledge (Pandoc lines, headings, Experience section names,
  * `### Company -- Location` entries) lives in the core's lib/cv-markdown.mjs,
@@ -34,11 +35,22 @@ const LINK = /\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
 const PHONE = /\+?\d[\d ().-]{7,}\d/;
 
-const SECTION_KEYS = [
-  ["summary", /^(?:professional\s+)?(?:summary|profile|about(?:\s+me)?)$/i],
-  ["skills", /skills|competencies|technologies/i],
+// The builder's sections, keyed the way the core's cv-section-aliases.mjs keys
+// a heading (it knows translated titles: "Educación", "Habilidades", ...).
+const SECTION_KEY_MAP = new Map([
+  ["summary", "summary"],
+  ["skills", "skills"],
+  ["competencies", "skills"],
+  ["projects", "projects"],
+  ["education", "education"],
+  ["certifications", "certifications"],
+  ["awards", "awards"],
+]);
+
+// English titles the alias table leaves out, as cv.md files use them.
+const EXTRA_SECTION_KEYS = [
+  ["skills", /skills|technologies/i],
   ["projects", /projects?|entrepreneur|ventures?/i],
-  ["education", /^education/i],
 ];
 
 function linksIn(text) {
@@ -48,8 +60,9 @@ function linksIn(text) {
 /**
  * @param {string} markdown
  * @param {CvMarkdown} cvMarkdown
+ * @param {(title: string) => string|null} aliasSectionKey
  */
-function readSections(markdown, cvMarkdown) {
+function readSections(markdown, cvMarkdown, aliasSectionKey) {
   const { normalizePandocLine, headingText, isExperienceHeading, toPlainText } = cvMarkdown;
   const doc = { name: "", preamble: [], sections: [] };
   let current = null;
@@ -67,7 +80,7 @@ function readSections(markdown, cvMarkdown) {
       const title = toPlainText(h2).trim();
       const key = isExperienceHeading(title)
         ? "experience"
-        : SECTION_KEYS.find(([, re]) => re.test(title))?.[0] ?? null;
+        : SECTION_KEY_MAP.get(aliasSectionKey(title)) ?? EXTRA_SECTION_KEYS.find(([, re]) => re.test(title))?.[0] ?? null;
       current = { key, title, lines: [] };
       doc.sections.push(current);
       continue;
@@ -146,8 +159,11 @@ function projectFromHeading(block, cvMarkdown) {
   const name = `${toPlainText(raw[0])}${dates ? ` (${toPlainText(dates)})` : ""}`;
   const project = { name, ...(url ? { url } : {}) };
   const text = block.text.map((t) => toPlainText(t)).join(" ");
-  if (block.bullets.length) project.bullets = block.bullets.map(cvMarkdown.stripMarkdownLinks);
-  else if (text) project.description = text;
+  // The builder reads `description` OR `bullets`, never both, so a paragraph
+  // above the bullets goes in as the first of them rather than being dropped.
+  const bullets = block.bullets.map(cvMarkdown.stripMarkdownLinks);
+  if (bullets.length) project.bullets = text ? [cvMarkdown.stripMarkdownLinks(text), ...bullets] : bullets;
+  else if (text) project.description = cvMarkdown.stripMarkdownLinks(text);
   return project;
 }
 
@@ -197,6 +213,30 @@ function educationEntries(text, cvMarkdown) {
   return [withYear(comma > 0 ? { title: bare.slice(0, comma).trim(), org: bare.slice(comma + 1).trim() } : { title: bare })];
 }
 
+/**
+ * An Education entry written as its own block: `### MS Statistics`, then the
+ * institution on the next line, and optionally the year and a description.
+ */
+function educationFromHeading(block, cvMarkdown) {
+  const { toPlainText } = cvMarkdown;
+  const lines = [...block.text, ...block.bullets].map((t) => toPlainText(t)).filter(Boolean);
+  const entry = { title: toPlainText(block.heading).trim() };
+  const rest = [];
+  for (const line of lines) {
+    const year = line.match(YEAR);
+    const yearOnly = /^\(?\s*(?:19|20)\d{2}(?:\s*[-–]\s*(?:(?:19|20)\d{2}|present))?\s*\)?$/i.test(line);
+    if (yearOnly) entry.year = year[year.length - 1];
+    else if (!entry.org) {
+      const [org, ...where] = line.replace(/\s*\(\s*(?:19|20)\d{2}\s*\)\s*$/, "").split(",").map((p) => p.trim());
+      entry.org = org;
+      if (where.length) entry.location = where.join(", ");
+      if (year && !entry.year) entry.year = year[year.length - 1];
+    } else rest.push(line);
+  }
+  if (rest.length) entry.description = rest.join(" ");
+  return entry;
+}
+
 function skillLine(text, cvMarkdown) {
   const { toPlainText } = cvMarkdown;
   const m = /^\*\*(.+?):\*\*\s*(.+)$/.exec(text) || /^\*\*(.+?)\*\*\s*:\s*(.+)$/.exec(text);
@@ -235,21 +275,40 @@ function candidateFrom(name, preamble, cvMarkdown) {
   return candidate;
 }
 
+const fail = (reason) => ({ ok: false, reason });
+const hasContent = (block) => block.bullets.length > 0 || block.text.length > 0;
+
 /**
  * @param {string} markdown The kit's tailoredCvMarkdown.
  * @param {CvMarkdown} cvMarkdown The core's lib/cv-markdown.mjs.
- * @returns {object|null} A build-cv-html.mjs payload, or null when the
- *   Markdown is not in a shape this can read.
+ * @param {(title: string) => string|null} aliasSectionKey The core's
+ *   cv-section-aliases.mjs aliasSectionKey.
+ * @returns {{ok: true, payload: object} | {ok: false, reason: string}} The
+ *   build-cv-html.mjs payload, or why the Markdown cannot be read without
+ *   leaving something out. Content is never dropped silently: a section or
+ *   block the builder has no place for fails the read.
  */
-export function kitMarkdownToPayload(markdown, cvMarkdown) {
-  const doc = readSections(markdown, cvMarkdown);
+export function kitMarkdownToPayload(markdown, cvMarkdown, aliasSectionKey) {
+  const doc = readSections(markdown, cvMarkdown, aliasSectionKey);
+  if (!doc.name) return fail("It has no `# Name` heading.");
   const experienceSections = doc.sections.filter((s) => s.key === "experience");
-  if (!doc.name || experienceSections.length === 0) return null;
+  if (experienceSections.length === 0) return fail("It has no Experience section.");
 
-  const experience = experienceSections
-    .flatMap((s) => readBlocks(s.lines, cvMarkdown).filter((b) => b.heading !== null))
-    .map((b) => experienceEntry(b, cvMarkdown));
-  if (experience.length === 0 || experience.some((e) => !e.company || !e.role)) return null;
+  for (const section of doc.sections) {
+    if (section.key) continue;
+    if (readBlocks(section.lines, cvMarkdown).some((b) => b.heading !== null || hasContent(b))) {
+      return fail(`The section "${section.title}" has no place in the CV template.`);
+    }
+  }
+
+  const experience = [];
+  for (const section of experienceSections) {
+    const [lead, ...entries] = readBlocks(section.lines, cvMarkdown);
+    if (hasContent(lead)) return fail(`"${section.title}" has text before its first \`###\` entry.`);
+    experience.push(...entries.map((b) => experienceEntry(b, cvMarkdown)));
+  }
+  if (experience.length === 0) return fail("Its Experience section has no `###` entries.");
+  if (experience.some((e) => !e.company || !e.role)) return fail("An Experience entry has no company or no role.");
 
   const payload = {
     lang: "en",
@@ -258,43 +317,73 @@ export function kitMarkdownToPayload(markdown, cvMarkdown) {
     experience,
   };
 
-  const summary = doc.sections.find((s) => s.key === "summary");
-  if (summary) {
-    const text = cvMarkdown.stripMarkdownLinks(readBlocks(summary.lines, cvMarkdown)[0].text.join(" ")).trim();
+  const one = (key) => {
+    const found = doc.sections.filter((s) => s.key === key);
+    return found.length > 1 ? { error: fail(`It has more than one "${found[0].title}" section.`) } : { section: found[0] };
+  };
+
+  const summary = one("summary");
+  if (summary.error) return summary.error;
+  if (summary.section) {
+    const [lead, ...rest] = readBlocks(summary.section.lines, cvMarkdown);
+    if (rest.length) return fail(`"${summary.section.title}" has \`###\` entries.`);
+    const text = cvMarkdown.stripMarkdownLinks([...lead.text, ...lead.bullets].join(" ")).trim();
     if (text) {
       payload.summary = text;
-      payload.sections.summary = summary.title;
+      payload.sections.summary = summary.section.title;
     }
   }
 
   const projectSections = doc.sections.filter((s) => s.key === "projects");
   const projects = projectSections.flatMap((s) => readBlocks(s.lines, cvMarkdown).flatMap((b) => (
-    b.heading === null ? b.bullets.map((t) => projectFromBullet(t, cvMarkdown)) : [projectFromHeading(b, cvMarkdown)]
+    b.heading === null
+      ? [...b.bullets, ...b.text].map((t) => projectFromBullet(t, cvMarkdown))
+      : [projectFromHeading(b, cvMarkdown)]
   ))).filter((p) => p.name);
   if (projects.length) {
     payload.projects = projects;
     payload.sections.projects = projectSections.map((s) => s.title).join(" and ");
   }
 
-  const education = doc.sections.find((s) => s.key === "education");
-  if (education) {
-    const [lead] = readBlocks(education.lines, cvMarkdown);
-    const entries = [...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)).filter((e) => e.title);
+  const education = one("education");
+  if (education.error) return education.error;
+  if (education.section) {
+    const [lead, ...blocks] = readBlocks(education.section.lines, cvMarkdown);
+    const entries = [
+      ...[...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)),
+      ...blocks.map((b) => educationFromHeading(b, cvMarkdown)),
+    ].filter((e) => e.title);
     if (entries.length) {
       payload.education = entries;
-      payload.sections.education = education.title;
+      payload.sections.education = education.section.title;
     }
   }
 
-  const skills = doc.sections.find((s) => s.key === "skills");
-  if (skills) {
-    const [lead] = readBlocks(skills.lines, cvMarkdown);
-    const lines = [...lead.bullets, ...lead.text].map((t) => skillLine(t, cvMarkdown)).filter(Boolean);
-    if (lines.length) {
-      payload.skills = lines;
-      payload.sections.skills = skills.title;
+  for (const key of ["certifications", "awards"]) {
+    const found = one(key);
+    if (found.error) return found.error;
+    if (!found.section) continue;
+    const [lead, ...blocks] = readBlocks(found.section.lines, cvMarkdown);
+    const entries = [
+      ...[...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)),
+      ...blocks.map((b) => educationFromHeading(b, cvMarkdown)),
+    ].filter((e) => e.title).map(({ location, description, ...rest }) => rest);
+    if (entries.length) {
+      payload[key] = entries;
+      payload.sections[key] = found.section.title;
     }
   }
 
-  return payload;
+  const skillSections = doc.sections.filter((s) => s.key === "skills");
+  const skills = skillSections.flatMap((s) => readBlocks(s.lines, cvMarkdown).flatMap((b) => (
+    b.heading === null
+      ? [...b.bullets, ...b.text].map((t) => skillLine(t, cvMarkdown))
+      : [hasContent(b) ? { category: cvMarkdown.toPlainText(b.heading), items: [...b.bullets, ...b.text].map((t) => cvMarkdown.toPlainText(t)).join(", ") } : null]
+  ))).filter(Boolean);
+  if (skills.length) {
+    payload.skills = skills;
+    payload.sections.skills = skillSections[0].title;
+  }
+
+  return { ok: true, payload };
 }

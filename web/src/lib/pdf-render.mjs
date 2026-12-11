@@ -128,14 +128,15 @@ export function pdfFingerprint(file) {
  * this render has a new identity, one that was kept or never written has the
  * old one (or none). Every caller reads `delivered`, so the judgement lives
  * here and not in one of them.
- * `reportNum` is optional: a render with no report behind it (an application
- * kit's CV) omits `--report`, so data/pdf-index.tsv keeps pointing at the
- * report's own PDF. `strictPages` passes `--strict-pages`, making a page-budget
- * overflow a failed exit rather than a warning.
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, strictPages?: boolean, dataRoot?: string}} args
+ * `noReport` is for a render with no report behind it (an application kit's
+ * CV): it passes `--no-report` in place of `--report`, so generate-pdf.mjs
+ * neither takes a report number from the file name nor replaces a report's
+ * row in data/pdf-index.tsv. `strictPages` passes `--strict-pages`, making a
+ * page-budget overflow a failed exit rather than a warning.
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, noReport?: boolean, strictPages?: boolean, dataRoot?: string}} args
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, strictPages = false, dataRoot }) {
+export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, noReport = false, strictPages = false, dataRoot }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
@@ -151,7 +152,7 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
       // applies manually via the CLI when this diverges.
       [
         path.join(coreRoot, "generate-pdf.mjs"), html, finalPdf, `--format=${format}`,
-        ...(reportNum ? [`--report=${reportNum}`] : []),
+        ...(noReport ? ["--no-report"] : [`--report=${reportNum}`]),
         "--allow-reorder",
         ...(strictPages ? ["--strict-pages"] : []),
       ],
