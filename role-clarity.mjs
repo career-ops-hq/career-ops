@@ -173,10 +173,10 @@ const REPORTS_TO = /(?<![A-Za-z0-9])(?:reports?|reporting)\s+(?:directly\s+)?to[
 // team", "your home office", "Microsoft Office" and "Write unit tests" counted as departments.
 const NAMED_DEPARTMENT = new RegExp([
   String.raw`\b(?:[Ii]n|[Ww]ithin|[Oo]f|[Ff]or|[Ff]rom)\s+(?:[Tt]he\s+)?[\w&\s-]{2,40}?\b(?:[Dd]epartment|[Dd]ivision)\b`,
-  String.raw`\b(?:[Ii]n|[Ww]ithin|[Oo]f|[Ff]or|[Ff]rom)\s+(?:[Tt]he|[Oo]ur)\s+(?!(?:rest|whole|entire|same|wider|broader)\b)[\w&-]{2,}(?:\s+[\w&-]+){0,3}\s+(?:team|group|office|unit)\b`,
-  String.raw`\b(?!(?:Our|The|This|That|Your|Their|Its|A|An|Microsoft|MS)\b)[A-Z][\w&-]*\s+(?:Department|Division|Team|Group|Office|Unit|DEPARTMENT|DIVISION|TEAM|GROUP|OFFICE|UNIT)\b`,
-  String.raw`(?<=[a-z,]\s)(?!(?:Our|The|This|That|Your|Their|Its|A|An|Microsoft|MS)\b)[A-Z][\w&-]*(?:\s+[A-Z][\w&-]*)*\s+(?:department|division|team|group|office|unit)\b`,
-  String.raw`\b(?:[Dd]epartment|[Dd]ivision)\s+of\s+[A-Z]\w+`,
+  String.raw`\b(?:[Ii]n|[Ww]ithin|[Oo]f|[Ff]or|[Ff]rom)\s+(?:[Tt]he|[Oo]ur)\s+(?!(?:rest|whole|entire|same|wider|broader|new|current|existing|winning|growing|larger|bigger)\b)[\w&-]{2,}(?:\s+(?!(?:a|an|the|our|your|their|its)\b)[\w&-]+){0,3}\s+(?:team|group|office|unit)\b`,
+  String.raw`\b(?!(?:Our|The|This|That|Your|Their|Its|A|An|OUR|THE|THIS|THAT|YOUR|THEIR|ITS|AN|Microsoft|MS)\b)[A-Z][\w&-]*\s+(?:Department|Division|Team|Group|Office|Unit|DEPARTMENT|DIVISION|TEAM|GROUP|OFFICE|UNIT)\b`,
+  String.raw`(?<=[a-z,]\s)(?!(?:Our|The|This|That|Your|Their|Its|A|An|OUR|THE|THIS|THAT|YOUR|THEIR|ITS|AN|Microsoft|MS)\b)[A-Z][\w&-]*(?:\s+[A-Z][\w&-]*){0,4}\s+(?:department|division|team|group|office|unit)\b`,
+  String.raw`\b(?:[Dd]epartment|[Dd]ivision|DEPARTMENT|DIVISION)\s+(?:of|OF)\s+[A-Z]\w+`,
 ].join('|'));
 const SUPERVISOR_WORD = /\b(?:supervisor|line\s+manager|manager|director|head\s+of|team\s+lead|lead)\b/i;
 const DEPARTMENT_WORD = /\b(?:department|division|team|group|office|unit)\b/i;

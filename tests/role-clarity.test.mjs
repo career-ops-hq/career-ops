@@ -217,6 +217,9 @@ test('supervisor: a generic team, office or unit is not a named department', () 
     'Share knowledge with the rest of the team.',
     'Our team ships every week.',
     'Join Our team.',
+    'Join OUR team.',
+    'Work in the new team.',
+    'Work in the context of a larger team.',
     'Strong skills in Microsoft Office and MS Office suite.',
   ]) {
     const p = analyzeRoleClarity(`Reports to the CTO.\n${other}`).points.find((x) => x.id === 'supervisor');
@@ -231,6 +234,7 @@ test('supervisor: a generic team, office or unit is not a named department', () 
     'Based in the finance department.',
     'The Student Services Team runs intake.',
     'INFORMATION SERVICES DEPARTMENT',
+    'DEPARTMENT OF FINANCE',
   ]) {
     assert.equal(status(analyzeRoleClarity(`Reports to the CTO.\n${named}`), 'supervisor'), 'present', named);
   }
