@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -100,4 +100,16 @@ test("doctorState agrees with core on empty YAML and keeps the missing list sepa
       assert.equal(web.phase, expected ? "in-between" : "established");
     }
   });
+});
+
+test("doctorState reports a profile with the example's email as the sample profile, not as missing", { skip: skipTs }, () => {
+  const root = makeRoot();
+  const portals = join(root, "portals.yml");
+  writeFileSync(portals, "tracked_companies: []\n");
+  const example = fileURLToPath(new URL("../../../config/profile.example.yml", import.meta.url));
+  copyFileSync(example, join(root, "config/profile.yml"));
+  const state = withEnv(root, portals, () => doctorState({ applications: [], inbox: [] }));
+  assert.equal(state.sampleProfile, true);
+  assert.equal(state.onboardingNeeded, true);
+  assert.deepEqual(state.missing, []);
 });
