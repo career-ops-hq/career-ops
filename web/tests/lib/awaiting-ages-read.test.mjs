@@ -132,6 +132,26 @@ test("the stale threshold comes from max_posting_age_days in portals.yml, 60 day
   }
 });
 
+test("max_posting_age_days: 0 turns the stale badge off, as it turns the scan's age filter off", async () => {
+  const fixture = useRoot();
+  const root = process.env.CAREER_OPS_ROOT;
+  const savedPortals = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    // Open, and found over a year ago: far past the 60-day default.
+    writeFileSync(join(root, "data", "liveness-checks.tsv"), `url\tchecked_at\tresult\n${POSTING}\t2026-11-22\tactive\n`);
+    writeFileSync(join(root, "data", "scan-history.tsv"), `url\tfirst_seen\n${POSTING}\t2025-11-03\n`);
+    writeFileSync(join(root, "portals.yml"), "max_posting_age_days: 0\n");
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].foundDays, 385);
+    assert.equal(ages["1"].stale, false);
+  } finally {
+    if (savedPortals === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = savedPortals;
+    fixture.restore();
+  }
+});
+
 // A missing portals.yml is a valid setup; a broken one is not, and the user
 // has to be told rather than silently given a different threshold.
 test("readStaleThreshold reports a broken portals.yml and stays quiet about a missing one", async () => {

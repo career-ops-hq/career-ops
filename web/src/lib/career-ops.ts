@@ -325,7 +325,7 @@ export async function withPostingDates(
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
 export type StaleThreshold = {
-  /** Days after which an open or unchecked posting reads "Stale". */
+  /** Days after which an open or unchecked posting reads "Stale"; 0 means never. */
   days: number;
   /** Why portals.yml could not be used, for the user to fix; null when it was read or is absent. */
   error: string | null;

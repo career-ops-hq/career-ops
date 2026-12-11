@@ -34,14 +34,16 @@ export const DEFAULT_STALE_AFTER_DAYS = 60;
 
 /**
  * The stale threshold from portals.yml's `max_posting_age_days`: a positive
- * whole number of days, else the default. The scan uses the same key to drop
- * old postings; a card already in the pipeline is only marked, never hidden.
+ * whole number of days, 0 for no limit (the scan reads 0 as "no age filter"),
+ * else the default. The scan uses the same key to drop old postings; a card
+ * already in the pipeline is only marked, never hidden.
  *
  * @param {unknown} value
  * @returns {number}
  */
 export function staleAfterDays(value) {
   const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  if (n === 0) return 0;
   return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : DEFAULT_STALE_AFTER_DAYS;
 }
 
@@ -49,7 +51,7 @@ export function staleAfterDays(value) {
  * @param {{firstSeen?: string, postedAt?: string, check?: {result: string, day: string, code?: string}|null}|null|undefined} facts
  * @param {string} today YYYY-MM-DD
  * @param {string} [closesAt] scan-history close day, when the board gave one
- * @param {number} [staleAfter] days after which an open or unchecked posting is stale
+ * @param {number} [staleAfter] days after which an open or unchecked posting is stale; 0 means never
  * @returns {{foundDays: number|null, postedDays: number|null, stale: boolean, open: {state: "open"|"closed"|"uncertain"|"unchecked", checkedDays: number|null, reason?: string}}}
  */
 export function awaitingAge(facts, today, closesAt = "", staleAfter = DEFAULT_STALE_AFTER_DAYS) {
@@ -69,7 +71,8 @@ export function awaitingAge(facts, today, closesAt = "", staleAfter = DEFAULT_ST
   // The board's posting date when there is one, else the day the scan found it.
   // A closed posting already says more than its age.
   const ageDays = postedDays ?? foundDays;
-  const stale = state !== "closed" && ageDays !== null && ageDays > staleAfterDays(staleAfter);
+  const limit = staleAfterDays(staleAfter);
+  const stale = state !== "closed" && limit > 0 && ageDays !== null && ageDays > limit;
   const open = state === "uncertain" ? { state, checkedDays, reason: String(check?.code ?? "") } : { state, checkedDays };
   return { foundDays, postedDays, stale, open };
 }

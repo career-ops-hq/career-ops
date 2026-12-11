@@ -117,7 +117,11 @@ test("a posting older than the stale threshold is stale; a closed one is not", a
   assert.equal(staleAfterDays(null), 60);
   assert.equal(staleAfterDays(30), 30);
   assert.equal(staleAfterDays("45"), 45);
-  for (const bad of [0, -5, 1.5, "", "x", true, {}]) assert.equal(staleAfterDays(bad), 60, `bad value ${JSON.stringify(bad)}`);
+  // The scan reads 0 as "no age filter", so no card is stale.
+  assert.equal(staleAfterDays(0), 0);
+  assert.equal(staleAfterDays("0"), 0);
+  assert.equal(awaitingAge(old, TODAY, "", 0).stale, false, "0 turns the badge off");
+  for (const bad of [-5, 1.5, "", "x", true, {}]) assert.equal(staleAfterDays(bad), 60, `bad value ${JSON.stringify(bad)}`);
 });
 
 test("a posted day one ahead of today (UTC evening skew) reads as posted today", () => {
