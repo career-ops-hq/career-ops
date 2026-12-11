@@ -392,7 +392,8 @@ function formatUrlCell(raw, previousCell = '') {
  * @param {string[]} [options.trackerLinkDirs] - Directories the missing-report
  *   check resolves report links from; defaults to the tracker's own directory.
  *   The CLI passes trackerLinkDirsFor(), which adds a symlinked tracker's own
- *   folder (#5374).
+ *   folder (#5374); when the merge creates the tracker, it passes the new
+ *   tracker's folder, both as written and with symlinks resolved.
  * @param {string} [options.additionsDir] - Pending TSVs; defaults to `<dataRoot>/batch/tracker-additions`.
  * @param {string} [options.batchStateFile] - The one batch-state.tsv to read; defaults to every file
  *   resolveBatchStatePaths(dataRoot) names: the checkout's, where batch-runner.sh writes it, and the data root's.
@@ -2950,7 +2951,10 @@ if (isMainModule(import.meta.url)) {
   const code = await mergeTracker({
     appsFile,
     dataRoot: DATA_ROOT,
-    trackerLinkDirs: trackerLinkDirsFor(DATA_ROOT),
+    // trackerLinkDirsFor() follows the read path; when the merge writes elsewhere, links resolve from the write folder, as written and with symlinks resolved (#3169).
+    trackerLinkDirs: appsFile === readPath
+      ? trackerLinkDirsFor(DATA_ROOT)
+      : [...new Set([dirname(appsFile), dirname(resolveTrackerPathForWrite(DATA_ROOT))])],
     // CAREER_OPS_ADDITIONS overrides the additions dir (used by tests, mirrors CAREER_OPS_TRACKER).
     additionsDir: process.env.CAREER_OPS_ADDITIONS || join(DATA_ROOT, 'batch/tracker-additions'),
     // CAREER_OPS_BATCH_STATE names the one batch-state.tsv to read (batch-runner.sh
