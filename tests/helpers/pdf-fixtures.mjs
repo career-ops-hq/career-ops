@@ -12,7 +12,8 @@ import { createCipheriv, createHash } from 'node:crypto';
 
 export const FIXTURE_TEXT = 'Jordan Example - Fictional Platform Engineer - Built internal tools for an imaginary company';
 
-const PASSWORD_PAD = Buffer.from('28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A', 'hex');
+// The fixed 32-byte padding string of ISO 32000-1, 7.6.3.3, Algorithm 2.
+const PAD_STRING = Buffer.from('28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A', 'hex');
 
 function rc4(key, data) {
   // RC4 is absent from OpenSSL 3's default provider, so it is spelled out.
@@ -36,6 +37,9 @@ function rc4(key, data) {
   }
 }
 
+// MD5 is required here: revision 2 of the standard security handler
+// derives its RC4 key with it, and pdfinfo has to recognise the result as
+// encrypted. Nothing secret goes in; this only builds a test fixture.
 const md5 = (...parts) => createHash('md5').update(Buffer.concat(parts)).digest();
 
 /**
@@ -43,13 +47,13 @@ const md5 = (...parts) => createHash('md5').update(Buffer.concat(parts)).digest(
  * any reader opens it, and pdfinfo reports it as encrypted.
  */
 function standardEncryption(fileId) {
-  const ownerKey = md5(Buffer.from('fixture-owner'), PASSWORD_PAD).subarray(0, 5);
-  const O = rc4(ownerKey, PASSWORD_PAD);
+  const ownerKey = md5(Buffer.from('fixture-owner'), PAD_STRING).subarray(0, 5);
+  const O = rc4(ownerKey, PAD_STRING);
   const P = -4;
   const p = Buffer.alloc(4);
   p.writeInt32LE(P);
-  const key = md5(PASSWORD_PAD, O, p, fileId).subarray(0, 5);
-  const U = rc4(key, PASSWORD_PAD);
+  const key = md5(PAD_STRING, O, p, fileId).subarray(0, 5);
+  const U = rc4(key, PAD_STRING);
   return {
     dict: `<< /Filter /Standard /V 1 /R 2 /O <${O.toString('hex')}> /U <${U.toString('hex')}> /P ${P} >>`,
     encryptStream(objNum, data) {
