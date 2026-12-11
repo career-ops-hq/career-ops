@@ -200,6 +200,38 @@ try {
     assert.strictEqual(en.verdict, 'block');
   });
 
+  ok('a name at the start of a soft-wrapped line is not French evidence: the pair stays blocked', () => {
+    const src = join(work, 'en-soft-wrap.md');
+    writeFileSync(src, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
+    const result = check('- Led migrations in\nDes Moines, working with\nChez Panisse.', src);
+    assert.strictEqual(result.coverage, null);
+    assert.strictEqual(result.verdict, 'block');
+    assert.strictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+    // The same wrap inside a longer paragraph and a numbered item.
+    const numbered = check('1. Led migrations in\nDes Moines, working with\nChez Panisse.', src);
+    assert.strictEqual(numbered.coverage, null);
+    assert.strictEqual(numbered.verdict, 'block');
+  });
+
+  ok('a paragraph, bullet or heading boundary is kept: "Chez Acme" there is French evidence, a wrapped name is not', () => {
+    const src = join(work, 'fr-boundaries.md');
+    writeFileSync(src, '- Chez Acme, participé à la migration pour le client.');
+    for (const target of [
+      'Travaillé sur la migration.\n\nChez Acme, dirigé la migration pour le client.',
+      '- Travaillé sur la migration.\n- Chez Acme, dirigé la migration pour le client.',
+      '* Travaillé sur la migration.\n* Chez Acme, dirigé la migration pour le client.',
+      '## Expérience\nChez Acme, dirigé la migration pour le client.',
+      'Travaillé sur la migration.\nChez Acme, dirigé la migration pour le client.',
+    ]) {
+      const result = check(target, src);
+      assert.strictEqual(result.coverage, null, target);
+      assert.strictEqual(result.verdict, 'block', target);
+    }
+    // A name that a wrap puts at the start of a line is still a name, in French text too.
+    const name = check('Travaillé à la migration à\nDes Moines, dirigé la migration pour le client.', src);
+    assert.strictEqual(name.coverage?.reason, 'scope-not-checked');
+  });
+
   ok('Spanish "les" is no French evidence: the pair is still reported as not checked', () => {
     const src = join(work, 'es-les.md');
     writeFileSync(src, 'Les ayudé en la migración de la plataforma de facturación y les facilité la documentación.');
