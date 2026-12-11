@@ -3269,6 +3269,10 @@ const FR_PASSIVE_RE = /^(?:par|vers)(?![\p{L}])/u;
 const FR_CAUSAL_RE = /^(?:à|au|aux|sur)(?![\p{L}])/u;
 const FR_CARRIED_OUT_RE = /^à\s+bien(?![\p{L}])/u;
 const FR_OBJECT_OPENER_RE = /^(?:(?:le|la|les|un|une|des|du|mon|ma|mes|notre|nos|ce|cet|cette|ces)(?![\p{L}])|l'|d'|\d)/u;
+// "du", "des" and "d'" are left out of what opens the object of a bare present
+// form: a noun takes them as readily ("Pilote du projet de migration", the
+// project's pilot), the way the drift check leaves them out.
+const FR_PRESENT_OBJECT_RE = /^(?:(?:le|la|les|un|une|mon|ma|mes|notre|nos|ce|cet|cette|ces)(?![\p{L}])|l'|\d)/u;
 const FR_PARTICIPATION_OBJECT_RE = /^(?:à|au|aux)(?![\p{L}])/u;
 
 // Verbs that name something the candidate built or delivered, followed by a
@@ -3283,7 +3287,7 @@ const FR_SCOPE_PHRASES = [
 // "J'ai été responsable de la facturation". Read before the subject is
 // stripped, since the verb "été" is what separates this from a title line
 // ("Responsable de la facturation"), which claims nothing.
-const FR_RESPONSIBLE_RE = /^(?:j'(?:ai\s+été|étais)|nous\s+(?:avons\s+été|étions)|je\s+(?:suis|étais))\s+(?:le\s+|la\s+)?(?:seule?\s+)?responsable\s+(?:de|du|des|d')(?![\p{L}])/u;
+const FR_RESPONSIBLE_RE = /^(?:j'(?:ai\s+été|étais)|nous\s+(?:avons\s+été|étions)|je\s+(?:suis|étais))\s+(?:le\s+|la\s+)?(?:seule?\s+)?responsable\s+(?:(?:de|du|des)(?![\p{L}])|d')/u;
 // Phrases a source uses for participation that no single word carries.
 const FR_SCOPE_PHRASE_TIERS = [
   [/^(?:travaillé|travailler)\s+sur(?![\p{L}])/u, 1],
@@ -3338,7 +3342,7 @@ function frOpeningScopeVerb(clause) {
   if (!tier) {
     tier = FR_PRESENT_TIERS.get(word);
     if (!tier) return null;
-    if (!FR_OBJECT_OPENER_RE.test(rest) && !(tier === 1 && FR_PARTICIPATION_OBJECT_RE.test(rest))) return null;
+    if (!FR_PRESENT_OBJECT_RE.test(rest) && !(tier === 1 && FR_PARTICIPATION_OBJECT_RE.test(rest))) return null;
   }
   if (FR_PASSIVE_RE.test(rest)) return null;
   if (FR_CAUSAL_VERB_RE.test(word) && FR_CAUSAL_RE.test(rest) && !FR_CARRIED_OUT_RE.test(rest)) return null;
@@ -3387,11 +3391,15 @@ function frScopeObjectTokens(text) {
   // its words must not link two entries either.
   const head = frClauseHead(text);
   const verb = frOpeningScopeVerb(text)?.verb;
+  // A function word is filtered as written, and again once folded: folding
+  // "depuis" to "depui" would otherwise let it link two unrelated entries.
+  const isNoise = token => FR_STOP_WORDS.has(token) || FR_VERB_TOKENS.has(token);
   return frFold(verb && head.startsWith(verb) ? head.slice(verb.length) : head)
     .split(/[^\p{L}\p{N}+#./-]+/u)
     .map(token => token.replace(/[./-]+$/u, ''))
+    .filter(token => !isNoise(token))
     .map(token => (token.length >= 5 && /[sx]$/u.test(token) ? token.slice(0, -1) : token))
-    .filter(token => token.length >= 3 && /\p{L}/u.test(token) && !FR_STOP_WORDS.has(token) && !FR_VERB_TOKENS.has(token));
+    .filter(token => token.length >= 3 && /\p{L}/u.test(token) && !isNoise(token));
 }
 
 // The French counterparts of ADOPTION_CHECKS, paired the same way: the wording
@@ -3410,7 +3418,7 @@ const FR_REACH_EVIDENCE = new RegExp(
 // so the claim needs a reach after it: a client, several places, all of them.
 const FR_DEPLOY_REACH = "(?:chez|aupr[eè]s\\s+de|dans\\s+(?:toutes|toute|tous|tout|l['’]\\s*ensemble|plusieurs|\\d+|les\\s+(?:[\\p{L}-]+\\s+){0,2}(?:[ée]quipes|services|filiales|pays|sites|[ée]tablissements|agences)))";
 const FR_USAGE_EVIDENCE = new RegExp(
-  `${FR_B}adopt|${FR_B}(?:utilis|repris|d[ée]ploy)[ée](?:e|s|es)?\\s+(?:par|chez|aupr[eè]s)`, 'iu',
+  `${FR_B}adopt|${FR_B}(?:(?:utilis|d[ée]ploy)[ée](?:e|s|es)?|repris(?:e|es)?)\\s+(?:par|chez|aupr[eè]s)`, 'iu',
 );
 const FR_ADOPTION_CHECKS = [
   {
