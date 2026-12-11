@@ -2807,7 +2807,9 @@ async function main() {
       cappedBoards -= back('cappedBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
-      for (const [index, restore] of boardStrikes) if (index >= resumeAt) restore();
+      // Newest first: a board listed twice has two undos, and the older one
+      // holds the row from before this pass, so it has to run last.
+      for (const [index, restore] of [...boardStrikes].reverse()) if (index >= resumeAt) restore();
       lastResumeAt = resumeAt;
       lastDone = Math.min(lastDone, resumeAt);
     }

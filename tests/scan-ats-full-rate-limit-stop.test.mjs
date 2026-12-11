@@ -402,7 +402,7 @@ test('rateLimitRewind moves the resume point to the streak start and gives back 
 // the other worker trips the breaker. Each case below puts board 0 or 1 in that
 // position: everything from the streak start is fetched again on resume, so
 // none of it may stay in this pass's counts.
-function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [] }) {
+function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [], gone = [] }) {
   const dir = makeSandbox({ greenhouse: slugs, lever: [] });
   if (portals) writeFileSync(join(dir, 'portals.yml'), portals, 'utf8');
   const missRows = [...retired.map((slug) => [slug, 3]), ...missedOnce.map((slug) => [slug, 1])];
@@ -410,13 +410,13 @@ function replaySweep({ slow, slugs, portals, retired = [], missedOnce = [] }) {
     const rows = missRows.map(([slug, misses]) => `greenhouse\thttps://job-boards.greenhouse.io/${slug}\t${misses}\t${new Date().toISOString()}`);
     writeFileSync(join(dir, 'data', 'dead-boards.tsv'), `ats\tboard\tmisses\tlast_checked\n${rows.join('\n')}\n`, 'utf8');
   }
-  // `slow.slug` answers late; every other board answers 429 at once.
+  // `slow.slug` answers late; a `gone` board 404s and every other one 429s, at once.
   const preloadBody = `const SLOW = ${JSON.stringify(slow)};
 const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 globalThis.fetch = async (url) => {
   const slug = String(url).match(/boards-api\\.greenhouse\\.io\\/v1\\/boards\\/([^/?]+)/)?.[1];
   if (!slug) return json({}, 404);
-  if (slug !== SLOW.slug) return json({}, 429);
+  if (slug !== SLOW.slug) return json({}, ${JSON.stringify(gone)}.includes(slug) ? 404 : 429);
   await new Promise((resolve) => realSetTimeout(resolve, 500));
   return json(SLOW.body ?? {}, SLOW.status);
 };
@@ -484,4 +484,12 @@ test('a 404 in the replayed range adds no strike toward retiring the board until
   const slow = { slug: 'board-1', status: 404 };
   assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow }).misses['board-1'], undefined);
   assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow, missedOnce: ['board-1'] }).misses['board-1'], 1);
+});
+
+test('a board listed twice gets back both of its 404 strikes', () => {
+  // board-0 stays in flight, so the resume point rewinds past both 404s.
+  const slugs = ['board-0', 'twice', 'twice', ...SLOW_THEN_THROTTLED.slice(1)];
+  const slow = { slug: 'board-0', status: 429 };
+  assert.equal(replaySweep({ slugs, slow, gone: ['twice'] }).misses.twice, undefined);
+  assert.equal(replaySweep({ slugs, slow, gone: ['twice'], missedOnce: ['twice'] }).misses.twice, 1);
 });
