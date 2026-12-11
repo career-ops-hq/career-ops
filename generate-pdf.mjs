@@ -94,6 +94,7 @@ import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { unwrapPandocLine } from './lib/cv-markdown.mjs';
 // The section-title table and its folding live in lib/cv-section-aliases.mjs, so
 // the cv.md checks read the same names this script renders. Re-exported for the
 // tests and callers that import them from here.
@@ -445,13 +446,29 @@ function extractRenderedSectionOrder(html) {
   return sections;
 }
 
+// A heading's trailing Pandoc attribute block (`{#education .unnumbered}`,
+// `{-}`): each attribute is an `#id`, a `.class`, `-` or a `key=value`. A title
+// that ends in literal braces (`Tools {C++, Python}`) keeps them.
+const PANDOC_ATTRIBUTES_RE = /\{(?:\s*(?:[#.][^\s{}"=]+|-|[^\s{}"=#.-][^\s{}"=]*=(?:"[^"]*"|[^\s{}"]+))(?=[\s}]))+\s*\}\s*$/;
+
+// A cv.md heading's level and title. The `#` prefix is read from the line as
+// written, so a body span that wraps it (`[## Honors]{.smallcaps}`) stays body
+// text. In the title, Pandoc's `[Education]{.smallcaps}` span, its hard-break
+// backslash and a trailing `{#education}` attribute block are markup, not part
+// of the title (#4879).
+function sourceHeading(line) {
+  const heading = String(line).match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+  if (!heading) return null;
+  return { level: heading[1].length, title: unwrapPandocLine(heading[2]).replace(PANDOC_ATTRIBUTES_RE, '').trimEnd() };
+}
+
 function extractSourceSectionOrder(markdown) {
   const sections = [];
 
   for (const line of markdown.split(/\r?\n/)) {
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    const heading = sourceHeading(line);
     if (!heading) continue;
-    const text = normalizeSectionTitle(heading[2]);
+    const text = normalizeSectionTitle(heading.title);
     if (!text) continue;
     sections.push({ key: sectionKey(text), title: text });
   }
@@ -616,8 +633,8 @@ export function validateLockedSections(html, cvMarkdown, lockedKeys) {
   const sourceLines = cvMarkdown.split(/\r?\n/);
   const headings = [];
   sourceLines.forEach((line, index) => {
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
-    if (heading) headings.push({ index, level: heading[1].length, key: sectionKey(heading[2]) });
+    const heading = sourceHeading(line);
+    if (heading) headings.push({ index, level: heading.level, key: sectionKey(heading.title) });
   });
   const sourceMap = new Map();
   const sourceLevels = new Map();
@@ -625,7 +642,8 @@ export function validateLockedSections(html, cvMarkdown, lockedKeys) {
     if (sourceLevels.has(heading.key) && sourceLevels.get(heading.key) <= heading.level) return;
     const next = headings.slice(i + 1).find(other => other.level <= heading.level);
     const end = next ? next.index : sourceLines.length;
-    const body = sourceLines.slice(heading.index + 1, end);
+    // A Pandoc span in the body is compared as the text the CV shows.
+    const body = sourceLines.slice(heading.index + 1, end).map(unwrapPandocLine);
     sourceMap.set(heading.key, body.length ? body.join('\n') + '\n' : '');
     sourceLevels.set(heading.key, heading.level);
   });
