@@ -145,6 +145,11 @@ test('Japanese closure notices ignore related rails, questions and earlier cycle
     '昨年の募集は終了しました',
     '前回の求人は募集を終了しました',
     `${new Date().getFullYear() - 1}年の募集は終了しました`,
+    // A notice from any earlier cycle is history, not this posting's closure:
+    // the guard used to start at 2000 (#8339).
+    '1999年の募集は終了しました',
+    '2019年の募集は終了しました',
+    '1999年度の募集は終了しました',
   ]) {
     assert.notEqual(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'expired', line);
   }
