@@ -144,3 +144,43 @@ test('the Sucuri block page itself is still a challenge', () => {
     + 'access the requested page.');
   assert.equal(verdict.code, 'bot_challenge');
 });
+
+// CodeRabbit on #8956: the DataDome pattern matched the attribution alone, so a
+// posting that says it maintains sites protected by DataDome read as a wall.
+test('a posting that maintains sites protected by DataDome stays active', () => {
+  const body = 'Senior Backend Engineer. We build and maintain websites protected by DataDome '
+    + 'for retail customers across Europe. You will own the integration, the incident '
+    + 'runbook and the on-call rotation for the edge tier.';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: 'Senior Backend Engineer',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
+
+test('the DataDome interstitial itself is still a challenge', () => {
+  assert.equal(classify(DENIAL_PAGES['DataDome']).code, 'bot_challenge');
+  assert.equal(classify('Access Denied. This page is protected by DataDome.').code, 'bot_challenge');
+});
+
+// CodeRabbit follow-up on #8956: the Sucuri pattern is matched on the flattened body,
+// where the newline is already a space, so a posting that names the product on one
+// line and a denial word on the next read as a wall.
+test('a Sucuri product line with a denial word on the next line stays active', () => {
+  const body = 'Our edge stack: Sucuri Website Firewall\n'
+    + 'Access Denied error investigation is part of the on-call rotation.\n'
+    + 'Apply for this job';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: '',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
