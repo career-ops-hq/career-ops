@@ -15,8 +15,12 @@ export const maxDuration = 120;
 // Fill the real form behind the scenes (headed-but-off-screen), screenshotting
 // each step for the "behind the scenes" strip, then bring the window to the front
 // so the HUMAN reviews and submits. NEVER submits — there is no submit path here.
+// Up to MAX_QUESTIONS answers of MAX_ANSWER_CHARS each, plus the form's
+// fields: more than the 1 MiB default.
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ sessionId?: string; answers?: Record<string, string>; fields?: ApplyField[]; edited?: string[]; handoff?: boolean; company?: string; application?: string }>(req);
+  const body = await readJsonObject<{ sessionId?: string; answers?: Record<string, string>; fields?: ApplyField[]; edited?: string[]; handoff?: boolean; company?: string; application?: string }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const { sessionId, answers = {}, fields = [], handoff, company, application } = body;
   const edited = Array.isArray(body.edited) ? body.edited.filter((id): id is string => typeof id === "string") : [];

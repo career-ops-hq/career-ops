@@ -15,7 +15,9 @@ export class ApplyScopeError extends Error {
 
 const LAUNCH_KEYS = new Set(['headless', 'channel', 'args', 'timeout']);
 const LAUNCH_CHANNELS = new Set(['chrome', 'chromium', 'msedge']);
+const MAX_TIMER_MS = 2_147_483_647;
 const ATTACH_ARG = /remote-debugging|user-data-dir|DevToolsActivePort|devtools/i;
+const UNSAFE_LAUNCH_ARG = /(?:^--?(?:no-sandbox|single-process|disable-(?:setuid-|namespace-|gpu-|seccomp-filter-)?sandbox|disable-web-security|allow-file-access-from-files|allow-running-insecure-content|ignore-certificate-errors|proxy-server|proxy-pac-url|host-resolver-rules|host-rules)(?:=|$))|js-flags/i;
 
 function realOrLexical(p) {
   try {
@@ -72,8 +74,22 @@ export function freshLaunchOptions(requested = {}) {
     throw new ApplyScopeError('Apply refused to attach to an existing browser.');
   }
   const args = requested.args ?? [];
-  if (!Array.isArray(args) || args.some((arg) => ATTACH_ARG.test(String(arg)))) {
-    throw new ApplyScopeError('Apply refused to attach to an existing browser.');
+  if (!Array.isArray(args)) {
+    throw new ApplyScopeError('Apply refused invalid browser launch arguments.');
+  }
+  for (const arg of args) {
+    if (typeof arg !== 'string' || arg.trim() === '' || arg.includes('\0')) {
+      throw new ApplyScopeError('Apply refused invalid browser launch arguments.');
+    }
+    if (ATTACH_ARG.test(arg)) {
+      throw new ApplyScopeError('Apply refused to attach to an existing browser.');
+    }
+    if (UNSAFE_LAUNCH_ARG.test(arg.trim())) {
+      throw new ApplyScopeError('Apply refused unsafe browser launch flag.');
+    }
+  }
+  if (requested.timeout !== undefined && (typeof requested.timeout !== 'number' || !Number.isFinite(requested.timeout) || requested.timeout < 0 || requested.timeout > MAX_TIMER_MS)) {
+    throw new ApplyScopeError('Apply refused out-of-range browser launch timeout.');
   }
   // An application form is a third-party page. Set here rather than accepted as
   // a key, so no caller can ask for a launch without the sandbox. The channel
@@ -128,21 +144,29 @@ function printUsage() {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  const badUsage = (msg) => {
+    if (msg) console.error(msg);
+    console.error('Usage: node apply-scope.mjs <root|check-path|launch-options>');
+    process.exit(2);
+  };
   if (args.includes('--help') || args.includes('-h')) {
+    if (args.length !== 1) badUsage('unexpected argument with --help');
     printUsage();
     process.exit(0);
   }
   const [cmd, arg] = args;
   try {
     if (cmd === 'root') {
+      if (args.length !== 1) badUsage('root takes no extra arguments');
       for (const root of allowedRoots()) console.log(root);
     } else if (cmd === 'check-path') {
+      if (args.length !== 2) badUsage('check-path requires a single path argument');
       console.log(insideAnyRoot(arg));
     } else if (cmd === 'launch-options') {
+      if (args.length !== 1) badUsage('launch-options takes no extra arguments');
       console.log(JSON.stringify(defaultLaunchOptions()));
     } else {
-      console.error('Usage: node apply-scope.mjs <root|check-path|launch-options>');
-      process.exit(2);
+      badUsage();
     }
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
