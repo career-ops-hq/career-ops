@@ -135,6 +135,14 @@ test('classifyComp: same-currency pay ignores an fx override for that currency',
   assert.equal(classifyComp(row, gbp), 'belowFloor');
 });
 
+test('classifyComp: the target line is compared on the active profile conversion, not the stored midpoint', () => {
+  const rules = resolveRules(undefined);
+  const gbp = { currency: 'GBP', fxRates: {}, floor: 100000, targetMin: 120000, targetMax: 140000 };
+  const row = buildRow('/x/reports/016.md', gbpReport('GBP 110,000 - 120,000 per year').replace('comp_min: 85000', 'comp_min: 110000').replace('comp_max: 90000', 'comp_max: 120000'), { profile: gbp, rules });
+  const usd = { currency: 'USD', fxRates: { GBP: 1.5 }, floor: 130000, targetMin: 150000, targetMax: 170000 };
+  assert.equal(classifyComp(row, usd), 'aboveTarget');
+});
+
 test('classifyComp: an open-ended posting that may or may not clear the floor stays unknown', () => {
   const rules = resolveRules(undefined);
   const profile = { currency: 'GBP', fxRates: {}, floor: 150000, targetMin: 170000, targetMax: 200000 };
