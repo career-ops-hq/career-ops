@@ -181,6 +181,25 @@ try {
     assert.strictEqual(name.coverage?.reason, 'scope-not-checked');
   });
 
+  ok('a heading or paragraph boundary keeps "Chez Acme" a sentence start, not a name', () => {
+    const src = join(work, 'fr-chez.md');
+    writeFileSync(src, '- Chez Acme, participé à la migration pour le client.');
+    // The heading and the paragraph are one line once joined: "Expérience Chez Acme" must not read as a name.
+    const result = check('## Expérience\n\nChez Acme, dirigé la migration pour le client.', src);
+    assert.strictEqual(result.coverage, null);
+    assert.strictEqual(result.verdict, 'block');
+    assert.strictEqual(result.unsupportedFacts.filter(claim => claim.kind === 'scope').length, 1);
+    // A name inside a line stays a name, after a heading as anywhere else.
+    const name = check('## Expérience\n\nTravaillé à Des Moines, dirigé la migration pour le client.', src);
+    assert.strictEqual(name.coverage?.reason, 'scope-not-checked');
+    // The same inline name in an English paragraph keeps the document English.
+    const enSrc2 = join(work, 'en-moines.md');
+    writeFileSync(enSrc2, '- Contributed to migrations in Des Moines, working with Chez Panisse.');
+    const en = check('## Experience\n\nLed migrations in Des Moines, working with Chez Panisse.', enSrc2);
+    assert.strictEqual(en.coverage, null);
+    assert.strictEqual(en.verdict, 'block');
+  });
+
   ok('Spanish "les" is no French evidence: the pair is still reported as not checked', () => {
     const src = join(work, 'es-les.md');
     writeFileSync(src, 'Les ayudé en la migración de la plataforma de facturación y les facilité la documentación.');
