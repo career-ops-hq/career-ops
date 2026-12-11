@@ -108,7 +108,17 @@ test("doctorState reports a profile with the example's email as the sample profi
   writeFileSync(portals, "tracked_companies: []\n");
   const example = fileURLToPath(new URL("../../../config/profile.example.yml", import.meta.url));
   copyFileSync(example, join(root, "config/profile.yml"));
-  const state = withEnv(root, portals, () => doctorState({ applications: [], inbox: [] }));
+  // The web resolves the code root (where the example lives) from its cwd; pin it so the
+  // test passes whether it runs from web/ or from the repo root.
+  const prevCode = process.env.CAREER_OPS_CODE_ROOT;
+  process.env.CAREER_OPS_CODE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
+  let state;
+  try {
+    state = withEnv(root, portals, () => doctorState({ applications: [], inbox: [] }));
+  } finally {
+    if (prevCode === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+    else process.env.CAREER_OPS_CODE_ROOT = prevCode;
+  }
   assert.equal(state.sampleProfile, true);
   assert.equal(state.onboardingNeeded, true);
   assert.deepEqual(state.missing, []);
