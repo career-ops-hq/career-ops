@@ -1149,3 +1149,10 @@ test('a bold claim right after a later role\'s inline dates is checked, not read
   const cv = (bold) => `# J\n\n## Experience\n\n### Acme — Remote\n**Engineer**\n2019 - 2021\n\n- Built billing APIs\n\n**Lead** (2021 - 2023)\n\n${bold}- Ran releases\n\n### Beta — Remote\n**Dev**\n2015 - 2018\n\n- Launched the onboarding tool for clinics\n`;
   assert.deepEqual(attributionProblems(cv('**Launched the onboarding tool for clinics**\n\n'), cv('')).map((p) => p.type), ['attribution']);
 });
+
+test('a comparative another job uses with the same figure is not a moved outcome (#6792)', () => {
+  const cv = (own) => `# J\n\n## Experience\n\n### Acme — Remote\n**Engineer**\n2019 - 2021\n\n- ${own}\n\n### Beta — Remote\n**Dev**\n2015 - 2018\n\n- Delivered a 30% lower error rate across production systems\n`;
+  const source = cv('Reduced latency by 30%');
+  assert.deepEqual(attributionProblems(cv('Achieved 30% lower latency'), source), []);
+  assert.deepEqual(attributionProblems(cv('Achieved 30% lower error rate'), source).map((p) => p.type), ['attribution']);
+});
