@@ -252,6 +252,41 @@ try {
     }
   });
 
+  ok('a bare present form before "du", "des" or "d\'" is a noun, not an ownership verb', () => {
+    for (const target of [
+      'Pilote du projet de migration du système de facturation.',
+      'Porte des projets de migration du système de facturation.',
+      "Dirige d'importantes migrations du système de facturation.",
+    ]) {
+      assert.deepStrictEqual(scope(target), [], target);
+    }
+    // Before a determiner it is still the verb, as before.
+    assert.strictEqual(scope('Pilote la migration du système de facturation.').length, 1);
+    assert.strictEqual(scope("Dirige l'ensemble de la migration du système de facturation.").length, 1);
+    // The participle needs no object opener: "dirigé des migrations" is a claim.
+    assert.strictEqual(scope('Dirigé des migrations du système de facturation.').length, 1);
+  });
+
+  ok('a function word survives no suffix folding: "depuis" does not link two entries', () => {
+    const source = '- Participé à la migration depuis Paris.';
+    assert.deepStrictEqual(scope('Dirigé le recrutement depuis Paris.', source), []);
+    assert.deepStrictEqual(scope('Dirigé la migration depuis Paris.', source), ['dirigé la migration depuis paris']);
+    assert.deepStrictEqual(scope('Dirigé le recrutement après la migration.', '- Participé à la migration après le lancement.'), []);
+  });
+
+  ok('"J\'ai été responsable d\'une migration" is an ownership claim, as with "de la"', () => {
+    for (const target of [
+      "J'ai été responsable d'une migration du système de facturation.",
+      "J’ai été responsable d’une migration du système de facturation.",
+      "J'ai été responsable de la migration du système de facturation.",
+      'Nous avons été responsable des migrations du système de facturation.',
+    ]) {
+      assert.strictEqual(scope(target, '- Participé à une migration du système de facturation.').length, 1, target);
+    }
+    // The letter boundary still holds after "de", "du" and "des".
+    assert.deepStrictEqual(scope("J'ai été responsable desservi la migration du système de facturation.", '- Participé à une migration du système de facturation.'), []);
+  });
+
   ok('accents do not change what is read: cv.md without them links to the CV with them', () => {
     assert.strictEqual(scope('Dirigé la migration du système de facturation.', '- Participe a la migration du systeme de facturation.').length, 0, 'unranked present is a supporting source');
     assert.strictEqual(scope('Dirigé la migration du système de facturation.', '- Participé à la migration du systeme de facturation.').length, 1);
@@ -275,6 +310,15 @@ try {
     assert.deepStrictEqual(adoption('Outil utilisé quotidiennement.', "- Utilisé tous les jours par l'équipe support."), []);
     assert.deepStrictEqual(adoption("Outil utilisé par toute l'entreprise.", "- Utilisé par toute l'entreprise."), []);
     assert.deepStrictEqual(adoption('Outil utilisé par plusieurs équipes.', "- Utilisé par l'équipe support."), []);
+  });
+
+  ok('a source that says "repris par" supports "repris par", in every form', () => {
+    for (const word of ['Repris', 'Reprise', 'Reprises']) {
+      assert.deepStrictEqual(adoption(`Outil ${word.toLowerCase()} par les équipes du service de paiement.`, `- ${word} par les équipes du service de paiement.`), [], word);
+    }
+    assert.deepStrictEqual(adoption("Outil repris par l'équipe support.", '- Repris par les équipes du service de paiement.'), []);
+    // "Utilisé Kafka" is not evidence for "repris par".
+    assert.deepStrictEqual(adoption("Outil repris par l'équipe support.", '- Utilisé Kafka pour ingérer des événements.'), ['repris par']);
   });
 
   ok('a tool the CV merely used, or a place it deployed to, is not an adoption claim', () => {
