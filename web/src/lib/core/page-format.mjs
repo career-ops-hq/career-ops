@@ -119,8 +119,18 @@ export async function resolveRenderPageFormat(coreRoot, { setting = null, declar
   }
   if (setting === "auto") {
     const mod = await loadCore(coreRoot);
-    const known = typeof mod?.pageFormatForCountry === "function" ? mod.pageFormatForCountry(country) : null;
-    if (!known) {
+    // Two different failures used to wear one warning. If the core could not be
+    // loaded, the country rules never ran, and blaming the country code sent
+    // whoever read the warning to the wrong place: "DE is not a two-letter
+    // country code" was false, and the fallback silently picked letter for a
+    // market the core resolves to a4.
+    const coreLoaded = typeof mod?.pageFormatForCountry === "function";
+    const known = coreLoaded ? mod.pageFormatForCountry(country) : null;
+    if (!coreLoaded) {
+      warnings.push(
+        `page_format is auto, but the core module could not be loaded from ${String(coreRoot).slice(0, 120)}; country rules were not applied and this falls back to ${DEFAULT_PAGE_FORMAT}.`,
+      );
+    } else if (!known) {
       warnings.push(country
         ? `page_format is auto, but "${String(country).slice(0, 16)}" is not a two-letter country code; defaulting to ${DEFAULT_PAGE_FORMAT}.`
         : `page_format is auto, but the agent named no country; defaulting to ${DEFAULT_PAGE_FORMAT}.`);
