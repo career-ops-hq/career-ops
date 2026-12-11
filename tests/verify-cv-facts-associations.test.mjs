@@ -182,6 +182,18 @@ test('--strict-source finds a figure a wrapped source bullet holds elsewhere, so
   const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
   assert.ok(result.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(result));
 });
+test('--strict-source warns when a figure keeps its context words but changes outcome (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '- Reduced support tickets from enterprise customers by 40%');
+  const contexts = (bullet, strict) => check({ bullets: [bullet] }, source, {}, strict).advisoryFacts.filter(f => f.kind === 'metric-context');
+  const changed = 'Reduced churn among enterprise customers by 40%';
+  assert.equal(contexts(changed, true).length, 1);
+  // Advisory only: a truthful rewording gets a review, not a failure.
+  const reworded = check({ bullets: ['Lowered support tickets from enterprise customers by 40%'] }, source, {}, true);
+  assert.equal(reworded.unsupportedFacts.some(f => f.kind === 'metric-context'), false, JSON.stringify(reworded));
+  // A bullet that only drops words is supported, and a plain run is unchanged.
+  assert.deepEqual(contexts('Reduced support tickets by 40%', true), []);
+  assert.deepEqual(contexts(changed, false), []);
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
