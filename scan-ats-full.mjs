@@ -2665,10 +2665,11 @@ async function main() {
         if (key in counters) counters[key] -= n;
       }
       if (rewind) counters.totalRetiredBoardsSkipped -= rewind.replayed.deadSkipped || 0;
+      const offset = rewind ? rewind.resumeAt : lastResumeAt;
       return writeCheckpoint({
         ...checkpointBase(),
         ...(partialSave ? { partialSave } : {}),
-        current: { name, resumeAt: startAt + (rewind ? rewind.resumeAt : lastResumeAt), datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
+        current: { name, resumeAt: startAt + offset, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
         counters,
       });
     };
