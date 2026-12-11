@@ -4,13 +4,18 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { boardPermalinkOf as careerPuckPermalinkOf } from './providers/careerpuck.mjs';
 import { resolveConfig as resolveCsodConfig } from './providers/csod.mjs';
+import { resolveBoard as resolveDarwinboxBoard } from './providers/darwinbox.mjs';
+import deel from './providers/deel.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
+import kula from './providers/kula.mjs';
 import manatal from './providers/manatal.mjs';
 import { resolveSite as resolveOracleSite } from './providers/oraclecloud.mjs';
+import { resolvePaycomClientKey } from './providers/paycom.mjs';
 import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/paylocity.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
@@ -23,8 +28,9 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // over HTTPS, so an http:// posting link is upgraded instead of becoming a seed
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
-  'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
-  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'adp-workforcenow', 'applicantpro', 'breezy', 'careerpuck', 'comeet', 'csod', 'darwinbox', 'deel', 'gem', 'homerun',
+  'inhire', 'inrecruiting', 'jazzhr', 'jobvite', 'join', 'keka', 'kula', 'manatal', 'mokahr','oraclecloud', 'paycom',
+  'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
   'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
 ]);
@@ -124,6 +130,30 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     // The board is /<kind>/<orgId>/<siteId>; the posting itself sits in the hash.
     if (parts.length < 3) return null;
     u.pathname = `/${parts.slice(0, 3).join('/')}`;
+  } else if (vendor === 'deel' || vendor === 'kula') {
+    // A posting (jobs.deel.com/<slug>/job-details/<id>/overview,
+    // careers.kula.ai/<slug>/<id>) sits under the tenant board, which the
+    // provider reads from the first path segment alone; a link it refuses
+    // gives no seed. Kula's detect() names the board's feed, so the seed is
+    // the board page that feed belongs to.
+    const detected = (vendor === 'deel' ? deel : kula).detect({ careers_url: u.href });
+    if (!detected) return null;
+    return vendor === 'deel' ? detected.url : detected.url.replace(/\/feed$/, '');
+  } else if (vendor === 'darwinbox') {
+    // Every posting (…/ms/candidatev2/<companyId>/careers/jobDetails/<id>)
+    // belongs to the company's allJobs board, the URL the provider reads.
+    const board = resolveDarwinboxBoard({ careers_url: u.href });
+    return board ? `${board.origin}/ms/candidatev2/${board.companyId}/careers/allJobs` : null;
+  } else if (vendor === 'paycom') {
+    // A posting (…/portal/<clientKey>/jobs/<id>) names the client key; the
+    // provider reads that tenant's career page, so the seed is that page.
+    const key = resolvePaycomClientKey({ careers_url: u.href });
+    return key ? `https://www.paycomonline.net/v4/ats/web.php/portal/${key}/career-page` : null;
+  } else if (vendor === 'careerpuck') {
+    // A posting (/job-board/<permalink>/job/<id>) belongs to the board at
+    // /job-board/<permalink>; the provider reads only the permalink.
+    const permalink = careerPuckPermalinkOf(u.href);
+    return permalink ? `https://app.careerpuck.com/job-board/${permalink}` : null;
   } else if (vendor === 'paylocity') {
     // Only a board URL names the company GUID; a posting URL carries a job id.
     // The provider rebuilds the board from a valid GUID in its own spelling,
