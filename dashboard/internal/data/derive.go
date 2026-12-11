@@ -63,6 +63,10 @@ var (
 	// Funding/valuation context immediately after a money match: "$600M
 	// valuation", "$124M total raised", "$70M Series C" describe the company,
 	// not pay, and must not be picked up as the Pay column's figure.
+	// A rate period right after a money match: "$120/hr", "$4,000/month",
+	// "$50 per hour".
+	reRatePeriod     = regexp.MustCompile(`(?i)^\s*(?:/|per\s+|a\s+)\s*(?:hr|hour|day|wk|week|mo|month)\b`)
+	reMoneyRangeSep  = regexp.MustCompile(`[-–—]|\s+to\s+`)
 	reFundingContext = regexp.MustCompile(`(?i)^\s*(valuation|(total\s+)?raised|series\s|round\b)`)
 )
 
@@ -98,18 +102,27 @@ func buildMoneySpanRegex(currencies []string) *regexp.Regexp {
 			suffixParts = append(suffixParts, q)
 		}
 	}
+	// A composite dollar prefix ("US$", "USD$") is accepted on the second
+	// endpoint of a range ("$140K to US$210K"). The first endpoint needs no
+	// entry: withDollarPrefix already reads "US$140K" as the bare "$" span.
+	rangePrefixParts = append(rangePrefixParts, `US\$ ?`, `USD\$ ?`)
 	// Left boundary guard (RE2 has no lookbehind) on the amount-first branch
 	// only: stops "G18 EUR" / "IC4 EUR" level codes from being read as tiny
 	// money spans that shadow the real amount later in the string (#4600).
 	// A currency-first span is anchored by its token, so it still matches
 	// right after a letter ("US$120K", "年収¥8M"). Real span: group 1
 	// (currency first) or group 2 (amount first).
+	// A range reads "140-210K", with an en dash or an em dash, "140K to
+	// 210K USD", or "$140K to $210K". The "to" form needs a currency on the second amount, so prose like
+	// "$20 to 25 people" is not read as a range.
 	pattern := fmt.Sprintf(
-		`(~?(?:%s)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
-			`(?:\s*[-–]\s*(?:%s)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)`+
+		`(~?(?:%[1]s)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
+			`(?:\s*[-–—]\s*(?:%[2]s)?\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
+			`|\s+to\s+(?:%[2]s)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)`+
 			`|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
-			`(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?`+
-			`\s+(?:%s))`,
+			`(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?`+
+			`|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?`+
+			`\s+(?:%[3]s))`,
 		strings.Join(prefixParts, "|"),
 		strings.Join(rangePrefixParts, "|"),
 		strings.Join(suffixParts, "|"),
@@ -127,6 +140,61 @@ func isBareSymbol(tok string) bool {
 		}
 	}
 	return true
+}
+
+// reDollarPrefix is a currency prefix written right before a dollar sign:
+// "A$", "C$", "NZ$", "HK$", "S$", lowercase or spaced ("aud$140K", "AU $140K").
+// Only the few bytes before the "$" are searched: one boundary rune plus up to
+// three letters and one optional space.
+var reDollarPrefix = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])([A-Za-z]{1,3})( ?)$`)
+
+// withDollarPrefix moves a span that starts at "$" back over a currency prefix
+// glued to it, so "A$150K-200K" keeps its Australian identity instead of
+// reading as "$150K-200K". "US$" and "USD$" are dollars and stay as the bare
+// "$" span. A spaced word is kept only when it names a known foreign prefix
+// ("AU $140K" keeps the "AU", and so does the uppercase "C" in "C $120K");
+// the lowercase article "a" and ordinary words before the "$" are left out.
+func withDollarPrefix(notes string, start int) int {
+	if start <= 0 || notes[start] != '$' {
+		return start
+	}
+	window := notes[:start]
+	if len(window) > 8 {
+		window = window[len(window)-8:]
+	}
+	m := reDollarPrefix.FindStringSubmatchIndex(window)
+	if m == nil {
+		return start
+	}
+	prefix := strings.ToUpper(window[m[2]:m[3]])
+	if prefix == "US" || prefix == "USD" {
+		return start
+	}
+	// A spaced prefix names a currency only when it is recognized, and a
+	// single-letter one only in uppercase: a lone lowercase letter is the
+	// article ("Offers a $140K-200K base salary"), while "C $120K" is
+	// Canadian and stays.
+	if m[4] != m[5] {
+		if !foreignDollarPrefixes[prefix] {
+			return start
+		}
+		if raw := window[m[2]:m[3]]; len(raw) == 1 && raw != strings.ToUpper(raw) {
+			return start
+		}
+	}
+	return start - (len(window) - m[2])
+}
+
+// hasLeadingZeroAmount reports whether a money span holds an integer written
+// with a leading zero ("000", "05"), which is a fragment of a grouped number.
+func hasLeadingZeroAmount(span string) bool {
+	for _, p := range reMoneyPart.FindAllStringSubmatch(span, -1) {
+		n := p[1]
+		if len(n) > 1 && n[0] == '0' && !strings.HasPrefix(n, "0.") && !strings.HasPrefix(n, "0,") {
+			return true
+		}
+	}
+	return false
 }
 
 // payCeiling converts a matched pay span to its top dollar amount for sorting:
@@ -215,7 +283,11 @@ func deriveNoteFields(app *model.CareerApplication) {
 	// that are actually funding/valuation figures ("$600M valuation", "$70M
 	// Series C") — they describe the company, not compensation.
 	// Submatch group 1 or 2: the real span, without reMoneySpan's boundary guard.
-	var matches []string
+	type paySpan struct {
+		text string
+		rate bool
+	}
+	var matches []paySpan
 	for _, m := range reMoneySpan.FindAllStringSubmatchIndex(app.Notes, -1) {
 		start, end := m[2], m[3]
 		if start < 0 {
@@ -224,18 +296,36 @@ func deriveNoteFields(app *model.CareerApplication) {
 		if reFundingContext.MatchString(app.Notes[end:]) {
 			continue
 		}
-		matches = append(matches, app.Notes[start:end])
+		// "150 000 USD" (a space as thousands separator) leaves "000 USD"
+		// once the amount-first branch starts after the space. A number with
+		// a leading zero is a fragment, not an amount.
+		if hasLeadingZeroAmount(app.Notes[start:end]) {
+			continue
+		}
+		start = withDollarPrefix(app.Notes, start)
+		matches = append(matches, paySpan{
+			text: app.Notes[start:end],
+			rate: reRatePeriod.MatchString(app.Notes[end:]),
+		})
 	}
-	for _, mm := range matches {
-		if strings.ContainsAny(mm, "-–") {
-			app.PayRange = mm
+	var chosen *paySpan
+	for i := range matches {
+		if reMoneyRangeSep.MatchString(matches[i].text) {
+			chosen = &matches[i]
 			break
 		}
 	}
-	if app.PayRange == "" && len(matches) > 0 {
-		app.PayRange = matches[0]
+	if chosen == nil && len(matches) > 0 {
+		chosen = &matches[0]
 	}
-	app.PayMax = payCeiling(app.PayRange)
+	if chosen != nil {
+		app.PayRange = chosen.text
+	}
+	// An hourly, daily, weekly or monthly rate is not an annual figure, so it
+	// keeps its text but must not sort as a tiny yearly salary.
+	if chosen == nil || !chosen.rate {
+		app.PayMax = payCeiling(app.PayRange)
+	}
 	if app.PayRange != "" {
 		switch {
 		case strings.Contains(lower, "(posted"):

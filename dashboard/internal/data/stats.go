@@ -371,6 +371,58 @@ func CanonicalizeLocation(raw string) string {
 	return strings.Join(normalized, ", ")
 }
 
+// isDollarPay reports whether a pay range is in dollars. PayMax is the top of
+// the range as written, so a yen, euro or "A$" figure is not a dollar amount
+// and must not be averaged or bucketed with them. A range with no currency
+// symbol ("150-200K") is kept, as before.
+func isDollarPay(payRange string) bool {
+	for _, tok := range currencyTokens {
+		if tok == "$" || tok == "USD" {
+			continue
+		}
+		if strings.Contains(payRange, tok) {
+			return false
+		}
+	}
+	for i := 0; i < len(payRange); i++ {
+		if payRange[i] != '$' || i == 0 {
+			continue
+		}
+		// The letter run right before the "$" (skipping spaces) names the
+		// currency. "US$", "USD$" and "US $" are dollars; a foreign-dollar
+		// prefix, glued or spaced ("A$", "HK$", "AU $"), is not. A longer
+		// word that merely ends in one ("AUS$", "Salary $") is neither.
+		j := i - 1
+		for j >= 0 && payRange[j] == ' ' {
+			j--
+		}
+		k := j
+		for k >= 0 && ((payRange[k] >= 'A' && payRange[k] <= 'Z') || (payRange[k] >= 'a' && payRange[k] <= 'z')) {
+			k--
+		}
+		run := payRange[k+1 : j+1]
+		if run == "" || len(run) > 3 {
+			continue
+		}
+		up := strings.ToUpper(run)
+		if up == "US" || up == "USD" {
+			continue
+		}
+		if foreignDollarPrefixes[up] {
+			return false
+		}
+	}
+	return true
+}
+
+// foreignDollarPrefixes are the country letters that turn "$" into another
+// dollar currency, from the same set derive.go reads after a range.
+var foreignDollarPrefixes = map[string]bool{
+	"A": true, "AU": true, "AUS": true, "AUD": true,
+	"C": true, "CA": true, "CAN": true, "CAD": true, "NZ": true, "NZD": true, "S": true,
+	"SG": true, "SGD": true, "HK": true, "HKD": true, "MX": true, "MXN": true, "R": true, "NT": true,
+}
+
 // ScoreTierLabels names the fit-quality tiers, best first. ComputeStatsMetrics
 // emits ScoreTiers in this order but omits a tier with no applications, so a
 // tier's position in ScoreTiers does not identify it; its label does. The
@@ -489,7 +541,7 @@ func ComputeStatsMetrics(apps []model.CareerApplication, archetypes []string) mo
 	}
 
 	for _, app := range apps {
-		if app.PayMax <= 0 {
+		if app.PayMax <= 0 || !isDollarPay(app.PayRange) {
 			continue
 		}
 		payValues = append(payValues, app.PayMax)
