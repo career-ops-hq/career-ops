@@ -2,21 +2,21 @@
 // and scalars parse fine but throw on the first property read, which surfaced
 // as a 500 instead of the route's own 400.
 //
-// `maxBytes` (optional) counts the bytes as they arrive and gives up past the cap, so an
-// oversized request is never buffered in full. Without it the behaviour is unchanged.
+// The bytes are counted as they arrive and the read gives up past `maxBytes`,
+// so an oversized request is never buffered in full. The default fits every
+// small settings or action body; a route whose body is legitimately larger (a
+// whole CV, template, conversation or pasted export) passes its own cap.
+export const DEFAULT_MAX_JSON_BYTES = 1024 * 1024;
+
 export async function readJsonObject<T extends object = Record<string, unknown>>(
   req: Request,
   opts: { maxBytes?: number } = {},
 ): Promise<T | null> {
   let value: unknown;
   try {
-    if (opts.maxBytes === undefined) {
-      value = await req.json();
-    } else {
-      const text = await readTextUpTo(req, opts.maxBytes);
-      if (text === null) return null;
-      value = JSON.parse(text);
-    }
+    const text = await readTextUpTo(req, opts.maxBytes ?? DEFAULT_MAX_JSON_BYTES);
+    if (text === null) return null;
+    value = JSON.parse(text);
   } catch {
     return null;
   }

@@ -1444,18 +1444,7 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
-#   cvwarehouse     jobpage.cvwarehouse.com/?companyGuid=<guid>   (CVWarehouse job page; the guid is required)
-#   hrlab           app.hrlab.de/<lang>/jobs/<tenant>   (HRlab vacancy list; opt-in hrlab: { fetchDetails, detailLimit })
-#   lucca           jobs.world.luccasoftware.com/<slug>  (Lucca Talent job board)
-#   odoo            <tenant>.odoo.com                   (Odoo Recruitment website, /jobs; a custom domain needs provider: odoo)
-#   onlyfy          <tenant>.onlyfy.jobs                (onlyfy, formerly prescreen; or api: field)
-#   prospective     <tenant>.prospective.ch             (prospective.ch career site; or api: field)
-#   umantis         recruitingapp-<n>.de.umantis.com    (Abacus Umantis hosted tenant; a branded host needs provider: umantis)
-#   harri           harri.com/<slug>                    (Harri hospitality career page; the slug is the first path segment)
-#   higherme        app.higherme.com/careers/<brand>    (HigherMe career page; filtered public jobs API)
-#   hireclick       <tenant>.hireclick.com              (HireClick job board; the org GUID is read off the board page)
-#   tenstreet       pulse.tenstreet.com/...?company_id=<n>   (Tenstreet Driver Pulse company page)
-#   workstream      www.workstream.us/j/<id>[/<slug>]   (Workstream career site; a bare /j/<id> is resolved to its slug)
+#   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
@@ -1844,27 +1833,8 @@ search_queries:
 #   careers_url: https://exampleco.breezy.hr              # any *.breezy.hr host
 #   enabled: true
 #
-# - name: Example Harri Co
-#   careers_url: https://harri.com/exampleco              # Harri hospitality career page (slug = first path segment)
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 200)
-#   enabled: true
-#
-# - name: Example HigherMe Co
-#   careers_url: https://app.higherme.com/careers/exampleco   # HigherMe career page (brand id)
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 200)
-#   enabled: true
-#
-# - name: Example HireClick Co
-#   careers_url: https://exampleco.hireclick.com          # any <tenant>.hireclick.com host
-#   enabled: true
-#
-# - name: Example Tenstreet Co
-#   careers_url: https://pulse.tenstreet.com/share_app_index.php?company_id=123   # Driver Pulse company page
-#   enabled: true
-#
-# - name: Example Workstream Co
-#   careers_url: https://www.workstream.us/j/0a1b2c3d/exampleco   # or the bare /j/<id> link
-#   max_pages: 20          # optional page cap (default 20, max 200)
+# - name: Example d.vinci Co
+#   careers_url: https://exampleco.dvinci-hr.com/de/jobs   # any *.dvinci-hr.com host; a branded host also needs provider: dvinci
 #   enabled: true
 #
 # - name: Example Taleez Co
@@ -2715,6 +2685,17 @@ search_queries:
 #
 # - name: Himalayas
 #   provider: himalayas
+#   # Optional server-side filters (switches to https://himalayas.app/jobs/api/search):
+#   # q: "AI Engineer"               # free-text search query
+#   # country: US                    # ISO alpha-2, country name, or slug
+#   # worldwide: true                # limit to worldwide-friendly roles
+#   # exclude_worldwide: false       # exclude worldwide matches when country is set
+#   # seniority: [Mid-level, Senior] # Entry-level, Mid-level, Senior, Manager, Director, Executive
+#   # employment_type: Full Time     # Full Time, Part Time, Contractor, Temporary, Intern, Volunteer, Other
+#   # company: linear                # canonical company slug(s)
+#   # timezone: UTC-5                # numeric UTC offset or UTC+/-N
+#   # sort: recent                   # relevant | recent | salaryAsc | salaryDesc | nameAToZ | nameZToA | jobs
+#   # max_pages: 10                  # page cap (20 jobs/page, default 10, max 50)
 # - name: Landing.jobs                    # tech board, Europe-focused
 #   provider: landingjobs
 #   enabled: true
@@ -2788,15 +2769,6 @@ search_queries:
 #
 # - name: Jobspresso                      # curated remote roles (public WordPress feed)
 #   provider: jobspresso
-#   enabled: true
-#
-# - name: The Muse                        # board-wide search page (server-rendered HTML)
-#   # Availability: Cloudflare challenges this board from US and Canadian egresses
-#   # (2026-11-15), so a scan may fail with a named "Cloudflare challenge" error.
-#   # See The Muse in docs/SUPPORTED_JOB_BOARDS.md.
-#   provider: themuse
-#   location: Germany                     # optional: narrows the search (country or city)
-#   posted: 30                            # optional: 1, 7 or 30 (days) — keeps the run small
 #   enabled: true
 #
 # - name: LaraJobs                        # Laravel / PHP jobs (public RSS feed)
@@ -3052,55 +3024,9 @@ tracked_companies:
     careers_url: https://vgregion.varbi.com/se/
     enabled: true
 
-  - name: Ålandsbanken
-    careers_url: https://candidate.hr-manager.net/vacancies/list.aspx?customer=alandsbanken
-    enabled: false
-
-  - name: Elcare Nordic
-    careers_url: https://jobs.talentech.com/elcarenordic
-    enabled: false
-
-  - name: Swede Ship
-    careers_url: https://emp.jobylon.com/companies/3156/
-    enabled: false
-
-  - name: Kongsberg Gruppen
-    careers_url: https://kongsberg.easycruit.com/index.html?iso=gb
-    enabled: false
-
-  - name: NSPA (NATO Support and Procurement Agency)
-    careers_url: https://nspa-nato.career.emply.com/
-    enabled: false
-
-  - name: Andøya Space
-    careers_url: https://web103.reachmee.com/ext/I010/2575/main?site=6&validator=7d1c56c3cd8c332a3258fc623d0fc98d&lang=NO
-    enabled: false
-
-  - name: MK Manning
-    careers_url: https://mkmanning.recman.io/jobs
-    max_pages: 20
-    notes: "Swedish industrial staffing. Board hosted on Recman; the sitemap lists the postings and each posting page is read once."
-    enabled: false
-
-  - name: ICA Maxi Stormarknad Luleå
-    careers_url: https://nya.yobber.se/ica-maxi-stormarknad-lulea/jobs
-    notes: "Luleå, Sweden. Grocery retail. Board hosted on Yobber."
-    enabled: false
-
-  - name: RMS Sweden
-    careers_url: https://rmsswe.verismo.hr/jobs
-    notes: "Sweden. Scaffolding and weather protection contractor. Board hosted on Verismo (one page lists every ad)."
-    enabled: false
-
-  - name: LTIMindtree
-    careers_url: https://ltimindtree.ripplehire.com/candidate/?token=xviyQvbnyYZdGtozXoNm&source=CAREERSITE
-    max_pages: 10
-    notes: "Global IT services. Board hosted on Ripplehire (about 1,400 postings; the page cap keeps a scan small)."
-    enabled: false
-
-  - name: SOVA
-    careers_url: https://sova.uhigher.com/sv/jobs
-    notes: "Sweden. Bed and mattress retail. Board hosted on Higher CandidatePortal."
+  # d.vinci tenant. Disabled so copying this file does not scan it.
+  - name: Hansgrohe
+    careers_url: https://hansgrohe.dvinci-hr.com/de/jobs
     enabled: false
 
   - name: YMCA of Greater Toronto
