@@ -251,3 +251,4 @@ public commit with a stated reason.
 - @catprokhorova | Ekaterina Prokhorova | 2026-12-11 | "I sign because I believe in equality <3" | id:63336352 | src:https://github.com/career-ops-hq/career-ops/discussions/8896 | n:203
 - @flasheante | Mariano Gonzalez | 2026-12-11 | "Best career search engine ever!" | id:2325648 | src:https://github.com/career-ops-hq/career-ops/discussions/8905 | n:204
 - @AnkitParekh007 | Ankit Parekh | 2026-12-11 | id:155077196 | src:https://github.com/career-ops-hq/career-ops/discussions/8950 | n:205
+- @rajeshrai248 | Rajesh Rai | 2026-12-11 | "Never though job search could be this easy and interesting :)" | id:13273287 | src:https://github.com/career-ops-hq/career-ops/discussions/8954 | n:206
