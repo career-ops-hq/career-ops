@@ -322,6 +322,13 @@ yet, say in the header comment that the hook is inert until it is.
   the instant a hop points off-origin, and bound the chain with a small hop
   cap. That is stricter than a single up-front check — it also catches a
   later hop in the chain redirecting away — not a relaxation of the guard.
+  A second, narrower exception exists: `providers/icims.mjs` follows a
+  **moved tenant** — one hop, first page only, and only to an https
+  `*.icims.com` host at `/jobs`. Any other redirect (a second hop, a later
+  page, another host or path, a login page) is not followed and counts as a
+  first-page 404 so dead-board retirement still applies. Copy that shape, not a
+  looser one, and do not cite it for a provider whose target is not a vendor
+  host you can pin.
 
 ### Defensive parsing
 
