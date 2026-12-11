@@ -3348,7 +3348,10 @@ function frOpeningScopeVerb(clause) {
   if (!tier) {
     tier = FR_PRESENT_TIERS.get(word);
     if (!tier) return null;
-    if (!FR_PRESENT_OBJECT_RE.test(rest) && !(tier === 1 && FR_PARTICIPATION_OBJECT_RE.test(rest))) return null;
+    // After a subject pronoun the word is a verb, so "des", "du" and "d'" open
+    // its object as well ("Je dirige des migrations"); bare, they leave a noun.
+    const objectRe = FR_SUBJECT_RE.test(lowered) ? FR_OBJECT_OPENER_RE : FR_PRESENT_OBJECT_RE;
+    if (!objectRe.test(rest) && !(tier === 1 && FR_PARTICIPATION_OBJECT_RE.test(rest))) return null;
   }
   if (FR_PASSIVE_RE.test(rest)) return null;
   if (FR_CAUSAL_VERB_RE.test(word) && FR_CAUSAL_RE.test(rest) && !FR_CARRIED_OUT_RE.test(rest)) return null;
