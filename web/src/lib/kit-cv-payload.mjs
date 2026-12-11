@@ -1,0 +1,300 @@
+/**
+ * kit-cv-payload.mjs: read an application kit's tailored CV (Markdown in
+ * cv.md's own shape) into the build-cv-html.mjs JSON Input Schema payload
+ * (#8918), so the kit PDF goes through the same template, fact gate, locked
+ * sections and page budget as the Pipeline PDF.
+ *
+ * It copies text as written. Nothing is reworded, ranked or trimmed: an
+ * over-budget CV is refused by generate-pdf.mjs, not shortened here. When the
+ * Markdown is not in a shape this can read (no `# Name`, or no Experience
+ * section with `###` entries carrying a company and a role), it returns null
+ * and the caller says so instead of guessing.
+ *
+ * cv.md's shape knowledge (Pandoc lines, headings, Experience section names,
+ * `### Company -- Location` entries) lives in the core's lib/cv-markdown.mjs,
+ * which the caller passes in, as cv-studio/base-cv.mjs does. The web app cannot
+ * import core modules statically, and a second copy would drift from the
+ * checks that use them.
+ *
+ * Two entry shapes are read:
+ *   ### Company -- Location         (examples/cv-example.md)
+ *   **Role**
+ *   2020-2024
+ * and
+ *   ### Role | Company | Location | Dates
+ *
+ * @typedef {typeof import("../../../lib/cv-markdown.mjs")} CvMarkdown
+ */
+
+const NAME_PREFIX = /^(?:cv|r[eé]sum[eé]|curriculum vitae)\s*(?:—|–|-{1,3}|:)\s*/i;
+const BULLET = /^\s*[-*+•]\s+(.*)$/;
+const DATES = /\b(?:19|20)\d{2}\b|\bpresent\b|\bcurrent\b/i;
+const YEAR = /\b(?:19|20)\d{2}\b/g;
+const LINK = /\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
+const PHONE = /\+?\d[\d ().-]{7,}\d/;
+
+const SECTION_KEYS = [
+  ["summary", /^(?:professional\s+)?(?:summary|profile|about(?:\s+me)?)$/i],
+  ["skills", /skills|competencies|technologies/i],
+  ["projects", /projects?|entrepreneur|ventures?/i],
+  ["education", /^education/i],
+];
+
+function linksIn(text) {
+  return [...String(text).matchAll(LINK)].map((m) => ({ label: m[1], url: m[2] }));
+}
+
+/**
+ * @param {string} markdown
+ * @param {CvMarkdown} cvMarkdown
+ */
+function readSections(markdown, cvMarkdown) {
+  const { normalizePandocLine, headingText, isExperienceHeading, toPlainText } = cvMarkdown;
+  const doc = { name: "", preamble: [], sections: [] };
+  let current = null;
+  // HTML comments (notes to the author, one line or many) are not CV text.
+  const text = String(markdown ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/\r\n?/g, "\n");
+  for (const raw of text.split("\n")) {
+    const line = normalizePandocLine(raw).trimEnd();
+    const h1 = headingText(line, 1);
+    if (h1 !== null) {
+      if (!doc.name) doc.name = toPlainText(h1).replace(NAME_PREFIX, "").trim();
+      continue;
+    }
+    const h2 = headingText(line, 2);
+    if (h2 !== null) {
+      const title = toPlainText(h2).trim();
+      const key = isExperienceHeading(title)
+        ? "experience"
+        : SECTION_KEYS.find(([, re]) => re.test(title))?.[0] ?? null;
+      current = { key, title, lines: [] };
+      doc.sections.push(current);
+      continue;
+    }
+    if (current) current.lines.push(line);
+    else if (line.trim()) doc.preamble.push(line.trim());
+  }
+  return doc;
+}
+
+/**
+ * Split a section's lines into blocks: `###` entries, each with its bullets
+ * and other text lines. Lines before the first `###` form a block with no
+ * heading. A soft-wrapped bullet (Pandoc wraps at 72 columns) is joined back.
+ */
+function readBlocks(lines, cvMarkdown) {
+  const { headingText } = cvMarkdown;
+  const blocks = [{ heading: null, headingLine: null, bullets: [], text: [] }];
+  let open = null;
+  for (const line of lines) {
+    const h3 = headingText(line, 3);
+    if (h3 !== null) {
+      blocks.push({ heading: h3, headingLine: line, bullets: [], text: [] });
+      open = null;
+      continue;
+    }
+    const block = blocks[blocks.length - 1];
+    if (!line.trim()) { open = null; continue; }
+    const bullet = BULLET.exec(line);
+    if (bullet) {
+      block.bullets.push(bullet[1].trim());
+      open = "bullet";
+    } else if (open === "bullet" && /^\s+/.test(line)) {
+      block.bullets[block.bullets.length - 1] += ` ${line.trim()}`;
+    } else if (open === "text") {
+      block.text[block.text.length - 1] += ` ${line.trim()}`;
+    } else {
+      block.text.push(line.trim());
+      open = block.heading === null ? "text" : null;
+    }
+  }
+  return blocks;
+}
+
+function experienceEntry(block, cvMarkdown) {
+  const { parseCompanyHeading, toPlainText, boldLineText } = cvMarkdown;
+  const parts = toPlainText(block.heading).split("|").map((p) => p.trim()).filter(Boolean);
+  const entry = { company: "", role: "", location: "", dates: "", bullets: block.bullets.map(cvMarkdown.stripMarkdownLinks) };
+  if (parts.length >= 3) {
+    entry.role = parts[0];
+    entry.company = parts[1];
+    if (DATES.test(parts[parts.length - 1])) entry.dates = parts.pop();
+    entry.location = parts.slice(2).join(", ");
+  } else {
+    const parsed = parseCompanyHeading(block.headingLine);
+    entry.company = toPlainText(parsed ? parsed.company : block.heading).trim();
+    entry.location = parsed ? toPlainText(parsed.location).trim() : "";
+  }
+  const extra = [];
+  for (const line of block.text) {
+    const bold = boldLineText(line);
+    if (!entry.role && bold) entry.role = bold;
+    else if (!entry.dates && DATES.test(line) && line.length <= 40) entry.dates = toPlainText(line);
+    else extra.push(toPlainText(line));
+  }
+  if (extra.length) entry.context = extra.join(" ");
+  if (!entry.location) delete entry.location;
+  return entry;
+}
+
+function projectFromHeading(block, cvMarkdown) {
+  const { toPlainText } = cvMarkdown;
+  const raw = block.heading.split("|").map((p) => p.trim()).filter(Boolean);
+  const url = raw.flatMap(linksIn)[0]?.url;
+  const dates = raw.slice(1).find((p) => DATES.test(p) && linksIn(p).length === 0);
+  const name = `${toPlainText(raw[0])}${dates ? ` (${toPlainText(dates)})` : ""}`;
+  const project = { name, ...(url ? { url } : {}) };
+  const text = block.text.map((t) => toPlainText(t)).join(" ");
+  if (block.bullets.length) project.bullets = block.bullets.map(cvMarkdown.stripMarkdownLinks);
+  else if (text) project.description = text;
+  return project;
+}
+
+function projectFromBullet(text, cvMarkdown) {
+  const { toPlainText } = cvMarkdown;
+  const lead = /^\*\*(.+?)\*\*\s*(?:\(([^)]+)\))?\s*(?:—|–|-{1,3}|:)?\s*(.*)$/.exec(text)
+    || /^\[([^\]]+)\]\(([^)\s]+)\)\s*(?:—|–|-{1,3}|:)\s*(.*)$/.exec(text);
+  if (lead && text.startsWith("[")) {
+    return { name: toPlainText(lead[1]), url: lead[2], ...(lead[3] ? { description: cvMarkdown.stripMarkdownLinks(lead[3]) } : {}) };
+  }
+  if (lead) {
+    const link = linksIn(lead[1])[0];
+    return {
+      name: toPlainText(lead[1]),
+      ...(link ? { url: link.url } : {}),
+      ...(lead[2] ? { badge: toPlainText(lead[2]) } : {}),
+      ...(lead[3] ? { description: cvMarkdown.stripMarkdownLinks(lead[3]) } : {}),
+    };
+  }
+  const split = /^(.+?)(?:\s+(?:—|–|-{2,3})\s+|:\s+)(.+)$/.exec(text);
+  if (split) {
+    const link = linksIn(split[1])[0];
+    return { name: toPlainText(split[1]), ...(link ? { url: link.url } : {}), description: cvMarkdown.stripMarkdownLinks(split[2]) };
+  }
+  return { name: toPlainText(text) };
+}
+
+/**
+ * One Education line as one or more entries. With `|` separators the last part
+ * is the institution (and its location after a comma) and each earlier part is
+ * a credential from it: `PhD, Biology | Graduate Certificate | Some University,
+ * City, ST`. A part that is only a year is that line's year.
+ */
+function educationEntries(text, cvMarkdown) {
+  const { toPlainText } = cvMarkdown;
+  const plain = toPlainText(text);
+  const years = plain.match(YEAR);
+  const year = years ? years[years.length - 1] : "";
+  const withYear = (entry) => (year ? { ...entry, year } : entry);
+  const parts = plain.split("|").map((p) => p.trim()).filter((p) => p && !/^\(?\s*(?:19|20)\d{2}\s*\)?$/.test(p));
+  if (parts.length >= 2) {
+    const [org, ...where] = parts.pop().split(",").map((p) => p.trim());
+    return parts.map((title) => withYear({ title, org, ...(where.length ? { location: where.join(", ") } : {}) }));
+  }
+  const bare = (parts[0] || "").replace(/\s*\(\s*(?:19|20)\d{2}\s*\)\s*$/, "").trim();
+  const comma = bare.lastIndexOf(",");
+  return [withYear(comma > 0 ? { title: bare.slice(0, comma).trim(), org: bare.slice(comma + 1).trim() } : { title: bare })];
+}
+
+function skillLine(text, cvMarkdown) {
+  const { toPlainText } = cvMarkdown;
+  const m = /^\*\*(.+?):\*\*\s*(.+)$/.exec(text) || /^\*\*(.+?)\*\*\s*:\s*(.+)$/.exec(text);
+  if (m) return { category: toPlainText(m[1]), items: toPlainText(m[2]) };
+  const items = toPlainText(text);
+  return items ? { items } : null;
+}
+
+function candidateFrom(name, preamble, cvMarkdown) {
+  const { toPlainText } = cvMarkdown;
+  const candidate = { name };
+  const tokens = [];
+  for (const line of preamble) {
+    for (const part of line.split(/\s+\|\s+|\s+·\s+/)) {
+      const labelled = /^\*\*([^*:]+):\*\*\s*(.+)$/.exec(part.trim());
+      tokens.push(labelled ? { label: labelled[1].trim(), value: labelled[2].trim() } : { label: "", value: part.trim() });
+    }
+  }
+  const asLink = (value, display) => {
+    const link = linksIn(value)[0];
+    const url = link ? link.url : toPlainText(value);
+    return { url: /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`, display: link ? display ?? link.label : toPlainText(value) };
+  };
+  for (const { label, value } of tokens) {
+    if (!value) continue;
+    const plain = toPlainText(value);
+    const hay = `${label} ${value}`;
+    if (/linkedin/i.test(hay)) candidate.linkedin ??= asLink(value);
+    else if (/github/i.test(hay)) candidate.github ??= asLink(value);
+    else if (/e-?mail/i.test(label) || (EMAIL.test(plain) && !linksIn(value).length)) candidate.email ??= EMAIL.exec(plain)?.[0] ?? plain;
+    else if (/phone|tel/i.test(label) || (!label && PHONE.test(plain) && plain.replace(PHONE, "").trim() === "")) candidate.phone ??= plain;
+    else if (/location|address|city/i.test(label)) candidate.location ??= plain;
+    else if (/portfolio|website|web|site|scholar/i.test(label) || linksIn(value).length) candidate.portfolio ??= asLink(value);
+    else if (!label && !candidate.location && !/\d{3}/.test(plain)) candidate.location = plain;
+  }
+  return candidate;
+}
+
+/**
+ * @param {string} markdown The kit's tailoredCvMarkdown.
+ * @param {CvMarkdown} cvMarkdown The core's lib/cv-markdown.mjs.
+ * @returns {object|null} A build-cv-html.mjs payload, or null when the
+ *   Markdown is not in a shape this can read.
+ */
+export function kitMarkdownToPayload(markdown, cvMarkdown) {
+  const doc = readSections(markdown, cvMarkdown);
+  const experienceSections = doc.sections.filter((s) => s.key === "experience");
+  if (!doc.name || experienceSections.length === 0) return null;
+
+  const experience = experienceSections
+    .flatMap((s) => readBlocks(s.lines, cvMarkdown).filter((b) => b.heading !== null))
+    .map((b) => experienceEntry(b, cvMarkdown));
+  if (experience.length === 0 || experience.some((e) => !e.company || !e.role)) return null;
+
+  const payload = {
+    lang: "en",
+    candidate: candidateFrom(doc.name, doc.preamble, cvMarkdown),
+    sections: { experience: experienceSections[0].title },
+    experience,
+  };
+
+  const summary = doc.sections.find((s) => s.key === "summary");
+  if (summary) {
+    const text = cvMarkdown.stripMarkdownLinks(readBlocks(summary.lines, cvMarkdown)[0].text.join(" ")).trim();
+    if (text) {
+      payload.summary = text;
+      payload.sections.summary = summary.title;
+    }
+  }
+
+  const projectSections = doc.sections.filter((s) => s.key === "projects");
+  const projects = projectSections.flatMap((s) => readBlocks(s.lines, cvMarkdown).flatMap((b) => (
+    b.heading === null ? b.bullets.map((t) => projectFromBullet(t, cvMarkdown)) : [projectFromHeading(b, cvMarkdown)]
+  ))).filter((p) => p.name);
+  if (projects.length) {
+    payload.projects = projects;
+    payload.sections.projects = projectSections.map((s) => s.title).join(" and ");
+  }
+
+  const education = doc.sections.find((s) => s.key === "education");
+  if (education) {
+    const [lead] = readBlocks(education.lines, cvMarkdown);
+    const entries = [...lead.bullets, ...lead.text].flatMap((t) => educationEntries(t, cvMarkdown)).filter((e) => e.title);
+    if (entries.length) {
+      payload.education = entries;
+      payload.sections.education = education.title;
+    }
+  }
+
+  const skills = doc.sections.find((s) => s.key === "skills");
+  if (skills) {
+    const [lead] = readBlocks(skills.lines, cvMarkdown);
+    const lines = [...lead.bullets, ...lead.text].map((t) => skillLine(t, cvMarkdown)).filter(Boolean);
+    if (lines.length) {
+      payload.skills = lines;
+      payload.sections.skills = skills.title;
+    }
+  }
+
+  return payload;
+}

@@ -1,0 +1,128 @@
+/**
+ * kit-cv-pdf.mjs: render an application kit's tailored CV to PDF (#8918).
+ *
+ * The kit's Markdown becomes the build-cv-html.mjs payload (kit-cv-payload.mjs),
+ * then goes the same way as a Pipeline PDF: materializeTailoredCv builds the
+ * HTML with the user's resolved template and runs the title and structure
+ * checks, and generate-pdf.mjs renders it with the CV fact gate, the locked
+ * sections and the profile's page budget.
+ *
+ * The page budget is strict here. A kit CV over cv.max_pages is refused with
+ * the generator's own error line and nothing is left in output/: no PDF and no
+ * overflow draft. Trimming it is the user's call, so this module never drops
+ * content to make it fit.
+ *
+ * Plain .mjs with `spawnFn` injected, like pdf-render.mjs, so `node --test`
+ * can drive it with a fake renderer.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { kitMarkdownToPayload } from "./kit-cv-payload.mjs";
+import { materializeTailoredCv } from "./cv-from-json.mjs";
+import { failureReason, spawnGeneratePdf, undeliveredRenderError } from "./pdf-render.mjs";
+
+/** Kit ids are written by the application-kit route: a timestamp and a company slug. */
+export const KIT_ID_RE = /^[a-z0-9-]{1,120}$/;
+
+export const UNREADABLE_KIT_CV =
+  "This tailored CV is not in a layout the PDF builder can read: it needs a `# Name` heading and an Experience section whose `###` entries name a company and a role. Download the Markdown instead, or generate the kit again.";
+
+/**
+ * Where a kit's PDF and its scratch HTML go. One PDF per kit, so Regenerate
+ * replaces it and two kits for the same company never share a file.
+ * @param {{dataRoot: string, kitId: string, candidateSlug: string}} args
+ * @returns {{html: string, finalPdf: string}}
+ */
+export function kitCvPdfPaths({ dataRoot, kitId, candidateSlug }) {
+  if (!KIT_ID_RE.test(kitId)) throw new Error(`Invalid application kit id: ${kitId}`);
+  return {
+    html: path.join(dataRoot, ".career-ops-web", "pdf-tmp", `cv-kit-${kitId}.html`),
+    finalPdf: path.join(dataRoot, "output", `cv-${candidateSlug || "candidate"}-kit-${kitId}.pdf`),
+  };
+}
+
+// generate-pdf.mjs keeps an over-budget render as a sibling draft. With
+// --strict-pages it names the draft inside its error line ("Rejected draft:
+// <path> (...)"); without, on a warning line ("Overflow draft: <path> (...)").
+const DRAFT_RE = /(?:Rejected|Overflow) draft: (.*?\.overflow(?:-\d+)?\.pdf) \(/;
+const REJECTED_DRAFT_CLAUSE = / Rejected draft: .*?\.overflow(?:-\d+)?\.pdf \([^)]*\)\.?/;
+
+/**
+ * Remove the over-budget draft generate-pdf.mjs wrote beside the final PDF,
+ * and the clause naming it from the error, so a refused kit CV leaves nothing
+ * in output/ and the message points at no file. Only a file in the final
+ * PDF's directory is touched.
+ * @param {string} stderr
+ * @param {string} finalPdf
+ * @returns {boolean} Whether a draft was removed.
+ */
+function removeOverflowDraft(stderr, finalPdf) {
+  const draft = DRAFT_RE.exec(stderr || "")?.[1];
+  if (!draft) return false;
+  const resolved = path.resolve(draft);
+  if (path.dirname(resolved) !== path.dirname(path.resolve(finalPdf))) return false;
+  fs.rmSync(resolved, { force: true });
+  return true;
+}
+
+/**
+ * @param {object} args
+ * @param {string} args.markdown The kit's tailoredCvMarkdown.
+ * @param {string} args.coreRoot The career-ops code checkout.
+ * @param {string} args.dataRoot The user's data root.
+ * @param {string} [args.cvTemplate]
+ * @param {string|null} [args.userTemplatesDir]
+ * @param {"letter"|"a4"} args.format
+ * @param {{html: string, finalPdf: string}} args.paths From kitCvPdfPaths.
+ * @param {Function} args.spawnFn
+ * @param {string} args.execPath
+ * @returns {Promise<{ok: true, pdf: string, warnings: string[]} | {ok: false, error: string}>}
+ */
+export async function renderKitCvPdf({ markdown, coreRoot, dataRoot, cvTemplate, userTemplatesDir, format, paths, spawnFn, execPath }) {
+  const cvMarkdown = await import(/* webpackIgnore: true */ pathToFileURL(path.join(coreRoot, "lib", "cv-markdown.mjs")).href);
+  const payload = kitMarkdownToPayload(markdown, cvMarkdown);
+  if (!payload) return { ok: false, error: UNREADABLE_KIT_CV };
+
+  const built = await materializeTailoredCv({
+    envelope: { kind: "json", payload, format },
+    coreRoot,
+    dataRoot,
+    cvTemplate,
+    userTemplatesDir,
+    htmlPath: paths.html,
+    finalPdf: paths.finalPdf,
+  });
+  if (!built.ok) return { ok: false, error: built.error };
+
+  fs.mkdirSync(path.dirname(paths.html), { recursive: true });
+  fs.mkdirSync(path.dirname(paths.finalPdf), { recursive: true });
+  fs.writeFileSync(paths.html, built.html);
+  try {
+    const render = await spawnGeneratePdf({
+      spawnFn,
+      execPath,
+      coreRoot,
+      html: paths.html,
+      finalPdf: paths.finalPdf,
+      format,
+      strictPages: true,
+      dataRoot,
+    });
+    if (!render.delivered) {
+      if (removeOverflowDraft(render.stderr, paths.finalPdf)) {
+        const reason = failureReason(render.stderr).replace(REJECTED_DRAFT_CLAUSE, "");
+        return { ok: false, error: `${reason} No PDF was written.` };
+      }
+      return { ok: false, error: render.ok ? undeliveredRenderError(render, paths.finalPdf) : failureReason(render.stderr) };
+    }
+    const warnings = [...built.warnings];
+    for (const line of render.stderr.split("\n")) {
+      const text = line.trim();
+      if (text) warnings.push(text);
+    }
+    return { ok: true, pdf: paths.finalPdf, warnings };
+  } finally {
+    fs.rmSync(paths.html, { force: true });
+  }
+}

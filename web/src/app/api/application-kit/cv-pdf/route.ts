@@ -1,0 +1,113 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import * as yaml from "js-yaml";
+import { careerOpsRoot } from "@/lib/career-ops";
+import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { resolveCvTemplate, resolveUserTemplatesDir } from "@/lib/core/cv-template.mjs";
+import { readPageFormatSetting, resolveRenderPageFormat } from "@/lib/core/page-format.mjs";
+import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { atomicWriteWithBackup } from "@/lib/core/safe-write";
+import { inlineDisposition } from "@/lib/content-disposition.mjs";
+import { readJsonObject } from "@/lib/json-body";
+import { KIT_ID_RE, kitCvPdfPaths, renderKitCvPdf } from "@/lib/kit-cv-pdf.mjs";
+import { slugify } from "@/lib/pdf-paths.mjs";
+import { withKitLock } from "../route";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 180;
+
+// Generate PDF on the New application page (#8918). Renders the kit's tailored
+// CV the way the Pipeline PDF is rendered (kit-cv-pdf.mjs), records the PDF on
+// the kit, and serves it. Nothing is sent or submitted: the PDF is a draft in
+// output/ for the user to review.
+
+function kitFile(root: string, id: string) {
+  return path.join(root, "data", "application-kits", `${id}.json`);
+}
+
+function readKit(file: string): { kit: any } | { status: number; error: string } {
+  try {
+    return { kit: JSON.parse(fs.readFileSync(file, "utf8")) };
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return { status: 404, error: "Application kit not found." };
+    return { status: 500, error: "Application kit is invalid or unreadable." };
+  }
+}
+
+function candidateSlug(root: string) {
+  try {
+    const profile = yaml.load(fs.readFileSync(getProfilePath(root), "utf8")) as any;
+    const name = profile?.candidate?.full_name;
+    return typeof name === "string" && slugify(name) ? slugify(name) : "candidate";
+  } catch {
+    return "candidate";
+  }
+}
+
+export async function POST(req: Request) {
+  const body = await readJsonObject<{ id?: unknown }>(req);
+  const id = typeof body?.id === "string" ? body.id : "";
+  if (!KIT_ID_RE.test(id)) return Response.json({ error: "Invalid application kit id." }, { status: 400 });
+  const root = careerOpsRoot();
+  const file = kitFile(root, id);
+
+  return await withKitLock(file, async () => {
+    const read = readKit(file);
+    if ("error" in read) return Response.json({ error: read.error }, { status: read.status });
+    const { kit } = read;
+    const markdown = typeof kit.tailoredCvMarkdown === "string" ? kit.tailoredCvMarkdown : "";
+    if (!markdown.trim()) return Response.json({ error: "This kit has no tailored CV to render." }, { status: 400 });
+    if (!fs.existsSync(path.join(root, "cv.md"))) return Response.json({ error: "Create cv.md first." }, { status: 400 });
+
+    const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+    // The profile's page_format decides the sheet. A kit names no country, so
+    // `auto` falls back to the core's default; the warning that says so is
+    // about an agent envelope this route does not have, so it is not shown.
+    const setting = await readPageFormatSetting(codeRoot, getProfilePath(root));
+    const { format } = await resolveRenderPageFormat(codeRoot, { setting: setting.setting });
+
+    const result = await renderKitCvPdf({
+      markdown,
+      coreRoot: codeRoot,
+      dataRoot: root,
+      cvTemplate: await resolveCvTemplate(codeRoot, root),
+      userTemplatesDir: await resolveUserTemplatesDir(codeRoot, root),
+      format,
+      paths: kitCvPdfPaths({ dataRoot: root, kitId: id, candidateSlug: candidateSlug(root) }),
+      spawnFn: spawn,
+      execPath: process.execPath,
+    });
+    if (!result.ok) return Response.json({ error: `PDF not generated. ${result.error}` }, { status: 422 });
+
+    const rel = path.relative(root, result.pdf).split(path.sep).join("/");
+    const warnings = [...result.warnings];
+    try {
+      atomicWriteWithBackup(file, `${JSON.stringify({ ...kit, cvPdf: rel }, null, 2)}\n`);
+    } catch (err: any) {
+      warnings.push(`The PDF was written, but the kit could not record it: ${err?.message || err}`);
+    }
+    return Response.json({ pdf: rel, warnings });
+  });
+}
+
+export async function GET(req: Request) {
+  const id = new URL(req.url).searchParams.get("id") || "";
+  if (!KIT_ID_RE.test(id)) return new Response("Invalid application kit id.", { status: 400 });
+  const root = careerOpsRoot();
+  const read = readKit(kitFile(root, id));
+  if ("error" in read) return new Response(read.error, { status: read.status });
+  const rel = read.kit?.cvPdf;
+  if (typeof rel !== "string" || !/^output\/[^/\\]+\.pdf$/.test(rel)) return new Response("No PDF for this kit yet.", { status: 404 });
+  const abs = path.join(root, rel);
+  try {
+    return new Response(new Uint8Array(fs.readFileSync(abs)), {
+      status: 200,
+      headers: { "Content-Type": "application/pdf", "Content-Disposition": inlineDisposition(path.basename(abs)), "Cache-Control": "no-store" },
+    });
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return new Response("The PDF file is missing. Generate it again.", { status: 404 });
+    return new Response("Could not read the PDF.", { status: 500 });
+  }
+}
