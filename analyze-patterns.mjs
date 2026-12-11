@@ -501,6 +501,19 @@ function inStackList(text, start, end) {
 }
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
 
+// Clinical references to DBT use the same letters as the data tool.
+const DBT_THERAPY_NAME = String.raw`dialectical\s+behaviou?r(?:al)?\s+therapy`;
+// A wrapped line can break anywhere around the parentheses.
+const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}\s*\(\s*$`, 'i');
+const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^\s*\(\s*${DBT_THERAPY_NAME}\s*\)`, 'i');
+// Wrapped text can also break between DBT and the word after it.
+const DBT_THERAPY_NEXT = /^(?:\s+and\s+CBT)?\s+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
+// Model-building can use clinical dataset names, as in "build dbt therapy outcome models".
+const DBT_MODEL_VERB = /\b(?:build(?:s|ing)?|develop(?:s|ing)?|maintain(?:s|ing)?)\s+$/i;
+// The words before "models" must name the dataset: "interventions based on models
+// of ..." is a clause about the therapy, not a model being built.
+const DBT_MODEL_NEXT = /^(?:\s+(?!(?:and|or|based|on|of|for|from|with|in|by|to|using|about)\b)[\w-]+){1,3}\s+models?\b/i;
+
 /**
  * Canonical tech names mentioned in a gap description.
  * @param {string} description
@@ -510,17 +523,25 @@ export function extractTechMentions(description) {
   const text = String(description ?? '');
   const hits = [];
   for (const m of text.matchAll(TECH_MENTION_RE)) {
-    const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
+    const lower = m[0].toLowerCase();
+    if (lower === 'dbt') {
+      const head = text.slice(0, m.index);
+      const tail = text.slice(m.index + m[0].length);
+      if (DBT_THERAPY_EXPANSION.test(tail)
+        || (/^\s*\)/.test(tail) && DBT_THERAPY_PREFIX.test(head))) continue;
+      if (DBT_THERAPY_NEXT.test(tail)
+        && !(DBT_MODEL_VERB.test(head) && DBT_MODEL_NEXT.test(tail))) continue;
+    }
+    const exact = AMBIGUOUS_TECH.get(lower);
     if (exact) {
       const tail = text.slice(m.index + m[0].length);
-      const lower = m[0].toLowerCase();
       const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
       if (m[0] !== exact && !shouted && !AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
         && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
       if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }
-    hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
+    hits.push({ index: m.index, tech: TECH_CANONICAL.get(lower) || m[0] });
   }
   const goAt = new Set();
   for (const m of text.matchAll(RUBY_ON_RAILS_RE)) {
