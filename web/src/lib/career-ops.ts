@@ -327,13 +327,16 @@ export type AwaitingAge = ReturnType<typeof awaitingAge>;
 /** portals.yml max_posting_age_days: the age past which an open posting is
  *  marked stale. The default when the file or key is missing or invalid. */
 export function readStaleAfterDays(root = careerOpsRoot()): number {
+  let text: string;
   try {
-    const doc = yaml.load(fs.readFileSync(portalsConfigPath(root), "utf8")) as { max_posting_age_days?: unknown } | null;
-    const n = Number(doc?.max_posting_age_days);
-    return Number.isInteger(n) && n > 0 ? n : DEFAULT_STALE_AFTER_DAYS;
-  } catch {
-    return DEFAULT_STALE_AFTER_DAYS;
+    text = fs.readFileSync(portalsConfigPath(root), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return DEFAULT_STALE_AFTER_DAYS;
+    throw err;
   }
+  const doc = yaml.load(text) as { max_posting_age_days?: unknown } | null;
+  const n = Number(doc?.max_posting_age_days);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_STALE_AFTER_DAYS;
 }
 
 /** Per tracker row: days since the scan first saw the posting, days since the
