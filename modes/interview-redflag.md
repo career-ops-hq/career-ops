@@ -189,7 +189,7 @@ Write the following structure:
 
 #### Consider adding to blacklist [heading — render in {language.output}]
 
-[Render in {language.output}: an instruction telling the user that if they agree with this assessment, they should copy the row below into the file the blacklist gate reads (`CAREER_OPS_BLOCKLIST` or `CAREER_OPS_BLACKLIST` when either is set, otherwise `data/blocklist.md` when that file is there and `data/blacklist.md` otherwise; see `templates/blacklist.example.md` for the file's column format).]
+[Render in {language.output}: an instruction telling the user that if they agree with this assessment, they should copy the row below into the file the blacklist gate reads (`CAREER_OPS_BLOCKLIST` when it is set, which wins over `CAREER_OPS_BLACKLIST` when both are set, otherwise `CAREER_OPS_BLACKLIST` when that is set, otherwise `data/blocklist.md` when that file is there and `data/blacklist.md` otherwise; see `templates/blacklist.example.md` for the file's column format).]
 
 | Company | Since | Scope | Reason |
 |---------|-------|-------|--------|
