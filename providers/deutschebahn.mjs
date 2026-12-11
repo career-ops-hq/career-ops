@@ -102,7 +102,10 @@ export function parseHits(html, origin) {
     const locM = inner.match(/aria-label="Arbeitsort"[^>]*><\/i>([\s\S]*?)<\/li>/i);
     let url;
     try {
-      url = new URL(href, origin).href;
+      const parsed = new URL(href, origin);
+      // Reject non-HTTP(S) schemes (e.g. javascript:, data:) embedded in scraped anchor hrefs.
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+      url = parsed.href;
     } catch {
       continue;
     }
