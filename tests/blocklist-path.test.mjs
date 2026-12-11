@@ -75,6 +75,29 @@ test('every gate that reads the list names the file the install actually has', (
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8');
     assert.match(source, /data\/blocklist\.md/, `${file} still gates only on data/blacklist.md`);
     assert.match(source, /data\/blacklist\.md/, `${file} dropped the legacy name`);
+    assert.match(source, /CAREER_OPS_BLOCKLIST/, `${file} ignores the override that outranks both filenames`);
+  }
+});
+
+test('the batch runner hands both worker prompts the list it resolved', () => {
+  // The runner and the worker are two gates on the same list. With an override
+  // or a renamed file, a worker told only the filenames checks a file the run
+  // never opened, so the JD-company hit the runner could not see goes through
+  // (#8638 review).
+  const runner = readFileSync(new URL('../batch/batch-runner.sh', import.meta.url), 'utf-8');
+  assert.match(
+    runner,
+    /Do-not-apply list: \$blacklist_file/,
+    'batch-runner.sh does not pass the resolved list path to the worker prompt',
+  );
+  const resolved = runner.indexOf('Do-not-apply list: $blacklist_file');
+  assert.ok(
+    resolved > runner.indexOf('blacklist_file=$(blacklist_path)'),
+    'the worker prompt names a list the runner did not resolve',
+  );
+  for (const file of ['batch/batch-prompt.md', 'batch/batch-prompt-match.md']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf-8');
+    assert.match(source, /Do-not-apply list:/, `${file} does not read the list path the runner passes`);
   }
 });
 
