@@ -1866,20 +1866,31 @@ function joinSoftWraps(text) {
 const EMPHASIS_LABEL_LINE_RE = /^[ \t]*(?:\*\*(?=\S)[^*\n]*[^*\s]\*\*|__(?=\S)[^_\n]*[^_\s]__|\*(?=[^\s*])[^*\n]*[^*\s]\*)[ \t]*$/u;
 /** A line ended by a Markdown hard break: two trailing spaces, or a backslash. */
 const HARD_BREAK_LINE_RE = /\S(?:[ \t]{2,}|\\)$/u;
+/**
+ * Structural HTML tags. verifyFacts receives text, not a path, so a document is
+ * taken as HTML when it holds one of these. Limit: Markdown that embeds such a
+ * tag (a raw `<ul>` or `<p>`) is read as HTML too and loses its hard-break boundary.
+ */
+const HTML_DOCUMENT_RE = /<\/?(?:html|body|ul|ol|li|p|div|section|article|table|tr|h[1-6])\b[^>\n]*>/i;
 
 /**
  * Put a blank line after a line that stripMarkup would stop recognising as a
  * block end: an emphasised label alone on its line (the markers are removed,
  * so BLOCK_END_RE no longer sees the bold-only label) and a hard break (the
  * trailing spaces collapse). joinSoftWraps then keeps each as a boundary.
+ * Trailing spaces and a backslash are a hard break in Markdown only: in HTML
+ * they are ordinary whitespace, so an HTML document keeps its continuation
+ * lines joined.
  * Only the language detection calls this, before stripMarkup.
  */
 function markEmphasisBoundaries(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
+  const source = String(text ?? '');
+  const hardBreaks = !HTML_DOCUMENT_RE.test(source);
+  const lines = source.split(/\r?\n/);
   return lines
     .flatMap((line, i) => {
       const boundary = lines[i + 1]?.trim()
-        && (EMPHASIS_LABEL_LINE_RE.test(line) || HARD_BREAK_LINE_RE.test(line));
+        && (EMPHASIS_LABEL_LINE_RE.test(line) || (hardBreaks && HARD_BREAK_LINE_RE.test(line)));
       return boundary ? [line, ''] : [line];
     })
     .join('\n');
