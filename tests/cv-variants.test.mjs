@@ -1144,3 +1144,8 @@ test('a later role with inline or bracketed dates owns its own bullets (#6792)',
     assert.deepEqual(attributionProblems(alone, source), [], lead);
   }
 });
+
+test('a bold claim right after a later role\'s inline dates is checked, not read as header (#6792)', () => {
+  const cv = (bold) => `# J\n\n## Experience\n\n### Acme — Remote\n**Engineer**\n2019 - 2021\n\n- Built billing APIs\n\n**Lead** (2021 - 2023)\n\n${bold}- Ran releases\n\n### Beta — Remote\n**Dev**\n2015 - 2018\n\n- Launched the onboarding tool for clinics\n`;
+  assert.deepEqual(attributionProblems(cv('**Launched the onboarding tool for clinics**\n\n'), cv('')).map((p) => p.type), ['attribution']);
+});
