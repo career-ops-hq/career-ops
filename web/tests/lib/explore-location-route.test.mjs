@@ -122,7 +122,7 @@ test("strict Codex search can locate the default profile from its empty cwd", as
   assert.ok(launch.prompt.includes(JSON.stringify(path.join(root, "config", "profile.yml"))));
 });
 
-for (const [name, profile] of [["flexible", flexible], ["missing", undefined]]) {
+for (const [name, profile] of [["flexible", flexible], ["missing", undefined], ["empty", ""], ["comment-only", "# nothing configured yet\n"]]) {
   test(`${name} profile keeps the flexible default`, async t => {
     fixture(t, profile);
     assert.equal(countHardFilters((await search()).prompt), 0);

@@ -82,7 +82,9 @@ export async function POST(req: Request) {
   const profilePath = getProfilePath(careerOpsRoot());
   let profile: unknown = null;
   try {
-    profile = yaml.load(fs.readFileSync(profilePath, "utf8"));
+    const profileText = fs.readFileSync(profilePath, "utf8");
+    // js-yaml 5 throws on a document with no content; an empty or comment-only profile keeps the default.
+    if (profileText.split(/\r?\n/).some(line => line.trim() && !line.trim().startsWith("#"))) profile = yaml.load(profileText);
   } catch (err) {
     // A missing profile keeps the generous default; any other failure is reported.
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
