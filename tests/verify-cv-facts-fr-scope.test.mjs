@@ -301,6 +301,24 @@ try {
     assert.strictEqual(scope('Dirigé des migrations du système de facturation.').length, 1);
   });
 
+  ok('a present form after a subject pronoun is a verb before "des", "du" and "d\'" too', () => {
+    const source = '- Participé à des migrations du système de facturation.';
+    for (const target of [
+      'Je dirige des migrations du système de facturation pour les équipes.',
+      'Je mène des migrations du système de facturation pour les équipes.',
+      'Je pilote les migrations du système de facturation pour les équipes.',
+    ]) {
+      assert.strictEqual(scope(target, source).length, 1, target);
+    }
+    // The participle was already caught, so both tenses now agree.
+    assert.strictEqual(scope('Dirigé des migrations du système de facturation pour les équipes.', source).length, 1);
+    // Without a subject the same words stay a noun, and a subject before a non-verb adds nothing.
+    assert.deepStrictEqual(scope('Dirige des migrations du système de facturation pour les équipes.', source), []);
+    assert.deepStrictEqual(scope('Pilote du projet de migration du système de facturation.', source), []);
+    // A subject over a participation verb is still no inflation.
+    assert.deepStrictEqual(scope('Je participe à des migrations du système de facturation pour les équipes.', source), []);
+  });
+
   ok('a function word survives no suffix folding: "depuis" does not link two entries', () => {
     const source = '- Participé à la migration depuis Paris.';
     assert.deepStrictEqual(scope('Dirigé le recrutement depuis Paris.', source), []);
