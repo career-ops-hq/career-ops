@@ -250,3 +250,4 @@ public commit with a stated reason.
 - @fredziarz | michal_wicherek | 2026-12-11 | "Let them taste their own medicine" | id:60776597 | src:https://github.com/career-ops-hq/career-ops/discussions/8840 | n:202
 - @catprokhorova | Ekaterina Prokhorova | 2026-12-11 | "I sign because I believe in equality <3" | id:63336352 | src:https://github.com/career-ops-hq/career-ops/discussions/8896 | n:203
 - @flasheante | Mariano Gonzalez | 2026-12-11 | "Best career search engine ever!" | id:2325648 | src:https://github.com/career-ops-hq/career-ops/discussions/8905 | n:204
+- @AnkitParekh007 | Ankit Parekh | 2026-12-11 | id:155077196 | src:https://github.com/career-ops-hq/career-ops/discussions/8950 | n:205
