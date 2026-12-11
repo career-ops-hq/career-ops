@@ -362,6 +362,78 @@ try {
     assert.strictEqual(drift("Premier module Kafka pour l'ingestion d'événements dans le service de paiement")[0]?.blocking ?? false, false);
   });
 
+  ok('a noun that ends like a participle warns, a participle with its object still blocks', () => {
+    const rewrite = "Analysé les informations de facturation avec Kafka pour le service de paiement.";
+    for (const [target, source] of [
+      ['Données de facturation analysées avec Kafka pour le service de paiement', rewrite],
+      ['Marché du paiement avec Kafka dans le service de facturation', 'Utilisé Kafka pour le paiement dans le service de facturation.'],
+    ]) {
+      const found = drift(target, source);
+      assert.strictEqual(found.length, 1, target);
+      assert.strictEqual(found[0].blocking, false, target);
+    }
+    assert.strictEqual(drift('Dirigé la migration du système de facturation avec le prestataire').find(claim => claim.blocking)?.added[0], 'dirige');
+    // A verb with an adjunct ("en", "avec"), or none, is still a verb.
+    assert.strictEqual(drift('Développé en Python un service de paiement avec Kafka pour le service de paiement')[0]?.blocking, true);
+    // A subject makes any participle a verb.
+    assert.strictEqual(drift("J'ai dirigé Kafka pour l'ingestion d'événements dans le service de paiement")[0]?.blocking, true);
+  });
+
+  ok('a later clause is read by what it holds, not by the ending of its first word', () => {
+    const base = "Utilisé Kafka pour l'ingestion d'événements dans le service de paiement";
+    // "-ité" is a verb before an object, a noun otherwise.
+    const audit = drift(`${base} et audité le service de paiement`);
+    assert.deepStrictEqual(audit.map(claim => [claim.added, claim.blocking]), [[['audite'], true]]);
+    assert.deepStrictEqual(drift(`${base} et sécurité des données du service de paiement`), []);
+    // The infinitives of the irregular table count, and still need an object.
+    for (const verb of ['écrire', 'mettre', 'prendre', 'conduire']) {
+      const found = drift(`${base} et ${verb} le service de paiement`);
+      assert.strictEqual(found.length, 1, verb);
+      assert.strictEqual(found[0].blocking, true, verb);
+    }
+    assert.deepStrictEqual(drift(`${base} et écrire sur le service de paiement`), []);
+    assert.deepStrictEqual(drift(`${base} et utiliser le service de paiement`), []);
+  });
+
+  ok('"-ment" is an adverb only when it is a known one or a verb follows', () => {
+    for (const noun of ['Développement', 'Déploiement', 'Encadrement']) {
+      const found = drift(`${noun} du service de paiement avec Kafka`);
+      assert.strictEqual(found.length, 1, noun);
+      assert.strictEqual(found[0].blocking, false, noun);
+      assert.deepStrictEqual(found[0].added, [noun.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')], noun);
+    }
+    // An adverb before a verb is skipped, as before, so the verb is read.
+    for (const adverb of ['Activement', 'Rigoureusement', 'Également']) {
+      const found = drift(`${adverb} dirigé la refonte du portail client avec l'équipe produit`);
+      assert.deepStrictEqual(found.map(claim => [claim.added, claim.blocking]), [[['dirige'], true]], adverb);
+    }
+    assert.deepStrictEqual(drift("Activement piloté la refonte du portail client avec l'équipe produit"), []);
+  });
+
+  ok('a participle before "par" is passive and no candidate predicate', () => {
+    const source = 'Participé à la migration du système de facturation avec le prestataire.';
+    assert.deepStrictEqual(drift('Dirigée par le prestataire, la migration du système de facturation a abouti', source), []);
+    assert.deepStrictEqual(drift('Dirigé par le prestataire, la migration du système de facturation a abouti', source), []);
+    // The active form of the same verb is not.
+    assert.strictEqual(drift('Dirigé la migration du système de facturation avec le prestataire', source)[0]?.blocking, true);
+  });
+
+  ok('an allow_swaps entry that holds a function word matches a source that says it', () => {
+    const source = 'Utilisé l’outil Kafka pour le traitement des événements dans le service de paiement.';
+    const target = list('Supervisé le traitement des événements Kafka dans le service de paiement');
+    const base = { language: 'fr' };
+    assert.strictEqual(bulletDriftClaims(target, source, base).length, 1);
+    for (const swap of ['utilisé l’outil -> supervisé', "utilisé l'outil -> supervisé", 'utilisé -> supervisé']) {
+      assert.strictEqual(bulletDriftClaims(target, source, { ...base, allowSwaps: [swap] }).length, 0, swap);
+    }
+    // The source side must still be in the anchor: "l'outil" is not in this one.
+    const other = 'Utilisé Kafka pour le traitement des événements dans le service de paiement.';
+    assert.strictEqual(bulletDriftClaims(target, other, { ...base, allowSwaps: ['utilisé l’outil -> supervisé'] }).length, 1);
+    // Function words still do not link two bullets: a shared "l" is no anchor.
+    const unrelated = bulletDriftClaims(list("Supervisé l'équipe de recrutement"), "Utilisé l'outil de comptabilité.", base);
+    assert.deepStrictEqual(unrelated, []);
+  });
+
   ok('an allow_swaps entry and an allow_facts word waive a French drift', () => {
     const target = list('Supervisé une migration Kafka pour le service de paiement');
     const base = { language: 'fr' };
