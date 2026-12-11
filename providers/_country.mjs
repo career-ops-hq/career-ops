@@ -111,6 +111,33 @@ const COUNTRY_ALIASES = [
   // "Hong Kong SAR China") miss the everyday English spelling that boards
   // write, so "Remote - Turkey" would name no country at all.
   ['TR', 'turkey'], ['CZ', 'czech republic'], ['CI', 'ivory coast'], ['AE', 'uae'], ['HK', 'hong kong'], ['MO', 'macau'], ['MO', 'macao'], ['PS', 'palestine'], ['MM', 'myanmar'], ['MM', 'burma'],
+  // The country as a board in that language prints it ("Deutschland",
+  // "Allemagne", "España"), accent-folded like every name here. Words that
+  // double as everyday words or US places are left out. Names of several
+  // words are separated by "|".
+  ...Object.entries({
+    DE: 'deutschland|allemagne|alemania|germania|duitsland|tyskland|niemcy|alemanha',
+    AT: 'osterreich|autriche|oostenrijk|osterrike',
+    CH: 'schweiz|suisse|suiza|svizzera|zwitserland|szwajcaria|suica',
+    ES: 'spanien|espagne|spagna|espanha|spanje|hiszpania',
+    FR: 'frankreich|francia|frankrijk|frankrike|francja|franca',
+    IT: 'italien|italia|italie|wlochy',
+    NL: 'niederlande|paises bajos|pays bas|paesi bassi|nederland|nederlanderna|holandia|paises baixos',
+    BE: 'belgien|belgica|belgique|belgio|belgie|belgia',
+    SE: 'schweden|suecia|suede|svezia|zweden|sverige|szwecja',
+    PL: 'polen|polonia|pologne|polska',
+    PT: 'portogallo|portugalia',
+    DK: 'danemark|dinamarca|danimarca|denemarken|danmark|dania',
+    NO: 'norwegen|noruega|norvege|norvegia|noorwegen|norge',
+    FI: 'finnland|finlandia|finlande|suomi',
+    IE: 'irland|irlanda|irlande|ierland|irlandia',
+    CZ: 'tschechien|republica checa|republique tcheque|repubblica ceca|tsjechie|tjeckien|czechy|cesko',
+    GB: 'reino unido|royaume uni|regno unito|verenigd koninkrijk|storbritannien|wielka brytania',
+    GR: 'griechenland|grecia|grece|griekenland|grekland|grecja',
+    HU: 'ungarn|hungria|hongrie|ungheria|hongarije|ungern|wegry|magyarorszag',
+    RO: 'rumanien|rumania|roumanie|romenia|roemenie|rumunia',
+    BR: 'brasilien|brasil|bresil|brasile|brazilie|brazylia',
+  }).flatMap(([code, names]) => names.split('|').map((name) => [code, name])),
 ].map(([code, name]) => ({ code, name, match: word(name) }));
 const PROSE_WORD_CODES = new Set(['in', 'as', 'at', 'be', 'is', 'it', 'no', 'so', 'to', 'do', 'me', 'my', 'am']);
 // A USPS code in "City, ST", before a US country token, or before a
@@ -340,6 +367,23 @@ const PLACE_ALIASES = [
   ['JP', 'tokyo'], ['AU', 'sydney'], ['AU', 'melbourne'], ['NL', 'amsterdam'], ['ES', 'madrid'], ['PL', 'warsaw'], ['PL', 'krakow'], ['PH', 'manila'], ['CN', 'shanghai'], ['CN', 'beijing'], ['CN', 'shenzhen'], ['KR', 'seoul'], ['IL', 'tel aviv'], ['MX', 'mexico city'], ['BR', 'sao paulo'], ['AR', 'buenos aires'],
   ['AE', 'dubai'], ['CH', 'zurich'], ['DE', 'munich'], ['SE', 'stockholm'], ['PT', 'lisbon'], ['CZ', 'prague'], ['HU', 'budapest'], ['RO', 'bucharest'], ['MY', 'kuala lumpur'], ['ID', 'jakarta'], ['TH', 'bangkok'],
 ];
+// Cities as a board in the local language prints them, for the same reason.
+PLACE_ALIASES.push(
+  ...Object.entries({
+    DE: 'munchen|koln|nurnberg|hannover|frankfurt am main|dusseldorf',
+    AT: 'wien|salzburg|graz|innsbruck',
+    CH: 'genf|geneve|zurigo',
+    CZ: 'praha|prag|praga',
+    PL: 'warszawa|warschau|krakau|wroclaw|gdansk|poznan',
+    PT: 'lisboa|lisbonne|lissabon',
+    IT: 'milano|mailand|torino|firenze|napoli|bologna',
+    DK: 'kobenhavn|kopenhagen',
+    BE: 'brussel|bruxelles|brussels|brussel|antwerpen|anvers',
+    SE: 'goteborg|gothenburg',
+    NL: 'den haag|utrecht|eindhoven',
+    ES: 'sevilla',
+  }).flatMap(([code, names]) => names.split('|').map((name) => [code, name])),
+);
 const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], ['DE', 'berlin'], ['GB', 'manchester'], ['GB', 'birmingham'], ['GB', 'cambridge'], ['AU', 'perth'], ['AU CA', 'victoria'], ['AT', 'vienna'], ['IT', 'rome'], ['RU', 'moscow'], ['PE', 'lima'], ['EG', 'cairo'], ['GR', 'athens']]
   .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
@@ -402,13 +446,19 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
 // "Home based - Worldwide" is how some Greenhouse boards (Canonical) label
 // remote roles; Greenhouse sends no workplaceType to say so. "Office based"
 // stays an office marker (OFFICE below).
-const REMOTE = /\b(?:remote|work from (?:home|anywhere)|home[ -]?based|distributed)\b/;
+// Words for the same ideas in German, Spanish, French, Italian, Portuguese,
+// Dutch, Swedish and Polish, accent-folded like the text they are tested on.
+// "à distance" folds to a phrase that also reads as English prose, so the
+// French telework word is the only one listed for French.
+const REMOTE_LOCAL = 'remoto|trabajo remoto|trabalho remoto|home ?office|telearbeit|teletravail|teletrabajo|teletrabalho|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|pa distans|praca zdalna|zdalnie';
+const OFFICE_LOCAL = 'hybride|hibrido|ibrido|hybrydowa|hybrydowo|hybridarbete|teilweise home ?office|vor ort|presencial|sur site|sur place|presentiel|in sede|in presenza|op locatie|pa plats|stacjonarnie';
+const REMOTE = new RegExp(String.raw`\b(?:remote|work from (?:home|anywhere)|home[ -]?based|distributed|${REMOTE_LOCAL})\b`);
 // Mirror scan.mjs's titleSignalsRemote marker: "Remote Sensing" describes a
 // discipline, not a work arrangement. The policy must not convert an office
 // job outside onsite_locations into an eligible country-wide remote role.
-const REMOTE_TITLE = /(?<![a-z])remote(?=$|\s*[^a-z\s]|\s+in\b)/;
-const NOT_REMOTE = /\b(?:non|not|no)[^a-z]*remote\b/;
-const OFFICE = /\b(?:hybrid|on[ -]?site|in[ -]?office|office[ -]?based)\b/;
+const REMOTE_TITLE = new RegExp(String.raw`(?<![a-z])(?:remote|${REMOTE_LOCAL})(?=$|\s*[^a-z\s]|\s+in\b)`);
+const NOT_REMOTE = new RegExp(String.raw`\b(?:non|not|no|nicht|kein|keine|ohne|sin|sans|senza|niet|geen|zonder|inte|utan|nie|bez)[^a-z]*(?:remote|${REMOTE_LOCAL})\b`);
+const OFFICE = new RegExp(String.raw`\b(?:hybrid|on[ -]?site|in[ -]?office|office[ -]?based|${OFFICE_LOCAL})\b`);
 const plain = (v) => fold(v).replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag)).replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ');
 
 function excludedHome(text, homes) {

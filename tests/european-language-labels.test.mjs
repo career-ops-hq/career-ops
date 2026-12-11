@@ -1,0 +1,144 @@
+// Labels printed in German, Spanish, French, Italian, Portuguese, Dutch,
+// Swedish and Polish: employment type, workplace type, and the English
+// location keywords ("Germany", "remote") a user writes in location_filter.
+// The phrasings are written for this test from each language's usual job-board
+// wording; they are not copied from live postings.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeEmploymentType, isEmploymentType } from '../providers/_employment-type.mjs';
+import { normalizeWorkplaceType } from '../providers/_workplace-type.mjs';
+import { buildLocationFilter, titleSignalsRemote } from '../scan.mjs';
+
+test('employment type: full time in eight languages', () => {
+  for (const v of ['Vollzeit', 'Tiempo completo', 'Jornada completa', 'Temps plein', 'Temps complet', 'Tempo pieno', 'Tempo integral', 'Voltijd', 'Heltid', 'Pełny etat', 'Fuldtid']) {
+    assert.equal(normalizeEmploymentType(v), 'full_time', v);
+  }
+});
+
+test('employment type: part time in eight languages', () => {
+  for (const v of ['Teilzeit', 'Tiempo parcial', 'Media jornada', 'Temps partiel', 'Tempo parziale', 'Meio período', 'Deeltijd', 'Deltid', 'Niepełny etat']) {
+    assert.equal(normalizeEmploymentType(v), 'part_time', v);
+  }
+});
+
+test('employment type: internship, temporary and contract', () => {
+  for (const v of ['Praktikum', 'Prácticas', 'Stage', 'Tirocinio', 'Estágio', 'Stagiair', 'Praktik', 'Staż']) {
+    assert.equal(normalizeEmploymentType(v), 'internship', v);
+  }
+  for (const v of ['Befristet', 'Temporal', 'CDD', 'Intérim', 'Tempo determinato', 'Tijdelijk', 'Tidsbegränsad', 'Umowa na czas określony']) {
+    assert.equal(normalizeEmploymentType(v), 'temporary', v);
+  }
+  for (const v of ['Freiberuflich', 'Autónomo', 'Indépendant', 'Libero professionista', 'ZZP', 'Frilans', 'B2B', 'Umowa zlecenie']) {
+    assert.equal(normalizeEmploymentType(v), 'contract', v);
+  }
+});
+
+test('employment type: priority and mixed labels follow the English rule', () => {
+  assert.equal(normalizeEmploymentType('Vollzeit, befristet'), 'temporary');
+  assert.equal(normalizeEmploymentType('Vollzeit oder Teilzeit'), 'part_time');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'Praktikum']), 'internship');
+  assert.equal(normalizeEmploymentType('Teilzeit / Freiberuflich'), 'contract');
+});
+
+test('employment type: a term of the contract is not a number of hours', () => {
+  for (const v of ['Unbefristet', 'Festanstellung', 'Indefinido', 'CDI', 'Tempo indeterminato', 'Umowa o pracę', 'Tempo indeterminado', 'Alternance']) {
+    assert.equal(normalizeEmploymentType(v), undefined, v);
+  }
+});
+
+test('employment type: negations in the other languages do not count', () => {
+  for (const v of ['nicht befristet', 'ohne Praktikum', 'sin prácticas', 'pas de stage', 'senza stage', 'geen stagiair', 'utan praktik', 'bez stażu', 'não estágio']) {
+    assert.equal(normalizeEmploymentType(v), undefined, v);
+  }
+  assert.equal(normalizeEmploymentType('Vollzeit, kein Praktikum'), 'full_time');
+});
+
+test('employment type: config validation stays strict', () => {
+  assert.equal(isEmploymentType('Vollzeit'), false);
+  assert.equal(isEmploymentType('full_time'), true);
+});
+
+test('employment type: English labels read as before', () => {
+  assert.equal(normalizeEmploymentType('Full-time Contract'), 'contract');
+  assert.equal(normalizeEmploymentType('PartTime'), 'part_time');
+  assert.equal(normalizeEmploymentType('Permanent'), undefined);
+  assert.equal(normalizeEmploymentType('Non-Contract'), undefined);
+});
+
+test('workplace type: whole labels in eight languages', () => {
+  for (const v of ['Homeoffice', 'Home-Office', 'Teletrabajo', 'Remoto', '100% Remoto', 'Télétravail', 'Travail à distance', 'Lavoro da remoto', 'Thuiswerk', 'Op afstand', 'Distansarbete', 'Praca zdalna', 'Trabalho remoto']) {
+    assert.equal(normalizeWorkplaceType(v), 'remote', v);
+  }
+  for (const v of ['Hybride', 'Híbrido', 'Ibrido', 'Hybrydowa', 'Teilweise Homeoffice', 'Hybride werken', 'Hybridarbete']) {
+    assert.equal(normalizeWorkplaceType(v), 'hybrid', v);
+  }
+  for (const v of ['Vor Ort', 'Presencial', 'Sur site', 'En présentiel', 'In sede', 'Op locatie', 'På plats', 'Praca stacjonarna', 'Presenza']) {
+    assert.equal(normalizeWorkplaceType(v), 'onsite', v);
+  }
+});
+
+test('workplace type: longer phrases and English near-misses stay undefined', () => {
+  for (const v of ['Homeoffice nach Absprache', 'Remote - Worldwide', 'Büroausstattung', '', 'unspecified', 'Remoto parcial por semana']) {
+    assert.equal(normalizeWorkplaceType(v), undefined, v);
+  }
+  assert.equal(normalizeWorkplaceType('On-Site'), 'onsite');
+  assert.equal(normalizeWorkplaceType(' REMOTE '), 'remote');
+  assert.equal(normalizeWorkplaceType(undefined), undefined);
+});
+
+test('location filter: an English country keyword admits the local spelling', () => {
+  const accepts = buildLocationFilter({ allow: ['Germany', 'Austria', 'Spain'] });
+  for (const loc of ['Deutschland', 'Berlin, Deutschland', 'Allemagne', 'Alemania', 'Österreich', 'Osterreich', 'España', 'Espana', 'Germany']) {
+    assert.equal(accepts(loc, '', 'Engineer'), true, loc);
+  }
+  for (const loc of ['Frankreich', 'Italia', 'Polska']) {
+    assert.equal(accepts(loc, '', 'Engineer'), false, loc);
+  }
+});
+
+test('location filter: an English city keyword admits the local spelling and the reverse', () => {
+  const english = buildLocationFilter({ allow: ['Munich', 'Cologne', 'Vienna', 'Zurich'] });
+  for (const loc of ['München', 'Munchen', 'Köln', 'Koln', 'Wien', 'Zürich', 'Zurich']) {
+    assert.equal(english(loc, '', 'Engineer'), true, loc);
+  }
+  const native = buildLocationFilter({ allow: ['München', 'Wien'] });
+  for (const loc of ['Munich', 'Vienna', 'München, Bayern']) {
+    assert.equal(native(loc, '', 'Engineer'), true, loc);
+  }
+  assert.equal(native('Hamburg', '', 'Engineer'), false);
+});
+
+test('location filter: block and block_hard match the local spelling too', () => {
+  const accepts = buildLocationFilter({ block: ['Poland'], block_hard: ['Brazil'], always_allow: ['Remote'] });
+  assert.equal(accepts('Polen', '', 'Engineer'), false);
+  assert.equal(accepts('Warszawa, Polska', '', 'Engineer'), false);
+  assert.equal(accepts('São Paulo, Brasil', '', 'Engineer'), false);
+  assert.equal(accepts('Lisboa, Portugal', '', 'Engineer'), true);
+});
+
+test('location filter: the generic remote token reads the local words for remote', () => {
+  const accepts = buildLocationFilter({ allow: ['Remote', 'Germany'] });
+  for (const loc of ['Homeoffice', 'Home Office', 'Télétravail', 'Teletrabajo', 'Remoto', 'Thuiswerk', 'Praca zdalna', 'Remote - Deutschland', 'Allemagne (télétravail)']) {
+    assert.equal(accepts(loc, '', 'Engineer'), true, loc);
+  }
+});
+
+test('location filter: a US list still rejects a local-language place outside the US', () => {
+  const accepts = buildLocationFilter({ always_allow: ['Chicago', 'Illinois', 'IL'], allow: ['Remote', 'Chicago', 'Illinois', 'IL'] });
+  for (const loc of ['Remote - Deutschland', 'Allemagne (télétravail)', 'Homeoffice, Österreich', 'Remoto - España', 'Remote - Polska']) {
+    assert.equal(accepts(loc, '', 'Analyst'), false, loc);
+  }
+  assert.equal(accepts('Remote - United States', '', 'Analyst'), true);
+  assert.equal(accepts('Remote', '', 'Analyst'), true);
+});
+
+test('remote title fallback: reads the local words and their negations', () => {
+  for (const t of ['Entwickler (m/w/d) - Homeoffice', 'Ingénieur Backend - Télétravail', 'Desarrollador Backend (Remoto)', 'Sviluppatore - Lavoro da remoto', 'Ontwikkelaar (Thuiswerk)', 'Programista (praca zdalna)', 'Entwickler Home-Office möglich', 'Dev - 100% à distance']) {
+    assert.equal(titleSignalsRemote(t), true, t);
+  }
+  for (const t of ['Entwickler (nicht remote)', 'Ingeniero - No remoto', 'Entwickler (teilweise Homeoffice)', 'Dev, Hybride', 'Desarrollador sin teletrabajo', 'Homeofficeverwaltung Engineer', 'Remote Sensing Engineer']) {
+    assert.equal(titleSignalsRemote(t), false, t);
+  }
+  assert.equal(titleSignalsRemote('Program Manager - Remote'), true);
+  assert.equal(titleSignalsRemote('Non-Remote Program Manager'), false);
+});
