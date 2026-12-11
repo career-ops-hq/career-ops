@@ -3,9 +3,10 @@
 // report; a kit for a company called "123 Labs" must not replace report 123's
 // row in data/pdf-index.tsv. The inference runs, and prints its warning, before
 // any rendering, so the assertions need no browser. A run may go on to render
-// where Chromium is installed; the temp directory is its own workspace, and an
-// inherited CAREER_OPS_PDF_INDEX is removed so such a run cannot write to a
-// developer's real index.
+// where Chromium is installed. The temp directory is its own workspace, and the
+// inherited overrides that could point a run at a real one (CAREER_OPS_TRACKER,
+// CAREER_OPS_DATA_DIR, CAREER_OPS_PDF_INDEX) are removed, so such a run cannot
+// write to a developer's real index.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -20,7 +21,7 @@ function run(args) {
     mkdirSync(join(dir, 'output'));
     writeFileSync(join(dir, 'in.html'), '<html><head><title>x</title></head><body><h1>Jane</h1></body></html>');
     const env = { ...process.env, CAREER_OPS_ROOT: dir };
-    delete env.CAREER_OPS_PDF_INDEX;
+    for (const key of ['CAREER_OPS_TRACKER', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PDF_INDEX']) delete env[key];
     const r = spawnSync(process.execPath, [join(ROOT, 'generate-pdf.mjs'), 'in.html', 'output/cv-jane-kit-123-labs.pdf', '--skip-fact-check', ...args], {
       cwd: dir,
       encoding: 'utf8',
