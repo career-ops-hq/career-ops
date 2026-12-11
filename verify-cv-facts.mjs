@@ -1686,7 +1686,7 @@ function spellFrDates(value) {
       ?? (FR_PRESENT_WORDS.has(frFold(word)) ? 'present' : word));
 }
 
-function dateEndpoints(value) {
+export function dateEndpoints(value) {
   const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value)))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;

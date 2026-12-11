@@ -71,6 +71,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
 } from './lib/cv-markdown.mjs';
+import { dateEndpoints } from './verify-cv-facts.mjs';
 
 const CV_PATH = join(getCareerOpsRoot(), 'cv.md');
 
@@ -91,6 +92,8 @@ const CV_PATH = join(getCareerOpsRoot(), 'cv.md');
 // entry missing a bolded title or a dates line is skipped rather than
 // guessed at — a checker that invents a comparison side is worse than one
 // that reports nothing for that entry.
+// A bolded title followed by a dates line under the same heading is a further
+// role of that employer (sectionRoles); its bullets are that role's.
 //
 // Lines go through lib/cv-markdown.mjs first, so the same entry written as
 // Pandoc Markdown (`### **Acme** --- City`, `**Title**\`, `**2020 -- 2024**`,
@@ -111,90 +114,102 @@ function stripMarkdownLinks(text) {
   return String(text ?? '').replace(/\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)/g, '$1');
 }
 
-export function parseCvExperience(cvText) {
-  const entries = [];
+// A later role under one heading starts at a bold title line whose next non-blank
+// line is dates: the rule verify-cv-facts' sourceExperience reads, so
+// "**Highlights**" over bullets never starts one.
+function isLaterRoleTitle(lines, at) {
+  const title = boldLineText(lines[at]);
+  if (!title || dateEndpoints(title)) return false;
+  const next = lines.slice(at + 1).find((l) => l.trim() !== '');
+  return next !== undefined && dateEndpoints(toPlainText(next)) !== null;
+}
 
-  // Only scan inside a recognized Experience section (lib/cv-markdown.mjs's
-  // EXPERIENCE_HEADING_NAMES), so an unrelated "### " heading elsewhere in
-  // the CV (e.g. under Projects) never gets misread as a job.
-  for (const lines of findExperienceSections(cvText)) {
-    for (let i = 0; i < lines.length; i++) {
-      const heading = headingText(lines[i], 3);
-      if (heading === null) continue;
+// A role's title and dates: its first non-blank line is the bold title (or
+// "**Title** (dates)"), and the next non-blank line is the dates.
+function roleTitleDates(lines) {
+  const [first, second] = lines.filter((l) => l.trim() !== '');
+  const bold = first === undefined ? null : boldLineText(first);
+  if (bold) return { title: bold, dates: second === undefined ? null : toPlainText(second) };
+  // A cv.md entry may keep its dates on the title line instead of a
+  // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
+  const inline = first?.match(/^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/);
+  if (inline) return { title: toPlainText(inline[2]), dates: toPlainText(inline[3]) };
+  return { title: null, dates: null };
+}
 
+// The heading is written in the other order in the wild too:
+// `### Delivery Manager — Acme Agency`, with the dates inside the bold line
+// (`**Lyon | January 2021 – December 2025**`) instead of on a line of their
+// own. Read by position, that heading named a job title as the company, the
+// bold dates line as the title and the first bullet as the dates, so the entry
+// could never pair with its payload counterpart. The bold line says which order
+// this is: a title line never carries a date range. Only then is the heading
+// read the other way round. The entry needs no line after the bold one: it may
+// end at EOF or at the next heading, with `dates` still null. A following line
+// that is itself a date line keeps the canonical reading (null here).
+function swappedHeading({ title, dates }, firstPart, otherPart) {
+  if (!title || !otherPart || !looksLikeDates(title) || (dates && looksLikeDates(dates))) return null;
+  const company = toPlainText(stripMarkdownLinks(otherPart));
+  const role = toPlainText(stripMarkdownLinks(firstPart));
+  const datePart = datesInBoldLine(title);
+  // Two dated halves on the bold line ("Paris 2020 | 2021 – 2025") read both
+  // ways: drop the title and dates, so the entry is skipped rather than read by
+  // position, which would name the job title as the company.
+  if (!datePart) return { company, title: null, dates: null };
+  return company && role ? { company, title: role, dates: datePart } : null;
+}
+
+// The roles of one experience section, in line order: {at, company, title, dates}.
+// A role starts at a `###` heading (its first role) or at a later role title, and
+// runs to the next start. Title or dates are null when the role has none.
+export function sectionRoles(lines) {
+  const roles = [];
+  let open = null;
+  let company = null;
+  let otherPart = null; // the heading's second half: a location, or the employer when the heading is swapped
+  let first = -1; // the title line right under a heading starts its first role, not a later one
+  const close = (end) => {
+    if (!open) return;
+    let role = { company: open.company, ...roleTitleDates(lines.slice(open.from, end)) };
+    if (open.heading) {
+      role = swappedHeading(role, open.heading, otherPart) ?? role;
+      company = role.company; // a later role under a swapped heading has the same employer
+    }
+    roles.push({ at: open.at, ...role });
+    open = null;
+  };
+  lines.forEach((line, i) => {
+    const heading = headingText(line, 3);
+    if (heading !== null) {
+      close(i);
       const headingSep = /^(.+?)\s+[-–—]{1,2}\s+(.+)$/.exec(heading);
       const companyPart = headingSep ? headingSep[1] : heading;
-      const otherPart = headingSep ? headingSep[2] : null;
+      otherPart = headingSep ? headingSep[2] : null;
       // A linked heading (`### [Acme](https://acme.com) — City`) names the
       // company by its link text; the raw markup never matched a payload's
       // plain company name, so every entry went unpaired.
-      const company = toPlainText(stripMarkdownLinks(companyPart));
-      if (!company) continue;
-
-      // Walk forward for the bolded title line, then the dates line, skipping
-      // blank lines. Stop at the next heading so a malformed entry never eats
-      // the following one.
-      let title = null;
-      let dates = null;
-      for (let j = i + 1; j < lines.length; j++) {
-        const next = lines[j];
-        if (/^#{2,3}\s+/.test(next)) break;
-        if (next.trim() === '') continue;
-        if (title === null) {
-          const bold = boldLineText(next);
-          if (bold) {
-            title = bold;
-            continue;
-          }
-          // A cv.md entry may keep its dates on the title line instead of a
-          // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
-          // Read that shape too; otherwise the entry is dropped and the whole
-          // check degrades to "cv.md entries could not be parsed".
-          const inline = next.match(/^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/);
-          if (inline) {
-            title = toPlainText(inline[2]);
-            dates = toPlainText(inline[3]);
-            break;
-          }
-          break; // first non-blank line after the heading must be the title
-        }
-        if (dates === null) {
-          dates = toPlainText(next);
-        }
-        break;
-      }
-
-      // The heading is written in the other order in the wild too:
-      // `### Delivery Manager — Acme Agency`, with the dates inside the bold
-      // line (`**Lyon | January 2021 – December 2025**`) instead of on a line
-      // of their own. Read by position, that heading named a job title as the
-      // company, the bold dates line as the title and the first bullet as the
-      // dates, so the entry could never pair with its payload counterpart.
-      // The bold line says which order this is: a title line never carries a
-      // date range. Only then is the heading read the other way round. The
-      // entry needs no line after the bold one: it may end at EOF or at the
-      // next heading, with `dates` still null. A following line that is itself
-      // a date line keeps the canonical reading.
-      if (title && otherPart && looksLikeDates(title) && !(dates && looksLikeDates(dates))) {
-        const datePart = datesInBoldLine(title);
-        // Two dated halves on the bold line ("Paris 2020 | 2021 – 2025") read
-        // both ways: skip the entry rather than fall through to the canonical
-        // push, which would name the job title as the company and the next
-        // line as the dates.
-        if (!datePart) continue;
-        const employer = toPlainText(stripMarkdownLinks(otherPart));
-        const role = toPlainText(stripMarkdownLinks(companyPart));
-        if (employer && role) {
-          entries.push({ company: employer, title: role, dates: datePart });
-          continue;
-        }
-      }
-
-      if (title && dates) entries.push({ company, title, dates });
+      company = toPlainText(stripMarkdownLinks(companyPart)) || null;
+      first = lines.findIndex((l, j) => j > i && l.trim() !== '');
+      if (company) open = { at: i, from: i + 1, company, heading: companyPart };
+    } else if (/^#{1,2}\s/.test(line)) {
+      close(i);
+      company = null;
+    } else if (company && i !== first && isLaterRoleTitle(lines, i)) {
+      close(i);
+      open = { at: i, from: i, company };
     }
-  }
+  });
+  close(lines.length);
+  return roles;
+}
 
-  return entries;
+export function parseCvExperience(cvText) {
+  // Only scan inside a recognized Experience section (lib/cv-markdown.mjs's
+  // EXPERIENCE_HEADING_NAMES), so an unrelated "### " heading elsewhere in
+  // the CV (e.g. under Projects) never gets misread as a job.
+  return findExperienceSections(cvText).flatMap((lines) => sectionRoles(lines))
+    .filter((r) => r.title && r.dates)
+    .map(({ company, title, dates }) => ({ company, title, dates }));
 }
 
 // Whether the bold line under a heading reads as a date range rather than a
