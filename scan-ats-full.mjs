@@ -67,6 +67,7 @@ import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
@@ -1962,6 +1963,11 @@ async function main() {
   }
   const config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
   const filters = filterFingerprints(config);
+  // A portals.yml key this sweep does not read would otherwise vanish without a
+  // word (#8786): the user set a filter and the run behaves as if it were not
+  // there. filterFingerprints() above is what this path actually applies.
+  const ignoredScanSettings = ignoredSettings(config, 'scan-ats-full.mjs');
+  warnIgnoredSettings(ignoredScanSettings, 'scan-ats-full.mjs');
   let checkpoint = null;
   if (opts.resume || opts.resumeIfCompatible) {
     const cp = loadCheckpoint();
@@ -2314,6 +2320,7 @@ async function main() {
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards,
             domainGatedPostings,
+            ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
             saved,
             offers: partial,
           }) + '\n', () => process.exit(0));
@@ -3020,6 +3027,10 @@ async function main() {
       domainGatedBoards,
       domainGatedPostings,
       dnsPacing: { delayed: pacing.delayed, waitedMs: Math.round(pacing.waitedMs) },
+      // portals.yml settings this sweep ignored because it does not read them
+      // while another scan path does (#8786). Absent when nothing is ignored,
+      // so a payload for a plain portals.yml stays what it was.
+      ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
       saved,
       offers: offers.map(o => ({
         company: o.company,
