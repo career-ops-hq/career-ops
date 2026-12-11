@@ -4074,14 +4074,27 @@ function proseWords(text) {
 // `le`, `de`, `en` and `la`, which three of those languages also write: a text
 // reads as French only when these outnumber every other language's words.
 const FRENCH_FUNCTION_WORDS = new Set([
-  'les', 'des', 'du', 'et', 'pour', 'avec', 'par', 'une', 'dans', 'sur', 'au', 'aux', 'est', 'qui',
+  'des', 'du', 'et', 'pour', 'avec', 'par', 'une', 'dans', 'sur', 'au', 'aux', 'est', 'qui',
   'sont', 'ont', 'cette', 'ces', 'leurs', 'chez',
 ]);
+// `les` is the plural article in French and a common pronoun in Spanish ("les
+// asigné tareas"): it is no evidence either way, and is not another language's
+// evidence against French either.
+const FRENCH_AMBIGUOUS_WORDS = new Set(['les']);
 // What OTHER_FUNCTION_WORDS holds that French writes too: counting these as
 // another language's evidence would make a French text "not French".
 const FRENCH_SHARED_WORDS = new Set([
-  ...FRENCH_FUNCTION_WORDS, 'le', 'de', 'en', 'la', 'que', 'se', 'es', 'y', 'il', 'da', 'di',
+  ...FRENCH_FUNCTION_WORDS, ...FRENCH_AMBIGUOUS_WORDS, 'le', 'de', 'en', 'la', 'que', 'se', 'es', 'y', 'il', 'da', 'di',
 ]);
+// A French function word written with a capital, in the middle of a sentence
+// and before another capitalised word, is part of a name ("Des Moines", "Chez
+// Panisse"), not French. At the start of a sentence or a list item ("Chez
+// Acme, j'ai dirigé ...") the capital is only the sentence, and a lower-case
+// "chez Acme" is a preposition: both still count.
+const FRENCH_NAME_WORD_RE = new RegExp(
+  `(?<=[\\p{L}\\p{N}][,;)]?[ \\t]+)(?:${[...FRENCH_FUNCTION_WORDS].map(word => word[0].toUpperCase() + word.slice(1)).join('|')})(?=[ \\t]+\\p{Lu}\\p{L})`,
+  'gu',
+);
 
 /**
  * Whether a text reads as French, for the scope and adoption checks.
@@ -4102,7 +4115,7 @@ function looksFrench(text) {
   let french = 0;
   let english = 0;
   let other = 0;
-  for (const word of proseWords(text)) {
+  for (const word of proseWords(text.replace(FRENCH_NAME_WORD_RE, ' '))) {
     const lower = word.toLowerCase();
     if (FRENCH_FUNCTION_WORDS.has(lower)) french++;
     else if (ENGLISH_FUNCTION_WORDS.has(lower)) english++;
