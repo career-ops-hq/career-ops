@@ -560,3 +560,44 @@ test('a 429 in the replayed range leaves a retired board due for its recheck', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a success in the replayed range gives the board back the strike it cleared', () => {
+  const slow = { slug: 'board-1', status: 200, body: { jobs: [] } };
+  assert.equal(replaySweep({ slugs: SLOW_THEN_THROTTLED, slow, missedOnce: ['board-1'] }).misses['board-1'], 1);
+});
+
+// The breaker trips while another board is still in flight, and the rewind
+// waits for that board. A stop in between has to write the rewound state.
+test('a stop after the breaker trips checkpoints the start of the 429 streak', () => {
+  const dir = makeSandbox({ greenhouse: SLOW_THEN_THROTTLED, lever: [] });
+  const deadPath = join(dir, 'data', 'dead-boards.tsv');
+  const stale = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  writeFileSync(deadPath, `ats\tboard\tmisses\tlast_checked\ngreenhouse\thttps://job-boards.greenhouse.io/board-1\t3\t${stale}\n`, 'utf8');
+  // board-7 never answers. The other eight boards take three attempts each to
+  // trip the breaker, and the signal follows.
+  const preloadBody = `let throttled = 0;
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('boards-api.greenhouse.io')) return new Response('{}', { status: 404 });
+  if (String(url).includes('/board-7/')) return new Promise(() => {});
+  if (++throttled === 24) realSetTimeout(() => process.emit('SIGTERM'), 300);
+  return new Response('{}', { status: 429, headers: { 'content-type': 'application/json' } });
+};
+`;
+  try {
+    const result = runIn(dir, { preloadBody });
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.stoppedEarly, true, JSON.stringify(summary));
+    assert.equal(summary.companiesScanned, 0, JSON.stringify(summary));
+    assert.equal(summary.rateLimitedBoards, 0, JSON.stringify(summary));
+    assert.deepEqual(summary.unreachableByCause, {}, JSON.stringify(summary));
+    const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_REL), 'utf8'));
+    assert.deepEqual(checkpoint.counters.unreachableByCause, {}, JSON.stringify(checkpoint.counters));
+    assert.equal(checkpoint.current?.resumeAt, 0, JSON.stringify(checkpoint.current));
+    assert.equal(checkpoint.counters.totalCompaniesScanned, 0, JSON.stringify(checkpoint.counters));
+    assert.equal(checkpoint.counters.totalRateLimitedBoards, 0, JSON.stringify(checkpoint.counters));
+    assert.ok(readFileSync(deadPath, 'utf8').includes(stale), readFileSync(deadPath, 'utf8'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

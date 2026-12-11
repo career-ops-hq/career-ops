@@ -2366,8 +2366,8 @@ async function main() {
             postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
-            retiringBoards: totalRetiringBoards,
-            unreachableByCause,
+            retiringBoards: live.totalRetiringBoards ?? totalRetiringBoards,
+            unreachableByCause: live.unreachableByCause ?? unreachableByCause,
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards,
             domainGatedPostings,
@@ -2602,9 +2602,10 @@ async function main() {
     // board added to the counts; see rateLimitRewind().
     const rateLimitStreak = new Set();
     const boardTallies = new Map();
-    // Undo for each failed fetch and empty-board record of this pass, oldest
-    // first, with the board's local index.
+    // Undo for every board-store write of this pass, oldest first: the board's
+    // local index, the restorer, and the store it writes.
     const boardUndos = [];
+    let rewound = false;
     const endRateLimitStreak = () => {
       consecutive429 = 0;
       // Once the breaker has tripped, the streak is what the rewind needs: a
@@ -2612,9 +2613,24 @@ async function main() {
       if (!resolverOutage) rateLimitStreak.clear();
     };
     let stopReason = 'dns';
+    // The rewind a tripped breaker still owes. It is applied once the boards in
+    // flight return, so a stop or a periodic write before then works it out
+    // here and writes the rewound state without touching the live one.
+    const pendingRewind = () => (!rewound && resolverOutage && stopReason === 'rate-limit'
+      ? rateLimitRewind({ streak: rateLimitStreak, tallies: boardTallies, resumeAt: lastResumeAt })
+      : null);
+    const asParked = (rows) => {
+      const rewind = pendingRewind();
+      if (!rewind) return rows;
+      const copy = new Map(rows);
+      for (const [index, restore, store] of [...boardUndos].reverse()) {
+        if (index >= rewind.resumeAt && store === rows) restore(copy);
+      }
+      return copy;
+    };
     flushBoardStores = () => {
-      saveDeadBoardsBestEffort(deadBoards);
-      if (emptyBoards) saveEmptyBoardsBestEffort(emptyBoards);
+      saveDeadBoardsBestEffort(asParked(deadBoards));
+      if (emptyBoards) saveEmptyBoardsBestEffort(asParked(emptyBoards));
       saveUnreachableBoardsBestEffort(unreachableBoards);
     };
     // Per-source tally for the `done` line.
@@ -2650,20 +2666,33 @@ async function main() {
     const deferred = restored.deferred;
     const pendingRetries = restored.pendingRetries;
     let checkpointPhase = 'sweep';
-    liveCounters = () => stoppedScanCounts({
-      phase: checkpointPhase,
-      totalCompaniesScanned,
-      totalErrors,
-      totalRateLimitedBoards,
-      entries: entries.length,
-      lastDone,
-      deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped,
-      errors,
-      rateLimitedBoards,
-    });
+    liveCounters = () => {
+      const rewind = pendingRewind();
+      const back = (key) => rewind?.replayed[key] || 0;
+      const causes = { ...unreachableByCause };
+      for (const [key, n] of Object.entries(rewind?.replayed || {})) {
+        if (!key.startsWith('cause:')) continue;
+        const cause = key.slice('cause:'.length);
+        causes[cause] -= n;
+        if (!causes[cause]) delete causes[cause];
+      }
+      const counts = stoppedScanCounts({
+        phase: checkpointPhase,
+        totalCompaniesScanned,
+        totalErrors,
+        totalRateLimitedBoards,
+        entries: entries.length,
+        lastDone: rewind ? Math.min(lastDone, rewind.resumeAt) : lastDone,
+        deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped - back('deadSkipped') - back('emptySkipped'),
+        errors: errors - back('errors'),
+        rateLimitedBoards: rateLimitedBoards - back('rateLimited'),
+      });
+      return { ...counts, unreachableByCause: causes, totalRetiringBoards: totalRetiringBoards - back('retiring') };
+    };
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
       const live = liveCounters();
+      const rewind = pendingRewind();
       const counters = checkpointPhase === 'folded'
         ? snapshotCounters()
         : {
@@ -2673,10 +2702,19 @@ async function main() {
             totalErrors: live.totalErrors,
             totalRateLimitedBoards: live.totalRateLimitedBoards || 0,
           };
+      // The other counts are named as their tallies are.
+      for (const [key, n] of Object.entries(rewind?.replayed || {})) {
+        if (key in counters) counters[key] -= n;
+      }
+      if (rewind) counters.totalRetiredBoardsSkipped -= rewind.replayed.deadSkipped || 0;
+      if (rewind) {
+        counters.totalRetiringBoards = live.totalRetiringBoards;
+        counters.unreachableByCause = live.unreachableByCause;
+      }
       return writeCheckpoint({
         ...checkpointBase(),
         ...(partialSave ? { partialSave } : {}),
-        current: { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
+        current: { name, resumeAt: startAt + (rewind ? rewind.resumeAt : lastResumeAt), datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
         counters,
       });
     };
@@ -2696,6 +2734,7 @@ async function main() {
         count('emptySkipped');
         return;
       }
+      if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2725,7 +2764,7 @@ async function main() {
           // the pages it had) must not drop the row the timeout recorded.
           if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, deadBoard);
           if (emptyBoards) {
-            if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard)]);
+            if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard), emptyBoards]);
             recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
           }
           endRateLimitStreak();
@@ -2785,7 +2824,6 @@ async function main() {
           rateLimitedBoards++;
           count('rateLimited');
         }
-        if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard)]);
         recordBoardFailure(deadBoards, name, deadBoard, err);
         const cause = noteFailure(entry, err);
         count(`cause:${cause}`);
@@ -2865,6 +2903,7 @@ async function main() {
       // Newest first: a board listed twice has two records, and the older one
       // holds the row from before this pass, so it has to run last.
       for (const [index, restore] of boardUndos.reverse()) if (index >= resumeAt) restore();
+      rewound = true;
       lastResumeAt = resumeAt;
       lastDone = Math.min(lastDone, resumeAt);
     }
