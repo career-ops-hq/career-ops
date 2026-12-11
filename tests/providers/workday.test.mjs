@@ -506,6 +506,18 @@ try {
   if (JSON.stringify(areaParsed) === JSON.stringify(areaWant)) pass('parseWorkdayResponse reads "<City> Area" as the named place and keeps regions');
   else fail(`parseWorkdayResponse area suffix: expected ${JSON.stringify(areaWant)}, got ${JSON.stringify(areaParsed)}`);
 
+  // Filters read job.location — the same field the suffix drop writes; there is no separate
+  // display field to keep the raw wording in. Matching is substring-based, so a plain city
+  // allow/block entry decides a "<City> Area" posting the same before and after the drop:
+  // "Getafe" matched "Getafe Area" as a substring, and still matches "Getafe".
+  {
+    const { buildLocationFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const getafe = parseWorkdayResponse(areaJson, noLocEntry)[2];
+    const passes = (cfg) => buildLocationFilter(cfg)(getafe.location, getafe.url, getafe.title, getafe);
+    if (passes({ allow: ['Getafe'] }) && !passes({ block: ['Getafe'] }) && passes({ block: ['Madrid'] })) pass('location_filter city entries decide a "<City> Area" posting the same after the Area-suffix drop');
+    else fail(`location_filter on a "<City> Area" posting: allow Getafe / block Getafe / block Madrid -> ${passes({ allow: ['Getafe'] })}/${passes({ block: ['Getafe'] })}/${passes({ block: ['Madrid'] })}`);
+  }
+
   // Underscore slugs name a region the same way as hyphenated ones, a hostile separator run is
   // scanned in linear time, and a non-string locationsText skips to the path instead of throwing.
   const weirdParsed = parseWorkdayResponse({
