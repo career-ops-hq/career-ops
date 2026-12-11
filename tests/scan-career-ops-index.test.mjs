@@ -2,7 +2,8 @@
 // root, with globalThis.fetch replaced by an --import preload that serves one
 // fake Greenhouse board and a fake index, and logs every request. No network.
 //
-// Covers: the default (ask) without a terminal sends and stores nothing;
+// Covers: the default (ask) without a terminal sends and stores nothing and
+// prints one line; --index-consent yes|no saves the answer with its line;
 // ask without a terminal sends and stores nothing; the config wins over a stored answer; dedup of index cards
 // against the user's portal, scan-history and pipeline (the portal keeps its
 // copy); the watermark write; a dead server leaves the scan running with one
@@ -16,6 +17,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import {
+  INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_LINE,
+} from '../lib/career-ops-index.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const BUILT = '2026-12-01T00:51:18Z';
@@ -116,18 +120,62 @@ function runScan({ index, state = null, args = ['--dry-run', '--json'], down = f
   return { result, requests, indexRequests, savedState, receipt };
 }
 
-test('index absent: the default (ask) without a terminal sends and stores nothing', () => {
+test('index absent: the default (ask) without a terminal sends and stores nothing, and says how to answer once', () => {
   const { result, indexRequests, receipt, savedState } = runScan({});
   assert.equal(result.status, 0, describeSpawn(result));
   assert.deepEqual(indexRequests, []);
   assert.equal(receipt.index, undefined);
   assert.equal(savedState, null);
+  assert.equal(result.stderr.split('\n').filter((l) => l === INDEX_UNASKED_LINE).length, 1, result.stderr);
+});
+
+test('--index-consent no: the no is saved, its line comes once, and later scans send nothing and say nothing', () => {
+  const said = runScan({ args: ['--index-consent', 'no'] });
+  assert.equal(said.result.status, 0, describeSpawn(said.result));
+  assert.deepEqual(said.requests, [], 'saving the answer runs no scan');
+  assert.equal(said.savedState.consent, 'no');
+  assert.match(said.savedState.consent_at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(said.result.stderr.split('\n').filter((l) => l === INDEX_OFF_LINE).length, 1, said.result.stderr);
+  const later = runScan({ state: said.savedState });
+  assert.equal(later.result.status, 0, describeSpawn(later.result));
+  assert.deepEqual(later.indexRequests, []);
+  assert.doesNotMatch(later.result.stderr, new RegExp(`${INDEX_PRODUCT_NAME} (off|on)\\.|not asked`));
+});
+
+test('--index-consent yes: the yes is saved with its line, and the next scan uses the index without a line', () => {
+  const said = runScan({ args: ['--index-consent=YES'] });
+  assert.equal(said.result.status, 0, describeSpawn(said.result));
+  assert.deepEqual(said.requests, []);
+  assert.equal(said.savedState.consent, 'yes');
+  assert.equal(said.result.stderr.split('\n').filter((l) => l === INDEX_ON_LINE).length, 1, said.result.stderr);
+  const later = runScan({ state: said.savedState });
+  assert.equal(later.indexRequests.length, 1, describeSpawn(later.result));
+  assert.doesNotMatch(later.result.stderr, new RegExp(`${INDEX_PRODUCT_NAME} (off|on)\\.|not asked`));
+});
+
+test('--index-consent: anything but yes or no is refused and saves nothing; --dry-run saves nothing', () => {
+  for (const args of [['--index-consent', 'maybe'], ['--index-consent']]) {
+    const bad = runScan({ args });
+    assert.equal(bad.result.status, 1, describeSpawn(bad.result));
+    assert.equal(bad.savedState, null);
+  }
+  const dry = runScan({ args: ['--index-consent', 'yes', '--dry-run'] });
+  assert.equal(dry.result.status, 0, describeSpawn(dry.result));
+  assert.equal(dry.savedState, null);
+  assert.match(dry.result.stderr, /not saved under --dry-run/);
+});
+
+test('--index-consent with index: off in portals.yml saves the answer and says portals.yml wins', () => {
+  const { result, savedState } = runScan({ index: 'off', args: ['--index-consent', 'yes'] });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(savedState.consent, 'yes');
+  assert.match(result.stderr, /index: off in portals\.yml wins over this answer/);
 });
 
 test('index: ask without a terminal neither asks, sends nor stores', () => {
   const { result, indexRequests, savedState } = runScan({ index: 'ask' });
   assert.equal(result.status, 0, describeSpawn(result));
-  assert.doesNotMatch(result.stderr, /Search the shared map too/);
+  assert.doesNotMatch(result.stderr, /Search the career-ops Map too/);
   assert.deepEqual(indexRequests, []);
   assert.equal(savedState, null);
 });

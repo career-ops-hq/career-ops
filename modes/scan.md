@@ -125,6 +125,14 @@ During the agent's scan, keep the **`local_parser_ok`** set in memory. This set 
 
 **Recommended Level 0:** run `node scan.mjs` (or `npm run scan`) at the start of the agent's workflow. This covers local parsers + APIs in a single zero-token step and returns which companies used the `local-parser` successfully.
 
+### The career-ops Map: one question, asked in the chat
+
+`node scan.mjs` can also search the career-ops Map, a public, read-only catalog of postings read from employers' own job boards. Only the scan's search filters are sent, never the CV or the profile. `index:` in `portals.yml` decides (`on`, `off` or `ask`; absent means `ask`). With `ask`, the user's one answer is saved in `data/.career-ops-index.json` (`consent`: `yes` or `no`).
+
+- **Not asked yet.** When the scan prints `career-ops Map: not asked (no terminal)`, ask the user in the chat, word for word: "Search the career-ops Map too? (32,000 employers) Only your search filters are sent — never your CV." There is no default answer: never answer for the user. Then run `node scan.mjs --index-consent yes` or `node scan.mjs --index-consent no` with their answer. It saves the answer and exits without scanning; scan again if they want the Map now.
+- **"use the career-ops Map".** When the user says this, or asks to turn the Map on, run `node scan.mjs --index-consent yes`. To turn it off, `node scan.mjs --index-consent no`. If the command says `index: off` (or `on`) in `portals.yml` wins, tell the user; do not edit `portals.yml` without asking.
+- **Off because they said no** (`consent` is `no`). If, later in the conversation, the user complains that the scan is slow, costly or brings few results, offer the Map **once**: say what it does ("it adds jobs from 32,000 more employers") and that only the search filters are sent, never the CV. Do not say or imply that it is faster or cheaper. Run `node scan.mjs --index-consent yes` only if they say yes. If they say no, do not offer it again in this conversation.
+
 ### Level 1 — Direct Playwright (PRIMARY)
 
 **For each company in `tracked_companies` that is not in `local_parser_ok`:** Navigate to its `careers_url` with Playwright (`browser_navigate` + `browser_snapshot`), read ALL visible job listings, and extract the title + URL for each. This is the most reliable method because:

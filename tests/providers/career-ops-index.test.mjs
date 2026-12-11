@@ -16,7 +16,8 @@ import provider, {
   parseSearchResponse,
 } from '../../providers/career-ops-index.mjs';
 import {
-  INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_EMPLOYER_COUNT, askIndexConsent, buildIndexSearches,
+  INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_EMPLOYER_COUNT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
+  askIndexConsent, buildIndexSearches, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
 } from '../../lib/career-ops-index.mjs';
@@ -400,9 +401,36 @@ test('decideIndexUse: the config wins over the stored answer; ask asks only with
   assert.equal(noTty.ask, false);
 });
 
+test('the three lines are word for word and use the same name as the question', () => {
+  assert.equal(INDEX_ON_LINE, 'career-ops Map on. To turn it off, run `node scan.mjs --index-consent no` or set `index: off` in portals.yml.');
+  assert.equal(INDEX_OFF_LINE, 'career-ops Map off. To turn it on later, tell your agent "use the career-ops Map" or run `node scan.mjs --index-consent yes`.');
+  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan used your portals only. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(indexAnswerLine('yes'), INDEX_ON_LINE);
+  assert.equal(indexAnswerLine('no'), INDEX_OFF_LINE);
+  for (const line of [INDEX_CONSENT_QUESTION, INDEX_ON_LINE, INDEX_OFF_LINE, INDEX_UNASKED_LINE]) {
+    assert.match(line, /career-ops Map/);
+    assert.doesNotMatch(line, /shared map|career-ops index/i);
+  }
+});
+
+test('modes/scan.md asks the same question, with no default, and names the commands', () => {
+  const mode = readFileSync(new URL('../../modes/scan.md', import.meta.url), 'utf-8');
+  assert.ok(mode.includes(`"${INDEX_CONSENT_QUESTION.replace(/ \[Y\/n\] $/, '')}"`), 'the chat question is the terminal one without [Y/n]');
+  assert.ok(mode.includes('"use the career-ops Map"'));
+  assert.ok(mode.includes('`node scan.mjs --index-consent yes`'));
+  assert.ok(mode.includes('`node scan.mjs --index-consent no`'));
+  assert.ok(mode.includes(`adds jobs from ${INDEX_EMPLOYER_COUNT} more employers`));
+});
+
+test('--index-consent takes yes or no only', () => {
+  assert.deepEqual(parseConsentFlag('yes'), { answer: 'yes' });
+  assert.deepEqual(parseConsentFlag(' NO '), { answer: 'no' });
+  for (const bad of ['y', 'n', '', 'true', undefined]) assert.ok('error' in parseConsentFlag(bad), String(bad));
+});
+
 test('the question is word for word, and Enter is yes', () => {
   assert.equal(INDEX_EMPLOYER_COUNT, '32,000');
-  assert.equal(INDEX_CONSENT_QUESTION, 'Search the shared map too? (32,000 employers) Only your search filters are sent — never your CV. [Y/n] ');
+  assert.equal(INDEX_CONSENT_QUESTION, 'Search the career-ops Map too? (32,000 employers) Only your search filters are sent — never your CV. [Y/n] ');
   assert.equal(parseConsentAnswer(''), 'yes');
   assert.equal(parseConsentAnswer('  '), 'yes');
   assert.equal(parseConsentAnswer('Y'), 'yes');

@@ -97,8 +97,8 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, buildIndexSearches, decideIndexUse, formatIndexDebug, indexUnavailableLine,
-  readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+  INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
 } from './lib/career-ops-index.mjs';
 import { INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -5265,7 +5265,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--help', '-h',
+  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5310,7 +5310,7 @@ export function printBoardStats(stats, { verify = false } = {}) {
   console.log('  other = tier, declared field, salary, employment type, content, country, visa, cooldown and blacklist; seen = already in your history');
 }
 
-const VALUE_FLAGS = ['--company', '--posted-after', '--posted-before', '--since'];
+const VALUE_FLAGS = ['--company', '--posted-after', '--posted-before', '--since', '--index-consent'];
 
 const USAGE = `Usage:
   node scan.mjs                              # scan all enabled companies
@@ -5329,6 +5329,7 @@ const USAGE = `Usage:
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
+  node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
@@ -5518,6 +5519,27 @@ async function main() {
   const indexSetting = resolveIndexSetting(config);
   if (indexSetting.warning) console.error(`Warning: ${indexSetting.warning}`);
   const indexState = readIndexState(DATA_ROOT);
+  // --index-consent yes|no: the user's answer given without a terminal (an
+  // agent runs it after asking in the chat). It saves that answer, says how
+  // to change it, and exits: no scan, no request.
+  const consentFlag = requireValue('--index-consent');
+  if (consentFlag != null) {
+    const parsed = parseConsentFlag(consentFlag);
+    if ('error' in parsed) {
+      console.error(`Error: ${parsed.error}`);
+      process.exit(1);
+    }
+    if (dryRun) {
+      console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
+      return;
+    }
+    writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    console.error(indexAnswerLine(parsed.answer));
+    if (indexSetting.setting !== 'ask') {
+      console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
+    }
+    return;
+  }
   const indexInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !jsonMode && !process.env.CI;
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
   const indexPlan = buildIndexSearches(config, { firstSeenSince: resolveFirstSeenSince(indexState.lastBuiltAt) });
@@ -5701,6 +5723,12 @@ async function main() {
   let indexTarget = null;
   if (filterCompanyRaw == null && indexDecision.ask) {
     indexDecision = { ...indexDecision, ...(await settleIndexUse({ setting: indexSetting.setting, dataRoot: DATA_ROOT, interactive: indexInteractive, dryRun })) };
+    // Once, right after the answer is given and saved: how to change it.
+    if (indexDecision.asked && !dryRun) console.error(indexAnswerLine(indexDecision.use ? 'yes' : 'no'));
+  } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
+    // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
+    // saved, and this line says how to answer.
+    console.error(INDEX_UNASKED_LINE);
   }
   if (filterCompanyRaw == null && indexDecision.use && providers.has(INDEX_PROVIDER_ID)) {
     indexTarget = {
