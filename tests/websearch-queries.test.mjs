@@ -109,6 +109,15 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   check(jobs.length === 1 && jobs[0].company === 'co', 'fetch returns parsed jobs', jobs);
   check(logs[0] === 'websearch "Lever Platform": 1 result(s) cost=$0.0123', 'fetch logs a per-query count line', logs);
 
+  {
+    const result = '[{"title":"A","url":"https://jobs.ashbyhq.com/acme/1"},{"title":"B","url":"https://jobs.ashbyhq.com/other/2"}]';
+    const run = async () => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result });
+    const scoped = await m.makeWebsearchProvider({ run, log: () => {}, company: 'acme' }).fetch(targets[0]);
+    check(scoped.length === 1 && scoped[0].company === 'acme', 'a company filter keeps only results from that company', scoped);
+    const open = await m.makeWebsearchProvider({ run, log: () => {} }).fetch(targets[0]);
+    check(open.length === 2, 'no company filter keeps every result', open);
+  }
+
   for (const [label, out] of [
     ['an error envelope', JSON.stringify({ subtype: 'error_max_turns', is_error: true })],
     ['non-JSON output', 'oops'],
