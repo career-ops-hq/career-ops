@@ -535,3 +535,26 @@ globalThis.fetch = async (url) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A retired board that is due for its recheck must still be due when the
+// resumed run reaches it, so a replayed 429 may not leave today's date on it.
+test('a 429 in the replayed range leaves a retired board due for its recheck', () => {
+  const dir = makeSandbox({ greenhouse: SLOW_THEN_THROTTLED, lever: [] });
+  const deadPath = join(dir, 'data', 'dead-boards.tsv');
+  const stale = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  writeFileSync(deadPath, `ats\tboard\tmisses\tlast_checked\ngreenhouse\thttps://job-boards.greenhouse.io/board-1\t3\t${stale}\n`, 'utf8');
+  const logFile = join(dir, 'requests.log');
+  try {
+    const first = runIn(dir, { preloadBody: loggingPreload(logFile, 429) });
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(loggedSlugs(logFile, 'greenhouse').includes('board-1'), 'the due board was checked');
+    assert.ok(readFileSync(deadPath, 'utf8').includes(stale), readFileSync(deadPath, 'utf8'));
+
+    writeFileSync(logFile, '', 'utf8');
+    const resumed = runIn(dir, { preloadBody: loggingPreload(logFile, 200), args: ['--resume'] });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.ok(loggedSlugs(logFile, 'greenhouse').includes('board-1'), 'the resumed run checks it again');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

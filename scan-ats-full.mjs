@@ -2577,7 +2577,7 @@ async function main() {
     // board added to the counts; see rateLimitRewind().
     const rateLimitStreak = new Set();
     const boardTallies = new Map();
-    // Undo for each 404 strike and empty-board record this pass added, oldest
+    // Undo for each failed fetch and empty-board record of this pass, oldest
     // first, with the board's local index.
     const boardUndos = [];
     const endRateLimitStreak = () => {
@@ -2746,7 +2746,7 @@ async function main() {
           rateLimitedBoards++;
           count('rateLimited');
         }
-        if (source.stopOn429 && err?.status === 404) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard)]);
+        if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard)]);
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
