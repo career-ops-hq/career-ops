@@ -358,7 +358,7 @@ function deadlinePassed(bodyText, now, bodyLines = bodyText) {
   const railFreeLines = cutAtRelatedRail(bodyLines);
   const railFreeText = railFreeLines.replace(/\n/g, ' ');
   const match = DEADLINE_PATTERN.exec(railFreeText);
-  if (!match) return genericDeadlinePassed(railFreeText, now, railFreeLines);
+  if (!match) return null;
   const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const deadline = new Date(Date.UTC(year, month - 1, day));
   if (deadline.getUTCFullYear() !== year || deadline.getUTCMonth() !== month - 1 || deadline.getUTCDate() !== day) return null;
@@ -721,16 +721,29 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     };
   }
 
-  // A stated deadline in the past closes the posting even though the page and
-  // its Apply button are intact (CareerViet, #4832). Read after the redirect
-  // guard: on a listing page the date belongs to some other job's card.
-  const pastDeadline = deadlinePassed(bodyText, now, bodyLines);
-  if (pastDeadline) {
-    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
+  // CareerViet prints its deadline in the posting's own info block and shows
+  // nothing else once it has passed (#4832), so that one read stays above the
+  // apply-control check, where it has always been.
+  const vietnamDeadline = deadlinePassed(bodyText, now, bodyLines);
+  if (vietnamDeadline) {
+    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${vietnamDeadline}` };
   }
 
   if (hasApplyControl(applyControls, finalUrl)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
+  }
+
+  // A labelled closing date ("Closing date: 10 June 2026") closes the posting
+  // only where the page offers nothing actionable. Read below the apply-control
+  // check on purpose: a page that still offers an Apply control is a live
+  // posting whose date label can belong to a related job, a re-advertisement or
+  // a passed round, and expiring it there drops a live posting from every later
+  // scan. The banner-free UK public-sector fixtures in
+  // tests/liveness-uk-gov-closed.test.mjs keep a past closing date on a page
+  // that still offers Apply and are read active (#8339, #8730).
+  const labelledDeadline = genericDeadlinePassed(bodyText, now, bodyLines);
+  if (labelledDeadline) {
+    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${labelledDeadline}` };
   }
 
   // Weak expiry signals — see SOFT_EXPIRED_PATTERNS above for why these
