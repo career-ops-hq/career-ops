@@ -18,26 +18,40 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ROOT } from './helpers.mjs';
 
 import { asciiFold as coreAsciiFold } from '../lib/ascii-fold.mjs';
-import { asciiFold as webAsciiFold } from '../web/src/lib/core/ascii-fold.mjs';
 import * as coreScore from '../lib/score-action.mjs';
-import * as webScore from '../web/src/lib/core/score-action.mjs';
 import { sectionKind as coreSectionKind, processedHeadingFor as coreProcessedHeading } from '../lib/pipeline-sections.mjs';
-import { sectionKind as webSectionKind, processedHeadingFor as webProcessedHeading } from '../web/src/lib/core/pipeline-sections.mjs';
 import { resolvePageFormat } from '../lib/page-format.mjs';
-import { resolveRenderPageFormat } from '../web/src/lib/core/page-format.mjs';
 import * as coreDirLock from '../lib/dir-lock.mjs';
-import * as webDirLock from '../web/src/lib/core/dir-lock.mjs';
 import * as coreEvalModes from '../lib/eval-mode-files.mjs';
-import * as webEvalModes from '../web/src/lib/core/eval-mode-files.mjs';
 import * as coreInboxRank from '../lib/inbox-rank.mjs';
-import * as webInboxRank from '../web/src/lib/core/inbox-rank.mjs';
 import * as coreInboxSkip from '../lib/inbox-skip.mjs';
-import * as webInboxSkip from '../web/src/lib/core/inbox-skip.mjs';
+
+// A checkout without `web/` must not crash here (#3269): the web copies are
+// loaded with import(), never a static import, and the suite skips cleanly when
+// the directory is absent.
+const WEB = join(ROOT, 'web', 'src', 'lib', 'core');
+const hasWeb = existsSync(WEB);
+const load = async (name) => (hasWeb ? import(pathToFileURL(join(WEB, name)).href) : {});
+
+const webAsciiFoldMod = await load('ascii-fold.mjs');
+const webScore = await load('score-action.mjs');
+const webPipeline = await load('pipeline-sections.mjs');
+const webPageFormat = await load('page-format.mjs');
+const webDirLock = await load('dir-lock.mjs');
+const webEvalModes = await load('eval-mode-files.mjs');
+const webInboxRank = await load('inbox-rank.mjs');
+const webInboxSkip = await load('inbox-skip.mjs');
+const webAsciiFold = webAsciiFoldMod.asciiFold;
+const webSectionKind = webPipeline.sectionKind;
+const webProcessedHeading = webPipeline.processedHeadingFor;
+const resolveRenderPageFormat = webPageFormat.resolveRenderPageFormat;
 
 const ACCENTS = [
   'Telefónica',
@@ -56,7 +70,7 @@ const ACCENTS = [
   'Mixed-CASE/Name_v2',
 ];
 
-test('ascii-fold: the web copy folds exactly like the core', () => {
+test('ascii-fold: the web copy folds exactly like the core', { skip: hasWeb ? false : 'web/ is not in this checkout' }, () => {
   for (const value of ACCENTS) {
     assert.equal(webAsciiFold(value), coreAsciiFold(value), value);
     assert.equal(
@@ -67,7 +81,7 @@ test('ascii-fold: the web copy folds exactly like the core', () => {
   }
 });
 
-test('score-action: the web copy bands and recommends exactly like the core', () => {
+test('score-action: the web copy bands and recommends exactly like the core', { skip: hasWeb ? false : 'web/ is not in this checkout' }, () => {
   assert.deepEqual(webScore.SCORE_BANDS, coreScore.SCORE_BANDS);
   assert.equal(webScore.SCORE_MIN, coreScore.SCORE_MIN);
   assert.equal(webScore.SCORE_MAX, coreScore.SCORE_MAX);
@@ -88,7 +102,7 @@ test('score-action: the web copy bands and recommends exactly like the core', ()
   }
 });
 
-test('pipeline-sections: both copies read the same heading vocabulary', () => {
+test('pipeline-sections: both copies read the same heading vocabulary', { skip: hasWeb ? false : 'web/ is not in this checkout' }, () => {
   const headings = [
     'Pending', 'Processed', 'Pendientes', 'Procesadas', 'Pendentes', 'Processadas',
     'Offen', 'Verarbeitet', 'En attente', 'Traitees', 'In attesa', 'Elaborati',
@@ -108,7 +122,7 @@ test('pipeline-sections: both copies read the same heading vocabulary', () => {
   }
 });
 
-test('page-format: the web implementation resolves the same format as the core', async () => {
+test('page-format: the web implementation resolves the same format as the core', { skip: hasWeb ? false : 'web/ is not in this checkout' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'parity-page-format-'));
   try {
     const profilePath = join(dir, 'profile.yml');
@@ -152,7 +166,7 @@ test('page-format: the web implementation resolves the same format as the core',
   }
 });
 
-test('page-format: an unreachable core is reported as that, not as a bad country', async () => {
+test('page-format: an unreachable core is reported as that, not as a bad country', { skip: hasWeb ? false : 'web/ is not in this checkout' }, async () => {
   const result = await resolveRenderPageFormat('/tmp/career-ops-core-does-not-exist', {
     setting: 'auto',
     country: 'DE',
@@ -163,7 +177,7 @@ test('page-format: an unreachable core is reported as that, not as a bad country
   assert.doesNotMatch(result.warnings[0], /not a two-letter country code/, 'the country is not at fault');
 });
 
-test('every mirrored pair exports the same names', () => {
+test('every mirrored pair exports the same names', { skip: hasWeb ? false : 'web/ is not in this checkout' }, () => {
   const pairs = [
     ['dir-lock', coreDirLock, webDirLock],
     ['eval-mode-files', coreEvalModes, webEvalModes],
