@@ -240,3 +240,4 @@ public commit with a stated reason.
 - @themortalcoil | Scott Williams | 2026-12-11 | "Just because you hold a scalpel doesn't make you a surgeon; just because you use an agent doesn't make you an Agent Engineer" | id:655657 | src:https://github.com/career-ops-hq/career-ops/discussions/8224 | n:192
 - @PeraSoluciones | Pablo Aucapiña | 2026-12-11 | "Keep pushing tools that connect enterprises with talent all over the world." | id:81398624 | src:https://github.com/career-ops-hq/career-ops/discussions/8231 | n:193
 - @JamesFlanigan | 2026-12-11 | "Career-ops is the only way to apply!" | id:22359341 | src:https://github.com/career-ops-hq/career-ops/discussions/8241 | n:194
+- @jmrec | Juan Miguel Recondo | 2026-12-11 | "We keep up with tech; hiring should too. Let people who build judge what we build." | id:134484809 | src:https://github.com/career-ops-hq/career-ops/discussions/8524 | n:195
