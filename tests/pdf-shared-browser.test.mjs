@@ -189,6 +189,57 @@ test('a painter that drops the request reads as unavailable, and a render error 
   }
 });
 
+// A painter started from a build before verification (#1926): the same frame
+// format and payload check, and it paints and replies without verifying.
+async function startOldPainter(socketPath) {
+  const painted = [];
+  const server = net.createServer((socket) => {
+    let buf = Buffer.alloc(0);
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length < 4 || buf.length < 4 + buf.readUInt32BE(0)) return;
+      const payload = JSON.parse(buf.subarray(4, 4 + buf.readUInt32BE(0)).toString('utf8'));
+      let reply;
+      if (typeof payload.html !== 'string' || typeof payload.outputPath !== 'string' || !payload.outputPath.trim()) {
+        reply = { ok: false, error: 'invalid PDF render request payload' };
+      } else {
+        writeFileSync(payload.outputPath, 'unverified-pdf');
+        painted.push(payload.outputPath);
+        reply = { ok: true, outputPath: payload.outputPath, pageCount: 1, size: 14 };
+      }
+      const body = Buffer.from(JSON.stringify(reply));
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(body.length);
+      socket.end(Buffer.concat([head, body]));
+    });
+  });
+  await new Promise((resolve) => server.listen(socketPath, resolve));
+  return { painted, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+test('a painter from before verification on CAREER_OPS_PDF_SOCKET paints nothing, so the caller paints locally', async () => {
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-old-painter-'));
+  const socketPath = testSocket(dir);
+  const old = await startOldPainter(socketPath);
+  const saved = process.env.CAREER_OPS_PDF_SOCKET;
+  process.env.CAREER_OPS_PDF_SOCKET = socketPath;
+  try {
+    const out = join(dir, 'cv.pdf');
+    await assert.rejects(
+      serverMod.renderViaSharedPdfServer('<p>Casey Example</p>', out, { verifyPdf: 'require', workspaceRoot: dir }, join(ROOT, 'generate-pdf.mjs'), dir),
+      (err) => err.code === 'PDF_SERVER_UNAVAILABLE' && /older version/.test(err.message),
+    );
+    assert.deepEqual(old.painted, [], 'the old painter must not write the PDF');
+    assert.throws(() => statSync(out), { code: 'ENOENT' });
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_PDF_SOCKET; else process.env.CAREER_OPS_PDF_SOCKET = saved;
+    await old.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the shared path repeats the page-budget warning the painter cannot print', async () => {
   const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
   const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));

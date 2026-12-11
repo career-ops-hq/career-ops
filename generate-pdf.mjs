@@ -2675,8 +2675,9 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       if (result.verification === 'verified') console.log('🔎 Verified with Poppler before indexing');
       else if (result.verification) reportVerification({ verification: result.verification, result: null });
       else if (opts.verifyPdf === 'require') {
-        // The socket key carries a protocol token, so this needs a painter
-        // from a build that predates it and still answers on a new key.
+        // A painter from before verification refuses the request without
+        // painting (see requestPdfRender), so reaching this takes a painter
+        // that painted and still sent no verdict.
         throw new Error(`The shared PDF browser did not report verification, and ${VERIFY_MODE_ENV}=require. ${result.outputPath} may be unverified; stop the painter and rerun.`);
       } else console.warn('⚠️  The shared PDF browser did not report verification; it may predate it. Stop it and rerun to verify.');
       return result;
