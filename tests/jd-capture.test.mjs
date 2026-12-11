@@ -190,6 +190,36 @@ try {
     companyNameFromReport('no title and no summary here\n') === null);
   check('an unfilled template does not yield a name',
     companyNameFromReport(report('# Evaluation: {Company} — {Role}', ['company: "{company}"'])) === null);
+  // The archived JD is pasted verbatim, so a posting can bring its own
+  // "## Machine Summary" heading and YAML fence. The report's own block is the
+  // last section; reading the first one returned the example's employer (#8903).
+  {
+    const archived = [
+      '# Evaluation: Café — Barista',
+      '',
+      '**Date:** 2026-12-09',
+      '',
+      '## Job Description (archived verbatim)',
+      'How to write a report:',
+      '',
+      '## Machine Summary',
+      '',
+      '```yaml',
+      'company: "Acme"',
+      'role: "Example"',
+      '```',
+      '',
+      '## Machine Summary',
+      '',
+      '```yaml',
+      'company: "Café"',
+      'role: "Barista"',
+      '```',
+      '',
+    ].join('\n');
+    check('a Machine Summary the archived JD pasted in is not the report\'s',
+      companyNameFromReport(archived) === 'Café', String(companyNameFromReport(archived)));
+  }
   // The whole point of reading the name: the capture grammar wrote `caf` for
   // Café, and the report slug says `cafe`.
   writeCapture('092-2026-12-09_caf_barista_0123456789abcdef.pdf');

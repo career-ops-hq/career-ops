@@ -143,7 +143,38 @@ function resolveIterable(src, iterable, loopBody) {
     ? bracketBody(src, open)
     : bracketBody(src, open, '{', '}');
   if (!body || stripComments(body).includes('(')) return null;
+  // An object of lists read through a loop variable (`CLOSURE[script]`) builds
+  // one sandbox per key, so each list has to cover its own closure: a module
+  // dropped from one list stays hidden while another list still names it
+  // (#8903). The lists are returned apart and checked one at a time.
+  if (decl[1] === '{') {
+    const lists = objectListBodies(body.slice(1, -1))
+      .map((list) => toRepoPaths(rawLiterals(list), loopBody))
+      .filter((list) => list.length > 0);
+    return lists.length > 0 ? lists : null;
+  }
   return toRepoPaths(rawLiterals(body), loopBody);
+}
+
+/** Each array literal sitting directly inside an object literal body. */
+function objectListBodies(body) {
+  const lists = [];
+  let depth = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '[' || ch === '{') {
+      if (depth === 0 && ch === '[') {
+        const inner = bracketBody(body, i);
+        if (inner) {
+          lists.push(inner);
+          i += inner.length - 1;
+          continue;
+        }
+      }
+      depth += 1;
+    } else if (ch === ']' || ch === '}') depth -= 1;
+  }
+  return lists;
 }
 
 /** Every copy loop in `src` whose iterable could be read. */
@@ -159,7 +190,13 @@ function copyLoops(src) {
       : src.slice(after, (() => { const end = src.indexOf('\n', after); return end === -1 ? src.length : end; })());
     if (!body || !COPY_CALL.test(body) || !new RegExp(`\\b${varName}\\b`).test(body)) continue;
     const entries = resolveIterable(src, m[2], body);
-    if (entries && entries.length > 0) loops.push({ iterable: m[2].trim(), entries });
+    if (!entries || entries.length === 0) continue;
+    if (Array.isArray(entries[0])) {
+      // One list per key, each in its own sandbox (#8903).
+      entries.forEach((list, i) => loops.push({ iterable: `${m[2].trim()} [${i + 1}]`, entries: list, split: true }));
+    } else {
+      loops.push({ iterable: m[2].trim(), entries });
+    }
   }
   return loops;
 }
@@ -171,14 +208,29 @@ function copyLoops(src) {
  * line each for the rest of the closure — so the question is what the sandbox
  * ends up holding, not what any one list says.
  */
-function copiedFiles(src) {
-  const copied = new Set();
-  for (const loop of copyLoops(src)) for (const entry of loop.entries) copied.add(entry);
-  for (const m of src.matchAll(/copyFileSync\(\s*join\(\s*ROOT\s*,\s*['"]([^'"]+)['"]\s*\)/g)) copied.add(m[1]);
+function copyGroups(src) {
+  const hand = new Set();
+  for (const m of src.matchAll(/copyFileSync\(\s*join\(\s*ROOT\s*,\s*['"]([^'"]+)['"]\s*\)/g)) hand.add(m[1]);
   for (const m of src.matchAll(/copyFileSync\(\s*join\(\s*ROOT\s*,\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)/g)) {
-    copied.add(`${m[1]}/${m[2]}`);
+    hand.add(`${m[1]}/${m[2]}`);
   }
-  return copied;
+  // Plain lists in one suite usually fill one sandbox between them, so they stay
+  // together. A list read through a loop variable (`CLOSURE[script]`) fills a
+  // sandbox of its own, so each one is checked on its own: a module dropped from
+  // one list used to stay hidden behind a sibling list that still named it
+  // (#8903). The hand-written copies join every group: they are short and
+  // shared, and counting one twice can only hide a missing import, never invent
+  // one.
+  const union = new Set(hand);
+  const separate = [];
+  for (const loop of copyLoops(src)) {
+    if (loop.split) separate.push(new Set([...loop.entries, ...hand]));
+    else for (const entry of loop.entries) union.add(entry);
+  }
+  const groups = union.size > 0 ? [{ label: 'its copy lists', files: union }] : [];
+  for (const files of separate) groups.push({ label: 'one of its per-key copy lists', files });
+  if (groups.length === 0) groups.push({ label: 'hand-written copies', files: new Set(hand) });
+  return groups;
 }
 
 /**
@@ -202,25 +254,29 @@ let checkedModules = 0;
 for (const suite of suites) {
   const src = readFileSync(join(TESTS_DIR, suite), 'utf8');
   if (!COPY_CALL.test(src)) continue;
-  const copied = copiedFiles(src);
-  const modules = [...copied].filter((file) => file.endsWith('.mjs') && existsSync(join(ROOT, file)));
-  if (modules.length === 0) continue;
-  checkedSuites += 1;
-  checkedModules += modules.length;
   const wholeDirs = copiedDirs(src);
-  const { members, parents } = closureOf(modules);
-  const missing = [...members].filter((file) => {
-    if (copied.has(file)) return false;
-    return !wholeDirs.some((dir) => file === dir || file.startsWith(`${dir}/`));
-  });
-  if (missing.length === 0) {
-    pass(`${suite} copies the import closure of the ${modules.length} modules it copies`);
-    continue;
+  let suiteModules = 0;
+  let failed = false;
+  for (const group of copyGroups(src)) {
+    const modules = [...group.files].filter((file) => file.endsWith('.mjs') && existsSync(join(ROOT, file)));
+    if (modules.length === 0) continue;
+    suiteModules += modules.length;
+    const { members, parents } = closureOf(modules);
+    const missing = [...members].filter((file) => {
+      if (group.files.has(file)) return false;
+      return !wholeDirs.some((dir) => file === dir || file.startsWith(`${dir}/`));
+    });
+    for (const file of missing.sort()) {
+      failed = true;
+      const importer = parents.get(file);
+      const where = group.label === 'hand-written copies' || group.label === 'its copy lists' ? '' : ` in ${group.label}`;
+      fail(`${suite} copies ${modules.length} modules${where} but not ${file}${importer ? `, which ${importer} imports` : ''}`);
+    }
   }
-  for (const file of missing.sort()) {
-    const importer = parents.get(file);
-    fail(`${suite} copies ${modules.length} modules but not ${file}${importer ? `, which ${importer} imports` : ''}`);
-  }
+  if (suiteModules === 0) continue;
+  checkedSuites += 1;
+  checkedModules += suiteModules;
+  if (!failed) pass(`${suite} copies the import closure of the ${suiteModules} modules it copies`);
 }
 
 // A guard that quietly stopped finding lists would pass forever, so the scan

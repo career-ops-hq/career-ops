@@ -19,6 +19,7 @@ import { createHash } from 'crypto';
 import { lstatSync, readdirSync, statSync } from 'fs';
 import { join, extname } from 'path';
 import { asciiFold } from './lib/ascii-fold.mjs';
+import { machineSummarySection } from './lib/machine-summary-section.mjs';
 
 const SLUG_MAX = 60;
 
@@ -99,10 +100,16 @@ export function companyNameFromReport(reportText) {
     const name = String(value ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
     return name === '' || /[\[\]{}]/.test(name) ? null : name;
   };
-  const heading = /^##[ \t]+Machine Summary[ \t]*$/m.exec(text);
-  if (heading) {
-    const fence = /```[^\n]*\r?\n([\s\S]*?)```/.exec(text.slice(heading.index + heading[0].length));
-    const name = fence ? usable(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]) : null;
+  // The report's own block, not an example the archived JD pasted in: a posting
+  // can carry its own "## Machine Summary" heading and YAML fence, and reading
+  // that one returned the example's employer (#8903).
+  const section = machineSummarySection(text);
+  const heading = /^##[ \t]*Machine Summary[ \t]*\r?$/m.exec(section);
+  const fence = heading
+    ? /^[ \t]*```[^\n]*\r?\n([\s\S]*?)^[ \t]*```/m.exec(section.slice(heading.index + heading[0].length))
+    : null;
+  if (fence) {
+    const name = usable(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]);
     if (name) return name;
   }
   const title = /^#[ \t]+Evaluation:[ \t]*(.+)$/m.exec(text);
