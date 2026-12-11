@@ -3009,7 +3009,13 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
     .filter(statement => !HEADING_RE.test(statement))
     .map((statement) => {
       const content = driftContentWords(statement, lang);
-      return { statement, keys: driftKeySet(content, lang) };
+      const keys = driftKeySet(content, lang);
+      // The keys a swap's source side is matched against. The anchor keys are
+      // content words, so a source side that holds a function word ("utilisé
+      // l'outil") could never match them; a language that writes its swaps
+      // that way matches against every word instead. Anchor scoring keeps
+      // `keys`, so a shared function word still links nothing.
+      return { statement, keys, swapKeys: lang.swapFunctionWords ? driftKeySet(lang.words(statement), lang) : keys };
     })
     .filter(source => source.keys.size);
   if (!sources.length) return [];
@@ -3042,7 +3048,7 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
       }
       if (!anchors.length || !required || best < required) continue;
       const allowedBy = (anchor, word) => hasKey(anchor.keys, word, lang) || hasKey(declared, word, lang)
-        || swaps.some(swap => hasKey(swap.to, word, lang) && swap.from.every(fromWord => hasKey(anchor.keys, fromWord, lang)));
+        || swaps.some(swap => hasKey(swap.to, word, lang) && swap.from.every(fromWord => hasKey(anchor.swapKeys, fromWord, lang)));
       const unsupported = predicates
         .filter(({ word }) => !anchors.some(anchor => allowedBy(anchor, word)));
       if (!unsupported.length) continue;
@@ -3521,6 +3527,13 @@ const FR_DRIFT_PARTICIPLES = new Set([
 ]);
 // "-ité" and "-été" end a noun (qualité, sécurité, société), not a participle.
 const FR_DRIFT_NOUN_ENDING_RE = /(?:ité|été|eté)s?$/u;
+// Infinitives beside the "-er" ones: the verbs of FR_DRIFT_IRREGULAR, whose
+// participle ("écrit") the table folds onto them ("écrire").
+const FR_DRIFT_INFINITIVES = new Set(FR_DRIFT_IRREGULAR.values());
+// What a noun takes as its complement. A participle before one of these is
+// more likely a noun that ends like one ("Marché du paiement") than a verb:
+// a verb takes its adjuncts with "en", "avec", "pour", "sur".
+const FR_DRIFT_COMPLEMENT_OPENERS = new Set(['de', 'du', 'des', 'd']);
 
 // What opens a direct object. "du", "des" and "d'" are left out: a noun takes
 // them as readily as a verb does ("Gestion du projet", "Suivi des incidents"),
@@ -3531,18 +3544,32 @@ const FR_DRIFT_OBJECT_OPENERS = new Set([
 const FR_DRIFT_SUBJECTS = new Set(['j', 'je', 'nous']);
 const FR_DRIFT_AUXILIARIES = new Set(['ai', 'avons', 'avais', 'avions']);
 // "-ment" adverbs open a clause as in English "-ly": "Activement piloté ...".
+// Nouns end the same way ("Développement", "Déploiement", "Encadrement"), so a
+// "-ment" word is an adverb only when it is a known one (the list of
+// FR_ADVERB_RE) or a verb or a subject follows it.
 const FR_DRIFT_ADVERB_RE = /^\p{L}+ment$/u;
+const FR_DRIFT_KNOWN_ADVERBS = new Set([
+  'egalement', 'notamment', 'principalement', 'activement', 'entierement', 'totalement', 'pleinement',
+  'personnellement', 'directement', 'successivement', 'concretement', 'reellement', 'efficacement',
+]);
 const FR_DRIFT_LINK_NEUTRAL = new Set(['utilisant', 'suivant', 'concernant', 'excluant']);
 
 /**
  * The words in predicate position in a French statement: the first word of
  * each clause, after a subject ("j'ai", "nous avons") and adverbs. The
- * statement-initial word always counts. It blocks when it reads as a verb (a
- * past participle, an irregular one, an infinitive, or any word before an
- * object); otherwise it may be a noun the bullet opens with ("Gestion de la
- * facturation"), so it warns. A later clause counts only when it opens with a
- * participle or an infinitive, and blocks only before an object.
+ * statement-initial word always counts. It blocks when it reads as a verb (an
+ * irregular participle, a participle with a direct object or a subject before
+ * it, an infinitive before an object, or any word before an object);
+ * otherwise it may be a noun the bullet opens with ("Gestion de la
+ * facturation", "Marché du paiement", "Données de facturation"), so it warns.
+ * A later clause counts only when it opens with a participle or an infinitive,
+ * and blocks only before an object. A participle before "par" is passive
+ * ("Dirigée par le prestataire") and is no predicate at all.
  *
+ * A regular participle ends in "-é" as a noun does, so the suffix alone is
+ * not a verdict: a masculine "-é" is a verb unless a noun complement ("de",
+ * "du", "des", "d'") follows, and a feminine or plural "-ée", "-és", "-ées"
+ * ("données", "idées") is one only before an object or after a subject.
  * The participle test reads the accented word, since the folded "pilote" is
  * the present and the participle "piloté" at once.
  *
@@ -3550,36 +3577,63 @@ const FR_DRIFT_LINK_NEUTRAL = new Set(['utilisant', 'suivant', 'concernant', 'ex
  */
 function frPredicateWords(statement) {
   const words = [];
-  const isParticiple = raw => (/(?:é|ée|és|ées)$/u.test(raw) && !FR_DRIFT_NOUN_ENDING_RE.test(raw))
-    || FR_DRIFT_PARTICIPLES.has(frFold(raw));
+  const isRegular = raw => /(?:é|ée|és|ées)$/u.test(raw);
+  const isIrregular = raw => FR_DRIFT_PARTICIPLES.has(frFold(raw));
+  // Any participle, nouns that end like one included: enough for "par".
+  const isAnyParticiple = raw => isRegular(raw) || isIrregular(raw);
   // An infinitive is a verb only before an object: "premier", "dossier" and
   // "poker" end in "-er" too.
-  const isInfinitive = raw => /er$/u.test(raw) && raw.length > 4;
+  const isInfinitive = raw => (/er$/u.test(raw) && raw.length > 4) || FR_DRIFT_INFINITIVES.has(frFold(raw));
+  const opensObject = word => FR_DRIFT_OBJECT_OPENERS.has(frFold(word ?? '')) || /^\d/u.test(word ?? '');
   const text = stripListMarker(statement);
   const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
   if (label) {
     const [first] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
-    if (first && isParticiple(first)) words.push({ word: frFold(first), certain: true });
+    if (first && (isIrregular(first) || (isRegular(first) && !FR_DRIFT_NOUN_ENDING_RE.test(first)))) {
+      words.push({ word: frFold(first), certain: true });
+    }
   }
   frScopeClauses(label ? text.slice(label[0].length) : text).forEach((clause, index) => {
     let raw = (frLowerClause(clause).replace(/'/gu, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]*/gu) ?? []);
-    while (raw.length && (FR_DRIFT_SUBJECTS.has(frFold(raw[0])) || FR_DRIFT_ADVERB_RE.test(raw[0]))) {
+    let hadSubject = false;
+    while (raw.length) {
       const subject = FR_DRIFT_SUBJECTS.has(frFold(raw[0]));
+      const adverb = FR_DRIFT_ADVERB_RE.test(raw[0]) && (FR_DRIFT_KNOWN_ADVERBS.has(frFold(raw[0]))
+        || (raw[1] !== undefined && (isAnyParticiple(raw[1]) || isInfinitive(raw[1]) || FR_DRIFT_SUBJECTS.has(frFold(raw[1])))));
+      if (!subject && !adverb) break;
       raw = raw.slice(1);
-      if (subject && raw.length && FR_DRIFT_AUXILIARIES.has(frFold(raw[0]))) raw = raw.slice(1);
+      if (subject) {
+        hadSubject = true;
+        if (raw.length && FR_DRIFT_AUXILIARIES.has(frFold(raw[0]))) raw = raw.slice(1);
+      }
     }
     const [first, next] = raw;
     if (!first) return;
     const folded = frFold(first);
     if (FR_DRIFT_FUNCTION_WORDS.has(folded) || !/\p{L}/u.test(first)) return;
-    const takesObject = FR_DRIFT_OBJECT_OPENERS.has(frFold(next ?? '')) || /^\d/u.test(next ?? '');
-    if (index === 0) words.push({ word: folded, certain: isParticiple(first) || takesObject });
-    else if (isParticiple(first) || (isInfinitive(first) && takesObject)) words.push({ word: folded, certain: takesObject });
+    // The subject of a passive is not the candidate: "Dirigée par le prestataire".
+    if (isAnyParticiple(first) && frFold(next ?? '') === 'par') return;
+    const takesObject = opensObject(next);
+    if (index === 0) {
+      let certain = takesObject || (hadSubject && isAnyParticiple(first)) || isIrregular(first);
+      if (!certain && isRegular(first) && !FR_DRIFT_NOUN_ENDING_RE.test(first)) {
+        certain = /é$/u.test(first) && !FR_DRIFT_COMPLEMENT_OPENERS.has(frFold(next ?? ''));
+      }
+      words.push({ word: folded, certain });
+    } else if (isAnyParticiple(first) || (isInfinitive(first) && takesObject)) {
+      // "et sécurité des données" is a noun; "et audité le service" is a clause.
+      if (FR_DRIFT_NOUN_ENDING_RE.test(first) && !takesObject) return;
+      words.push({ word: folded, certain: takesObject });
+    }
   });
   return words;
 }
 
 const DRIFT_FR = {
+  // The words of an allow_swaps source side keep the closed class: "utilisé
+  // l'outil" needs "l", which no anchor key set holds (anchors are content
+  // words only, so a shared "l" cannot link two bullets).
+  swapFunctionWords: true,
   words: frDriftWords,
   isFunctionWord: word => FR_DRIFT_FUNCTION_WORDS.has(word),
   keys: frDriftKeys,
