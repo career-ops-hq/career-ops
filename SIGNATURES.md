@@ -241,3 +241,4 @@ public commit with a stated reason.
 - @PeraSoluciones | Pablo Aucapiña | 2026-12-11 | "Keep pushing tools that connect enterprises with talent all over the world." | id:81398624 | src:https://github.com/career-ops-hq/career-ops/discussions/8231 | n:193
 - @JamesFlanigan | 2026-12-11 | "Career-ops is the only way to apply!" | id:22359341 | src:https://github.com/career-ops-hq/career-ops/discussions/8241 | n:194
 - @jmrec | Juan Miguel Recondo | 2026-12-11 | "We keep up with tech; hiring should too. Let people who build judge what we build." | id:134484809 | src:https://github.com/career-ops-hq/career-ops/discussions/8524 | n:195
+- @Adrenelite | 2026-12-11 | "Career-Ops has been extremely beneficial to my job search by finding positions and ranking them according to my resume and career goals" | id:150111090 | src:https://github.com/career-ops-hq/career-ops/discussions/8571 | n:196
