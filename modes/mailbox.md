@@ -169,8 +169,8 @@ HALT:
 2. Show the user the count and ask once: **apply these status label changes?** On a no,
    stop: the next run offers them again.
 3. On a yes, run `node mailbox-status.mjs plan` again: the tracker may have changed
-   while the user decided. If it prints another `plan: <id>`, apply nothing and go back
-   to step 2 with what it printed. Else create each label named on stderr that does not
+   while the user decided. If it prints another `plan: <id>`, or no lines, apply nothing
+   and go back to step 2 with what it printed. Else create each label named on stderr that does not
    exist yet. For each line add the labels in `add`, then remove the ones in `remove`.
    A label to remove that the thread does not have, or that does not exist, counts as
    removed.
