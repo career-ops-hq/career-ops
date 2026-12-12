@@ -335,6 +335,50 @@ export function jobIdToken(url = '') {
   return matches ? matches[matches.length - 1].toLowerCase() : null;
 }
 
+const UUID_ONLY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NUMERIC_ID_ONLY = /^\d{5,}$/;
+
+// A board that moves its postings to a new id scheme redirects the old
+// address to the new one: one board sends /careers/{uuid} to
+// /careers/{number}/{slug} (measured 2026-12-04 on a live posting with a
+// Submit Application button). The requested id is gone from the final URL, so
+// the redirect guard below read it as off the posting. The redirect is the
+// same posting when it stays on the same host, the new id sits in the same
+// path segment under the same path, and the id changed kind (a UUID for a
+// number or the reverse). A redirect to a search or listing page has no id in
+// that segment, and a redirect to ANOTHER posting of the same board keeps the
+// board's id kind, so both still read as off the posting. A redirect to a
+// sign-in path under the new id (/careers/12345/login) is the board's sign-in,
+// not the posting, so it keeps the sign_in_required verdict.
+export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
+  if (!jobId || !finalUrl) return false;
+  let from;
+  let to;
+  try {
+    from = new URL(requestedUrl);
+    to = new URL(finalUrl);
+  } catch {
+    return false;
+  }
+  // Only the path, or a hash route (#/login, #!/login), names a sign-in page:
+  // a return address in a query (?returnUrl=/login, #/apply?next=/login) does
+  // not make the posting one.
+  const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
+  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute)) return false;
+  if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
+  // Paths are case-sensitive, so the part before the id is compared as
+  // written (/careers/Openings is not /careers/openings); only the id itself,
+  // whose hex digits a board may print in either case, is matched without it.
+  const fromSegments = from.pathname.split('/');
+  const toSegments = to.pathname.split('/');
+  const at = fromSegments.findIndex((segment) => segment.toLowerCase() === jobId);
+  if (at < 1 || at >= toSegments.length) return false;
+  if (fromSegments.slice(0, at).join('/') !== toSegments.slice(0, at).join('/')) return false;
+  const reissued = toSegments[at].toLowerCase();
+  return (UUID_ONLY.test(jobId) && NUMERIC_ID_ONLY.test(reissued))
+    || (NUMERIC_ID_ONLY.test(jobId) && UUID_ONLY.test(reissued));
+}
+
 function firstMatch(patterns, text = '') {
   return patterns.find((pattern) => pattern.test(text));
 }
@@ -530,7 +574,9 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // not expired: a portal migration can 301 live postings too, and a false
   // "expired" permanently filters a real job out of scans.
   const jobId = jobIdToken(requestedUrl);
-  if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) {
+  const leftPostingId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
+  const reissued = leftPostingId && reissuedPostingId(requestedUrl, finalUrl, jobId);
+  if (leftPostingId && !reissued) {
     // With the role title in hand the landing page can be judged: a generic
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
@@ -553,6 +599,17 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
       result: 'uncertain',
       code: 'redirected_off_posting',
       reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL`,
+    };
+  }
+  // A reissued-id redirect still went somewhere the requested URL did not
+  // name, so a page that asks the reader to sign in is the board's sign-in,
+  // whatever Apply-shaped button it shows ("Apply with LinkedIn"). Only these
+  // redirects are read for sign-in text: an open posting can carry it too.
+  if (reissued && firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
+    return {
+      result: 'uncertain',
+      code: 'sign_in_required',
+      reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
     };
   }
 
