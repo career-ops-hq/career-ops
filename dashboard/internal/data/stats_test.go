@@ -139,6 +139,13 @@ func TestCanonicalizeLocation(t *testing.T) {
 		// A rejected dash component rejects the whole location
 		{raw: "Department of CS - USA", expected: ""},
 		{raw: "Berlin, TX - N/A", expected: ""},
+		// An empty dash segment names no place, before or after the whitespace
+		// pass: a lone hyphen between separators, and a trailing one (#8831)
+		{raw: "Boise - - ID", expected: ""},
+		{raw: "Boise -  - ID", expected: ""},
+		{raw: "Berlin, TX - - USA", expected: ""},
+		{raw: "Remote - ", expected: ""},
+		{raw: "Remote -", expected: ""},
 		{raw: "Austin - TX - USA", expected: "Austin - TX - USA"},
 		{raw: "Boise - ID", expected: "Boise - ID"},
 		{raw: "Boise, ID", expected: "Boise, ID"},

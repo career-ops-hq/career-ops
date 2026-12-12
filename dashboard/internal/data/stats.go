@@ -274,14 +274,42 @@ func regionCodeSegment(segment string) bool {
 	return regionCodes[strings.ToUpper(s)] || locationAcronym(strings.ToLower(s))
 }
 
+// emptyDashSegment reports a dash segment that names nothing: an empty one, a
+// bare hyphen, or one that still opens with a hyphen because strings.Split took
+// the space two separators share ("Boise - - ID" splits into "Boise" and
+// "- ID"). Such a value names no place (#8831).
+func emptyDashSegment(segment string) bool {
+	s := strings.TrimSpace(segment)
+	return s == "" || s == "—" || s == "-" || strings.HasPrefix(s, "- ")
+}
+
+// hasEmptyDashSegment reports an empty dash segment in the value as written,
+// before the whitespace pass below would erase the evidence: "Remote - " keeps
+// only a trailing hyphen once trimmed, and "Boise -  - ID" loses the empty
+// segment between the separators (#8831).
+func hasEmptyDashSegment(raw string) bool {
+	if !strings.Contains(raw, " - ") {
+		return strings.HasSuffix(strings.TrimSpace(raw), " -") || strings.HasSuffix(strings.TrimSpace(raw), " - ")
+	}
+	for _, segment := range strings.Split(raw, " - ") {
+		if emptyDashSegment(segment) {
+			return true
+		}
+	}
+	return false
+}
+
 // locationNoisePart reports a comma-separated part that names no place, the
 // same strings the whole-label filter rejects, including one that only a dash
 // segment of the part names ("TX - N/A"). A noise component rejects the whole
 // location: "Berlin, TX - N/A" is not a location with a state (#8831).
 func locationNoisePart(part string) bool {
 	for _, segment := range strings.Split(part, " - ") {
+		if emptyDashSegment(segment) {
+			return true
+		}
 		s := strings.TrimSpace(segment)
-		if s == "" || s == "—" || s == "-" || strings.EqualFold(s, "n/a") {
+		if strings.EqualFold(s, "n/a") {
 			return true
 		}
 	}
@@ -290,6 +318,11 @@ func locationNoisePart(part string) bool {
 
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
 func CanonicalizeLocation(raw string) string {
+	// A dash segment with nothing in it rejects the whole value, and the pass
+	// below would erase the evidence, so it is checked as written (#8831).
+	if hasEmptyDashSegment(raw) {
+		return ""
+	}
 	// One pass of whitespace normalization, so a non-breaking space around a
 	// dash or between words is the ASCII space the rules below look for. A
 	// value that skipped this stored "Remote, Tx - Usa" while the statistics
@@ -305,6 +338,9 @@ func CanonicalizeLocation(raw string) string {
 		if strings.Contains(loc, " - ") {
 			segments := strings.Split(loc, " - ")
 			for i, segment := range segments {
+				if emptyDashSegment(segment) {
+					return ""
+				}
 				// A dash segment can name a region code rather than a city
 				// ("Boise - ID"). The city-only filter below rejects a bare
 				// "id" as a request id, so a code is recognised first (#8831).
