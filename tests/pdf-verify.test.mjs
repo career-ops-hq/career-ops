@@ -197,15 +197,19 @@ test('the byte structure catches what Poppler repairs silently', () => {
   assert.deepEqual(checkPdfStructure(before('/ID [(a%b stream)(c\\)endobj)] ')), []);
   // A literal string may hold balanced parentheses; it ends where the outer one closes.
   assert.deepEqual(checkPdfStructure(before('/Note (a (b) % stream c (d \\) endobj)) ')), []);
+  // A name is a value: /stream and /endobj do not end the dictionary.
+  assert.deepEqual(checkPdfStructure(before('/Subtype /stream /Kind/endobj ')), []);
   const typed = (text) => Buffer.from(xrefStream.replace('/Type/XRef', text), 'latin1');
   assert.match(checkPdfStructure(typed('% /Type /XRef\n/Type/Catalog')).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed('/Note (/Type /XRef) /Type/Catalog')).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed('/Note (a (b) /Type /XRef) /Type/Catalog')).join('\n'), /startxref points to byte/);
+  assert.match(checkPdfStructure(typed('/Type /XRefs')).join('\n'), /startxref points to byte/);
   const started = performance.now();
   assert.match(checkPdfStructure(commented(`%${'%'.repeat(16 * 1024)}`)).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed('('.repeat(16 * 1024))).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed(`(${'\\('.repeat(8 * 1024)}`)).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed(`${'('.repeat(8 * 1024)}${')'.repeat(8 * 1024)}`)).join('\n'), /startxref points to byte/);
+  assert.match(checkPdfStructure(typed(`/${'a'.repeat(16 * 1024)}`)).join('\n'), /startxref points to byte/);
   assert.ok(performance.now() - started < 1000, 'long runs of %, ( and escapes stay linear');
 });
 
