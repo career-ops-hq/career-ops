@@ -313,6 +313,6 @@ check(!buildDomainFilter(['word:rwa'])('Software RWAs Team'), 'an explicit `word
 {
   const src = readFileSync(join(ROOT, 'scan-ats-full.mjs'), 'utf-8');
   const partial = src.slice(src.indexOf("process.on('SIGTERM'"), src.indexOf('const snapshotCounters'));
-  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards,', 'domainGatedPostings,'].every((f) => partial.includes(f)),
+  check(['domainFilterActive: Boolean(domainFilter)', 'domainGatedBoards:', 'domainGatedPostings:'].every((f) => partial.includes(f)),
     'the stoppedEarly JSON carries domainFilterActive and both gate counters');
 }

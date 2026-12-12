@@ -140,10 +140,14 @@ export function applyInboxSkip(text, url, done) {
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
 
-  const nl = text.includes("\r\n") ? "\r\n" : "\n";
-  const endedWithNl = /\r?\n$/.test(text);
-  const lines = text.split(/\r?\n/);
-  if (endedWithNl && lines[lines.length - 1] === "") lines.pop();
+  // Split on the line terminators themselves, keeping each one, so the file is
+  // rebuilt byte for byte: choosing ONE terminator for the whole file (the
+  // previous reading) rewrote every LF line of a CRLF file, and vice versa, on a
+  // change that is meant to touch one checkbox character (#8959).
+  const parts = text.split(/(\r?\n)/);
+  const lineOffsets = [];
+  for (let i = 0; i < parts.length; i += 2) lineOffsets.push(i);
+  const lines = lineOffsets.map((at) => parts[at]);
 
   const candidate = candidateLines(lines);
   const want = done ? "x" : " ";
@@ -160,14 +164,14 @@ export function applyInboxSkip(text, url, done) {
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;
-    lines[i] = `${m[1]}[${want}]${rest}`;
+    parts[lineOffsets[i]] = `${m[1]}[${want}]${rest}`;
     changed += 1;
   }
 
   if (matched === 0) return { ok: false, error: "unmatched" };
   return {
     ok: true,
-    text: lines.join(nl) + (endedWithNl ? nl : ""),
+    text: parts.join(""),
     matched,
     changed,
   };

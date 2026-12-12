@@ -58,6 +58,21 @@ try {
   check('skipping a skipped row matches it and changes nothing', again.ok && again.matched === 1 && again.changed === 0 && again.text === SKIPPED);
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));
   check('a URL only under Processed is unmatched', applyInboxSkip(FIXTURE, DONE, true).error === 'unmatched');
+
+  // #8959: the file is rebuilt byte for byte. Choosing one terminator for the
+  // whole file rewrote every LF line of a CRLF file on a one-character change.
+  const MIXED = `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] ${ACME} | Acme | Staff\r\n- [ ] ${BETA} | Beta | Platform\n`;
+  const mixed = applyInboxSkip(MIXED, BETA, true);
+  check('a mixed-ending file keeps every line ending it had, and only the checkbox changes',
+    mixed.ok && mixed.changed === 1
+      && mixed.text.replace(`- [x] ${BETA}`, `- [ ] ${BETA}`) === MIXED
+      && (mixed.text.match(/\r\n/g) || []).length === (MIXED.match(/\r\n/g) || []).length);
+  const LF_ONLY = ['## Pending', '', `- [ ] ${ACME} | Acme | Staff`, `- [ ] ${BETA} | Beta | Platform`, ''].join('\n');
+  const lf = applyInboxSkip(LF_ONLY, BETA, true);
+  check('an LF-only file stays LF-only', lf.ok && !lf.text.includes('\r'));
+  const NO_TRAILING = ['## Pending', '', `- [ ] ${ACME} | Acme | Staff`].join('\n');
+  const noTrailing = applyInboxSkip(NO_TRAILING, ACME, true);
+  check('a file with no trailing newline does not gain one', noTrailing.ok && !noTrailing.text.endsWith('\n'));
   check('an unknown URL is unmatched', applyInboxSkip(FIXTURE, 'https://nobody.example/jobs/9', true).error === 'unmatched');
 
   // The dashboard's Inbox lists a row whose URL is a later cell; this rule does not.

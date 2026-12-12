@@ -60,6 +60,7 @@ ${functionCode('update_state_retrying')}
 ${functionCode('has_report_file')}
 ${functionCode('log_discard')}
 release_report_num() { printf '%s' "$1" > released; }
+apply_ats_comp() { :; }
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 handle_result() {
   local id=1 url=${URL} started_at=start completed_at=end report_num=042 retries=0

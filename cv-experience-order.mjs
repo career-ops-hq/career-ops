@@ -36,7 +36,10 @@ export function parseExperienceStart(period) {
   if (typeof period !== 'string') return null;
   // A dash stays a dash: blanked with the other entities, "Jun &ndash; Aug 2022"
   // stops being a range.
+  // Hyphen, non-breaking hyphen, figure dash, en/em dash, horizontal bar and
+  // minus sign (Word and PDF exports write each of them) all join a range.
   const text = period
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/&(?:[nm]dash|#821[12]|#x201[34]);/gi, '-')
     .replace(/&(?:[a-z]+|#\d+|#x[0-9a-f]+);/gi, ' ')
     .trim();
@@ -46,9 +49,20 @@ export function parseExperienceStart(period) {
   // "Jun - Aug 2022" names both months ahead of the one year, and the role
   // started in the first of them.
   const range = before.match(/\b([a-z]{3})[a-z]*\.?\s*(?:[-\u2013\u2014]|\bto\b)\s*([a-z]+)\.?,?\s*$/i);
-  const month = range ?? before.match(/\b([a-z]{3})[a-z]*\.?,?\s*$/i);
+  // The same range with days on both ends ("Jun 1 - Aug 31").
+  const day = "(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?";
+  const dayRange = before.match(new RegExp(`\\b([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*(?:[-\\u2013\\u2014]|\\bto\\b)\\s*([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*$`, 'i'));
+  // One-sided days count too: "Jun 1 - Aug" and "Jun - Aug 31" still start
+  // in the first month.
+  const dayRangeStart = before.match(new RegExp(`\\b([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*(?:[-\\u2013\\u2014]|\\bto\\b)\\s*([a-z]{3})[a-z]*\\.?,?\\s*$`, 'i'));
+  const dayRangeEnd = before.match(new RegExp(`\\b([a-z]{3})[a-z]*\\.?\\s*(?:[-\\u2013\\u2014]|\\bto\\b)\\s*([a-z]{3})[a-z]*\\.?\\s+${day},?\\s*$`, 'i'));
+  const both = range ?? dayRange ?? dayRangeStart ?? dayRangeEnd;
+  // "Jan 1, 2021" and "March 15th 2021" put a day between the month and the year.
+  const month = both
+    ?? before.match(/\b([a-z]{3})[a-z]*\.?\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s*$/i)
+    ?? before.match(/\b([a-z]{3})[a-z]*\.?,?\s*$/i);
   const first = month ? (MONTHS.get(month[1].toLowerCase()) ?? null) : null;
-  const last = range ? (MONTHS.get(range[2].slice(0, 3).toLowerCase()) ?? null) : null;
+  const last = both ? (MONTHS.get(both[2].slice(0, 3).toLowerCase()) ?? null) : null;
   // "Nov - Feb 2023" ran past New Year, so the year it names is the end's.
   const crossed = first !== null && last !== null && first > last;
   return {

@@ -706,6 +706,20 @@ eq('formatInviteNote: neither date nor interviewer present', formatInviteNote({}
 
 // --- #1960, #5016: extractDate ---
 
+eq('extractDate: normalizes a day-first date with a full month name',
+  extractDate('Your interview is on 7 DECEMBER 2026.'), '2026-12-07');
+eq('extractDate: skips an invalid day-first date before a valid date',
+  extractDate('31 April 2026 or 14 December 2026'), '2026-12-14');
+eq('extractDate: rejects a day-first date that does not exist',
+  extractDate('31 April 2026'), null);
+eq('extractDate: keeps named dates in text order across both formats',
+  extractDate('14 December 2026 or December 16, 2026'), '2026-12-14');
+eq('extractDate: keeps ISO dates ahead of named dates',
+  extractDate('14 December 2026 or 2026-12-16'), '2026-12-16');
+eq('extractInterviewDate: takes the day-first interview date from the body',
+  extractInterviewDate('Sent: 2026-12-09\n\nYour interview is on 14 December 2026.'),
+  '2026-12-14');
+
 eq('extractInterviewDate: ignores email Sent: header date and extracts scheduled interview date',
   extractInterviewDate('Sent: Monday, June 1, 2026 10:00 AM\nSubject: Interview\n\nYour interview with Acme is scheduled for 2026-06-20.'),
   '2026-06-20');
@@ -869,11 +883,11 @@ eq('selectApplyTarget honors explicit --id for invite classification even with f
 
 // --- #1960: CLI --apply on invite text ---
 
-{
+for (const schedule of ['10 a.m. on June 20, 2026', '10 a.m. 20 June 2026']) {
   const sb = makeSandboxTracker([
     '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Applied | ❌ | — | — |',
   ]);
-  const inviteEmail = 'Schedule your interview with Fabrikam\nInterview scheduled for 10 a.m. on June 20, 2026. Reply by 2026-06-10.\nInterviewer: Alex Rivera';
+  const inviteEmail = `Sent: 2026-06-01\n\nSchedule your interview with Fabrikam\nInterview scheduled for ${schedule}. Reply by 2026-06-10.\nInterviewer: Alex Rivera`;
   try {
     const stdout = execFileSync(process.execPath, [SCRIPT_PATH, '--apply'], {
       encoding: 'utf-8',
@@ -886,7 +900,7 @@ eq('selectApplyTarget honors explicit --id for invite classification even with f
     eq('CLI: --apply on invite text marks changed: true', parsed.applied.changed, true);
     const content = readFileSync(sb.tracker, 'utf-8');
     eq('CLI: --apply on invite text actually writes to tracker file', /\|\s*Interview\s*\|/.test(content), true);
-    eq('CLI: --apply on invite text writes date and interviewer note', content.includes('Interview: 2026-06-20 with Alex Rivera'), true);
+    eq(`CLI: --apply records the scheduled date and interviewer for ${schedule}`, content.includes('Interview: 2026-06-20 with Alex Rivera'), true);
   } finally {
     rmSync(sb.dir, { recursive: true, force: true });
   }
