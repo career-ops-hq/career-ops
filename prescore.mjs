@@ -1394,8 +1394,16 @@ export function extractJdComp(jdText) {
   }
   // "€60.000 – 80.000 €" is one band: a trailing symbol match that sits inside
   // a leading one would report it twice. A trailing match that overlaps one but
-  // ends on a different upper bound is another band, so it is kept.
-  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length && (item.hi ?? '') === (m[3] ?? '')));
+  // ends on a different upper bound is another band, so it is kept. Both sides
+  // are compared by that upper bound, which is the lower bound when a figure
+  // states only one amount: in "Salary €60.000 – €80.000 €" the closing "€"
+  // reads as a lone 80.000, and the band it closes is the one to drop.
+  const upperBound = (lo, hi) => parseCapturedRange(lo, hi)?.max ?? null;
+  const endsAtSameBound = (item, m) => {
+    const upper = upperBound(item.lo, item.hi);
+    return upper !== null && upper === upperBound(m[1], m[3]);
+  };
+  const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length && endsAtSameBound(item, m)));
   const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
   const annual = [];
   let nonAnnual = null;
