@@ -6107,6 +6107,9 @@ async function main() {
           st.other++;
           continue;
         }
+        if (job.locationUnresolved === true) {
+          continue;
+        }
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
         const locationUrl = normalizeUrlForDedup(job.url);
