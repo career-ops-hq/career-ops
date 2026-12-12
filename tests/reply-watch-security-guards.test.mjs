@@ -75,7 +75,7 @@ test('reply-watch rejects excess positional args, blank operands, directory path
   assert.match(objRun.stderr, /must contain a JSON array/);
 });
 
-test('reply-watch follows a symlinked candidates file on read and refuses to create through a dangling link', (t) => {
+test('reply-watch follows a symlinked candidates file on read and refuses only a broken or escaping link at demo creation', (t) => {
   const fx = makeWorkspace();
   t.after(() => rmSync(fx.root, { recursive: true, force: true }));
   const env = cleanEnv(fx.root, fx.tracker);
@@ -92,14 +92,41 @@ test('reply-watch follows a symlinked candidates file on read and refuses to cre
   assert.doesNotMatch(symRun.stderr, /refusing symlink candidates file/);
   assert.equal(readFileSync(outside, 'utf8'), '[{"message_id":"x","subject":"secret","from":"a@b.c","body_snippet":"secret"}]');
 
-  // Dangling symlink at default candidates path when no reply-proposals/ dir exists: must not write through link.
+  // With no reply-proposals/ dir the demo file would be created. A link that
+  // resolves to a regular file inside the workspace is that file already, so it
+  // is accepted; only a broken or escaping link is refused.
   rmSync(join(fx.data, 'reply-proposals'), { recursive: true, force: true });
-  const danglingTarget = join(fx.root, 'dangling-target.json');
   const defaultCand = join(fx.data, 'reply-candidates.json');
+  const insideTarget = join(fx.data, 'linked-candidates.json');
+  writeFileSync(insideTarget, '[{"message_id":"linked","subject":"linked","from":"a@b.c","body_snippet":"x"}]');
+  if (trySymlink(insideTarget, defaultCand)) {
+    const linkedRun = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(linkedRun.status, 0, linkedRun.stderr);
+    assert.doesNotMatch(linkedRun.stderr, /refusing symlink candidates file/);
+    assert.match(readFileSync(insideTarget, 'utf8'), /"message_id": ?"linked"/);
+  } else {
+    t.skip('symlink creation requires elevated privilege on Windows');
+    return;
+  }
+  rmSync(defaultCand, { force: true });
+
+  const danglingTarget = join(fx.root, 'dangling-target.json');
   assert.equal(trySymlink(danglingTarget, defaultCand), true);
   const defRun = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8', timeout: 15_000 });
   assert.equal(defRun.status, 1);
   assert.match(defRun.stderr, /refusing symlink candidates file/);
+  rmSync(defaultCand, { force: true });
+
+  // A link that leaves the workspace is refused at demo creation too.
+  const elsewhere = mkdtempSync(join(tmpdir(), 'co-rw-outside-'));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const escapingTarget = join(elsewhere, 'candidates.json');
+  writeFileSync(escapingTarget, '[]');
+  if (trySymlink(escapingTarget, defaultCand)) {
+    const escapeRun = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(escapeRun.status, 1);
+    assert.match(escapeRun.stderr, /outside the workspace/);
+  }
 });
 
 test('reply-watch follows a symlinked follow-ups.md on read', (t) => {
