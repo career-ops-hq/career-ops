@@ -45,7 +45,7 @@ import { resolveColumns, parseTrackerRow, extractReqNumber, trackerRowIdentity }
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS } from './tracker-utils.mjs';
+import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
 import { inviteEvidence } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
@@ -166,7 +166,7 @@ function normalizeStatusKey(status) {
 // the vocabulary. Re-exported here so `import { LEGAL_SUFFIXES } from
 // './invite-match.mjs'` keeps working for existing callers while there is a
 // single definition. normalizeCompanyName() below chain-strips LEGAL_SUFFIXES.
-export { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS };
+export { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS };
 
 /**
  * Normalize a company name for matching: lowercase, strip punctuation and
@@ -186,13 +186,62 @@ export { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS };
  * @param {string} name
  * @returns {string}
  */
-export function normalizeCompanyName(name) {
-  let key = String(name ?? '')
+const CJK_PAREN_FORMS = [
+  ['(株)', '株式会社'],
+  ['(有)', '有限会社'],
+  ['(同)', '合同会社'],
+  ['(資)', '合資会社'],
+  ['(名)', '合名会社'],
+];
+
+/**
+ * Strip CJK legal-entity forms only from the leading/trailing edges of an
+ * already normalized key, recording any stripped forms in `collected`.
+ */
+export function stripCjkEdgeForms(rawKey, collected = null) {
+  let key = String(rawKey ?? '').trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const form of CJK_LEGAL_FORMS) {
+      const prefixRe = new RegExp(`^${form}\\s*`);
+      const suffixRe = new RegExp(`\\s*${form}$`);
+      if (prefixRe.test(key)) {
+        if (collected) collected.push(form);
+        key = key.replace(prefixRe, '').trim();
+        changed = true;
+      }
+      if (suffixRe.test(key)) {
+        if (collected) collected.push(form);
+        key = key.replace(suffixRe, '').trim();
+        changed = true;
+      }
+    }
+  }
+  return key;
+}
+
+function stripEdgeFormsAndCollect(name) {
+  const folded = foldCompanyText(name);
+  const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(foldLatin1Accents(name));
+  // Folding "The" off "The (US)" leaves only a parenthetical, which the strip
+  // below empties; keep the original so a bare "The" keeps a non-empty key.
+  const pre = (folded.replace(/\([^)]*\)/g, '').trim() ? folded : String(name ?? ''))
     // NFKC before folding so full-width and half-width spellings of the same
     // name compare equal, matching the shared normalizeTextKey() contract.
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
+    .trim();
+
+  const cjkForms = [];
+  // Capture edge parenthesized CJK legal abbreviations (e.g. "ABC（株）" / "（株）ABC")
+  // before removing parentheticals so 株式会社 stays distinguishable from bare names
+  // without misclassifying interior parentheticals inside a name.
+  for (const [abbr, full] of CJK_PAREN_FORMS) {
+    if (pre.startsWith(abbr) || pre.endsWith(abbr)) cjkForms.push(full);
+  }
+
+  let key = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '))
     .replace(/&/g, ' and ')
     // Letters and digits of ANY script, not just [a-z0-9]: the Latin-only
     // class DELETED every non-Latin name, so アクメ株式会社 and Яндекс both
@@ -205,9 +254,22 @@ export function normalizeCompanyName(name) {
     .replace(/\s+/g, ' ')
     .trim();
 
+  // Legal forms strip from the two ENDS of the key, never from the middle:
+  // "Foo 株式会社 Bar" names a company that has the form inside it, and dropping
+  // it made that key equal to "Foo Bar". A CJK form glues to the name without a
+  // space ("アクメ株式会社"), so it is anchored at ^ or $ with optional spaces
+  // rather than matched as a trailing token. CJK forms and Latin suffixes share
+  // one loop, so a mixed name ("Acme 株式会社 Inc", "株式会社ABC Co") strips
+  // whichever end form is exposed next until none is left.
   let changed = true;
   while (changed) {
     changed = false;
+    const afterCjk = stripCjkEdgeForms(key, cjkForms);
+    const cjkStripped = afterCjk !== key;
+    if (cjkStripped) {
+      key = afterCjk;
+      changed = true;
+    }
     for (const suffix of LEGAL_SUFFIXES) {
       const re = new RegExp(`\\s${suffix}$`);
       if (re.test(key)) {
@@ -215,17 +277,56 @@ export function normalizeCompanyName(name) {
         changed = true;
       }
     }
+    // A legal form can expose "N.A." (already punctuation-folded to "n a").
+    const afterNa = key.replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
+    if (afterNa !== key) {
+      key = afterNa;
+      changed = true;
+    }
+    // A CJK edge form can expose a leading "The".
+    const afterThe = cjkStripped || !articleFolded ? key.replace(/^the\s+(?=\S)/, '') : key;
+    if (afterThe !== key) {
+      key = afterThe;
+      changed = true;
+    }
   }
+
+  // Legal-form removal left a name that was only "The" plus a form: keep
+  // the bare article, as before folding existed, so the key is not empty.
+  if (articleFolded && (!key || LEGAL_SUFFIXES.includes(key))) key = 'the';
 
   for (const word of GENERIC_DESCRIPTORS) {
     const re = new RegExp(`\\s${word}$`);
     if (re.test(key)) {
-      key = key.replace(re, '').trim();
+      key = stripCjkEdgeForms(key.replace(re, '').trim(), cjkForms)
+        .replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
       break;
     }
   }
 
-  return key;
+  return {
+    key,
+    cjkFormKey: cjkForms.length ? [...new Set(cjkForms)].sort().join('|') : null,
+  };
+}
+
+export function normalizeCompanyName(name) {
+  return stripEdgeFormsAndCollect(name).key;
+}
+
+/**
+ * Canonical key of explicit CJK edge legal forms on `name` (e.g. '株式会社',
+ * '合同会社'), or null when none are present. Used so 株式会社 and 合同会社
+ * are never merged as the same legal entity while bare names still match either.
+ */
+export function extractCjkLegalForms(name) {
+  return stripEdgeFormsAndCollect(name).cjkFormKey;
+}
+
+export function hasConflictingCjkLegalForm(nameA, nameB) {
+  const formA = extractCjkLegalForms(nameA);
+  const formB = extractCjkLegalForms(nameB);
+  return Boolean(formA && formB && formA !== formB);
 }
 
 /**
@@ -307,10 +408,20 @@ export function extractCompany(text) {
   return null;
 }
 
+const ENGLISH_MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+const ENGLISH_MONTH_PATTERN = ENGLISH_MONTHS.join('|');
+const NAMED_INVITE_DATE_RE = new RegExp(
+  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+(\d{1,2}),?|(\d{1,2})\s+(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  'gi',
+);
+
 /**
- * Best-effort extraction of a date mentioned in the invite (interview date,
- * not necessarily the email send date). Only matches unambiguous ISO or
- * "Month D, YYYY" forms — anything else is left for the human to read.
+ * Best-effort extraction of a date mentioned in the invite (interview date
+ * or email send date). Matches ISO dates and English dates with a full
+ * month name in either order.
  *
  * A date that does not exist on the calendar ("February 31, 2026",
  * "2026-13-45") is skipped rather than reported: it is a typo or not a date,
@@ -325,11 +436,11 @@ export function extractDate(text) {
     if (parseDate(iso[0])) return iso[0];
   }
 
-  const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-  for (const named of text.matchAll(new RegExp(`\\b(${months.join('|')})\\s+(\\d{1,2}),?\\s+(\\d{4})\\b`, 'gi'))) {
-    const month = String(months.indexOf(named[1].toLowerCase()) + 1).padStart(2, '0');
-    const day = String(named[2]).padStart(2, '0');
-    const date = `${named[3]}-${month}-${day}`;
+  for (const [, leadingMonth, trailingDay, leadingDay, trailingMonth, year] of text.matchAll(NAMED_INVITE_DATE_RE)) {
+    const monthName = (leadingMonth ?? trailingMonth).toLowerCase();
+    const month = String(ENGLISH_MONTHS.indexOf(monthName) + 1).padStart(2, '0');
+    const day = (trailingDay ?? leadingDay).padStart(2, '0');
+    const date = `${year}-${month}-${day}`;
     if (parseDate(date)) return date;
   }
   return null;
@@ -347,14 +458,19 @@ const SCHEDULE_DATE_PATTERNS = [
   /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?([^\n\r;]{1,60})/i,
 ];
 
+const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
+  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}[ \t]+(?:${ENGLISH_MONTH_PATTERN})[ \t]+\d{4}\b))`,
+  'gi',
+);
+
 // Keep the general date signal used for matching separate from the date
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
     const match = body.match(pattern);
-    // Keep a time abbreviation intact when it leads into a date.
-    const schedule = match?.[1].replace(/\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-))/gi, '$1m')
+    // Keep a time abbreviation from ending a schedule phrase before its date.
+    const schedule = match?.[1].replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
       .split(/[.!?](?=\s|$)/, 1)[0];
     const date = extractDate(schedule);
     if (date) return date;
@@ -873,10 +989,15 @@ export function matchInvite(signals, trackerRows) {
 
   const targetKey = normalizeCompanyName(signals.company);
   if (!targetKey) return [];
+  const targetCjkForm = extractCjkLegalForms(signals.company);
   const reqId = signals.reqId?.toLowerCase();
 
   const scored = [];
   for (const row of trackerRows) {
+    if (targetCjkForm) {
+      const rowCjkForm = extractCjkLegalForms(row.company);
+      if (rowCjkForm && rowCjkForm !== targetCjkForm) continue;
+    }
     const rowKey = normalizeCompanyName(row.company);
     const nameScore = companySimilarity(targetKey, rowKey);
     if (nameScore <= 0) continue;

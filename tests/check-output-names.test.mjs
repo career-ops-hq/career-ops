@@ -163,3 +163,12 @@ test('report-shaped directories cannot satisfy or shadow real reports', () => {
     ]);
   });
 });
+
+test('an artifact with report number zero is malformed', () => {
+  const file = '000-acme-cv-dana-quinn-2026-11-07.pdf';
+  withTree([file], (out, rep) => {
+    const result = checkOutputNames(out, rep);
+    assert.equal(result.checked, 1);
+    assert.deepEqual(result.findings.map(({ code }) => code), ['not-standard']);
+  });
+});

@@ -212,6 +212,33 @@ const { loadCheckpoint, checkpointCompatible, checkpointMismatch } = mod;
   }
 }
 
+// A checkpoint written by a --shuffle sweep (#8723). The resuming run passes no
+// --shuffle, so only the checkpoint can say the saved offset belongs to a
+// shuffled list.
+{
+  const list = Array.from({ length: 1000 }, (_, i) => `board-${i}`);
+  const run = { ats: ['greenhouse'], limit: 600, includeUndated: false };
+  const cp = { version: 1, ...run, shuffle: true, current: { name: 'greenhouse', resumeAt: 300, datasetLen: list.length, datasetHash: datasetFingerprint(list) } };
+
+  if (!checkpointCompatible(cp, { ...run, shuffle: false })) pass('a shuffled checkpoint is not resumed without --shuffle');
+  else fail('a shuffled checkpoint was accepted by an unshuffled resume');
+
+  if (!checkpointCompatible(cp, { ...run, shuffle: true })) pass('a shuffled checkpoint is not resumed with --shuffle either');
+  else fail('a shuffled checkpoint was accepted by a shuffled resume');
+
+  const why = checkpointMismatch(cp, { ...run, shuffle: false });
+  if (why && why.includes('written by a --shuffle sweep') && !why.includes('--shuffle is set')) {
+    pass('checkpointMismatch names the shuffled checkpoint, not the current flags');
+  } else {
+    fail(`shuffled checkpoint mismatch unexpected: ${why}`);
+  }
+
+  const beforeFix = { ...cp };
+  delete beforeFix.shuffle;
+  if (checkpointCompatible(beforeFix, { ...run, shuffle: false })) pass('a checkpoint without the shuffle field resumes as before');
+  else fail(`a checkpoint without the shuffle field was refused: ${checkpointMismatch(beforeFix, { ...run, shuffle: false })}`);
+}
+
 // Filter fingerprints: a portals.yml filter edited between a run and its
 // --resume would leave the swept boards judged by the old filter, so each one
 // is recorded in the checkpoint and a change is named on resume.

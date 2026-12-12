@@ -3,11 +3,12 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, Together, Groq, DeepSeek, Zhipu GLM,
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Together, Groq, DeepSeek, Zhipu GLM,
  * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, llama.cpp,
  * vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
- * Reads evaluation logic from modes/oferta.md + modes/_shared.md, reads the
+ * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
+ * market layers language.modes_dir selects, via lib/eval-mode-files.mjs), reads the
  * user's resume from cv.md, and evaluates a Job Description passed inline or
  * via --file. Mirrors ollama-eval.mjs / gemini-eval.mjs.
  *
@@ -36,12 +37,14 @@ import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -74,8 +77,6 @@ const DATA_ROOT = getCareerOpsRoot();
 // Paths
 // ---------------------------------------------------------------------------
 const PATHS = {
-  shared:  join(ROOT, 'modes', '_shared.md'),
-  oferta:  join(ROOT, 'modes', 'oferta.md'),
   cv:        join(DATA_ROOT, 'cv.md'),
   profileYml: getProfilePath(),
   profile:    join(DATA_ROOT, 'modes', '_profile.md'),
@@ -139,6 +140,8 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     onomeo:      --url https://onomeo.com/v1  --model deepseek-v4.1-flash
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
     Straitly:    --url https://api.straitly.ai/v1        --model deepseek/deepseek-v4-1-flash-1017
+    IteraCompute: --url https://api.iteracompute.com/v1  --model deepseek/deepseek-v4.1-flash-1017
+    airub:       --url https://api.airub.ru/v1         --model gpt-5.4-mini
     Together:    --url https://api.together.xyz/v1     --model meta-llama/Llama-3.3-70B-Instruct-Turbo
     Groq:        --url https://api.groq.com/openai/v1  --model llama-3.3-70b-versatile
     DeepSeek:    --url https://api.deepseek.com/v1     --model deepseek-chat
@@ -312,10 +315,16 @@ function readFile(path, label) {
 // ---------------------------------------------------------------------------
 console.log('\n📂  Loading context files...');
 
-const sharedContext = readFile(PATHS.shared,     'modes/_shared.md');
-const ofertaLogic   = readFile(PATHS.oferta,     'modes/oferta.md');
 const cvContent     = readFile(PATHS.cv,         'cv.md');
 const profileYml    = readFile(PATHS.profileYml, 'config/profile.yml');
+// language.modes_dir picks the market layers read on top of the English canon.
+const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
+for (const warning of modeFiles.warnings) console.warn(`⚠️   ${warning}`);
+const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
+  modeFiles,
+  (rel) => readFile(join(ROOT, rel), rel),
+);
+console.log(`🧭  Mode files: ${describeEvalModeFiles(modeFiles)}`);
 const profileContent = readFile(PATHS.profile,   'modes/_profile.md');
 // _custom.md is optional: an absent file is a valid end state, so no warning.
 const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
@@ -477,7 +486,7 @@ try {
       model:    modelName,
       messages: [
         buildSystemMessage(systemPrompt, endpointHost),
-        { role: 'user', content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+        { role: 'user', content: untrustedInput(jdText) },
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),

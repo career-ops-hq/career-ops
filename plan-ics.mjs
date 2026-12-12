@@ -22,8 +22,9 @@
  *
  * Every time, the interview's included, is a wall-clock time in the plan's zone:
  * --tz, else config/profile.yml location.timezone, else the machine zone (the
- * same order as ics-interview.mjs). A time the zone skips when the clocks go
- * forward is reported as a problem; one it repeats when they go back is read as
+ * same order as ics-interview.mjs). A --tz that is not a time zone stops the
+ * run. A time the zone skips when the clocks go forward is reported as a
+ * problem; one it repeats when they go back is read as
  * its first occurrence, with a warning. Times are written as UTC, so no VTIMEZONE
  * block is needed. Each event's UID is
  * built from the company, role and block number, so importing a rebuilt plan
@@ -40,7 +41,7 @@ import { dirname, isAbsolute, resolve } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { formatInZone, resolveDisplayZone, wallToInstant } from './ics-interview.mjs';
+import { formatInZone, isValidZone, resolveDisplayZone, wallToInstant } from './ics-interview.mjs';
 import { foldLine } from './contacts.mjs';
 
 const KNOWN_FLAGS = ['--out', '--tz', '--help', '-h', '-'];
@@ -218,19 +219,32 @@ function positionalOperand(args) {
 }
 
 export function main(args = process.argv.slice(2)) {
-  // `--out ""` (a shell variable that expanded to nothing) passes requireOperand,
-  // which refuses only `--out=` and a swallowed flag. Read as no --out, it printed
-  // the calendar to stdout and wrote no file, at exit 0. Checked before
+  // `--out ""` or `--tz ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--flag=` and a swallowed flag. Read as no
+  // --out, it printed the calendar to stdout and wrote no file, at exit 0; read
+  // as no --tz, the times were read in another zone. Checked before
   // validateFlags, which exits 0 on --help.
-  if (flagValue(args, '--out')?.trim() === '') {
-    console.error('plan-ics: --out requires a value');
-    return 2;
+  for (const flag of ['--out', '--tz']) {
+    if (flagValue(args, flag)?.trim() === '') {
+      console.error(`plan-ics: ${flag} requires a value`);
+      return 2;
+    }
   }
   // `-` (read stdin) is listed as a known flag so it is not taken for a mistyped one.
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, usageExitCode: 2 });
   const operand = positionalOperand(args);
   if (!operand) {
     console.error(USAGE);
+    return 2;
+  }
+  // The zone decides which instant each wall-clock time is, not only how it is
+  // shown, so a --tz that is not a time zone is refused. resolveDisplayZone()
+  // falls back to the profile or machine zone with a warning, which suits the
+  // display zone of ics-interview.mjs; here it moved every event, the
+  // interview's included, by the difference between the two zones, at exit 0.
+  const tzFlag = flagValue(args, '--tz');
+  if (tzFlag !== undefined && !isValidZone(tzFlag)) {
+    console.error(`plan-ics: --tz "${tzFlag}" is not an IANA time zone name, such as Europe/Madrid`);
     return 2;
   }
 
@@ -243,7 +257,7 @@ export function main(args = process.argv.slice(2)) {
   }
 
   const zoneWarnings = [];
-  const { zone, source } = resolveDisplayZone(flagValue(args, '--tz'), zoneWarnings);
+  const { zone, source } = resolveDisplayZone(tzFlag, zoneWarnings);
   if (source === 'machine') {
     zoneWarnings.push({ message: `times read in this machine's zone (${zone}): no --tz and no location.timezone in config/profile.yml. Pass --tz if the candidate is elsewhere.` });
   }

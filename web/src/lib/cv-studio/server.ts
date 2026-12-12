@@ -15,6 +15,7 @@ import { parseBaseCv } from "./base-cv.mjs";
 import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
+import { isInlineCapture, pickJobDescription, type JobDescription } from "./reference.mjs";
 import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
 
 const EDITED_SUFFIX = "-edited";
@@ -222,6 +223,82 @@ export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restor
     atomicWrite(indexPath, result.text.endsWith("\n") ? result.text : `${result.text}\n`);
     return { restored: true };
   }, { timeoutMs, retryMs: 50 });
+}
+
+type JdArchiveCore = Parameters<typeof pickJobDescription>[0]["archive"];
+type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string }) => { path: string; filename: string; ext: string } | null };
+
+export type StudioReferenceLoad = { reportText: string | null; jd: JobDescription } | { error: true };
+
+/**
+ * The archived job description and report for the reference panel. Read once
+ * per page load, never per edit. A failure to read them leaves the editor
+ * working: the panel says the reference could not be read.
+ */
+export async function loadStudioReference(n: string): Promise<StudioReferenceLoad> {
+  try {
+    const id = /^\d+$/.test(n) ? reportIdentity(n) : null;
+    if (!id) return { reportText: null, jd: { kind: "missing", reason: "no-report" } };
+    const reportText = fs.readFileSync(id.file, "utf8");
+    const archive = await coreModule<Partial<JdArchiveCore>>("check-jd-archive");
+    const captures = await coreModule<JdCaptureCore>("jd-capture");
+    const { extractStrippedJdSection, hasEmbeddedJdArchive, detectJdSectionMarker } = archive;
+    if (typeof extractStrippedJdSection !== "function" || typeof hasEmbeddedJdArchive !== "function" || typeof detectJdSectionMarker !== "function" || typeof captures.findCaptureForReport !== "function") return { error: true };
+    let capture: { file: string; ext: string; text: string | null } | null = null;
+    const jdsDir = path.join(careerOpsRoot(), "jds");
+    // The report-number lookup check-jd-archive.mjs uses (number plus company
+    // slug). A capture linked only from the tracker's notes is not looked up.
+    // Only read when the report's own section is not an archive.
+    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug });
+    if (found && isRegularContainedFile(found.path, jdsDir)) {
+      capture = { file: found.filename, ext: found.ext, text: isInlineCapture(found.ext, 0) ? readCaptureText(found.path) : null };
+    }
+    return { reportText, jd: pickJobDescription({ reportText, archive: { extractStrippedJdSection, hasEmbeddedJdArchive, detectJdSectionMarker }, capture }) };
+  } catch {
+    return { error: true };
+  }
+}
+
+const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
+
+// open() with O_NOFOLLOW refuses a link with ELOOP (EMLINK on FreeBSD).
+const LINK_REFUSED = new Set(["ELOOP", "EMLINK"]);
+
+/**
+ * A jds/ capture's text, or null when it is gone, is a link, is not a regular
+ * file or is over the inline cap. Checked on the open handle, the way
+ * jd-local.mjs reads jds/: a link, a FIFO or a file swapped after the
+ * containment check is not read. Any other read error (EACCES, EIO) is thrown,
+ * so the panel says the reference could not be read instead of calling the
+ * capture an unsupported format.
+ */
+function readCaptureText(file: string): string | null {
+  let fd: number;
+  try {
+    // Without O_NOFOLLOW (Windows), refuse a link before opening. A link
+    // swapped in between the two calls still has to resolve inside jds/.
+    if (!NOFOLLOW && fs.lstatSync(file).isSymbolicLink()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | NONBLOCK);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || (code && LINK_REFUSED.has(code))) return null;
+    throw err;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || !isInlineCapture(path.extname(file), stat.size)) return null;
+    const buf = Buffer.alloc(stat.size);
+    let read = 0;
+    while (read < stat.size) {
+      const got = fs.readSync(fd, buf, read, stat.size - read, read);
+      if (got === 0) break;
+      read += got;
+    }
+    return buf.subarray(0, read).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export async function keywordsInText(n: string, text: string): Promise<string[] | null> {

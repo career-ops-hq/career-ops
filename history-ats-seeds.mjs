@@ -4,12 +4,16 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { resolveSite as resolveAdpMyjobsSite } from './providers/adp-myjobs.mjs';
 import { resolveConfig as resolveCsodConfig } from './providers/csod.mjs';
+import greenhouse from './providers/greenhouse.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
+import manatal from './providers/manatal.mjs';
 import { resolveSite as resolveOracleSite } from './providers/oraclecloud.mjs';
 import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/paylocity.mjs';
+import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
 import { extractClient as extractTrakstarClient } from './providers/trakstar.mjs';
 import { resolveWorkspaceRoot } from './tracker-utils.mjs';
@@ -21,9 +25,9 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
   'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
-  'jobvite', 'join', 'keka', 'mokahr', 'oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
-  'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
+  'trakstar', 'turbohire', 'varbi', 'velorahr', 'workable', 'zoho-recruit',
 ]);
 
 // Vendors whose provider reads the board from the tenant subdomain alone, so
@@ -31,7 +35,7 @@ const HTTPS_VENDORS = new Set([
 const TENANT_ORIGIN_VENDORS = new Set([
   'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
-  'turbohire', 'zoho-recruit',
+  'turbohire', 'varbi', 'zoho-recruit',
 ]);
 
 // Vendors whose provider reads the board slug from the first path segment.
@@ -41,7 +45,6 @@ const FIRST_SEGMENT_VENDORS = new Map([
   ['ashby', new Set()],
   ['jobvite', new Set(['api'])],
   ['lever', new Set()],
-  ['rippling', new Set(['api'])],
   ['smartrecruiters', new Set()],
   ['velorahr', new Set()],
   ['workable', new Set(['api', 'j'])],
@@ -76,7 +79,16 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     if (u.hostname.toLowerCase() === 'boards.greenhouse.io') {
       u.hostname = 'job-boards.greenhouse.io';
     }
-    if (parts[0]) u.pathname = `/${parts[0]}`;
+    if (parts[0]?.toLowerCase() === 'embed') {
+      // An embed link (/embed/job_app?for=acme&token=…) names its board in
+      // ?for=, which the provider reads the same way; "embed" is the route.
+      // A link the provider refuses gives no seed: one with no board would
+      // become a dead /embed seed shared by every such link, and one whose
+      // board breaks the provider's slug rules (for=acme%2Fother) would read
+      // as the board its first segment names.
+      if (!greenhouse.detect({ careers_url: u.href })) return null;
+      u.pathname = `/${u.searchParams.get('for').trim()}`;
+    } else if (parts[0]) u.pathname = `/${parts[0]}`;
   } else if (FIRST_SEGMENT_VENDORS.has(vendor)) {
     // The Jobvite provider reads a board from jobs.jobvite.com/<slug> only; an
     // app.jobvite.com feed URL works as `api:`, never as a careers_url.
@@ -84,8 +96,23 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     // A bare host names no board; the provider would refuse it.
     if (!parts[0] || FIRST_SEGMENT_VENDORS.get(vendor).has(parts[0].toLowerCase())) return null;
     u.pathname = `/${parts[0]}`;
+  } else if (vendor === 'rippling') {
+    // A board is served under /<slug>, /<locale>/<slug>, /embed/<slug> and
+    // /<locale>/embed/<slug>. The provider reads all four through
+    // ripplingBoardSlug, so the seed names the board by its slug; a path that
+    // names no board (the API, a bare host) gives no seed.
+    const slug = ripplingBoardSlug(u.pathname);
+    if (!slug) return null;
+    u.pathname = `/${slug}`;
   } else if (Object.hasOwn(BOARD_HOST_OF, vendor)) {
     if (u.hostname.toLowerCase() !== BOARD_HOST_OF[vendor] || !parts[0]) return null;
+    u.pathname = `/${parts[0]}`;
+  } else if (vendor === 'manatal') {
+    // careers-page.com and www.careers-page.com name one board. Seeds are
+    // sampled under --limit before detect() runs, so a URL the provider refuses
+    // (port, credentials, bad slug) is dropped here.
+    if (!manatal.detect({ careers_url: u.href })) return null;
+    u.hostname = 'www.careers-page.com';
     u.pathname = `/${parts[0]}`;
   } else if (vendor === 'join') {
     if (parts[0] !== 'companies' || !parts[1]) return null;
@@ -115,13 +142,37 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     board.searchParams.set('ccId', ccId);
     if (lang) board.searchParams.set('lang', lang);
     return board.href;
+  } else if (vendor === 'adp-myjobs') {
+    // Every posting of a career site (/<site>/cx/job-details?reqId=<id>) is one
+    // board: the provider reads the site from the first path segment of an
+    // HTTPS URL and lists all its requisitions. A route that names no site
+    // (/public/…) gives no seed.
+    u.protocol = 'https:';
+    const site = resolveAdpMyjobsSite({ careers_url: u.href });
+    return site ? `https://myjobs.adp.com/${site}/cx/job-listing` : null;
   } else if (vendor === 'comeet') {
     // The provider reads only the careers-api URL with its secret token, which
     // a posting URL never carries.
     return null;
   } else if (vendor === 'workday') {
-    const withoutLocale = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
-    if (withoutLocale[0]) u.pathname = `/${withoutLocale[0]}`;
+    // The provider reads three board forms (providers/workday.mjs):
+    //   {tenant}.{wdN}.myworkdayjobs.com[/{locale}]/{site}
+    //   {host}.{wdN}.myworkdayjobs.com/wday/cxs/{tenant}/{site}, the CXS API,
+    //     whose first segment is the route, not the site (#3498)
+    //   {wdN}.myworkdaysite.com/recruiting/{tenant}/{site}, the tenant in the path
+    // A posting link keeps the board form it came from. A link copied from the
+    // browser starts with a locale (/en-US/recruiting/...), which the seed
+    // drops: the provider reads a myworkdaysite board only without one.
+    const segments = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
+    if (u.hostname.toLowerCase().endsWith('.myworkdaysite.com')) {
+      if (segments[0] !== 'recruiting' || !/^[\w-]+$/.test(segments[1] || '') || !segments[2]) return null;
+      u.pathname = `/recruiting/${segments[1]}/${segments[2]}`;
+    } else if (segments[0] === 'wday' && segments[1] === 'cxs') {
+      if (!/^[\w-]+$/.test(segments[2] || '') || !segments[3]) return null;
+      u.pathname = `/wday/cxs/${segments[2]}/${segments[3]}`;
+    } else if (segments[0]) {
+      u.pathname = `/${segments[0]}`;
+    }
   } else if (vendor === 'successfactors') {
     const endpointAt = parts.findIndex((part) => /^(?:job|search|tile-search-results|services)$/i.test(part));
     u.pathname = endpointAt > 0 ? `/${parts.slice(0, endpointAt).join('/')}` : '/';

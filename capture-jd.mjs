@@ -744,26 +744,48 @@ export async function captureJd(input = {}) {
   return result;
 }
 
+const VALUE_FLAGS = new Set(['url', 'text-file', 'company', 'role', 'title', 'find']);
+const BOOLEAN_FLAGS = new Set(['help', 'commit', 'push', 'json']);
+
 function parseArgs(argv) {
   const out = { flags: {}, positional: [] };
-  const takesValue = new Set(['--url', '--text-file', '--company', '--role', '--title', '--find']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    // Literal '--help' stays here (not inside BOOLEAN_FLAGS) because
+    // tests/help-flag-handled.test.mjs ratchets on the source containing it.
     if (arg === '--help' || arg === '-h') { out.flags.help = true; continue; }
-    if (takesValue.has(arg)) {
-      const value = argv[++i];
-      if (value === undefined) throw new Error(`${arg} requires a value`);
-      out.flags[arg.slice(2)] = value;
-      continue;
-    }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
       const inline = eq === -1 ? undefined : arg.slice(eq + 1);
-      out.flags[name] = inline === undefined ? true : inline;
+      // A mistyped flag used to land in `flags` unremarked, so `--pus` captured
+      // and reported success without pushing, and `--url` as the lone value form
+      // `--urlx` fell through to "--url is required". Unknown flags are a usage
+      // error, and a boolean flag carrying `=value` is one too (`--commit=false`
+      // still committed: the string 'false' is truthy).
+      if (!VALUE_FLAGS.has(name) && !BOOLEAN_FLAGS.has(name)) throw new Error(`unknown flag: --${name}. See --help.`);
+      if (BOOLEAN_FLAGS.has(name) && inline !== undefined) throw new Error(`--${name} takes no value`);
+      if (VALUE_FLAGS.has(name)) {
+        const value = inline !== undefined ? inline : argv[++i];
+        // A following token that is one of this CLI's own flags means the value was
+        // left out (`--url --json`). Any other text is the value, even when it starts
+        // with `--`: a title may read "--internal build".
+        const isOwnFlag = (t) => {
+          if (t === '--help' || t === '-h') return true;
+          if (!t.startsWith('--')) return false;
+          const n = t.slice(2).split('=')[0];
+          return VALUE_FLAGS.has(n) || BOOLEAN_FLAGS.has(n);
+        };
+        if (value === undefined || (inline === undefined && isOwnFlag(value))) throw new Error(`--${name} requires a value`);
+        out.flags[name] = value;
+        continue;
+      }
+      out.flags[name] = true;
       continue;
     }
-    out.positional.push(arg);
+    // Positional arguments are not part of the CLI; one used to be ignored
+    // while the capture went ahead with whatever --url said.
+    throw new Error(`unexpected argument: ${arg}. See --help.`);
   }
   return out;
 }

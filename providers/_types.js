@@ -354,6 +354,11 @@
  *                              in scan.mjs and scan-ats-full.mjs runs, absent elsewhere
  *                              (verify-portals, tests), so a provider must work without it.
  *                              Values are stored as JSON.
+ * @property {(message: string) => void} [info] Where a provider's informational lines go
+ *                              (providerInfo() in _http.mjs): notes about one board that
+ *                              are not failures. scan-ats-full.mjs passes one that prints
+ *                              only under --verbose. Absent, the line goes to stderr.
+ *                              Warnings and failures never go through it.
  */
 
 /**

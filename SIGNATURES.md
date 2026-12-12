@@ -233,3 +233,26 @@ public commit with a stated reason.
 - @monkey1wizard | YUN Lee | 2026-11-26 | "It takes the anxiety out of job hunting and busywork like finding roles and tailoring CVs." | id:24541350 | src:https://github.com/career-ops-hq/career-ops/discussions/7821 | n:185
 - @gtyree | Greg Tyree | 2026-11-26 | "Thirty years of building with technology. Why would my job search be different?" | id:484214 | src:https://github.com/career-ops-hq/career-ops/discussions/7839 | n:186
 - @chxxlk | Chris Stevanus Lekpey | 2026-11-30 | "A human decides. Always." | id:90612822 | src:https://github.com/career-ops-hq/career-ops/discussions/8058 | n:187
+- @Nogiso | Nagisa | 2026-12-11 | "The tool for all the applicants to help them to find a job" | id:82038397 | src:https://github.com/career-ops-hq/career-ops/discussions/8092 | n:188
+- @joeltone | Joel Tone | 2026-12-11 | id:14822285 | src:https://github.com/career-ops-hq/career-ops/discussions/8152 | n:189
+- @N-alsharafi | Nuh Al-Sharafi | 2026-12-11 | "I started being ghosted less with the tailored CVs" | id:103935821 | src:https://github.com/career-ops-hq/career-ops/discussions/8177 | n:190
+- @parithimalsuri-hue | 2026-12-11 | id:363629235 | src:https://github.com/career-ops-hq/career-ops/discussions/8211 | n:191
+- @themortalcoil | Scott Williams | 2026-12-11 | "Just because you hold a scalpel doesn't make you a surgeon; just because you use an agent doesn't make you an Agent Engineer" | id:655657 | src:https://github.com/career-ops-hq/career-ops/discussions/8224 | n:192
+- @PeraSoluciones | Pablo Aucapiña | 2026-12-11 | "Keep pushing tools that connect enterprises with talent all over the world." | id:81398624 | src:https://github.com/career-ops-hq/career-ops/discussions/8231 | n:193
+- @JamesFlanigan | 2026-12-11 | "Career-ops is the only way to apply!" | id:22359341 | src:https://github.com/career-ops-hq/career-ops/discussions/8241 | n:194
+- @jmrec | Juan Miguel Recondo | 2026-12-11 | "We keep up with tech; hiring should too. Let people who build judge what we build." | id:134484809 | src:https://github.com/career-ops-hq/career-ops/discussions/8524 | n:195
+- @Adrenelite | 2026-12-11 | "Career-Ops has been extremely beneficial to my job search by finding positions and ranking them according to my resume and career goals" | id:150111090 | src:https://github.com/career-ops-hq/career-ops/discussions/8571 | n:196
+- @vchance | Von Chance | 2026-12-11 | "Definitely getting more engagement using this tool. Now if it can get me an offer..." | id:25701533 | src:https://github.com/career-ops-hq/career-ops/discussions/8714 | n:197
+- @Lucidd2k | 2026-12-11 | "Finding Jobs become more easier" | id:113582895 | src:https://github.com/career-ops-hq/career-ops/discussions/8717 | n:198
+- @davelin18yufan | Dave Lin | 2026-12-11 | "Landing a job is rough af right now." | id:113662980 | src:https://github.com/career-ops-hq/career-ops/discussions/8724 | n:199
+- @Aniruth-raman | Aniruth | 2026-12-11 | "Respect everyone's time. Make hiring simple and provide meaningful feedback to candidates" | id:22245222 | src:https://github.com/career-ops-hq/career-ops/discussions/8729 | n:200
+- @101v | Vimal | 2026-12-11 | "Behind every resume is a real person—let's recruit like it." | id:364244 | src:https://github.com/career-ops-hq/career-ops/discussions/8807 | n:201
+- @fredziarz | michal_wicherek | 2026-12-11 | "Let them taste their own medicine" | id:60776597 | src:https://github.com/career-ops-hq/career-ops/discussions/8840 | n:202
+- @catprokhorova | Ekaterina Prokhorova | 2026-12-11 | "I sign because I believe in equality <3" | id:63336352 | src:https://github.com/career-ops-hq/career-ops/discussions/8896 | n:203
+- @flasheante | Mariano Gonzalez | 2026-12-11 | "Best career search engine ever!" | id:2325648 | src:https://github.com/career-ops-hq/career-ops/discussions/8905 | n:204
+- @AnkitParekh007 | Ankit Parekh | 2026-12-11 | id:155077196 | src:https://github.com/career-ops-hq/career-ops/discussions/8950 | n:205
+- @rajeshrai248 | Rajesh Rai | 2026-12-11 | "Never though job search could be this easy and interesting :)" | id:13273287 | src:https://github.com/career-ops-hq/career-ops/discussions/8954 | n:206
+- @carlosfsan82 | 2026-12-11 | "career-ops is a game changer" | id:86970231 | src:https://github.com/career-ops-hq/career-ops/discussions/8980 | n:207
+- @Wintch | Wintch | 2026-12-11 | "Nice" | id:7455947 | src:https://github.com/career-ops-hq/career-ops/discussions/8985 | n:208
+- @ivintoms | 2026-12-11 | "Humans over AI" | id:85807912 | src:https://github.com/career-ops-hq/career-ops/discussions/8987 | n:209
+- @pigg613 | 2026-12-11 | "Career-Ops just feels like the moral way to use AI." | id:40378145 | src:https://github.com/career-ops-hq/career-ops/discussions/8994 | n:210

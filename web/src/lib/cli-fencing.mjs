@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * cli-fencing.mjs — translate a worker's capabilities into ONE CLI's permission
  * vocabulary, at the single spawn boundary (#2507).
@@ -59,7 +60,7 @@ const KIND_REFUSED_CLIS = new Map([["kimi", new Set(["pdf"])]]);
  */
 export function isCliAllowedForCapabilities(cliId, { writes }, kind) {
   if (writes && WRITE_REFUSED_CLIS.has(cliId)) return false;
-  return !KIND_REFUSED_CLIS.get(cliId)?.has(kind);
+  return kind === undefined || !KIND_REFUSED_CLIS.get(cliId)?.has(kind);
 }
 
 

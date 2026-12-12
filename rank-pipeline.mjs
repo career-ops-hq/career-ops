@@ -303,6 +303,32 @@ export function selectBatch(entries, limit) {
   return entries.slice(0, effective);
 }
 
+export function cliIdentityName(raw) {
+  const base = String(raw ?? '').trim().split(/[\\/]/).pop() ?? '';
+  return base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+}
+
+export function isHermesCli(raw) {
+  return cliIdentityName(raw) === 'hermes';
+}
+
+export function resolveForcedCli(raw) {
+  const trimmed = String(raw ?? '').trim();
+  const id = cliIdentityName(trimmed);
+  const candidate = CLI_CANDIDATES.find(c => c.bin === id || c.id === id);
+  if (candidate) {
+    // Keep what was typed for spawning when it is an explicit path or carries an
+    // executable suffix (claude.exe, codex.cmd), so a POSIX install that only has
+    // claude.exe on PATH still launches it, while preserving the candidate's
+    // sandbox / no-tool flags and environment. A bare name or an alias such as
+    // antigravity (even antigravity.exe) resolves to the candidate's own bin.
+    return trimmed.includes('/') || trimmed.includes('\\') || (id === candidate.bin && /\.(?:exe|cmd|bat)$/i.test(trimmed))
+      ? { ...candidate, bin: trimmed }
+      : candidate;
+  }
+  return { bin: trimmed, args: p => ['-p', p] };
+}
+
 /** First installed CLI in priority order wins. `probe` is injectable so tests touch no binaries. */
 export function detectCli(candidates = CLI_CANDIDATES, probe = defaultProbe) {
   for (const candidate of candidates) {
@@ -443,7 +469,8 @@ async function main(args) {
     return 1;
   }
   const model = flagValue(args, '--model');
-  const forced = flagValue(args, '--cli') ?? process.env.CAREER_OPS_RANK_CLI;
+  const forcedRaw = flagValue(args, '--cli') ?? process.env.CAREER_OPS_RANK_CLI;
+  const forced = forcedRaw?.trim() || undefined;
 
   const targetUrl = flagValue(args, '--url')?.trim();
   const rejectHermes = () => {
@@ -452,7 +479,7 @@ async function main(args) {
   };
   // With --url the row is looked up first, so a miss says so whatever CLI
   // was asked for; Hermes is refused once there is a row to rank.
-  if (forced === 'hermes' && targetUrl === undefined) return rejectHermes();
+  if (forced && isHermesCli(forced) && targetUrl === undefined) return rejectHermes();
 
   if (!existsSync(PIPELINE_PATH)) {
     if (hasFlag(args, '--url')) {
@@ -477,13 +504,13 @@ async function main(args) {
       console.error(`No unranked pending row has this URL as its first cell: ${targetUrl}`);
       return RANK_EXIT.NOT_PENDING;
     }
-    if (forced === 'hermes') return rejectHermes();
+    if (forced && isHermesCli(forced)) return rejectHermes();
   }
 
   const remembered = readRememberedCli(DATA_ROOT);
   const active = CLI_CANDIDATES.find(c => c.bin === remembered || c.id === remembered);
   const cli = forced
-    ? CLI_CANDIDATES.find(c => c.bin === forced) ?? { bin: forced, args: p => ['-p', p] }
+    ? resolveForcedCli(forced)
     : detectCli(active ? [active, ...CLI_CANDIDATES] : CLI_CANDIDATES);
   if (!cli) {
     console.error('No supported agent CLI found (tried: %s).', CLI_CANDIDATES.map(c => c.bin).join(', '));

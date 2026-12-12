@@ -68,6 +68,23 @@ Full-stack AI engineer with 6 years building production ML systems.
   assert.deepEqual(parsed.skills, ['PyTorch', 'TensorFlow', 'LangChain', 'Python', 'Go', 'TypeScript']);
 });
 
+for (const [label, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+  test(`blank CV contact fields keep the next line separate (${label})`, () => {
+    const cv = [
+      '**Location:**',
+      '**Email:** alex@example.com',
+      '**Phone:**  ',
+      '## Professional Summary',
+      'Builds accessible interfaces.',
+    ].join(newline);
+    const parsed = parseCvMarkdown(cv);
+    assert.equal(parsed.location, '');
+    assert.equal(parsed.phone, '');
+    assert.equal(parsed.email, 'alex@example.com');
+    assert.equal(parsed.summary, 'Builds accessible interfaces.');
+  });
+}
+
 test('normalizeProfile merges profile.yml and cv.md data correctly', () => {
   const profileRaw = {
     candidate: {
