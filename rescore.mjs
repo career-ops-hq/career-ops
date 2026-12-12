@@ -256,10 +256,17 @@ function main() {
   const args = process.argv.slice(2);
   const asJson = args.includes('--json');
   const topRaw = flagValue(args, '--top');
-  const topN = topRaw !== undefined ? parseInt(topRaw, 10) : null;
+  let topN = null;
+  if (topRaw !== undefined) {
+    topN = Number(topRaw);
+    if (!Number.isInteger(topN) || topN <= 0) {
+      console.error(`--top value "${topRaw}" is not a valid positive integer`);
+      process.exit(1);
+    }
+  }
 
   let scored = rescoreAll(loadFeatures());
-  if (topN && Number.isFinite(topN)) scored = scored.slice(0, topN);
+  if (topN) scored = scored.slice(0, topN);
 
   if (asJson) {
     const out = scored.map((r) => ({
