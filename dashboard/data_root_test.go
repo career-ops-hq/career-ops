@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -36,8 +37,8 @@ func TestDefaultDataRootUsesHomeDataDirForPluginInstallCopy(t *testing.T) {
 	for _, sub := range []string{"cache", "marketplaces", "synced"} {
 		t.Run(sub, func(t *testing.T) {
 			home, _ := pluginLayout(t, sub)
-			if got, want := defaultDataRoot(), filepath.Join(home, "career-ops-data"); !sameResolvedDir(got, want) {
-				t.Fatalf("defaultDataRoot() = %q, want %q", got, want)
+			if got, want := mustDefaultDataRoot(t), filepath.Join(home, "career-ops-data"); !sameResolvedDir(got, want) {
+				t.Fatalf("mustDefaultDataRoot(t) = %q, want %q", got, want)
 			}
 		})
 	}
@@ -48,12 +49,12 @@ func TestDefaultDataRootHonorsConfigDirOverride(t *testing.T) {
 	// The checkout is under ~/.claude, but the config dir points elsewhere and
 	// the cache dir names the checkout's parent.
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "elsewhere"))
-	if got := defaultDataRoot(); !sameResolvedDir(got, checkout) {
-		t.Fatalf("with CLAUDE_CONFIG_DIR elsewhere, defaultDataRoot() = %q, want the checkout %q", got, checkout)
+	if got := mustDefaultDataRoot(t); !sameResolvedDir(got, checkout) {
+		t.Fatalf("with CLAUDE_CONFIG_DIR elsewhere, mustDefaultDataRoot(t) = %q, want the checkout %q", got, checkout)
 	}
 	t.Setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", filepath.Join(home, ".claude", "plugins"))
-	if got, want := defaultDataRoot(), filepath.Join(home, "career-ops-data"); !sameResolvedDir(got, want) {
-		t.Fatalf("with CLAUDE_CODE_PLUGIN_CACHE_DIR, defaultDataRoot() = %q, want %q", got, want)
+	if got, want := mustDefaultDataRoot(t), filepath.Join(home, "career-ops-data"); !sameResolvedDir(got, want) {
+		t.Fatalf("with CLAUDE_CODE_PLUGIN_CACHE_DIR, mustDefaultDataRoot(t) = %q, want %q", got, want)
 	}
 }
 
@@ -63,13 +64,13 @@ func TestDefaultDataRootPrefersEnvAndMarkerOverPluginDefault(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(checkout, ".career-ops-data"), []byte(elsewhere+"\n"), 0o644); err != nil {
 		t.Fatalf("write marker: %v", err)
 	}
-	if got := defaultDataRoot(); !sameResolvedDir(got, elsewhere) {
-		t.Fatalf("marker: defaultDataRoot() = %q, want %q", got, elsewhere)
+	if got := mustDefaultDataRoot(t); !sameResolvedDir(got, elsewhere) {
+		t.Fatalf("marker: mustDefaultDataRoot(t) = %q, want %q", got, elsewhere)
 	}
 	envRoot := t.TempDir()
 	t.Setenv("CAREER_OPS_DATA_DIR", envRoot)
-	if got := defaultDataRoot(); !sameResolvedDir(got, envRoot) {
-		t.Fatalf("env: defaultDataRoot() = %q, want %q", got, envRoot)
+	if got := mustDefaultDataRoot(t); !sameResolvedDir(got, envRoot) {
+		t.Fatalf("env: mustDefaultDataRoot(t) = %q, want %q", got, envRoot)
 	}
 }
 
@@ -90,8 +91,52 @@ func TestDefaultDataRootIsCheckoutOutsidePlugins(t *testing.T) {
 			t.Fatalf("write marker: %v", err)
 		}
 		chdirForTest(t, root)
-		if got := defaultDataRoot(); !sameResolvedDir(got, root) {
-			t.Fatalf("defaultDataRoot() = %q, want the checkout %q", got, root)
+		if got := mustDefaultDataRoot(t); !sameResolvedDir(got, root) {
+			t.Fatalf("mustDefaultDataRoot(t) = %q, want the checkout %q", got, root)
 		}
+	}
+}
+
+func mustDefaultDataRoot(t *testing.T) string {
+	t.Helper()
+	got, err := defaultDataRoot()
+	if err != nil {
+		t.Fatalf("defaultDataRoot() error: %v", err)
+	}
+	return got
+}
+
+// With no home directory, a checkout that CLAUDE_CONFIG_DIR still marks as a
+// plugin install copy must not become the data root.
+func TestDefaultDataRootErrorsWithoutHomeInPluginInstallCopy(t *testing.T) {
+	home, checkout := pluginLayout(t, "cache")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("home", "")
+	if _, err := os.UserHomeDir(); err == nil {
+		t.Skip("os.UserHomeDir() still resolves with HOME unset on this platform")
+	}
+	got, err := defaultDataRoot()
+	if err == nil {
+		t.Fatalf("defaultDataRoot() = %q with no home, want an error, not the plugin copy %q", got, checkout)
+	}
+	if !strings.Contains(err.Error(), "--path") {
+		t.Fatalf("error %q does not name the --path workaround", err)
+	}
+}
+
+// With no home directory, a checkout outside any plugins root stays the data root.
+func TestDefaultDataRootWithoutHomeOutsidePlugins(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "HOME", "USERPROFILE", "home"} {
+		t.Setenv(name, "")
+	}
+	if err := os.WriteFile(filepath.Join(root, "path-resolver.mjs"), []byte("// marker\n"), 0o644); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	chdirForTest(t, root)
+	if got := mustDefaultDataRoot(t); !sameResolvedDir(got, root) {
+		t.Fatalf("defaultDataRoot() = %q, want the checkout %q", got, root)
 	}
 }

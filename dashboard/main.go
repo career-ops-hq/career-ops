@@ -750,11 +750,26 @@ func resolveEnvPath(envVal string) string {
 	return filepath.Clean(filepath.Join(root, trimmed))
 }
 
+// flagWasSet reports whether name was given on the command line.
+func flagWasSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
 func main() {
-	defaultPath := defaultDataRoot()
+	defaultPath, defaultErr := defaultDataRoot()
 	pathFlag := flag.String("path", defaultPath, "Path to career-ops directory")
 	langFlag := flag.String("lang", "", "Language for UI (en, tr). Defaults to auto-detect/en.")
 	flag.Parse()
+	if defaultErr != nil && !flagWasSet("path") {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", defaultErr)
+		os.Exit(1)
+	}
 
 	if *langFlag != "" {
 		i18n.SetLang(*langFlag)
