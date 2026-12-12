@@ -736,6 +736,58 @@ eq('extractInterviewDate: extracts named date tied to "see you on"',
   extractInterviewDate('See you on July 9, 2026 for the technical screen.'),
   '2026-07-09');
 
+for (const [placement, separator] of [['on the same line', ' '], ['on a later line', '\n']]) {
+  eq('extractInterviewDate: finds a confirmation ' + placement + ' after a vague cue',
+    extractInterviewDate(['We can hold an interview on a weekday.', 'Your interview on December 14, 2026 is confirmed.'].join(separator)),
+    '2026-12-14');
+}
+eq('extractInterviewDate: ignores the reply deadline after a vague scheduling cue',
+  extractInterviewDate('Interview on a weekday, reply by December 12, 2026.'),
+  null);
+eq('extractInterviewDate: a later cancelled date does not outrank an earlier confirmation',
+  extractInterviewDate([
+    'We can hold an interview on a weekday.',
+    'Confirmed for December 14, 2026.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: a cancelled date is not read after a vague cue',
+  extractInterviewDate([
+    'We would like to invite you to interview with Acme.',
+    'Your interview on a weekday is not yet scheduled.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  null);
+{
+  const vague = 'We would like to invite you to interview with Acme.\nYour interview on a weekday is not yet scheduled.\n';
+  for (const [label, line, expected] of [
+    ['keeps the new date when it was rescheduled from an earlier one', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026).', '2026-12-16'],
+    ['keeps a date that is "not cancelled"', 'Your interview on December 16, 2026 is not cancelled.', '2026-12-16'],
+    ['reads a cancellation written before the cue', 'We cancelled your interview on December 7, 2026.', null],
+    ['reads a cancellation after a.m.', 'Your interview on December 7, 2026 at 10 a.m. was cancelled.', null],
+    ['rejects the old date when "rescheduled from ... to" follows it', 'Your interview on December 7, 2026 was rescheduled from December 7 to December 16.', null],
+    ['does not apply an earlier clause\'s cancellation to this date', 'We cancelled the old appointment, but your interview on December 16, 2026 is confirmed.', '2026-12-16'],
+    ['does not apply a later clause\'s cancellation to this date', 'Your interview on December 16, 2026 is confirmed, but the old appointment was cancelled.', '2026-12-16'],
+    ['keeps the date when "to" after "rescheduled from" is not a date', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026 to accommodate the panel).', '2026-12-16'],
+    ['reads a cancellation in a later clause about the same interview', 'Your interview on December 7, 2026 was planned, but has been cancelled.', null],
+    ['rejects the old date when the new one has a weekday', 'Your interview on December 7, 2026 was rescheduled from December 7 to Wednesday, December 16.', null],
+    ['keeps the date when "we" cancelled another appointment', 'Your interview on December 16, 2026 is confirmed, but we cancelled the old appointment.', '2026-12-16'],
+    ['reads "but we cancelled it" as this interview', 'Your interview on December 7, 2026 was planned, but we cancelled it.', null],
+  ]) {
+    eq('extractInterviewDate: after a vague cue, ' + label, extractInterviewDate(vague + line), expected);
+  }
+}
+eq('extractInterviewDate: after vague cues, the earliest dated mention wins',
+  extractInterviewDate([
+    'We can hold an interview on a weekday or see you on a call.',
+    'See you on December 14, 2026 at 10am.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: keeps the interview date when the same sentence has an ISO reply deadline',
+  extractInterviewDate('Your interview on December 14, 2026, reply by 2026-12-10.'),
+  '2026-12-14');
+
 // --- #5016: classifyEmail phraseStrength on invite ---
 
 eq('classifyEmail: strong invite phrase reports phraseStrength "strong"',

@@ -425,17 +425,18 @@ export function extractDate(text) {
   return null;
 }
 
+// Look ahead for the candidate so it cannot consume another cue on the same line.
 const SCHEDULE_DATE_PATTERNS = [
-  /(?:interview|round|screen|session|call|chat|meeting)\s+(?:scheduled\s+)?(?:for|on|at|is\s+on)\s+([^\n\r;]{1,60})/i,
-  /scheduled\s+(?:our\s+)?(?:interview|call|conversation|meeting|chat\s+)?(?:for|on)\s+([^\n\r;]{1,60})/i,
-  /see\s+you\s+(?:on\s+)?([^\n\r;]{1,60})/i,
-  /(?:speaking|meeting|chatting)\s+(?:with\s+[^\n,;]+\s+)?(?:on\s+)([^\n\r;]{1,60})/i,
-  /confirmed\s+for\s+([^\n\r;]{1,60})/i,
-  /(?:interview|appointment)\s+date\s*[:\-]\s*([^\n\r;]{1,60})/i,
-  /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*([^\n\r;]{1,60})/i,
-  /(?:taking\s+place|holding)\s+on\s+([^\n\r;]{1,60})/i,
-  /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?([^\n\r;]{1,60})/i,
-];
+  /(?:interview|round|screen|session|call|chat|meeting)\s+(?:scheduled\s+)?(?:for|on|at|is\s+on)\s+/i,
+  /scheduled\s+(?:our\s+)?(?:interview|call|conversation|meeting|chat\s+)?(?:for|on)\s+/i,
+  /see\s+you\s+(?:on\s+)?/i,
+  /(?:speaking|meeting|chatting)\s+(?:with\s+[^\n,;]+\s+)?(?:on\s+)/i,
+  /confirmed\s+for\s+/i,
+  /(?:interview|appointment)\s+date\s*[:\-]\s*/i,
+  /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*/i,
+  /(?:taking\s+place|holding)\s+on\s+/i,
+  /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?/i,
+].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'i'));
 
 const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
   String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}[ \t]+(?:${ENGLISH_MONTH_PATTERN})[ \t]+\d{4}\b))`,
@@ -446,15 +447,67 @@ const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
+  // The first match of each cue, in cue order.
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
     const match = body.match(pattern);
-    // Keep a time abbreviation from ending a schedule phrase before its date.
-    const schedule = match?.[1].replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
-      .split(/[.!?](?=\s|$)/, 1)[0];
-    const date = extractDate(schedule);
+    const date = match && scheduleDate(match[1]);
+    if (date) return date;
+  }
+  // A vague first cue ("an interview on a weekday") can be followed by a dated
+  // one. Try the later matches in body order, so a later mention, such as a
+  // cancelled date, cannot outrank an earlier confirmation.
+  const later = SCHEDULE_DATE_PATTERNS
+    .flatMap((pattern) => [...body.matchAll(new RegExp(pattern.source, 'gi'))].slice(1))
+    .sort((a, b) => a.index - b.index);
+  for (const match of later) {
+    // The first pass never read these later mentions, so one the email calls
+    // off ("... December 7 was cancelled.") must not become the interview date.
+    if (calledOff(body, match.index)) continue;
+    const date = scheduleDate(match[1]);
     if (date) return date;
   }
   return null;
+}
+
+// "cancelled", "postponed", "called off", or "rescheduled". "rescheduled from
+// December 7" names the old date and keeps the one at the cue, unless a date
+// follows "to", with or without a weekday: "rescheduled from December 7 to
+// (Wednesday,) December 16" moves the date away, while "... to accommodate the
+// panel" does not.
+const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d))))\b/i;
+const NOT_CALLED_OFF = /(?:\bnot|n't|\bnever)\s+(?:been\s+)?(?:cancell?ed|postponed|called\s+off|rescheduled)\b/gi;
+// A contrast can start a clause about another appointment: "We cancelled the
+// old appointment, but your interview on ... is confirmed."
+const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet)\b/gi;
+// A later clause is about another appointment only if it has its own subject
+// ("but the old appointment was cancelled", "but we cancelled the old one") and
+// does not point back with "it". "but has been cancelled" and "but we
+// cancelled it" are still about this one.
+const OWN_SUBJECT = /^\W*\w+[\s,]+(?:the|that|this|our|your|their|an?|another|other|we|they|i|he|she)\b/i;
+const REFERS_BACK = /\b(?:it|this\s+one)\b/i;
+
+// Whether the clause holding the cue at `index` calls the interview off. The
+// whole clause is read, so "We cancelled your interview on ..." counts, and
+// "a.m." and "p.m." do not end it.
+function calledOff(body, index) {
+  const text = body.replace(/\b([ap])\.m\./gi, '$1m  ');
+  const sentenceStart = text.slice(0, index).search(/[^.!?;\n]*$/);
+  let start = sentenceStart;
+  let end = text.slice(index).search(/[.!?](?=\s|$)|[;\n]/);
+  end = end === -1 ? text.length : index + end;
+  for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
+    const at = sentenceStart + contrast.index;
+    if (at < index) start = at;
+    else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
+  }
+  return CALLED_OFF.test(text.slice(start, end).replace(NOT_CALLED_OFF, ''));
+}
+
+function scheduleDate(candidate) {
+  // Keep a time abbreviation intact when it leads into a date.
+  const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
+    .split(/[.!?](?=\s|$)/, 1)[0];
+  return extractDate(schedule.split(/\breply[ \t]+by\b/i, 1)[0]);
 }
 
 const INTERVIEWER_PATTERNS = [
