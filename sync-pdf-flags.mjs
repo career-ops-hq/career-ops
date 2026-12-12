@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, resolveWorkspaceRootFor, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, resolveWorkspaceRootFor, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -382,6 +382,9 @@ if (isMainModule(import.meta.url)) {
   } else {
     const DATA_ROOT = getCareerOpsRoot();
     const appsFile = resolveTrackerPath(DATA_ROOT);
+    // An older manifest beside the link's target would otherwise be a silent
+    // gap: those rows are not synced, and --write would then clear their flags.
+    warnStaleLinkedPdfIndex(DATA_ROOT);
     // exitCode, not exit(): the transaction is closed on every path inside, and
     // a natural exit lets piped output (--json) flush.
     process.exitCode = await syncTrackerPdfFlags({
