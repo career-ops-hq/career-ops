@@ -891,6 +891,27 @@ export async function waitForJobText(page, { status = 0, url = '' } = {}) {
   }
 }
 
+// A <pre> block is rendered with its line breaks, so they are page structure
+// even though the rest of the source's wrapping is not. One pass over the tag
+// stream: a body full of unclosed <pre> openers costs the same as one with
+// none, where a lazy /<pre...>[\s\S]*?<\/pre>/ rescans the rest of the body
+// from every opener (CodeRabbit on #8956).
+function keepPreformattedLines(html) {
+  const tags = /<pre\b[^>]*>|<\/pre>/gi;
+  let out = '';
+  let last = 0;
+  let inPre = false;
+  for (const tag of html.matchAll(tags)) {
+    const chunk = html.slice(last, tag.index);
+    out += inPre ? chunk.replace(/\r\n?|\n/g, '<br>') : chunk;
+    out += tag[0];
+    inPre = /^<pre\b/i.test(tag[0]);
+    last = tag.index + tag[0].length;
+  }
+  const tail = html.slice(last);
+  return out + (inPre ? tail.replace(/\r\n?|\n/g, '<br>') : tail);
+}
+
 // `fetchApi` is a test seam for the ATS API fetch; the default is the real one.
 export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) {
   await assertSafeRemoteUrl(url);
@@ -975,15 +996,12 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     // line structure, so a block end or a <br> becomes a line break instead of
     // being flattened into the same line as the block before it. The text handed
     // back is still flattened.
-    const pageText = html
-      // The source's own line wrapping is not the page's structure: collapse it
-      // first, so a denial and its vendor name inside one paragraph cannot be
-      // split by where the HTML happened to wrap. Each step is a single
-      // quantifier over one class, so a long run of spaces costs one pass.
-      // <pre> is the exception: its line breaks are rendered, so they become the
-      // same <br> the visible breaks use before the collapse runs (CodeRabbit on
-      // #8956).
-      .replace(/<pre\b[^>]*>[\s\S]*?<\/pre>/gi, (block) => block.replace(/\r\n?|\n/g, '<br>'))
+    // <pre> keeps its line breaks (see keepPreformattedLines); the rest of the
+    // source's own wrapping is not page structure, so it is collapsed first and
+    // a denial and its vendor name inside one paragraph cannot be split by where
+    // the HTML happened to wrap. Each step is a single quantifier over one class,
+    // so a long run of spaces costs one pass.
+    const pageText = keepPreformattedLines(html)
       .replace(/\s+/g, ' ')
       // A <br> may carry attributes ("<br class=...>"); it is still a rendered
       // line break, and missing it put two rendered lines on one line.

@@ -174,3 +174,15 @@ test('a clause broken by a <br> does not read as a closure', async () => {
   const content = await fetchedPage(UNTIL_BR_HTML);
   assert.match(content, /accepted until the position has been filled/);
 });
+
+// CodeRabbit on #8956: a lazy <pre>...</pre> match rescans the rest of the body
+// from every unclosed opener. 64,000 openers is 384 KB, well inside the
+// transport's 10 MiB limit; the single-pass scan is milliseconds, the lazy match
+// took seconds on this input.
+test('a body full of unclosed <pre> openers is scanned once, not from every opener', async () => {
+  const html = '<pre>'.repeat(64_000) + 'Senior Platform Engineer. Apply for this job.';
+  const started = performance.now();
+  await fetchedPage(html).catch(() => {});
+  const ms = performance.now() - started;
+  assert.ok(ms < 1_500, `normalizing 64,000 unclosed <pre> openers took ${Math.round(ms)}ms`);
+});

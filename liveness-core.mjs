@@ -666,6 +666,14 @@ const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the
 const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
 const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
+// A line break right after a time or condition opener is that opener's own
+// sentence continuing: "applications are accepted until <br> the position has
+// been filled". Any other break still ends the clause, so a closure banner on a
+// line of its own is not swallowed by the line above it, whatever case that
+// line ends in (CodeRabbit on #8956).
+const CLAUSE_OPENER_AT_BREAK =
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)\n/giu;
+
 // The one line break a closure pattern accepts is the one between "closed on"
 // and its date, in any of the spellings the closed-on patterns take.
 const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
@@ -678,7 +686,10 @@ function opensTimeOrConditionClause(lines, match) {
   // banner on its own line a closure even when the match starts in the line above
   // it: the filled-role pattern begins at the "job" of "Sign in if you want this
   // job" and runs into "This position has been filled." (CodeRabbit on #8339).
-  const before = lines.slice(0, match.index);
+  // A break right after the opener is that opener's sentence continuing, so it
+  // is read as a space here too: "accepted until<br>the position has been
+  // filled" is one clause (santifer on #8956).
+  const before = lines.slice(0, match.index).replace(CLAUSE_OPENER_AT_BREAK, (opener) => opener.replace('\n', ' '));
   const raw = lines.slice(match.index, end);
   const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
   const clauseText = before + within;
@@ -691,8 +702,7 @@ function opensTimeOrConditionClause(lines, match) {
     const prefix = before.replace(/\n/g, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
-  const before = lines.slice(0, match.index).replace(/\n(?=\p{Ll})/gu, ' ');
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(before);
+  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(join(lines.slice(0, match.index)));
 }
 
 // The date may start on the next line: extracted text keeps the line break

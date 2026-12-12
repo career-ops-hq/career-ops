@@ -666,6 +666,13 @@ for (const { text, label } of [
     text: 'You can apply if you already have an account\nThe position has been filled.',
     label: 'a banner after a line break that starts a new sentence',
   },
+  {
+    // CodeRabbit on #8956: a break only joins the clause when it sits right
+    // after the opener. A banner on the next line is its own sentence even when
+    // it starts in lower case.
+    text: 'You can apply if you already have an account\nthe position has been filled.',
+    label: 'a lowercase banner on the line after a clause',
+  },
 ]) {
   const verdict = classifyLiveness({
     status: 200,
