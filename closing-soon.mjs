@@ -14,9 +14,10 @@
  * Zero LLM. The report only reads. It writes nothing, and no tracker
  * column is added (issue #5412).
  *
- * Recognized dates, each introduced by `closes`, `closing date`, `closing`,
- * `deadline` or `apply by` (optionally followed by `:`, `on`, `by`, `is` and a
- * weekday name):
+ * Recognized dates, each introduced by `closes`, `close`, `closing date`,
+ * `closing`, `deadline`, `apply by`, `apply before`, `last date` (optionally
+ * `last date to apply`), `due by` or `open until` (optionally followed by `:`,
+ * `on`, `by`, `is` and a weekday name):
  *   - ISO              2026-10-22
  *   - Mon D, YYYY      Oct 22, 2026   (month names or 3-letter abbreviations)
  *   - Mon D            Oct 22         (this year, or next year when the date
@@ -89,8 +90,21 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 
 // `closing date` is listed before `closing` so the longer form wins at the same
 // position; `closed` is deliberately not a marker (it states a past fact, with
-// no date a reader could act on).
-const MARKER_RE = /\b(closes|closing\s+date|closing|deadline|apply\s+by)\b/gi;
+// no date a reader could act on). A plural subject puts the verb in the plural
+// ("applications close"), and the same deadline is also written "apply before",
+// "last date to apply", "due by" and "open until", so those read too. Like
+// `closing`, a bare `close` with no date after it is not a marker ("close the
+// loop").
+const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply)?|due\s+by|open\s+until)\b/gi;
+
+// `close` is also ordinary prose, so it states a deadline only when the text
+// makes it one: a subject that pluralises the verb ("applications close"), or
+// a date-shaped tail ("close 4 Nov 2026", "close TBD"). Quantity prose such as
+// "close 3 positions" is neither, and reading it as an unreadable deadline
+// would hide the date a capture states. The tail is matched from its start, so
+// a month word inside prose ("close the loop, we may follow up") is not a date.
+const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
+const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
@@ -187,12 +201,16 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
     const tail = after.replace(LEAD_IN_RE, '');
     const read = readDate(tail, today);
+    // A bare `close` that names no subject and no date shape is prose.
+    const proseClose = marker === 'close'
+      && !CLOSE_SUBJECT_RE.test(source.slice(0, match.index))
+      && !CLOSE_DATE_CLAIM_RE.test(tail);
 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
-    } else if (strictMarkers && marker !== 'closing') {
+      if (!proseClose) unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
+    } else if (strictMarkers && marker !== 'closing' && !proseClose) {
       unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
     }
   }
