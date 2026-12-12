@@ -100,3 +100,16 @@ test('the continuation a marker consumes does not hide the date after it', () =>
   assert.deepEqual(unparsed('last date for entries 4 Nov 2026'), ['unrecognized date format']);
   assert.deepEqual(unparsed('last date of contact with the recruiter'), []);
 });
+
+// santifer on #8960: a number after a marker can be a quantity, not a date. Read
+// as a date claim it becomes an unreadable entry, and an entry keeps the capture's
+// own deadline from being read.
+test('a numeric quantity after a marker is not a date claim', () => {
+  assert.deepEqual(unparsed('open until 3 roles are filled'), []);
+  assert.deepEqual(unparsed('due by 2 rounds of interviews'), []);
+  assert.deepEqual(unparsed('close 3-4 positions'), []);
+  assert.deepEqual(unparsed('close 2/3 of the roles'), []);
+  // A genuine numeric date claim is still reported, the ambiguous ones included.
+  assert.deepEqual(unparsed('closes 04/05/2026'), ['ambiguous MM/DD vs DD/MM']);
+  assert.deepEqual(dates('open until 2026-12-31'), ['2026-12-31']);
+});

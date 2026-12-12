@@ -105,7 +105,7 @@ const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+befor
 // would hide the date a capture states. The tail is matched from its start, so
 // a month word inside prose ("close the loop, we may follow up") is not a date.
 const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
-const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
+const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d{1,2}\\s*[\\/.-]\\s*\\d{2,4}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
 // `last date` is ordinary prose as well ("last date of contact"), so it states a
 // deadline only when a deadline continuation follows the marker: a date shape is
 // handled by readDate above, and these are the phrasings that carry a claim with
@@ -114,6 +114,11 @@ const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s
 // what follows the phrase, not from a tail still starting with it (#8960). Without this, "last date of contact" added an unreadable marker
 // that then kept the capture's own deadline from being read, the same failure the
 // bare `close` rule avoids (CodeRabbit on #8960).
+// A number after a marker can be a quantity, not a date: "open until 3 roles are
+// filled", "due by 2 rounds of interviews", "close 3-4 positions", "close 2/3 of
+// the roles". Read as a date claim they become an unreadable entry, and an entry
+// keeps the capture's own deadline from being read, so a quantity is prose.
+const QUANTITY_PROSE_RE = /^\s*\d+(?:[.,]\d+)?(?:\s*[/-]\s*\d+(?:[.,]\d+)?)?\s+(?:of\s+(?:the\s+)?)?(?:roles?|rounds?|positions?|openings?|people|candidates?|applicants?|interviews?|weeks?|days?|hours?|months?|years?|spots?|places?|headcount|steps?)\b/i;
 const LAST_DATE_CLAIM_RE = new RegExp(
   '^\\s*\\(?\\s*(?:(?:to\\s+(?:apply|submit|register|enter|send))'
   + '|(?:for\\s+(?:applications?|submissions?|entries|roles?|consideration))'
@@ -224,7 +229,7 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     // could not parse is a claim that belongs in the report. A marker that
     // consumed its own continuation ("last date to apply") is a claim by itself.
     const proseLastDate = !read && marker === 'last date' && !LAST_DATE_CLAIM_RE.test(tail);
-    const prose = proseClose || proseLastDate;
+    const prose = proseClose || proseLastDate || QUANTITY_PROSE_RE.test(tail);
 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
