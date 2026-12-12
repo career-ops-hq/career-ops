@@ -50,6 +50,27 @@ test('failureCause gives one stable label per kind of failure', () => {
   for (const [err, want] of cases) assert.equal(failureCause(err), want, String(err?.message ?? err));
 });
 
+test('a watchdog timeout is a timeout whatever the board is called', async () => {
+  // Loading the scanner reads .env from the data root, so give it an empty one.
+  const root = mkdtempSync(join(tmpdir(), 'career-ops-unreachable-import-'));
+  const saved = { CAREER_OPS_ROOT: process.env.CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR: process.env.CAREER_OPS_DATA_DIR };
+  Object.assign(process.env, { CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' });
+  let withTimeout;
+  try {
+    ({ withTimeout } = await import('../scan-ats-full.mjs'));
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  const err = await withTimeout(new Promise(() => {}), 1, 'lever/abortboard').catch((e) => e);
+  assert.match(err.message, /^lever\/abortboard: timed out after /);
+  assert.equal(failureCause(err), 'timeout');
+});
+
 test('the store keeps one row per failing board and drops a board that answers again', () => {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-unreachable-'));
   const file = join(dir, 'unreachable-boards.tsv');

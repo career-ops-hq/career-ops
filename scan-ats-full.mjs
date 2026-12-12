@@ -1894,7 +1894,9 @@ export function withTimeout(promise, ms, label, onTimeout = null) {
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       onTimeout?.();
-      reject(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`));
+      // Marked, so failureCause() does not have to read the message: it carries
+      // the board's name, and a board called "abort…" would read as an abort.
+      reject(Object.assign(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`), { timedOut: true }));
     }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
