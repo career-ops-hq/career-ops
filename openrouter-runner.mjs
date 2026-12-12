@@ -13,8 +13,9 @@
  *   node openrouter-runner.mjs help              → Show this help
  *
  * Setup:
- *   1. copy .env.example .env
- *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to .env
+ *   1. Copy .env.example to .env in your data root (`node doctor.mjs --json`
+ *      prints it as data_root; the checkout unless you set one)
+ *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to that .env
  *   3. Free API key: https://openrouter.ai
  */
 
@@ -73,8 +74,13 @@ let activeModel = null;
 // in test-all.mjs) must NOT mutate process.env — a module-level loader here
 // leaked every .env key (including CAREER_OPS_CLI) into the importing process
 // and broke later CLI-resolution tests.
+//
+// The .env is user data, so it is read from the data root, the same file
+// scan.mjs, doctor.mjs and the other evaluators read. Reading the one beside the
+// code let a key left in the checkout stand in for one the data root's .env
+// did not set.
 function loadEnvFile() {
-  const envPath = path.join(__dirname, '.env');
+  const envPath = path.join(DATA_ROOT, '.env');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
     const m = line.trim().match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
@@ -346,7 +352,7 @@ async function loadFreeModels() {
     throw new Error(
       `[models] Failed to fetch free model list: ${reason}. ` +
       (hasKey ? 'Check that your API key is valid and that network access to OpenRouter is available.'
-        : 'OPENROUTER_API_KEY is not set — copy .env.example to .env and add your key.')
+        : `OPENROUTER_API_KEY is not set — add your key to ${path.join(DATA_ROOT, '.env')}.`)
     );
   }
 
@@ -453,7 +459,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
   if (!key) {
     throw new Error(
       'OPENROUTER_API_KEY not found.\n' +
-      'Copy .env.example to .env and add your API key.\n' +
+      `Add your API key to ${path.join(DATA_ROOT, '.env')} (see .env.example).\n` +
       'Free key: https://openrouter.ai'
     );
   }
@@ -1475,7 +1481,7 @@ COMMANDS:
   node openrouter-runner.mjs models            → List available free models from OpenRouter
 
 SETUP:
-  1. Copy .env.example to .env
+  1. Copy .env.example to ${path.join(DATA_ROOT, '.env')}
   2. Add your key: OPENROUTER_API_KEY=sk-or-v1-...
   3. Free API key: https://openrouter.ai
 

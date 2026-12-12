@@ -250,6 +250,22 @@ function inDataRoot(dir, expr, extraEnv = {}) {
   }
 }
 
+// ── the .env is read from the data root ────────────────────────────────────
+//
+// scan.mjs, doctor.mjs and the other evaluators read {DATA_ROOT}/.env. The
+// runner's own loader read the .env beside its code, so a key left in the
+// checkout filled any key the data root's .env did not set. Asserted on the
+// source: the runner imports scan.mjs, which loads {DATA_ROOT}/.env at import,
+// so a process-level probe sees the data-root value either way.
+{
+  const src = readFileSync(join(ROOT, 'openrouter-runner.mjs'), 'utf8');
+  if (/function loadEnvFile\(\) \{\s*const envPath = path\.join\(DATA_ROOT, '\.env'\);/.test(src)) {
+    pass('loadEnvFile() reads the .env in the data root');
+  } else {
+    fail('loadEnvFile() does not read {DATA_ROOT}/.env');
+  }
+}
+
 // ── the default layout is unchanged ────────────────────────────────────────
 //
 // getCareerOpsRoot() returns the checkout when no env and no marker are set, so a
@@ -293,11 +309,9 @@ for (const dir of cleanup) rmSync(dir, { recursive: true, force: true, maxRetrie
 {
   const src = readFileSync(join(ROOT, 'openrouter-runner.mjs'), 'utf8');
 
-  // The one legitimate use, with its reason. .env ships beside the script and is
-  // read by loadDotenv before any data path is resolved; it is configuration for
-  // the process, not user data, so it does NOT follow the data root.
+  // The legitimate uses, with their reasons. .env is not one: it holds the
+  // user's keys and follows the data root, like every other .env reader.
   const ALLOWED = [
-    { pattern: /path\.join\(__dirname, '\.env'\)/, why: '.env is process configuration, read beside the script' },
     { pattern: /^const __dirname = /m, why: 'the declaration itself' },
     { pattern: /^const CODE_ROOT = __dirname;$/, why: 'system-layer modes ship beside the script and never follow the data root (#5115)' },
   ];
@@ -310,7 +324,7 @@ for (const dir of cleanup) rmSync(dir, { recursive: true, force: true, maxRetrie
     .filter(({ line }) => !ALLOWED.some(({ pattern }) => pattern.test(line)));
 
   if (offenders.length === 0) {
-    pass('every __dirname use in openrouter-runner.mjs is the declaration, .env or CODE_ROOT');
+    pass('every __dirname use in openrouter-runner.mjs is the declaration or CODE_ROOT');
   } else {
     fail('these lines resolve a path against the script\'s own directory rather than '
       + 'the data root — if one of them is deliberate, add it to ALLOWED in this test '

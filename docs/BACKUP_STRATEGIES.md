@@ -45,7 +45,7 @@ dest="$HOME/career-data"
   fi
   # Move the User Layer files and folders you actually have, skipping any that
   # don't exist. Stop at the first move that fails.
-  for p in cv.md article-digest.md voice-dna.md portals.yml \
+  for p in .env cv.md article-digest.md voice-dna.md portals.yml \
            data reports output jds interview-prep documents writing-samples \
            config/profile.yml config/cv-facts.json config/benchmarks.yml config/plugins.yml \
            modes/_profile.md modes/_custom.md modes/_brief.md batch/tracker-additions; do
@@ -114,6 +114,7 @@ Versioned history, works across machines, and you already have Git.
 ```bash
 cd ~/career-data
 git init -b main
+echo .env >> .gitignore   # your API keys live here; keep them out of the repository
 git add -A
 # Check what you staged for API keys and tokens. No output means nothing was found.
 git grep --cached -nE 'sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|PRIVATE KEY-----'
@@ -148,8 +149,12 @@ git clone https://github.com/career-ops-hq/career-ops.git ~/career-ops
 gh repo clone career-data ~/career-data
 cd ~/career-ops && npm install && npx playwright install chromium
 echo "$HOME/career-data" > .career-ops-data
+cp .env.example ~/career-data/.env   # the backup leaves .env out; fill in your keys again
 node doctor.mjs
 ```
+
+The repository holds no `.env`, so the clone arrives without your API keys. Copy them back
+into `~/career-data/.env` from wherever you keep them safe, such as a password manager.
 
 The code is a fresh clone, so `node update-system.mjs` keeps working normally. Your data
 never passes through it.
@@ -158,10 +163,28 @@ In a [web session](SETUP.md#browser-only--claude-code-on-the-web), the VM starts
 every time, so clone the data repository at the start and push before you finish. The
 session's GitHub access must include the data repository.
 
-Keep secrets out of it: API keys belong in `.env` / `.career-ops.env` in the checkout,
-not in the data folder. The `git grep --cached` line in the first block checks what you
-staged before anything is committed or pushed. Run it again after `git add -A` whenever
+Keep secrets out of it. Your API keys sit in the data folder's `.env`, which is where
+career-ops reads them, so the first block adds it to the folder's own `.gitignore` before
+the first `git add -A`. The `git grep --cached` line checks what you staged before
+anything is committed or pushed. Run it again after `git add -A` whenever
 you add files you did not write yourself.
+
+If `~/career-data` was already a repository before your `.env` moved into it, open its
+`.gitignore` and add `.env` on a line of its own before you move the file. A global ignore
+rule is not enough, since a clone on another machine does not have it. Then stop tracking
+any copy Git already has:
+
+```bash
+cd ~/career-data
+git rm --cached --ignore-unmatch .env
+git add .gitignore
+git status --short   # only .gitignore and .env should be staged
+git commit -m "Ignore .env"
+```
+
+`git rm --cached` keeps the file on disk but leaves earlier commits untouched. If any
+earlier commit holds `.env`, pushed or not, its keys are in that history and the next push
+sends them: revoke them with each provider and issue new ones before you push.
 
 ---
 
@@ -173,12 +196,19 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --progress
+rclone sync ~/career-data gdrive:career-data --exclude .env --progress   # keep your API keys off the drive
 ```
+
+`--exclude .env` stops later syncs from uploading the file, but it does not delete a copy an
+earlier sync already put on the remote: `rclone sync` leaves excluded files alone there.
+Delete it with `rclone deletefile gdrive:career-data/.env`, and if that remote is not a
+`crypt` remote, revoke the keys with each provider and issue new ones.
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
 same direction every time, and use `rclone copy` if you would rather never delete on the
 remote. To restore, swap the arguments: `rclone copy gdrive:career-data ~/career-data`.
+The remote holds no `.env`, so put your keys back in `~/career-data/.env` yourself, as in
+Pattern 1.
 
 There is no history: a file you damage today is synced over tomorrow's copy. Turn on your
 provider's version history, or combine this with Pattern 3.
