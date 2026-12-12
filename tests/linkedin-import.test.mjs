@@ -118,6 +118,47 @@ test('a title above the link is kept, and a slug fills in when the paste has no 
   assert.equal(offers[1].url, `https://www.linkedin.com/jobs/view/${B}`);
 });
 
+test('a badge line between the job block and its link is not the title (#8732)', () => {
+  const badges = [
+    'This company is actively hiring',
+    'Apply with resume & profile',
+    'Fast growing',
+    '1 connection',
+    '2 connections',
+    '1 school alum',
+    '12 school alumni',
+    '$180K-$210K / year',
+    '$45/hr',
+  ];
+  for (const badge of badges) {
+    const text = [
+      'Your job alert',
+      '',
+      'Senior Widget Director',
+      'Example Corp',
+      'Dallas, TX',
+      '',
+      badge,
+      `View job: https://www.linkedin.com/comm/jobs/view/${A}/?trk=x`,
+    ].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Senior Widget Director', badge);
+    assert.equal(offer.company, 'Example Corp', badge);
+    assert.equal(offer.location, 'Dallas, TX', badge);
+  }
+});
+
+test('a title or company that only starts like a badge is kept', () => {
+  const text = [
+    'Fast Growing Startups Lead',
+    'Connections Inc',
+    `https://www.linkedin.com/jobs/view/${A}`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Fast Growing Startups Lead');
+  assert.equal(offer.company, 'Connections Inc');
+});
+
 test('a tracking number on the link line does not take that posting\'s title', () => {
   const own = '4400001234';
   const other = '4400005678';
