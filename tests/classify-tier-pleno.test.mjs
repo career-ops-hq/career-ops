@@ -19,7 +19,12 @@ test('Pleno is the mid rung of the ladder', () => {
   assert.equal(classifyTier('Desenvolvedor Sênior'), 'senior');
 });
 
-test('the programme bridge carries Pleno like every other level marker', () => {
-  assert.equal(classifyTier('Pleno Program Director'), 'senior');
+test('a Pleno programme bridge keeps the title at mid', () => {
+  // Pleno is the mid band itself, so a bridge does not lift it the way "Intern
+  // Program Director" lifts an intern title (#8990 review).
+  assert.equal(classifyTier('Pleno Program Director'), 'mid');
   assert.equal(classifyTier('Pleno, Office of the Program Director'), 'mid');
+  assert.equal(classifyTier('Mid-level Analyst, Office of the Pleno Program Director'), 'mid');
+  // The bridge still lifts the junior markers it was written for.
+  assert.equal(classifyTier('Junior Program Director'), 'senior');
 });

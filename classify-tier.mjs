@@ -172,7 +172,11 @@ export function classifyTier(title) {
   // not itself an internship. The bridge-noun set is a closed list — a generic
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
-  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduate|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-]grad(?:uate)?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa]|pleno)";
+  // "Pleno" is a mid-band word, not a junior one: a programme bridge does not
+  // lift it, because a "Pleno Program Director" is a mid-level title rather
+  // than a director's (#8990 review). It stays out of this list for that
+  // reason, and the position rule below reads it as mid.
+  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduate|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-]grad(?:uate)?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
   const programBridge = new RegExp(`\\b${levelMarkers}\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
   // An earlier level marker in its own clause ("Intern, Apprenticeship
   // Programme Director") is the role's level and stays; the guard then does not
@@ -184,7 +188,7 @@ export function classifyTier(title) {
   // entry-level role word in its own right, so a leading one keeps its level
   // too: "Administrative Associate, Office of the Jr. Program Director" is an
   // associate role, not the director's (#8990 review).
-  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|associate)\\b`, 'i');
+  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|associate)\\b`, 'i');
   // The marker must sit in a clause of its own, closed by a real separator:
   // "Intern, Office of the ..." keeps the level, while "Intern and Graduate
   // Program Director" is one clause about a programme and stays senior. An

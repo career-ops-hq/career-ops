@@ -118,6 +118,9 @@ try {
   check('Jr. Analyst, Office of the Intern Program Director', 'entry');
   check('Jr. Program Director', 'senior');
   check('Jr. Program Coordinator', 'entry');
+  // A mid-level clause of its own blocks the bridge too: a role in a junior
+  // programme director's office is a mid-level role, not the director's (#8990 review).
+  check('Mid-level Analyst, Office of the Jr. Program Director', 'mid');
 
   // ── Guard (b) scoping: bridge noun present but NO trailing senior noun → stays at level marker ──
   // These cases prove the guard does not overreach. Removing the trailing-noun
