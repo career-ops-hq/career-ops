@@ -9,8 +9,14 @@
 // release app's secrets. Each such job carries the repository guard that
 // readme-badges.yml already uses.
 //
+// The same holds for the bots that act on the project's own issues, PRs,
+// discussions and Discord channel: in a copy they greet, label and post as if
+// the copy were career-ops, or fail for want of the project's secrets. They
+// are listed in MAINTAINER_ONLY, since no trigger marks them.
+//
 // CodeQL is the exception: it also runs on pull requests, and a fork that
-// enables Actions should keep its code scanning.
+// enables Actions should keep its code scanning. Only its weekly scan is the
+// project's own, so its guard skips the schedule event alone.
 //
 // Run:  node --test tests/workflow-upstream-guard.test.mjs
 
@@ -25,6 +31,17 @@ const DIR = join(ROOT, '.github/workflows');
 const GUARD = "github.repository == 'career-ops-hq/career-ops'";
 const EXEMPT = new Set(['codeql.yml']);
 const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml']);
+const MAINTAINER_ONLY = new Set([
+  'auto-triage-scan-output.yml',
+  'depends-on.yml',
+  'direction-gate.yml',
+  'gh-events-feed.yml',
+  'hired-wall.yml',
+  'label-bot.yml',
+  'labeler.yml',
+  'ledger-bot.yml',
+  'welcome.yml',
+]);
 
 // The guard must be a top-level `&&` conjunct. A substring match would accept
 // `guard || github.event_name == 'push'`, which still lets fork pushes run.
@@ -58,11 +75,25 @@ const workflows = readdirSync(DIR)
   });
 
 const guarded = workflows.filter(
-  ({ file, triggers }) => !EXEMPT.has(file) && (ALWAYS_GUARDED.has(file) || triggers.includes('schedule')),
+  ({ file, triggers }) =>
+    !EXEMPT.has(file) && (ALWAYS_GUARDED.has(file) || MAINTAINER_ONLY.has(file) || triggers.includes('schedule')),
 );
 
 test('finds the scheduled workflows', () => {
   assert.ok(guarded.some(({ file }) => file === 'ci-approve.yml'), 'ci-approve.yml must be in scope');
+});
+
+test('every maintainer-only workflow exists', () => {
+  const files = new Set(workflows.map(({ file }) => file));
+  for (const file of MAINTAINER_ONLY) assert.ok(files.has(file), `${file} is listed but not in .github/workflows`);
+});
+
+test('codeql.yml: the weekly scan runs only in the upstream repository', () => {
+  const { wf, triggers } = workflows.find(({ file }) => file === 'codeql.yml');
+  assert.ok(triggers.includes('schedule'), 'codeql.yml no longer has a schedule: drop this test and its EXEMPT entry');
+  for (const [id, job] of Object.entries(wf.jobs)) {
+    assert.equal(job.if, `github.event_name != 'schedule' || ${GUARD}`, `codeql.yml job "${id}" must skip the schedule event outside upstream`);
+  }
 });
 
 for (const { file, wf } of guarded) {
