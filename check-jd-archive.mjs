@@ -1381,6 +1381,18 @@ if (isMainModule(import.meta.url)) {
     }
   }
 
+  if (reportsDirArg) {
+    try {
+      readdirSync(reportsDirArg);
+    } catch (error) {
+      const message = error.code === 'ENOTDIR'
+        ? `--reports-dir is not a directory: ${reportsDirArg}`
+        : `cannot read --reports-dir ${reportsDirArg}: ${error.message}`;
+      console.error(`check-jd-archive: ${message}`);
+      process.exit(2);
+    }
+  }
+
   const reportsDir = reportsDirArg || DEFAULT_REPORTS_DIR;
   const jdsDir = jdsDirArg || DEFAULT_JDS_DIR;
   const trackerPath = trackerArg === null ? null : (trackerArg ?? DEFAULT_TRACKER_PATH);
