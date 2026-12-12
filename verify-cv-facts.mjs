@@ -3314,7 +3314,9 @@ const FR_COORDINATOR_RE = /(\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|
 
 /** Whether the text after a coordinator opens a new predicate, not another object. */
 function frOpensPredicate(text) {
-  const rest = String(text ?? '').replace(FR_ADVERB_RE, '').trim();
+  // The typographic apostrophe is folded first: "j’ai dirigé" is the same
+  // subject as "j'ai dirigé", and boards print both.
+  const rest = String(text ?? '').replace(/[‘’]/gu, "'").replace(FR_ADVERB_RE, '').trim();
   if (FR_SUBJECT_RE.test(rest)) return true;
   // The supported multiword predicates are predicates too: "mis en place" and
   // "pris en charge" open a clause even though their first word is a noun as

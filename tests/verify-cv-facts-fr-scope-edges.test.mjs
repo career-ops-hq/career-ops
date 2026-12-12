@@ -73,6 +73,17 @@ try {
     participle.unsupportedFacts,
   );
 
+  const curly = run(
+    'curly-apostrophe',
+    'Aidé à la migration du système et j’ai dirigé la refonte des paiements pour cette équipe.',
+    'Dirigé la refonte des paiements pour cette équipe.',
+  );
+  check(
+    'a first-person clause after a coordinator reads the same with a typographic apostrophe',
+    !curly.unsupportedFacts.some(fact => fact.kind === 'scope'),
+    curly.unsupportedFacts,
+  );
+
   const label = run(
     'noun-label',
     'Analysé le paiement mobile pour cette équipe.',
