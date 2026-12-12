@@ -914,18 +914,23 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'We cannot extend an offer at this time.',
     'We are unable to extend an offer letter.',
     'We are not able to make you an offer.',
+    'We are not going to send you an offer.',
+    'We are not in a position to extend an offer.',
   ]) {
     const noOffer = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(noOffer.type, 'Rejected', body);
     assert.equal(noOffer.suggestedTrackerUpdate, 'Rejected', body);
   }
 
-  const extended = classifyReply({
-    from: 'careers@acme.com',
-    subject: 'Your offer letter',
-    body_snippet: 'We are pleased to extend you an offer; your offer letter is attached.',
-  });
-  assert.equal(extended.type, 'Offer');
+  // A negation that doesn't govern the offer leaves it an offer.
+  for (const body of [
+    'We are pleased to extend you an offer; your offer letter is attached.',
+    "We can't wait to send you an offer letter.",
+    'We are not only pleased to extend you an offer; your offer letter is attached.',
+  ]) {
+    const offer = classifyReply({ from: 'careers@acme.com', subject: 'Your offer letter', body_snippet: body });
+    assert.equal(offer.type, 'Offer', body);
+  }
 });
 
 test('classifyReply - need action vs scheduling', () => {

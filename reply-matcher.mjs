@@ -762,10 +762,12 @@ export function classifyReply(cand) {
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
     'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
   ];
-  // An offer that will not come: a negation, up to three words, then send,
-  // extend or make (you) an offer. "We will not be extending you an offer
-  // letter" still contains 'offer letter', so it has to be caught here.
-  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+\w+){0,3}?\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
+  // An offer that will not come: a negation, then only the words a refusal puts
+  // before the verb ("be", "able to", "going to", "in a position to"), then
+  // send, extend or make (you) an offer. "We will not be extending you an offer
+  // letter" still contains 'offer letter', so it has to be caught here. Other
+  // words in between read the other way: "we can't wait to send you an offer".
+  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
