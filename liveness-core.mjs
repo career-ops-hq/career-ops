@@ -672,37 +672,36 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 // line of its own is not swallowed by the line above it, whatever case that
 // line ends in (CodeRabbit on #8956).
 const CLAUSE_OPENER_AT_BREAK =
-  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)\n/giu;
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)[ \t]*\n/giu;
+
+// A rendered line cannot end on a word that has to be followed by the rest of
+// its phrase: an article, a preposition or a conjunction. A break after one is a
+// wrap inside the sentence, not a line boundary, so "accepted until the<br>
+// position has been filled" stays one clause (santifer on #8956). A banner on a
+// line of its own follows a complete word, so the line above it stays outside.
+const CLAUSE_WRAP_AT_BREAK =
+  /\b(?:the|a|an|and|or|of|to|in|on|at|by|for|with|from|into|until|till|that|which|que|qui|de|du|des|le|la|les|un|une|et|ou|pour|dans|sur|avec|ce|cette)\n/giu;
 
 // The one line break a closure pattern accepts is the one between "closed on"
 // and its date, in any of the spellings the closed-on patterns take.
 const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
 
-function opensTimeOrConditionClause(lines, match) {
+function opensTimeOrConditionClause(clauseText, match) {
   const end = match.index + match[0].length;
   // The closure patterns accept one break: the one between "closed on" and its
-  // date. The clause test stops at a line break, so that break is read as a space
-  // here. Every other break inside a match stays a clause boundary, which keeps a
-  // banner on its own line a closure even when the match starts in the line above
-  // it: the filled-role pattern begins at the "job" of "Sign in if you want this
-  // job" and runs into "This position has been filled." (CodeRabbit on #8339).
-  // A break right after the opener is that opener's sentence continuing, so it
-  // is read as a space here too: "accepted until<br>the position has been
-  // filled" is one clause (santifer on #8956).
-  const before = lines.slice(0, match.index).replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `);
-  const raw = lines.slice(match.index, end);
-  const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
-  const clauseText = before + within;
-  if (TIME_OR_CONDITION_CLAUSE.test(clauseText)) return true;
-  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText)) return true;
-  if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(clauseText)) return true;
+  // date, in any of the spellings the closed-on patterns take (CodeRabbit on #8339).
+  const window = clauseText.slice(Math.max(0, end - CLAUSE_LOOKBACK), end).replace(CLOSED_ON_BREAK, (m) => m.replace('\n', ' '));
+  if (TIME_OR_CONDITION_CLAUSE.test(window)) return true;
+  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(window)) return true;
+  if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(window)) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
-    const prefix = before.replace(/\n/g, ' ');
+    const prefix = clauseText.slice(Math.max(0, match.index - CLAUSE_LOOKBACK), match.index);
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(join(lines.slice(0, match.index)));
+  return DEADLINE_NOUN_START.test(match[0])
+    && ETTER_BEFORE_MATCH.test(clauseText.slice(Math.max(0, match.index - 40), match.index));
 }
 
 // The date may start on the next line: extracted text keeps the line break
@@ -722,9 +721,15 @@ const CLOSED_ON_DATE_RE = new RegExp(
 // breaks.
 function firstStatedMatch(patterns, lines = '') {
   const text = lines.replace(/\n/g, ' ');
+  // The clause test's copy joins a break only after an opener. Both copies keep
+  // one character per line break, so a match's index in `text` is its index in
+  // `clauseText`, and the replacement runs once for the whole page.
+  const clauseText = lines
+    .replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `)
+    .replace(CLAUSE_WRAP_AT_BREAK, (word) => `${word.slice(0, -1)} `);
   const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
-      if (!opensTimeOrConditionClause(lines, match)) return true;
+      if (!opensTimeOrConditionClause(clauseText, match)) return true;
     }
     return false;
   });
