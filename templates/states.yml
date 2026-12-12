@@ -16,7 +16,7 @@
 states:
   - id: evaluated
     label: Evaluated
-    aliases: [evaluada, condicional, hold, evaluar, verificar, değerlendirildi, degerlendirildi, 已评估, 已評估]
+    aliases: [evaluada, evaluado, condicional, hold, evaluar, verificar, değerlendirildi, degerlendirildi, 已评估, 已評估]
     description: Offer evaluated with report, pending decision
     dashboard_group: evaluated
 
@@ -34,7 +34,7 @@ states:
 
   - id: responded
     label: Responded
-    aliases: [respondido, "yanıt verildi", yanıt_verildi, "yanit verildi", yanit_verildi, 已回复, 已回覆]
+    aliases: [respondido, respondida, contestada, "yanıt verildi", yanıt_verildi, "yanit verildi", yanit_verildi, 已回复, 已回覆]
     description: Company has responded (not yet interview)
     dashboard_group: responded
 

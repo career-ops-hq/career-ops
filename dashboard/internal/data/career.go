@@ -36,6 +36,8 @@ var (
 	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
 	reDiscardReasons     = regexp.MustCompile(`(?s)discard_reasons:\s*\n((?:\s*-\s*.+?\n)+)`)
 	reDiscardItem        = regexp.MustCompile(`\s*-\s*([^\n]+)`)
+	// A status cell whose date is joined by a hyphen, `Contestada-2026-01-02`.
+	reJoinedStatusDate = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -721,7 +723,16 @@ func NormalizeStatus(raw string) string {
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
+	// `Contestada-2026-01-02` joins the date with a hyphen, where the cut above
+	// finds no space, so the whole cell reached the alias match and came back
+	// unknown: the dashboard then dropped it from the responded and active
+	// counts (#8820).
+	if loc := reJoinedStatusDate.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		s = strings.TrimSpace(s[:loc[0]])
+	}
 
+	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
+	dashedBase := strings.TrimSpace(strings.TrimSuffix(s, "-"))
 	switch {
 	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
 	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":
@@ -734,7 +745,7 @@ func NormalizeStatus(raw string) string {
 		return "assessment"
 	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
 		return "offer"
-	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
+	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
 		return "responded"
 	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請":
 		return "applied"
@@ -745,7 +756,7 @@ func NormalizeStatus(raw string) string {
 		return "discarded"
 	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
 		return "speculative"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
 		return "evaluated"
 	default:
 		return s
