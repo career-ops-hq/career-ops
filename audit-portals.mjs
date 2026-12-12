@@ -228,7 +228,7 @@ export async function auditCompanies(companies, {
   const worker = async () => {
     while (queue.length > 0) {
       const entry = queue.shift();
-      const name = typeof entry.name === 'string' ? entry.name : '(unnamed)';
+      const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name : '(unnamed)';
       let resolved = null;
       if (providers && providers.size > 0) {
         resolved = resolveProvider(entry, providers, { skipIds: ['local-parser'] });
