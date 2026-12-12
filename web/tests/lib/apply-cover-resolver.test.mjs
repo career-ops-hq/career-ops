@@ -448,7 +448,6 @@ test('a legacy key resolves a standard-layout file written before the fold, but 
   assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', cafe.keys), true);
   assert.equal(matchesCompanyKeys(matchesTailoredCover, '031-caf-cover-dana-quinn-2026-11-09.pdf', cafe.keys), true);
   assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-cafe-cv-dana-quinn-2026-11-09.pdf', cafe.keys), true);
-  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-cafe-cv-dana-quinn-2026-11-09.pdf', ['caf', 'cafe']), true);
   // A standard name for some other company is still not claimed.
   assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-acme-cv-dana-quinn-2026-11-09.pdf', cafe.keys), false);
   // A legacy key that is a kind word is dropped, so "CVé" cannot pick up any cv-*.pdf.
@@ -456,6 +455,36 @@ test('a legacy key resolves a standard-layout file written before the fold, but 
   assert.deepEqual(companySlug('Coveré').keys, ['covere']);
   assert.equal(matchesCompanyKeys(matchesTailoredCv, 'cv-acme-2026-11-09.pdf', companySlug('CVé').keys), false);
   assert.equal(matchesCompanyKeys(matchesTailoredCover, 'acme-role-cover.pdf', companySlug('Coveré').keys), false);
+});
+
+test('a legacy key is not used for a standard file another company answers to now (Café vs CAF)', async () => {
+  const { companySlug } = await import('../../src/lib/company-slug.mjs');
+  const { keysHeldByOtherCompanies, matchesTailoredCover, matchesTailoredCv, matchesCompanyKeys, preferredCompanyMatches } = await import('../../src/lib/apply/cv-match.mjs');
+  const cafe = companySlug('Café');
+  const caf = companySlug('CAF');
+  assert.deepEqual(cafe.keys, ['cafe', 'caf']);
+  assert.deepEqual(caf.keys, ['caf']);
+  // Both companies are in the tracker, so "caf" is CAF's own key now and the
+  // standard file carrying it is CAF's CV, not Café's pre-fold one.
+  const otherKeys = keysHeldByOtherCompanies(['Café', 'CAF', 'Acme'], cafe.keys[0]);
+  assert.deepEqual([...otherKeys], ['caf', 'acme']);
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', cafe.keys, { otherKeys }), false);
+  assert.equal(matchesCompanyKeys(matchesTailoredCover, '031-caf-cover-dana-quinn-2026-11-09.pdf', cafe.keys, { otherKeys }), false);
+  // Café's own standard file still resolves.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '032-cafe-cv-dana-quinn-2026-11-09.pdf', cafe.keys, { otherKeys }), true);
+  // CAF keeps its own file: the folded slug is tried first and is never
+  // reserved against itself.
+  const cafOtherKeys = keysHeldByOtherCompanies(['Café', 'CAF'], caf.keys[0]);
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', caf.keys, { otherKeys: cafOtherKeys }), true);
+  // A non-standard name keeps the plain fallback: that layout is the old
+  // convention, so there is no current standard file to collide with.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, 'cv-dana-quinn-caf-2026-11-09.pdf', cafe.keys, { otherKeys }), true);
+  // With both files present the folded slug wins across all candidates.
+  const picked = preferredCompanyMatches(matchesTailoredCv, [
+    '031-caf-cv-dana-quinn-2026-11-09.pdf',
+    '032-cafe-cv-dana-quinn-2026-11-09.pdf',
+  ], cafe.keys, { otherKeys });
+  assert.deepEqual(picked, ['032-cafe-cv-dana-quinn-2026-11-09.pdf']);
 });
 
 test('a standard cover is selected by the row\'s report number, not a role token (#6667)', async () => {
