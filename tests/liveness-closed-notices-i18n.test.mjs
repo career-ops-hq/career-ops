@@ -110,6 +110,10 @@ test('a deadline that is today, ahead, ambiguous, impossible or repeated is not 
     'Similar roles (4):\nClosing date: 10 June 2026',
   ]) {
     assert.equal(classify(`${PAD}\n${line}\n`, ['Apply now']).result, 'active', line);
+    // An Apply control returns before the deadline parser runs, so every case
+    // is asserted again on the read that reaches it: controls read, none found
+    // (CodeRabbit on #8339).
+    assert.notEqual(classify(`${PAD}\n${line}\n`, []).result, 'expired', line);
   }
 });
 
