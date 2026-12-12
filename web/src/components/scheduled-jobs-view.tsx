@@ -49,7 +49,7 @@ const OS_SCHEDULERS: Record<string, { title: string; install: string } | undefin
 };
 const EXTERNAL_SCHEDULER = { title: "External scheduler", install: "" };
 
-export function ScheduledJobsView() {
+export function ScheduledJobsView({ outsideScan = null }: { outsideScan?: { text: string; at: string } | null }) {
   const [store, setStore] = useState<Store>({ jobs: [], runs: [] });
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -171,6 +171,15 @@ export function ScheduledJobsView() {
           <p className="mt-1.5 max-w-2xl text-sm text-muted">
             {SCHEDULED_SCANS_INTRO}
           </p>
+          {/* A scan started by a system timer or the command line is not a
+              job on this page. Without this line, zero runs here reads as
+              "nothing is scanning". */}
+          {outsideScan && (
+            <p className="mt-2 max-w-2xl rounded-lg border border-border bg-surface/50 px-3 py-2 text-[13px] text-muted">
+              This page lists only scans created here. Scans started by a system timer or the command line do not appear in it.{" "}
+              <time dateTime={outsideScan.at} className="font-medium text-foreground">{outsideScan.text}.</time>
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">

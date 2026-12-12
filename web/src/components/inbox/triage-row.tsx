@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { ageLabels } from "@/lib/home/awaiting-age.mjs";
 import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
 import { useT } from "@/components/i18n-provider";
+import { rich } from "@/lib/i18n/rich";
 import type { T } from "@/lib/i18n";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
@@ -43,6 +44,7 @@ export function TriageRow({
   targetSeniority,
   scored,
   postingAge,
+  scoreState,
   selected,
   shortlisted,
   onToggleSelect,
@@ -61,6 +63,8 @@ export function TriageRow({
   scored?: RowScore;
   /** Days since found, days since posted, and the last open or closed check. */
   postingAge?: AwaitingAge;
+  /** What the batch scorer last did with this posting. Absent: no run has taken it. */
+  scoreState?: { state: string; detail: string; startedAt: string };
   selected: boolean;
   shortlisted: boolean;
   onToggleSelect: () => void;
@@ -144,7 +148,7 @@ export function TriageRow({
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
-          {!evaluated && <span className="italic text-muted">{t("not scored")}</span>}
+          {!evaluated && <ScoreStateChip state={scored?.running ? "scoring" : scoreState?.state ?? "unscored"} detail={scoreState?.detail ?? ""} />}
         </p>
       </div>
 
@@ -204,4 +208,35 @@ export function TriageRow({
       )}
     </li>
   );
+}
+
+// Why a found role has no score. Four different situations used to read as
+// the same "not scored": never tried, in progress, stopped, and failed.
+function ScoreStateChip({ state, detail }: { state: string; detail: string }) {
+  const t = useT();
+  if (state === "failed") {
+    return (
+      <span className="basis-full text-red-700 [overflow-wrap:anywhere] dark:text-red-400">
+        {rich(t("<b>Scoring failed.</b> Save it and score the shortlist to retry."), { b: (chunk) => <span className="font-semibold">{chunk}</span> })}
+        <span className="mt-0.5 line-clamp-3 text-muted" title={detail}>{t("Reason: {detail}", { detail: detail || t("the run ended in an error.") })}</span>
+      </span>
+    );
+  }
+  if (state === "scoring") return <span className="rounded bg-brand-soft px-1.5 py-px font-medium text-brand-text">{t("Scoring now")}</span>;
+  if (state === "paused") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">{t("Scoring paused on a rate limit")}</span>;
+  if (state === "held") {
+    return (
+      <span className="basis-full text-amber-800 [overflow-wrap:anywhere] dark:text-amber-400">
+        <span className="font-semibold">{t("Held for review.")}</span>{detail ? ` ${t("Question: {detail}", { detail })}` : ""}
+      </span>
+    );
+  }
+  if (state === "skipped") {
+    return (
+      <span className="basis-full text-muted [overflow-wrap:anywhere]">
+        <span className="font-semibold">{t("Closed without a score.")}</span>{detail ? ` ${t("Reason: {detail}", { detail })}` : ""}
+      </span>
+    );
+  }
+  return <span className="rounded border border-dashed border-border px-1.5 py-px text-muted">{t("Not scored yet")}</span>;
 }
