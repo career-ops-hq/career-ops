@@ -140,6 +140,96 @@ test('a tracking number on the link line does not take that posting\'s title', (
   assert.equal(offers[1].company, 'Sundial Pharmacy');
 });
 
+test('digest cards: blank lines, chips and padding above the link do not shift title, company or location', () => {
+  // The shape of a real LinkedIn alert digest (email_job_alert_digest_01):
+  // a blank line between the location and the alumni chip, chips between the
+  // last card field and the link, `=20` padding lines, and `-----` separators.
+  // The old walk stopped at the first blank it met after collecting anything
+  // and capped at four lines, so card 1 read title "31 school alumni" /
+  // company "LinkedIn" and card 3 read title "Example Marine BV" / company "Schiedam".
+  const text = [
+    '4 new jobs match your preferences.',
+    '           =20',
+    'Systeembeheerder',
+    'Northwind Nederland',
+    'Amsterdam',
+    '',
+    '31 school alumni',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}?trackingId=3Dx`,
+    '',
+    '---------------------------------------------------------',
+    ' =20',
+    '           =20',
+    'Medewerker ICT servicedesk/ functioneel beheer',
+    'Municipality of Voorbeeldorp',
+    'Gemeente Voorbeeldorp',
+    '',
+    '12 school alumni',
+    `View job: https://www.linkedin.com/comm/jobs/view/${B}?trackingId=3Dy`,
+    '',
+    '---------------------------------------------------------',
+    ' =20',
+    '           =20',
+    'Functioneel applicatiebeheerder EPLAN',
+    'Example Marine BV',
+    'Schiedam',
+    'Fast growing',
+    'Apply with resume & profile',
+    `View job: https://www.linkedin.com/comm/jobs/view/${C}?trackingId=3Dz`,
+  ].join('\n');
+  const offers = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offers.length, 3);
+  assert.deepEqual(offers.map((offer) => [offer.title, offer.company, offer.location]), [
+    ['Systeembeheerder', 'Northwind Nederland', 'Amsterdam'],
+    ['Medewerker ICT servicedesk/ functioneel beheer', 'Municipality of Voorbeeldorp', ''],
+    ['Functioneel applicatiebeheerder EPLAN', 'Example Marine BV', 'Schiedam'],
+  ]);
+});
+
+test('single-job alert: the preamble above the card does not become title or company', () => {
+  // A one-job alert has no separator above its only card, and the preamble
+  // ("Hi Roberto, <Company> is hiring for a … role. This is based on your
+  // alert for …") sits directly above the title. The walk collected the
+  // preamble, the greeting and a Content-ID line, so the row read company
+  // "Hi Roberto,", title "Content-ID: text-body", location = the company.
+  const text = [
+    'Hi Roberto,',
+    'Example Rail is hiring for a Technisch applicatiebeheerder CDE Connect role. Thi=',
+    's is based on your alert for ("Systeembeheerder" OR "Applicatiebeheerder").           =20',
+    'Technisch applicatiebeheerder CDE Connect',
+    'Example Rail BV',
+    'Utrecht',
+    '',
+    '58 school alumni',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}?trackingId=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Technisch applicatiebeheerder CDE Connect');
+  assert.equal(offer.company, 'Example Rail BV');
+  assert.equal(offer.location, 'Utrecht');
+});
+
+test('single-job alert: a hiring-status line above the card is a chip, not a field', () => {
+  // This alert prints "This company is actively hiring" directly above the
+  // link, with the card fields above a blank line. Unrecognised, it took one of
+  // the three card slots and the row read company "Zeist", title "PGGM".
+  const text = [
+    'Hi Roberto,',
+    'Example Pensioen is hiring for a Security Engineer - Blue Team role. This i=',
+    's based on your alert for ("Security Engineer" OR "Security Analyst").           =20',
+    'Security Engineer - Blue Team',
+    'Example Pensioen',
+    'Zeist',
+    '',
+    'This company is actively hiring',
+    `View job: https://www.linkedin.com/comm/jobs/view/${A}?trackingId=3Dx`,
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Security Engineer - Blue Team');
+  assert.equal(offer.company, 'Example Pensioen');
+  assert.equal(offer.location, 'Zeist');
+});
+
 test('a pasted title or company longer than the bound is cut, and one at the bound is kept', () => {
   const atLimit = 'T'.repeat(MAX_FIELD_LENGTH);
   const tooLong = `Northwind Market ${'operations '.repeat(40)}`.trim();
