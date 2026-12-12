@@ -112,11 +112,38 @@ export function resolveBoard(raw, { vendorOnly = true } = {}) {
   if (u.protocol !== 'https:') return null;
   const host = u.hostname.toLowerCase();
   if (vendorOnly && !VENDOR_HOST_RE.test(host)) return null;
+  // The shared apply form routes are not tenant career pages.
+  if (VENDOR_HOST_RE.test(host) && /^\/(?:syndicated|apply-app)(?:\/|$)/i.test(u.pathname)) return null;
   const segments = u.pathname.split('/').filter(Boolean);
   const file = segments.length && !u.pathname.endsWith('/') && segments[segments.length - 1].includes('.') ? segments.pop() : 'index.html';
   if (!PAGE_FILE_RE.test(file) || !segments.every((s) => PATH_SEGMENT_RE.test(s))) return null;
   const boardDir = `https://${host}/${segments.map((s) => `${s}/`).join('')}`;
   return { pageUrl: `${boardDir}${file}`, boardDir };
+}
+
+/**
+ * An employer page that only links to the vendor's apply form carries the site
+ * id in the link: `.../syndicated/...?id=<SITEID>` or
+ * `.../apply-app/...?jobId=<SITEID>-<n>`. The FO API answers on the same host,
+ * so no career page is read for it.
+ * @param {unknown} raw
+ * @returns {{foHost: string, siteId: string} | null}
+ */
+export function resolveSiteLink(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  const foHost = u.hostname.toLowerCase();
+  if (u.protocol !== 'https:' || u.port || u.username || u.password || !VENDOR_HOST_RE.test(foHost)) return null;
+  const path = u.pathname.toLowerCase();
+  let siteId = null;
+  if (path.startsWith('/syndicated/')) siteId = u.searchParams.get('id');
+  else if (path.startsWith('/apply-app/')) siteId = (u.searchParams.get('jobId') || '').match(/^([A-Z0-9]{10,40})-\d+$/)?.[1] ?? null;
+  return siteId && SITE_ID_RE.test(siteId) ? { foHost, siteId } : null;
 }
 
 /**
@@ -273,10 +300,10 @@ function descriptionOf(customFields) {
 /**
  * Normalize one page of the FO jobs response.
  * @param {any} json
- * @param {{detailPage: string, company: string, locations: ReturnType<typeof parseCriteria>}} opts
+ * @param {{detailPage: string, company: string, locations: ReturnType<typeof parseCriteria>, jobIdPrefix?: string}} opts
  * @returns {{jobs: import('./_types.js').Job[], rawCount: number, total: number | undefined}}
  */
-export function parseJobsResponse(json, { detailPage, company, locations }) {
+export function parseJobsResponse(json, { detailPage, company, locations, jobIdPrefix = '' }) {
   // An empty board, and a page past the end, answer `{globals: {jobsCount: 0}}`
   // with no `jobs` key at all.
   const globals = json && typeof json === 'object' && json.globals && typeof json.globals === 'object' ? json.globals : null;
@@ -301,7 +328,7 @@ export function parseJobsResponse(json, { detailPage, company, locations }) {
     /** @type {import('./_types.js').Job} */
     const job = {
       title,
-      url: `${detailPage}?jobId=${seg}`,
+      url: `${detailPage}?jobId=${jobIdPrefix}${seg}`,
       company,
       location: buildLocation(f, locations),
       externalId: String(id),
@@ -355,16 +382,17 @@ export default {
 
   detect(entry) {
     for (const raw of [entry?.api, entry?.careers_url]) {
-      if (typeof raw === 'string' && resolveBoard(raw)) return { url: raw };
+      if (typeof raw === 'string' && (resolveSiteLink(raw) || resolveBoard(raw))) return { url: raw };
     }
     return null;
   },
 
   async fetch(entry, ctx) {
     const explicit = entry?.provider === 'talentlink';
-    const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && resolveBoard(v, { vendorOnly: !explicit }));
+    const link = [entry?.api, entry?.careers_url].map(resolveSiteLink).find(Boolean) ?? null;
+    const raw = link ? null : [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && resolveBoard(v, { vendorOnly: !explicit }));
     const board = raw ? resolveBoard(raw, { vendorOnly: !explicit }) : null;
-    if (!board) throw new Error(`talentlink: no https TalentLink career page URL for ${entry?.name}`);
+    if (!board && !link) throw new Error(`talentlink: no https TalentLink career page URL for ${entry?.name}`);
 
     const lookupPage = async () => {
       let html;
@@ -383,11 +411,20 @@ export default {
       const detailPage = resolveDetailPage(/** @type {any} */ (config)?.navigationPages?.jobDescriptionURL, board);
       return `${foHost} ${siteId} ${detailPage}`;
     };
-    const values = await cachedLookup(ctx?.idCache, board.pageUrl, lookupPage, {
-      isValid: isSiteValues,
-      isGone: (err) => err?.status === 404 || err?.status === 410,
-    });
-    const [foHost, siteId, detailPage] = values.split(' ');
+    let foHost;
+    let siteId;
+    let detailPage;
+    if (link) {
+      ({ foHost, siteId } = link);
+      detailPage = `https://${foHost}/apply-app/pages/application-form`;
+    } else {
+      const values = await cachedLookup(ctx?.idCache, board.pageUrl, lookupPage, {
+        isValid: isSiteValues,
+        isGone: (err) => err?.status === 404 || err?.status === 410,
+      });
+      [foHost, siteId, detailPage] = values.split(' ');
+    }
+    const jobIdPrefix = link ? `${siteId}-` : '';
     const api = `https://${foHost}/fo/rest`;
     const headers = apiHeaders(siteId);
 
@@ -426,14 +463,14 @@ export default {
       } catch (err) {
         if (probing) throw err;
         if (page === 0) {
-          if (/** @type {any} */ (err)?.status === 403) ctx?.idCache?.delete(board.pageUrl);
+          if (board && /** @type {any} */ (err)?.status === 403) ctx?.idCache?.delete(board.pageUrl);
           throw as404(err, `talentlink: site id not recognised by ${foHost}`);
         }
         console.warn(`talentlink: page ${page + 1} failed for ${entry.name} — keeping ${jobs.length} postings from earlier pages (${/** @type {any} */ (err)?.message})`);
         stopReason = 'fetch-error';
         break;
       }
-      const parsed = parseJobsResponse(json, { detailPage, company: entry.name, locations });
+      const parsed = parseJobsResponse(json, { detailPage, company: entry.name, locations, jobIdPrefix });
       // A past-the-end page reports jobsCount 0, so only a positive count bounds the walk.
       if (page === 0 && parsed.total) total = parsed.total;
       lastRaw = parsed.rawCount;

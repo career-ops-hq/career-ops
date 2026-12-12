@@ -4,7 +4,7 @@
 // Dover provider — single-company ATS adapter (→ tracked_companies:).
 // Auto-detects a Dover-hosted careers page in either public URL form,
 //   https://app.dover.com/<Company>/careers/<board-uuid>
-//   https://app.dover.com/jobs/<slug>
+//   https://app.dover.com/jobs/<slug>   (also https://jobs.dover.com/<slug>)
 // and reads the public zero-auth list endpoint the page itself calls:
 //   GET https://app.dover.com/api/v1/careers-page/<board-uuid>/jobs?limit=300&offset=<n>
 // The `/jobs/<slug>` form carries no board id, so fetch() first resolves the
@@ -35,6 +35,11 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 const HOST = 'app.dover.com';
+// The public host of the same slug boards (https://jobs.dover.com/<slug>). Only the
+// slug is read from it; every request still goes to HOST (its robots.txt disallows /api/).
+const SLUG_HOST = 'jobs.dover.com';
+// First path segments on jobs.dover.com that are site routes, not board slugs.
+const SLUG_HOST_RESERVED = new Set(['api', 'apply', 'jobs', 'static', 'login', 'signup', 'settings', 'admin', 'feed', 'oauth', 'hooks', 'mcp']);
 const API_BASE = `https://${HOST}/api/v1/careers-page`;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Observed slugs look like `acme` or `acme-0ef01d90`: alphanumeric edges with
@@ -60,11 +65,12 @@ const STOP_REASON = {
 };
 
 /**
- * Resolve the board a careers_url names. Two forms:
+ * Resolve the board a careers_url names. Three forms:
  *   - `https://app.dover.com/<Company>/careers/<board-uuid>` →
  *     `{ company, board, slug: null }`
  *   - `https://app.dover.com/jobs/<slug>` → `{ company: <slug>, board: null, slug }`;
  *     the board uuid is resolved from the slug at fetch time.
+ *   - `https://jobs.dover.com/<slug>` → the same slug form.
  * Returns null for any other host, a non-https URL, or any other path.
  * @param {import('./_types.js').PortalEntry} entry
  * @returns {{ company: string, board: string, slug: null } | { company: string, board: null, slug: string } | null}
@@ -79,8 +85,12 @@ export function resolveBoard(entry) {
     return null;
   }
   const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
-  if (parsed.protocol !== 'https:' || host !== HOST || parsed.username || parsed.password || parsed.port) return null;
+  if (parsed.protocol !== 'https:' || (host !== HOST && host !== SLUG_HOST) || parsed.username || parsed.password || parsed.port) return null;
   const [company, marker, board] = parsed.pathname.split('/').filter(Boolean);
+  if (host === SLUG_HOST) {
+    if (!company || !SLUG_RE.test(company) || SLUG_HOST_RESERVED.has(company.toLowerCase())) return null;
+    return { company, board: null, slug: company };
+  }
   // The <Company>/careers/<uuid> route is checked first: a company literally
   // named "jobs" gives /jobs/careers/<uuid>, which must not be read as the
   // /jobs/<slug> form with slug "careers" (that would discard the board id).

@@ -733,6 +733,33 @@ function minAgeFromPostedOn(label) {
   return m ? Number(m[1]) : undefined;
 }
 
+// Workday names a town's catchment "<City> Area" ("Getafe Area", and the slug
+// "/job/Santiago-De-Quertaro_Area/…"): the posting is in that town, so the
+// suffix is dropped. A region that only ends in "Area" is a region, not a town
+// plus a suffix, and stays: "San Francisco Bay Area", "Greater Boston Area",
+// "… Metro Area".
+const REGION_STEM_RE = /(?:^greater\b|\b(?:bay|metro|metropolitan|capital|tri\s?state|service)$)/i;
+const AREA_SEPARATOR_RE = /[\s_-]/;
+
+/**
+ * Linear in the input (no backtracking regex over a separator run, which a hostile
+ * "City" + 40 000 spaces + "X" location would turn quadratic). A non-string is no place: ''.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function stripAreaSuffix(text) {
+  if (typeof text !== 'string') return '';
+  const t = text.trim();
+  if (t.length < 8 || t.slice(-4).toLowerCase() !== 'area') return text;
+  let end = t.length - 4;
+  while (end > 0 && AREA_SEPARATOR_RE.test(t[end - 1])) end--;
+  const stem = t.slice(0, end).trim();
+  if (end === t.length - 4 || stem.length < 3 || /[\r\n]/.test(stem)) return text;
+  // Underscore and hyphen slugs name regions the same way ("Greater_Boston_Area").
+  if (REGION_STEM_RE.test(stem.replace(/[_-]+/g, ' '))) return text;
+  return stem;
+}
+
 // Workday URL path encodes location as /job/{Location-Slug}/{title-slug}.
 // Use it as fallback when locationsText is absent (common on some tenants).
 function locationFromPath(externalPath) {
@@ -740,7 +767,7 @@ function locationFromPath(externalPath) {
   if (!m) return '';
   let segment;
   try { segment = decodeURIComponent(m[1]); } catch { segment = m[1]; }
-  return segment.replace(/-/g, ' ');
+  return stripAreaSuffix(segment).replace(/[-_]/g, ' ');
 }
 
 // A Workday tenant can publish the same requisition under several sites
@@ -942,7 +969,7 @@ export function locationsFromDetail(detail) {
   const extra = Array.isArray(info.additionalLocations) ? info.additionalLocations : [];
   const places = [info.location, ...extra]
     .filter((p) => typeof p === 'string' && p.trim() !== '')
-    .map((p) => p.trim());
+    .map((p) => stripAreaSuffix(p.trim()));
   // Deduped: a tenant that repeats the primary place inside additionalLocations
   // would otherwise ship it twice into a user-visible field.
   return [...new Set(places)].join(' · ');
@@ -1091,7 +1118,7 @@ export function parseWorkdayResponse(json, entry) {
       // externalId promises (CodeRabbit, #4297).
       requisitionId: reqFromWorkday(j),
       ...(listingIdentityOf(ep, j.externalPath)),
-      location: withFullyRemote(j.locationsText || locationFromPath(j.externalPath), j.remoteType),
+      location: withFullyRemote(stripAreaSuffix(j.locationsText) || locationFromPath(j.externalPath), j.remoteType),
       postedAt: parsePostedOn(j.postedOn),
       ...(minAgeDays !== undefined && { minAgeDays }),
     });
