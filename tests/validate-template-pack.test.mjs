@@ -294,6 +294,36 @@ test('a template that declares or ships section partials is refused', () => {
   has(validatePack(declaredOnly), /cv-template\.plain\.html: sections: /);
 });
 
+// The cover renderer never loads section partials, so a sections/ folder beside
+// a cover template is unrelated to it; the CV renderer is the one that reads it.
+test('a sections/ folder beside a cover-only pack is not a problem', () => {
+  const coverOnly = basePack({
+    templates: [baseEntry({ kind: 'cover', files: { cover: 'templates/cover-letter-template.plain.html' }, previews: { cover: 'previews/plain-cover.png' } })],
+  });
+  const dir = pack(coverOnly, { 'templates/sections/experience.html': '<div></div>' });
+  assert.deepEqual(validatePack(dir).filter((p) => /sections/.test(p)), []);
+});
+
+test('a sections/ folder beside a pack that has a cv template is still refused', () => {
+  const cvOnly = basePack({
+    templates: [baseEntry({ kind: 'cv', files: { cv: 'templates/cv-template.plain.html' }, previews: { cv: 'previews/plain-cv.png' } })],
+  });
+  has(validatePack(pack(cvOnly, { 'templates/sections/experience.html': '<div></div>' })), /cv-template\.plain\.html: sections: /);
+});
+
+// A whole-value placeholder is the user's own URL; a placeholder with a file
+// name after it ({{NAME}}.png) resolves to a file beside the template at render
+// time, and only the template HTML is installed.
+test('a placeholder used as the start of a local file name is a local file', () => {
+  for (const head of [
+    '</head><body><img src="{{NAME}}.png">',
+    '</head><body><img src="{{NAME}}/photo.png">',
+    '<style>p{background:url({{NAME}}.png)}</style>',
+  ]) {
+    has(validatePack(styled(head)), /cv-template\.plain\.html: local-file: .*\{\{NAME\}\}/);
+  }
+});
+
 test('a font name too long for the filesystem is reported, and in a comment ignored, never thrown', () => {
   const long = `${'a'.repeat(300)}.woff2`;
   const active = `<style>@font-face{font-family:x;src:url('./fonts/${long}')}</style>`;

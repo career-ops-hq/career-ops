@@ -162,7 +162,9 @@ function lintTemplate(abs, kind, entry, where) {
   for (const f of render.findings) problems.push(`${where}: ${f.id}: ${f.detail}`);
   // Section partials live in a sections/ folder beside the template: declared and
   // missing, the template cannot be resolved; undeclared, it renders without them.
-  if (parseMeta(abs).sections !== undefined || existsSync(path.join(path.dirname(abs), 'sections'))) {
+  // Only the CV renderer reads them, so a folder beside a cover template is not
+  // one of its partials.
+  if (parseMeta(abs).sections !== undefined || (kind === 'cv' && existsSync(path.join(path.dirname(abs), 'sections')))) {
     problems.push(`${where}: sections: a pack template cannot use section partials (only the template HTML is installed)`);
   }
   // Only the declared HTML is installed, so a file beside it never arrives.
