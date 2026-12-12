@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Calm Companion</title>
+    <link rel="stylesheet" href="sidepanel.css">
+  </head>
+  <body>
+    <header class="app-header">
+      <h1>Calm Companion</h1>
+      <p class="subtitle">Focus and calm support for tests &amp; study, plus a tutor for practice. It never fills in or submits an answer for you.</p>
+      <p><span id="statusPill" class="status-pill" data-state="off">Tools off on this page</span></p>
+      <p id="globalStatus" class="global-status" role="status" aria-live="polite"></p>
+    </header>
+
+    <main>
+      <section class="card" aria-labelledby="pageHeading">
+        <h2 id="pageHeading">1 · This page</h2>
+        <p class="hint">Turn the on-page tools on only where you click. The first time on a site, Chrome asks permission for that exact site only. They add a visible toolbar, an optional reading ruler, and roomier text. They do not fill, click, or change any answer.</p>
+        <div class="button-row">
+          <button id="enableBtn" type="button" class="primary">Turn on on this tab</button>
+          <button id="disableBtn" type="button">Turn off</button>
+        </div>
+        <label class="check-row">
+          <input id="readabilityToggle" type="checkbox">
+          <span>Bigger, roomier text</span>
+        </label>
+        <label class="check-row">
+          <input id="rulerToggle" type="checkbox">
+          <span>Reading ruler (follows your cursor)</span>
+        </label>
+        <p class="hint">Chrome blocks extensions on system pages like <code>chrome://</code> — that is expected.</p>
+        <p class="hint">Shortcuts: <code>Alt+Shift+C</code> opens this panel, <code>Alt+Shift+G</code> sends your selection here. You can change them at <code>chrome://extensions/shortcuts</code>.</p>
+      </section>
+
+      <section class="card" aria-labelledby="timerHeading">
+        <h2 id="timerHeading">2 · Timer &amp; pacing</h2>
+        <div class="field-grid">
+          <label>
+            Total time (minutes)
+            <input id="totalMinutesInput" type="number" min="1" max="600" step="1" value="30">
+          </label>
+          <label>
+            Total questions (optional)
+            <input id="totalQuestionsInput" type="number" min="0" max="1000" step="1" placeholder="e.g. 40">
+          </label>
+          <label>
+            I am on question
+            <input id="currentQuestionInput" type="number" min="0" max="1000" step="1" placeholder="e.g. 3">
+          </label>
+          <label>
+            Break reminder
+            <select id="breakEverySelect">
+              <option value="0">Off</option>
+              <option value="10">Every 10 min</option>
+              <option value="20">Every 20 min</option>
+              <option value="30" selected>Every 30 min</option>
+              <option value="45">Every 45 min</option>
+            </select>
+          </label>
+        </div>
+        <p class="timer-display" aria-label="Time remaining"><span id="timerDisplay">30:00</span></p>
+        <p class="hint">Elapsed: <span id="elapsedDisplay">0:00</span></p>
+        <p id="paceMessage" class="pace-message" aria-live="polite">Set a timer, then tell it which question you are on. No judgement either way — it just helps you pace.</p>
+        <div class="button-row">
+          <button id="startPauseBtn" type="button" class="primary">Start timer</button>
+          <button id="resetTimerBtn" type="button">Reset</button>
+        </div>
+        <div id="breakBox" class="break-box" hidden>
+          <p><strong>Break time.</strong> Stand up, water, look far away for a minute. Nothing bad happens if you take it.</p>
+          <button id="tookBreakBtn" type="button">I took a break</button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="focusHeading">
+        <h2 id="focusHeading">3 · Focus text</h2>
+        <p class="hint">Select a question or instruction on the page, then grab it here. It will be shown big, read aloud if you want, and broken down into plain steps. <strong>Breakdown only — no answer is given.</strong></p>
+        <div class="button-row">
+          <button id="grabSelectionBtn" type="button" class="primary">Grab my selection</button>
+          <button id="readAloudBtn" type="button">Read aloud</button>
+          <button id="pauseReadingBtn" type="button" disabled>Pause reading</button>
+          <button id="stopReadingBtn" type="button">Stop reading</button>
+        </div>
+        <div id="focusTextDisplay" class="focus-text">Nothing selected yet. Select text on the page (or use the small on-page toolbar), then choose “Grab my selection”.</div>
+        <div id="breakdownBox" class="breakdown-box" hidden>
+          <h3>Plain-steps breakdown</h3>
+          <ul id="breakdownList"></ul>
+        </div>
+      </section>
+
+      <section class="card tutor-card" aria-labelledby="tutorHeading">
+        <h2 id="tutorHeading">4 · Study tutor</h2>
+        <p class="hint">A real tutor for practice and revision. It reads the question you select, explains it in plain steps, and — in <strong>Coach</strong> mode — gives you a hint instead of the answer. Uses the MiniMax API, so the text you send leaves this device.</p>
+        <div id="tutorWarningBox" class="tutor-warning" hidden role="alert"></div>
+        <div class="button-row">
+          <button id="tutorCoachBtn" type="button" class="primary">Coach me (hint, no answer)</button>
+          <button id="tutorAnswerBtn" type="button">Answer + explain</button>
+        </div>
+        <label for="tutorContextInput">What are you studying? (optional)</label>
+        <input id="tutorContextInput" type="text" placeholder="e.g. Numeracy test for a job application">
+        <label for="tutorPracticeInput">Practice question (optional — paste one to work without a page)</label>
+        <textarea id="tutorPracticeInput" rows="3" placeholder="Paste a practice question here, with its options, and it is used instead of your selection."></textarea>
+        <div class="button-row">
+          <button id="tutorDrillBtn" type="button">Give me a similar practice question</button>
+        </div>
+        <div id="tutorOutputBox" class="tutor-output" hidden>
+          <h3 id="tutorOutputTitle">Tutor</h3>
+          <p id="tutorAnswerText" class="tutor-answer"></p>
+          <ul id="tutorReasoningList" class="tutor-reasoning"></ul>
+          <p id="tutorKeyIdea" class="tutor-key-idea"></p>
+          <p id="tutorCaveat" class="tutor-caveat"></p>
+          <p id="tutorConfidence" class="tutor-confidence"></p>
+        </div>
+        <p id="tutorStatus" class="tutor-status" role="status" aria-live="polite"></p>
+        <details class="tutor-settings">
+          <summary>MiniMax API key</summary>
+          <p class="hint">Stored only in this browser's local extension storage. It is sent to <code>api.minimax.io</code> with your question text and nothing else.</p>
+          <label class="sr-only" for="tutorApiKeyInput">MiniMax API key</label>
+          <input id="tutorApiKeyInput" type="password" autocomplete="off" placeholder="sk-...">
+          <div class="button-row">
+            <button id="tutorSaveKeyBtn" type="button">Save key</button>
+            <button id="tutorForgetKeyBtn" type="button">Remove key</button>
+          </div>
+          <p id="tutorKeyStatus" class="hint" role="status"></p>
+        </details>
+      </section>
+
+      <section class="card practice-card" aria-labelledby="practiceHeading">
+        <h2 id="practiceHeading">5 · Practice test</h2>
+        <p class="hint">Rehearse the real thing: the same clock, the same number of questions, one per screen, no going back, and a blank counts as wrong. Pick the test named on your invitation.</p>
+        <label for="practiceTypeSelect">Test type</label>
+        <select id="practiceTypeSelect"></select>
+        <p id="practiceTypeBlurb" class="hint"></p>
+        <div class="button-row">
+          <button id="practiceStartBtn" type="button" class="primary">Start a practice run</button>
+        </div>
+        <p id="practiceStatus" class="practice-status" role="status" aria-live="polite"></p>
+
+        <div id="practiceRunBox" class="practice-run" hidden>
+          <p class="practice-meta">
+            <span id="practiceProgressLabel">Question 1 of 12</span>
+            <span id="practiceClock" class="practice-clock">10:00</span>
+          </p>
+          <p id="practicePace" class="practice-pace"></p>
+          <p id="practiceStem" class="practice-stem"></p>
+          <div id="practiceOptions" class="practice-options"></div>
+          <p class="hint">No going back, and a blank counts as wrong — so always pick something, even a guess.</p>
+        </div>
+
+        <div id="practiceResultsBox" class="practice-results" hidden>
+          <h3>Your run</h3>
+          <p id="practiceSummary" class="practice-summary"></p>
+          <h4>Where you lost points</h4>
+          <ul id="practiceWeakList" class="practice-weak"></ul>
+          <h4>Review</h4>
+          <div id="practiceReviewList" class="practice-review"></div>
+        </div>
+      </section>
+
+      <section class="card stuck-card" aria-labelledby="stuckHeading">
+        <h2 id="stuckHeading">6 · I’m stuck</h2>
+        <p class="hint">One tiny step at a time. You do not have to solve the whole thing right now.</p>
+        <button id="stuckBtn" type="button" class="stuck-button" aria-expanded="false" aria-controls="stuckPanel">I’m stuck — help me take one tiny step</button>
+        <div id="stuckPanel" hidden>
+          <ol class="stuck-steps">
+            <li>
+              <strong>Breathe first (10 seconds).</strong>
+              <button id="breatheFromStuckBtn" type="button">Start breathing below</button>
+            </li>
+            <li>
+              <label for="restateInput"> restate what this asks, in your own words:</label>
+              <input id="restateInput" type="text" placeholder="e.g. It wants the reason why X happens">
+            </li>
+            <li>
+              <label for="keyWordsInput">Key words I noticed:</label>
+              <input id="keyWordsInput" type="text" placeholder="Optional — the breakdown above can suggest some">
+            </li>
+            <li>
+              <span class="step-label">Pick one tiny next step:</span>
+              <label class="check-row"><input type="radio" name="nextStep" value="Try for just 2 minutes, then re-check my pacing" checked><span>Try for 2 minutes</span></label>
+              <label class="check-row"><input type="radio" name="nextStep" value="Skip this for now and mark it to come back to"><span>Skip for now &amp; return</span></label>
+              <label class="check-row"><input type="radio" name="nextStep" value="Take a 60-second break, then look again"><span>Take a 60-second break</span></label>
+            </li>
+          </ol>
+          <button id="makePlanBtn" type="button" class="primary">Make my plan</button>
+          <p id="stuckPlanOutput" class="plan-output" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="calmHeading">
+        <h2 id="calmHeading">7 · Calm reset</h2>
+        <p class="hint">Feeling panicky or rushed? Follow the circle. Breathing out slowly is the part that helps most.</p>
+        <div class="breath-wrap">
+          <div id="breathCircle" class="breath-circle" aria-hidden="true"><span id="breathPhase">Ready</span></div>
+          <p id="breathCycles" class="hint">Cycles: 0</p>
+          <button id="breathBtn" type="button" class="primary">Start box breathing</button>
+        </div>
+        <h3 class="grounding-heading">Grounding 5-4-3-2-1</h3>
+        <label class="check-row"><input type="checkbox" class="grounding-check"><span>5 things I can see</span></label>
+        <label class="check-row"><input type="checkbox" class="grounding-check"><span>4 things I can feel (chair, feet, clothes…)</span></label>
+        <label class="check-row"><input type="checkbox" class="grounding-check"><span>3 things I can hear</span></label>
+        <label class="check-row"><input type="checkbox" class="grounding-check"><span>2 things I can smell</span></label>
+        <label class="check-row"><input type="checkbox" class="grounding-check"><span>1 slow breath out</span></label>
+      </section>
+
+      <section class="card" aria-labelledby="scratchHeading">
+        <h2 id="scratchHeading">8 · Brain dump</h2>
+        <p class="hint">A scratchpad that stays on this device, so working memory does not have to hold everything. Jot partial ideas and key words here.</p>
+        <label class="sr-only" for="scratchpad">Brain dump scratchpad</label>
+        <textarea id="scratchpad" rows="5" placeholder="Half-ideas, words to remember, questions to revisit…"></textarea>
+        <div class="button-row">
+          <button id="dictateBtn" type="button" aria-pressed="false">Dictate into brain dump</button>
+          <button id="clearScratchBtn" type="button">Clear scratchpad</button>
+        </div>
+        <p class="hint">Dictation uses Chrome speech recognition, which may send audio to Google to transcribe. It only starts when you click Dictate — use it for study notes, not during a recorded or proctored test.</p>
+      </section>
+
+      <footer class="ethics-note">
+        <p><strong>Please check your test rules.</strong> Calm Companion never fills in an answer, types into a form, submits anything, records your screen, or hides from proctoring software. The Study tutor sends the question you selected or pasted to the MiniMax API and shows the reply here — it does not touch the page. Live hiring assessments (TestGorilla and similar) ban AI tools, and using one there can void your result or get you removed; the tutor refuses to run on those sites. Some proctored tests forbid extensions or extra tools entirely — do not use it where it is not allowed, and ask your provider about approved accessibility accommodations if you need them.</p>
+      </footer>
+    </main>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Calm Companion — ADHD Test Support",
+  "version": "0.3.0",
+  "description": "Visible, click-to-enable focus, readability, pacing, calm support and a study tutor for assessments and practice. Never fills in answers for you.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "tabs",
+    "scripting",
+    "contextMenus",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://api.minimax.io/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "commands": {
+    "open-companion-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Open the Calm Companion side panel"
+    },
+    "grab-selection-to-companion": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "Send the selected text to Calm Companion and open the panel"
+    }
+  },
+  "action": {},
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "calm-companion",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Calm Companion — ADHD test support Chrome extension (no build step; package.json only enables Node tests for the pure lib modules).",
+  "scripts": {
+    "test": "node --test tests/breakdown.test.mjs tests/timer-utils.test.mjs tests/roadmap.test.mjs tests/tutor.test.mjs tests/minimax.test.mjs tests/practice.test.mjs tests/practice-run.test.mjs tests/explanation.test.mjs"
+  }
+}
