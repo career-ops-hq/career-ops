@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -876,6 +876,33 @@ test('agent-inbox add --once queues a key once, pending or resolved', t => {
   assert.equal(readFileSync(join(dir, 'inbox.md.once'), 'utf8'), 'k-1\nk-2\nk-3\n');
 });
 
+test('agent-inbox add --once: a symlinked queue shares its keys, and a key that cannot be recorded queues nothing', t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-once-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const add = (queue, ...args) => spawnSync(process.execPath, [join(ROOT, 'agent-inbox.mjs'), 'add', ...args], {
+    env: { ...process.env, CAREER_OPS_INBOX: join(dir, queue) }, encoding: 'utf8',
+  });
+  const items = () => readFileSync(join(dir, 'inbox.md'), 'utf8').split('\n').filter(l => l.startsWith('- [ ]'));
+  assert.match(add('inbox.md', 'first', '--once', 'k-0').stdout, /^Queued:/m);
+  symlinkSync(join(dir, 'inbox.md'), join(dir, 'alias.md'));
+  assert.match(add('alias.md', 'look at thread a', '--once', 'k-1').stdout, /^Queued:/m);
+  assert.match(add('inbox.md', 'look at thread a', '--once', 'k-1').stdout, /^Already queued: k-1$/m);
+  assert.equal(existsSync(join(dir, 'alias.md.once')), false);
+  // The key file cannot be replaced: the item is taken out again, and the retry queues it once.
+  const keys = join(dir, 'inbox.md.once');
+  const saved = readFileSync(keys, 'utf8');
+  rmSync(keys);
+  mkdirSync(join(keys, 'in-the-way'), { recursive: true });
+  const before = readFileSync(join(dir, 'inbox.md'), 'utf8');
+  assert.notEqual(add('inbox.md', 'look at thread b', '--once', 'k-2').status, 0);
+  assert.equal(readFileSync(join(dir, 'inbox.md'), 'utf8'), before);
+  rmSync(keys, { recursive: true });
+  writeFileSync(keys, saved);
+  assert.match(add('inbox.md', 'look at thread b', '--once', 'k-2').stdout, /^Queued:/m);
+  assert.equal(items().length, 3);
+  assert.equal(readFileSync(keys, 'utf8'), 'k-0\nk-1\nk-2\n');
+});
+
 test('CLI: a thread that got new mail, or left the search, before the label changes is left as it was', t => {
   const { dir, box, cli, planned, state, log, pending } = sandbox(t);
   // t3 sits in the delete queue already: fetched, but nothing is decided on it.
@@ -946,6 +973,25 @@ test('CLI: a search that includes a label again reaches back to the last run tha
   assert.equal(all.commit().status, 0);
   assert.equal(state().skipped, undefined);
   assert.ok(start().search.startsWith(after(daysAgo(1))));
+});
+
+test('CLI: skipping one label after another keeps the older bound; any label name counts', t => {
+  const { box, start, planned, state } = sandbox(t);
+  mkdirSync(box, { recursive: true });
+  writeFileSync(join(box, 'state.json'), JSON.stringify({ ...emptyState(), last_run: daysAgo(10) }));
+  assert.equal(planned([], [], '--skip-label', 'A').commit().status, 0);
+  // B is skipped from a search that reached back for A: mail carrying both was kept
+  // out of both searches, so B's bound is that search's, not the last run's.
+  const second = planned([], [], '--skip-label', 'B');
+  assert.equal(second.commit().status, 0);
+  assert.deepEqual(state().skipped, { B: daysAgo(10) });
+  assert.ok(start().search.startsWith(after(daysAgo(11))));
+  for (const name of ['constructor', '__proto__']) {
+    assert.equal(planned([], [], '--skip-label', 'B', '--skip-label', name).commit().status, 0);
+    const kept = state().skipped;
+    assert.ok(Object.hasOwn(kept, name), name);
+    assert.equal(kept[name], localToday(), name);
+  }
 });
 
 test('CLI: a plan waits for another plan of the same run', t => {
