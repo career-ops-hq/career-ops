@@ -448,6 +448,9 @@ const STOPWORDS = new Set([
 function isVocabMatch(match) {
   if (/\s/.test(match)) return /^[A-Z]/.test(match);
   if (match.startsWith('.') || match.includes('/')) return true;
+  // A hyphenated name ('Six-Sigma', 'PMI-ACP', 'Hugging-Face'): SKILL_TOKEN_RE
+  // stops at the hyphen and reads two fragments the vocabulary does not know.
+  if (/^[A-Z][A-Za-z]*-[A-Za-z]/.test(match)) return true;
   return /^[a-z]/.test(match) && /[A-Z0-9+.#]/.test(match);
 }
 

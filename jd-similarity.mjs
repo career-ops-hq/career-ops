@@ -26,15 +26,39 @@ const LEVELS = [
   ['staff', 'principal', 'lead', '负责人'],
 ];
 
+// The edge of a Han run, except where it meets kana: a Japanese word mixes kanji
+// and kana ("設計を行う") and stays one token, as before.
+const KANA = String.raw`\p{Script=Hiragana}\p{Script=Katakana}\u30FC`;
+const HAN_EDGE = new RegExp(
+  String.raw`(?<=\p{Script=Han})(?=[^\p{Script=Han}${KANA}])|(?<=[^\p{Script=Han}${KANA}])(?=\p{Script=Han})`,
+  'gu',
+);
+
+/**
+ * Overlapping character pairs of a Han run. Chinese puts no spaces between
+ * words, so without this a whole clause up to the next punctuation mark was one
+ * token, and changing one character in it stopped the clause matching at all.
+ */
+function hanPairs(run) {
+  // By code point: rarer characters such as 𠮷 sit outside the BMP and take
+  // two UTF-16 units, so slicing the string would split them.
+  const chars = Array.from(run);
+  const pairs = [];
+  for (let i = 0; i < chars.length - 1; i++) pairs.push(chars[i] + chars[i + 1]);
+  return pairs;
+}
+
 /** Tokenize JD/CV text into normalized, stop-word-filtered terms. */
 export function tokenize(text) {
-  return new Set(
-    String(text ?? '')
-      .toLowerCase()
-      .match(/[\p{L}\p{N}+#./-]+/gu)
-      ?.map(token => token.replace(/^[./-]+|[./-]+$/g, ''))
-      .filter(token => token && (token.length > 1 || /\d/.test(token)) && !STOP_WORDS.has(token)) || [],
-  );
+  const tokens = String(text ?? '')
+    .toLowerCase()
+    // Separate Han runs from the Latin terms written next to them ("使用go和kubernetes").
+    .replace(HAN_EDGE, ' ')
+    .match(/[\p{L}\p{N}+#./-]+/gu)
+    ?.map(token => token.replace(/^[./-]+|[./-]+$/g, ''))
+    .flatMap(token => (/^\p{Script=Han}+$/u.test(token) ? hanPairs(token) : [token]))
+    .filter(token => token && (token.length > 1 || /\d/.test(token)) && !STOP_WORDS.has(token));
+  return new Set(tokens || []);
 }
 
 /** Calculate Jaccard similarity between two texts or token sets. */

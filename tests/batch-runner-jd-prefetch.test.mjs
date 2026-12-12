@@ -37,6 +37,18 @@ const curlPrefetchBlock = (() => {
 
 console.log('\nbatch-runner.sh — JD pre-fetch (issue #2492)');
 
+// A board that sets a fixed cookie with JavaScript before serving any page
+// (lib/site-cookies.mjs) needs it on every curl hop, or the prefetch reads the
+// cookie-setting page. Net-Empregos postings all failed that way on 2026-12-09.
+if (
+  /_site_cookie="\$\(node "\$PROJECT_DIR\/lib\/site-cookies\.mjs" "\$current_url"/.test(curlPrefetchBlock) &&
+  /\$\{_site_cookie:\+--cookie "\$_site_cookie"\}/.test(curlPrefetchBlock)
+) {
+  pass('curl prefetch sends the site cookie from lib/site-cookies.mjs on every hop');
+} else {
+  fail('curl prefetch must ask lib/site-cookies.mjs for each hop and pass --cookie when it answers');
+}
+
 // ── presence checks ─────────────────────────────────────────────────────────
 
 // The comment must reference #2492 for git-blame traceability.

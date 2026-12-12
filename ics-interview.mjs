@@ -512,6 +512,18 @@ const cell = (v) => {
   return s || DASH;
 };
 
+/** Format an invite's local times for the compact tracker row or the CLI summary. */
+function formatDisplayRange({ start, end }, style) {
+  const from = `${start.date} ${start.time}`;
+  if (!end) return `${from} ${start.abbr}`;
+
+  const sameDay = start.date === end.date;
+  const to = sameDay ? end.time : `${end.date} ${end.time}`;
+  if (start.abbr !== end.abbr) return `${from} ${start.abbr} - ${to} ${end.abbr}`;
+  if (style === 'row') return `${from}${sameDay ? '-' : ' - '}${to} ${start.abbr}`;
+  return `${from} ${start.abbr} - ${to}`;
+}
+
 /** Date/Time cell text for the row (never invents a time the .ics did not carry). */
 export function dateTimeCell(event) {
   if (!event?.start) return DASH;
@@ -519,11 +531,7 @@ export function dateTimeCell(event) {
   if (event.allDay) return `${s.local} (all-day, no time stated)`;
   if (s.kind === 'floating') return `${s.local.slice(0, 10)} ${s.local.slice(11, 16)} (no time zone)`;
   if (s.kind === 'unknown-tzid') return `${s.local.slice(0, 10)} ${s.local.slice(11, 16)} (unknown TZID ${s.tzid})`;
-  const d = event.display;
-  if (!d) return DASH;
-  let out = `${d.start.date} ${d.start.time}`;
-  if (d.end) out += d.end.date === d.start.date ? `-${d.end.time}` : ` - ${d.end.date} ${d.end.time}`;
-  return `${out} ${d.start.abbr}`;
+  return event.display ? formatDisplayRange(event.display, 'row') : DASH;
 }
 
 /**
@@ -621,7 +629,7 @@ function printSummary(r) {
     line('Starts (as sent):', e.start ? `${e.start.local}${e.start.utc ? ' = ' + e.start.utc : ''}${e.start.tzid ? ' [' + e.start.tzid + ']' : ''} (${e.start.kind})` : null);
     line('Ends (as sent):', e.end ? `${e.end.local ?? DASH}${e.end.utc ? ' = ' + e.end.utc : ''}` : null);
     line('Length:', e.durationMinutes != null ? `${e.durationMinutes} min` : (e.allDay ? 'all-day' : 'not stated'));
-    line(`In ${r.displayZone.zone}:`, e.display ? `${e.display.start.date} ${e.display.start.time} ${e.display.start.abbr}${e.display.end ? ' - ' + e.display.end.time : ''}` : null);
+    line(`In ${r.displayZone.zone}:`, e.display ? formatDisplayRange(e.display, 'summary') : null);
     line('Meeting link:', e.meetingUrl);
     line('Location:', e.location);
     line('Organizer:', e.organizer);

@@ -67,6 +67,7 @@ import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
+import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
@@ -90,8 +91,8 @@ import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { EMPTY_BOARD_RECHECK_DAYS, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
-import { boardKey, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
+import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
+import { boardKey, boardRestorer, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { barePrefixDomainKeywords, buildDomainFilter } from './title-keywords.mjs';
 import { KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
@@ -520,6 +521,39 @@ export function foldSourceScan({
     totalCompaniesScanned: Math.max(0, totalCompaniesScanned - unfinished),
     phase: 'folded',
   };
+}
+
+/**
+ * Where a source parked for a sustained throttle resumes, and what its counts
+ * give back. The breaker trips on the SUSTAINED_429_LIMIT-th board in a row
+ * that still answered 429 after its retries, and the resume point used to be
+ * the lowest unfinished index at that moment, which lies past every board of
+ * the streak. Those boards were counted unreachable and never fetched again
+ * in that sweep: about 130 Greenhouse boards a sweep, the single largest
+ * group of rate-limited boards. Resuming from the first board of the streak
+ * fetches them again once the host has cooled down.
+ *
+ * Everything from that index on is fetched again, whatever it did this pass,
+ * so all it added comes off this pass's counts. That includes boards outside
+ * the streak: ones still in flight when the breaker tripped, ones skipped or
+ * answered before the first 429 of the streak came back.
+ *
+ * @param {{ streak: Iterable<number>, tallies?: Map<number, Record<string, number>>, resumeAt: number }} state
+ *   Local indices of the boards in the current 429 streak, what each board
+ *   added to the counts keyed by its index, and parallelEach's resumeAt.
+ * @returns {{ resumeAt: number, replayed: Record<string, number> }}
+ *   The rewound resume index and how much to take off each count.
+ */
+export function rateLimitRewind({ streak, tallies = new Map(), resumeAt }) {
+  const indices = [...streak];
+  const replayed = {};
+  if (indices.length === 0) return { resumeAt, replayed };
+  const from = Math.min(resumeAt, ...indices);
+  for (const [index, tally] of tallies) {
+    if (index < from) continue;
+    for (const [key, n] of Object.entries(tally)) replayed[key] = (replayed[key] || 0) + n;
+  }
+  return { resumeAt: from, replayed };
 }
 
 // Dataset entries are external input destined for URL interpolation — reject
@@ -1962,6 +1996,11 @@ async function main() {
   }
   const config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
   const filters = filterFingerprints(config);
+  // A portals.yml key this sweep does not read would otherwise vanish without a
+  // word (#8786): the user set a filter and the run behaves as if it were not
+  // there. filterFingerprints() above is what this path actually applies.
+  const ignoredScanSettings = ignoredSettings(config, 'scan-ats-full.mjs');
+  warnIgnoredSettings(ignoredScanSettings, 'scan-ats-full.mjs');
   let checkpoint = null;
   if (opts.resume || opts.resumeIfCompatible) {
     const cp = loadCheckpoint();
@@ -2108,6 +2147,10 @@ async function main() {
     includeUndated: opts.includeUndated,
     syntheticEntries: true,
     locationHints: config?.location_filter,
+    // A provider's per-board notes (providerInfo) print only under --verbose:
+    // a full sweep produced thousands of them, burying the lines that need a
+    // look. Warnings are not routed here and always print.
+    info: opts.verbose ? (message) => console.error(message) : () => {},
   };
   // Each directory source hands its provider a slice of this store as ctx.idCache.
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));
@@ -2276,6 +2319,7 @@ async function main() {
           // the report must not promise a resume.
           let checkpointAvailable = false;
           if (!opts.dryRun) {
+            flushBoardStores();
             checkpointAvailable = writeStopCheckpoint(partialSave) === true;
             if (!checkpointAvailable) {
               const existing = loadCheckpoint();
@@ -2296,6 +2340,8 @@ async function main() {
             source: o.source,
           }));
           const live = liveCounters();
+          // What a pending rewind will fetch again is not part of this result.
+          const back = (key) => live.replayed?.[key] || 0;
           process.stdout.write(JSON.stringify({
             date,
             sources: opts.ats,
@@ -2306,14 +2352,15 @@ async function main() {
             capHit,
             datasetStatus,
             postingsKept: partial.length,
-            postingsDroppedNoDate: droppedNoDate,
-            postingsDroppedEmploymentType: employmentTypeGate.dropped,
-            postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
+            postingsDroppedNoDate: droppedNoDate - back('droppedNoDate'),
+            postingsDroppedEmploymentType: employmentTypeGate.dropped - back('droppedEmploymentType'),
+            postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown - back('droppedEmploymentTypeUnknown'),
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
             domainFilterActive: Boolean(domainFilter),
-            domainGatedBoards,
-            domainGatedPostings,
+            domainGatedBoards: domainGatedBoards - back('domainGatedBoards'),
+            domainGatedPostings: domainGatedPostings - back('domainGatedPostings'),
+            ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
             saved,
             offers: partial,
           }) + '\n', () => process.exit(0));
@@ -2401,7 +2448,7 @@ async function main() {
   // Per-job filter chain, shared by the parallel sweep, the truncation retry
   // pass (workday), and date enrichment (icims). Closure over the filters and
   // counters so both passes update the same run totals.
-  const processJobs = async (jobs, sourceName, provider, companySlug, shouldContinue = () => true) => {
+  const processJobs = async (jobs, sourceName, provider, companySlug, shouldContinue = () => true, count = () => {}) => {
     for (const job of jobs) {
       if (!shouldContinue()) return;
       if (!job.url || !job.title) continue;
@@ -2429,14 +2476,18 @@ async function main() {
         dateClass = classifyPostingDate(job, cutoff);
       }
       if (dateClass === 'stale') continue;
-      if (dateClass === 'undated' && !opts.includeUndated) { droppedNoDate++; continue; }
+      if (dateClass === 'undated' && !opts.includeUndated) { droppedNoDate++; count('droppedNoDate'); continue; }
       if (!titleFilter(job.title, companySlug)) continue;
       // job.url is passed so the location filter can fall back to the URL's own
       // location segment when the provider reports a rolled-up "N Locations" string;
       // job.title so a title-stated remote role survives a city-only location.
       if (!locationFilter(job.location, job.url, job.title, job)) continue;
-      if (!contentFilter(job.description, matchedTitleKeywords(job.title, fullTitleFilterConfig))) { droppedContent++; continue; }
-      if (!employmentTypeGate.keeps(job)) continue;
+      if (!contentFilter(job.description, matchedTitleKeywords(job.title, fullTitleFilterConfig))) { droppedContent++; count('droppedContent'); continue; }
+      if (!employmentTypeGate.keeps(job)) {
+        count('droppedEmploymentType');
+        if (!normalizeEmploymentType(job.employmentType)) count('droppedEmploymentTypeUnknown');
+        continue;
+      }
       const dedupToken = dedupTokenFor(job, provider);
       if (seenUrls.has(dedupToken)) continue;
       seenUrls.add(dedupToken); // intra-scan dedup
@@ -2536,10 +2587,39 @@ async function main() {
     const emptyBoards = source.skipEmptyBoards ? loadEmptyBoards(EMPTY_BOARDS_PATH) : null;
     let emptyBoardsSkipped = 0;
     let consecutive429 = 0;
+    // Local indices of the boards in the current run of 429s, and what each
+    // board added to the counts; see rateLimitRewind().
+    const rateLimitStreak = new Set();
+    const boardTallies = new Map();
+    // Undo for every board-store write of this pass, oldest first: the board's
+    // local index, the restorer, and the store it writes.
+    const boardUndos = [];
+    let rewound = false;
+    const endRateLimitStreak = () => {
+      consecutive429 = 0;
+      // Once the breaker has tripped, the streak is what the rewind needs: a
+      // board still in flight that succeeds must not erase it.
+      if (!resolverOutage) rateLimitStreak.clear();
+    };
     let stopReason = 'dns';
+    // The rewind a tripped breaker still owes. It is applied once the boards in
+    // flight return, so a stop or a periodic write before then works it out
+    // here and writes the rewound state without touching the live one.
+    const pendingRewind = () => (!rewound && resolverOutage && stopReason === 'rate-limit'
+      ? rateLimitRewind({ streak: rateLimitStreak, tallies: boardTallies, resumeAt: lastResumeAt })
+      : null);
+    const asParked = (rows) => {
+      const rewind = pendingRewind();
+      if (!rewind) return rows;
+      const copy = new Map(rows);
+      for (const [index, restore, store] of [...boardUndos].reverse()) {
+        if (index >= rewind.resumeAt && store === rows) restore(copy);
+      }
+      return copy;
+    };
     flushBoardStores = () => {
-      saveDeadBoardsBestEffort(deadBoards);
-      if (emptyBoards) saveEmptyBoardsBestEffort(emptyBoards);
+      saveDeadBoardsBestEffort(asParked(deadBoards));
+      if (emptyBoards) saveEmptyBoardsBestEffort(asParked(emptyBoards));
     };
     let consecutiveResolverFailures = 0;
     let resolverOutage = false;
@@ -2565,20 +2645,26 @@ async function main() {
     const deferred = restored.deferred;
     const pendingRetries = restored.pendingRetries;
     let checkpointPhase = 'sweep';
-    liveCounters = () => stoppedScanCounts({
-      phase: checkpointPhase,
-      totalCompaniesScanned,
-      totalErrors,
-      totalRateLimitedBoards,
-      entries: entries.length,
-      lastDone,
-      deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped,
-      errors,
-      rateLimitedBoards,
-    });
+    liveCounters = () => {
+      const rewind = pendingRewind();
+      const back = (key) => rewind?.replayed[key] || 0;
+      const counts = stoppedScanCounts({
+        phase: checkpointPhase,
+        totalCompaniesScanned,
+        totalErrors,
+        totalRateLimitedBoards,
+        entries: entries.length,
+        lastDone: rewind ? Math.min(lastDone, rewind.resumeAt) : lastDone,
+        deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped - back('deadSkipped') - back('emptySkipped'),
+        errors: errors - back('errors'),
+        rateLimitedBoards: rateLimitedBoards - back('rateLimited'),
+      });
+      return { ...counts, replayed: rewind?.replayed || {} };
+    };
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
       const live = liveCounters();
+      const rewind = pendingRewind();
       const counters = checkpointPhase === 'folded'
         ? snapshotCounters()
         : {
@@ -2588,23 +2674,40 @@ async function main() {
             totalErrors: live.totalErrors,
             totalRateLimitedBoards: live.totalRateLimitedBoards || 0,
           };
+      // The other counts are named as their tallies are.
+      for (const [key, n] of Object.entries(rewind?.replayed || {})) {
+        if (key in counters) counters[key] -= n;
+      }
+      if (rewind) counters.totalRetiredBoardsSkipped -= rewind.replayed.deadSkipped || 0;
+      const offset = rewind ? rewind.resumeAt : lastResumeAt;
       return writeCheckpoint({
         ...checkpointBase(),
         ...(partialSave ? { partialSave } : {}),
-        current: { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
+        current: { name, resumeAt: startAt + offset, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
         counters,
       });
     };
     await parallelEach(entries, source.concurrency ?? CONCURRENCY, async (entry, idx) => {
       const deadBoard = boardKey(entry);
+      // Only a source that can park is ever rewound, so only it keeps tallies.
+      const tally = {};
+      if (source.stopOn429) boardTallies.set(idx, tally);
+      const count = (key, n = 1) => { tally[key] = (tally[key] || 0) + n; };
       if (shouldSkipDeadBoard(deadBoards, name, deadBoard)) {
         deadBoardsSkipped++;
+        count('deadSkipped');
         return;
       }
       if (emptyBoards && shouldSkipEmptyBoard(emptyBoards, name, deadBoard)) {
         emptyBoardsSkipped++;
+        count('emptySkipped');
         return;
       }
+      // Taken right before each write, not before the fetch: a board listed
+      // twice may be recorded by the other copy while this one is in flight.
+      const undoDeadBoard = () => {
+        if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
+      };
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2616,17 +2719,26 @@ async function main() {
           if (typeof source.provider.fetchListing === 'function') {
             const listing = await source.provider.fetchListing(entry, sourceCtx);
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
-              if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
+              if (!opts.includeUndated) {
+                const undated = undatedInListing(listing, cutoff);
+                droppedNoDate += undated;
+                count('droppedNoDate', undated);
+              }
+              undoDeadBoard();
               recordBoardResult(deadBoards, name, deadBoard, 200);
-              consecutive429 = 0;
+              endRateLimitStreak();
               consecutiveResolverFailures = 0;
               return;
             }
           }
           const jobs = await source.provider.fetch(entry, sourceCtx);
+          undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
-          if (emptyBoards) recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
-          consecutive429 = 0;
+          if (emptyBoards) {
+            if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard), emptyBoards]);
+            recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
+          }
+          endRateLimitStreak();
           consecutiveResolverFailures = 0;
           // Queued BEFORE the gate, deliberately: a board the gate cannot yet
           // judge has to stay in the retry list, and the gate below is what
@@ -2647,6 +2759,8 @@ async function main() {
           if (decision === 'gate') {
             domainGatedBoards++;
             domainGatedPostings += jobs.length;
+            count('domainGatedBoards');
+            count('domainGatedPostings', jobs.length);
             if (opts.verbose) console.error(`  ⊘ ${name}/${entry.name}: no domain-bearing posting — board skipped`);
             return;
           }
@@ -2661,26 +2775,38 @@ async function main() {
           }
           if (jobs.icimsTruncated) {
             cappedBoards++;
+            count('cappedBoards');
             if (opts.verbose) console.error(`  ⚠ ${name}/${entry.name}: hit the page cap — later postings not scanned`);
           }
-          if (jobs.workdayNoDateSkip) { noDateSkipCompanies++; noDateSkipJobs += jobs.length; }
-          await processJobs(jobs, name, source.provider, entry.name);
+          if (jobs.workdayNoDateSkip) {
+            noDateSkipCompanies++;
+            noDateSkipJobs += jobs.length;
+            count('noDateSkipCompanies');
+            count('noDateSkipJobs', jobs.length);
+          }
+          await processJobs(jobs, name, source.provider, entry.name, undefined, count);
         });
       } catch (err) {
         // Mostly defunct boards in the public dataset — expected noise, so the
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
-        if (isRateLimitedBoardError(err)) rateLimitedBoards++;
+        count('errors');
+        if (isRateLimitedBoardError(err)) {
+          rateLimitedBoards++;
+          count('rateLimited');
+        }
+        undoDeadBoard();
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
+            rateLimitStreak.add(idx);
             if (++consecutive429 >= SUSTAINED_429_LIMIT && !resolverOutage) {
               resolverOutage = true;
               stopReason = 'rate-limit';
               resolverOutageCompany = entry.name;
             }
           } else {
-            consecutive429 = 0;
+            endRateLimitStreak();
           }
         }
         // A dead board and a dead resolver look identical one at a time; only
@@ -2712,6 +2838,35 @@ async function main() {
         writeStopCheckpoint();
       }
     }, () => resolverOutage);
+    // A source parked for a throttle resumes from the first board of the 429
+    // streak, not past it; see rateLimitRewind().
+    if (resolverOutage && stopReason === 'rate-limit') {
+      const { resumeAt, replayed } = rateLimitRewind({
+        streak: rateLimitStreak,
+        tallies: boardTallies,
+        resumeAt: lastResumeAt,
+      });
+      const back = (key) => replayed[key] || 0;
+      errors -= back('errors');
+      rateLimitedBoards -= back('rateLimited');
+      deadBoardsSkipped -= back('deadSkipped');
+      emptyBoardsSkipped -= back('emptySkipped');
+      droppedNoDate -= back('droppedNoDate');
+      droppedContent -= back('droppedContent');
+      employmentTypeGate.dropped -= back('droppedEmploymentType');
+      employmentTypeGate.droppedUnknown -= back('droppedEmploymentTypeUnknown');
+      domainGatedBoards -= back('domainGatedBoards');
+      domainGatedPostings -= back('domainGatedPostings');
+      cappedBoards -= back('cappedBoards');
+      noDateSkipCompanies -= back('noDateSkipCompanies');
+      noDateSkipJobs -= back('noDateSkipJobs');
+      // Newest first: a board listed twice has two records, and the older one
+      // holds the row from before this pass, so it has to run last.
+      for (const [index, restore] of boardUndos.reverse()) if (index >= resumeAt) restore();
+      rewound = true;
+      lastResumeAt = resumeAt;
+      lastDone = Math.min(lastDone, resumeAt);
+    }
     // parallelEach reports a completed callback even when a retired board was
     // skipped, so remove those entries from the live scan total after the
     // source pass. The retired count remains visible separately.
@@ -3020,6 +3175,10 @@ async function main() {
       domainGatedBoards,
       domainGatedPostings,
       dnsPacing: { delayed: pacing.delayed, waitedMs: Math.round(pacing.waitedMs) },
+      // portals.yml settings this sweep ignored because it does not read them
+      // while another scan path does (#8786). Absent when nothing is ignored,
+      // so a payload for a plain portals.yml stays what it was.
+      ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
       saved,
       offers: offers.map(o => ({
         company: o.company,

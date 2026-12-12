@@ -82,6 +82,7 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanHistoryLine, forEachScanHistoryTextLine, parseScanHistoryLine, parsedScanHistory, scanHistoryCell, scanHistoryRawCell } from './lib/scan-history-columns.mjs';
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
@@ -1518,6 +1519,10 @@ function visaRefusalPhrases() {
     ),
     // "you must be able to work without requiring visa sponsorship"
     ...cross(['without requiring', 'without needing', 'without the need for'], anySponsorship),
+    // "Ability to legally work in the US without need for Visa Sponsorship".
+    // Only as a US work requirement: "we welcome candidates who can work
+    // without need for sponsorship" can sit in a posting that sponsors.
+    ...cross(['work in the us without need for', 'work in the united states without need for'], anySponsorship),
     // "You must be work authorized in the United States without the need for
     // new visa sponsorship". Only in this measured framing, because "we
     // welcome candidates who can work without the need for new visa
@@ -1550,6 +1555,12 @@ function visaRefusalPhrases() {
     'not currently sponsor',
     'not currently able to sponsor',
     'not in a position to sponsor',
+    // "WSI will not now or in the future commence an immigration case or
+    // "sponsor" an individual for this position (for example, H-1B ...)".
+    // The quotes split "not sponsor", and the H-1B example is a positive, so
+    // strict mode kept every one of these postings.
+    'not commence an immigration case',
+    'not now or in the future commence an immigration case',
   ];
 }
 
@@ -5416,6 +5427,10 @@ async function main() {
     console.error('Example: node scan.mjs --dry-run --json');
     process.exit(1);
   }
+  // A setting another scan path reads and this one does not would otherwise
+  // vanish without a word (#8786): the run reports success having ignored it.
+  const ignoredScanSettings = ignoredSettings(config, 'scan.mjs');
+  warnIgnoredSettings(ignoredScanSettings, 'scan.mjs');
   const companies = Array.isArray(config.tracked_companies) ? config.tracked_companies : [];
   const boards = Array.isArray(config.job_boards) ? config.job_boards : [];
   const titleFilter = buildTitleFilter(config.title_filter);
@@ -6937,6 +6952,10 @@ async function main() {
       // tell a short read from a complete one without parsing stdout.
       partial: [...partialTargets].map(([company, { source: _source, ...t }]) => ({ company, ...t })),
       ...(queryScoped.length ? { query_scoped: queryScoped } : {}),
+      // portals.yml settings this run ignored because scan.mjs does not read
+      // them while another scan path does (#8786), so automation can tell two
+      // runs of the same portals.yml apart instead of guessing.
+      ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }

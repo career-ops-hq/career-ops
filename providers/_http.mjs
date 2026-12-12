@@ -408,7 +408,7 @@ function resolveMaxBytes(value) {
  * @param {{truncate?: boolean, charset?: string}} [opts]
  * @returns {Promise<string>} The body, decoded as UTF-8 unless `charset` names another encoding.
  */
-async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
+export async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
   const decoder = charset ? new TextDecoder(charset) : null;
   const declared = Number(res.headers.get('content-length'));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
@@ -822,6 +822,24 @@ export function isRefusedRedirectError(err) {
   return err?.status === undefined
     && err instanceof TypeError
     && err?.cause?.message === REDIRECT_REFUSAL_CAUSE_MESSAGE;
+}
+
+/**
+ * Print a provider's informational line: a note about one board that is not a
+ * failure and asks nothing of the user (Workday resolving multi-location
+ * placeholders, Greenhouse falling back to its plain list). The caller decides
+ * whether it is wanted: a context with an `info` function gets the line, and
+ * scan-ats-full.mjs passes one that prints only under --verbose, because a full
+ * directory sweep produced thousands of these lines (#8848). With no `info`, the
+ * line goes to stderr as before.
+ *
+ * @param {{ info?: (message: string) => void } | null | undefined} ctx
+ * @param {string} message
+ * @returns {void}
+ */
+export function providerInfo(ctx, message) {
+  if (typeof ctx?.info === 'function') ctx.info(message);
+  else console.error(message);
 }
 
 /**

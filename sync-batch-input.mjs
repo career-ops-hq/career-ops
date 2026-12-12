@@ -14,6 +14,8 @@
  * it to batch/batch-input.tsv in the format the batch runner expects:
  *   id<tab>url<tab>source<tab>notes
  * Each new row is assigned the next unused numeric id (source is "pipeline").
+ * A row's compensation cell (the 5th, which scan.mjs fills from a provider's
+ * structured salary) goes into notes as `ats_comp=<cell>` (#3391).
  *
  * Deduplicates against existing batch-input.tsv entries and batch-state.tsv
  * (already-processed URLs). Before ids are assigned it also drops an aggregator
@@ -149,6 +151,19 @@ export function isSafePublicHttpUrl(raw) {
 }
 
 /**
+/**
+ * The compensation (positional 5th cell, after location) that scan.mjs writes
+ * from a provider's structured salary, such as `120000-160000 USD`. '' when
+ * the row has none or the cell holds no figure.
+ * @param {{cells: string[]}} entry - A pipelineEntries / parsePipelineEntry entry.
+ * @returns {string}
+ */
+export function entryCompensation(entry) {
+  const comp = entry.cells[4] ?? '';
+  return !isLabeledCell(comp) && /\d/.test(comp) ? comp : '';
+}
+
+/**
  * Build the batch `notes` field from labeled segments.
  * @param {{note?: string, trust?: string, yrs?: string, rank?: string, posted?: string}} labels - Label dictionary from extractLabels.
  * @returns {string}
@@ -178,11 +193,14 @@ export function parsePending(text, { includeUnsafe = false } = {}) {
     if (!includeUnsafe && !isSafePublicHttpUrl(raw)) continue;
     let url;
     try { url = new URL(raw).href; } catch { continue; }
+    // The ATS salary rides in the notes as `ats_comp=<cell>`; batch-runner.sh
+    // writes it into the report when the posting text states no pay.
+    const comp = entryCompensation(entry);
     out.push({
       url,
       company: isLabeledCell(company) ? '' : company,
       title: isLabeledCell(title) ? '' : title,
-      notes: buildNotes(entryLabels(entry)),
+      notes: [buildNotes(entryLabels(entry)), comp && `ats_comp=${comp}`].filter(Boolean).join(' | '),
     });
   }
   return out;

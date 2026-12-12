@@ -37,7 +37,7 @@
  * Issue #2129 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, mkdtempSync, writeFileSync, rmSync, statSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -726,9 +726,17 @@ if (isMainModule(import.meta.url)) {
   // Same rule as rejection-latency (#7840) and process-quality (#7781).
   // Checked here, beside the empty-value guard, so `--self-test --dir <missing>`
   // names the folder instead of running the fixtures and exiting 0 (#8104).
-  if (dirValue && !existsSync(dirValue)) {
-    console.error(`  --dir not found: ${dirValue}`);
-    process.exit(1);
+  if (dirValue) {
+    try {
+      const info = statSync(dirValue, { throwIfNoEntry: false });
+      if (!info?.isDirectory()) {
+        console.error(info ? `  --dir is not a directory: ${dirValue}` : `  --dir not found: ${dirValue}`);
+        process.exit(1);
+      }
+    } catch (err) {
+      console.error(`  Cannot access --dir ${dirValue} (${err.code || err.message}).`);
+      process.exit(1);
+    }
   }
 
   if (args.includes('--self-test')) {

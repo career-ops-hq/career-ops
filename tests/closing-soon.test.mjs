@@ -358,3 +358,18 @@ test('htmlToText: script/style end only at a real closing tag', () => {
   // No real closer: the block is not silently swallowed to the end.
   assert.match(t('<script>never closed </scripture> closes 2026-10-20'), /2026-10-20/);
 });
+
+test('CLI reports a tracker directory as an input error without a stack trace', () => {
+  const box = sandbox();
+  try {
+    const path = join(box.dataRoot, 'data');
+    const result = run(['--tracker', path], box);
+    assert.equal(result.status, 2, describeSpawn(result));
+    assert.match(result.stderr, /Cannot read tracker/);
+    assert.ok(result.stderr.includes(path));
+    assert.doesNotMatch(result.stderr, /\n\s+at /);
+    assert.equal(result.stdout, '');
+  } finally {
+    cleanup(box);
+  }
+});
