@@ -184,6 +184,14 @@ test('the byte structure catches what Poppler repairs silently', () => {
   const head = '%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
   const xrefStream = `${head}3 0 obj\n<< /Type/XRef /Size 4 /W [1 2 1] /Root 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref\n${head.length}\n%%EOF\n`;
   assert.deepEqual(checkPdfStructure(Buffer.from(xrefStream, 'latin1')), []);
+  // A comment is whitespace, so it may sit between /Type and /XRef.
+  const commented = (between) => Buffer.from(xrefStream.replace('/Type/XRef', `/Type${between}/XRef`), 'latin1');
+  assert.deepEqual(checkPdfStructure(commented(' %c\n')), []);
+  assert.deepEqual(checkPdfStructure(commented('% one 100%\r\n  % two\r')), []);
+  assert.match(checkPdfStructure(commented(' %c /XRef')).join('\n'), /startxref points to byte/, 'a /XRef inside the comment does not count');
+  const started = performance.now();
+  assert.match(checkPdfStructure(commented(`%${'%'.repeat(16 * 1024)}`)).join('\n'), /startxref points to byte/);
+  assert.ok(performance.now() - started < 1000, 'a long run of % stays linear');
 });
 
 test('verification modes: auto by default, exact values only', () => {
