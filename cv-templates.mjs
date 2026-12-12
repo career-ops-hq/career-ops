@@ -1221,7 +1221,9 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
   // A file on this machine, as opposed to a remote, data: or same-document URL.
   const isLocal = (u, { sameDocFragment = false } = {}) => {
     const v = normalizeUrl(u);
-    if (v === '' || v.startsWith('{{')) return false;
+    // A value that is one placeholder is the user's own URL. A placeholder with
+    // a file name after it ({{NAME}}.png) resolves to a file beside the template.
+    if (v === '' || /^\{\{[A-Za-z0-9_]+\}\}$/.test(v)) return false;
     // `#id` is the page itself unless a <base> sends it to a file. In CSS url()
     // it is always a reference inside the page, as isRemote reads it.
     if (v.startsWith('#') && (sameDocFragment || base.href === DOCUMENT_URL)) return false;
