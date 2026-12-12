@@ -2,6 +2,7 @@ const FIELD_KEYS = {
   date: "Date",
   fecha: "Date",
   url: "URL",
+  "apply url": "Apply URL",
   archetype: "Archetype",
   arquetipo: "Archetype",
   score: "Score",

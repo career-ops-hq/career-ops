@@ -156,6 +156,7 @@ test("the six analytics routes launch with process.execPath and windowsHide", as
 // core script, so it is driven for the launch shape alone.
 const DRIVEN_ROUTES = [
   "answers",
+  "apply/resolve",
   "company-history",
   "doctor",
   "followups",
@@ -196,6 +197,27 @@ test("answers saves through the section writer with process.execPath and windows
   assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
   assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
   assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
+});
+
+test("apply/resolve runs linkedin-apply from the code root with process.execPath and windowsHide", async () => {
+  standIn("linkedin-apply", 'console.log(JSON.stringify({ status: "resolved", applyUrl: "https://jobs.example.com/apply" }));');
+  mkdirSync(join(dataRoot, "reports"), { recursive: true });
+  writeFileSync(
+    join(dataRoot, "reports", "2-acme.md"),
+    "# Acme - Engineer\n**URL:** https://www.linkedin.com/jobs/view/123456/\n",
+  );
+  const { POST } = await route("apply/resolve");
+  const req = new Request("http://localhost/api/apply/resolve", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ n: "2" }),
+  });
+  const { body, launches: made } = await call(POST, req);
+  assert.equal(body.status, "resolved", JSON.stringify(body));
+  assert.equal(made.length, 1, "apply/resolve: one launch");
+  assert.equal(made[0].file, process.execPath, "apply/resolve: launched with process.execPath");
+  assert.equal(made[0].script, join(codeRoot, "linkedin-apply.mjs"), "apply/resolve: ran linkedin-apply from codeRoot");
+  assert.equal(made[0].options?.windowsHide, true, "apply/resolve: launched with windowsHide");
 });
 
 test("census: the routes driven above are every route that calls execFile", () => {

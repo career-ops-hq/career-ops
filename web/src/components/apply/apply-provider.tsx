@@ -32,15 +32,17 @@ type ApplyCtx = {
   issues: ApplyIssue[];
   driveSteps: DriveStep[];
   error: string;
+  notice: string;
   /** Set when the posting is Workday, iCIMS, or UKG. Drive and prefill do not run. */
   blockedAts: { message: string; postingUrl: string; checklistHref: string } | null;
   /** True when a tailored CV file was resolved for this application. */
   cvAttached: boolean;
-  open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => Promise<void>;
+  open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string; notice?: string }) => Promise<void>;
   prefill: () => Promise<void>;
   setAnswer: (idOrLabel: string, value: string) => void;
   fill: () => Promise<void>;
   agentFill: () => Promise<void>;
+  clearNotice: () => void;
   reset: () => void;
 };
 
@@ -82,6 +84,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const [issues, setIssues] = useState<ApplyIssue[]>([]);
   const [driveSteps, setDriveSteps] = useState<DriveStep[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [blockedAts, setBlockedAts] = useState<ApplyCtx["blockedAts"]>(null);
   const [cvAttached, setCvAttached] = useState(false);
   const t = useT();
@@ -197,7 +200,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const open = useCallback(async (u: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => {
+  const open = useCallback(async (u: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string; notice?: string }) => {
     const gen = ++generation.current;
     dropFill();
     // Opening a second form abandons the first one's browser exactly the way
@@ -206,6 +209,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     sessionId.current = null;
     setStatus("opening");
     setError("");
+    setNotice(opts?.notice ?? "");
     setFields([]);
     setAnswers({});
     editedRef.current = new Set();
@@ -491,11 +495,14 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setBlockedAts(null);
     setCvAttached(false);
     setError("");
+    setNotice("");
   }, []);
 
+  const clearNotice = useCallback(() => setNotice(""), []);
+
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, notice, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, clearNotice, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, notice, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, clearNotice, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
