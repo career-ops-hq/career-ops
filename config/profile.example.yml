@@ -525,3 +525,37 @@ cover_letter:
 #     cross_role_bucket: "all_EM_roles"
 #     applied_to: ["Senior Software Engineer"]
 #     last_apply_date: "2026-01-01"
+
+# ── Scoring weights and rules for rescore.mjs ──────────────────────────────
+#
+# build-features.mjs, rescore.mjs and shortlist.mjs read these.
+# Every key is optional. Weights are score points added to `base_start`; the
+# total is clamped to 0-5. An omitted weight keeps the built-in value: 2.5 for
+# `base_start`, 4.0 for `apply_bar`, the `comp` row shown, and 0 for the rest.
+# Rules are case-insensitive regular expressions; an omitted rule matches nothing.
+#
+# scoring:
+#   base_start: 2.5          # neutral midpoint before any evidence
+#   apply_bar: 4.0           # score at or above which a role is PURSUE
+#   preferred_employer: 0.3  # bonus when rules.preferred_employer matches
+#   docked_role: -0.3        # dock when rules.docked_role matches the title
+#   archetype: { strong: 1.0, qualified: 0.3, excluded: -1.0, none: -0.5 }
+#   seniority: { senior_or_lead: 0.3, below_floor_grind: -0.5, unknown: 0.0 }
+#   comp: { above_target: 0.2, meets_floor: 0.0, below_floor: -0.5, unknown: -0.1, no_target: 0.0 }
+#   company_type: { startup: 0.2, agency: -0.2 }   # the types your rules name
+#   ic_vs_mgmt: { ic_technical: 0.2, ic: 0.0, mixed: 0.0, management: 0.0, unknown: 0.0 }
+#   rules:
+#     archetype_target: 'Platform|Data Engineering'   # archetypes you want
+#     archetype_excluded: 'excluded|off-archetype'    # wins over the target
+#     archetype_weak: 'partial|stretch'               # target, but only "qualified"
+#     senior_title: '\b(Staff|Principal|Lead)\b'
+#     below_floor_title: '\b(Junior|Intern)\b'
+#     below_floor_signal: 'below.*floor'              # tested against the report's hard stops
+#     ic_technical_title: '\b(Engineer|Architect)\b'
+#     preferred_employer: '\bExample Co\b'
+#     docked_role: 'on-call operations'
+#     company_type:                                   # first match wins, else "other"
+#       - { type: agency, match: 'staffing|recruit' }
+#       - { type: startup, match: '\blabs\b' }
+#     excluded_role:                                  # company AND (role OR archetype) scores 0
+#       - { company: 'Example Co', role: 'current team name', archetype: 'internal lateral' }
