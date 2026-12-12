@@ -38,8 +38,15 @@ try {
 
     // Real child: a node --test that outlives the run() timeout.
     const slow = join(tmp, 'slow.test.mjs');
-    writeFileSync(slow, "import { test } from 'node:test';\ntest('sleeps', async () => { await new Promise((r) => setTimeout(r, 5000)); });\n");
-    const out = run(NODE, ['--test', slow], { timeout: 1000 });
+    // Dynamic imports in the fixtures: a raw static node:test import anywhere in
+    // this file makes test-all.mjs dispatch it under `node --test`, whose runner
+    // counts the suite as passed whatever fail() says here.
+    writeFileSync(slow, "const { test } = await import('node:test');\ntest('sleeps', async () => { await new Promise((r) => setTimeout(r, 5000)); });\n");
+    // An inherited NODE_TEST_CONTEXT (this file run under an outer `node --test`)
+    // makes the child report upward and return at once instead of timing out.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const out = run(NODE, ['--test', slow], { timeout: 1000, env });
     const f = lastRunFailure();
     // Only the code is portable here: POSIX gives status 1 / no signal, Windows
     // gives status null / SIGTERM. The pure cases above cover both records.
@@ -54,15 +61,16 @@ try {
 
     // Real child: fails in time, keeps its exit status.
     const bad = join(tmp, 'bad.test.mjs');
-    writeFileSync(bad, "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('fails', () => { assert.equal(1, 2); });\n");
-    const out2 = run(NODE, ['--test', bad], { timeout: 20000 });
+    writeFileSync(bad, "const { test } = await import('node:test');\nconst { default: assert } = await import('node:assert');\ntest('fails', () => { assert.equal(1, 2); });\n");
+    const out2 = run(NODE, ['--test', bad], { timeout: 20000, env });
     const said2 = describeRunEnd(lastRunFailure(), 20000);
     if (out2 === null && said2 === 'exit 1') pass('an in-time failing child keeps "exit 1"');
     else fail(`an in-time failing child read "${said2}", wanted "exit 1"`);
   }
 
   // Structural: the batch site must describe its end with the helper, and the
-  // run() timeout and the message must share one budget const declared as 180000.
+  // run() timeout and the message must share one budget const, scaled by the
+  // discovered file count with 180000 as the floor (#8375).
   const src = readFileSync(join(ROOT, 'test-all.mjs'), 'utf8');
   const lines = src.split('\n');
   const runLine = lines.find((l) => l.includes("'--experimental-strip-types'") && l.includes('webUnits'));
@@ -72,9 +80,9 @@ try {
   const howVar = howLine && howLine.match(/^\s*const\s+(\w+)\s*=/);
   if (howLine && howVar && site && site.includes('${' + howVar[1] + '}')) pass('the web-unit batch failure line reports describeRunEnd()');
   else fail('the web-unit batch failure line must report describeRunEnd(lastRunFailure(), budget)');
-  const decl = m && src.match(new RegExp(`const\\s+${m[1]}\\s*=\\s*180000\\b`));
-  if (m && decl && howLine && howLine.includes(m[1])) pass('the web-unit batch timeout and its message share one 180000 budget const');
-  else fail('the web-unit batch run() timeout and message must share one const declared as 180000');
+  const decl = m && src.match(new RegExp(`const\\s+${m[1]}\\s*=\\s*Math\\.max\\(\\s*180_?000\\s*,\\s*webUnits\\.length\\s*\\*`));
+  if (m && decl && howLine && howLine.includes(m[1])) pass('the web-unit batch timeout and its message share one budget const, 180 s floor scaled by file count');
+  else fail('the web-unit batch run() timeout and message must share one const declared as Math.max(180_000, webUnits.length * …)');
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

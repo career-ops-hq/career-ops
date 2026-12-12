@@ -159,16 +159,24 @@ const OK_CHILD = 'console.log("OK");';
     `const { test } = await import('node:test');\ntest('sleeps past the timeout', async () => { await new Promise((r) => setTimeout(r, 20_000)); });\n`,
   );
   try {
-    const out = run(NODE, ['--test', fixture], { timeout: 2000 });
+    // Under an outer `node --test`, an inherited NODE_TEST_CONTEXT makes the
+    // child report to that runner and return at once, so the timeout never fires.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const out = run(NODE, ['--test', fixture], { timeout: 2000, env });
     if (out !== null) fail(`a node --test child that outlives its timeout must fail, got ${JSON.stringify(out)}`);
     else pass('a node --test child that outlives its timeout fails');
     const f = lastRunFailure() ?? {};
     if (f.code === 'ETIMEDOUT') pass("the timed-out child's record carries code 'ETIMEDOUT'");
     else fail(`the timed-out child's record must carry code 'ETIMEDOUT', got ${JSON.stringify(f.code)}`);
-    if (f.signal === null) pass('the timed-out child has no signal for the message to read');
-    else fail(`the timed-out child must have signal null, got ${JSON.stringify(f.signal)}`);
-    if (f.status === 1) pass('the timed-out child exits 1, like an assertion failure');
-    else fail(`the timed-out child must exit 1, got ${JSON.stringify(f.status)}`);
+    // Windows has no SIGTERM handler to run: the kill is TerminateProcess, and
+    // Node reports it as signal 'SIGTERM' with a null status. Only POSIX shows
+    // the exit-1 record the old signal read missed; ETIMEDOUT above holds on both.
+    const [wantSignal, wantStatus] = process.platform === 'win32' ? ['SIGTERM', null] : [null, 1];
+    if (f.signal === wantSignal) pass(`the timed-out child has signal ${wantSignal} on ${process.platform}`);
+    else fail(`the timed-out child must have signal ${wantSignal} on ${process.platform}, got ${JSON.stringify(f.signal)}`);
+    if (f.status === wantStatus) pass(`the timed-out child has exit status ${wantStatus} on ${process.platform}`);
+    else fail(`the timed-out child must have exit status ${wantStatus} on ${process.platform}, got ${JSON.stringify(f.status)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
