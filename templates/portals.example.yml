@@ -1054,6 +1054,13 @@ title_filter:
 # -- Search queries --
 # Each query triggers a WebSearch. Use site: to filter by portal.
 # The scanner extracts title, URL, and company from results.
+#
+# Optional: users on one host can share each query's search results, so one
+# run pays for all of them. Point every user at the same file; each user still
+# applies their own filters. Off unless set.
+# search_queries_cache:
+#   file: /shared/search-cache.json
+#   ttl_hours: 20
 
 search_queries:
   # -- Other professions (examples, disabled by default) --
