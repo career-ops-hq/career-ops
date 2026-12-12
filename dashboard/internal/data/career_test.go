@@ -1077,6 +1077,30 @@ func TestNormalizeStatusNegatedEvaluadoIsNotEvaluated(t *testing.T) {
 	}
 }
 
+// A date joined by a hyphen is the form normalize-statuses.mjs accepts
+// (`Contestada-2026-01-02`, tests/normalize-statuses-dated-cells.test.mjs), and
+// tracker cells carry it. Left whole, the cell reached the alias match as
+// "contestada-2026-01-02" and came back unknown, so the dashboard dropped it
+// from the responded and active counts.
+func TestNormalizeStatusHyphenJoinedDate(t *testing.T) {
+	cases := map[string]string{
+		"Contestada-2026-01-02":    "responded",
+		"Respondida-2026-01-02":    "responded",
+		"Evaluado-2026-01-02":      "evaluated",
+		"**Interview**-2026-01-02": "interview",
+		"Rechazado-2026-01-02":     "rejected",
+	}
+	for in, want := range cases {
+		if got := NormalizeStatus(in); got != want {
+			t.Fatalf("%q = %q, want %q", in, got, want)
+		}
+	}
+	// The negated form still reads as no state at all, as it does undated.
+	if got := NormalizeStatus("No evaluado-2026-05-01"); got == "evaluated" {
+		t.Fatalf("No evaluado-2026-05-01 = evaluated")
+	}
+}
+
 func TestNormalizeStatusDatedSpanishAliases(t *testing.T) {
 	cases := map[string]string{
 		"Contestada - 2026-05-01": "responded",
