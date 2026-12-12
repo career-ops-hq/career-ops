@@ -421,16 +421,19 @@ const TIME_OR_CONDITION_CLAUSE =
 const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
 const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
+// A line break right after a time or condition opener is that opener's own
+// sentence continuing: "applications are accepted until <br> the position has
+// been filled". Any other break still ends the clause, so a closure banner on a
+// line of its own is not swallowed by the line above it, whatever case that
+// line ends in (CodeRabbit on #8956).
+const CLAUSE_OPENER_AT_BREAK =
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)\n/giu;
+
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
-  // A line break inside a sentence is not a clause boundary: "accepted until
-  // <br> the position has been filled" continues in lower case, so the opener
-  // still governs the banner. A break before a new sentence - the chrome above
-  // a banner this guard exists for - starts in upper case and stays a boundary.
-  const clause = lines.slice(0, end).replace(/\n(?=\p{Ll})/gu, ' ');
-  if (TIME_OR_CONDITION_CLAUSE.test(clause)) return true;
-  const before = lines.slice(0, match.index).replace(/\n(?=\p{Ll})/gu, ' ');
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(before);
+  const join = (text) => text.replace(CLAUSE_OPENER_AT_BREAK, (opener) => opener.replace('\n', ' '));
+  if (TIME_OR_CONDITION_CLAUSE.test(join(lines.slice(0, end)))) return true;
+  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(join(lines.slice(0, match.index)));
 }
 
 // `lines` keeps its line breaks (normalizeForMatch with keepLineBreaks). The
