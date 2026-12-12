@@ -163,20 +163,25 @@ HALT:
    the labels used. No lines: nothing to do.
 2. Show the user the count and ask once: **apply these status label changes?** On a no,
    stop: the next run offers them again.
-3. On a yes, create each label named on stderr that does not exist yet. For each line
-   add the labels in `add`, then remove the ones in `remove`. A label to remove that the
-   thread does not have, or that does not exist, counts as removed.
+3. On a yes, run `node mailbox-status.mjs plan` again: the tracker may have changed
+   while the user decided. If it prints another `plan: <id>`, apply nothing and go back
+   to step 2 with what it printed. Else create each label named on stderr that does not
+   exist yet. For each line add the labels in `add`, then remove the ones in `remove`.
+   A label to remove that the thread does not have, or that does not exist, counts as
+   removed.
 4. `node mailbox-status.mjs done --plan <id> <thread> ...` with the threads whose changes
    all worked, and those Gmail says no longer exist. The rest are planned again next run.
 
 **With the user:**
 
-- **Move a label by hand:** it stays until that application's status changes.
+- **Move a label by hand:** it stays until that application's status changes; then
+  the plan takes it off with the old one.
 - **A thread with no application, or the wrong one:**
   `node mailbox-status.mjs link <thread id> <tracker #>`. The next plan labels it, and the
   link wins over what the mode matched.
 - **Turn it off:** set `enabled: false`. To take the labels off too, apply what
-  `node mailbox-status.mjs clear` prints and record it with `done`, as in steps 2 to 4.
+  `node mailbox-status.mjs clear` prints and record it with `done`, as in steps 2 to 4
+  (in step 3, run `clear` again instead of `plan`).
   `node mailbox.mjs undo` does not cover these labels.
 
 ## The reader

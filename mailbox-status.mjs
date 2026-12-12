@@ -117,28 +117,49 @@ export function planChanges({ apps, state, record, prefix }) {
     if (matches.length !== 1) continue;
     const status = normalizeStatus(matches[0].status);
     if (!Object.hasOwn(PLACE_FOR, status)) { unknown.add(matches[0].status); continue; }
-    const change = changeTo(thread, num, labelsFor(prefix, PLACE_FOR[status]), record.threads[thread]);
+    const change = changeTo(thread, num, labelsFor(prefix, PLACE_FOR[status]), record.threads[thread], prefix);
     if (change) changes.push(change);
   }
   return { changes, unknown: [...unknown] };
 }
 
-function changeTo(thread, app, target, known) {
+/** Every label this can set under `prefix`. */
+function allLabels(prefix) {
+  return [...new Set(PLACES.flatMap(p => labelsFor(prefix, p)))];
+}
+
+/**
+ * The change from what is known to be on a thread to `target`, or null. While the
+ * target is what was recorded, a label the user moved by hand stays. When it moves,
+ * every other label under the prefix comes off a thread labelled here before,
+ * wherever the user had moved it.
+ */
+function changeTo(thread, app, target, known, prefix) {
   const on = known?.labels ?? [];
   const unsure = known?.unsure ?? [];
+  if (!unsure.length && on.length === target.length && on.every(l => target.includes(l))) return null;
   const add = unsure.length ? target : target.filter(l => !on.includes(l));
-  const remove = [...new Set([...on, ...unsure])].filter(l => !target.includes(l));
-  return add.length || remove.length ? { thread, app, target, add, remove } : null;
+  // A thread labelled here before may carry any of them; a new one carries none of ours.
+  const remove = [...new Set([...on, ...unsure, ...(known ? allLabels(prefix) : [])])].filter(l => !target.includes(l));
+  return { thread, app, target, add, remove };
 }
 
 /** Changes that take every label set here off again. */
-export function clearChanges(record) {
-  return Object.entries(record.threads).map(([id, t]) => changeTo(id, t.app, [], t)).filter(Boolean);
+export function clearChanges(record, prefix = DEFAULT_PREFIX) {
+  return Object.entries(record.threads).map(([id, t]) => changeTo(id, t.app, [], t, prefix)).filter(Boolean);
 }
 
+/**
+ * A plan is named by the targets it moves threads to, not by its lines: asked again
+ * before anything changed, `plan` prints the same id, so the agent can check that the
+ * plan it is about to apply is still the current one.
+ */
 function planId(changes) {
-  return createHash('sha256').update(JSON.stringify(changes)).digest('hex').slice(0, 12);
+  return createHash('sha256').update(JSON.stringify(changes.map(c => [c.thread, c.target]))).digest('hex').slice(0, 12);
 }
+
+/** How many replaced plans `done` still recognises (see noteDone). */
+const EARLIER = 10;
 
 /** Keep a printed plan until `done`, and mark its labels unsure: the agent may apply them from now on. */
 export function notePlan(record, changes) {
@@ -147,22 +168,53 @@ export function notePlan(record, changes) {
     const known = threads[c.thread] ?? { labels: [] };
     threads[c.thread] = { ...known, app: c.app, unsure: [...new Set([...(known.unsure ?? []), ...c.add, ...c.remove])] };
   }
-  return { version: 1, threads, plan: { id: planId(changes), targets: Object.fromEntries(changes.map(c => [c.thread, c.target])) } };
+  const id = planId(changes);
+  // A replaced plan may still be applied by a session that approved it: remember
+  // which threads it named, so its `done` marks them for the next plan.
+  let earlier = { ...record.earlier };
+  const old = record.plan;
+  if (old && old.id !== id && Object.keys(old.targets).length) {
+    delete earlier[old.id];
+    earlier[old.id] = Object.keys(old.targets);
+    earlier = Object.fromEntries(Object.entries(earlier).slice(-EARLIER));
+  }
+  return {
+    version: 1, threads, plan: { id, targets: Object.fromEntries(changes.map(c => [c.thread, c.target])) },
+    ...(Object.keys(earlier).length && { earlier }),
+  };
 }
 
-/** Record the threads whose changes were all applied. The others stay unsure, so `plan` prints them again. */
-export function noteDone(record, id, done) {
-  if (record.plan?.id !== id) throw new Halt('that is not the last plan printed; run `plan` again and apply what it prints');
-  const stray = done.filter(t => !Object.hasOwn(record.plan.targets, t));
+/**
+ * Record the threads whose changes were all applied. The others stay unsure, so `plan`
+ * prints them again. For a plan that a newer one replaced, its changes landed after
+ * the record moved on: every label of those threads becomes unsure, and the next plan
+ * sets exactly the right ones. Returns the record and whether the plan was replaced.
+ */
+export function noteDone(record, id, done, prefix = DEFAULT_PREFIX) {
+  const replaced = record.plan?.id !== id;
+  const named = replaced ? record.earlier?.[id] : Object.keys(record.plan.targets);
+  if (!named) throw new Halt('that is not a plan printed here, or it is too old; run `plan` again and apply what it prints');
+  const stray = done.filter(t => !named.includes(t));
   if (stray.length) throw new Halt(`${stray.length} of these threads are not in plan ${id}; nothing was recorded`);
   const threads = { ...record.threads };
+  if (replaced) {
+    for (const t of new Set(done)) {
+      if (!threads[t]) continue;
+      const known = threads[t];
+      threads[t] = { ...known, unsure: [...new Set([...(known.unsure ?? []), ...known.labels, ...allLabels(prefix)])] };
+    }
+    const rest = named.filter(t => !done.includes(t));
+    const { [id]: _, ...earlier } = record.earlier;
+    if (rest.length) earlier[id] = rest;
+    return { record: { ...record, threads, ...(Object.keys(earlier).length ? { earlier } : { earlier: undefined }) }, replaced };
+  }
   const targets = { ...record.plan.targets };
   for (const t of new Set(done)) {
     const { unsure, ...known } = threads[t];
     threads[t] = { ...known, labels: targets[t] };
     delete targets[t];
   }
-  return { version: 1, threads, plan: { id, targets } };
+  return { record: { ...record, threads, plan: { id, targets } }, replaced };
 }
 
 /**
@@ -192,15 +244,17 @@ export function readRecord(file) {
   const names = v => Array.isArray(v) && v.every(l => typeof l === 'string');
   const threadOk = t => isObject(t) && Number.isInteger(t.app) && names(t.labels) && (t.unsure === undefined || names(t.unsure));
   const planOk = p => p === undefined || (isObject(p) && typeof p.id === 'string' && isObject(p.targets) && Object.values(p.targets).every(names));
-  if (!isObject(r) || r.version !== 1 || !isObject(r.threads) || !Object.values(r.threads).every(threadOk) || !planOk(r.plan)
+  const earlierOk = e => e === undefined || (isObject(e) && Object.values(e).every(names));
+  if (!isObject(r) || r.version !== 1 || !isObject(r.threads) || !Object.values(r.threads).every(threadOk) || !planOk(r.plan) || !earlierOk(r.earlier)
       || !Object.keys(r.plan?.targets ?? {}).every(id => Object.hasOwn(r.threads, id))) {
     throw new Halt('data/mailbox/status-labels.json is not a status label record');
   }
   return r;
 }
 
-function loadConfig(root) {
-  const file = getProfilePath(root);
+function loadConfig() {
+  // No argument: CAREER_OPS_PROFILE wins, then the data root's profile.
+  const file = getProfilePath();
   return readConfig(existsSync(file) ? loadYaml(readFileSync(file, 'utf8')) : null);
 }
 
@@ -221,7 +275,7 @@ function main([cmd, ...args]) {
   }
 
   const root = getCareerOpsRoot();
-  const config = loadConfig(root);
+  const config = loadConfig();
   if (!config.enabled && (cmd === 'plan' || cmd === 'link')) {
     console.error('status labels are off: set mailbox_status_labels.enabled: true in config/profile.yml to use them');
     return 0;
@@ -252,11 +306,12 @@ function main([cmd, ...args]) {
       print(record, changes);
       if (unknown.length) console.error(`left alone, not a status in templates/states.yml: ${unknown.map(s => JSON.stringify(s)).join(', ')}`);
     } else if (cmd === 'clear') {
-      print(record, clearChanges(record));
+      print(record, clearChanges(record, config.prefix));
     } else if (cmd === 'done') {
-      const next = noteDone(record, planned, operands);
+      const { record: next, replaced } = noteDone(record, planned, operands, config.prefix);
       save(next);
-      console.error(`recorded ${new Set(operands).size}, ${Object.keys(next.plan.targets).length} left for the next plan`);
+      if (replaced) console.error(`plan ${planned} was replaced by a newer one: the next plan sets the labels of these ${new Set(operands).size} threads again`);
+      else console.error(`recorded ${new Set(operands).size}, ${Object.keys(next.plan.targets).length} left for the next plan`);
     } else {
       const [thread, num] = operands;
       if (!ID.test(thread)) throw new Halt('link: the first value must be a Gmail thread id');

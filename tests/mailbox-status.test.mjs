@@ -130,13 +130,20 @@ test('a status change moves the thread, and only then', t => {
   // Moved by hand: the recorded status has not changed, so it is left alone.
   box.gmail.t7 = ['Applications/Offers'];
   assert.deepEqual(box.run('plan').ops, []);
-  box.gmail.t7 = ['Applications/Ongoing'];
+  // When the status changes, a label moved by hand comes off too.
   box.status({ 7: 'Rejected' });
   const p = box.sync();
-  assert.deepEqual(p.ops, [{ thread: 't7', add: ['Applications/Past', 'Applications/Past/Rejected'], remove: ['Applications/Ongoing'] }]);
+  assert.deepEqual(p.ops, [{
+    thread: 't7', add: ['Applications/Past', 'Applications/Past/Rejected'],
+    remove: ['Applications/Ongoing', 'Applications/Offers', 'Applications/Past/Accepted', 'Applications/Past/Withdrawn'],
+  }]);
+  assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Past/Rejected'));
   assert.match(p.err, /labels used: Applications\/Past, Applications\/Past\/Rejected/);
   box.status({ 7: 'Discarded' });
-  assert.deepEqual(box.sync().ops, [{ thread: 't7', add: ['Applications/Past/Withdrawn'], remove: ['Applications/Past/Rejected'] }]);
+  assert.deepEqual(box.sync().ops, [{
+    thread: 't7', add: ['Applications/Past/Withdrawn'],
+    remove: ['Applications/Past/Rejected', 'Applications/Ongoing', 'Applications/Offers', 'Applications/Past/Accepted'],
+  }]);
   box.status({ 7: 'Evaluated' });
   box.sync();
   assert.deepEqual(box.gmail.t7, []);
@@ -163,20 +170,58 @@ test('a plan half applied is finished by the next one', t => {
   assert.deepEqual(box.gmail.t8, labelsFor('Applications', 'Past/Rejected'));
 });
 
-test('done refuses another plan\'s id and threads the plan does not name', t => {
+test('done refuses an unknown plan id and threads the plan does not name', t => {
   const box = setup(t);
   const first = box.run('plan');
   box.status({ 7: 'Offer' });
   const second = box.run('plan');
   assert.notEqual(first.id, second.id);
   const before = readFileSync(box.record, 'utf8');
-  for (const args of [['--plan', first.id, 't7'], ['--plan', second.id, 't7', 'other']]) {
+  for (const args of [['--plan', 'abcdef012345', 't7'], ['--plan', second.id, 't7', 'other'], ['--plan', first.id, 'other']]) {
     const r = box.run('done', ...args);
     assert.equal(r.code, 2);
     assert.match(r.out, /^HALT: /);
   }
   assert.equal(readFileSync(box.record, 'utf8'), before);
   assert.equal(box.run('done', `--plan=${second.id}`, 't7').code, 0);
+});
+
+test('asked again before anything changed, plan prints the same id', t => {
+  const box = setup(t);
+  const first = box.run('plan');
+  const again = box.run('plan');
+  assert.equal(again.id, first.id);
+  box.status({ 7: 'Rejected' });
+  assert.notEqual(box.run('plan').id, first.id);
+});
+
+test('a replaced plan applied after the newer one is repaired by the next plan', t => {
+  const box = setup(t);
+  const older = box.run('plan'); // approved in one session…
+  box.status({ 7: 'Rejected' });
+  const newer = box.run('plan'); // …while another prints, applies and records this one
+  box.apply(newer.ops);
+  assert.equal(box.run('done', '--plan', newer.id, 't7').code, 0);
+  box.apply(older.ops); // the older one lands last
+  const late = box.run('done', '--plan', older.id, 't7');
+  assert.equal(late.code, 0, late.out + late.err);
+  assert.match(late.err, /was replaced by a newer one/);
+  assert.deepEqual(box.gmail.t7, [...labelsFor('Applications', 'Past/Rejected'), 'Applications/Ongoing'].sort());
+  box.sync();
+  assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Past/Rejected'));
+  assert.deepEqual(box.run('plan').ops, []);
+  assert.equal(box.run('done', '--plan', older.id, 't7').code, 2, 'a replaced plan is recorded once');
+});
+
+test('the profile named by CAREER_OPS_PROFILE turns it on', t => {
+  const box = setup(t, { profile: '' });
+  const other = join(dirname(box.record), 'other-profile.yml');
+  writeFileSync(other, ON);
+  const r = spawnSync(process.execPath, [join(ROOT, 'mailbox-status.mjs'), 'plan'], {
+    encoding: 'utf8', env: { ...process.env, CAREER_OPS_ROOT: dirname(dirname(dirname(box.record))), CAREER_OPS_PROFILE: other, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '' },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n').map(l => JSON.parse(l)), [{ thread: 't7', add: ['Applications/Ongoing'], remove: [] }]);
 });
 
 test('a linked thread follows its application, whatever labels it had and whatever the mode matched', t => {
