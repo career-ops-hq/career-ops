@@ -493,6 +493,7 @@ To separate your personal data from the code (making it easier to switch branche
 
 Once resolved, all user files are resolved and written relative to that folder, while prompt files and scripts continue to resolve relative to the repository. 
 
+- **API keys:** `.env` is read from `{DATA_ROOT}/.env`, so move it into the data folder along with your other files.
 - **Tracker Override:** You can also set `CAREER_OPS_TRACKER` to override the applications tracker file path directly.
 - **Writes:** All write operations (such as merges) canonically target `{DATA_ROOT}/data/applications.md`.
 - **Scanner config:** `portals.yml` is read and validated at `{DATA_ROOT}/portals.yml`, so `node validate-portals.mjs` checks the same file `scan.mjs` reads.
