@@ -35,9 +35,10 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
-  lstatSync,
   openSync,
   readSync,
+  realpathSync,
+  statSync,
   writeFileSync,
   rmSync,
 } from 'fs';
@@ -1164,32 +1165,29 @@ const VALUE_FLAGS = ['--in', '--vendors', '--small-threshold'];
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 const MAX_PORTALS_BYTES = 32 * 1024 * 1024;
 
-function lstatOrNull(filePath) {
+function statOrNull(filePath) {
   try {
-    return lstatSync(filePath);
+    return statSync(filePath);
   } catch (err) {
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     throw err;
   }
 }
 
+// Read through a link: `main` supports a linked user layer (portals.yml
+// pointing into a private repo, --in naming a linked copy), so discovery reads
+// the same file the scanner reads. The size cap stays.
 function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'file') {
-  const lst = lstatOrNull(filePath);
+  const lst = statOrNull(filePath);
   if (!lst) return null;
-  if (lst.isSymbolicLink()) {
-    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
-  }
   if (!lst.isFile()) {
     throw new Error(`Refusing non-regular ${label}: ${filePath}`);
   }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   let fd;
   try {
-    fd = openSync(filePath, flags);
+    fd = openSync(filePath, fsConstants.O_RDONLY);
   } catch (err) {
-    if (err?.code === 'ELOOP') {
-      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
-    }
+    if (err?.code === 'ENOENT') return null;
     throw err;
   }
   try {
@@ -1346,9 +1344,11 @@ async function main() {
     }
   }
 
-  const portalsPreStat = lstatOrNull(PORTALS_PATH);
-  if (portalsPreStat && (portalsPreStat.isSymbolicLink() || !portalsPreStat.isFile())) {
-    console.error(`Error: refusing unsafe portals.yml target (symlink or non-regular file): ${PORTALS_PATH}`);
+  // A linked portals.yml is read and written through (below); only a target
+  // that is not a regular file at all is refused here, before any work.
+  const portalsPreStat = statOrNull(PORTALS_PATH);
+  if (portalsPreStat && !portalsPreStat.isFile()) {
+    console.error(`Error: refusing unsafe portals.yml target (non-regular file): ${PORTALS_PATH}`);
     process.exit(1);
   }
 
@@ -1388,7 +1388,7 @@ async function main() {
     // Dedupe resolved matches against the existing tracker via a bounded regular-file read.
     let existingEntries = [];
     let currentPortals = null;
-    if (lstatOrNull(PORTALS_PATH)) {
+    if (statOrNull(PORTALS_PATH)) {
       currentPortals = readOptionalRegularFileUtf8Bounded(PORTALS_PATH, MAX_PORTALS_BYTES, 'portals.yml');
       if (currentPortals !== null) {
         try {
@@ -1410,12 +1410,25 @@ async function main() {
     if (opts.write && fresh.length && currentPortals !== null) {
       const next = insertIntoTrackedCompanies(currentPortals, snippets);
       if (splicedCorrectly(next, existingEntries.length + fresh.length)) {
+        // Write through the link: portals.yml may be a symlink into a private
+        // repo, so the temp file and the rename name its real path, and the
+        // file keeps its own mode. Renaming onto the lexical path would replace
+        // the link with a regular file. agent-inbox.mjs writes its queue the
+        // same way.
+        let writePath = PORTALS_PATH;
+        let writeMode = 0o600;
+        try {
+          writePath = realpathSync(PORTALS_PATH);
+          writeMode = statSync(writePath).mode & 0o7777;
+        } catch {
+          // Not resolvable: fall back to the lexical path and the default mode.
+        }
         // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
         // prevents predictable-path races and ensures cleanup on failure.
-        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}-${randomUUID()}`;
+        const tmpPath = `${writePath}.tmp-${process.pid}-${randomUUID()}`;
         try {
-          writeFileSync(tmpPath, next, { encoding: 'utf-8', mode: 0o600, flag: 'wx', flush: true });
-          renameSyncWithRetry(tmpPath, PORTALS_PATH);
+          writeFileSync(tmpPath, next, { encoding: 'utf-8', mode: writeMode, flag: 'wx', flush: true });
+          renameSyncWithRetry(tmpPath, writePath);
           written = true;
         } finally {
           rmSync(tmpPath, { force: true });
