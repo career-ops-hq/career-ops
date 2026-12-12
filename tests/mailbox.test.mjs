@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,7 +79,7 @@ function run({ threads, records = [], state = emptyState(), tracker = TRACKER, k
 test('fetched.json: a faulty file halts the run instead of being guessed at', () => {
   const ok = parseFetched({ account: `Me <${ACCOUNT}>`, threads: [thread('t1')] });
   assert.equal(ok.account, ACCOUNT);
-  assert.deepEqual(ok.threads[0], { ...thread('t1'), sender: 'jobs@examplelabs.com', date: '2026-12-01' });
+  assert.deepEqual(ok.threads[0], { ...thread('t1'), sender: 'jobs@examplelabs.com', date: '2026-12-01', at: '2026-12-01T10:00:00.000Z' });
   for (const [bad, re] of [
     [{ threads: [] }, /account/],
     [{ account: ACCOUNT, threads: [thread('t1'), thread('t1')] }, /twice/],
@@ -93,6 +93,9 @@ test('fetched.json: a faulty file halts the run instead of being guessed at', ()
     [{ account: ACCOUNT, threads: [thread('t1', { subject: 'a\u202eb' })] }, /plain text/],
     [{ account: ACCOUNT, threads: [thread('t1', { labels: 'INBOX' })] }, /labels/],
   ]) assert.throws(() => parseFetched(bad), err => err instanceof Halt && re.test(err.message));
+  // A long search is not refused: a cap would stop every run until a run retried the thread.
+  const many = Array.from({ length: 5001 }, (_, i) => thread(`t${i}`));
+  assert.equal(parseFetched({ account: ACCOUNT, threads: many }).threads.length, 5001);
 });
 
 test('reader records: only the closed schema with checkable values is used', () => {
@@ -292,7 +295,7 @@ test('to-dos sort by deadline and ask for news once an interview date has passed
 
 // ---------------------------------------------------------------- the CLI
 
-function sandbox(t) {
+function sandbox(t, extraEnv = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-mailbox-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'data'), { recursive: true });
@@ -300,7 +303,7 @@ function sandbox(t) {
   writeFileSync(join(dir, 'data', 'applications.md'), TRACKER);
   writeFileSync(join(dir, 'config', 'profile.yml'), 'candidate:\n  full_name: "Jane Placeholder"\n  email: "jane@example.com"\n');
   const env = {
-    ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '', CAREER_OPS_INBOX: '',
+    ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '', CAREER_OPS_INBOX: '', ...extraEnv,
   };
   const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
   const box = join(dir, 'data', 'mailbox');
@@ -390,9 +393,14 @@ test('CLI: plan changes nothing; commit writes drops that core\'s reply-watch re
   assert.equal(cli('dir').stdout.trim(), box);
 
   // Committing the same message again rewrites nothing.
+  const drops = join(dir, 'data', 'reply-proposals');
+  const [drop] = readdirSync(drops);
+  const then = new Date('2026-01-01T00:00:00Z');
+  utimesSync(join(drops, drop), then, then);
   rmSync(join(box, 'state.json'));
   assert.equal(planned(threads, records).commit().status, 0);
-  assert.equal(readdirSync(join(dir, 'data', 'reply-proposals')).length, 1);
+  assert.deepEqual(readdirSync(drops), [drop]);
+  assert.equal(statSync(join(drops, drop)).mtimeMs, then.getTime(), 'the proposal is not written again');
 });
 
 test('CLI: failed label changes are read again; a stale plan is refused; undo reverses a day', t => {
@@ -601,6 +609,13 @@ test('a new latest message is read even when a deletion keeps the count; a delet
   assert.deepEqual(pending({}), []);
   assert.deepEqual(pending({ message_id: 'm-reply', date: '2026-12-02T09:00:00Z' }), ['t1']);
   assert.deepEqual(pending({ message_id: 'm-older', date: '2026-11-20T09:00:00Z', messages: 1 }), []);
+  // The same day: an earlier message left as the latest by a deletion is not new;
+  // a later one, with a deletion keeping the count, is.
+  assert.deepEqual(pending({ message_id: 'm-morning', date: '2026-12-01T08:00:00Z', messages: 1 }), []);
+  assert.deepEqual(pending({ message_id: 'm-evening', date: '2026-12-01T18:00:00Z' }), ['t1']);
+  // State written before times were kept: the day decides.
+  const { at: _at, ...dayOnly } = first.threads.t1;
+  assert.deepEqual(pending({ message_id: 'm-evening', date: '2026-12-01T18:00:00Z' }, { ...emptyState(), threads: { t1: dayOnly } }), ['t1']);
   // State written before message ids were kept: the count still decides.
   const { message_id: _, ...legacy } = first.threads.t1;
   const before = { ...emptyState(), threads: { t1: legacy } };
@@ -820,7 +835,7 @@ test('CLI: a commit run again after it stopped before the state repeats nothing'
   assert.match(again.stdout, /1 tracker update to review/);
   const items = readFileSync(join(dir, 'data', 'agent-inbox.md'), 'utf8').split('\n').filter(l => l.startsWith('- [ ]'));
   assert.equal(items.length, 1);
-  assert.match(items[0], /\[once:mailbox-[0-9a-f]{24}\]$/);
+  assert.match(readFileSync(join(dir, 'data', 'agent-inbox.md.once'), 'utf8'), /^mailbox-[0-9a-f]{24}\n$/);
   assert.equal(log().length, 1);
 });
 
@@ -848,10 +863,112 @@ test('agent-inbox add --once queues a key once, pending or resolved', t => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { ...process.env, CAREER_OPS_INBOX: join(dir, 'inbox.md') };
   const add = (...args) => spawnSync(process.execPath, [join(ROOT, 'agent-inbox.mjs'), 'add', ...args], { env, encoding: 'utf8' });
-  assert.match(add('look at thread a', '--once', 'k-1').stdout, /^Queued: look at thread a \[once:k-1\]$/m);
-  assert.match(add('look at thread a', '--once=k-1').stdout, /^Already queued: \[once:k-1\]$/m);
+  assert.match(add('look at thread a', '--once', 'k-1').stdout, /^Queued: look at thread a$/m);
+  assert.match(add('look at thread a', '--once=k-1').stdout, /^Already queued: k-1$/m);
   assert.equal(add('look at thread b', '--once', 'k 2').status, 1, 'a key with a space is refused');
   assert.match(add('look at thread b', '--once', 'k-2').stdout, /^Queued:/m);
-  const items = readFileSync(join(dir, 'inbox.md'), 'utf8').split('\n').filter(l => l.startsWith('- [ ]'));
-  assert.equal(items.length, 2);
+  // A request that only mentions a key is not that key.
+  assert.match(add('note about [once:k-3] and k-3').stdout, /^Queued:/m);
+  assert.match(add('look at thread c', '--once', 'k-3').stdout, /^Queued: look at thread c$/m);
+  // Resolved or deleted, the item was queued once: the key still counts.
+  writeFileSync(join(dir, 'inbox.md'), '# Agent Inbox\n');
+  assert.match(add('look at thread a', '--once', 'k-1').stdout, /^Already queued: k-1$/m);
+  assert.equal(readFileSync(join(dir, 'inbox.md.once'), 'utf8'), 'k-1\nk-2\nk-3\n');
+});
+
+test('CLI: a thread that got new mail, or left the search, before the label changes is left as it was', t => {
+  const { dir, box, cli, planned, state, log, pending } = sandbox(t);
+  const threads = [thread('t1', { labels: ['INBOX', 'STARRED'] }), thread('t2', AD)];
+  const run = planned(threads, [record('t1'), record('t2', JUNK)]);
+  assert.deepEqual(run.ops.map(o => o.thread), ['t1', 't2']);
+  run.put('changed.json', ['t1', 'unknown-thread']);
+  const done = run.commit();
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.equal(done.stdout.trim(), 'mailbox: 2 sorted, 0 to do, 1 to delete, 1 left for the next run');
+  assert.equal(existsSync(join(dir, 'data', 'reply-proposals')), false, 'no proposal from mail with a newer reply');
+  assert.equal(existsSync(join(dir, 'data', 'agent-inbox.md')), false, 'its star is seen next run');
+  assert.deepEqual(log().map(l => l.thread), ['t2'], 'its changes were not applied, so undo has nothing to reverse');
+  assert.equal(state().threads.t1, undefined);
+  assert.deepEqual(Object.keys(state().failed), ['t1']);
+  assert.match(readFileSync(join(box, 'report.md'), 'utf8'), /new mail before their label changes: 1/);
+  assert.equal(pending(thread('t1', { labels: ['INBOX', 'STARRED'] })), 't1\n', 'the next run reads it again');
+
+  const bad = planned([thread('t3')], [record('t3')]);
+  bad.put('changed.json', { thread: 't3' });
+  const refused = bad.commit();
+  assert.equal(refused.status, 2);
+  assert.match(refused.stdout, /HALT: changed.json must be a list of thread ids/);
+  assert.equal(cli('commit', '--run', bad.id).status, 2, 'the plan is kept for the corrected retry');
+});
+
+test('CLI: a bare clean keeps a run whose commit stopped, until that commit logs its changes', t => {
+  const { box, cli, planned, log } = sandbox(t);
+  const run = planned([thread('t1')], [record('t1')]);
+  writeFileSync(join(run.files, 'failed.json'), '{');
+  assert.equal(run.commit().status, 2);
+  age(run.files, 2);
+  const clean = cli('clean');
+  assert.equal(clean.status, 0);
+  assert.match(clean.stderr, new RegExp(`kept run ${run.id}: its commit stopped`));
+  assert.equal(existsSync(join(run.files, 'plan.json')), true);
+  const keep = cli('keep', 'friend@example.net');
+  assert.equal(keep.status, 2);
+  assert.match(keep.stdout, /commit of run .* stopped/);
+  rmSync(join(run.files, 'failed.json'));
+  const again = run.commit();
+  assert.equal(again.status, 2, 'a day-old plan is still refused');
+  assert.match(again.stdout, /logged for `undo`/);
+  assert.equal(log().length, 1, 'but its applied changes are logged');
+  assert.equal(existsSync(run.files), false);
+  assert.deepEqual(readdirSync(box).filter(n => n.startsWith('run-')), []);
+});
+
+test('CLI: a search that includes a label again reaches back to the last run that read it', t => {
+  const { box, start, planned, state } = sandbox(t);
+  mkdirSync(box, { recursive: true });
+  writeFileSync(join(box, 'state.json'), JSON.stringify({ ...emptyState(), last_run: daysAgo(10) }));
+  assert.equal(planned([], [], '--skip-label', 'Private').commit().status, 0);
+  assert.deepEqual(state().skipped, { Private: daysAgo(10) });
+  assert.equal(state().last_run, localToday());
+  // Still skipping it: the window starts at the last run.
+  const still = start('--skip-label', 'Private');
+  assert.ok(still.search.startsWith(after(daysAgo(1))), still.search);
+  // Including it again: back to the last run that read its mail.
+  const all = start();
+  assert.ok(all.search.startsWith(after(daysAgo(11))), all.search);
+  all.fetched();
+  assert.equal(all.plan().status, 0);
+  assert.equal(all.commit().status, 0);
+  assert.equal(state().skipped, undefined);
+  assert.ok(start().search.startsWith(after(daysAgo(1))));
+});
+
+test('CLI: a plan waits for another plan of the same run', t => {
+  const { start } = sandbox(t);
+  const run = start();
+  run.fetched(thread('t1'));
+  run.records(record('t1'));
+  const lock = join(run.files, 'plan.lock');
+  mkdirSync(lock);
+  writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'held-by-test', started_at: new Date().toISOString() }));
+  const busy = run.plan();
+  assert.equal(busy.status, 2);
+  assert.match(busy.stdout, /HALT: another `plan` of this run is running/);
+  assert.equal(existsSync(join(run.files, 'plan.json')), false);
+  rmSync(lock, { recursive: true });
+  assert.equal(run.plan().status, 0);
+});
+
+test('CLI: forwards from an address in the CAREER_OPS_PROFILE profile are matched by their original sender', t => {
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-profile-')));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const profile = join(other, 'profile.yml');
+  writeFileSync(profile, 'candidate:\n  email: "jane@example.com"\n  alternate_emails: ["jane.forwards@example.net"]\n');
+  const { box, planned } = sandbox(t, { CAREER_OPS_PROFILE: profile });
+  const fwd = thread('t1', { sender: 'Jane <jane.forwards@example.net>', subject: 'Fwd: next steps' });
+  const run = planned([fwd], [record('t1', { original_sender: 'jobs@examplelabs.com' })]);
+  assert.deepEqual(run.ops, [{ thread: 't1', add: [LABELS.todo], remove: [] }]);
+  assert.equal(run.commit().status, 0);
+  // Read as the user's own forward, it matched on the employer's domain, not on a name.
+  assert.doesNotMatch(readFileSync(join(box, 'report.md'), 'utf8'), /by name only/);
 });

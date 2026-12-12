@@ -94,38 +94,43 @@ start the run.
 5. `node mailbox.mjs plan --run <id>`. It prints one label change per line,
    `{"thread", "add": [...], "remove": [...]}`, and a count on stderr. It changes
    nothing. If this step or step 4 prints `HALT: <reason>`, apply nothing, run
-   `node mailbox.mjs clean --run <id>`, tell the user the reason, and stop.
+   `node mailbox.mjs clean --run <id>`, tell the user the reason, and stop. Only when
+   the reason is another `plan` of this run still running, wait and run this step again.
 6. Show the user the count and ask once: **apply these label changes?** If the
    answer comes more than a day after step 5, apply nothing: run
    `node mailbox.mjs clean --run <id>` and start again from step 1, since the plan
    may predate a sender the user kept since. On a no, run
    `node mailbox.mjs clean --run <id>` and stop: nothing is recorded and
    the next run reads the same mail again.
-7. On a yes, first run the search of step 2 again: a thread whose latest message id is
-   no longer the one in `fetched.json` got new mail, so leave it as it is (archiving it
-   would hide that mail). For each other line add the labels in `add`, then remove the
-   ones in `remove` (removing `INBOX` archives the thread). If any change was left out
-   or failed, write those changes, and only those, to `<run>/failed.json`, in the form
-   `plan` printed them. Here `t1` was left as it was, and `t2` got its label but was
-   not archived:
+7. On a yes, first run the search of step 2 again. Compare it with `fetched.json`: a
+   thread the search no longer returns, or returns with another latest message id,
+   changed since step 3 (new mail, or a label the search skips). Leave every such
+   thread as it is, whether or not a line names it (archiving it could hide new mail),
+   and write their thread ids to `<run>/changed.json`, for example `["t1"]`. Apply a
+   line only to a thread the search returned with the same latest message id: add the
+   labels in `add`, then remove the ones in `remove` (removing `INBOX` archives the
+   thread). If any of those changes failed, write them, and only them, to
+   `<run>/failed.json`, in the form `plan` printed them. Here `t2` got its label but
+   was not archived:
 
    ```json
-   [{"thread": "t1", "add": ["career-ops/Applications"], "remove": ["INBOX"]},
-    {"thread": "t2", "add": [], "remove": ["INBOX"]}]
+   [{"thread": "t2", "add": [], "remove": ["INBOX"]}]
    ```
 
 8. `node mailbox.mjs commit --run <id>`. It records the run, writes tracker proposals to
    `data/reply-proposals/`, queues starred threads in `data/agent-inbox.md`, writes
    `report.md` in the folder `node mailbox.mjs dir` prints, and prints one summary line.
-   Threads in `failed.json` are read again next run. If it prints `HALT`, tell the user
-   the reason. Then:
+   Threads in `changed.json` and `failed.json` are read again next run, and a thread in
+   `changed.json` gets no tracker proposal or help request from this run. If it prints
+   `HALT`, tell the user the reason. Then:
    - **It says to start again with `query`** (another run committed in between, or the
      plan is more than a day old): this run's label changes are logged for `undo`, and
      nothing else is recorded. Start again from step 1.
    - **Anything else** (another commit is running, or a file has a mistake): the plan is
      kept, and nothing is logged yet. Wait for the other commit, or fix what the reason
      names, and run the same command again. Do **not** run `clean`: that deletes the
-     only record of the label changes step 7 applied. This holds however long it takes.
+     only record of the label changes step 7 applied. This holds however long it takes:
+     a bare `clean` keeps a run whose commit stopped.
 
    If it stops with any other error, run the same command again: what is already
    recorded is not recorded twice.
@@ -259,7 +264,8 @@ Snoozing looks like archiving: star instead.
   where `$(...)`, backticks and `$VAR` still expand. Mail from a kept sender is never
   sorted as junk again, and new mail from one takes its thread out of the delete queue. Change the keep list only between runs:
   while a plan waits for its commit, `keep` refuses; a plan more than a day old also
-  blocks it until `node mailbox.mjs clean` removes that plan.
+  blocks it until `node mailbox.mjs clean` removes that plan, and a run whose commit
+  stopped blocks it until that commit, run again, finishes.
 - **Keep list:** `node mailbox.mjs keep` lists the kept senders;
   `node mailbox.mjs keep --forget <address>` removes one.
 - **Undo a day:** `node mailbox.mjs undo <YYYY-MM-DD>` prints the reverse label
