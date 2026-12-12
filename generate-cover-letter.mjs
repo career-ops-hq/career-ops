@@ -25,7 +25,7 @@ import {
   readSync,
   realpathSync,
 } from "fs";
-import { dirname, resolve, join, relative, isAbsolute } from "path";
+import { dirname, resolve, join, relative, isAbsolute, sep } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
 import { assertFacts, newFactWarnings, printFactWarnings } from "./verify-cv-facts.mjs";
@@ -159,14 +159,33 @@ export function safeOutputPath(raw) {
   throw new Error(`Refusing to write the cover letter outside output/: ${raw}`);
 }
 
-/** True when absPath is a file (not output/ itself or a symlink) inside OUTPUT_ROOT. */
+/**
+ * True when a linked OUTPUT_ROOT still points inside the workspace, the same
+ * containment isWorkspaceOutputPath() in generate-pdf.mjs applies to a render
+ * destination. A linked output/ is a setup `main` supports: the `/output` rule
+ * in .gitignore is written for it.
+ */
+function outputRootStaysInWorkspace() {
+  try {
+    const workspace = resolveCanonicalWithMissingTail(getCareerOpsRoot());
+    const root = resolveCanonicalWithMissingTail(OUTPUT_ROOT);
+    const rel = relative(workspace, root);
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/** True when absPath is a file inside OUTPUT_ROOT, following a linked output/. */
 function containedInOutput(absPath) {
   const rel = relative(OUTPUT_ROOT, absPath);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
 
   try {
     const rootStat = lstatOrNull(OUTPUT_ROOT);
-    if (rootStat && (rootStat.isSymbolicLink() || !rootStat.isDirectory())) {
+    if (rootStat?.isSymbolicLink()) {
+      if (!outputRootStaysInWorkspace()) return false;
+    } else if (rootStat && !rootStat.isDirectory()) {
       return false;
     }
     const targetStat = lstatOrNull(absPath);
@@ -830,8 +849,13 @@ async function main() {
   }
 
   const outputRootStat = lstatOrNull(OUTPUT_ROOT);
-  if (outputRootStat) {
-    if (outputRootStat.isSymbolicLink() || !outputRootStat.isDirectory()) {
+  if (outputRootStat?.isSymbolicLink()) {
+    if (!outputRootStaysInWorkspace()) {
+      console.error(`Refusing to write the cover letter outside output/: ${OUTPUT_ROOT}`);
+      process.exit(1);
+    }
+  } else if (outputRootStat) {
+    if (!outputRootStat.isDirectory()) {
       console.error(`Refusing to write the cover letter outside output/: ${OUTPUT_ROOT}`);
       process.exit(1);
     }
