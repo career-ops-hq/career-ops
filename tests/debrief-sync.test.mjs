@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as yaml from 'js-yaml';
 import { replaceNextPin } from '../followup-seed.mjs';
 import { ROOT, pass, fail, warn } from './helpers.mjs';
@@ -623,7 +624,7 @@ check('every Step 10 that passes --dealbreaker checks the delimiters before the 
       syncBuiltinESMExports();
     `);
     const result = spawnSync(process.execPath, [
-      '--import', preload, SCRIPT, '--app', '7', '--dealbreaker', SENTENCE,
+      '--import', pathToFileURL(preload).href, SCRIPT, '--app', '7', '--dealbreaker', SENTENCE,
     ], { env: childEnv(root), encoding: 'utf8' });
     check('a dealbreaker note preserves a concurrent status change', () => {
       assert.equal(result.status, 0, describeSpawn(result));
