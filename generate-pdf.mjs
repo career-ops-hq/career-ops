@@ -4,7 +4,7 @@
  * generate-pdf.mjs — HTML → PDF via Playwright
  *
  * Usage:
- *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
+ *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN | --no-report] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
  *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]
  *
  * --batch renders every document in a JSON manifest (an array of
@@ -24,7 +24,11 @@
  * --report links the generated PDF to its tracker/report number and records
  * the linkage in data/pdf-index.tsv so downstream tools (e.g. the TUI
  * dashboard's `d`/`D` hotkeys) can locate the exact PDF for an application.
- * Without --report a manifest row is still written, just unkeyed.
+ * Without --report a manifest row is still written, just unkeyed, unless a
+ * report number can be read from the file names (see inferReportNumber).
+ * --no-report turns that inference off, for a render that belongs to no report
+ * (the web's application-kit CV): a three-digit token in its name, such as a
+ * company called "123 Labs", must not replace report 123's index row.
  *
  * --allow-reorder downgrades the CV section-order guard from a thrown error
  * to a console warning, for JDs where the section order was deliberately
@@ -1946,7 +1950,7 @@ async function generatePDF() {
   // output filename rather than pinning every render to a CV.
   // Supplied and value are separate questions: `--kind=` yields '', which is
   // falsy, so a guard reading the value alone waves the flag through.
-  let kindFlag = '', kindSupplied = false, reportSupplied = false;
+  let kindFlag = '', kindSupplied = false, reportSupplied = false, noReport = false;
   // No flag seen yet: null, not a paper size. The default belongs to
   // lib/page-format.mjs, which ranks it below the user's config/profile.yml.
   let inputPath, outputPath, format = null, country = null, reportNum = '', allowReorder = false, allowNonChronological = false;
@@ -1970,6 +1974,8 @@ async function generatePDF() {
     } else if (arg.startsWith('--report=')) {
       reportSupplied = true;
       reportNum = arg.split('=')[1].trim();
+    } else if (arg === '--no-report') {
+      noReport = true;
     } else if (arg === '--report') {
       // Same missing-operand case as --kind below. Swallowed, the render writes
       // no manifest row for the report the caller named. The value is CLEARED as
@@ -2053,6 +2059,11 @@ async function generatePDF() {
   // empty value cannot be caught by its return, and the CLI has to reject it
   // here: the caller typed the flag, and silently inferring instead is the
   // substitution the flag exists to prevent.
+  if (noReport && reportSupplied) {
+    console.error('--no-report and --report contradict each other. Pass one of them.');
+    process.exit(1);
+  }
+
   if (reportSupplied && !reportNum) {
     console.error('Invalid --report "". Use a numeric report number, e.g. --report=42.');
     process.exit(1);
@@ -2149,7 +2160,7 @@ async function generatePDF() {
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN | --no-report] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]');
     console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
@@ -2170,7 +2181,7 @@ async function generatePDF() {
   // modes/pdf.md names them (output/cv-{candidate}-{report}-{company}-...).
   // Only for a single render; a batch carries reportNum per entry. Printed, so
   // a wrong guess is visible; --report always wins.
-  if (!reportSupplied) {
+  if (!reportSupplied && !noReport) {
     const inferred = inferReportNumber(outputPath, inputPath);
     if (inferred) {
       reportNum = inferred.reportNum;
