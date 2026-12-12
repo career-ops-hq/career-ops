@@ -23,8 +23,9 @@
 import { readFileSync, statSync } from 'fs';
 import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
-import { isMainModule } from './lib/is-main-module.mjs'; 
+import { isMainModule } from './lib/is-main-module.mjs';
 import { asciiFold } from './lib/ascii-fold.mjs';
+import { HEADING_LANGUAGES, headingPatterns, htmlLangAttribute, languageFromHtml } from './cv-lexicons.mjs';
 
 const DEFAULT_MIN_SCORE = 70;
 
@@ -43,6 +44,22 @@ const WEIGHTS = {
 
 const TEXT_MIN_CHARS = 300;      // below this, the CV likely has no real text layer
 const TEXT_LOW_WITH_IMG = 800;   // images + this little text ⇒ text probably baked in
+
+// Both thresholds above count CHARACTERS, which is not a language-neutral
+// measure of how much text a document holds. A Japanese or Chinese CV states
+// the same content in roughly a third of the characters — the two fixtures in
+// tests/fixtures/ carry identical content and come out at 884 (de) and 392
+// (ja) — so an ordinary CJK CV looks to these checks like a nearly empty one:
+// it tripped the "text baked into images" critical outright, and a shorter one
+// would trip "very little selectable text" as well.
+//
+// So each CJK/Hangul character counts for CJK_CHAR_WEIGHT. 3 is what makes the
+// two fixtures comparable (173 + 219x3 = 830, against the German 884) and sits
+// inside the usual 2.5-3x range for CJK information density. It is deliberately
+// not higher: a CJK document still needs ~100 real characters to clear
+// TEXT_MIN_CHARS, so a genuinely image-based CV is still caught.
+const CJK_CHAR_WEIGHT = 3;
+const CJK_CHAR_RE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/gu;
 
 // Fonts that ATS PDF text extractors handle reliably (all widely available and
 // embeddable). Lowercased. Anything outside this list (and the generic families
@@ -759,6 +776,20 @@ function extractVisibleText(html) {
 }
 
 /**
+ * Text volume in units comparable across scripts: plain character count, with
+ * each CJK/Hangul character weighted by CJK_CHAR_WEIGHT. Used for the two
+ * "is there real text here?" thresholds, never for anything user-facing that
+ * claims to be a literal character count.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+function weightedTextLength(text) {
+  const cjk = (text.match(CJK_CHAR_RE) || []).length;
+  return text.length + cjk * (CJK_CHAR_WEIGHT - 1);
+}
+
+/**
  * Whether `text` contains something that looks like a real phone number: a
  * bounded phone-shaped run carrying at least PHONE_MIN_DIGITS digits. Only the
  * first PHONE_MAX_CANDIDATES runs are inspected, so pathological digit-heavy
@@ -1184,10 +1215,89 @@ function extractHeadings(html) {
 }
 
 /**
+ * Which language's heading vocabulary to check this document against.
+ *
+ * English is always included — a CV may keep English headings whatever language
+ * its prose is in, and including it can only ever RECOGNISE a section, never
+ * cause one to be reported missing.
+ *
+ * `<html lang>` is the primary signal and is authoritative when present:
+ * build-cv-html.mjs writes it from the payload's `lang` field on every CV this
+ * tool generates, so the common case is exact. Falling back to every supported
+ * language for a document that declares none is deliberate — hand-authored HTML
+ * with no `lang` was the case that produced "[critical] Missing standard
+ * section heading(s): Experience, Education, Skills" on a perfectly good German
+ * CV. The cost of the wide net is that a genuinely missing section can be
+ * matched by an unrelated language's stem; the cost of the narrow one was
+ * failing every non-English CV, which is far worse for a check whose whole
+ * purpose is to flag real parse risks.
+ *
+ * @param {string} html
+ * @returns {string[]}
+ */
+function headingLanguageFromHtml(html) {
+  const supported = languageFromHtml(html);
+  if (supported) return supported;
+  const rawAttr = htmlLangAttribute(html);
+  if (!rawAttr) return null;
+  const raw = rawAttr.trim().replace(/_/g, '-').toLowerCase();
+  const primary = raw.split('-')[0];
+  return HEADING_LANGUAGES.find((code) => code.toLowerCase() === raw)
+    ?? HEADING_LANGUAGES.find((code) => code.toLowerCase() === primary)
+    ?? null;
+}
+
+function headingLanguages(html) {
+  const declared = headingLanguageFromHtml(html);
+  if (declared) return declared === 'en' ? ['en'] : ['en', declared];
+  return HEADING_LANGUAGES;
+}
+
+/**
+ * Whether any of `patterns` matches the heading blob.
+ *
+ * Tested against the raw blob AND an asciiFold()ed copy, so Latin-script
+ * lexicon entries can be written accent-free ("experience" matching
+ * "Expérience", "egitim" matching "Eğitim") while Cyrillic, Arabic, Devanagari,
+ * CJK and Hangul entries — which asciiFold() folds away entirely — still match
+ * the raw text.
+ *
+ * @param {RegExp[]} patterns
+ * @param {string} raw lowercased heading blob
+ * @param {string} folded asciiFold(raw)
+ * @returns {boolean}
+ */
+function matchesHeading(patterns, raw, folded) {
+  return patterns.some(re => re.test(raw) || (folded && re.test(folded)));
+}
+
+// Conjunctions a compound ROLE TITLE splits on, across the markets this
+// project's mode sets already target (see modes/_shared.md's language.modes_dir
+// — DACH/German is the one this list was actually caught missing for: a
+// German CV's `--role "Commercial Manager und Teamleiter"` matched neither
+// half, because only the English "and" was recognized, and the unsplit
+// German phrase then had to match the CV text verbatim — which it never will,
+// so a role check on a non-English title silently reported 0% coverage
+// instead of splitting the same way an English title does).
+//
+// A data reference, not instruction logic: extending it for another market
+// never requires touching normalizeKeywords itself, same as the jurisdiction
+// tables in modes/oferta.md. Multi-letter words only — a single-letter
+// conjunction (Italian/Portuguese "e") is one word-boundary regex away from
+// also matching a stray initial or a "Bereich E" style job-family label
+// inside a role title, which would silently mis-split something that was
+// never a conjunction at all. Add a new language's conjunction here only
+// when it is unambiguously multi-letter, or gate it with more context than
+// a bare word-boundary can provide.
+const ROLE_CONJUNCTIONS = ['and', 'und'];
+const ROLE_SPLIT_RE = new RegExp(`[,/]|\\b(?:${ROLE_CONJUNCTIONS.join('|')})\\b`, 'i');
+
+/**
  * Build the target keyword set for the advisory coverage check. `--keywords` is
- * split on commas; `--role` is split only on commas, slashes, and the word
- * "and", so a plain title like "Senior Backend Engineer" stays a single phrase
- * matched verbatim against the CV text (it is NOT tokenized into words).
+ * split on commas; `--role` is split only on commas, slashes, and a conjunction
+ * from ROLE_CONJUNCTIONS, so a plain title like "Senior Backend Engineer" stays
+ * a single phrase matched verbatim against the CV text (it is NOT tokenized
+ * into words).
  * @param {string|string[]|undefined} keywords
  * @param {string|undefined} role
  * @returns {string[]} De-duplicated, trimmed keyword phrases (length >= 2).
@@ -1196,7 +1306,7 @@ function normalizeKeywords(keywords, role) {
   const list = [];
   if (Array.isArray(keywords)) list.push(...keywords);
   else if (typeof keywords === 'string') list.push(...keywords.split(','));
-  if (role) list.push(...String(role).split(/[,/]|\band\b/i));
+  if (role) list.push(...String(role).split(ROLE_SPLIT_RE));
   return [...new Set(list.map(k => k.trim()).filter(k => k.length >= 2))];
 }
 
@@ -1256,103 +1366,34 @@ function auditAts(html, opts = {}) {
 
   const add = (id, severity, message) => issues.push({ id, scope: CHECK_SCOPE[id], severity, message });
 
-  // 1. Real, selectable text.
-  if (text.length >= TEXT_MIN_CHARS) {
+  // 1. Real, selectable text. Measured script-weighted, so a CJK CV is not
+  // mistaken for an empty one — see CJK_CHAR_WEIGHT.
+  const textVolume = weightedTextLength(text);
+  const volumeNote = textVolume === text.length
+    ? `${text.length} chars`
+    : `${text.length} chars, ${textVolume} script-weighted`;
+  if (textVolume >= TEXT_MIN_CHARS) {
     score += WEIGHTS.text;
   } else {
-    add('text-layer', 'critical', `Very little selectable text (${text.length} chars, expected >= ${TEXT_MIN_CHARS}). The CV may be image-based or rasterized; ATS parsers need a real text layer.`);
+    add('text-layer', 'critical', `Very little selectable text (${volumeNote}, expected >= ${TEXT_MIN_CHARS}). The CV may be image-based or rasterized; ATS parsers need a real text layer.`);
   }
 
-  // 2. Standard section headings.
+  // 2. Standard section headings, in the document's own language.
   const headingBlob = extractHeadings(contentHtml).join(' | ');
-  // Matched against BOTH the raw heading and its ASCII fold (extractHeadings
-  // emits each). The Latin terms are therefore written unaccented: `competenc`
-  // catches Competences, Competências and Competenze via the fold, so only
-  // genuinely different words need their own alternative.
-  //
-  // career-ops ships evaluation modes for ar, da, de, es, fr, hi, id, it, ja,
-  // ko, nb, nl, pl, pt, ru, tr, ua, vi, zh and zh-TW, and before this every one of
-  // them failed the gate on a structurally perfect CV. The Skills and
-  // experience terms are taken from the `| Skills |` and `| Career history |`
-  // rows of each modes/<lang>/README.md rather than invented here; the
-  // education terms had no such table and are the ordinary CV heading in each
-  // language. Native-speaker corrections welcome, as in #3223.
-  // Each term must START a word: `formation` must not be found inside
-  // `Information`, nor `formacion` inside `Informacion`. `\b` is ASCII-only, so
-  // the boundary is "not preceded by a letter or digit" in any script. Terms
-  // stay open on the right (`experien`, `competen`) and the German, Dutch,
-  // Danish and Norwegian compounds that put the key word LAST are listed whole.
-  const startsWord = (terms) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${terms.join('|')})`, 'u');
+  const foldedBlob = asciiFold(headingBlob);
+  const languages = headingLanguages(html);
   const required = [
-    { name: 'Experience', re: startsWord([
-      'experience', 'work history', 'employment',          // en
-      'experien', 'esperienza',                            // es pt fr (folded); it spells it with an s
-      'erfahrung', 'berufserfahrung', 'arbeitserfahrung', 'werdegang', // de: compounds put it last
-      'ervaring', 'werkervaring', 'loopbaan',              // nl
-      'doswiadczenie', 'przebieg kariery',                 // pl
-      'deneyim',                                           // tr
-      'erhvervserfaring', 'karriereforlob',                // da
-      'erfaring', 'arbeidserfaring', 'yrkeserfaring',      // nb: compounds put it last
-      'riwayat karier', 'pengalaman',                      // id
-      'parcours professionnel',                            // fr
-      'trayectoria', 'trajetoria',                         // es pt
-      'percorso professionale',                            // it
-      '職務経歴', '職歴',                                    // ja
-      '경력',                                                // ko
-      'опыт работы',                                    // ru
-      'досвід роботи',                                    // ua
-      'الخبرات', 'التاريخ المهني',                        // ar
-      'करियर',                                              // hi
-      '工作经历', '工作經歷',                                  // zh zh-TW
-      'kinh nghiem', 'lich su nghe nghiep',                // vi (folded: the fold maps đ to d)
-    ]) },
-    { name: 'Education', re: startsWord([
-      'education', 'academic',                             // en
-      'formation', 'formacion', 'formacao',                // fr es pt
-      'ausbildung', 'bildung', 'studium',                  // de
-      'istruzione',                                        // it
-      'opleiding',                                         // nl
-      'wyksztalcenie',                                     // pl
-      'egitim',                                            // tr
-      'uddannelse',                                        // da
-      'utdanning',                                         // nb
-      'pendidikan',                                        // id
-      '学歴',                                                // ja
-      '학력',                                                // ko
-      'образование',                                      // ru
-      'освіта',                                              // ua
-      'التعليم', 'المؤهلات',                            // ar
-      'शिक्षा',                                             // hi
-      '教育背景', '學歷',                                    // zh zh-TW
-      'hoc van',                                           // vi (folded)
-    ]) },
-    { name: 'Skills', re: startsWord([
-      'skills', 'competen', 'proficienc',                  // en, + es pt fr folded; 'competen' also covers it 'Competenze'
-      'kenntnisse', 'fachkenntnisse', 'sprachkenntnisse', 'fahigkeiten', // de
-      'habilidades',                                       // es pt
-      'vaardigheden',                                      // nl
-      'umiejetnosci',                                      // pl
-      'beceri',                                            // tr
-      'kompetenc', 'kernkompetenc',                        // da + pl/pt variants
-      'kompetanse', 'kjernekompetanse', 'ferdigheter',     // nb
-      'keahlian',                                          // id
-      'スキル',                                              // ja
-      '역량', '기술',                                          // ko
-      'навыки',                                              // ru
-      'навички',                                             // ua
-      'مهارات',                                             // ar
-      'कौशल',                                               // hi
-      '技能', '专业技能', '專業技能',                           // zh zh-TW: 專業技能 does not start with 技能
-      'ky nang',                                           // vi (folded)
-    ]) },
+    { name: 'Experience', concept: 'experience' },
+    { name: 'Education', concept: 'education' },
+    { name: 'Skills', concept: 'skills' },
   ];
   const missing = [];
   for (const s of required) {
-    if (s.re.test(headingBlob)) score += 5;
+    if (matchesHeading(headingPatterns(s.concept, languages), headingBlob, foldedBlob)) score += 5;
     else missing.push(s.name);
   }
-  const bonus = [/summary|profile|objective/, /projects/, /certificat|licenses/]
-    .filter(re => re.test(headingBlob)).length;
+  const bonus = ['summary', 'projects', 'certifications']
+    .filter(concept => matchesHeading(headingPatterns(concept, languages), headingBlob, foldedBlob)).length;
   score += Math.min(5, bonus * 2);
   if (missing.length) {
     add('section-headings', missing.length >= 2 ? 'critical' : 'warning',
@@ -1412,7 +1453,12 @@ function auditAts(html, opts = {}) {
   }
   score += Math.max(0, layout);
 
-  // 5. No CV text baked into images.
+  // 5. No CV text baked into images. Scanned over the CONTENT regions only:
+  // templates/cv-template.html documents its optional profile photo in a CSS
+  // comment that contains the literal text "<img>", so a scan of the raw HTML
+  // found a phantom image in every CV the tool generates — a permanent -5 and a
+  // warning nobody could act on, which escalated to a critical on a CJK CV
+  // because the low-text threshold was also being missed (above).
   let imageScore = WEIGHTS.images;
   // Scanned on the content regions only: an `<img>` written inside a comment or
   // a `<style>` body renders nothing. The shipped templates/cv-template.html
@@ -1421,9 +1467,9 @@ function auditAts(html, opts = {}) {
   // built from the base template 5 points for.
   const imgs = contentTags.filter(ev => ev.name === 'img').map(ev => contentHtml.slice(ev.start, ev.end));
   const contentImgs = imgs.filter(tag => !/(?:^|[ \t\n\f\r])cv-photo(?:[ \t\n\f\r]|$)/.test(tagAttributes(tag).get('class') ?? ''));
-  if (contentImgs.length > 0 && text.length < TEXT_LOW_WITH_IMG) {
+  if (contentImgs.length > 0 && textVolume < TEXT_LOW_WITH_IMG) {
     imageScore = 0;
-    add('images-text-baked', 'critical', `Found ${contentImgs.length} content image(s) with little surrounding text (${text.length} chars). Text baked into images is invisible to ATS.`);
+    add('images-text-baked', 'critical', `Found ${contentImgs.length} content image(s) with little surrounding text (${volumeNote}). Text baked into images is invisible to ATS.`);
   } else if (contentImgs.length > 0) {
     imageScore -= 5;
     add('images-non-photo', 'warning', `Found ${contentImgs.length} non-photo image(s). Ensure no CV text (skills, headings, contact) is baked into images — ATS cannot read image text.`);
@@ -1546,8 +1592,9 @@ function buildCleanHtml(overrides = {}) {
     education = '<div class="section"><div class="section-title">Education</div><p>B.S. Computer Science, State University, 2018. Graduated with honors.</p></div>',
     skills = '<div class="section"><div class="section-title">Skills</div><p>Python, Kubernetes, Docker, PostgreSQL, distributed systems, CI/CD pipelines.</p></div>',
     extraBody = '',
+    lang = 'en',
   } = overrides;
-  return `<!DOCTYPE html><html lang="en"><head>${charset}
+  return `<!DOCTYPE html><html lang="${lang}"><head>${charset}
 <style>body{font-family:${font};font-size:11px;} .section-title{font-weight:700;text-transform:uppercase;}</style>
 </head><body>
   <div class="header">
@@ -1650,10 +1697,11 @@ function runSelfTest() {
       vi: ['Kinh nghiệm làm việc', 'Học vấn', 'Kỹ năng'],
     };
     const failing = Object.entries(localized)
-      .filter(([, [exp, edu, skl]]) => {
+      .filter(([lang, [exp, edu, skl]]) => {
         // Each localized heading REPLACES the English one, so the English fallback
         // cannot satisfy the requirement on the localized heading's behalf.
         const cv = auditAts(buildCleanHtml({
+          lang,
           experience: `<div class="section"><div class="section-title">${exp}</div><p>Senior Engineer, Acme, 2019 - 2024.</p></div>`,
           education: `<div class="section"><div class="section-title">${edu}</div><p>B.S. Computer Science, State University, 2018. Graduated with honors.</p></div>`,
           skills: `<div class="section"><div class="section-title">${skl}</div><p>Python, Kubernetes, Docker, PostgreSQL, distributed systems, CI/CD pipelines.</p></div>`,
@@ -1680,8 +1728,17 @@ function runSelfTest() {
     check(`"${heading}" does not pass for Education`, hasIssue(noEdu.issues, 'missing standard section'));
   }
   // ...while the compounds that put the key word last are still recognized.
-  for (const heading of ['Berufserfahrung', 'Werkervaring', 'Erhvervserfaring', 'Arbeidserfaring', 'Yrkeserfaring']) {
-    const compound = auditAts(buildCleanHtml({ experience: `<div class="section"><div class="section-title">${heading}</div><p>Senior Engineer, Acme, 2019 - 2024.</p></div>` }));
+  for (const [heading, lang] of [
+    ['Berufserfahrung', 'de'],
+    ['Werkervaring', 'nl'],
+    ['Erhvervserfaring', 'da'],
+    ['Arbeidserfaring', 'nb'],
+    ['Yrkeserfaring', 'nb'],
+  ]) {
+    const compound = auditAts(buildCleanHtml({
+      lang,
+      experience: `<div class="section"><div class="section-title">${heading}</div><p>Senior Engineer, Acme, 2019 - 2024.</p></div>`,
+    }));
     check(`compound heading "${heading}" is recognized for Experience`, !hasIssue(compound.issues, 'missing standard section'));
   }
 

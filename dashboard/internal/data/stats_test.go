@@ -6,46 +6,41 @@ import (
 	"github.com/santifer/career-ops/dashboard/internal/model"
 )
 
+// The groups come from the user's profile, not from a list in the code: a
+// profile with different archetypes groups the same reports differently.
 func TestCanonicalizeArchetype(t *testing.T) {
+	profile := []string{"AI Platform / LLMOps Engineer", "Technical AI PM", "Data Engineer", "AI PM"}
 	tests := []struct {
-		raw      string
-		expected string
+		raw        string
+		archetypes []string
+		expected   string
 	}{
-		{raw: "Technical AI PM (primary) + AI Platform / LLMOps", expected: "Technical AI PM"},
-		{raw: "Technical AI PM", expected: "Technical AI PM"},
-		{raw: "Senior AI Product Manager", expected: "Technical AI PM"},
-		{raw: "AI Platform / LLMOps", expected: "AI Platform & LLMOps"},
-		{raw: "Agentic Automation Engineer", expected: "Agentic & Automation"},
-		{raw: "Solutions Architect AI", expected: "AI Solutions & FDE"},
-		{raw: "ML Engineer / Applied AI", expected: "AI & ML Engineering"},
-		{raw: "Digital Transformation Consultant", expected: "AI Transformation & Governance"},
-		{raw: "Data Governance Specialist", expected: "AI Transformation & Governance"},
-		{raw: "Senior Data Engineer", expected: "Data & Analytics"},
-		{raw: "IT Support Specialist", expected: "IT & Technical Operations"},
-		{raw: "Wissenschaftliche Mitarbeiterin", expected: "Research & Academia"},
-		{raw: "None", expected: "Unclassified"},
-		{raw: "Unknown", expected: "Unclassified"},
-		{raw: "random other role", expected: "Other / Cross-Functional"},
-		// Word-boundary guards: short tokens (pm, ai, admin) must not match inside unrelated words
-		{raw: "AI Development Lead", expected: "Other / Cross-Functional"},
-		{raw: "Deployment Engineer", expected: "Other / Cross-Functional"},
-		{raw: "AI Compliance Specialist", expected: "Other / Cross-Functional"},
-		{raw: "Metadata Curator", expected: "Other / Cross-Functional"},
-		// Plural and British spellings of whole words still classify
-		{raw: "Programme Manager", expected: "Product & Program Mgmt"},
-		{raw: "Programs Lead", expected: "Product & Program Mgmt"},
-		{raw: "Products Owner", expected: "Product & Program Mgmt"},
-		{raw: "Projects Coordinator", expected: "Product & Program Mgmt"},
-		{raw: "Programmatic Analyst", expected: "Other / Cross-Functional"},
-		{raw: "Senior PMs", expected: "Product & Program Mgmt"},
-		{raw: "AI PMs", expected: "Technical AI PM"},
-		{raw: "Headless CMS Engineers", expected: "Other / Cross-Functional"},
+		{raw: "Technical AI PM", archetypes: profile, expected: "Technical AI PM"},
+		{raw: "technical ai pm", archetypes: profile, expected: "Technical AI PM"},
+		// A hybrid goes to the archetype it names first.
+		{raw: "Technical AI PM (primary) + AI Platform / LLMOps Engineer", archetypes: profile, expected: "Technical AI PM"},
+		{raw: "AI Platform / LLMOps Engineer + Technical AI PM", archetypes: profile, expected: "AI Platform / LLMOps Engineer"},
+		// A shorter form of a profile archetype.
+		{raw: "AI Platform / LLMOps", archetypes: profile, expected: "AI Platform / LLMOps Engineer"},
+		{raw: "Senior Data Engineers", archetypes: profile, expected: "Data Engineer"},
+		// Word boundaries: "Data Engineer" is not inside "Metadata Engineer".
+		{raw: "Metadata Engineering Lead", archetypes: profile, expected: "Other"},
+		{raw: "Clinical Research Nurse", archetypes: profile, expected: "Other"},
+		{raw: "None", archetypes: profile, expected: "Unclassified"},
+		{raw: "Unknown", archetypes: profile, expected: "Unclassified"},
+		{raw: "  ", archetypes: profile, expected: "Unclassified"},
+		// Another user's profile.
+		{raw: "Design Verification Engineer", archetypes: []string{"Design Verification Engineer", "Physical Design"}, expected: "Design Verification Engineer"},
+		{raw: "Technical AI PM", archetypes: []string{"Design Verification Engineer", "Physical Design"}, expected: "Other"},
+		// No archetypes in the profile: the report's own label is the group.
+		{raw: " Clinical Research Nurse ", archetypes: nil, expected: "Clinical Research Nurse"},
+		{raw: "None", archetypes: nil, expected: "Unclassified"},
 	}
 
 	for _, tt := range tests {
-		got := CanonicalizeArchetype(tt.raw)
+		got := CanonicalizeArchetype(tt.raw, tt.archetypes)
 		if got != tt.expected {
-			t.Errorf("CanonicalizeArchetype(%q) = %q, want %q", tt.raw, got, tt.expected)
+			t.Errorf("CanonicalizeArchetype(%q, %q) = %q, want %q", tt.raw, tt.archetypes, got, tt.expected)
 		}
 	}
 }
@@ -153,7 +148,7 @@ func TestComputeStatsMetrics(t *testing.T) {
 			Role:      "Senior Product Manager",
 		}, // app 1
 		{
-			Archetype: "Senior AI Product Manager",
+			Archetype: "Technical AI PM (primary) + AI Solutions Architect",
 			Score:     4.0,
 			HasScore:  true,
 			WorkMode:  "Remote",
@@ -163,7 +158,7 @@ func TestComputeStatsMetrics(t *testing.T) {
 			Role:      "Staff ML Engineer",
 		}, // app 2
 		{
-			Archetype: "Solutions Architect AI",
+			Archetype: "AI Solutions Architect",
 			Score:     3.2,
 			HasScore:  true,
 			WorkMode:  "Hybrid",
@@ -184,9 +179,9 @@ func TestComputeStatsMetrics(t *testing.T) {
 		}, // app 4
 	}
 
-	metrics := ComputeStatsMetrics(apps)
+	metrics := ComputeStatsMetrics(apps, []string{"AI Solutions Architect", "Technical AI PM"})
 
-	// Test Archetypes (Technical AI PM, AI Solutions & FDE, Research & Academia)
+	// Test Archetypes (Technical AI PM, AI Solutions Architect, Other)
 	if len(metrics.Archetypes) != 3 {
 		t.Fatalf("expected 3 canonical archetypes, got %d", len(metrics.Archetypes))
 	}
@@ -317,7 +312,7 @@ func TestComputeStatsMetrics(t *testing.T) {
 // label the list lacks would fall back to the neutral colour.
 func TestScoreTiersUseTheExportedLabels(t *testing.T) {
 	apps := []model.CareerApplication{{Score: 4.7}, {Score: 4.1}, {Score: 3.6}, {Score: 3.1}, {Score: 2.4}}
-	got := ComputeStatsMetrics(apps).ScoreTiers
+	got := ComputeStatsMetrics(apps, nil).ScoreTiers
 	if len(got) != len(ScoreTierLabels) {
 		t.Fatalf("one app per tier gave %d tiers, want %d: %v", len(got), len(ScoreTierLabels), got)
 	}

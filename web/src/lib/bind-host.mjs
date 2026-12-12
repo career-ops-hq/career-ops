@@ -1,3 +1,4 @@
+// @ts-check
 // bind-host.mjs — what interface the dashboard listens on, and the argv that says so.
 //
 // The socket is the dashboard's outermost access control. `next dev` /
@@ -310,7 +311,7 @@ export function hasHostFlag(extra) {
  *          | {ok: false, error: string}}
  */
 export function planNextRun({ command, extra = [], envValue }) {
-  if (!NEXT_COMMANDS.includes(command)) {
+  if (command === undefined || !NEXT_COMMANDS.includes(command)) {
     return {
       ok: false,
       error:

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { metricClaims, stripMarkup } from './verify-cv-facts.mjs';
+import { comparisonUsesZh, metricClaims, stripMarkup } from './verify-cv-facts.mjs';
 
 export const BANNED_PHRASES = [
   'passionate about',
@@ -186,8 +186,9 @@ export function voiceIssues(generated, source) {
     }
   }
 
-  const allowed = metricClaims(sourceText);
-  for (const claim of metricClaims(String(generated ?? ''))) {
+  const zhOwned = comparisonUsesZh(generated, sourceText);
+  const allowed = metricClaims(sourceText, { zhOwned });
+  for (const claim of metricClaims(String(generated ?? ''), { zhOwned })) {
     if (!allowed.has(claim)) push('invented-number', claim);
   }
   return issues;
