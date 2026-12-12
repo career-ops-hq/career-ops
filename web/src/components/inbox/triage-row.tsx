@@ -140,7 +140,7 @@ export function TriageRow({
             <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">
               <span>{labels.found}</span>
               <span>{labels.posted}</span>
-              <span className={cn("font-medium", postingAge?.open.state === "closed" ? "text-red-700 dark:text-red-400" : postingAge?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : undefined)}>{labels.open}</span>
+              <span className={cn("font-medium", postingAge?.open.state === "closed" ? "text-red-700 dark:text-red-400" : postingAge?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : postingAge?.open.state === "uncertain" ? "text-amber-800 dark:text-amber-400" : undefined)}>{labels.open}</span>
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}

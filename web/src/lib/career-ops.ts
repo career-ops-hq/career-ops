@@ -12,7 +12,7 @@ import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
-import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
+import { awaitingAge, agesByUrl, staleAfterDays, DEFAULT_STALE_AFTER_DAYS } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
 import { appliedDatesByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
@@ -324,15 +324,60 @@ export async function withPostingDates(
 
 export type AwaitingAge = ReturnType<typeof awaitingAge>;
 
+export type StaleThreshold = {
+  /** Days after which an open or unchecked posting reads "Stale"; 0 means never. */
+  days: number;
+  /** Why portals.yml could not be used, for the user to fix; null when it was read or is absent. */
+  error: string | null;
+};
+
+/** Days after which a card reads "Stale": `max_posting_age_days` from
+ *  portals.yml, or the default when the file or the key is absent or the
+ *  value is not a positive whole number. A missing file is a valid setup and
+ *  is not reported. A file that cannot be read or parsed is not the same as a
+ *  missing one: the default still applies, so the page renders, and `error`
+ *  says what is wrong so the page can show it. */
+export function readStaleThreshold(): StaleThreshold {
+  let read: StaleThreshold | null;
+  try {
+    read = cachedFileValue(portalsConfigPath(), "stale-after-days", (text): StaleThreshold => {
+      // Blank or comments only: not configured yet, which onboarding reports.
+      // js-yaml throws on a file with no document, so this is checked first.
+      if (!text.split(/\r?\n/).some((line) => line.trim() && !line.trim().startsWith("#"))) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+      }
+      let doc: unknown;
+      try {
+        doc = yaml.load(text);
+      } catch {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml contains invalid YAML" };
+      }
+      if (doc === undefined || doc === null) return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+      if (typeof doc !== "object" || Array.isArray(doc)) {
+        return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml must contain a YAML mapping" };
+      }
+      return { days: staleAfterDays((doc as Record<string, unknown>).max_posting_age_days), error: null };
+    });
+  } catch (error) {
+    // cachedFileValue returns null for ENOENT and rethrows every other failure.
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return { days: DEFAULT_STALE_AFTER_DAYS, error: `could not read portals.yml${code ? ` (${code})` : ""}` };
+  }
+  return read ?? { days: DEFAULT_STALE_AFTER_DAYS, error: null };
+}
+
 /** Per tracker row: days since the scan first saw the posting, days since the
- *  board's posting date, and the last conclusive still-open check, keyed by row
- *  number. `fallbackUrl` supplies the posting URL when the tracker cell has none.
- *  Reads scan-history.tsv and liveness-checks.tsv only; never fetches. A
- *  missing file or module leaves every fact unknown ("unchecked"), never guessed. */
+ *  board's posting date, the last still-open check (conclusive, or uncertain
+ *  when no check could tell), and whether the posting is older than
+ *  `max_posting_age_days`, keyed by row number. `fallbackUrl` supplies the
+ *  posting URL when the tracker cell has none. Reads scan-history.tsv,
+ *  liveness-checks.tsv and portals.yml only; never fetches. A missing file or
+ *  module leaves every fact unknown ("unchecked"), never guessed. */
 export async function readAwaitingAges(
   applications: Application[],
   today: string,
   fallbackUrl: (app: Application) => string = () => "",
+  staleAfter: number = readStaleThreshold().days,
 ): Promise<Record<string, AwaitingAge>> {
   const mod = await loadPostingFactsModule();
   const index = mod ? postingFacts(mod) : null;
@@ -340,7 +385,7 @@ export async function readAwaitingAges(
   for (const app of applications) {
     const href = postingHref(app.url) || fallbackUrl(app);
     const facts = mod && index && href ? mod.postingFactsForUrl(index, href) : null;
-    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "");
+    ages[app.n] = awaitingAge(facts as Parameters<typeof awaitingAge>[0], today, app.closesAt ?? "", staleAfter);
   }
   return ages;
 }
@@ -353,6 +398,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
     urls,
     (url) => (mod && index ? (mod.postingFactsForUrl(index, url) as Parameters<typeof awaitingAge>[0]) : null),
     today,
+    readStaleThreshold().days,
   );
 }
 

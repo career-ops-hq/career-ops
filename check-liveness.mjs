@@ -190,9 +190,12 @@ export function localStamp(now = new Date()) {
 export const LIVENESS_LOG_PATH = process.env.CAREER_OPS_LIVENESS_LOG || join(DATA_ROOT, 'data', 'liveness-checks.tsv');
 
 /**
- * Record each conclusive verdict (open or closed) with the time it was
- * observed, so the Today page can show when a posting was last checked. Uncertain and unreadable
- * verdicts are skipped: they say nothing about the posting.
+ * Record each verdict with the time it was observed, so the Today page can
+ * show when a posting was last checked. A conclusive verdict (open or closed)
+ * is the answer. An uncertain or unreadable verdict is kept with its code only
+ * while the posting has no conclusive answer, so the card can say the check
+ * could not tell rather than "Not checked" (#8824); it never replaces a
+ * conclusive one. See lib/posting-facts.mjs.
  *
  * @param {{url: string, result: string, code?: string, checkedAt?: string}[]} verdicts
  * @returns {Promise<number>} conclusive verdicts applied
@@ -203,7 +206,7 @@ export async function recordLivenessChecks(verdicts) {
     const before = existsSync(LIVENESS_LOG_PATH) ? readFileSync(LIVENESS_LOG_PATH, 'utf-8') : '';
     const day = localToday();
     const after = mergeLivenessLog(before, verdicts, day);
-    const touched = [...parseLivenessLog(after).values()].filter((v) => v.day === day).length;
+    const touched = [...parseLivenessLog(after).values()].filter((v) => v.day === day && v.result !== 'uncertain').length;
     if (after !== before) atomicWriteFile(LIVENESS_LOG_PATH, after);
     return touched;
   });

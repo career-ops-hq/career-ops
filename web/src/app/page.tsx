@@ -1,4 +1,4 @@
-import { readApplications, readInbox, requestReportReader, doctorState, withCloseDates, readAwaitingAges } from "@/lib/career-ops";
+import { readApplications, readInbox, requestReportReader, doctorState, withCloseDates, readAwaitingAges, readStaleThreshold } from "@/lib/career-ops";
 import { pickAwaitingDecision, pickApplyNext, includeApplyTarget, localDay } from "@/lib/home/awaiting.mjs";
 import { cardReason } from "@/lib/machine-summary.mjs";
 import type { CardReason } from "@/lib/machine-summary.mjs";
@@ -49,7 +49,10 @@ export default async function Home() {
   // midnight or in another time zone, can drop the target and then miss the
   // next open Apply, because only these rows carry a decision.
   const applyDay = localDay();
-  const ages = await readAwaitingAges(applications, applyDay, (app) => applyPostingUrl(readApp(app).reportUrl, app.url, app.applyLink));
+  // A broken portals.yml still renders the page with the default threshold,
+  // and the dashboard says what is wrong (a missing file is not reported).
+  const stale = readStaleThreshold();
+  const ages = await readAwaitingAges(applications, applyDay, (app) => applyPostingUrl(readApp(app).reportUrl, app.url, app.applyLink), stale.days);
   const shown = pickAwaitingDecision(applications, scoreNum, 6, (app) => ages[app.n]?.open.state === "closed");
   const applyTarget = pickApplyNext(
     applications,
@@ -85,7 +88,7 @@ export default async function Home() {
   // Once there is a tracker or an inbox, that work leads. Setup stays on the
   // page, under the queue, until the profile panel is complete.
   const dashboard = (
-    <TodayDashboard applications={applications} reasons={reasons} legitimacy={legitimacy} inbox={inbox} inBetween={phase === "in-between"} applyFacts={applyFacts} ages={ages} applyDay={applyDay} />
+    <TodayDashboard applications={applications} reasons={reasons} legitimacy={legitimacy} inbox={inbox} inBetween={phase === "in-between"} applyFacts={applyFacts} ages={ages} staleConfigError={stale.error} applyDay={applyDay} />
   );
   const lead = homeLead(snapshot.applications.length > 0 || snapshot.inbox.length > 0);
   return (
