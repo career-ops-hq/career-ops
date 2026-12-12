@@ -196,3 +196,19 @@ test('loadProfile loads valid profile fixture and cv fixture correctly', () => {
   assert.equal(profile.education.length, 2);
   assert.equal(profile.education[0].institution, 'UT Austin');
 });
+
+test('a non-breaking space after the bullet marker keeps the item', () => {
+  const parsed = parseCvMarkdown([
+    '## Certifications',
+    '•\u00a0Cloud certificate',
+    '## Projects',
+    '### Catalogue',
+    '•\u00a0Indexed 200,000 records',
+  ].join('\n'));
+  assert.deepEqual(parsed.certifications, ['Cloud certificate']);
+  assert.deepEqual(parsed.projects, [{ name: 'Catalogue', bullets: ['Indexed 200,000 records'] }]);
+  assert.deepEqual(
+    formatAtsText(parsed, { section: 'certifications' }).split('\n'),
+    ['--- CERTIFICATIONS ---', 'Cloud certificate'],
+  );
+});

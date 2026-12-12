@@ -55,7 +55,11 @@ function isEmploymentPeriod(rawLine) {
   return CV_DATE_ONLY.test(boldValue(line) ?? line);
 }
 
-const BULLET_LINE = /^([ \t]*)[-*+•]([ \t]+)(\S.*)$/;
+// The separator after the marker is whitespace, and a CV written in a word
+// processor carries U+00A0 there: a marker followed by a non-breaking space is
+// one item, not prose. It counts as one column below, like a space, so a
+// wrapped continuation still lines up under the item's text.
+const BULLET_LINE = /^([ \t]*)[-*+•]([ \t\u00a0]+)(\S.*)$/;
 
 function indentation(text) {
   let column = 0;
