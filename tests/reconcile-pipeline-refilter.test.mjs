@@ -167,6 +167,26 @@ test('entries that share a name keep a row any one of them accepts', (t) => {
   assert.ok(!written.includes(reject), r.stdout);
 });
 
+test('a job_boards entry with its own title_filter keeps the rows it accepts', (t) => {
+  const f = fixture(t);
+  const row = '- [ ] https://jobs.example.test/13 | Example Board Employer | Product Designer | Remote';
+  const reject = '- [ ] https://jobs.example.test/14 | Example Board Employer | Sales Manager | Remote';
+  writeFileSync(f.pipeline, `# Pipeline\n\n## Pending\n\n${row}\n${reject}\n\n## Processed\n\n`);
+  writeFileSync(join(f.root, 'portals.yml'), `title_filter:
+  positive: ["Engineer"]
+job_boards:
+  - name: Example Board
+    careers_url: https://board.example.test/jobs
+    title_filter:
+      positive: ["Designer"]
+`);
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const written = readFileSync(f.pipeline, 'utf-8');
+  assert.ok(written.includes(row), r.stdout);
+  assert.ok(!written.includes(reject), r.stdout);
+});
+
 test('a batch-completed row whose report is missing is still refiltered', (t) => {
   const f = fixture(t);
   const state = join(f.root, 'data', 'batch-state.tsv');
