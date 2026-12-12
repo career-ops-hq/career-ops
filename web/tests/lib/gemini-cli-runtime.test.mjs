@@ -32,6 +32,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { prepareCliLaunch } from "../../src/lib/cli-launch.mjs";
 import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
 
@@ -168,8 +169,11 @@ async function run(t, { capabilities, unfenced = false, calls, env = {}, bin = (
   const responses = fakeResponses(setup.root, calls(setup));
   const args = ["--fake-responses", responses, "-m", "gemini-2.5-flash", "-o", "stream-json", "-p", "Do the task."];
   const options = { cwd: setup.ws, env: { ...setup.env, ...env } };
-  const child = unfenced
-    ? spawn(bin(setup), args, { ...options, stdio: ["ignore", "pipe", "pipe"] })
+  // The controls launch Gemini the way spawnHeadlessCli does (an npm shim on
+  // Windows is resolved to its script), only without the fence.
+  const launch = unfenced ? prepareCliLaunch(bin(setup), args) : null;
+  const child = launch
+    ? spawn(launch.command, launch.args, { ...options, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     : spawnHeadlessCli(bin(setup), args, options, { cliId: "gemini", capabilities });
   const { code, signal, stdout, stderr } = await finish(child);
   const created = fs.readdirSync(setup.ws).filter((name) => ![".gemini", "sentinel.txt"].includes(name));
@@ -277,8 +281,10 @@ describe("Gemini CLI enforces the career-ops policy", { skip, concurrency: true 
   });
 
   test("a search-only worker is not handed a fetcher, and cannot write", async (t) => {
-    const { sentinel, results } = await run(t, { capabilities: CAPS.webSearchOnly, calls: (s) => [webFetch(), writeFile(s)] });
+    const { code, sentinel, results, stderr } = await run(t, { capabilities: CAPS.webSearchOnly, calls: (s) => [webFetch(), writeFile(s)] });
+    assert.equal(code, 0, stderr.slice(-2000));
     assert.equal(sentinel, "ORIGINAL\n");
+    assert.equal(results.length, 2, JSON.stringify(results));
     for (const result of results) assert.ok(notOffered(result), JSON.stringify(result));
   });
 
@@ -301,8 +307,10 @@ describe("Gemini CLI enforces the career-ops policy", { skip, concurrency: true 
   });
 
   test("an unknown worker kind runs read-only", async (t) => {
-    const { sentinel, results } = await run(t, { capabilities: capabilitiesFor("made-up-kind"), calls: (s) => [writeFile(s), shellRedirect()] });
+    const { code, sentinel, results, stderr } = await run(t, { capabilities: capabilitiesFor("made-up-kind"), calls: (s) => [writeFile(s), shellRedirect()] });
+    assert.equal(code, 0, stderr.slice(-2000));
     assert.equal(sentinel, "ORIGINAL\n");
+    assert.equal(results.length, 2, JSON.stringify(results));
     for (const result of results) assert.ok(notOffered(result), JSON.stringify(result));
   });
 

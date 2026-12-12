@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { GEMINI_SYSTEM_POLICIES_DIRS, geminiPolicyToml } from "./cli-fencing.mjs";
+import { GEMINI_NO_MCP_SERVER, GEMINI_SYSTEM_POLICIES_DIRS, geminiPolicyToml } from "./cli-fencing.mjs";
 import { assertGeminiVersionSupported } from "./cli-fencing-probe.mjs";
 
 const POLICY_FILE_NAME = "career-ops-fence.toml";
@@ -195,7 +195,10 @@ export function readGeminiSettings({ env, cwd, platform = process.platform }) {
     } catch (error) {
       throw new Error(`career-ops could not parse the Gemini CLI settings file ${file}: ${/** @type {Error} */ (error).message}.`);
     }
-    if (settings && typeof settings === "object" && !Array.isArray(settings)) layers.push({ file, scope, settings });
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+      throw new Error(`The Gemini CLI settings file ${file} does not hold a JSON object, which is what Gemini expects; career-ops cannot tell what it configures.`);
+    }
+    layers.push({ file, scope, settings });
   }
   return layers;
 }
@@ -257,6 +260,27 @@ export function assertNoGeminiToolDiscovery(layers) {
   );
 }
 
+/**
+ * Refuse while settings define an MCP server with the name the fence allows.
+ *
+ * The fence passes `--allowed-mcp-server-names` with a name no real server
+ * should have, so that no configured server starts. A server configured under
+ * that very name would start.
+ *
+ * @param {GeminiSettingsLayer[]} layers
+ */
+export function assertNoGeminiFenceMcpServer(layers) {
+  const layer = layers.find(({ settings }) => {
+    const servers = settings.mcpServers;
+    return servers && typeof servers === "object" && Object.hasOwn(servers, GEMINI_NO_MCP_SERVER);
+  });
+  if (!layer) return;
+  throw new Error(
+    `Gemini CLI settings in ${layer.file} define an MCP server named "${GEMINI_NO_MCP_SERVER}". career-ops uses that name ` +
+      "to keep every MCP server from starting for its workers, so it will not start a Gemini worker while one has it.",
+  );
+}
+
 /** Gemini's built-in macOS Seatbelt profiles. Each can read the policy folder (see geminiPolicyParentDir). */
 export const GEMINI_SEATBELT_PROFILES = Object.freeze([
   "permissive-open",
@@ -266,6 +290,29 @@ export const GEMINI_SEATBELT_PROFILES = Object.freeze([
   "strict-open",
   "strict-proxied",
 ]);
+
+/**
+ * Parse a .env file the way Gemini does (dotenv 17's `parse`): quoted values
+ * keep a `#`, an unquoted value ends at one, the last assignment of a key
+ * wins, and a double-quoted value expands \n and \r.
+ *
+ * @param {string} text
+ * @returns {Record<string, string>}
+ */
+export function parseDotenv(text) {
+  const line = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/gm;
+  const source = text.replace(/\r\n?/gm, "\n");
+  /** @type {Record<string, string>} */
+  const values = {};
+  for (let match = line.exec(source); match !== null; match = line.exec(source)) {
+    let value = (match[2] || "").trim();
+    const quote = value[0];
+    value = value.replace(/^(['"`])([\s\S]*)\1$/gm, "$2");
+    if (quote === '"') value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r");
+    values[match[1]] = value;
+  }
+  return values;
+}
 
 /**
  * The two variables Gemini reads from the first .env file it finds that
@@ -294,13 +341,8 @@ function geminiDotenv(cwd, home) {
     } catch {
       continue;
     }
-    /** @type {Record<string, string>} */
-    const values = {};
-    for (const line of text.split(/\r?\n/)) {
-      const match = /^\s*(?:export\s+)?(GEMINI_SANDBOX|SEATBELT_PROFILE)\s*=\s*(.*?)\s*$/.exec(line);
-      if (match) values[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2").replace(/\s+#.*$/, "");
-    }
-    return values;
+    const values = parseDotenv(text);
+    return { GEMINI_SANDBOX: values.GEMINI_SANDBOX, SEATBELT_PROFILE: values.SEATBELT_PROFILE };
   }
   return {};
 }
@@ -401,10 +443,15 @@ export function geminiPolicyParentDir(tmpDir, platform = process.platform) {
  */
 export function watchGeminiPolicyLoad(child) {
   if (!child.stderr) return;
+  // Only the end of earlier output is kept, enough to catch the message split
+  // across two chunks; each new chunk is scanned whole, however long.
   let tail = "";
   const onData = (/** @type {Buffer|string} */ chunk) => {
-    tail = (tail + String(chunk)).slice(-4096);
-    if (!GEMINI_POLICY_LOAD_ERROR.test(tail)) return;
+    const text = tail + String(chunk);
+    if (!GEMINI_POLICY_LOAD_ERROR.test(text)) {
+      tail = text.slice(-512);
+      return;
+    }
     child.stderr?.off("data", onData);
     child.kill("SIGKILL");
   };
@@ -459,6 +506,7 @@ export function prepareGeminiFence({
   const layers = readGeminiSettings({ env, cwd, platform });
   assertGeminiHooksOff(layers, cwd);
   assertNoGeminiToolDiscovery(layers);
+  assertNoGeminiFenceMcpServer(layers);
   const sandbox = geminiSandboxEnv({ env, layers, cwd, platform });
   const home = geminiHome(env, cwd, platform);
   const systemSettings = geminiSystemSettingsPaths(env, platform, cwd);

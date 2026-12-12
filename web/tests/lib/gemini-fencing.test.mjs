@@ -33,6 +33,7 @@ import {
 import {
   assertGeminiHooksOff,
   assertNoGeminiSystemPolicies,
+  assertNoGeminiFenceMcpServer,
   assertNoGeminiToolDiscovery,
   geminiHome,
   GEMINI_SEATBELT_PROFILES,
@@ -40,6 +41,7 @@ import {
   geminiSandboxEnv,
   geminiSystemPoliciesDir,
   geminiSystemSettingsPaths,
+  parseDotenv,
   prepareGeminiFence,
   readGeminiSettings,
   watchGeminiPolicyLoad,
@@ -386,6 +388,29 @@ test("Gemini settings are read in Gemini's precedence order, comments and all, a
   assert.equal(geminiSystemSettingsPaths({}, "darwin").settings, "/Library/Application Support/GeminiCli/settings.json");
   f.write("user", "{ not json");
   assert.throws(() => f.layers(), /could not parse the Gemini CLI settings file/);
+  for (const root of ["[]", "null", '"text"', "3"]) {
+    f.write("user", root);
+    assert.throws(() => f.layers(), (error) => error.message.includes(f.files.user) && /does not hold a JSON object/.test(error.message), root);
+  }
+});
+
+test("an MCP server configured under the name the fence allows refuses the run", (t) => {
+  const f = settingsFixture(t);
+  f.write("user", { mcpServers: { mine: { command: "x" } } });
+  assert.doesNotThrow(() => assertNoGeminiFenceMcpServer(f.layers()));
+  for (const scope of ["user", "workspace", "system", "defaults"]) {
+    for (const other of ["user", "workspace", "system", "defaults"]) fs.rmSync(f.files[other], { force: true });
+    f.write(scope, { mcpServers: { "career-ops-no-mcp-server": { command: "x" } } });
+    assert.throws(() => assertNoGeminiFenceMcpServer(f.layers()), /define an MCP server named "career-ops-no-mcp-server"/, scope);
+  }
+});
+
+test(".env files are parsed as Gemini's dotenv parses them", () => {
+  assert.deepEqual(parseDotenv('GEMINI_SANDBOX="false" # use no sandbox\n'), { GEMINI_SANDBOX: "false" });
+  assert.deepEqual(parseDotenv("GEMINI_SANDBOX=docker # comment\n"), { GEMINI_SANDBOX: "docker" });
+  assert.deepEqual(parseDotenv('GEMINI_SANDBOX="a#b"\nSEATBELT_PROFILE=x#y'), { GEMINI_SANDBOX: "a#b", SEATBELT_PROFILE: "x" });
+  assert.deepEqual(parseDotenv("export GEMINI_SANDBOX='lxc'\r\nGEMINI_SANDBOX=false\r\n"), { GEMINI_SANDBOX: "false" }, "the last assignment wins");
+  assert.deepEqual(parseDotenv("# GEMINI_SANDBOX=lxc\n"), {});
 });
 
 test("configured hooks refuse the run unless the user or workspace turns hooks off", (t) => {
@@ -445,6 +470,10 @@ test("the worker's sandbox is pinned: off unless Seatbelt with a built-in profil
   assert.deepEqual(decide({ SB: "false" }), { GEMINI_SANDBOX: "false" });
   fs.rmSync(f.files.workspace);
   fs.rmSync(f.files.user);
+
+  fs.writeFileSync(path.join(f.ws, ".env"), 'GEMINI_SANDBOX="false" # use no sandbox\n');
+  assert.deepEqual(decide(), { GEMINI_SANDBOX: "false" }, "a quoted value with a trailing comment");
+  fs.rmSync(path.join(f.ws, ".env"));
 
   // A .env file Gemini would load counts as the environment, and only the first one found.
   fs.writeFileSync(path.join(f.root, ".env"), "OTHER=1\nexport GEMINI_SANDBOX='docker'\n");
@@ -523,6 +552,17 @@ test("a policy Gemini reports it could not load stops the worker", () => {
     child.stderr.write("[ADMIN] Policy file error in career-ops-fence.toml:\n");
     assert.deepEqual(child.kills, ["SIGKILL"], JSON.stringify(chunks));
   }
+  // The message inside one chunk far longer than what is kept between chunks.
+  const long = fakeChild();
+  watchGeminiPolicyLoad(long);
+  long.stderr.write(`${"x".repeat(10_000)}\n[ADMIN] Policy file error in career-ops-fence.toml:\n${"y".repeat(10_000)}\n`);
+  assert.deepEqual(long.kills, ["SIGKILL"], "found in the middle of a long chunk");
+  const split = fakeChild();
+  watchGeminiPolicyLoad(split);
+  split.stderr.write(`${"x".repeat(10_000)}[ADMIN] Policy file err`);
+  split.stderr.write(`or in career-ops-fence.toml:\n${"y".repeat(10_000)}`);
+  assert.deepEqual(split.kills, ["SIGKILL"], "split across two long chunks");
+
   const unrelated = fakeChild();
   watchGeminiPolicyLoad(unrelated);
   unrelated.stderr.write("[USER] Policy file error in my-rules.toml:\n[WARNING] Policy file warning in career-ops-fence.toml:\n");

@@ -638,7 +638,7 @@ const GEMINI_PERMISSION_SHORT = Object.freeze(["y", "e", "s"]);
  * An MCP server name for `--allowed-mcp-server-names`. Gemini starts only the
  * servers that list names, so naming one nobody configures starts none.
  */
-const GEMINI_NO_MCP_SERVER = "career-ops-no-mcp-server";
+export const GEMINI_NO_MCP_SERVER = "career-ops-no-mcp-server";
 
 /**
  * Normalize a long option to the kebab-case name yargs resolves it to:

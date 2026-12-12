@@ -363,7 +363,12 @@ function versionAtLeast(output, minimum) {
   return { version: found.join("."), supported: index === -1 || found[index] > min[index] };
 }
 
-/** Versions read from Pi and Gemini binaries, keyed by path. @type {Map<string, {identity: string, version: string}>} */
+/**
+ * Versions read from Pi and Gemini binaries, keyed by path. An empty version
+ * is a read that failed at `readAt`.
+ *
+ * @type {Map<string, {identity: string, version: string, readAt: number}>}
+ */
 const versionCache = new Map();
 
 /**
@@ -401,8 +406,9 @@ function launchIdentity(binPath, launch) {
  * async check would need its own await in each route, and a route that forgot it
  * would run an old Pi. The cost is one blocked `pi --version` per binary (about
  * as long as Pi takes to start), because a version read from a binary is cached
- * until the binary changes. An unreadable result is not cached, so the next run
- * tries again.
+ * until the binary changes. An unreadable result is asked again on the next
+ * run, unless `unreadableRetryMs` says to wait that long first (see
+ * GEMINI_UNREADABLE_RETRY_MS).
  *
  * Runs in the OS temp folder, not the user's project: `pi --version` prints and
  * exits before Pi loads project files (main.ts at v0.79.0 and v1.5.2), and
@@ -417,9 +423,10 @@ function launchIdentity(binPath, launch) {
  * @param {string} binPath
  * @param {NodeJS.ProcessEnv} [env]
  * @param {number} [timeoutMs]
- * @returns {string} The binary's stdout, or "" when it did not exit cleanly.
+ * @param {number} [unreadableRetryMs]
+ * @returns {string} The binary's stdout, or "" when it did not exit cleanly or printed no version.
  */
-function readCliVersionSync(binPath, env = process.env, timeoutMs = HELP_TIMEOUT_MS) {
+function readCliVersionSync(binPath, env = process.env, timeoutMs = HELP_TIMEOUT_MS, unreadableRetryMs = 0) {
   let launch;
   try {
     launch = prepareCliLaunch(binPath, ["--version"]);
@@ -429,7 +436,9 @@ function readCliVersionSync(binPath, env = process.env, timeoutMs = HELP_TIMEOUT
   const identity = launchIdentity(binPath, launch);
   if (identity === null) return "";
   const cached = versionCache.get(binPath);
-  if (cached && cached.identity === identity) return cached.version;
+  if (cached && cached.identity === identity && (cached.version || Date.now() - cached.readAt < unreadableRetryMs)) {
+    return cached.version;
+  }
 
   const result = spawnSync(launch.command, launch.args, {
     cwd: os.tmpdir(),
@@ -446,8 +455,9 @@ function readCliVersionSync(binPath, env = process.env, timeoutMs = HELP_TIMEOUT
   // "Node.js v22.13.0" on stderr when Pi's entry script crashes, and reading that
   // as Pi's version would let any crash through the check.
   const output = !result.error && result.status === 0 ? (result.stdout ?? "") : "";
-  if (parseVersion(output)) versionCache.set(binPath, { identity, version: output });
-  return output;
+  const version = parseVersion(output) ? output : "";
+  versionCache.set(binPath, { identity, version, readAt: Date.now() });
+  return version;
 }
 
 /**
@@ -479,6 +489,15 @@ const GEMINI_PACKAGE_NAME = "@google/gemini-cli";
  * this cannot read, such as a wrapper script outside the package.
  */
 const GEMINI_VERSION_TIMEOUT_MS = 20_000;
+
+/**
+ * A Gemini whose version could not be read is not asked again for this long.
+ * Each attempt can block the server for up to GEMINI_VERSION_TIMEOUT_MS, and
+ * every Gemini launch makes one; a minute still retries one that only timed
+ * out under load. Upgrading or reinstalling the binary changes its identity,
+ * which asks again at once.
+ */
+const GEMINI_UNREADABLE_RETRY_MS = 60_000;
 
 /**
  * Read the version of the Gemini CLI package a launch of `binPath` runs.
@@ -524,7 +543,7 @@ export function readGeminiPackageVersion(binPath) {
  * @param {NodeJS.ProcessEnv} [env] - The environment the worker will run with.
  */
 export function assertGeminiVersionSupported(binPath, env = process.env) {
-  const output = readGeminiPackageVersion(binPath) ?? readCliVersionSync(binPath, env, GEMINI_VERSION_TIMEOUT_MS);
+  const output = readGeminiPackageVersion(binPath) ?? readCliVersionSync(binPath, env, GEMINI_VERSION_TIMEOUT_MS, GEMINI_UNREADABLE_RETRY_MS);
   const { version, supported } = geminiVersionSatisfiesFencing(output);
   if (supported) return;
   throw new Error(
