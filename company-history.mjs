@@ -186,7 +186,8 @@ function parseArgs(argv) {
   // runs: a NaN silently falling back to the default hides the user's typo,
   // and a zero/negative window would label every application silent.
   const silenceWindowArg = flagValue(args, '--silence-window');
-  if (silenceWindowArg !== undefined && !/^[1-9]\d*$/.test(silenceWindowArg)) {
+  if (silenceWindowArg !== undefined
+    && (!/^[1-9]\d*$/.test(silenceWindowArg) || !Number.isSafeInteger(Number(silenceWindowArg)))) {
     console.error(`Error: --silence-window expects a positive integer number of days, got "${silenceWindowArg}"`);
     console.error(USAGE);
     process.exit(1);
