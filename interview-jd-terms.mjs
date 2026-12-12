@@ -142,7 +142,8 @@ export function termsOf(text) {
     .replace(/[`*_>#|]/g, ' ')
     .toLowerCase();
   // Word pairs never span a sentence, line, comma or bracket.
-  for (const sentence of clean.split(/[\n;:,()[\]{}"]+|[.!?]+(?=\s|$)/)) {
+  // Full-width CJK punctuation splits too, so a pair never crosses "：" or "，".
+  for (const sentence of clean.split(/[\n;:,()[\]{}"、（），：；]+|[.!?]+(?=\s|$)|[。！？]+/)) {
     const tokens = tokenize(sentence);
     for (let i = 0; i < tokens.length; i++) {
       const a = tokens[i];

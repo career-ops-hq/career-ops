@@ -278,6 +278,8 @@ test('terms keep accented and non-Latin letters inside the word', () => {
   assert.ok(!fr.has('veloppeur'));
   const ru = termsOf('Разработчик Python в команду.');
   assert.ok(ru.has('разработчик') && ru.has('разработчик python'), 'Cyrillic words are read, not dropped');
+  const zh = termsOf('岗位职责：负责后端服务开发，熟悉Go。');
+  assert.ok(zh.has('岗位职责') && !zh.has('岗位职责 负责后端服务开发'), 'a pair never crosses full-width punctuation');
   const tech = termsOf('C++ and C# on node.js.');
   assert.ok(tech.has('c++') && tech.has('c#') && tech.has('node.js'), 'symbol-bearing terms are unchanged');
 });
