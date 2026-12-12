@@ -18,7 +18,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
-| `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency |
+| `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency. Use `npm run sync-check -- --review-brief-comp` to review an existing triage brief alongside the configured compensation policy. |
 | `npm run cv:verify-facts` | `verify-cv-facts.mjs` | Check a generated CV against `cv.md` and `article-digest.md` (read-only) |
 | `npm run cv:verify-ats` | `verify-ats.mjs` | Score a generated CV HTML for ATS parseability, 0–100 (read-only) |
 | `npm run cv:verify-all` | `verify-all.mjs` | Every pre-send check on one file: facts, ATS (HTML), voice, and with `--links` dead links and unpinned repos (read-only) |
@@ -1371,7 +1371,26 @@ the run would mix two configurations: different `--ats`, `--limit` or
 the checkpoint was written (`title_filter` / `title_filter_full`,
 `title_filter_overrides`, `location_filter`, `content_filter`,
 `domain_filter`). The error names the filter that changed; restore it to finish
-the sweep, or delete the checkpoint to start fresh.
+the sweep, or delete the checkpoint to start fresh. A `--shuffle` sweep records
+`shuffle: true` in its checkpoint, and that checkpoint is refused even when the
+next run drops `--shuffle`, because no flags reproduce its order;
+`--resume-if-compatible` starts a fresh sweep instead. A checkpoint written
+before this marker existed does not carry it and is not refused, so if it came
+from a `--shuffle` sweep, delete it rather than resuming.
+
+A source marked `stopOn429` in `SOURCES` stops when its host keeps throttling
+the sweep, even after the retries of each board. Such a source is parked: the
+sweep records where that source stopped and continues with the next source. In
+every other source, a throttled board counts as an unreachable board, and the
+source is not parked. The summary lists the parked sources, and the `--json`
+result carries them in `parkedSources`. The seed passes wait for the run that
+finishes the parked sources. `--resume` continues each parked source from the
+place where it stopped and skips the sources that finished. If the company list
+of a parked source changed, that source starts again from the first company. If
+the list cannot be downloaded, the sweep uses the expired cached copy of it. The
+source stays parked only when there is no cached copy either. A run of DNS
+failures still stops the whole sweep, because a refusing resolver fails every
+source.
 
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full

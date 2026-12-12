@@ -66,7 +66,16 @@ function makeSandbox() {
   // "invoked directly?" guard fire under an importing parent — preferred over
   // a --import preload so the test runs on any Node the project supports.
   const scanUrl = pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href;
+  //
+  // Every lookup fails, so every board spends the provider's retry backoff
+  // (providers/_http.mjs RETRY_DEFAULTS: two waits of about 0.5 s and 1 s)
+  // before it counts as failed. The checks below are about the breaker and the
+  // checkpoint, not about how long a retry waits, so the launcher runs those
+  // short waits at once. Longer timers (the board watchdog, the exit
+  // backstop) keep their real delay.
   writeFileSync(join(dir, 'launch.mjs'), `
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms < 2000 ? 0 : ms, ...args);
 import dns from 'node:dns';
 const code = process.env.STUB_DNS_CODE;
 dns.lookup = (hostname, options, callback) => {
@@ -145,6 +154,9 @@ function sweep(dir, dnsCode, extraArgs = []) {
       } else {
         fail(`outage checkpoint unusable: incomplete=${incomplete} current=${JSON.stringify(cp.current)}`);
       }
+      // Control for the --shuffle arm below: an unshuffled sweep writes no shuffle field.
+      if (!Object.hasOwn(cp, 'shuffle')) pass('an unshuffled sweep writes no shuffle field to its checkpoint');
+      else fail(`unshuffled checkpoint carries shuffle=${JSON.stringify(cp.shuffle)}`);
 
       // The interrupted run's own report must agree with what it checkpointed.
       // greenhouse starts at offset 0 here, so every board below resumeAt was
@@ -294,6 +306,52 @@ function sweep(dir, dnsCode, extraArgs = []) {
       pass('dead-board cache failure is best-effort and does not abort the sweep');
     } else {
       fail(`dead-board cache failure changed the scan count: ${JSON.parse(out).companiesScanned}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- an interrupted --shuffle sweep is not resumed without --shuffle (#8723) ---
+// --limit below the list size is what makes sampleCompanies shuffle. The old
+// refusal told users to rerun with the original flags, but dropping --shuffle
+// made it go away and resumed at the saved offset of a different, unshuffled
+// list, skipping some boards and scanning others twice.
+{
+  const dir = makeSandbox();
+  try {
+    const out = sweep(dir, 'EAI_AGAIN', ['--limit', '100', '--shuffle']);
+    const cpPath = join(dir, CHECKPOINT_REL);
+    if (out === null || !existsSync(cpPath)) {
+      fail(`shuffle arm has no outage checkpoint to resume${formatRunFailure()}`);
+    } else {
+      const cp = JSON.parse(readFileSync(cpPath, 'utf-8'));
+      if (cp.shuffle === true) pass('a --shuffle sweep records shuffle in its checkpoint');
+      else fail(`shuffled sweep's checkpoint has shuffle=${JSON.stringify(cp.shuffle)}`);
+
+      const resumed = sweep(dir, 'ENOTFOUND', ['--limit', '100', '--resume']);
+      const failure = lastRunFailure();
+      if (resumed !== null) {
+        fail('--resume without --shuffle continued a shuffled sweep');
+      } else if (failure?.status !== 1
+        || !/written by a --shuffle sweep, which cannot be resumed/.test(failure.stderr)
+        || /rerun with the original flags/.test(failure.stderr)) {
+        fail(`shuffle refusal unclear: status=${failure?.status} stderr=${failure?.stderr?.slice(0, 300)}`);
+      } else {
+        pass('--resume refuses a checkpoint written by a --shuffle sweep, without advising a rerun');
+      }
+
+      const fresh = sweep(dir, 'ENOTFOUND', ['--limit', '100', '--resume-if-compatible']);
+      if (fresh === null) {
+        fail(`--resume-if-compatible failed on a shuffled checkpoint${formatRunFailure()}`);
+      } else {
+        const { resumed: wasResumed, companiesScanned } = JSON.parse(fresh);
+        if (wasResumed === false && companiesScanned === 100) {
+          pass('--resume-if-compatible starts a fresh sweep instead of resuming a shuffled one');
+        } else {
+          fail(`shuffled checkpoint was resumed: resumed=${wasResumed} companiesScanned=${companiesScanned}`);
+        }
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
