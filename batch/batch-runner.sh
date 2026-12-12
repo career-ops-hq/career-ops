@@ -878,6 +878,47 @@ guard_jd_file() {
   return 1
 }
 
+# True when the guarded text of a JD file has anything visible in it (#46).
+# A page of invisible characters is non-empty, so a size test calls it a JD;
+# the guard strips it to whitespace. The thin-action gate asks this instead.
+# A guard that cannot run counts as visible: guard_jd_file fails the offer.
+jd_has_visible_text() {
+  local jd_file="$1"
+  local script="${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}"
+  local clean="${jd_file}.visible" visible=0
+  if node "$script" --in "$jd_file" --out "$clean" --verdict > /dev/null 2>&1; then
+    LC_ALL=C grep -q '[^[:space:]]' "$clean" && visible=1
+  else
+    visible=1
+  fi
+  rm -f "$clean"
+  (( visible == 1 ))
+}
+
+# Save the guarded JD a worker evaluated when its report points at a jds/
+# capture instead of pasting the text (#46). The capture is named by report
+# number, which check-jd-archive.mjs resolves; archive-posting.mjs would save
+# a fresh render of the live page, not the text that was evaluated. Best
+# effort: a report that already embeds its JD is left alone.
+archive_guarded_jd() {
+  local report_num="$1" jd_file="$2" source=""
+  if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
+  elif [[ -s "$jd_file" ]]; then source="$jd_file"
+  else return 0
+  fi
+  node --input-type=module -e '
+import { copyFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const [checker, reportsDir, jdsDir, num, source] = process.argv.slice(1);
+const { hasEmbeddedJdArchive } = await import(pathToFileURL(checker).href);
+const report = readdirSync(reportsDir).find((f) => f.startsWith(`${num}-`) && f.endsWith(".md"));
+if (!report || hasEmbeddedJdArchive(readFileSync(join(reportsDir, report), "utf8"))) process.exit(0);
+mkdirSync(jdsDir, { recursive: true });
+copyFileSync(source, join(jdsDir, `${num}-batch-jd.md`));
+' "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$report_num" "$source" 2>/dev/null || true
+}
+
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
 # creates 0600, and the state file keeps the mode it has always had.
 STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
@@ -1616,6 +1657,10 @@ process_offer() {
   # 'webfetch', changes nothing: the worker is told to WebFetch. Detection only
   # here; the skip is recorded after the "Processing offer" line below.
   local jd_thin_skip=0 jd_thin_note="" jd_thin_retryable=0
+  # Thin is judged on the guarded text: an invisible-only page counts as empty.
+  if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
+    : > "$jd_file"
+  fi
   if [[ -n "$jd_closed_note" ]]; then
     # A closed posting is terminal ('skipped', not retryable) whatever --thin-action says.
     jd_thin_skip=1
@@ -2020,6 +2065,7 @@ process_offer() {
   done
 
   # Cleanup resolved prompt and pre-fetched JD file
+  archive_guarded_jd "$report_num" "$jd_file"
   # The worker guards a WebFetch fallback into these two files beside the JD file.
   rm -f "$resolved_prompt" "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt" ${grok_task:+"$grok_task"}
 

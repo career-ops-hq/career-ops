@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -242,4 +242,59 @@ test('withIntegrityLine accepts every Block G heading the evaluators accept, and
   }
   const noG = withIntegrityLine('## A) Role\nx\n\n## Job Description\nold text\n', findings);
   assert.match(withJdArchiveSection(noG, 'the cleaned JD'), flagged, 'JD archival removed the verdict');
+});
+
+function runnerFunction(name) {
+  const m = read('batch/batch-runner.sh').match(new RegExp(`\\n${name}\\(\\) \\{[\\s\\S]*?\\n\\}\\n`));
+  assert.ok(m, `${name}() is missing from batch-runner.sh`);
+  return m[0];
+}
+
+function runRunnerFunction(name, args, env) {
+  const harness = `set -euo pipefail\n${runnerFunction(name)}\n${name} "$@" && echo yes || echo no`;
+  return spawnSync(getBash(), ['-c', harness, 'harness', ...args.map(toBashPath)], {
+    encoding: 'utf8',
+    env: { ...process.env, PROJECT_DIR: toBashPath(ROOT), ...env },
+  });
+}
+
+test('the thin-action gate counts an invisible-only page as empty', () => {
+  const src = read('batch/batch-runner.sh');
+  const gate = src.indexOf('! jd_has_visible_text "$jd_file"');
+  assert.ok(gate > 0 && gate < src.indexOf('elif [[ ! -s "$jd_file" && "$THIN_ACTION" != "webfetch" ]]'),
+    'the visible-text check must run before the thin-action gate tests the file size');
+  const dir = mkdtempSync(join(tmpdir(), 'guard-visible-'));
+  try {
+    const invisible = join(dir, 'invisible');
+    writeFileSync(invisible, '​​ ⁠\n​\n');
+    assert.equal(runRunnerFunction('jd_has_visible_text', [invisible]).stdout.trim(), 'no');
+    const real = join(dir, 'real');
+    writeFileSync(real, 'Senior SRE for pay​ments.\n');
+    assert.equal(runRunnerFunction('jd_has_visible_text', [real]).stdout.trim(), 'yes');
+    assert.ok(!existsSync(`${invisible}.visible`) && !existsSync(`${real}.visible`), 'scratch file left behind');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('archive_guarded_jd saves the evaluated text for a report that points at a capture', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-archive-'));
+  try {
+    const reports = join(dir, 'reports');
+    mkdirSync(reports);
+    const jd = join(dir, 'batch-jd-1');
+    writeFileSync(jd, 'raw prefetch');
+    writeFileSync(`${jd}.clean.txt`, 'Cleaned posting text the worker evaluated.\n');
+    const env = { REPORTS_DIR: toBashPath(reports), DATA_ROOT: toBashPath(dir) };
+
+    writeFileSync(join(reports, '042-acme-2026-12-12.md'), '# Acme\n\n## Job Description (archived verbatim)\n\nSee jds/042-batch-jd.md for the full archive.\n');
+    runRunnerFunction('archive_guarded_jd', ['042', jd], env);
+    assert.equal(readFileSync(join(dir, 'jds', '042-batch-jd.md'), 'utf8'), 'Cleaned posting text the worker evaluated.\n');
+
+    writeFileSync(join(reports, '043-acme-2026-12-12.md'), `# Acme\n\n## Job Description (archived verbatim)\n\n${'Real posting text. '.repeat(5)}\n`);
+    runRunnerFunction('archive_guarded_jd', ['043', jd], env);
+    assert.ok(!existsSync(join(dir, 'jds', '043-batch-jd.md')), 'a report that embeds its JD needs no capture');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

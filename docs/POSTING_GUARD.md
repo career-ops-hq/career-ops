@@ -79,7 +79,7 @@ fallback) run the CLI above with `--verdict`. A fetch through an agent tool reac
 guard can run, so for those reads the guard governs what is evaluated and archived, not what the model
 first saw; the instruction-level rule in `AGENTS.md` covers that first read. A batch run that must guard
 every posting before any model reads it uses `--thin-action browser-extract` (or `skip`) instead of the
-default `webfetch`, so no worker fetches a posting itself. `tests/posting-guard-coverage.test.mjs` fails when a new LLM call site or
+default `webfetch`, so no worker fetches a posting itself. The gate judges a JD by its guarded text, so a page made only of invisible characters counts as empty. When a worker writes a pointer instead of pasting the JD, the runner saves the guarded text it evaluated as `jds/{report}-batch-jd.md`. `tests/posting-guard-coverage.test.mjs` fails when a new LLM call site or
 agent spawner appears without a guard call or a stated exclusion.
 
 ## Non-goals
