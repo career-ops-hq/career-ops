@@ -188,13 +188,13 @@ export function classifyTier(title) {
   // entry-level role word in its own right, so a leading one keeps its level
   // too: "Administrative Associate, Office of the Jr. Program Director" is an
   // associate role, not the director's (#8990 review).
-  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|associate)\\b`, 'i');
+  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|pleno|associate)\\b`, 'i');
   // The marker must sit in a clause of its own, closed by a real separator:
   // "Intern, Office of the ..." keeps the level, while "Intern and Graduate
   // Program Director" is one clause about a programme and stays senior. An
   // unspaced hyphen is part of a word, not a separator ("Co-op"), the same
   // reading the role clause below uses (#8922).
-  const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014]|\s+-\s+/);
+  const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014]|\s+-|-\s+/);
   const independentEarlierMarker = bridgeParts.length > 1 && bridgeParts.slice(0, -1).some((clause) => earlierLevel.test(clause));
   if (bridgeAt >= 0 && !independentEarlierMarker) {
     // Only the role clause counts: it runs from the bridge to the next real
@@ -204,7 +204,7 @@ export function classifyTier(title) {
     // Director"). A hyphen inside a word ("Vice-President") is no separator.
     const bridgeMatch = cleanTitle.match(programBridge);
     const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
-    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-\s+/);
+    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-|-\s+/);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
     if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
