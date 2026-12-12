@@ -75,7 +75,7 @@ test('reply-watch rejects excess positional args, blank operands, directory path
   assert.match(objRun.stderr, /must contain a JSON array/);
 });
 
-test('reply-watch refuses symlinked and dangling-symlink candidates files without overwriting targets', (t) => {
+test('reply-watch follows a symlinked candidates file on read and refuses to create through a dangling link', (t) => {
   const fx = makeWorkspace();
   t.after(() => rmSync(fx.root, { recursive: true, force: true }));
   const env = cleanEnv(fx.root, fx.tracker);
@@ -88,8 +88,9 @@ test('reply-watch refuses symlinked and dangling-symlink candidates files withou
     return;
   }
   const symRun = spawnSync(process.execPath, [SCRIPT, symCand], { env, encoding: 'utf8', timeout: 15_000 });
-  assert.equal(symRun.status, 1);
-  assert.match(symRun.stderr, /refusing symlink candidates file/);
+  assert.equal(symRun.status, 0, symRun.stderr);
+  assert.doesNotMatch(symRun.stderr, /refusing symlink candidates file/);
+  assert.equal(readFileSync(outside, 'utf8'), '[{"message_id":"x","subject":"secret","from":"a@b.c","body_snippet":"secret"}]');
 
   // Dangling symlink at default candidates path when no reply-proposals/ dir exists: must not write through link.
   rmSync(join(fx.data, 'reply-proposals'), { recursive: true, force: true });
@@ -101,7 +102,7 @@ test('reply-watch refuses symlinked and dangling-symlink candidates files withou
   assert.match(defRun.stderr, /refusing symlink candidates file/);
 });
 
-test('reply-watch rejects symlinked follow-ups.md cleanly', (t) => {
+test('reply-watch follows a symlinked follow-ups.md on read', (t) => {
   const fx = makeWorkspace();
   t.after(() => rmSync(fx.root, { recursive: true, force: true }));
   const env = cleanEnv(fx.root, fx.tracker);
@@ -116,6 +117,6 @@ test('reply-watch rejects symlinked follow-ups.md cleanly', (t) => {
     return;
   }
   const res = spawnSync(process.execPath, [SCRIPT, cand], { env, encoding: 'utf8', timeout: 15_000 });
-  assert.equal(res.status, 1);
-  assert.match(res.stderr, /refusing non-regular follow-ups file/);
+  assert.equal(res.status, 0, res.stderr);
+  assert.doesNotMatch(res.stderr, /refusing non-regular follow-ups file/);
 });
