@@ -22,27 +22,16 @@
  *
  * @returns {{ slug: string, first: string, legacy: string, keys: string[] } | null}
  */
-// Mirror of NON_DECOMPOSING_LATIN in lib/ascii-fold.mjs (web/ cannot import it).
-const NON_DECOMPOSING_LATIN = [
-  [/ø/g, "o"], [/æ/g, "ae"], [/œ/g, "oe"], [/ß/g, "ss"],
-  [/đ/g, "d"], [/ł/g, "l"], [/þ/g, "th"], [/ð/g, "d"],
-  [/ħ/g, "h"], [/ı/g, "i"], [/ŋ/g, "ng"], [/ŧ/g, "t"],
-  [/ĸ/g, "k"], [/ſ/g, "s"],
-];
+import { asciiFold } from "./core/ascii-fold.mjs";
 
 export function companySlug(company) {
   const c = (company ?? "").trim();
   if (!c) return null;
-  // Fold accents first ("Zoë Café" -> "zoe-cafe") so the key agrees with
-  // kebab() in lib/output-names.mjs, which names the standard files (#6667).
-  // The letters NFKD leaves whole (ø, ß, ł ...) fold the way lib/ascii-fold.mjs
-  // folds them, which is what kebab() now does.
-  // Lowercase after NFKD, like lib/ascii-fold.mjs: compatibility forms
-  // (mathematical bold, ...) have no case mapping and NFKD makes them ASCII
-  // uppercase.
-  let folded = c.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
-  for (const [re, to] of NON_DECOMPOSING_LATIN) folded = folded.replace(re, to);
-  const slug = (folded.match(/[a-z0-9]+/g) ?? []).join("-");
+  // Fold through the web mirror of lib/ascii-fold.mjs, which is what kebab() in
+  // lib/output-names.mjs uses to name the standard files (#6667): accents fold
+  // ("Zoë Café" -> "zoe-cafe") and so do the letters NFKD leaves whole
+  // (ø, ß, ł ...). One fold, so the key and the filename cannot disagree.
+  const slug = asciiFold(c).replace(/ /g, "-");
   if (!slug) return null;
   const legacy = (c.toLowerCase().match(/[a-z0-9]+/g) ?? []).join("-");
   // A legacy key that is a kind word ("CVé" -> "cv", "Coveré" -> "cover") would
