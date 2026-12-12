@@ -59,6 +59,13 @@ test('the render says the profile was never read, and which sheet it used', asyn
   assert.match(fallback.warnings.join(' '), /the letter default/);
 });
 
+test('the auto warning names the core it could not load', async () => {
+  const auto = await resolveRenderPageFormat(MISSING_CORE, { setting: 'auto', declared: null, country: 'DE' });
+  assert.equal(auto.format, 'letter');
+  assert.match(auto.warnings[0], /the core module could not be loaded from/);
+  assert.ok(auto.warnings[0].includes(MISSING_CORE), 'the warning names the core path it tried');
+});
+
 test('a readable core that states nothing keeps its quiet path', needsCore, async () => {
   const result = await resolveRenderPageFormat(CORE, { setting: null, declared: 'a4', coreUnavailable: false });
   assert.equal(result.format, 'a4');
