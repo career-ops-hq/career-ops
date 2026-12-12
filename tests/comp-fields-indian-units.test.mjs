@@ -168,3 +168,11 @@ test('a payroll phrase does not re-scale the amount', () => {
   const hourly = parseCompText('$30 hourly - $35, paid monthly');
   assert.deepEqual([hourly.min, hourly.max, hourly.period], [30, 35, 'hour']);
 });
+
+// CodeRabbit on #8957: a band can state its period in brackets right after it.
+// The clause lookup stopped at the "(", so the first band took the annual unit
+// and read 50000 instead of 600000.
+test('a bracketed period after the band belongs to it', () => {
+  const parsed = parseCompText('₹50,000 - ₹70,000 (per month), equivalent to 6-8.4 LPA');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period, parsed.bands], [600000, 840000, 'INR', 'year', 2]);
+});
