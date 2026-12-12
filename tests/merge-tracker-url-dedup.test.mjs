@@ -819,6 +819,17 @@ ok('two Jobicy job ids stay TWO rows; one id stays ONE row (#4469)', () => {
     'https://www.jobicy.com/jobs/161691-director-of-marketing/'), 'same feed id');
 });
 
+ok('two a16z speedrun postings stay TWO rows; one posting under a renamed slug stays ONE row', () => {
+  // providers/a16z-speedrun-talent.mjs emits /jobs/{slug}-{8 hex}. The suffix
+  // stays when the title or company slug changes, so it names the posting.
+  assert.equal(mergeTwoWithUrls(
+    'https://speedrun-talent-network.com/jobs/director-of-marketing-acme-a1b2c3d4',
+    'https://speedrun-talent-network.com/jobs/director-of-marketing-acme-e5f6a7b8').length, 2, 'two suffixes are two postings');
+  assertMerged(mergeTwoWithUrls(
+    'https://speedrun-talent-network.com/jobs/director-of-marketing-acme-a1b2c3d4',
+    'https://speedrun-talent-network.com/jobs/director-of-marketing-acme-inc-a1b2c3d4'), 'same suffix under a renamed slug');
+});
+
 ok('KNOWN LIMITATION: an unmapped aggregator id shape over-merges two requisitions', () => {
   // This pins today's behaviour; it does not endorse it. JV_1 and JV_2 are two
   // DIFFERENT listings, and with no extractable id they fold into ONE row — the
