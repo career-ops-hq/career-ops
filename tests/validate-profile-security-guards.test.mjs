@@ -57,7 +57,7 @@ test('validate-profile rejects unexpected positional arguments including --help 
   }
 });
 
-test('validate-profile refuses symlinked, directory, NUL-byte, and oversized profiles cleanly', (t) => {
+test('validate-profile follows a symlinked profile, and refuses a directory, NUL byte, or oversized profile cleanly', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vp-sym-guards-')));
   const outside = realpathSync(mkdtempSync(join(tmpdir(), 'vp-sym-out-')));
   t.after(() => {
@@ -86,21 +86,23 @@ test('validate-profile refuses symlinked, directory, NUL-byte, and oversized pro
   assert.equal(rHuge.status, 1, rHuge.stdout + rHuge.stderr);
   assert.match(rHuge.stderr, /exceeds maximum size/);
 
-  // Symlink target (both explicit and default config/profile.yml)
+  // A linked profile is followed: `main` keeps the user layer linkable, and
+  // doctor.mjs accepts the same linked config/profile.yml.
   const secretYml = join(outside, 'secret.yml');
   writeFileSync(secretYml, 'candidate:\n  full_name: "Secret"\n');
   const symExplicit = join(dir, 'sym-profile.yml');
   if (canSymlink(secretYml, symExplicit)) {
     const rSym = run(['--profile', symExplicit]);
-    assert.equal(rSym.status, 1, rSym.stdout + rSym.stderr);
-    assert.match(rSym.stderr, /refusing unsafe profile target/i);
+    assert.doesNotMatch(rSym.stderr, /refusing unsafe profile target/i);
+    assert.doesNotMatch(rSym.stderr, /Refusing symlink/i);
+    assert.match(rSym.stdout + rSym.stderr, /Secret|profile/i);
 
     mkdirSync(join(dir, 'config'), { recursive: true });
     const symDefault = join(dir, 'config', 'profile.yml');
-    if (canSymlink(join(outside, 'missing-target.yml'), symDefault)) {
-      const rDangling = run([]);
-      assert.equal(rDangling.status, 1, rDangling.stdout + rDangling.stderr);
-      assert.match(rDangling.stderr, /refusing unsafe profile target/i);
+    if (canSymlink(secretYml, symDefault)) {
+      const rLinkedDefault = run([]);
+      assert.doesNotMatch(rLinkedDefault.stderr, /refusing unsafe profile target/i);
+      assert.doesNotMatch(rLinkedDefault.stdout, /No profile at/);
     }
   }
 });
