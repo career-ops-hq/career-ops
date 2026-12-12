@@ -2598,6 +2598,10 @@ search_queries:
 #   provider: larajobs
 #   enabled: true
 #
+# - name: Level                           # AI-work roles, level 1-4 marker (public XML feed, full catalogue)
+#   provider: level                       # full catalogue in 16 streamed requests; probes read only the requested initial parts; see providers/level.mjs
+#   enabled: true
+#
 # - name: GermanTechJobs                  # German IT jobs, salary on every posting (public RSS feed)
 #   provider: germantechjobs              # whole board in one request; rows carry no location
 #   enabled: true
