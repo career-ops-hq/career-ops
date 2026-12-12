@@ -137,3 +137,40 @@ This page is protected by DataDome.</p><p>${PADDING} ${PADDING}</p></body></html
 test('a DataDome wall whose denial is on the vendor line is still caught', async () => {
   await assert.rejects(fetchedPage(WALL_HTML), /no job description \(bot_challenge/);
 });
+
+// CodeRabbit on #8956: the runner's plain-fetch text now keeps rendered line
+// breaks, so the normalisation has to tell the page's own breaks from the
+// source's wrapping. A <pre> block is rendered with its line breaks, a <br> can
+// carry attributes and is still a break, and a clause broken by one of those
+// breaks is still one sentence.
+const PRE_POSTING_HTML = `<html><body><pre>We use DataDome
+Investigate Access Denied errors</pre><p>${PADDING} ${PADDING}</p><p>Apply for this job</p></body></html>`;
+
+test('a <pre> block that names DataDome is a posting, not a wall', async () => {
+  const content = await fetchedPage(PRE_POSTING_HTML);
+  assert.match(content, /We use DataDome/);
+});
+
+const BR_ATTR_POSTING_HTML = '<html><body><p>We use DataDome<br class="line">'
+  + 'Verification of identity is required to apply</p>'
+  + `<p>${PADDING} ${PADDING}</p><p>Apply for this job</p></body></html>`;
+
+test('a <br> with attributes is a line break, so the posting stays a posting', async () => {
+  const content = await fetchedPage(BR_ATTR_POSTING_HTML);
+  assert.match(content, /We use DataDome Verification of identity/);
+});
+
+const BR_WALL_HTML = `<html><body><p>Access Denied.<br>This page is protected by DataDome.</p>`
+  + `<p>${PADDING} ${PADDING}</p></body></html>`;
+
+test('a DataDome wall split by a <br> is still caught', async () => {
+  await assert.rejects(fetchedPage(BR_WALL_HTML), /no job description \(bot_challenge/);
+});
+
+const UNTIL_BR_HTML = '<html><body><p>Senior Platform Engineer. Applications are accepted until'
+  + `<br>the position has been filled.</p><p>${PADDING} ${PADDING}</p><p>Apply for this job</p></body></html>`;
+
+test('a clause broken by a <br> does not read as a closure', async () => {
+  const content = await fetchedPage(UNTIL_BR_HTML);
+  assert.match(content, /accepted until the position has been filled/);
+});

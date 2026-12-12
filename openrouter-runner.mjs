@@ -978,11 +978,16 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
       // first, so a denial and its vendor name inside one paragraph cannot be
       // split by where the HTML happened to wrap. Each step is a single
       // quantifier over one class, so a long run of spaces costs one pass.
+      // <pre> is the exception: its line breaks are rendered, so they become the
+      // same <br> the visible breaks use before the collapse runs (CodeRabbit on
+      // #8956).
+      .replace(/<pre\b[^>]*>[\s\S]*?<\/pre>/gi, (block) => block.replace(/\r\n?|\n/g, '<br>'))
       .replace(/\s+/g, ' ')
-      .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+      // A <br> may carry attributes ("<br class=...>"); it is still a rendered
+      // line break, and missing it put two rendered lines on one line.
+      .replace(/<\s*br\b[^>]*>/gi, '\n')
       .replace(/<\s*\/\s*(?:p|div|li|tr|h[1-6]|section|article|header|footer|ul|ol|table)\s*>/gi, '\n')
       .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
-      .replace(/[ \t]+/g, ' ')
       .replace(/ ?\n ?/g, '\n')
       .replace(/\n{2,}/g, '\n')
       .trim();

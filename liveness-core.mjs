@@ -240,6 +240,13 @@ const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   // #8956).
   /\bdatadome\b[^\n]{0,80}\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b/i,
   /\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b[^\n]{0,80}\bdatadome\b/i,
+  // The interstitial can put its two sentences on separate lines - a <br> or a
+  // block end between them - and the runner keeps rendered line breaks so a
+  // posting's own lines stay apart. The attribution line is distinctive enough
+  // to pair with a denial on the line above it: a posting that names DataDome,
+  // even beside the word "denied", does not carry "this page is protected by
+  // DataDome" as a line of its own (CodeRabbit on #8956).
+  /^[^\n]*\b(?:denied|forbidden|blocked)\b[^\n]*\nthis page is protected by datadome\b/im,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
@@ -416,8 +423,14 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
-  if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
+  // A line break inside a sentence is not a clause boundary: "accepted until
+  // <br> the position has been filled" continues in lower case, so the opener
+  // still governs the banner. A break before a new sentence - the chrome above
+  // a banner this guard exists for - starts in upper case and stays a boundary.
+  const clause = lines.slice(0, end).replace(/\n(?=\p{Ll})/gu, ' ');
+  if (TIME_OR_CONDITION_CLAUSE.test(clause)) return true;
+  const before = lines.slice(0, match.index).replace(/\n(?=\p{Ll})/gu, ' ');
+  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(before);
 }
 
 // `lines` keeps its line breaks (normalizeForMatch with keepLineBreaks). The

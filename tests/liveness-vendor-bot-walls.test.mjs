@@ -247,3 +247,31 @@ test('the visitor-denial wordings still read as the DataDome wall', () => {
     assert.equal(classify(body).code, 'bot_challenge', body);
   }
 });
+
+// CodeRabbit on #8956: the interstitial can put its two sentences on separate
+// lines (a <br> or a block end between them), and the runner now keeps rendered
+// line breaks. The attribution line on its own is distinctive, so it pairs with
+// a denial on the line above without matching a posting that merely names the
+// vendor.
+test('a DataDome interstitial split over two lines is still a challenge', () => {
+  assert.equal(classify('Access Denied.\nThis page is protected by DataDome.').code, 'bot_challenge');
+  assert.equal(
+    classify(`Access Denied.\nThis page is protected by DataDome.\n${PADDING} ${PADDING}`).code,
+    'bot_challenge',
+  );
+});
+
+test('a posting with a denial line above a DataDome mention stays active', () => {
+  const body = 'Senior Backend Engineer. Access Denied errors are logged and reviewed.\n'
+    + 'Our edge stack: DataDome\n'
+    + 'Apply for this job';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: 'Senior Backend Engineer',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
