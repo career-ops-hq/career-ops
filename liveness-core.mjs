@@ -213,12 +213,6 @@ export const BOT_CHALLENGE_PATTERNS = [
   // posting hosted by a bot-protection company names these vendors on purpose.
   /access to this page has been denied/i, // PerimeterX / HUMAN
   /incapsula incident id/i, // Imperva / Incapsula
-  // DataDome names itself on its interstitial ("This page is protected by
-  // DataDome"), but a posting can also say it builds sites protected by
-  // DataDome, and that sentence is not a wall. The attribution needs denial or
-  // challenge wording on the same line to count (CodeRabbit on #8956).
-  /\bdatadome\b[^\n]{0,80}\b(?:blocked|denied|deny|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|automated|human)\b/i,
-  /\b(?:blocked|denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker)\b[^\n]{0,80}\bdatadome\b/i,
   // Sucuri's block page is 'Sucuri WebSite Firewall - Access Denied', but the product name
   // alone is also a skill a posting lists ('Experience with Sucuri Website Firewall'), and
   // the challenge check runs before the apply control, so a live posting that names it
@@ -232,6 +226,17 @@ export const BOT_CHALLENGE_PATTERNS = [
 
 const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   /sucuri website firewall[^\n]{0,40}\baccess denied\b/i,
+  // DataDome names itself on its interstitial ("This page is protected by
+  // DataDome"), but a posting can also say it builds sites protected by
+  // DataDome, and that sentence is not a wall. The attribution needs denial or
+  // challenge wording on the same line to count, which is why these two are
+  // here and not above: the list above runs on a body whose line breaks are
+  // already gone, so "[^\n]" there could never see them (CodeRabbit on #8956).
+  // "human" is deliberately not one of the alternatives: on a line-preserved
+  // body "DataDome ... Human Resources" is a posting, and the interstitial's own
+  // "verify you are human" is already matched above.
+  /\bdatadome\b[^\n]{0,80}\b(?:blocked|denied|deny|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|automated)\b/i,
+  /\b(?:blocked|denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker)\b[^\n]{0,80}\bdatadome\b/i,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
