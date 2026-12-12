@@ -146,3 +146,29 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
     assert.doesNotMatch(rSymHist.stderr, /Refusing symlink/);
   }
 });
+
+test('stats does not hang on a FIFO swapped in for a source', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('mkfifo is POSIX-only');
+    return;
+  }
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'stats-fifo-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  const fifo = join(dir, 'data', 'scan-history.tsv');
+  const made = spawnSync('mkfifo', [fifo], { encoding: 'utf-8' });
+  if (made.status !== 0) {
+    t.skip(`mkfifo unavailable: ${made.stderr}`);
+    return;
+  }
+  // Without O_NONBLOCK the open waits for a writer that never comes, so this
+  // call would time out instead of returning the refusal.
+  const r = spawnSync(process.execPath, [CLI], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 10_000,
+    env: cleanEnv(dir),
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /Refusing non-regular/);
+});
