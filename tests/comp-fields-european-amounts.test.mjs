@@ -83,6 +83,15 @@ test('a sentence-ending period ends the figure', () => {
   assert.deepEqual(range('Salary: 45.000 - 60.000 euros.'), [45000, 60000, 'EUR', 'year']);
 });
 
+test('sentence punctuation does not count as a digit separator', () => {
+  assert.deepEqual(range('Annual salary: €45.000,00 - €60.000,00.'), [45000, 60000, 'EUR', 'year']);
+  assert.equal(normalizeEuropeanAmounts('€45.000,00 - €60.000,00.'), '€45000.00 - €60000.00.');
+  // A comma that closes a sentence is punctuation too, not a following digit group.
+  assert.equal(normalizeEuropeanAmounts('€45.000,00 - €60.000,00, before tax'), '€45000.00 - €60000.00, before tax');
+  // The US grouping keeps its decimal point when the sentence ends in a period.
+  assert.deepEqual(range('$100,000.000 - $120,000.000 per year.'), [100000, 120000, 'USD', 'year']);
+});
+
 test('a euro mention outside the salary range qualifies nothing', () => {
   assert.equal(parseCompText('Salary: 45.000 - 60.000 per year. Our teams work across the euro-zone.'), null);
   assert.equal(parseCompText('Competitive; founded 2015 in euro-zone'), null);
