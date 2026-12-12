@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
+import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
-import { hasToken, isStandardName, matchesCompanyKeys, matchesTailoredCover, sortNewestFirst, standardKind } from "./cv-match.mjs";
+import { hasToken, isStandardName, keysHeldByOtherCompanies, matchesTailoredCover, preferredCompanyMatches, sortNewestFirst, standardKind } from "./cv-match.mjs";
 
 /** The length generate-cover-letter.mjs truncates a role slug to when it builds
  *  a default output filename (`role.slice(0, 30)`). A role longer than this is
@@ -63,17 +63,27 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
 
   let files: string[];
   try {
-    files = fs
+    const listed = fs
       .readdirSync(dir)
-      .filter((f) => f.toLowerCase().endsWith(".pdf"))
-      // When the row's own Report cell links its report, a standard name is
-      // selected by that report number below, not by company: its company
-      // segment is the report's slug, which can carry the role
-      // (031-acme-engineer-cover-...) and so differ from the tracker company's
-      // slug. A number found only through readReport's numeric fallback is not
-      // proof the report belongs to this row, so those names keep the company
-      // filter.
-      .filter((f) => (linkedReport && isStandardName(f.toLowerCase())) || matchesCompanyKeys(matchesTailoredCover, f.toLowerCase(), key.keys))
+      .filter((f) => f.toLowerCase().endsWith(".pdf"));
+    const lower = new Map(listed.map((f) => [f.toLowerCase(), f]));
+    // When the row's own Report cell links its report, a standard name is
+    // selected by that report number below, not by company: its company
+    // segment is the report's slug, which can carry the role
+    // (031-acme-engineer-cover-...) and so differ from the tracker company's
+    // slug. A number found only through readReport's numeric fallback is not
+    // proof the report belongs to this row, so those names keep the company
+    // filter.
+    const byReport = (name) => linkedReport && isStandardName(name);
+    const companyCandidates = [...lower.keys()].filter((name) => !byReport(name));
+    // The folded slug is preferred across every candidate file, and the legacy
+    // slugs are only a fallback. A legacy slug that another tracker company
+    // answers to now is that company's ("caf" is CAF, not Café), so it is not
+    // tried.
+    const otherKeys = keysHeldByOtherCompanies(readApplications().map((a) => a.company ?? ""), key.keys[0]);
+    const companyMatched = new Set(preferredCompanyMatches(matchesTailoredCover, companyCandidates, key.keys, { otherKeys }));
+    files = listed
+      .filter((f) => byReport(f.toLowerCase()) || companyMatched.has(f.toLowerCase()))
       // sortNewestFirst drops directories and files that vanish under it, but
       // not a symlink PLACED in output/ that resolves elsewhere: that one stats
       // as a regular file. Same realpath guard /api/cv-pdf applies, here rather
