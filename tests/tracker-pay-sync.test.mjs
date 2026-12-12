@@ -86,17 +86,27 @@ test('report links with angle brackets or parentheses resolve to the report', ()
   assert.equal(payOf(payForReport('[2](../reports/missing.md)', { mdPath: ws.mdPath })).comp_min, null);
 });
 
-test('a report link that leaves the workspace is not read', () => {
+test('a report link that leaves the workspace is not read', (t) => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('escape', { reports: { '001-inside.md': body } });
   writeFileSync(join(tmp, 'outside.md'), body);
-  symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  // A file symlink needs SeCreateSymbolicLinkPrivilege on Windows, which a
+  // non-elevated account without Developer Mode lacks. The lexical cases below
+  // need no link, so an EPERM drops only the symlink assertion.
+  let canSymlink = true;
+  try {
+    symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  } catch (err) {
+    if (err?.code !== 'EPERM') throw err;
+    canSymlink = false;
+  }
   process.env.CAREER_OPS_ROOT = ws.root;
   const comp = (cell) => payOf(payForReport(cell, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } })).comp_min;
   assert.equal(comp('[1](../reports/001-inside.md)'), 150000);
   assert.equal(comp('[1](reports/001-inside.md)'), 150000);
   assert.equal(comp('[9](../../outside.md)'), null);
-  assert.equal(comp('[2](../reports/002-link.md)'), null);
+  if (canSymlink) assert.equal(comp('[2](../reports/002-link.md)'), null);
+  else t.diagnostic('not checked here: a symlink out of the workspace (no symlink privilege, EPERM)');
 });
 
 test('a report with only advertised_comp is read by the report parser', () => {
