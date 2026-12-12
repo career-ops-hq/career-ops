@@ -226,7 +226,7 @@ export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restor
 }
 
 type JdArchiveCore = Parameters<typeof pickJobDescription>[0]["archive"];
-type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string }) => { path: string; filename: string; ext: string } | null };
+type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string; companyName?: string | null }) => { path: string; filename: string; ext: string } | null; companyNameFromReport?: (reportText: string) => string | null };
 
 export type StudioReferenceLoad = { reportText: string | null; jd: JobDescription } | { error: true };
 
@@ -249,7 +249,10 @@ export async function loadStudioReference(n: string): Promise<StudioReferenceLoa
     // The report-number lookup check-jd-archive.mjs uses (number plus company
     // slug). A capture linked only from the tracker's notes is not looked up.
     // Only read when the report's own section is not an archive.
-    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug });
+    // id.slug is the report file name's slug, which is folded; the frontmatter
+    // name is what the capture was named from, so both spellings resolve.
+    const companyName = typeof captures.companyNameFromReport === "function" ? captures.companyNameFromReport(reportText) : null;
+    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug, companyName });
     if (found && isRegularContainedFile(found.path, jdsDir)) {
       capture = { file: found.filename, ext: found.ext, text: isInlineCapture(found.ext, 0) ? readCaptureText(found.path) : null };
     }

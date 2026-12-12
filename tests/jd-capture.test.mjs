@@ -5,7 +5,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
 
-const { captureSlug, findCaptureForReport, reportPrefix } = await import(pathToFileURL(join(ROOT, 'jd-capture.mjs')).href);
+const { captureSlug, findCaptureForReport, reportPrefix, companyNameFromReport } = await import(pathToFileURL(join(ROOT, 'jd-capture.mjs')).href);
 
 console.log('\njd-capture.mjs — report-keyed capture lookup');
 
@@ -123,6 +123,111 @@ try {
   // most recent capture as though it had been attributed.
   check('empty companySlug is treated as supplied and matches nothing',
     findCaptureForReport(jds, 4, { companySlug: '' }) === null);
+
+  // ── one employer, two spellings ─────────────────────────────────────────────
+  // Report file names fold through asciiFold, which reaches the letters NFKD
+  // leaves whole (Ørsted -> orsted); captureSlug() deletes them, so the capture
+  // that report archives is named `rsted`. The frontmatter carries the name both
+  // spellings were made from, and only the name can say which letters were
+  // dropped, so the lookup takes the name as well as the report's slug.
+  writeCapture('088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('the report name resolves the spelling the capture grammar wrote',
+    findCaptureForReport(jds, 88, { companySlug: 'orsted', companyName: 'Ørsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('the name alone resolves it, without the folded slug',
+    findCaptureForReport(jds, 88, { companyName: 'Ørsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('the capture grammar slug still resolves on its own',
+    findCaptureForReport(jds, 88, { companySlug: 'rsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  writeCapture('088-2026-12-09_nordisk_growth-lead_0123456789abcdef.pdf');
+  check('the name does not reach across to another company under the same number',
+    findCaptureForReport(jds, 88, { companySlug: 'orsted', companyName: 'Ørsted' })?.filename === '088-2026-12-09_rsted_growth-lead_0123456789abcdef.pdf');
+  check('an unrelated company resolves neither capture',
+    findCaptureForReport(jds, 88, { companyName: 'Vestas' }) === null);
+  // A letter that the capture grammar deleted must not stand in for a letter the
+  // name never had: Tesla yields one spelling, so a capture named for Tesa is
+  // another company's posting, not a spelling of this one.
+  writeCapture('089-2026-12-09_tesa_growth-lead_0123456789abcdef.pdf');
+  check('a deleted letter does not stand in for a missing one',
+    findCaptureForReport(jds, 89, { companySlug: 'tesla', companyName: 'Tesla' }) === null);
+  check('the same report resolves its own spelling',
+    findCaptureForReport(jds, 89, { companyName: 'Tesa' })?.filename === '089-2026-12-09_tesa_growth-lead_0123456789abcdef.pdf');
+
+  // Café: the two grammars disagree inside the word, not at its edge. The name
+  // yields both spellings ("caf" from captureSlug, "cafe" from asciiFold), so a
+  // report slug of `cafe` finds the capture named `caf`.
+  writeCapture('090-2026-12-09_caf_growth-lead_0123456789abcdef.pdf');
+  check('an accented letter inside the name resolves to the capture grammar spelling',
+    findCaptureForReport(jds, 90, { companySlug: 'cafe', companyName: 'Café' })?.filename === '090-2026-12-09_caf_growth-lead_0123456789abcdef.pdf');
+  writeCapture('091-2026-12-09_cafe_growth-lead_0123456789abcdef.pdf');
+  check('the same name resolves a capture named with the folded spelling',
+    findCaptureForReport(jds, 91, { companySlug: 'cafe', companyName: 'Café' })?.filename === '091-2026-12-09_cafe_growth-lead_0123456789abcdef.pdf');
+  // The other direction is not symmetric: a name that never had the accent has one
+  // spelling only, so it cannot claim the accented company's capture.
+  check('an unaccented name does not claim the accented spelling',
+    findCaptureForReport(jds, 90, { companySlug: 'cafe', companyName: 'Cafe' }) === null);
+
+  // ── the name comes from the report format, not from frontmatter ─────────────
+  // A report has no YAML frontmatter: it opens with `# Evaluation: {Company} —
+  // {Role}` and ends with the Machine Summary fence, whose `company:` key is the
+  // schema's own copy of the name (batch/batch-prompt.md). Reading a frontmatter
+  // field would find nothing in a real report and quietly leave every accented
+  // employer on slug-only matching.
+  const report = (title, summary) => [
+    title,
+    '',
+    '**Date:** 2026-12-09',
+    '**Score:** 4.0/5',
+    '',
+    '## Job Description (archived verbatim)',
+    'We are hiring.',
+    '',
+    ...(summary ? ['## Machine Summary', '', '```yaml', ...summary, '```', ''] : []),
+  ].join('\n');
+  const canonical = report('# Evaluation: Café — Barista', ['company: "Café"', 'role: "Barista"']);
+  check('the Machine Summary names the company', companyNameFromReport(canonical) === 'Café');
+  check('a report with no Machine Summary falls back to the Evaluation title',
+    companyNameFromReport(report('# Evaluation: Zoë Café — Barista', null)) === 'Zoë Café');
+  check('a report with neither yields no name',
+    companyNameFromReport('no title and no summary here\n') === null);
+  check('an unfilled template does not yield a name',
+    companyNameFromReport(report('# Evaluation: {Company} — {Role}', ['company: "{company}"'])) === null);
+  // The archived JD is pasted verbatim, so a posting can bring its own
+  // "## Machine Summary" heading and YAML fence. The report's own block is the
+  // last section; reading the first one returned the example's employer (#8903).
+  {
+    const archived = [
+      '# Evaluation: Café — Barista',
+      '',
+      '**Date:** 2026-12-09',
+      '',
+      '## Job Description (archived verbatim)',
+      'How to write a report:',
+      '',
+      '## Machine Summary',
+      '',
+      '```yaml',
+      'company: "Acme"',
+      'role: "Example"',
+      '```',
+      '',
+      '## Machine Summary',
+      '',
+      '```yaml',
+      'company: "Café"',
+      'role: "Barista"',
+      '```',
+      '',
+    ].join('\n');
+    check('a Machine Summary the archived JD pasted in is not the report\'s',
+      companyNameFromReport(archived) === 'Café', String(companyNameFromReport(archived)));
+  }
+  // The whole point of reading the name: the capture grammar wrote `caf` for
+  // Café, and the report slug says `cafe`.
+  writeCapture('092-2026-12-09_caf_barista_0123456789abcdef.pdf');
+  const caféReport = canonical;
+  check('a canonical report resolves the capture its own name was written from',
+    findCaptureForReport(jds, 92, { companySlug: 'cafe', companyName: companyNameFromReport(caféReport) })?.filename === '092-2026-12-09_caf_barista_0123456789abcdef.pdf');
+  check('with no name recorded, only the exact slug matches',
+    findCaptureForReport(jds, 92, { companySlug: 'cafe', companyName: companyNameFromReport('no title and no summary here\n') }) === null);
 
   // archive-posting.mjs without --report writes `YYYY-MM-DD_company_...`. Its
   // year must not read as a report number, or report 2026 would resolve to

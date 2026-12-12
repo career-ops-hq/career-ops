@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { companySlug } from "../../src/lib/company-slug.mjs";
+import { matchesCompanyKeys, matchesTailoredCv } from "../../src/lib/apply/cv-match.mjs";
 
 // companySlug also returns `legacy` and `keys`; these assertions pin the two
 // fields the original contract promised.
@@ -70,6 +71,34 @@ test("companySlug: keeps a mixed-script name that still has ASCII to match on", 
 test("companySlug: tolerates a missing company", () => {
   assert.equal(companySlug(undefined), null);
   assert.equal(companySlug(null), null);
+});
+
+test("companySlug: both spellings of a folded company name resolve their CV", () => {
+  // Given output/ holds two spellings of the same employer. lib/output-names.mjs
+  // kebab() folds only what NFKD decomposes, so the standard layout carries
+  // "rsted" for Ørsted, while the web pdf run takes its company segment from the
+  // report file name, which folds through asciiFold and carries "orsted".
+  const keys = companySlug("Ørsted")?.keys;
+  assert.deepEqual(keys, ["rsted", "orsted"]);
+  const standard = "042-rsted-cv-hakarrr-2026-12-09.pdf";
+  const webPdf = "cv-hakarrr-042-orsted-2026-12-09.pdf";
+  assert.ok(matchesCompanyKeys(matchesTailoredCv, standard, keys), "the standard name must resolve");
+  assert.ok(matchesCompanyKeys(matchesTailoredCv, webPdf, keys), "the web-written name must resolve");
+  // The extra spelling is a spelling, not a wildcard: another company's CV stays
+  // out of reach of both keys.
+  assert.ok(!matchesCompanyKeys(matchesTailoredCv, "cv-hakarrr-042-vestas-2026-12-09.pdf", keys));
+  assert.ok(!matchesCompanyKeys(matchesTailoredCv, "042-vestas-cv-hakarrr-2026-12-09.pdf", keys));
+});
+
+test("companySlug: a spelling that is a kind word is not a key", () => {
+  // Given a name whose folded spelling is the artifact words themselves ("Cøver"
+  // -> "cover", "CVé" -> "cv"). Such a key matches every *-cover.pdf and
+  // cv-*.pdf in output/, whatever the company, which is the empty-key failure
+  // again one spelling further in, so only the standard layout's own spelling may
+  // be that short.
+  assert.deepEqual(companySlug("Cøver")?.keys, ["c-ver"]);
+  assert.deepEqual(companySlug("CVé")?.keys, ["cve"]);
+  assert.deepEqual(companySlug("Coveré")?.keys, ["covere"]);
 });
 
 test("both tailored-CV lookups derive their key through this module", () => {

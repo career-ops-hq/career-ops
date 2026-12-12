@@ -18,6 +18,8 @@
 import { createHash } from 'crypto';
 import { lstatSync, readdirSync, statSync } from 'fs';
 import { join, extname } from 'path';
+import { asciiFold } from './lib/ascii-fold.mjs';
+import { machineSummarySection } from './lib/machine-summary-section.mjs';
 
 const SLUG_MAX = 60;
 
@@ -60,6 +62,61 @@ export function reportPrefix(num) {
 }
 
 /**
+ * Every spelling of `name` a capture field can carry.
+ *
+ * Two grammars write this company and they disagree about the letters NFKD
+ * leaves whole (ø, ß, ł): captureSlug() deletes them, so a capture is named
+ * `rsted`, while a report file name folds them through asciiFold and says
+ * `orsted`. Both spellings are derived here from the name itself, which is the
+ * only thing that knows which letters were dropped: a deleted letter never has
+ * to stand in for one that is still there, so Tesla and Tesa stay two companies.
+ *
+ * @param {unknown} name
+ * @returns {string[]} Distinct non-empty spellings.
+ */
+export function companySpellings(name) {
+  const spellings = [captureSlug(name), asciiFold(name).replace(/ /g, '-')];
+  return [...new Set(spellings.filter(Boolean))];
+}
+
+/**
+ * The employer name a report records, or null when it records none. The report
+ * format has no frontmatter: it opens with `# Evaluation: {Company} — {Role}`
+ * and ends with the Machine Summary YAML fence, which is the schema's own copy
+ * of the name (batch/batch-prompt.md). That fence is read first and the title is
+ * the fallback, so a report written before the schema or trimmed by hand still
+ * resolves. Callers that hold only a report's file name have the folded slug and
+ * nothing else, and a folded slug cannot say which letters it replaced, so this
+ * is what lets the capture lookup see both spellings of the same employer.
+ *
+ * @param {unknown} reportText
+ * @returns {string | null}
+ */
+export function companyNameFromReport(reportText) {
+  const text = String(reportText ?? '');
+  // Placeholders and quoted values are not names: `{company}` in a template and
+  // `[company]` in an unfilled report must not become a slug that matches.
+  const usable = (value) => {
+    const name = String(value ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+    return name === '' || /[\[\]{}]/.test(name) ? null : name;
+  };
+  // The report's own block, not an example the archived JD pasted in: a posting
+  // can carry its own "## Machine Summary" heading and YAML fence, and reading
+  // that one returned the example's employer (#8903).
+  const section = machineSummarySection(text);
+  const heading = /^##[ \t]*Machine Summary[ \t]*\r?$/m.exec(section);
+  const fence = heading
+    ? /^[ \t]*```[^\n]*\r?\n([\s\S]*?)^[ \t]*```/m.exec(section.slice(heading.index + heading[0].length))
+    : null;
+  if (fence) {
+    const name = usable(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]);
+    if (name) return name;
+  }
+  const title = /^#[ \t]+Evaluation:[ \t]*(.+)$/m.exec(text);
+  return title ? usable(title[1].split('\u2014')[0]) : null;
+}
+
+/**
  * Does `filename` name a capture belonging to `slug`'s company?
  *
  * Both grammars written here put the company first, after the report prefix and
@@ -73,16 +130,17 @@ export function reportPrefix(num) {
  * answer for a company — the same mistake as matching the number alone, one
  * field further in.
  */
-function companyMatches(filename, slug) {
-  if (slug === '') return false; // supplied but unusable: attribute nothing
+function companyMatches(filename, spellings) {
   const rest = filename
     .replace(/^\d+-/, '')                      // report prefix
     .replace(/^\d{4}-\d{2}-\d{2}[_-]/, '')     // capture date, when present
     .toLowerCase();
-  const s = slug.toLowerCase();
-  if (!rest.startsWith(s)) return false;
-  const next = rest.charAt(s.length);
-  return next === '' || next === '-' || next === '_' || next === '.';
+  return spellings.some((spelling) => {
+    const s = spelling.toLowerCase();
+    if (!rest.startsWith(s)) return false;
+    const next = rest.charAt(s.length);
+    return next === '' || next === '-' || next === '_' || next === '.';
+  });
 }
 
 /**
@@ -99,7 +157,7 @@ function companyMatches(filename, slug) {
  * @returns {{path: string, filename: string, ext: string, candidates: string[]}|null}
  *   null when no capture matches the report, or when companySlug matches none.
  */
-export function findCaptureForReport(jdsDir, reportNum, { companySlug } = {}) {
+export function findCaptureForReport(jdsDir, reportNum, { companySlug, companyName } = {}) {
   const target = Number(reportNum);
   if (!Number.isInteger(target) || target <= 0) return null;
 
@@ -141,9 +199,12 @@ export function findCaptureForReport(jdsDir, reportNum, { companySlug } = {}) {
   // posting record and, counting the lookup as a success, never archives the
   // real one. Report nothing found instead. The cost of being wrong the other
   // way is only a re-archive from the live URL.
+  const supplied = (companySlug !== undefined && companySlug !== null) || Boolean(companyName);
   let chosen = byRecency[0];
-  if (companySlug !== undefined && companySlug !== null) {
-    chosen = byRecency.find(e => companyMatches(e.name, String(companySlug)));
+  if (supplied) {
+    const spellings = [...(companyName ? companySpellings(companyName) : [])];
+    if (companySlug) spellings.push(String(companySlug));
+    chosen = spellings.length > 0 ? byRecency.find(e => companyMatches(e.name, spellings)) : undefined;
     if (!chosen) return null;
   }
 
