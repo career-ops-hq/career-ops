@@ -119,3 +119,25 @@ test('a report that states pay in LPA gets real comp fields', () => {
     [1800000, 2400000, 'INR', 'year', 'jd_stated'],
   );
 });
+
+// CodeRabbit on #8957: the gate used \b, which cannot sit between a digit and a
+// letter, so a unit written joined to its figure was never expanded - and the
+// lakh guard missed it too, so a mixed-unit range slipped past the check.
+test('a unit written joined to its figure is expanded too', () => {
+  assert.equal(expandIndianUnits('₹18-24LPA'), '₹1800000 - ₹2400000 per year');
+  const range = parseCompText('₹18-24LPA');
+  assert.deepEqual([range.min, range.max, range.currency, range.period], [1800000, 2400000, 'INR', 'year']);
+  const crore = parseCompText('₹1.2Cr');
+  assert.deepEqual([crore.min, crore.max, crore.currency, crore.period], [12000000, 12000000, 'INR', 'year']);
+  assert.equal(parseCompText('₹0.5Cr - ₹90LPA'), null);
+});
+
+// CodeRabbit on #8957: the rewrite stamped ₹ on every figure, so a posting that
+// wrote "$18-24 lakh" was stored as rupees. The currency the text names wins.
+test('a dollar figure before lakh keeps its dollars', () => {
+  assert.equal(expandIndianUnits('$18-24 lakh'), '$1800000 - $2400000 per year');
+  const symbol = parseCompText('$18-24 lakh');
+  assert.deepEqual([symbol.min, symbol.max, symbol.currency, symbol.period], [1800000, 2400000, 'USD', 'year']);
+  const code = parseCompText('USD 18-24 lakh');
+  assert.deepEqual([code.min, code.max, code.currency], [1800000, 2400000, 'USD']);
+});
