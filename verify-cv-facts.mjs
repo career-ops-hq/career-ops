@@ -3316,6 +3316,11 @@ const FR_COORDINATOR_RE = /(\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|
 function frOpensPredicate(text) {
   const rest = String(text ?? '').replace(FR_ADVERB_RE, '').trim();
   if (FR_SUBJECT_RE.test(rest)) return true;
+  // The supported multiword predicates are predicates too: "mis en place" and
+  // "pris en charge" open a clause even though their first word is a noun as
+  // often as a verb.
+  if (FR_SCOPE_PHRASES.some(([phrase]) => phrase.test(rest))
+    || FR_SCOPE_PHRASE_TIERS.some(([phrase]) => phrase.test(rest))) return true;
   const first = rest.split(/\s+/u)[0] ?? '';
   // The infinitive table the drift reader uses counts too ("écrire", "mettre",
   // "prendre", "conduire"), not only the -er form.

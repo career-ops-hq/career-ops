@@ -51,6 +51,17 @@ try {
     [...par.unsupportedFacts, ...par.advisoryFacts],
   );
 
+  const multiword = run(
+    'multiword-predicate',
+    'Aidé à la migration du système et mis en place le service de facturation pour cette équipe.',
+    'Mis en place le service de facturation pour cette équipe.',
+  );
+  check(
+    'a supported multiword predicate ("mis en place") starts its own clause, so the target is not blocked',
+    !multiword.unsupportedFacts.some(fact => fact.kind === 'scope'),
+    multiword.unsupportedFacts,
+  );
+
   const label = run(
     'noun-label',
     'Analysé le paiement mobile pour cette équipe.',
