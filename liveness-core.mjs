@@ -689,7 +689,7 @@ function opensTimeOrConditionClause(lines, match) {
   // A break right after the opener is that opener's sentence continuing, so it
   // is read as a space here too: "accepted until<br>the position has been
   // filled" is one clause (santifer on #8956).
-  const before = lines.slice(0, match.index).replace(CLAUSE_OPENER_AT_BREAK, (opener) => opener.replace('\n', ' '));
+  const before = lines.slice(0, match.index).replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `);
   const raw = lines.slice(match.index, end);
   const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
   const clauseText = before + within;
