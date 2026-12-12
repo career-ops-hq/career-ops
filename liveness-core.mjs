@@ -202,6 +202,41 @@ export const BOT_CHALLENGE_PATTERNS = [
   /\bray id\b/i,
   /\bcf-ray\b/i,
   /please complete the security check/i,
+  // The walls that are not Cloudflare. Without these, a vendor denial page falls
+  // through to the content heuristics below, and which one it lands on depends
+  // only on how much boilerplate the vendor prints around the denial: a short one
+  // reads as insufficient_content, a long one as no_apply_control. Neither is a
+  // challenge code, so liveness-browser.isChallengeResult() never offers the
+  // headed-browser retry that clears a Cloudflare wall, and openrouter-runner's
+  // UNREADABLE_PAGE_CODES lets the long shape through to be judged as if it were
+  // the posting. Match the interstitial's own wording, not the vendor name: a
+  // posting hosted by a bot-protection company names these vendors on purpose.
+  /access to this page has been denied/i, // PerimeterX / HUMAN
+  /incapsula incident id/i, // Imperva / Incapsula
+  // Sucuri's block page is 'Sucuri WebSite Firewall - Access Denied', but the product name
+  // alone is also a skill a posting lists ('Experience with Sucuri Website Firewall'), and
+  // the challenge check runs before the apply control, so a live posting that names it
+  // would read as a wall and never get the apply-control verdict (CodeRabbit on #8956).
+  // The denial wording has to sit on the same line as the product name, which is why this
+  // one is matched against the line-preserved body below: the list above runs on a body
+  // whose line breaks are already gone, so "[^\n]" there could never see them
+  // (CodeRabbit follow-up on #8956).
+  /unusual traffic from your computer network/i, // generic anti-automation access denied
+];
+
+const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
+  /sucuri website firewall[^\n]{0,40}\baccess denied\b/i,
+  // DataDome names itself on its interstitial ("This page is protected by
+  // DataDome"), but a posting can also say it builds sites protected by
+  // DataDome, and that sentence is not a wall. The attribution needs denial or
+  // challenge wording on the same line to count, which is why these two are
+  // here and not above: the list above runs on a body whose line breaks are
+  // already gone, so "[^\n]" there could never see them (CodeRabbit on #8956).
+  // "human" is deliberately not one of the alternatives: on a line-preserved
+  // body "DataDome ... Human Resources" is a posting, and the interstitial's own
+  // "verify you are human" is already matched above.
+  /\bdatadome\b[^\n]{0,80}\b(?:blocked|denied|deny|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|automated)\b/i,
+  /\b(?:blocked|denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker)\b[^\n]{0,80}\bdatadome\b/i,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
@@ -480,7 +515,8 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // listing-page heuristics, which would otherwise misread the short challenge
   // body as a dead posting. 403/503 are access-blocked signals, not "gone"
   // (a genuinely removed posting returns 404/410 or a hard-expired banner).
-  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText);
+  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText)
+    ?? firstMatch(LINE_SCOPED_BOT_CHALLENGE_PATTERNS, bodyLines);
   if (botChallenge) {
     return { result: 'uncertain', code: 'bot_challenge', reason: `anti-bot challenge: ${botChallenge.source}` };
   }
