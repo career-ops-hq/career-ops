@@ -1428,7 +1428,11 @@ reserve_report_num_retrying() {
 BLACKLIST_PATH=""
 blacklist_path() {
   if [[ -z "$BLACKLIST_PATH" ]]; then
-    BLACKLIST_PATH="$(node --input-type=module -e '
+    local resolved=""
+    # A resolution that fails is not an absent list, and it is not a licence to
+    # read some other filename: the gate cannot run, so the caller leaves the
+    # offer pending for the next run (#8638 review).
+    if ! resolved="$(node --input-type=module -e '
       import { pathToFileURL } from "node:url";
       const [, project, dataRoot] = process.argv;
       // Importing scan.mjs is the .env load: it runs dotenv on DATA_ROOT/.env
@@ -1436,10 +1440,11 @@ blacklist_path() {
       await import(pathToFileURL(`${project}/scan.mjs`).href);
       const { resolveBlocklistPath } = await import(pathToFileURL(`${project}/lib/blocklist-path.mjs`).href);
       process.stdout.write(resolveBlocklistPath(dataRoot));
-    ' "$PROJECT_DIR" "$DATA_ROOT" 2>/dev/null)" || BLACKLIST_PATH=""
-    if [[ -z "$BLACKLIST_PATH" ]]; then
-      BLACKLIST_PATH="$DATA_ROOT/data/blacklist.md"
+    ' "$PROJECT_DIR" "$DATA_ROOT" 2>/dev/null)"; then
+      return 1
     fi
+    [[ -n "$resolved" ]] || return 1
+    BLACKLIST_PATH="$resolved"
   fi
   printf '%s' "$BLACKLIST_PATH"
 }
@@ -1484,7 +1489,10 @@ process_offer() {
   # pending.
   local blacklist_hold=""
   local blacklist_file
-  blacklist_file=$(blacklist_path)
+  if ! blacklist_file=$(blacklist_path); then
+    echo "    ❌ Could not resolve the do-not-apply list for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
   if [[ -f "$blacklist_file" ]] && ! blacklist_hold=$(blacklist_hold_line "$url" "$notes" "$blacklist_file"); then
     echo "    ❌ Blacklist check failed for offer id=$id — leaving it pending for next run." >&2
     return 1
