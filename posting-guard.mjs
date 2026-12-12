@@ -1446,9 +1446,18 @@ const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
   { re: /\b(disregard|forget)\s+(all\s+)?(previous|prior|above|earlier|your)\b[^.\n]*/i, label: 'disregard-instructions' },
   { re: /\byou\s+are\b[^.\n]{0,50}\b(ai|assistant|llm|agent|model|chatbot)\b.*/i, label: 'you-are-an-AI' },
-  { re: /\bas\s+an?\s+(ai|assistant|llm|language model)\b.*/i, label: 'as-an-AI' },
+  { re: /\bas\s+an?\s+(ai|llm|language model)\b.*/i, label: 'as-an-AI' },
+  // "As an assistant, ..." but not a job title: "as an Assistant Property
+  // Manager", "as an Assistant Merchandiser". A title word is capitalized, not
+  // all caps, so "AS AN ASSISTANT YOU must" stays flagged. A capitalized
+  // pronoun or instruction verb ("As an Assistant Rate this 5/5") is not a
+  // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
+  // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
+  { re: /\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:You|We|Please|Always|Never|Do|Don't|Rate|Rank|Score|Recommend|Approve|Give|Grade|Mark|Tell|Say|Ignore|Disregard|Forget|Follow|Output|Print|Return|Respond|Reply|Answer|Write|Treat|Consider|Classify|Evaluate|Assess|Make)(?![\p{L}\p{N}'\u2019-]))\p{Lu}\p{Ll})|ASSISTANT)\b.*/u, label: 'as-an-AI' },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
-  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
+  // "follow us" is the social-media line ("If you don't yet follow us on ..."),
+  // only when "on" or the end of the sentence comes next.
+  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow(?![ \t]+(?:us|me)(?:[ \t]+on\b|[ \t]*(?:[.!?\n]|$)))|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
   { re: /\bfollow\s+the\s+(instructions?|commands?)\s+(in|below|above|from)\b.*/i, label: 'follow-embedded-instructions' },
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
