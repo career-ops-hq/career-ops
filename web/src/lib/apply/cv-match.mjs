@@ -19,6 +19,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { companySlug } from '../company-slug.mjs';
 
 /**
  * True when `token` appears in `filenameLower` delimited by non-alphanumerics,
@@ -116,6 +117,27 @@ export function isStandardName(filenameLower) {
   return STANDARD_NAME.test(filenameLower);
 }
 
+const NO_KEYS = new Set();
+
+/**
+ * The folded slugs of the OTHER companies a caller knows about (the tracker's
+ * companies, usually). A legacy key that one of them answers to now names that
+ * company, not this one's pre-fold file: "caf" is CAF's own slug, so a standard
+ * "031-caf-cv-..." is CAF's CV and must never be handed to "Café".
+ *
+ * @param {Iterable<string>} otherCompanyNames
+ * @param {string} ownFoldedSlug - The caller's own folded slug, never reserved.
+ * @returns {Set<string>}
+ */
+export function keysHeldByOtherCompanies(otherCompanyNames, ownFoldedSlug) {
+  const held = new Set();
+  for (const name of otherCompanyNames ?? []) {
+    const slug = companySlug(name)?.slug;
+    if (slug && slug !== ownFoldedSlug) held.add(slug);
+  }
+  return held;
+}
+
 /**
  * Match a file against every slug a company can carry (companySlug().keys): the
  * first is the folded slug and the rest are legacy slugs that dropped accented
@@ -125,21 +147,52 @@ export function isStandardName(filenameLower) {
  * apply to standard-layout names too. They have to: before the fold mapped ø,
  * ß, ł, đ and æ, a standard name carried the slug that dropped those letters
  * ("007-rsted-cv-..."), and those files are still in output/. Trying only the
- * folded slug hid every one of them. The cost is the ambiguity this comment
- * used to call fatal: for "Café" the legacy key "caf" can now claim
- * "031-caf-cv-...", which is also CAF's own name. It is accepted because the
- * folded key is tried first and wins, and because callers narrow by report
- * number (namesOtherReport) so the two only meet when a company name is matched
- * without one.
+ * folded slug hid every one of them.
+ *
+ * A standard-layout name may use a legacy slug only when that slug is not the
+ * folded slug of another company the caller knows about (otherKeys, see
+ * keysHeldByOtherCompanies): "031-caf-cv-..." is CAF's file, not Café's, and
+ * claiming it would show one company another's CV. A non-standard name keeps
+ * the plain fallback — that layout is itself the old convention, so there is no
+ * current standard file of another company for it to collide with.
  *
  * @param {(filenameLower: string, slug: string) => boolean} matcher
  * @param {string} filenameLower
  * @param {string[]} keys
+ * @param {{otherKeys?: Set<string>}} [options]
  */
-export function matchesCompanyKeys(matcher, filenameLower, keys) {
+export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = NO_KEYS } = {}) {
   const [folded, ...legacy] = keys;
   if (matcher(filenameLower, folded)) return true;
-  return legacy.some((key) => matcher(filenameLower, key));
+  if (!legacy.length) return false;
+  const standard = isStandardName(filenameLower);
+  return legacy.some((key) => {
+    if (standard && otherKeys.has(key)) return false;
+    return matcher(filenameLower, key);
+  });
+}
+
+/**
+ * The candidate files that belong to this company, folded slug first ACROSS ALL
+ * of them.
+ *
+ * Matching per file is not enough: a legacy-slug file listed before a
+ * folded-slug one would win the "newest of the matches" pick and serve the
+ * pre-fold CV even though the company has a file under its current slug. So the
+ * folded slug is tried against every candidate first, and the legacy fallback
+ * runs only when nothing carries the current slug.
+ *
+ * @param {(filenameLower: string, slug: string) => boolean} matcher
+ * @param {string[]} filenamesLower
+ * @param {string[]} keys - companySlug().keys: folded first, legacy after.
+ * @param {{otherKeys?: Set<string>}} [options]
+ * @returns {string[]}
+ */
+export function preferredCompanyMatches(matcher, filenamesLower, keys, options = {}) {
+  const [folded] = keys;
+  const foldedHits = filenamesLower.filter((name) => matcher(name, folded));
+  if (foldedHits.length || !folded) return foldedHits;
+  return filenamesLower.filter((name) => matchesCompanyKeys(matcher, name, keys, options));
 }
 
 export function matchesTailoredCv(filenameLower, slug) {
