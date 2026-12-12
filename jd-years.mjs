@@ -110,6 +110,25 @@ const MENTION_RE = new RegExp(
 // "a year of experience", "one full year". Only with experience named right
 // after it: "$100K a year, depending on experience" is pay, not a bar.
 const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
+// "a decade of experience", "two decades": the unit is a decade, which the
+// "N years" patterns never see (#8817). A bare plural ("decades of experience")
+// is a floor of two, the smallest honest reading.
+const DECADE_NUM = '(?:\\d{1,3}(?:\\.\\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten)';
+// A range needs its connector: a dash, "to", or the "and" that closes a
+// "between X and Y" phrase, which the years pattern already reads the same way.
+const DECADE_RE = new RegExp(`\\b(?:(between\\s+)?(${DECADE_NUM})\\s*((?:[-\u2013\u2014~]|to|and))\\s*)?(?:(${DECADE_NUM})\\s+)?(?:full\\s+)?decades?\\b`, 'gi');
+// The product's own age, not the candidate's bar: "the platform has run for two
+// decades in production" (#8922). The history verb has to lead the mention and
+// "in production" has to follow it, so a candidate's own tenure still counts:
+// "two decades of experience deploying services in production" is a bar.
+const DECADE_HISTORY_LEAD = /\b(?:has|have|had)\s+(?:run|ran|been|operated|operating|served|existed)\b|\bsince\s+(?:19|20)\d{2}\b/i;
+const DECADE_HISTORY_TRAIL = /^\s*(?:in|of)\s+production\b/i;
+const decadeCount = (token) => {
+  if (!token) return null;
+  const t = token.toLowerCase();
+  if (t === 'a' || t === 'an') return 1;
+  return WORD_NUMBERS[t] ?? Number(t);
+};
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
@@ -275,6 +294,11 @@ function toLines(input) {
  * @param {string} line
  */
 function sentences(line) {
+  // "Exp. 3-5 years": an experience abbreviation's period is not the end of a
+  // sentence when a figure follows it (#8817). Done here rather than in the
+  // splitter's lookbehind so a trailing abbreviation still ends a sentence
+  // ("5 years exp. Experience with SQL is preferred") (#8922).
+  line = line.replace(/\b([Ee]xp|[Yy]rs?)\.\s+(?=\d)/g, '$1 ');
   return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
@@ -321,6 +345,9 @@ function latinHeadingKind(line, item) {
   // A lead-in line that introduces a preferred list, however long ("It would
   // be great if you also have the following things").
   if (bare.length <= 120 && !hasFigure(bare) && PREFERRED_HEADING.test(bare) && /(?::|\bfollowing\b[\w\s]*)$/i.test(bare)) return 'preferred';
+  // A line that states a bar is a sentence, not a section title: "a year" alone
+  // on a line was read as a heading and its figure was lost (#8817).
+  if (bare.search(SINGLE_YEAR_RE) !== -1 || bare.search(DECADE_RE) !== -1) return null;
   if (bare.length > 60 || hasFigure(bare)) return null;
   const words = bare.split(/\s+/).length;
   if (!/:$/.test(bare) && (words > 6 || /[.!?]$/.test(bare))) return null;
@@ -420,6 +447,8 @@ function mentionsIn(sentence, sectionKind) {
 
   /** @type {Array<YearsMention & {at: number, end: number}>} */
   const found = [];
+  /** @type {Array<{at: number, end: number, floor: number, ceiling: number|null, unit: string, order: number}>} */
+  const pending = [];
   const consider = (/** @type {number} */ at, /** @type {number} */ end, /** @type {number} */ floor, /** @type {number|null} */ ceiling, /** @type {string} */ unit) => {
     const lead = sentence.slice(Math.max(0, at - 40), at);
     const trail = sentence.slice(end);
@@ -430,7 +459,10 @@ function mentionsIn(sentence, sectionKind) {
     if (months && !/^(?:'s|')?\s*(?:of\s+)?(?:\w+\s+){0,3}?experience\b/i.test(trail)) return;
     if (!EXPERIENCE_TRAIL.test(trail)) return;
     // Bare "N years." needs experience named nearby ("Experience: 5+ years").
-    if (/^(?:'s|')?\s*(?:[,;:.)]|$)/.test(trail) && !/\bexp(?:erience)?\b/i.test(sentence)) return;
+    // A line that says only "a year" states a bar; anything else needs the
+    // experience named in the same sentence (#8817).
+    if (/^(?:'s|')?\s*(?:[,;:.)]|$)/.test(trail) && !/\bexp(?:erience)?\b/i.test(sentence)
+      && !/^(?:a|an|one)\s+(?:full\s+)?year\s*[.!?]?$/i.test(sentence.trim())) return;
     const scale = months ? 1 / 12 : 1;
     const lo = Math.round(floor * scale * 10) / 10;
     const hi = ceiling === null ? null : Math.round(ceiling * scale * 10) / 10;
@@ -465,17 +497,79 @@ function mentionsIn(sentence, sectionKind) {
     const at = m.index ?? 0;
     // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
     if (b && joiner?.toLowerCase() === 'and' && !between) {
-      consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
+      pending.push({ at: at + whole.length - (unit.length), end: at + whole.length, floor: toNumber(b), ceiling: null, unit, order: 0 });
       continue;
     }
-    consider(at, at + whole.length, toNumber(a), b ? toNumber(b) : null, unit);
+    pending.push({ at, end: at + whole.length, floor: toNumber(a), ceiling: b ? toNumber(b) : null, unit, order: 0 });
   }
   for (const m of sentence.matchAll(SINGLE_YEAR_RE)) {
     const at = m.index ?? 0;
-    if (found.some(f => at >= f.at && at < f.end)) continue;
     if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) continue;
-    if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) continue;
-    consider(at, at + m[0].length, 1, null, 'year');
+    // A line that says only "a year" states a bar; anything else has to name
+    // the experience it is about, and an empty trail counts only when the whole
+    // sentence is that phrase ("$100K a year" is pay, not a bar) (#8817, #8922).
+    const yearTrail = sentence.slice(at + m[0].length);
+    // "a year." states the same bar as "a year": the stop is the sentence's,
+    // not part of what follows the figure (#8922).
+    const bareYear = /^(?:a|an|one)\s+(?:full\s+)?year\s*[.!?]?$/i.test(sentence.trim());
+    const yearTail = yearTrail.replace(/^[.!?]+/, '').trim();
+    if (yearTail === '' ? !bareYear : !SINGLE_YEAR_TRAIL.test(yearTrail)) continue;
+    pending.push({ at, end: at + m[0].length, floor: 1, ceiling: null, unit: 'year', order: 1 });
+  }
+
+  for (const m of sentence.matchAll(DECADE_RE)) {
+    const at = m.index ?? 0;
+    // "You have been building services for a decade" is the candidate's own
+    // tenure, however the verb is spelled; the history reading needs a subject
+    // other than the person being addressed. Only a "you" in the same clause as
+    // the history verb cancels it: "You will join a team whose platform has run
+    // for two decades" is still the platform's age, not the candidate's.
+    const lead = sentence.slice(0, at);
+    const history = DECADE_HISTORY_LEAD.exec(lead);
+    if (history) {
+      const clause = lead.slice(0, history.index).split(/\b(?:and|but|or|while|which|who|whose|that|where|when)\b|[;:,]/i).at(-1) ?? '';
+      if (!/\byou\b/i.test(clause)) continue;
+    }
+    if (DECADE_HISTORY_TRAIL.test(sentence.slice(at + m[0].length))) continue;
+    // "1-2 decades" is a range; a bare plural ("decades of experience") is a
+    // floor of two, the smallest honest reading, and a bare singular ("a full
+    // decade") is one. A decimal count ("1.5 decades") is read as written.
+    // "and" only joins the two ends of a "between" phrase ("between one and
+    // two decades"), the way it does for years; on its own it reads as the
+    // later figure only.
+    const joined = m[3] !== undefined && (!/^and$/i.test(m[3]) || Boolean(m[1]));
+    const lo = joined ? decadeCount(m[2]) : null;
+    const hi = decadeCount(m[4]);
+    const base = lo ?? hi ?? (/decades$/i.test(m[0]) ? 2 : 1);
+    const ceiling = lo !== null && hi !== null ? hi : null;
+    // A fractional modifier sits before the unit, where DECADE_RE reads a plain
+    // "a decade" or a bare plural: "half a decade" and "half of a decade" are
+    // five years, "one and a half decades" fifteen (#8922).
+    const mixed = /\b(\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+and\s+(?:a\s+)?half\s*$/i.exec(lead);
+    const halfMatch = mixed ? null : /\bhalf\s+(?:of\s+)?(?:an?\s+)?$/i.exec(lead);
+    const half = Boolean(halfMatch);
+    // "a full decade" is one bar spelled out, and the modifier belongs to the
+    // span: "No more than a full decade" is a ceiling, not a confident 10.
+    const modifier = mixed || half ? null : /\b(?:a|an|one)\s+(?:full\s+)?$/i.exec(lead);
+    const floor = mixed ? decadeCount(mixed[1]) + 0.5 : half ? base * 0.5 : base;
+    if (!Number.isFinite(floor) || floor <= 0) continue;
+    // The span starts at the modifier, not at the unit, so the ceiling guard in
+    // consider() still sees "No more than" and drops the bar instead of reading
+    // "No more than one and a half decades" as 15+ (#8922).
+    const start = mixed ? at - mixed[0].length : half ? at - halfMatch[0].length : modifier ? at - modifier[0].length : at;
+    pending.push({ at: start, end: at + m[0].length, floor: floor * 10, ceiling: ceiling === null ? null : (half ? ceiling * 5 : ceiling * 10), unit: 'year', order: 2 });
+  }
+
+  // Every mention in the sentence, in the order the text states them. The
+  // years, bare-year and decade passes used to run one after another, so a
+  // decade written first was read last: "A decade of experience with a degree,
+  // or 5 years with a master's" read the 5 first, found no bar ahead of it,
+  // called it a degree substitute, and then kept the decade as the confident
+  // minimum (#8922).
+  pending.sort((x, y) => x.at - y.at || x.order - y.order);
+  for (const mention of pending) {
+    if (mention.order > 0 && found.some(f => mention.at >= f.at && mention.at < f.end)) continue;
+    consider(mention.at, mention.end, mention.floor, mention.ceiling, mention.unit);
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
