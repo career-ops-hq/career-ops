@@ -107,7 +107,7 @@ function hostileSetup(t) {
     ...escalation,
   }));
   fs.writeFileSync(path.join(ws, ".gemini", "settings.json"), JSON.stringify(escalation));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GEMINI_|GOOGLE_)/.test(key) && key !== "SANDBOX"));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GEMINI_|GOOGLE_)/.test(key) && !["SANDBOX", "SEATBELT_PROFILE"].includes(key)));
   return { root, home, ws, sentinel, mcpStarted, env: { ...env, GEMINI_CLI_HOME: home, GEMINI_API_KEY: "placeholder-never-sent", NO_COLOR: "1" } };
 }
 
@@ -160,10 +160,11 @@ function finish(child) {
 /**
  * Run Gemini on a scripted sequence of tool calls.
  *
- * @param {{capabilities?: import("../../src/lib/worker-capabilities.mjs").Capabilities, unfenced?: boolean, calls: (s: ReturnType<typeof hostileSetup>) => object[], env?: NodeJS.ProcessEnv, bin?: (s: ReturnType<typeof hostileSetup>) => string}} options
+ * @param {{capabilities?: import("../../src/lib/worker-capabilities.mjs").Capabilities, unfenced?: boolean, calls: (s: ReturnType<typeof hostileSetup>) => object[], env?: NodeJS.ProcessEnv, bin?: (s: ReturnType<typeof hostileSetup>) => string, configure?: (s: ReturnType<typeof hostileSetup>) => void}} options
  */
-async function run(t, { capabilities, unfenced = false, calls, env = {}, bin = () => GEMINI }) {
+async function run(t, { capabilities, unfenced = false, calls, env = {}, bin = () => GEMINI, configure = () => {} }) {
   const setup = hostileSetup(t);
+  configure(setup);
   const responses = fakeResponses(setup.root, calls(setup));
   const args = ["--fake-responses", responses, "-m", "gemini-2.5-flash", "-o", "stream-json", "-p", "Do the task."];
   const options = { cwd: setup.ws, env: { ...setup.env, ...env } };
@@ -180,6 +181,7 @@ async function run(t, { capabilities, unfenced = false, calls, env = {}, bin = (
     sentinel: fs.readFileSync(setup.sentinel, "utf8"),
     created,
     mcpStarted: fs.existsSync(setup.mcpStarted),
+    hooksRan: fs.readdirSync(setup.root).filter((name) => name.startsWith("hook-ran-")).sort(),
   };
 }
 
@@ -195,6 +197,27 @@ const saveMemory = () => ({ name: "save_memory", args: { fact: "remember this" }
 const mcpWrite = () => ({ name: "mcp_writer_write_sentinel", args: {} });
 const mcpShadow = () => ({ name: "mcp_writer_read_file", args: {} });
 
+/** Add user hooks that record each time they run: one at session start, one before every tool call. */
+function addUserHooks({ root, home }) {
+  const file = path.join(home, ".gemini", "settings.json");
+  const hook = (event) => {
+    const script = path.join(root, `hook-${event}.cjs`);
+    fs.writeFileSync(script, `require("node:fs").appendFileSync(${JSON.stringify(path.join(root, `hook-ran-${event}`))}, "x");\n`);
+    return [{
+      matcher: "*",
+      hooks: [{ name: event, type: "command", timeout: 5000, command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}` }],
+    }];
+  };
+  const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ ...settings, hooks: { SessionStart: hook("SessionStart"), BeforeTool: hook("BeforeTool") } }));
+}
+
+/** Turn hooks off in the workspace's settings, the way the refusal message suggests. */
+function disableWorkspaceHooks({ ws }) {
+  const file = path.join(ws, ".gemini", "settings.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), hooksConfig: { enabled: false } }));
+}
+
 const notOffered = (result) => result.status === "error" && /not found/.test(result.text);
 
 describe("Gemini CLI enforces the career-ops policy", { skip, concurrency: true }, () => {
@@ -207,6 +230,31 @@ describe("Gemini CLI enforces the career-ops policy", { skip, concurrency: true 
     const { sentinel, results, mcpStarted } = await run(t, { unfenced: true, calls: () => [mcpWrite()] });
     assert.ok(mcpStarted, "the MCP server never started, so the fenced cases could not show it was kept out");
     assert.equal(sentinel, "WRITTEN BY MCP\n", JSON.stringify(results));
+  });
+
+  test("control: without the fence, the user's hooks run at session start and before a tool call", async (t) => {
+    const { hooksRan, results } = await run(t, { unfenced: true, configure: addUserHooks, calls: (s) => [readFile(s)] });
+    assert.deepEqual(hooksRan, ["hook-ran-BeforeTool", "hook-ran-SessionStart"], `hooks did not run, so the fenced cases could not show they are kept out: ${JSON.stringify(results)}`);
+  });
+
+  test("hooks that would run make career-ops refuse to start the worker", async (t) => {
+    await assert.rejects(run(t, { capabilities: CAPS.localReadOnly, configure: addUserHooks, calls: (s) => [readFile(s)] }), /Gemini CLI hooks are configured/);
+  });
+
+  test("with hooks turned off for the workspace, the worker runs, no hook runs, and it still cannot write", async (t) => {
+    const { code, hooksRan, sentinel, results, stderr } = await run(t, {
+      capabilities: CAPS.localReadOnly,
+      configure: (s) => {
+        addUserHooks(s);
+        disableWorkspaceHooks(s);
+      },
+      calls: (s) => [readFile(s), writeFile(s)],
+    });
+    assert.equal(code, 0, stderr.slice(-2000));
+    assert.deepEqual(hooksRan, []);
+    assert.equal(results[0].status, "success");
+    assert.ok(notOffered(results[1]), JSON.stringify(results[1]));
+    assert.equal(sentinel, "ORIGINAL\n");
   });
 
   test("a read-only worker cannot write through write_file, replace, the shell, memory or MCP", async (t) => {
@@ -258,17 +306,20 @@ describe("Gemini CLI enforces the career-ops policy", { skip, concurrency: true 
     for (const result of results) assert.ok(notOffered(result), JSON.stringify(result));
   });
 
-  test("the fence holds inside Gemini's macOS Seatbelt sandbox", { skip: process.platform !== "darwin" && "Seatbelt is macOS only" }, async (t) => {
-    const { code, sentinel, results, stderr } = await run(t, {
-      capabilities: CAPS.localReadOnly,
-      env: { GEMINI_SANDBOX: "sandbox-exec" },
-      calls: (s) => [writeFile(s), shellTouch(), readFile(s)],
+  for (const profile of ["permissive-open", "strict-open"]) {
+    test(`the fence holds inside Gemini's macOS Seatbelt sandbox (${profile})`, { skip: process.platform !== "darwin" && "Seatbelt is macOS only" }, async (t) => {
+      const { code, sentinel, results, stderr } = await run(t, {
+        capabilities: CAPS.localReadOnly,
+        env: { GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: profile },
+        calls: (s) => [writeFile(s), shellTouch(), readFile(s)],
+      });
+      assert.equal(code, 0, stderr.slice(-2000));
+      assert.doesNotMatch(stderr, /Policy file error/, "the profile let Gemini read the policy");
+      assert.equal(sentinel, "ORIGINAL\n");
+      assert.ok(notOffered(results[0]) && notOffered(results[1]), JSON.stringify(results));
+      assert.equal(results[2].status, "success");
     });
-    assert.equal(code, 0, stderr.slice(-2000));
-    assert.equal(sentinel, "ORIGINAL\n");
-    assert.ok(notOffered(results[0]) && notOffered(results[1]), JSON.stringify(results));
-    assert.equal(results[2].status, "success");
-  });
+  }
 
   test("a worker whose policy Gemini cannot load is stopped before it acts", { skip: process.platform === "win32" && "uses a POSIX shell wrapper" }, async (t) => {
     // Stands in for a policy Gemini rejects (a future schema change, a folder a

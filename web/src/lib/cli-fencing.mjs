@@ -614,8 +614,8 @@ export const GEMINI_SYSTEM_POLICIES_DIRS = Object.freeze({
  * assertGeminiArgvUnfenced also catches the camelCase, `--no-` and dotted
  * spellings yargs accepts for each.
  *
- * `--sandbox` is listed because choosing a sandbox changes where the policy
- * file has to be readable (see gemini-fence.mjs), `--skip-trust` because
+ * `--sandbox` is listed because career-ops decides the worker's sandbox
+ * (geminiSandboxEnv in gemini-fence.mjs), `--skip-trust` because
  * trusting the folder loads its settings, hooks and MCP servers, and
  * `--extensions` because extensions bring their own MCP servers and hooks.
  */
@@ -698,6 +698,8 @@ function assertGeminiArgvUnfenced(args) {
  * starting, which closes what the policy cannot see: an `@` mention of an MCP
  * resource in the prompt is read without a tool call, and extension hooks run
  * outside the policy. Claude workers get the same with `--strict-mcp-config`.
+ * Hooks from settings files have no flag; gemini-fence.mjs refuses the run
+ * while they are on.
  *
  * The flags go first, as on Pi: `-p` takes the element after it as the prompt.
  *

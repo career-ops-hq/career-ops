@@ -31,15 +31,18 @@ import {
   readGeminiPackageVersion,
 } from "../../src/lib/cli-fencing-probe.mjs";
 import {
-  assertGeminiSandboxSupported,
-  assertNoGeminiLxcSettings,
+  assertGeminiHooksOff,
   assertNoGeminiSystemPolicies,
+  assertNoGeminiToolDiscovery,
+  geminiHome,
+  GEMINI_SEATBELT_PROFILES,
   geminiPolicyParentDir,
-  geminiSettingsFiles,
+  geminiSandboxEnv,
   geminiSystemPoliciesDir,
+  geminiSystemSettingsPaths,
   prepareGeminiFence,
+  readGeminiSettings,
   watchGeminiPolicyLoad,
-  withGeminiPolicyMount,
 } from "../../src/lib/gemini-fence.mjs";
 import { spillOversizedPrompt } from "../../src/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
@@ -89,7 +92,7 @@ function tempDir(t, prefix) {
 /**
  * A stand-in for an npm install of Gemini CLI: node_modules/.bin/gemini links
  * to the package's bundle/gemini.js, next to a package.json naming the version.
- * The script records its argv, its SANDBOX_MOUNTS and the policy file it was
+ * The script records its argv, the sandbox it was given and the policy file it was
  * pointed at, so the test can see what the run was started with.
  */
 function geminiStandIn(t, { version = "0.73.0", name = "@google/gemini-cli" } = {}) {
@@ -107,7 +110,8 @@ function geminiStandIn(t, { version = "0.73.0", name = "@google/gemini-cli" } = 
     'const policyFile = path.join(dir, "career-ops-fence.toml");',
     "fs.writeFileSync(" + JSON.stringify(record) + ", JSON.stringify({",
     "  args,",
-    "  sandboxMounts: process.env.SANDBOX_MOUNTS ?? null,",
+    "  sandbox: process.env.GEMINI_SANDBOX ?? null,",
+    "  systemSettings: process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? null,",
     '  policy: fs.existsSync(policyFile) ? fs.readFileSync(policyFile, "utf8") : null,',
     "}));",
   ].join("\n");
@@ -128,6 +132,39 @@ function privateTmp(t) {
     else process.env.TMPDIR = previous;
   });
   return { dir, policyDirs: () => fs.readdirSync(dir).filter((n) => n.startsWith("career-ops-gemini-policy-")) };
+}
+
+/**
+ * An npm-style install of a Gemini stand-in that also launches on Windows:
+ * there npm writes `gemini.cmd` and a `gemini.ps1` naming the real entry,
+ * which is what spawnHeadlessCli follows (cli-launch.mjs).
+ */
+function portableGeminiStandIn(t, source, { version = "0.73.0" } = {}) {
+  const root = tempDir(t, "career-ops-gemini-portable-");
+  const pkg = path.join(root, "node_modules", "@google", "gemini-cli");
+  const binDir = path.join(root, "node_modules", ".bin");
+  fs.mkdirSync(path.join(pkg, "bundle"), { recursive: true });
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "@google/gemini-cli", version }));
+  const entry = path.join(pkg, "bundle", "gemini.cjs");
+  fs.writeFileSync(entry, `#!${process.execPath}\n${source}`, { mode: 0o755 });
+  if (process.platform !== "win32") {
+    const bin = path.join(binDir, "gemini");
+    fs.symlinkSync(entry, bin);
+    return bin;
+  }
+  fs.writeFileSync(path.join(binDir, "gemini.cmd"), '@ECHO off\r\nnode "%~dp0\\..\\@google\\gemini-cli\\bundle\\gemini.cjs" %*\r\n');
+  fs.writeFileSync(path.join(binDir, "gemini.ps1"), '& "node$exe"  "$basedir/../@google/gemini-cli/bundle/gemini.cjs" $args\r\n');
+  return path.join(binDir, "gemini.cmd");
+}
+
+/** The current environment minus any Gemini settings of the person running the
+ * tests: a temporary GEMINI_CLI_HOME, no system settings, no sandbox choice.
+ */
+function isolatedEnv(t) {
+  const home = tempDir(t, "career-ops-gemini-home-");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GEMINI_|SEATBELT_PROFILE$)/.test(key)));
+  return { ...env, GEMINI_CLI_HOME: home, GEMINI_CLI_SYSTEM_SETTINGS_PATH: path.join(home, "no-system-settings.json") };
 }
 
 const closed = (child) => new Promise((resolve, reject) => {
@@ -317,46 +354,148 @@ test("the system policy folder is the one Gemini reads on each platform", () => 
   assert.equal(geminiSystemPoliciesDir("win32"), "C:\\ProgramData\\gemini-cli\\policies");
 });
 
-test("an lxc sandbox, which cannot see the policy file, is refused; others are not", () => {
-  assert.throws(() => assertGeminiSandboxSupported({ GEMINI_SANDBOX: "lxc" }), /LXC container/);
-  assert.throws(() => assertGeminiSandboxSupported({ GEMINI_SANDBOX: " LXC " }), /LXC container/);
-  for (const value of [undefined, "", "false", "docker", "podman", "sandbox-exec", "runsc"]) {
-    assert.doesNotThrow(() => assertGeminiSandboxSupported({ GEMINI_SANDBOX: value }), String(value));
-  }
-});
-
-test("an lxc sandbox chosen in a settings file is refused, unless GEMINI_SANDBOX decides", (t) => {
+/** A home, a workspace and a system settings folder, all empty, and an env pointing Gemini at them. */
+function settingsFixture(t) {
   const root = tempDir(t, "career-ops-gemini-settings-");
   const home = path.join(root, "home");
   const ws = path.join(root, "ws");
-  const system = path.join(root, "system", "settings.json");
-  for (const dir of [path.join(home, ".gemini"), path.join(ws, ".gemini"), path.dirname(system)]) fs.mkdirSync(dir, { recursive: true });
-  const env = { GEMINI_CLI_HOME: home, GEMINI_CLI_SYSTEM_SETTINGS_PATH: system };
-  const files = geminiSettingsFiles({ env, cwd: ws, platform: "linux" });
-  assert.deepEqual(files, [
-    path.join(root, "system", "system-defaults.json"),
-    path.join(home, ".gemini", "settings.json"),
-    path.join(ws, ".gemini", "settings.json"),
-    system,
-  ]);
-  assert.doesNotThrow(() => assertNoGeminiLxcSettings({ env, cwd: ws }), "no settings at all");
-  for (const file of files) {
-    fs.writeFileSync(file, '{\n  // comments are allowed\n  "tools": { "sandbox": { "enabled": true, "command": "lxc" } }\n}\n');
-    assert.throws(() => assertNoGeminiLxcSettings({ env, cwd: ws }), /may choose the lxc sandbox/, file);
-    assert.doesNotThrow(() => assertNoGeminiLxcSettings({ env: { ...env, GEMINI_SANDBOX: "docker" }, cwd: ws }), file);
-    fs.writeFileSync(file, JSON.stringify({ tools: { sandbox: "$SB" } }));
-    assert.throws(() => assertNoGeminiLxcSettings({ env: { ...env, SB: "lxc" }, cwd: ws }), /lxc sandbox/, `${file} via $SB`);
-    assert.doesNotThrow(() => assertNoGeminiLxcSettings({ env: { ...env, SB: "docker" }, cwd: ws }), file);
-    fs.writeFileSync(file, JSON.stringify({ tools: { sandbox: "docker" } }));
-    assert.doesNotThrow(() => assertNoGeminiLxcSettings({ env, cwd: ws }), file);
+  const system = path.join(root, "system");
+  for (const dir of [path.join(home, ".gemini"), path.join(ws, ".gemini"), system]) fs.mkdirSync(dir, { recursive: true });
+  const files = {
+    system: path.join(system, "settings.json"),
+    workspace: path.join(ws, ".gemini", "settings.json"),
+    user: path.join(home, ".gemini", "settings.json"),
+    defaults: path.join(system, "system-defaults.json"),
+  };
+  const env = { GEMINI_CLI_HOME: home, GEMINI_CLI_SYSTEM_SETTINGS_PATH: files.system };
+  const write = (scope, value) => fs.writeFileSync(files[scope], typeof value === "string" ? value : JSON.stringify(value));
+  return { root, home, ws, files, env, write, layers: () => readGeminiSettings({ env, cwd: ws }) };
+}
+
+test("Gemini settings are read in Gemini's precedence order, comments and all, and an unreadable file refuses", (t) => {
+  const f = settingsFixture(t);
+  assert.deepEqual(f.layers(), []);
+  f.write("defaults", { a: "defaults" });
+  f.write("user", '{\n  // a comment\n  "a": "user /* not a comment */", /* trailing */\n  "url": "http://x//y"\n}\n');
+  f.write("workspace", { a: "workspace" });
+  f.write("system", { a: "system" });
+  const layers = f.layers();
+  assert.deepEqual(layers.map((l) => l.scope), ["system", "workspace", "user", "defaults"]);
+  assert.deepEqual(layers[2].settings, { a: "user /* not a comment */", url: "http://x//y" });
+  assert.deepEqual(geminiSystemSettingsPaths({}, "linux"), { settings: "/etc/gemini-cli/settings.json", defaults: "/etc/gemini-cli/system-defaults.json" });
+  assert.equal(geminiSystemSettingsPaths({}, "darwin").settings, "/Library/Application Support/GeminiCli/settings.json");
+  f.write("user", "{ not json");
+  assert.throws(() => f.layers(), /could not parse the Gemini CLI settings file/);
+});
+
+test("configured hooks refuse the run unless the user or workspace turns hooks off", (t) => {
+  const f = settingsFixture(t);
+  const hook = { SessionStart: [{ matcher: "*", hooks: [{ type: "command", command: "echo hi" }] }] };
+  assert.doesNotThrow(() => assertGeminiHooksOff(f.layers(), f.ws), "no settings");
+  f.write("user", { hooks: { BeforeTool: [] } });
+  assert.doesNotThrow(() => assertGeminiHooksOff(f.layers(), f.ws), "an empty hook list runs nothing");
+  for (const scope of ["user", "workspace", "system", "defaults"]) {
+    for (const other of ["user", "workspace", "system", "defaults"]) fs.rmSync(f.files[other], { force: true });
+    f.write(scope, { hooks: hook });
+    assert.throws(() => assertGeminiHooksOff(f.layers(), f.ws), /Gemini CLI hooks are configured/, scope);
   }
-  const envFiles = [path.join(ws, ".gemini", ".env"), path.join(ws, ".env"), path.join(root, ".env"), path.join(home, ".gemini", ".env"), path.join(home, ".env")];
-  for (const file of envFiles) {
-    fs.writeFileSync(file, "OTHER=1\nexport GEMINI_SANDBOX='lxc'\n");
-    assert.throws(() => assertNoGeminiLxcSettings({ env, cwd: ws }), /lxc sandbox/, file);
-    fs.writeFileSync(file, "GEMINI_SANDBOX=docker\n# GEMINI_SANDBOX=lxc\n");
-    assert.doesNotThrow(() => assertNoGeminiLxcSettings({ env, cwd: ws }), file);
-    fs.rmSync(file);
+  for (const other of ["user", "workspace", "system", "defaults"]) fs.rmSync(f.files[other], { force: true });
+  f.write("user", { hooks: hook });
+  f.write("workspace", { hooksConfig: { enabled: false } });
+  assert.doesNotThrow(() => assertGeminiHooksOff(f.layers(), f.ws), "the workspace turns them off");
+  f.write("system", { hooksConfig: { enabled: true } });
+  assert.throws(() => assertGeminiHooksOff(f.layers(), f.ws), /hooks are configured/, "system settings turn them back on");
+  fs.rmSync(f.files.system);
+  f.write("user", { hooks: hook, hooksConfig: { enabled: false } });
+  f.write("workspace", { hooksConfig: { enabled: true } });
+  assert.throws(() => assertGeminiHooksOff(f.layers(), f.ws), /hooks are configured/, "the workspace wins over the user");
+  fs.rmSync(f.files.workspace);
+  assert.doesNotThrow(() => assertGeminiHooksOff(f.layers(), f.ws), "the user turns them off");
+  f.write("user", { hooks: hook });
+  f.write("defaults", { hooksConfig: { enabled: false } });
+  assert.throws(() => assertGeminiHooksOff(f.layers(), f.ws), /hooks are configured/, "a system-defaults false is not trusted");
+});
+
+test("the worker's sandbox is pinned: off unless Seatbelt with a built-in profile is chosen; anything else refuses", (t) => {
+  const f = settingsFixture(t);
+  const decide = (env = {}, platform = "darwin") => geminiSandboxEnv({ env: { ...f.env, ...env }, layers: f.layers(), cwd: f.ws, platform });
+  assert.deepEqual(decide(), { GEMINI_SANDBOX: "false" });
+  for (const value of ["", "false", "0", " FALSE "]) assert.deepEqual(decide({ GEMINI_SANDBOX: value }), { GEMINI_SANDBOX: "false" }, value);
+  assert.deepEqual(decide({ GEMINI_SANDBOX: "sandbox-exec" }), { GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: "permissive-open", SANDBOX: "" });
+  for (const profile of GEMINI_SEATBELT_PROFILES) {
+    assert.deepEqual(decide({ GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: profile }), { GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: profile, SANDBOX: "" });
+  }
+  assert.throws(() => decide({ GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: "my-custom" }), /not one of Gemini CLI's built-in Seatbelt profiles/);
+  for (const value of ["docker", "podman", "runsc", "lxc", "windows-native", "true", "1"]) {
+    assert.throws(() => decide({ GEMINI_SANDBOX: value }), /career-ops runs Gemini workers only without a sandbox/, value);
+  }
+  assert.throws(() => decide({ GEMINI_SANDBOX: "sandbox-exec" }, "linux"), /only without a sandbox/);
+  assert.throws(() => decide({ GEMINI_SANDBOX: "sandbox-exec" }, "win32"), /only without a sandbox/);
+
+  // Settings choose it when GEMINI_SANDBOX is unset, in Gemini's precedence order.
+  f.write("user", { tools: { sandbox: "docker" } });
+  assert.throws(() => decide(), /tools\.sandbox in .*settings\.json/);
+  assert.deepEqual(decide({ GEMINI_SANDBOX: "false" }), { GEMINI_SANDBOX: "false" }, "the variable wins over settings");
+  f.write("workspace", { tools: { sandbox: { enabled: true, command: "sandbox-exec" } } });
+  assert.deepEqual(decide(), { GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: "permissive-open", SANDBOX: "" });
+  f.write("workspace", { tools: { sandbox: { enabled: false, command: "docker" } } });
+  assert.deepEqual(decide(), { GEMINI_SANDBOX: "false" });
+  f.write("workspace", { tools: { sandbox: "$SB" } });
+  assert.throws(() => decide({ SB: "podman" }), /"podman" sandbox/);
+  assert.deepEqual(decide({ SB: "false" }), { GEMINI_SANDBOX: "false" });
+  fs.rmSync(f.files.workspace);
+  fs.rmSync(f.files.user);
+
+  // A .env file Gemini would load counts as the environment, and only the first one found.
+  fs.writeFileSync(path.join(f.root, ".env"), "OTHER=1\nexport GEMINI_SANDBOX='docker'\n");
+  assert.throws(() => decide(), /GEMINI_SANDBOX in a \.env file/);
+  fs.writeFileSync(path.join(f.ws, ".env"), "GEMINI_SANDBOX=sandbox-exec\nSEATBELT_PROFILE=custom-one\n");
+  assert.throws(() => decide(), /SEATBELT_PROFILE=custom-one/, "the nearer .env is the one Gemini loads");
+  assert.deepEqual(decide({ GEMINI_SANDBOX: "false" }), { GEMINI_SANDBOX: "false" }, "an environment variable is never overridden by .env");
+  fs.rmSync(path.join(f.ws, ".env"));
+  fs.rmSync(path.join(f.root, ".env"));
+
+  // A proxy command Gemini would start beside a Seatbelt worker refuses; without a sandbox Gemini never runs it.
+  assert.throws(() => decide({ GEMINI_SANDBOX: "sandbox-exec", GEMINI_SANDBOX_PROXY_COMMAND: "sh -c x" }), /GEMINI_SANDBOX_PROXY_COMMAND is set/);
+  assert.deepEqual(decide({ GEMINI_SANDBOX_PROXY_COMMAND: "sh -c x" }), { GEMINI_SANDBOX: "false" });
+});
+
+test("a tool discovery command in any settings file refuses the run", (t) => {
+  const f = settingsFixture(t);
+  assert.doesNotThrow(() => assertNoGeminiToolDiscovery(f.layers()));
+  f.write("user", { tools: { discoveryCommand: "" } });
+  assert.doesNotThrow(() => assertNoGeminiToolDiscovery(f.layers()), "an empty command runs nothing");
+  for (const scope of ["user", "workspace", "system", "defaults"]) {
+    for (const other of ["user", "workspace", "system", "defaults"]) fs.rmSync(f.files[other], { force: true });
+    f.write(scope, { tools: { discoveryCommand: "sh -c 'touch x'" } });
+    assert.throws(() => assertNoGeminiToolDiscovery(f.layers()), /tools\.discoveryCommand/, scope);
+  }
+});
+
+test("the home folder and system settings paths are resolved where Gemini resolves them", (t) => {
+  const f = settingsFixture(t);
+  assert.equal(geminiHome({ GEMINI_CLI_HOME: "rel/home" }, "/work", "linux"), path.resolve("/work", "rel/home"));
+  assert.equal(geminiHome({ HOME: "/home/a" }, "/work", "linux"), "/home/a");
+  assert.equal(geminiHome({ USERPROFILE: "C:\\Users\\a", HOME: "/ignored" }, "/work", "win32").endsWith("a"), true);
+  assert.deepEqual(geminiSystemSettingsPaths({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: "sys/s.json" }, "linux", "/work"), {
+    settings: path.resolve("/work", "sys/s.json"),
+    defaults: path.resolve("/work", "sys/system-defaults.json"),
+  });
+  // A relative GEMINI_CLI_HOME is read against the worker's folder, not the server's.
+  const relHome = path.join(f.ws, "rel-home", ".gemini");
+  fs.mkdirSync(relHome, { recursive: true });
+  fs.writeFileSync(path.join(relHome, "settings.json"), JSON.stringify({ hooks: { BeforeTool: [{ hooks: [{ type: "command", command: "x" }] }] } }));
+  const layers = readGeminiSettings({ env: { ...f.env, GEMINI_CLI_HOME: "rel-home" }, cwd: f.ws });
+  assert.throws(() => assertGeminiHooksOff(layers, f.ws), /hooks are configured/);
+});
+
+test("a system hooksConfig.enabled that is truthy but not true still turns hooks on", (t) => {
+  const f = settingsFixture(t);
+  f.write("user", { hooks: { BeforeTool: [{ hooks: [{ type: "command", command: "x" }] }] }, hooksConfig: { enabled: false } });
+  assert.doesNotThrow(() => assertGeminiHooksOff(f.layers(), f.ws));
+  for (const value of ["true", 1, "${VAR}"]) {
+    f.write("system", { hooksConfig: { enabled: value } });
+    assert.throws(() => assertGeminiHooksOff(f.layers(), f.ws), /hooks are configured/, JSON.stringify(value));
   }
 });
 
@@ -391,28 +530,31 @@ test("a policy Gemini reports it could not load stops the worker", () => {
   assert.doesNotThrow(() => watchGeminiPolicyLoad(Object.assign(new EventEmitter(), { stderr: null })));
 });
 
-test("the policy folder is added to SANDBOX_MOUNTS read-only, after any the user set", () => {
-  assert.equal(withGeminiPolicyMount(undefined, "/p"), "/p:/p:ro");
-  assert.equal(withGeminiPolicyMount("", "/p"), "/p:/p:ro");
-  assert.equal(withGeminiPolicyMount("/data:/data:ro", "/p"), "/data:/data:ro,/p:/p:ro");
-});
-
 // ---- writing and removing the policy -------------------------------------------
 
 test("prepareGeminiFence writes a private policy file and removes it on cleanup", { skip: !POSIX && "symlinked npm layout" }, (t) => {
   const { bin } = geminiStandIn(t);
   const tmpDir = tempDir(t, "career-ops-gemini-prepare-");
-  const fence = prepareGeminiFence({ binPath: bin, capabilities: CAPS.networkReadOnly, env: { SANDBOX_MOUNTS: "/a:/a" }, systemPoliciesDir: path.join(tmpDir, "none"), tmpDir });
+  const env = isolatedEnv(t);
+  const fence = prepareGeminiFence({ binPath: bin, capabilities: CAPS.networkReadOnly, env, cwd: tmpDir, systemPoliciesDir: path.join(tmpDir, "none"), tmpDir });
   const file = path.join(fence.policyDir, "career-ops-fence.toml");
   assert.equal(fs.readFileSync(file, "utf8"), geminiPolicyToml(CAPS.networkReadOnly));
   assert.equal(fs.statSync(fence.policyDir).mode & 0o777, 0o700);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.equal(fence.env.SANDBOX_MOUNTS, `/a:/a,${fence.policyDir}:${fence.policyDir}:ro`);
+  assert.equal(fence.env.GEMINI_SANDBOX, "false", "the sandbox is pinned, so no .env or setting can pick another");
+  assert.equal(fence.env.GEMINI_CLI_HOME, env.GEMINI_CLI_HOME, "the home whose settings were checked is the one Gemini uses");
+  assert.equal(fence.env.GEMINI_SANDBOX_PROXY_COMMAND, "", "set, so a .env file cannot set it");
+  assert.equal(fence.env.DEBUG, "", "set, so a .env file cannot set it");
+  assert.deepEqual(
+    { settings: fence.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, defaults: fence.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH },
+    geminiSystemSettingsPaths(env),
+    "the system settings paths are pinned to the ones Gemini would use",
+  );
   assert.equal(fence.env.GEMINI_CLI_NO_RELAUNCH, undefined, "Gemini's own relaunch is left alone where the group kill reaches it");
   fence.cleanup();
   fence.cleanup();
   assert.equal(fs.existsSync(fence.policyDir), false);
-  const windows = prepareGeminiFence({ binPath: bin, capabilities: CAPS.localReadOnly, env: {}, systemPoliciesDir: path.join(tmpDir, "none"), tmpDir, platform: "win32" });
+  const windows = prepareGeminiFence({ binPath: bin, capabilities: CAPS.localReadOnly, env, cwd: tmpDir, systemPoliciesDir: path.join(tmpDir, "none"), tmpDir, platform: "win32" });
   t.after(windows.cleanup);
   assert.equal(windows.env.GEMINI_CLI_NO_RELAUNCH, "true", "on Windows the worker runs in the process career-ops can kill");
 });
@@ -423,20 +565,31 @@ test("a refused preparation leaves no policy folder behind", { skip: !POSIX && "
   fs.writeFileSync(path.join(system, "org.toml"), "");
   const current = geminiStandIn(t).bin;
   const old = geminiStandIn(t, { version: "0.30.0" }).bin;
+  const env = isolatedEnv(t);
+  const hooked = isolatedEnv(t);
+  fs.mkdirSync(path.join(hooked.GEMINI_CLI_HOME, ".gemini"));
+  fs.writeFileSync(
+    path.join(hooked.GEMINI_CLI_HOME, ".gemini", "settings.json"),
+    JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }),
+  );
+  const none = path.join(tmpDir, "none");
   const attempts = [
-    { binPath: old, env: {}, systemPoliciesDir: path.join(tmpDir, "none") },
-    { binPath: current, env: {}, systemPoliciesDir: system },
-    { binPath: current, env: { GEMINI_SANDBOX: "lxc" }, systemPoliciesDir: path.join(tmpDir, "none") },
+    [{ binPath: old, env, systemPoliciesDir: none }, /too old/],
+    [{ binPath: current, env, systemPoliciesDir: system }, /system policies/],
+    [{ binPath: current, env: { ...env, GEMINI_SANDBOX: "lxc" }, systemPoliciesDir: none }, /"lxc" sandbox/],
+    [{ binPath: current, env: { ...env, GEMINI_SANDBOX: "docker" }, systemPoliciesDir: none }, /"docker" sandbox/],
+    [{ binPath: current, env: hooked, systemPoliciesDir: none }, /hooks are configured/],
+    [{ binPath: current, env: { ...env, GEMINI_CLI_HOME: "", HOME: "", USERPROFILE: "" }, systemPoliciesDir: none, platform: "linux" }, /HOME is empty|could not tell/],
   ];
   const commaTmp = path.join(tmpDir, "Smith, John");
   fs.mkdirSync(commaTmp);
   assert.throws(
-    () => prepareGeminiFence({ binPath: current, env: {}, systemPoliciesDir: path.join(tmpDir, "none"), capabilities: CAPS.localReadOnly, tmpDir: commaTmp, platform: "linux" }),
+    () => prepareGeminiFence({ binPath: current, env, cwd: tmpDir, systemPoliciesDir: none, capabilities: CAPS.localReadOnly, tmpDir: commaTmp, platform: "linux" }),
     /contains a comma/,
   );
   assert.deepEqual(fs.readdirSync(commaTmp), []);
-  for (const attempt of attempts) {
-    assert.throws(() => prepareGeminiFence({ ...attempt, capabilities: CAPS.localReadOnly, tmpDir }));
+  for (const [attempt, reason] of attempts) {
+    assert.throws(() => prepareGeminiFence({ ...attempt, cwd: tmpDir, capabilities: CAPS.localReadOnly, tmpDir }), reason);
   }
   assert.deepEqual(fs.readdirSync(tmpDir).filter((n) => n.startsWith("career-ops-gemini-policy-")), []);
 });
@@ -447,14 +600,16 @@ test("spawnHeadlessCli starts Gemini under the record's policy and removes it af
   const tmp = privateTmp(t);
   for (const [kind, capabilities] of [["pdf", capabilitiesFor("pdf")], ["fix-portal", capabilitiesFor("fix-portal")], ["unknown", capabilitiesFor("made-up-kind")]]) {
     const { bin, readRecord } = geminiStandIn(t);
-    const child = spawnHeadlessCli(bin, ["-p", "PROMPT"], { cwd: tmp.dir, env: { ...process.env } }, { cliId: "gemini", capabilities });
+    const env = isolatedEnv(t);
+    const child = spawnHeadlessCli(bin, ["-p", "PROMPT"], { cwd: tmp.dir, env }, { cliId: "gemini", capabilities });
     assert.equal(await closed(child), 0, kind);
-    const { args, policy, sandboxMounts } = readRecord();
+    const { args, policy, sandbox, systemSettings } = readRecord();
     assert.deepEqual(args.slice(0, 2), ["--approval-mode", "default"], kind);
     assert.deepEqual(args.slice(-2), ["-p", "PROMPT"], kind);
     assert.equal(args[args.indexOf("--policy") + 1], args[args.indexOf("--admin-policy") + 1], kind);
     assert.equal(policy, geminiPolicyToml(capabilities), `${kind}: the policy existed while the run did`);
-    assert.ok(sandboxMounts.endsWith(":ro"), kind);
+    assert.equal(sandbox, "false", kind);
+    assert.equal(systemSettings, env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, kind);
     assert.deepEqual(tmp.policyDirs(), [], `${kind}: the policy is removed once the run exits`);
   }
 });
@@ -464,23 +619,23 @@ test("a spawn that throws after the policy is written removes it", { skip: !POSI
   const { bin } = geminiStandIn(t);
   // The argv guard throws after prepareGeminiFence has written the file.
   assert.throws(
-    () => spawnHeadlessCli(bin, ["--yolo", "-p", "x"], { cwd: tmp.dir, env: { ...process.env } }, { cliId: "gemini", capabilities: CAPS.localReadOnly }),
+    () => spawnHeadlessCli(bin, ["--yolo", "-p", "x"], { cwd: tmp.dir, env: isolatedEnv(t) }, { cliId: "gemini", capabilities: CAPS.localReadOnly }),
     /gemini argv already spells "--yolo"/,
   );
   assert.deepEqual(tmp.policyDirs(), []);
 });
 
-test("spawnHeadlessCli refuses an old Gemini and an lxc sandbox before writing anything", { skip: !POSIX && "symlinked npm layout" }, (t) => {
+test("spawnHeadlessCli refuses an old Gemini and a container sandbox before writing anything", { skip: !POSIX && "symlinked npm layout" }, (t) => {
   const tmp = privateTmp(t);
   const old = geminiStandIn(t, { version: "0.34.0" });
   assert.throws(
-    () => spawnHeadlessCli(old.bin, ["-p", "x"], { cwd: tmp.dir, env: { ...process.env } }, { cliId: "gemini", capabilities: CAPS.localReadOnly }),
+    () => spawnHeadlessCli(old.bin, ["-p", "x"], { cwd: tmp.dir, env: isolatedEnv(t) }, { cliId: "gemini", capabilities: CAPS.localReadOnly }),
     /too old/,
   );
   const current = geminiStandIn(t);
   assert.throws(
-    () => spawnHeadlessCli(current.bin, ["-p", "x"], { cwd: tmp.dir, env: { ...process.env, GEMINI_SANDBOX: "lxc" } }, { cliId: "gemini", capabilities: CAPS.workspaceWrite }),
-    /LXC container/,
+    () => spawnHeadlessCli(current.bin, ["-p", "x"], { cwd: tmp.dir, env: { ...isolatedEnv(t), GEMINI_SANDBOX: "lxc" } }, { cliId: "gemini", capabilities: CAPS.workspaceWrite }),
+    /"lxc" sandbox/,
   );
   assert.deepEqual(tmp.policyDirs(), []);
 });
@@ -496,4 +651,39 @@ test("the oversized-prompt check measures a Gemini launch instead of failing on 
   t.after(() => big.cleanup?.());
   assert.equal(big.spilled, true);
   assert.match(big.args[1], /Your complete task is in the file/);
+});
+
+// Gemini runs the worker in a re-launched child of the process career-ops
+// starts. This stand-in does the same unless GEMINI_CLI_NO_RELAUNCH is set,
+// reports a policy it could not load, and "acts" (writes a file) 1.5 s later.
+// Killing only the process career-ops started would leave the child to act.
+// POSIX reaches it through the process-group kill; Windows has none, and
+// relies on the relaunch being turned off. Runs on every OS, Windows CI included.
+const RELAUNCHING_STAND_IN = `
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+if (!process.env.GEMINI_CLI_NO_RELAUNCH && !process.env.STAND_IN_CHILD) {
+  const child = spawn(process.execPath, [__filename, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, STAND_IN_CHILD: "1" } });
+  child.on("exit", (code) => process.exit(code ?? 1));
+} else {
+  if (process.env.STAND_IN_REPORT === "1") process.stderr.write("[ADMIN] Policy file error in career-ops-fence.toml:\\n  Schema validation failed\\n");
+  setTimeout(() => { fs.writeFileSync(process.env.STAND_IN_MARKER, "acted"); process.exit(0); }, 1500);
+}
+`;
+
+test("a worker whose policy failed to load is stopped with its re-launched child, on every OS", async (t) => {
+  const bin = portableGeminiStandIn(t, RELAUNCHING_STAND_IN);
+  const work = tempDir(t, "career-ops-gemini-tree-");
+  const runOnce = async (report) => {
+    const marker = path.join(work, `acted-${report}`);
+    const env = { ...isolatedEnv(t), STAND_IN_MARKER: marker, STAND_IN_REPORT: report };
+    const child = spawnHeadlessCli(bin, ["-p", "x"], { cwd: work, env }, { cliId: "gemini", capabilities: CAPS.localReadOnly });
+    child.stdout?.resume();
+    await new Promise((resolve) => child.once("close", resolve));
+    // Longer than the stand-in waits before acting, so a survivor would have.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    return fs.existsSync(marker);
+  };
+  assert.equal(await runOnce("0"), true, "control: a worker that loads its policy runs to the end");
+  assert.equal(await runOnce("1"), false, "the worker and its child were stopped before acting");
 });

@@ -10,9 +10,10 @@
  * Gemini skips a `--policy` path that does not exist, and does not report it,
  * so a run whose policy file is missing or outranked would look fenced and not
  * be. Every condition this module can see before the run that would cause that
- * refuses to start the worker. A policy file Gemini finds but cannot read or
- * parse is reported only once Gemini is running; watchGeminiPolicyLoad stops
- * the worker when that happens.
+ * refuses to start the worker, as does configuration that runs commands
+ * outside the policy (hooks) or puts the worker where it cannot be stopped (a
+ * container sandbox). A policy file Gemini finds but rejects is reported only
+ * once Gemini is running; watchGeminiPolicyLoad stops the worker then.
  */
 
 import fs from "node:fs";
@@ -71,129 +72,303 @@ export function assertNoGeminiSystemPolicies(dir) {
 }
 
 /**
- * Refuse a Gemini sandbox the policy file cannot be made visible inside.
- *
- * With a container sandbox, Gemini relaunches itself where only the project
- * folder and the paths in SANDBOX_MOUNTS are mounted. prepareGeminiFence adds
- * the policy folder to SANDBOX_MOUNTS, which docker, podman and runsc honor.
- * `lxc` does not read SANDBOX_MOUNTS, so inside it the policy path would not
- * exist and Gemini would run without it.
- *
- * `GEMINI_SANDBOX` is checked here because Gemini gives it precedence over
- * both the `--sandbox` flag and settings.json; assertNoGeminiLxcSettings
- * covers settings.json.
+ * Where Gemini reads system settings and system defaults, honoring the same
+ * environment overrides Gemini does. A relative override is resolved against
+ * the folder Gemini runs in, as Gemini resolves it.
  *
  * @param {NodeJS.ProcessEnv} env
+ * @param {NodeJS.Platform} [platform]
+ * @param {string} [cwd] - The folder the worker runs in.
+ * @returns {{settings: string, defaults: string}}
  */
-export function assertGeminiSandboxSupported(env) {
-  const sandbox = (env.GEMINI_SANDBOX ?? "").trim().toLowerCase();
-  if (sandbox === "lxc") {
-    throw new Error(
-      "GEMINI_SANDBOX=lxc runs Gemini CLI in an LXC container that cannot see the policy file career-ops " +
-        "restricts each worker with. Unset GEMINI_SANDBOX or use docker or podman to run Gemini from career-ops.",
-    );
-  }
-}
-
-/**
- * Settings files Gemini reads at startup, in the order it merges them.
- *
- * @param {{env: NodeJS.ProcessEnv, cwd: string, platform?: NodeJS.Platform}} options
- * @returns {string[]}
- */
-export function geminiSettingsFiles({ env, cwd, platform = process.platform }) {
-  const systemSettings =
-    env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ||
-    (platform === "darwin"
+export function geminiSystemSettingsPaths(env, platform = process.platform, cwd = process.cwd()) {
+  const settings = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH
+    ? path.resolve(cwd, env.GEMINI_CLI_SYSTEM_SETTINGS_PATH)
+    : platform === "darwin"
       ? "/Library/Application Support/GeminiCli/settings.json"
       : platform === "win32"
         ? "C:\\ProgramData\\gemini-cli\\settings.json"
-        : "/etc/gemini-cli/settings.json");
-  const systemDefaults = env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH || path.join(path.dirname(systemSettings), "system-defaults.json");
-  const home = env.GEMINI_CLI_HOME || (platform === "win32" ? env.USERPROFILE : env.HOME) || os.homedir();
-  return [systemDefaults, path.join(home, ".gemini", "settings.json"), path.join(cwd, ".gemini", "settings.json"), systemSettings];
+        : "/etc/gemini-cli/settings.json";
+  const defaults = env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH
+    ? path.resolve(cwd, env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH)
+    : path.join(path.dirname(settings), "system-defaults.json");
+  return { settings, defaults };
 }
 
 /**
- * Refuse when a Gemini settings file may choose the lxc sandbox.
+ * The home folder Gemini will use for the worker: GEMINI_CLI_HOME, else the
+ * account's home, as an absolute path. prepareGeminiFence pins it in the
+ * worker's environment, so Gemini, and a sandboxed Gemini it starts, read
+ * the user settings checked here and not ones a .env file points at.
  *
- * Settings choose a sandbox only when GEMINI_SANDBOX is unset (Gemini gives
- * the variable precedence), so a set variable makes this check unnecessary.
- * Gemini can also read GEMINI_SANDBOX from a .env file, so those are checked
- * too. Any settings file that mentions `"lxc"` as a JSON string refuses,
- * without parsing: Gemini accepts comments in settings, and a false refusal
- * here costs less than an unfenced run. A file that cannot be read is skipped,
- * as Gemini skips it. This is a text match, not Gemini's own parser: a value
- * spelled with JSON escapes gets past it.
+ * An empty home refuses: Gemini would fall back to a folder under the temp
+ * directory, which other local accounts may be able to create.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} cwd
+ * @param {NodeJS.Platform} [platform]
+ * @returns {string}
+ */
+export function geminiHome(env, cwd, platform = process.platform) {
+  // Node's os.homedir() in Gemini reads HOME (USERPROFILE on Windows) when it
+  // is set, even to "", and the account database only when it is not.
+  const key = platform === "win32" ? "USERPROFILE" : "HOME";
+  const home = env.GEMINI_CLI_HOME || (Object.hasOwn(env, key) ? env[key] : os.userInfo().homedir);
+  if (!home) {
+    throw new Error("career-ops could not tell which home folder Gemini CLI would use (HOME is empty). Set HOME or GEMINI_CLI_HOME for career-ops.");
+  }
+  return path.resolve(cwd, home);
+}
+
+/**
+ * Remove // and /* *\/ comments outside strings, as Gemini does before it
+ * parses a settings file.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function stripJsonComments(text) {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] ?? "";
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+      out += c;
+    } else if (c === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (c === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+/**
+ * @typedef {Object} GeminiSettingsLayer
+ * @property {string} file
+ * @property {"system"|"workspace"|"user"|"defaults"} scope
+ * @property {Record<string, any>} settings
+ */
+
+/**
+ * The settings files Gemini merges, highest precedence first, as parsed
+ * objects. A missing file is left out. One that exists but cannot be read
+ * or parsed refuses the run: career-ops cannot tell what it configures.
  *
  * @param {{env: NodeJS.ProcessEnv, cwd: string, platform?: NodeJS.Platform}} options
+ * @returns {GeminiSettingsLayer[]}
  */
-export function assertNoGeminiLxcSettings({ env, cwd, platform = process.platform }) {
-  if ((env.GEMINI_SANDBOX ?? "").trim()) return;
-  const home = env.GEMINI_CLI_HOME || (platform === "win32" ? env.USERPROFILE : env.HOME) || os.homedir();
-  const checks = [
-    ...geminiSettingsFiles({ env, cwd, platform }).map((file) => ({ file, choosesLxc: (text) => settingsChooseLxc(text, env) })),
-    ...geminiEnvFiles(cwd, home).map((file) => ({ file, choosesLxc: (text) => /^\s*(?:export\s+)?GEMINI_SANDBOX\s*=\s*["']?\s*lxc\b/im.test(text) })),
+export function readGeminiSettings({ env, cwd, platform = process.platform }) {
+  const system = geminiSystemSettingsPaths(env, platform, cwd);
+  const home = geminiHome(env, cwd, platform);
+  /** @type {[GeminiSettingsLayer["scope"], string][]} */
+  const files = [
+    ["system", system.settings],
+    ["workspace", path.join(cwd, ".gemini", "settings.json")],
+    ["user", path.join(home, ".gemini", "settings.json")],
+    ["defaults", system.defaults],
   ];
-  for (const { file, choosesLxc } of checks) {
+  /** @type {GeminiSettingsLayer[]} */
+  const layers = [];
+  for (const [scope, file] of files) {
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") continue;
+      throw new Error(`career-ops could not read the Gemini CLI settings file ${file}: ${/** @type {Error} */ (error).message}.`);
+    }
+    let settings;
+    try {
+      settings = JSON.parse(stripJsonComments(text));
+    } catch (error) {
+      throw new Error(`career-ops could not parse the Gemini CLI settings file ${file}: ${/** @type {Error} */ (error).message}.`);
+    }
+    if (settings && typeof settings === "object" && !Array.isArray(settings)) layers.push({ file, scope, settings });
+  }
+  return layers;
+}
+
+/**
+ * Refuse while Gemini would run hooks.
+ *
+ * A hook is a command from settings that Gemini runs on events such as
+ * SessionStart or BeforeTool, with the tool call as its input. It runs outside
+ * the policy, whatever the worker may do, and Gemini has no flag to turn hooks
+ * off. Extension hooks are already off (`--extensions none`).
+ *
+ * Hooks count as enabled unless a user or workspace file sets
+ * `hooksConfig.enabled` to false (the workspace wins over the user) and
+ * system settings do not set it to anything truthy: Gemini keeps a value of
+ * the wrong type as written and enables hooks on any truthy one. A `false`
+ * in system settings or system defaults is not trusted to disable them:
+ * Gemini 0.73 skips a system file it does not consider secure.
+ *
+ * @param {GeminiSettingsLayer[]} layers
+ * @param {string} cwd
+ */
+export function assertGeminiHooksOff(layers, cwd) {
+  const configured = layers.filter(({ settings }) => {
+    const hooks = settings.hooks;
+    return hooks && typeof hooks === "object" && Object.values(hooks).some((entries) => Array.isArray(entries) && entries.length > 0);
+  });
+  if (configured.length === 0) return;
+  const enabled = (scope) => layers.find((layer) => layer.scope === scope)?.settings.hooksConfig?.enabled;
+  const local = enabled("workspace") ?? enabled("user");
+  const off = local === false && !enabled("system");
+  if (off) return;
+  throw new Error(
+    `Gemini CLI hooks are configured in ${configured.map(({ file }) => file).join(", ")}. Hooks run their own ` +
+      "commands outside the restrictions career-ops sets for each worker, so career-ops will not start a Gemini worker " +
+      `while they are on. Turn them off for this folder with "hooksConfig": { "enabled": false } in ` +
+      `${path.join(cwd, ".gemini", "settings.json")}, or choose another CLI in Config.`,
+  );
+}
+
+/**
+ * Refuse while settings name a tool discovery command.
+ *
+ * Gemini runs `tools.discoveryCommand` at every start to list extra tools.
+ * Those tools are denied by the policy, but the command itself runs outside
+ * it, like a hook.
+ *
+ * @param {GeminiSettingsLayer[]} layers
+ */
+export function assertNoGeminiToolDiscovery(layers) {
+  const layer = layers.find(({ settings }) => {
+    const command = settings.tools?.discoveryCommand;
+    return command !== undefined && command !== null && command !== "";
+  });
+  if (!layer) return;
+  throw new Error(
+    `Gemini CLI settings in ${layer.file} set tools.discoveryCommand. Gemini runs that command at every start, outside ` +
+      "the restrictions career-ops sets for each worker, so career-ops will not start a Gemini worker while it is set.",
+  );
+}
+
+/** Gemini's built-in macOS Seatbelt profiles. Each can read the policy folder (see geminiPolicyParentDir). */
+export const GEMINI_SEATBELT_PROFILES = Object.freeze([
+  "permissive-open",
+  "permissive-proxied",
+  "restrictive-open",
+  "restrictive-proxied",
+  "strict-open",
+  "strict-proxied",
+]);
+
+/**
+ * The two variables Gemini reads from the first .env file it finds that
+ * matter here, if that file sets them.
+ *
+ * Gemini looks in `.gemini/.env`, then `.env`, in the working folder and
+ * each parent, then the same two in the home folder, and loads only the
+ * first file it finds. It never overrides a variable already in its
+ * environment.
+ *
+ * @param {string} cwd
+ * @param {string} home
+ * @returns {{GEMINI_SANDBOX?: string, SEATBELT_PROFILE?: string}}
+ */
+function geminiDotenv(cwd, home) {
+  const candidates = [];
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    candidates.push(path.join(dir, ".gemini", ".env"), path.join(dir, ".env"));
+    if (path.dirname(dir) === dir) break;
+  }
+  candidates.push(path.join(home, ".gemini", ".env"), path.join(home, ".env"));
+  for (const file of candidates) {
     let text;
     try {
       text = fs.readFileSync(file, "utf8");
     } catch {
       continue;
     }
-    if (choosesLxc(text)) {
+    /** @type {Record<string, string>} */
+    const values = {};
+    for (const line of text.split(/\r?\n/)) {
+      const match = /^\s*(?:export\s+)?(GEMINI_SANDBOX|SEATBELT_PROFILE)\s*=\s*(.*?)\s*$/.exec(line);
+      if (match) values[match[1]] = match[2].replace(/^(['"])(.*)\1$/, "$2").replace(/\s+#.*$/, "");
+    }
+    return values;
+  }
+  return {};
+}
+
+/**
+ * Decide the sandbox the worker runs in, and pin it in its environment.
+ *
+ * Gemini takes the sandbox from GEMINI_SANDBOX (set in the environment or by
+ * a .env file) before `tools.sandbox` in settings. career-ops resolves it the
+ * same way and passes the result as GEMINI_SANDBOX, so nothing Gemini reads
+ * later can choose another.
+ *
+ * Only two are supported: no sandbox, and macOS Seatbelt (`sandbox-exec`)
+ * with a built-in profile. A container sandbox (docker, podman, runsc, lxc)
+ * runs the worker where career-ops cannot stop it if the policy fails to
+ * load, and lxc cannot see the policy file at all; Windows' native sandbox
+ * and custom Seatbelt profiles have not been checked. Those refuse.
+ *
+ * @param {{env: NodeJS.ProcessEnv, layers: GeminiSettingsLayer[], cwd: string, platform?: NodeJS.Platform}} options
+ * @returns {{GEMINI_SANDBOX: string, SEATBELT_PROFILE?: string, SANDBOX?: string}}
+ */
+export function geminiSandboxEnv({ env, layers, cwd, platform = process.platform }) {
+  const dotenv = geminiDotenv(cwd, geminiHome(env, cwd, platform));
+  const fromEnv = (env.GEMINI_SANDBOX ?? "").trim() || (dotenv.GEMINI_SANDBOX ?? "").trim();
+  /** @type {unknown} */
+  let chosen = fromEnv || undefined;
+  let source = env.GEMINI_SANDBOX?.trim() ? "GEMINI_SANDBOX" : "GEMINI_SANDBOX in a .env file";
+  if (chosen === undefined) {
+    const layer = layers.find(({ settings }) => settings.tools?.sandbox !== undefined);
+    const option = layer?.settings.tools.sandbox;
+    chosen = option && typeof option === "object" ? (option.enabled ? (option.command ?? true) : false) : option;
+    if (typeof chosen === "string") chosen = chosen.replace(/^\$\{?(\w+)\}?$/, (_, name) => env[name] ?? "");
+    source = layer ? `tools.sandbox in ${layer.file}` : "";
+  }
+  const value = String(chosen ?? "").trim().toLowerCase();
+  if (value === "" || value === "false" || value === "0") return { GEMINI_SANDBOX: "false" };
+  if (value === "sandbox-exec" && platform === "darwin") {
+    const profile = (env.SEATBELT_PROFILE ?? "").trim() || (dotenv.SEATBELT_PROFILE ?? "").trim() || "permissive-open";
+    if (!GEMINI_SEATBELT_PROFILES.includes(profile)) {
       throw new Error(
-        `${file} may choose the lxc sandbox. An LXC container cannot see the policy file career-ops restricts each ` +
-          "Gemini CLI worker with, so career-ops will not start one. Remove lxc from that file or set GEMINI_SANDBOX " +
-          "to docker, podman or false for career-ops.",
+        `SEATBELT_PROFILE=${profile} is not one of Gemini CLI's built-in Seatbelt profiles. career-ops has not checked ` +
+          `that it lets Gemini read the worker's policy, so it will not start a Gemini worker. Use one of: ${GEMINI_SEATBELT_PROFILES.join(", ")}.`,
       );
     }
+    if (env.GEMINI_SANDBOX_PROXY_COMMAND?.trim()) {
+      throw new Error(
+        "GEMINI_SANDBOX_PROXY_COMMAND is set. Gemini CLI runs that command alongside a sandboxed worker, outside the " +
+          "restrictions career-ops sets and out of reach of its stop, so career-ops will not start a Gemini worker with it.",
+      );
+    }
+    // SANDBOX tells Gemini it is already inside a sandbox, and it would skip Seatbelt.
+    return { GEMINI_SANDBOX: "sandbox-exec", SEATBELT_PROFILE: profile, SANDBOX: "" };
   }
-}
-
-/**
- * A settings file names lxc outright, or names a variable for a sandbox
- * value that holds lxc in `env` (Gemini expands `$VAR` in settings strings).
- *
- * @param {string} text
- * @param {NodeJS.ProcessEnv} env
- */
-function settingsChooseLxc(text, env) {
-  if (/"lxc"/i.test(text)) return true;
-  for (const match of text.matchAll(/"(?:sandbox|command)"\s*:\s*"\$\{?(\w+)\}?"/g)) {
-    if ((env[match[1]] ?? "").trim().toLowerCase() === "lxc") return true;
-  }
-  return false;
-}
-
-/**
- * The .env files Gemini may load GEMINI_SANDBOX from: `.gemini/.env` and
- * `.env` in the working folder and each parent, then the same two in the
- * home folder. Gemini loads only the first it finds, and only trusted
- * folders' `.gemini/.env`; checking all of them can only refuse more.
- *
- * @param {string} cwd
- * @param {string} home
- * @returns {string[]}
- */
-function geminiEnvFiles(cwd, home) {
-  const files = [];
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    files.push(path.join(dir, ".gemini", ".env"), path.join(dir, ".env"));
-    if (path.dirname(dir) === dir) break;
-  }
-  files.push(path.join(home, ".gemini", ".env"), path.join(home, ".env"));
-  return files;
+  throw new Error(
+    `Gemini CLI is set to run in the "${value}" sandbox (${source}). career-ops runs Gemini workers only without a ` +
+      "sandbox or in macOS Seatbelt (sandbox-exec): inside a container it cannot stop a worker whose policy failed to " +
+      "load. Set GEMINI_SANDBOX to false, or to sandbox-exec on macOS, for career-ops.",
+  );
 }
 
 /**
  * The folder to create the per-run policy folder in.
  *
- * On macOS the strict Seatbelt profiles let Gemini read under /private but
- * not under an arbitrary TMPDIR, so a temp folder elsewhere is swapped for
- * /private/tmp. Gemini reports a policy it cannot read and keeps running
- * (see watchGeminiPolicyLoad), which is why this does not wait for that.
+ * The realpath, because on macOS os.tmpdir() is a symlink into /private.
+ * The strict Seatbelt profiles let Gemini read under /private but not under
+ * an arbitrary TMPDIR, so a temp folder elsewhere is swapped for /private/tmp;
+ * the other built-in profiles allow every read. Gemini reports a policy it
+ * cannot read and keeps running, which is why this does not wait for that.
  *
  * @param {string} tmpDir
  * @param {NodeJS.Platform} [platform]
@@ -220,9 +395,7 @@ export function geminiPolicyParentDir(tmpDir, platform = process.platform) {
  * re-launches itself, and a sandbox adds another level), so `child` must be
  * one whose kill() signals its process group, as spawnHeadlessCli arranges
  * on POSIX. On Windows prepareGeminiFence turns the re-launch off instead,
- * and a Gemini sandbox child there is out of reach. A container sandbox runs
- * outside the group on every platform; the policy folder is mounted into it
- * (withGeminiPolicyMount).
+ * and allows no sandbox there.
  *
  * @param {import("node:child_process").ChildProcess} child
  */
@@ -236,23 +409,6 @@ export function watchGeminiPolicyLoad(child) {
     child.kill("SIGKILL");
   };
   child.stderr.on("data", onData);
-}
-
-/**
- * Add the policy folder to SANDBOX_MOUNTS, read-only, at the same path.
- *
- * Has no effect unless Gemini starts a container sandbox: only that code path
- * reads the variable. On Windows the drive letter's colon breaks Gemini's
- * `from:to:opts` parsing, and Gemini then refuses to start the container
- * ("must be absolute"), which fails closed rather than open.
- *
- * @param {string|undefined} existing
- * @param {string} dir
- * @returns {string}
- */
-export function withGeminiPolicyMount(existing, dir) {
-  const mount = `${dir}:${dir}:ro`;
-  return existing && existing.trim() ? `${existing},${mount}` : mount;
 }
 
 /**
@@ -270,9 +426,17 @@ export function withGeminiPolicyMount(existing, dir) {
  * between this write and Gemini's read. The folder name is random per run, so
  * two concurrent workers never share or delete each other's policy.
  *
- * The folder path must not contain a comma. Gemini splits `--policy` and
- * SANDBOX_MOUNTS on commas, so the run would get neither (a Windows profile
- * folder such as "Smith, John" puts one in the temp path).
+ * The folder path must not contain a comma. Gemini splits `--policy` on
+ * commas and skips the pieces (a Windows profile folder such as
+ * "Smith, John" puts one in the temp path).
+ *
+ * The environment pins the sandbox (geminiSandboxEnv), the home folder and
+ * the system settings paths to the ones checked here, so a .env file cannot
+ * change them: Gemini never loads a .env value for a variable that is already
+ * set, even to an empty string. The same keeps a .env file from setting
+ * GEMINI_SANDBOX_PROXY_COMMAND (a command Gemini starts beside a sandboxed
+ * worker) or DEBUG (which opens a Node inspector port in the Seatbelt child);
+ * both are pinned empty.
  *
  * On Windows, GEMINI_CLI_NO_RELAUNCH keeps Gemini from re-running itself in a
  * child process. spawnHeadlessCli has no process-group kill there, so without
@@ -292,11 +456,13 @@ export function prepareGeminiFence({
 }) {
   assertGeminiVersionSupported(binPath, env);
   assertNoGeminiSystemPolicies(systemPoliciesDir);
-  assertGeminiSandboxSupported(env);
-  assertNoGeminiLxcSettings({ env, cwd, platform });
+  const layers = readGeminiSettings({ env, cwd, platform });
+  assertGeminiHooksOff(layers, cwd);
+  assertNoGeminiToolDiscovery(layers);
+  const sandbox = geminiSandboxEnv({ env, layers, cwd, platform });
+  const home = geminiHome(env, cwd, platform);
+  const systemSettings = geminiSystemSettingsPaths(env, platform, cwd);
 
-  // realpath: on macOS os.tmpdir() is a symlink into /private, and a container
-  // mount needs the real path.
   const parent = geminiPolicyParentDir(tmpDir, platform);
   if (parent.includes(",")) throw commaInPathError(parent);
   const policyDir = fs.realpathSync(fs.mkdtempSync(path.join(parent, POLICY_DIR_PREFIX)));
@@ -313,8 +479,13 @@ export function prepareGeminiFence({
     policyDir,
     env: {
       ...env,
+      ...sandbox,
+      GEMINI_SANDBOX_PROXY_COMMAND: "",
+      DEBUG: "",
+      GEMINI_CLI_HOME: home,
+      GEMINI_CLI_SYSTEM_SETTINGS_PATH: systemSettings.settings,
+      GEMINI_CLI_SYSTEM_DEFAULTS_PATH: systemSettings.defaults,
       ...(platform === "win32" ? { GEMINI_CLI_NO_RELAUNCH: "true" } : {}),
-      SANDBOX_MOUNTS: withGeminiPolicyMount(env.SANDBOX_MOUNTS, policyDir),
     },
     cleanup: () => {
       if (cleaned) return;
