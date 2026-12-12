@@ -72,7 +72,7 @@ test('dedup-tracker rejects unexpected positional args (including --help extra) 
   }
 });
 
-test('dedup-tracker refuses symlinked tracker, directory tracker, and symlinked .bak target', (t) => {
+test('dedup-tracker follows a symlinked tracker, refuses a directory tracker, and refuses a symlinked .bak target', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-dedup-sym-')));
   const outside = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-dedup-out-')));
   t.after(() => {
@@ -95,17 +95,38 @@ test('dedup-tracker refuses symlinked tracker, directory tracker, and symlinked 
   assert.equal(rDir.status, 1, rDir.stdout + rDir.stderr);
   assert.match(rDir.stderr, /Refusing unsafe tracker target/);
 
-  // Symlink as CAREER_OPS_TRACKER
+  // Symlink as CAREER_OPS_TRACKER is followed, like a linked data/applications.md
+  const linkedTracker = join(outside, 'linked-applications.md');
+  writeFileSync(linkedTracker, DUP_TRACKER);
   const symTracker = join(dir, 'sym-applications.md');
-  if (canSymlink(outsideFile, symTracker, 'file')) {
+  if (canSymlink(linkedTracker, symTracker, 'file')) {
     const rSym = spawnSync(process.execPath, [DEDUP, '--dry-run'], {
       cwd: dir,
       encoding: 'utf-8',
       timeout: 60_000,
       env: cleanEnv(symTracker),
     });
-    assert.equal(rSym.status, 1, rSym.stdout + rSym.stderr);
-    assert.match(rSym.stderr, /Refusing unsafe tracker target/);
+    assert.equal(rSym.status, 0, rSym.stdout + rSym.stderr);
+    assert.match(rSym.stdout, /duplicates removed/);
+    assert.equal(readFileSync(linkedTracker, 'utf-8'), DUP_TRACKER, 'dry-run must not mutate the linked tracker');
+  }
+
+  // A linked data/applications.md under the data root is followed the same way.
+  const linkedRoot = join(dir, 'data-root');
+  mkdirSync(join(linkedRoot, 'data'), { recursive: true });
+  const rootTarget = join(outside, 'root-linked-applications.md');
+  writeFileSync(rootTarget, DUP_TRACKER);
+  if (canSymlink(rootTarget, join(linkedRoot, 'data', 'applications.md'), 'file')) {
+    const env = { ...cleanEnv(join(linkedRoot, 'data', 'applications.md')) };
+    delete env.CAREER_OPS_TRACKER;
+    const rRoot = spawnSync(process.execPath, [DEDUP, '--dry-run'], {
+      cwd: dir,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: { ...env, CAREER_OPS_TRACKER: '' },
+    });
+    assert.equal(rRoot.status, 0, rRoot.stdout + rRoot.stderr);
+    assert.match(rRoot.stdout, /duplicates removed/);
   }
 
   // Symlink as .bak destination must be refused before mutating tracker or target
