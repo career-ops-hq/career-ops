@@ -34,6 +34,9 @@ func TestLocalizedTrackerHeaders(t *testing.T) {
 		{"pt/oferta", "Data", "Empresa", "Vaga"},
 		{"da/oferta", "Dato", "Virksomhed", "Rolle"},
 		{"id/lowongan", "Tanggal", "Perusahaan", "Role"},
+		// The Swedish mode ships Datum / Företag / Roll, with diacritics, so
+		// the header must survive ToLower and NFC before the alias lookup.
+		{"sv/annons", "Datum", "Företag", "Roll"},
 	}
 	for _, market := range markets {
 		t.Run(market.mode, func(t *testing.T) {
@@ -151,6 +154,18 @@ func TestTrackerSeparatorRows(t *testing.T) {
 					t.Fatalf("separator must be skipped while data containing --- survives: %+v", apps)
 				}
 			})
+		}
+	}
+}
+
+// A header typed on macOS or pasted from a PDF can carry "ö" as o plus a
+// combining diaeresis. It is the same word as the precomposed alias, so the
+// lookup must normalize before it compares.
+func TestTrackerHeaderAliasesNormalizeDecomposedSwedish(t *testing.T) {
+	for _, company := range []string{"Företag", "FÖRETAG", "Fo\u0308retag", "FO\u0308RETAG"} {
+		cols := detectTrackerColumns([]string{"| # | Datum | " + company + " | Roll | Score | Status | PDF | Report |"})
+		if cols == nil || cols["company"] != 2 || cols["role"] != 3 {
+			t.Errorf("header %q: unexpected column map %v", company, cols)
 		}
 	}
 }
