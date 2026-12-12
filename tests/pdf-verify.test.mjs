@@ -189,9 +189,20 @@ test('the byte structure catches what Poppler repairs silently', () => {
   assert.deepEqual(checkPdfStructure(commented(' %c\n')), []);
   assert.deepEqual(checkPdfStructure(commented('% one 100%\r\n  % two\r')), []);
   assert.match(checkPdfStructure(commented(' %c /XRef')).join('\n'), /startxref points to byte/, 'a /XRef inside the comment does not count');
+  // A comment or a literal string can say anything: `stream` and `endobj` in
+  // one do not end the dictionary, and a type named in one is not the type.
+  const before = (text) => Buffer.from(xrefStream.replace('/Type/XRef', `${text}/Type/XRef`), 'latin1');
+  assert.deepEqual(checkPdfStructure(before('% stream data follows later\n')), []);
+  assert.deepEqual(checkPdfStructure(before('% endobj is not here\r\n')), []);
+  assert.deepEqual(checkPdfStructure(before('/ID [(a%b stream)(c\\)endobj)] ')), []);
+  const typed = (text) => Buffer.from(xrefStream.replace('/Type/XRef', text), 'latin1');
+  assert.match(checkPdfStructure(typed('% /Type /XRef\n/Type/Catalog')).join('\n'), /startxref points to byte/);
+  assert.match(checkPdfStructure(typed('/Note (/Type /XRef) /Type/Catalog')).join('\n'), /startxref points to byte/);
   const started = performance.now();
   assert.match(checkPdfStructure(commented(`%${'%'.repeat(16 * 1024)}`)).join('\n'), /startxref points to byte/);
-  assert.ok(performance.now() - started < 1000, 'a long run of % stays linear');
+  assert.match(checkPdfStructure(typed('('.repeat(16 * 1024))).join('\n'), /startxref points to byte/);
+  assert.match(checkPdfStructure(typed(`(${'\\('.repeat(8 * 1024)}`)).join('\n'), /startxref points to byte/);
+  assert.ok(performance.now() - started < 1000, 'long runs of %, ( and escapes stay linear');
 });
 
 test('verification modes: auto by default, exact values only', () => {
