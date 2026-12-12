@@ -68,6 +68,14 @@ test('the euro word qualifies its own figure, not every number in the text', () 
   assert.deepEqual(range('45.000 - 60.000 euros per year (2025-2026 pay band)'), [45000, 60000, 'EUR', 'year']);
 });
 
+test('a comma-grouped US amount keeps its decimal point', () => {
+  assert.deepEqual(range('$1,250.500 per year'), [1250.5, 1250.5, 'USD', 'year']);
+  assert.deepEqual(range('$1,234,567.890 per year'), [1234567.89, 1234567.89, 'USD', 'year']);
+  assert.equal(normalizeEuropeanAmounts('$1,250.500'), '$1,250.500');
+  // The European order still converts: dots are grouping, the comma is decimal.
+  assert.equal(normalizeEuropeanAmounts('45.000,00'), '45000.00');
+});
+
 test('a sentence-ending period ends the figure', () => {
   assert.deepEqual(range('Salary: euros 60.000.'), [60000, 60000, 'EUR', 'year']);
   assert.deepEqual(range('Salary: 45.000 euros.'), [45000, 45000, 'EUR', 'year']);
