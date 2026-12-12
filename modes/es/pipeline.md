@@ -7,7 +7,7 @@ Procesa las URLs de ofertas acumuladas en `data/pipeline.md`. El candidato añad
 1. **Leer** `data/pipeline.md` (busca con `grep -n -m 20 '^- \[ \] ' data/pipeline.md` y repite la búsqueda tras cada lote hasta que solo muestre ítems que dejaste en Pendientes en esta pasada, no leas el archivo entero) -> encontrar los ítems `- [ ]` en la sección "Pendientes" / "Pending" / "En attente"
 2. **Para cada URL pendiente**:
    a. Reservar el siguiente `REPORT_NUM` secuencial de forma atómica ejecutando `node reserve-report-num.mjs` (y liberar el sentinel ejecutando `node reserve-report-num.mjs --release <num>` una vez escrito el report)
-   b. **Extraer la oferta** con Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   b. **Extraer la oferta**: para URLs de LinkedIn, aplicar primero AGENTS.md → **LinkedIn JD loading guard (#4121)**; su presupuesto de un intento prevalece sobre la cadena de fallback general y se mantiene al pasar a `auto-pipeline`. Si no, con Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
    c. Si la URL no es accesible -> marcar como `- [!]` con una nota y continuar
    d. **Ejecutar el auto-pipeline completo**: Evaluación A-F -> Report .md -> PDF (si score >= 3.0) -> Tracker
    e. **Mover de "Pendientes" a "Procesadas"**: `- [x] #NNN | URL | Empresa | Rol | Score/5 | PDF sí/no`
@@ -41,7 +41,7 @@ Procesa las URLs de ofertas acumuladas en `data/pipeline.md`. El candidato añad
 3. **WebSearch (último recurso):** Buscar en portales secundarios que indexen la oferta.
 
 **Casos especiales:**
-- **LinkedIn**: Puede requerir inicio de sesión -> marcar `[!]` y pedir al candidato que pegue el texto
+- **LinkedIn**: Seguir AGENTS.md → **LinkedIn JD loading guard (#4121)**: un solo intento de navegador, compartido entre modos. Si la oferta sigue siendo un skeleton de carga o es ilegible, no volver a navegar; dejar la URL original como `[!]` y pedir al candidato que pegue el texto o indique una fuente permitida del empleador/ATS. Un fallo de carga no prueba que la oferta esté cerrada
 - **PDF**: Si la URL apunta a un PDF, leerlo directamente con la herramienta Read
 - **Prefijo `local:`**: Leer el archivo local. Ejemplo: `local:jds/linkedin-pm-ai.md` -> leer `jds/linkedin-pm-ai.md`
 - **InfoJobs / Indeed ES / LinkedIn ES**: Portales hispanohablantes habituales. Playwright gestiona bien los banners de cookies
