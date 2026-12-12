@@ -339,3 +339,20 @@ test('a US town named like a country is read by its state, not as the country', 
   });
   assert.equal(lebanon('Lebanon, PA').reason, 'onsite_country_restricted');
 });
+
+// A full state name can itself carry a country word ("New Jersey", "New
+// Mexico"). It is read before the town's country words, so the state's own
+// words do not make the place foreign.
+test('a full state name with a country word in it keeps the place in the US', () => {
+  const us = buildWorkplacePolicy({
+    remote_countries: ['United States'],
+    onsite_locations: ['Newark', 'Albuquerque', 'Lebanon', 'St Helier', 'Mexico City'],
+  });
+  for (const location of ['Newark, New Jersey', 'Albuquerque, New Mexico', 'Lebanon, New Jersey']) {
+    assert.deepEqual(us(location), { eligible: true, reason: 'onsite_location_allowed' }, location);
+  }
+  // The bare country word is not a state name: these stay foreign.
+  for (const location of ['St Helier, Jersey', 'Mexico City, Mexico']) {
+    assert.equal(us(location).reason, 'onsite_country_restricted', location);
+  }
+});

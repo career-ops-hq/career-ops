@@ -298,12 +298,16 @@ const usStateName = (name) => (usStateNames ??= new Set(USPS_STATES.map(([state]
 // City, New Jersey". In a "Town, ST" or "Town, State" place the state after the
 // comma puts it in the US, so the country word is the town's, not a country
 // (#8986). "Germany, DE" stays Germany: there DE is Germany's own code.
+//
+// A full state name is read first: its own words can name a country ("New
+// Jersey", "New Mexico"), so "Newark, New Jersey" and "Lebanon, New Jersey"
+// are US places even though Jersey is not in the town.
 const usTownPlace = (segment, found) => {
   const parts = withoutTrailingHybrid(segment).split(',').map(part => part.trim()).filter(Boolean);
   if (parts.length !== 2 || !found.size) return false;
   const [town, state] = parts;
-  if (![...found].every(code => countries(town).has(code))) return false;
   if (usStateName(state)) return true;
+  if (![...found].every(code => countries(town).has(code))) return false;
   if (!recognizedStateCodes(segment).has(state)) return false;
   return !found.has(isoCountryCode(state));
 };
