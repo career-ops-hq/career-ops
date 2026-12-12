@@ -165,6 +165,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  'speedrun-talent-network.com', // a16z portfolio board, board-controlled URLs; providers/a16z-speedrun-talent.mjs
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
@@ -224,6 +225,15 @@ const AGGREGATOR_SUPPLEMENT = [
   'jobs.accel.com',       // portfolio board
   'jobs.foundationcapital.com', // portfolio board
   'jobs.dcg.co',          // portfolio board
+  'jobs.insightpartners.com', // portfolio board (Getro)
+  'careers.redpoint.com', // portfolio board (Getro)
+  'jobs.generalcatalyst.com', // portfolio board (Getro)
+  'jobs.thrivecap.com',   // portfolio board (Getro)
+  'careers.wing.vc',      // portfolio board (Getro)
+  'jobs.sequoiacap.com',  // portfolio board (Consider)
+  'jobs.lsvp.com',        // portfolio board (Consider)
+  'jobs.kleinerperkins.com', // portfolio board (Consider)
+  // indexventures.com/startup-jobs/ is one too: parseAggregator matches that path only.
   // Association boards.
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
@@ -371,6 +381,11 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // speedrun-talent-network.com/jobs/{slug}-{8 hex}, as providers/a16z-speedrun-talent.mjs
+  // emits it. A renamed title or company changes the slug but keeps the suffix
+  // (one posting seen as head-of-sales-acme-a1b2c3d4 and
+  // founding-head-of-sales-acme-a1b2c3d4), so the suffix names the posting.
+  'speedrun-talent-network.com': (u) => /^\/jobs\/[^/]+-([0-9a-f]{8})\/?$/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
@@ -394,6 +409,10 @@ function parseAggregator(raw) {
   // board, so only the board's path tells it apart from an employer's.
   if (!domain && /^jobs(\.eu)?\.lever\.co$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'jobgether') {
     domain = 'jobgether.com';
+  }
+  // Index Ventures lists portfolio roles under /startup-jobs/ on the firm's own site.
+  if (!domain && /^(?:www\.)?indexventures\.com$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'startup-jobs') {
+    domain = 'indexventures.com';
   }
   return domain ? { url, domain } : null;
 }

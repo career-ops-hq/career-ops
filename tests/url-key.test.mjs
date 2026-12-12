@@ -163,6 +163,10 @@ ok('recognizes an aggregator at its apex and on any subdomain', () => {
     'https://jobs.eu.lever.co/Jobgether/abc',
     'https://joblink.delaware.gov/job/6',
     'https://jobs.accel.com/companies/x/jobs/7',
+    'https://speedrun-talent-network.com/jobs/director-of-marketing-x-c3d4e5f6',
+    'https://jobs.generalcatalyst.com/companies/x/jobs/8',
+    'https://careers.wing.vc/companies/x/jobs/9',
+    'https://www.indexventures.com/startup-jobs/x/director-of-marketing/',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must be recognized`);
 });
 ok('employer-controlled boards are never aggregators', () => {
@@ -170,6 +174,8 @@ ok('employer-controlled boards are never aggregators', () => {
     'https://boards.greenhouse.io/acme/jobs/7001',
     'https://jobs.lever.co/acme/abc-123',
     'https://jobs.lever.co/jobgetherx/abc-123',
+    'https://www.indexventures.com/about/',
+    'https://indexventures.com/companies/acme/',
     'https://jobs.ashbyhq.com/acme/abc',
     'https://acme.wd1.myworkdayjobs.com/acme/job/Remote/Director_R1',
     'https://careers.acme.example/jobs/7001',
@@ -347,6 +353,17 @@ ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () =>
   assert.equal(aggregatorPostingId('https://wellfound.com/jobs/4881145'), null);
   assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs/4881145-qa-engineer'), null);
   assert.equal(aggregatorPostingId('https://wellfound.com/company/acme/jobs'), null);
+});
+ok('a16z speedrun: the 8-hex suffix of /jobs/{slug}-{suffix} is the posting id', () => {
+  // The suffix survives a title or company rename; the slug before it does not.
+  assert.deepEqual(aggregatorPostingId('https://speedrun-talent-network.com/jobs/director-of-marketing-acme-a1b2c3d4'),
+    { domain: 'speedrun-talent-network.com', id: 'a1b2c3d4' });
+  assert.deepEqual(aggregatorPostingId('https://speedrun-talent-network.com/jobs/head-of-marketing-acme-inc-a1b2c3d4?utm_source=career-ops'),
+    { domain: 'speedrun-talent-network.com', id: 'a1b2c3d4' });
+  assert.notEqual(aggregatorPostingId('https://speedrun-talent-network.com/jobs/director-of-marketing-acme-e5f6a7b8').id, 'a1b2c3d4');
+  // No suffix, or not a posting path: UNKNOWN.
+  assert.equal(aggregatorPostingId('https://speedrun-talent-network.com/jobs/director-of-marketing-acme'), null);
+  assert.equal(aggregatorPostingId('https://speedrun-talent-network.com/jobs'), null);
 });
 ok('the updater ships himalayas-posting.mjs, which url-key.mjs now imports', () => {
   // url-key.mjs is a system file: an upgraded install whose updater had no entry
