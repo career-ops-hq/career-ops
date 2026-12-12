@@ -20,7 +20,7 @@
  *   node import-tracker.mjs <export.csv> --day-first  # read 03/04/2026 as 3 April
  */
 
-import { readFileSync, writeFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
+import { readFileSync, writeFileSync, lstatSync, statSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
@@ -29,7 +29,7 @@ import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
 import { normalizeUrl } from './url-key.mjs';
-import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -277,9 +277,16 @@ function inspectTrackerPath(trackerPath) {
 }
 
 function readTracker(trackerPath) {
-  const st = inspectTrackerPath(trackerPath);
-  if (!st) return { exists: false, rows: [], colmap: null };
-  if (st.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${trackerPath}`);
+  // A linked tracker is followed on read: `main` supports a user layer whose
+  // data/applications.md points at a private repo, and the writers follow the
+  // same link. Only creating a tracker through a link is refused (createTracker).
+  let st;
+  try {
+    st = statSync(trackerPath);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return { exists: false, rows: [], colmap: null };
+    throw new Error(`cannot read tracker ${trackerPath}: ${err.message}`);
+  }
   if (!st.isFile()) throw new Error(`Tracker path is not a regular file: ${trackerPath}`);
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
   const colmap = resolveColumns(lines);
@@ -420,23 +427,18 @@ if (isMainModule(import.meta.url)) {
   if (!fileStat.isFile()) fail(`not a regular file: ${file}`);
 
   const confirm = hasFlag(args, '--confirm');
-  const envTracker = process.env.CAREER_OPS_TRACKER?.trim();
-  let trackerPath = rawTrackerPath(dataRoot);
+  let trackerPath = resolveTrackerPath(dataRoot);
   let tracker;
   try {
-    if (!envTracker) {
-      const preferredPath = join(dataRoot, 'data', 'applications.md');
-      const preferredStat = inspectTrackerPath(preferredPath);
-      if (preferredStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${preferredPath}`);
-      if (preferredStat && !preferredStat.isFile()) throw new Error(`Tracker path is not a regular file: ${preferredPath}`);
-    }
     tracker = readTracker(trackerPath);
     if (!tracker.exists) {
-      const lexicalWritePath = envTracker ? resolve(CODE_ROOT, envTracker) : resolveTrackerPathForWrite(dataRoot);
-      const writeStat = inspectTrackerPath(lexicalWritePath);
-      if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${lexicalWritePath}`);
-      if (writeStat && !writeStat.isFile()) throw new Error(`Tracker path is not a regular file: ${lexicalWritePath}`);
-      trackerPath = resolveTrackerPathForWrite(dataRoot);
+      // The write path keeps the guard: a first import must not create the
+      // tracker through a link, dangling or not.
+      const writePath = resolveTrackerPathForWrite(dataRoot);
+      const writeStat = inspectTrackerPath(writePath);
+      if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${writePath}`);
+      if (writeStat && !writeStat.isFile()) throw new Error(`Tracker path is not a regular file: ${writePath}`);
+      trackerPath = writePath;
     }
   } catch (err) {
     fail(err.message);
