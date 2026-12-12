@@ -431,7 +431,9 @@ const CLAUSE_OPENER_AT_BREAK =
 
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
-  const join = (text) => text.replace(CLAUSE_OPENER_AT_BREAK, (opener) => opener.replace('\n', ' '));
+  // The match always ends with the one break it found; drop that break, keep
+  // the opener and put a space in its place.
+  const join = (text) => text.replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `);
   if (TIME_OR_CONDITION_CLAUSE.test(join(lines.slice(0, end)))) return true;
   return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(join(lines.slice(0, match.index)));
 }
