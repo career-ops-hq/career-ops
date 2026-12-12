@@ -915,9 +915,8 @@ import { pathToFileURL } from "node:url";
 // The report number goes first: a checker path in argv[1] would make it run as main.
 const [num, checker, reportsDir, jdsDir, source] = process.argv.slice(1);
 const { hasEmbeddedJdArchive, parseReportFilename } = await import(pathToFileURL(checker).href);
-let names = [];
-try { names = readdirSync(reportsDir); } catch { process.exit(0); }
-const report = names.find((f) => f.startsWith(`${num}-`) && parseReportFilename(f));
+// A reports/ that cannot be read fails the call, so the caller keeps the JD.
+const report = readdirSync(reportsDir).find((f) => f.startsWith(`${num}-`) && parseReportFilename(f));
 if (!report || hasEmbeddedJdArchive(readFileSync(join(reportsDir, report), "utf8"))) process.exit(0);
 const { companySlug } = parseReportFilename(report);
 mkdirSync(jdsDir, { recursive: true });

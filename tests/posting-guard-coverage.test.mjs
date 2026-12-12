@@ -315,6 +315,8 @@ test('a failed archive copy keeps the evaluated JD instead of deleting it', () =
     writeFileSync(join(reports, '044-acme-2026-12-12.md'), '# Acme\n\n## Job Description (archived verbatim)\n\nSee jds/044-acme-batch-jd.md for the full archive.\n');
     const r = runRunnerFunction('archive_guarded_jd', ['044', jd], { REPORTS_DIR: toBashPath(reports), DATA_ROOT: toBashPath(dir) });
     assert.equal(r.stdout.trim(), 'no', 'a copy failure must reach the caller');
+    const unreadable = runRunnerFunction('archive_guarded_jd', ['044', jd], { REPORTS_DIR: toBashPath(join(dir, 'no-reports')), DATA_ROOT: toBashPath(dir) });
+    assert.equal(unreadable.stdout.trim(), 'no', 'an unreadable reports/ must reach the caller');
     const src = read('batch/batch-runner.sh');
     assert.match(src, /if archive_guarded_jd "\$report_num" "\$jd_file"; then\n\s+rm -f "\$jd_file"/, 'the JD is deleted even when the archive copy failed');
   } finally {
