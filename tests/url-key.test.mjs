@@ -84,6 +84,12 @@ ok('lang in the fragment and lang in the query name the same job', () => {
     'https://jobs.example.com/careers#/jobs/123?lang=en',
     'https://jobs.example.com/careers?lang=en#/jobs/123'), 'same');
 });
+ok('a language query on a #detail/job/<id> route is folded like the other fragment routes', () => {
+  const base = 'https://acme.ripplehire.com/candidate/?token=t#detail/job/1001';
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=en-US`), 'same');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=de`), 'distinct');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, base), 'one-sided-language');
+});
 ok('a fragment language against the bare fragment job is one-sided', () => {
   assert.equal(postingUrlRelation(
     'https://jobs.example.com/careers#/jobs/123?lang=en',
@@ -482,6 +488,11 @@ ok('the Microsoft fold is limited to the Microsoft host', () => {
     normalizeUrl('https://careers.example.com/careers/job/42'),
     normalizeUrl('https://careers.example.com/careers?pid=42&domain=example.com'));
 });
+ok('a #detail/job/<id> fragment route keeps two postings apart', () => {
+  assert.notEqual(
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'),
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1002'));
+});
 console.log('isLossyPostingKey()');
 ok('a dropped hash route is lossy: two SPA postings share one key (#9097)', () => {
   const a = 'https://careers.acme.example/#/position/101';
@@ -493,6 +504,7 @@ ok('a dropped hash route is lossy: two SPA postings share one key (#9097)', () =
 ok('a recognized #/job/{id} route is kept in the key, so it is not lossy', () => {
   assert.equal(isLossyPostingKey('https://careers.acme.example/#/jobs/101'), false);
   assert.equal(isLossyPostingKey('https://careers.acme.example/#!/job/101/'), false);
+  assert.equal(isLossyPostingKey('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'), false);
 });
 ok('an index page with no query is lossy', () => {
   assert.equal(isLossyPostingKey('https://careers.acme.example/'), true);
