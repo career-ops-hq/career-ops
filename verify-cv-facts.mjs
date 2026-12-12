@@ -3723,9 +3723,11 @@ function sourceSpellsFact(sourceText, value) {
  * which are read the way CommonMark reads them (see the rules below).
  * A bracket pair with no link target after it is left alone.
  */
-export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
+export function collapseMarkdownLinks(text, { keepLines = false, assumeDefined = false } = {}) {
   // keepLines puts back the line breaks a removed span held, so the result
   // has the same line numbers as the input (claimEvidence cites lines).
+  // assumeDefined reads every `[label][ref]` as a link, for a line read
+  // without the definitions next to it (a withheld entry's heading).
   // A link kept as its label, with keepLines the line breaks around the label
   // in place: those before it, then those after it.
   const keep = (link, label) => {
@@ -3763,15 +3765,23 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   // is defined; otherwise, as CommonMark reads it, both brackets are text a
   // reader sees, so `[Python] [SQL]` keeps SQL.
   const labelKey = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
-  // The labels some link uses: `[text][ref]`, `[label][]` or a bare `[label]`.
+  const defined = new Set([...out.matchAll(/^[^\S\r\n]{0,3}\[([^\][]+)\]:/gm)].map(d => labelKey(d[1])));
+  const isDefined = (key) => assumeDefined || defined.has(key);
+  // The labels some link uses: `[text][ref]` uses only `ref` when `ref` is
+  // defined; otherwise each bracket may be a shortcut link of its own.
+  // `[label][]` and a bare `[label]` use `label`.
   const used = new Set();
   for (const m of text.matchAll(/\[([^\][]*)\](?:\s?\[([^\][]*)\])?(?![(:])/g)) {
-    used.add(labelKey(m[2]?.trim() ? m[2] : m[1]));
-    if (m[2] !== undefined) used.add(labelKey(m[1]));
+    const ref = m[2]?.trim() ? labelKey(m[2]) : null;
+    if (ref && isDefined(ref)) {
+      used.add(ref);
+      continue;
+    }
+    used.add(labelKey(m[1]));
+    if (ref) used.add(ref);
   }
-  const defined = new Set([...out.matchAll(/^[^\S\r\n]{0,3}\[([^\][]+)\]:/gm)].map(d => labelKey(d[1])));
   out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[([^\][]*)\]/g, (link, label, ref) =>
-    defined.has(labelKey(ref.trim() ? ref : label)) ? keep(link, label) : link);
+    isDefined(labelKey(ref.trim() ? ref : label)) ? keep(link, label) : link);
   // A definition is dropped whole. Anything that is not one, as CommonMark
   // reads it, is text a reader sees and stays:
   //   - it starts its line, after at most three spaces, and cannot interrupt a
@@ -3782,20 +3792,25 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   //     line or the next, and may wrap, but never across a blank line;
   //   - nothing else follows on its last line.
   // A definition right under another one starts its block only once the one
-  // above is gone, so the pass repeats until nothing changes.
+  // above is gone, so the pass repeats until nothing changes. A definition no
+  // link uses (`[Languages]: Python`) reads as a line of the CV, so it stays,
+  // but it still opens the block for one under it: it is set aside as a
+  // placeholder line, which is no paragraph, and put back at the end.
   const sp = String.raw`[^\S\r\n]`;
   const wrap = String.raw`\r?\n(?!${sp}*$)`;
   const title = String.raw`(?:"(?:[^"\r\n]|${wrap})*"|'(?:[^'\r\n]|${wrap})*'|\((?:[^()\r\n]|${wrap})*\))`;
-  const paragraphAbove = String.raw`^(?!${sp}{0,3}#{1,6}(?:${sp}|$))${sp}*\S[^\r\n]*\r?\n`;
+  const paragraphAbove = String.raw`^(?!${sp}{0,3}#{1,6}(?:${sp}|$))(?!\uE000\d+\uE001\r?\n)${sp}*\S[^\r\n]*\r?\n`;
   const definition = new RegExp(String.raw`^(?<!${paragraphAbove})${sp}{0,3}\[[^\][]+\]:${sp}*(?:\r?\n${sp}*)?(?:<[^<>\r\n]*>|\S+)(?:(?:${sp}+|${sp}*\r?\n${sp}*)${title})?${sp}*(?=\r?$)`, 'gm');
+  const unused = [];
   for (let before = ''; before !== out;) {
     before = out;
-    // A definition no link uses (`[Languages]: Python`) reads as a line of
-    // the CV, so it stays.
-    out = out.replace(definition, (span) => (used.has(labelKey(/\[([^\][]+)\]/.exec(span)[1]))
-      ? (keepLines ? blankSpan(span) : ' ') : span));
+    out = out.replace(definition, (span) => {
+      if (used.has(labelKey(/\[([^\][]+)\]/.exec(span)[1]))) return keepLines ? blankSpan(span) : ' ';
+      unused.push(span);
+      return `\uE000${unused.length - 1}\uE001`;
+    });
   }
-  return out;
+  return unused.length ? out.replace(/\uE000(\d+)\uE001/g, (_, n) => unused[n]) : out;
 }
 
 // Use the escape for backticks in the Markdown regexes so the CLI help
@@ -4026,7 +4041,9 @@ function withheldNames(title, employment = false) {
   // length stays as written; and no trailing Pandoc attribute block ("{#id .class}").
   const shown = String(title).replace(/\s*\{[^{}]*\}\s*$/, '')
     .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => codeSpanText(code));
-  const raw = stripMarkup(collapseMarkdownLinks(shown));
+  // The heading is read without the CV's definitions, so `[Harbor Scanner][hs]`
+  // counts as the name it shows when hs is defined.
+  const raw = stripMarkup(collapseMarkdownLinks(shown, { assumeDefined: true }));
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
   if (!employment) return [full];
@@ -4670,6 +4687,12 @@ function runSelfTest() {
     collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]\n\n[r]: https://x.invalid', { keepLines: true }).split('\n\n')[0], '\nKafka \nSpark');
   equal('brackets with no reference definition are text, not a link',
     collapseMarkdownLinks('Skills: [Python] [SQL] [AWS]'), 'Skills: [Python] [SQL] [AWS]');
+  equal('a resolved reference does not use the definition named by its text',
+    collapseMarkdownLinks('[Portfolio][p]\n\n[Portfolio]: Kafka\n\n[p]: https://example.invalid/work').replace(/\s+/g, ' ').trim(),
+    'Portfolio [Portfolio]: Kafka');
+  equal('a used definition under an unused one is still removed',
+    collapseMarkdownLinks('[Project][p]\n\n[unused]: https://example.invalid/other\n[p]: https://example.invalid/kafka').replace(/\s+/g, ' ').trim(),
+    'Project [unused]: https://example.invalid/other');
   equal('no evidence unless asked',
     'evidence' in verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: '/nonexistent' }), false);
   equal('two plan horizons do not trigger a coverage warning',
