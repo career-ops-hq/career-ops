@@ -348,18 +348,15 @@ export default {
     // postedAt is `createdAt`, the day the posting was first created. A
     // republished posting keeps it, so a role left open for a year reads as a
     // year old. The list payload carries each posting's full body, so the
-    // description costs no extra request. It is kept whole (no DESCRIPTION_CAP),
-    // like ashby, greenhouse, lever and gem: the description filters read the end of a JD
-    // too, where benefits and visa wording usually sit, and about one join
-    // posting in seven runs past the default cap. `language` is the posting
-    // text's ISO 639-1 code.
+    // description costs no extra request. `language` is the posting text's
+    // ISO 639-1 code.
     // A row without an integer id or a title is malformed: it is dropped and
     // the rest of the board stands.
     const jobs = allItems
       .filter(j => Number.isInteger(j?.id) && typeof j.title === 'string' && j.title.trim())
       .map(j => {
         const postedAt = toEpochMs(j.createdAt);
-        const description = htmlToText(j.descriptionHtml, { cap: Infinity });
+        const description = htmlToText(j.descriptionHtml);
         const language = typeof j.language?.iso6391 === 'string' ? j.language.iso6391.trim() : '';
         const listingIdentity = joinListingIdentity(slug, j.id);
         return {

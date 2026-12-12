@@ -210,7 +210,7 @@ export function parseMokaHrJobs(decrypted, companyName, tenantBaseUrl) {
         j.commitment && `类型: ${j.commitment}`,
         j.department?.name && `部门: ${j.department.name}`,
         htmlToText(j.jobDescription),
-      ].filter(Boolean).join('\n').slice(0, 4000),
+      ].filter(Boolean).join('\n'),
       postedAt: Number.isFinite(ts) ? ts : undefined,
     });
   }

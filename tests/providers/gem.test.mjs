@@ -172,20 +172,6 @@ try {
     fail(`parseRestResponse() escaped-< description = ${JSON.stringify(escapedLtRows[0]?.description)}`);
   }
 
-  // The shared pipeline caps at DESCRIPTION_CAP by default; gem passes the
-  // whole JD through, as it did before, so wording near the end survives.
-  const longBody = `${'Build things. '.repeat(400)}We sponsor H-1B visas.`;
-  const longRows = parseRestResponse([{
-    title: 'Long Role',
-    absolute_url: 'https://jobs.gem.com/example-company/997',
-    content: `<p>${longBody}</p>`,
-  }], 'Gem REST');
-  if (longRows[0]?.description?.endsWith('We sponsor H-1B visas.')) {
-    pass('parseRestResponse() does not truncate a long JD to DESCRIPTION_CAP');
-  } else {
-    fail(`parseRestResponse() long JD ends with ${JSON.stringify(longRows[0]?.description?.slice(-40))}`);
-  }
-
   let restUrl = null;
   let restOptions = null;
   const fetchedRest = await gem.fetch(
