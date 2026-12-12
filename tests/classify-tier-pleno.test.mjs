@@ -17,6 +17,9 @@ test('Pleno is the mid rung of the ladder', () => {
   // The accented rungs on either side keep their own reading.
   assert.equal(classifyTier('Desenvolvedor Júnior'), 'entry');
   assert.equal(classifyTier('Desenvolvedor Sênior'), 'senior');
+  // "A tiempo pleno" is full-time work, not the rung, so the senior word after
+  // it still decides the title (#8990 review).
+  assert.equal(classifyTier('Trabajo a tiempo pleno - Director de Ventas'), 'senior');
 });
 
 test('a Pleno programme bridge keeps the title at mid', () => {

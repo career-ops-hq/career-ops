@@ -127,6 +127,10 @@ try {
   // A hyphen separates clauses with whitespace on either side, not only on both.
   check('Intern - Office of the Jr. Program Director', 'intern');
   check('Intern- Office of the Jr. Program Director', 'intern');
+  // "Lead- Generation" is one phrase, so that hyphen is no clause break and the
+  // lead-generation exclusion still applies (#8990 review).
+  check('Intern Program Lead- Generation Specialist', 'intern');
+  check('Intern Program Lead - Generation Specialist', 'intern');
 
   // ── Guard (b) scoping: bridge noun present but NO trailing senior noun → stays at level marker ──
   // These cases prove the guard does not overreach. Removing the trailing-noun

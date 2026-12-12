@@ -77,8 +77,9 @@ export function classifyTier(title) {
     { pattern: /\b(l4|l5)\b/i, tier: 'mid', weight: 3 },
     // Portuguese and Spanish "Pleno" is the rung between Júnior and Sênior, so
     // it is the mid band itself rather than a title with no level word in it
-    // (#8990 review).
-    { pattern: /\bpleno\b/i, tier: 'mid', weight: 3 },
+    // (#8990 review). "A tiempo pleno" is full-time work, not a rung, so that
+    // phrase is left out of the marker.
+    { pattern: /(?<!tiempo\s)\bpleno\b/i, tier: 'mid', weight: 3 },
 
     // Entry Tier (weight 2)
     { pattern: /\bentry-level\b/i, tier: 'entry', weight: 2 },
@@ -204,7 +205,10 @@ export function classifyTier(title) {
     // Director"). A hyphen inside a word ("Vice-President") is no separator.
     const bridgeMatch = cleanTitle.match(programBridge);
     const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
-    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-|-\s+/);
+    // A hyphen before "Generation"/"Gen" belongs to "Lead-Generation", which the
+    // senior nouns below already exclude: splitting there would leave a bare
+    // "Lead" and lift the title (#8990 review).
+    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-(?!\s*(?:generation|gen)\b)|-(?!\s*(?:generation|gen)\b)\s+/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
     if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
