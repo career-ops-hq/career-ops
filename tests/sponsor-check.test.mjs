@@ -204,6 +204,33 @@ test('lookupSponsor strong tier: still reached when the keys differ but the dist
   assert.equal(r.organisations[0].name, 'Wayve Technologies Ltd');
 });
 
+test('lookupSponsor: a filler word the register name lacks is a different organisation', () => {
+  // Filler is not distinctive, so "The One Group" and "CAPITAL ONE (EUROPE)
+  // PLC" both reduce to {one}, and "Search Consultancy" folds to {search} like
+  // "UK Search Limited". A posting's name is a shortening of the legal name,
+  // so a filler word the register row lacks rules that row out as a verdict;
+  // it is still offered as a candidate to read.
+  const own = buildRegisterIndex(parseRegister([
+    'Organisation Name,Town/City,County,Type & Rating,Route',
+    'CAPITAL ONE (EUROPE) PLC,Nottingham,,Worker (A rating),Skilled Worker',
+    'UK Search Limited,London,,Worker (A rating),Skilled Worker',
+    'CRA International (UK) Limited,London,,Worker (A rating),Skilled Worker',
+    'Sage Media Limited,Leeds,,Worker (A rating),Skilled Worker',
+    'The Sage Group plc,Newcastle upon Tyne,,Worker (A rating),Skilled Worker',
+  ].join('\n')).organisations);
+  for (const query of ['The One Group', 'Search Consultancy', 'CRA Consulting']) {
+    const r = lookupSponsor(own, query);
+    assert.notEqual(r.verdict, 'licensed', `"${query}" must not resolve to an organisation`);
+    assert.notEqual(r.verdict, 'not-found', `"${query}" still names a candidate to check`);
+  }
+  // The register name keeps every filler word the posting used.
+  assert.equal(lookupSponsor(own, 'Capital One').organisations[0]?.name, 'CAPITAL ONE (EUROPE) PLC');
+  assert.equal(lookupSponsor(own, 'CRA International').verdict, 'licensed');
+  const sage = lookupSponsor(own, 'Sage Group');
+  assert.equal(sage.verdict, 'licensed', 'a namesake without "Group" no longer ties');
+  assert.equal(sage.organisations[0].name, 'The Sage Group plc');
+});
+
 test('lookupSponsor jurisdiction tier: "UK" cannot discriminate inside a UK register', () => {
   const r = lookupSponsor(index, 'Zephyr Analytics');
   assert.equal(r.verdict, 'licensed');

@@ -84,7 +84,7 @@ import { DEFAULT_MAX_BODY_BYTES } from './providers/_http.mjs';
 import { providerFetchContext } from './providers/_ip-guard.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
-import { companyTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
+import { companyTokens, fillerTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -606,8 +606,24 @@ export function lookupSponsor(index, company) {
     };
   }
 
+  // Tiers 3 and 3b compare distinctive tokens only, and filler words
+  // ("group", "consulting", "capital") are not distinctive, so "The One Group"
+  // and "CAPITAL ONE (EUROPE) PLC" both reduce to {one}. The register carries
+  // the full legal name, so a posting's name is normally a shortening of it:
+  // a filler word the posting names and the register name lacks means a
+  // different organisation. Such a row drops to the candidate tier below.
+  // Singular and plural count as one word ("Technology", "Technologies").
+  const stem = (t) => t.replace(/ies$/, 'y').replace(/s$/, '');
+  const queryFiller = fillerTokens(tokens).map(stem);
+  const keepsFiller = (id) => {
+    const words = new Set(index.tokensById[id].all.map(stem));
+    return queryFiller.every((t) => words.has(t));
+  };
+
   // Tier 3: distinctive sets equal — matchCompany()'s 'strong'.
-  const strong = resolve(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+  const strong = (index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+    .filter(keepsFiller)
+    .map((id) => index.organisations[id])
     .filter((org) => matchCompany(tokens, companyTokens(org.name)) === 'strong');
   if (strong.length) return decide(base, strong, 'strong');
 
@@ -619,7 +635,7 @@ export function lookupSponsor(index, company) {
   // UK Limited") this reports both rather than choosing.
   const folded = jurisdictionFoldedKey(tokens.distinctive);
   if (folded) {
-    const jurisdiction = resolve(index.byJurisdictionFolded.get(folded) || []);
+    const jurisdiction = resolve((index.byJurisdictionFolded.get(folded) || []).filter(keepsFiller));
     if (jurisdiction.length) return decide(base, jurisdiction, 'jurisdiction');
   }
 
