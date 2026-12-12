@@ -21,6 +21,7 @@ import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/payloci
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
 import { extractClient as extractTrakstarClient } from './providers/trakstar.mjs';
+import { resolveConfig as resolveSfClassicConfig } from './providers/successfactors-classic.mjs';
 import { resolveWorkspaceRoot } from './tracker-utils.mjs';
 
 const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
@@ -204,6 +205,19 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
       u.pathname = `/${segments[0]}`;
     }
   } else if (vendor === 'successfactors') {
+    // A classic career site (career<N>.successfactors.eu/career?company=<id>)
+    // names its board in ?company=, which the cleanup below would drop, so
+    // every company on one SAP host became one origin seed that the RMK
+    // provider answers with a 404. successfactors-classic reads that board;
+    // seedOf gives the seed its vendor. A /career link on a SAP host the
+    // classic provider refuses (no company id) gives no seed.
+    const host = u.hostname.toLowerCase();
+    const sapHost = ['successfactors.eu', 'successfactors.com'].some((d) => host === d || host.endsWith(`.${d}`));
+    if (sapHost && u.pathname.replace(/\/+$/, '').toLowerCase() === '/career') {
+      u.protocol = 'https:';
+      const classic = resolveSfClassicConfig({ careers_url: u.href });
+      return classic ? `${classic.origin}/career?company=${encodeURIComponent(classic.company)}` : null;
+    }
     const endpointAt = parts.findIndex((part) => /^(?:job|search|tile-search-results|services)$/i.test(part));
     u.pathname = endpointAt > 0 ? `/${parts.slice(0, endpointAt).join('/')}` : '/';
   } else if (vendor === 'oraclecloud') {
@@ -257,10 +271,12 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
 
 function seedOf(company, rawUrl, source) {
   const url = webUrlFrom(rawUrl);
-  const vendor = atsVendorOf(url);
+  let vendor = atsVendorOf(url);
   if (!url || !vendor) return null;
   const careersUrl = atsBoardUrlOf(url, vendor);
   if (!careersUrl) return null;
+  // The scan routes a seed to the provider whose id is its vendor.
+  if (vendor === 'successfactors' && resolveSfClassicConfig({ careers_url: careersUrl })) vendor = 'successfactors-classic';
   let host;
   try { host = new URL(careersUrl).hostname; } catch { return null; }
   return {
