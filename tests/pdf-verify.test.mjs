@@ -209,6 +209,10 @@ test('the byte structure catches what Poppler repairs silently', () => {
   assert.match(checkPdfStructure(typed('/Type /XRef-Other')).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed('/DecodeParms << /Type /XRef >> /Type /Catalog')).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed('/Kids [<< /Type /XRef >>] /Type /Catalog')).join('\n'), /startxref points to byte/);
+  // A skipped value still sits between the names around it: /Type's value here is not /XRef.
+  for (const value of ['[/Foo]', '(x)', '<ab>', '<< /A 1 >>']) {
+    assert.match(checkPdfStructure(typed(`/Type ${value} /XRef`)).join('\n'), /startxref points to byte/, value);
+  }
   const started = performance.now();
   assert.match(checkPdfStructure(commented(`%${'%'.repeat(16 * 1024)}`)).join('\n'), /startxref points to byte/);
   assert.match(checkPdfStructure(typed('('.repeat(16 * 1024))).join('\n'), /startxref points to byte/);
