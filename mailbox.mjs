@@ -687,10 +687,12 @@ export function readFailed(file, ops) {
 
 /**
  * The threads that got new mail, or left the search, between `plan` and the label
- * changes (changed.json): none of their changes were applied. A thread the plan
- * made no decision on is skipped; anything that is not a list of ids stops the commit.
+ * changes (changed.json): none of their changes were applied. A thread this run
+ * fetched but made no decision on is skipped; an id it never fetched, or anything
+ * that is not a list of ids, stops the commit. `fetchedIds` is null for a plan
+ * written before plans listed them.
  */
-export function readChanged(file, threads) {
+export function readChanged(file, threads, fetchedIds = null) {
   const changed = new Set();
   if (!existsSync(file)) return changed;
   const refuse = why => new Halt(`changed.json ${why}; correct it and run this commit again`);
@@ -701,6 +703,8 @@ export function readChanged(file, threads) {
     throw refuse(err instanceof SyntaxError ? 'is not valid JSON' : `cannot be read (${err.code ?? err.message})`);
   }
   if (!Array.isArray(list) || list.some(id => !isId(id))) throw refuse('must be a list of thread ids');
+  const stray = fetchedIds ? list.filter(id => !fetchedIds.includes(id)) : [];
+  if (stray.length) throw refuse(`names ${stray.length} thread${stray.length === 1 ? '' : 's'} this run did not fetch`);
   for (const id of list) if (Object.hasOwn(threads, id)) changed.add(id);
   return changed;
 }
@@ -915,7 +919,7 @@ function commit(p, run, root) {
   const failed = readFailed(files.failed, saved.ops);
   // A thread that changed after the plan was left as it was: none of its changes
   // count as applied, and nothing is concluded from what the plan read.
-  const changed = readChanged(files.changed, saved.threads);
+  const changed = readChanged(files.changed, saved.threads, Array.isArray(saved.fetched) ? saved.fetched : null);
   for (const id of changed) {
     const op = saved.ops.find(o => o.thread === id);
     failed.set(id, { add: op?.add ?? [], remove: op?.remove ?? [] });
@@ -990,7 +994,7 @@ function planRun(p, run, root, today) {
   const own = loadSelfIdentities(getProfilePath());
   const keep = new Set(readKeep(p.keep));
   const result = plan({ fetched, records, state, apps, states, own, trackerPath, keep, skipped: query.skip_labels });
-  writeFileAtomic(files.plan, `${JSON.stringify({ run, based_on: query.based_on, searched: query.date, since: query.since, today, skipped: query.skip_labels, ...result }, null, 2)}\n`);
+  writeFileAtomic(files.plan, `${JSON.stringify({ run, based_on: query.based_on, searched: query.date, since: query.since, today, skipped: query.skip_labels, fetched: fetched.threads.map(t => t.thread_id), ...result }, null, 2)}\n`);
   return printPlan(result);
 }
 

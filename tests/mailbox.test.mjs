@@ -878,10 +878,15 @@ test('agent-inbox add --once queues a key once, pending or resolved', t => {
 
 test('CLI: a thread that got new mail, or left the search, before the label changes is left as it was', t => {
   const { dir, box, cli, planned, state, log, pending } = sandbox(t);
-  const threads = [thread('t1', { labels: ['INBOX', 'STARRED'] }), thread('t2', AD)];
+  // t3 sits in the delete queue already: fetched, but nothing is decided on it.
+  const threads = [thread('t1', { labels: ['INBOX', 'STARRED'] }), thread('t2', AD), thread('t3', { labels: [LABELS.junk] })];
   const run = planned(threads, [record('t1'), record('t2', JUNK)]);
   assert.deepEqual(run.ops.map(o => o.thread), ['t1', 't2']);
-  run.put('changed.json', ['t1', 'unknown-thread']);
+  run.put('changed.json', ['t1', 'never-fetched']);
+  const stray = run.commit();
+  assert.equal(stray.status, 2);
+  assert.match(stray.stdout, /HALT: changed.json names 1 thread this run did not fetch/);
+  run.put('changed.json', ['t1', 't3']);
   const done = run.commit();
   assert.equal(done.status, 0, done.stdout + done.stderr);
   assert.equal(done.stdout.trim(), 'mailbox: 2 sorted, 0 to do, 1 to delete, 1 left for the next run');
