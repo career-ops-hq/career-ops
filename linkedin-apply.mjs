@@ -35,6 +35,7 @@ import { readFileSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 
 import { isMainModule } from './lib/is-main-module.mjs';
+import { boardTruncation } from './lib/board-truncation.mjs';
 import { getDataRoot, resolveUserPath } from './path-resolver.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
@@ -235,7 +236,7 @@ export function pickMatch(linkedInTitle, jobs, opts = {}) {
     return { status: 'unresolved', match: null, candidates: [], reason: 'no board postings to match against' };
   }
 
-  const truncated = Boolean(opts.truncated || (jobs && jobs.leverTruncated));
+  const truncation = opts.truncated ? { reason: 'truncated', source: 'opts' } : boardTruncation(jobs);
   const wantLoc = normalizeTitle(opts.location || '');
   const scored = list
     .filter((j) => j && j.title && j.url)
@@ -263,12 +264,12 @@ export function pickMatch(linkedInTitle, jobs, opts = {}) {
   const [best, runnerUp] = scored;
   const margin = best.score - (runnerUp ? runnerUp.score : 0);
   if (best.score >= ACCEPT_THRESHOLD && margin >= ACCEPT_MARGIN) {
-    if (truncated) {
+    if (truncation) {
       return {
         status: 'ambiguous',
         match: null,
         candidates: scored.slice(0, 5),
-        reason: 'board listing was truncated, so none was chosen automatically',
+        reason: `board listing was truncated (${truncation.reason}), so none was chosen automatically`,
       };
     }
     if (best.multiLevelDiff) {
@@ -708,13 +709,20 @@ function runSelfTest() {
   ]);
   check(compound.status === 'ambiguous' && compound.candidates.length === 1, 'pickMatch treats compound seniority difference as ambiguous');
 
-  // A truncated board (e.g. Lever cap) cannot auto-resolve: a sibling may have been cut off.
+  // A truncated board (e.g. Lever cap or Workday canonical tag) cannot auto-resolve: a sibling may have been cut off.
   const truncatedJobs = Object.assign(
     [{ title: 'Senior Software Engineer', url: 'https://x/1' }],
     { leverTruncated: 'cap' },
   );
   const truncatedPick = pickMatch('Senior Software Engineer', truncatedJobs);
-  check(truncatedPick.status === 'ambiguous' && truncatedPick.candidates.length === 1, 'pickMatch refuses to auto-resolve a truncated board');
+  check(truncatedPick.status === 'ambiguous' && truncatedPick.candidates.length === 1, 'pickMatch refuses to auto-resolve a truncated Lever board');
+
+  const workdayTruncated = Object.assign(
+    [{ title: 'Senior Software Engineer', url: 'https://x/1' }],
+    { truncated: true },
+  );
+  const workdayTruncatedPick = pickMatch('Senior Software Engineer', workdayTruncated);
+  check(workdayTruncatedPick.status === 'ambiguous' && workdayTruncatedPick.candidates.length === 1, 'pickMatch refuses to auto-resolve a board with jobs.truncated = true');
 
   // Relative --report paths resolve against the data root; absolute paths stay unchanged.
   const fakeRoot = resolve('tmp-co-data');
