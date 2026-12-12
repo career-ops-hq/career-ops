@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(ROOT, 'import-tracker.mjs');
 const SAMPLE_CSV = 'Company,Role,Status\nAcme Example,Security Engineer,Applied\n';
+const TRACKER_HEADER = '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n';
 
 function makeRoot({ tracker = '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'import-tracker-sec-'));
@@ -124,16 +125,32 @@ test('import-tracker refuses symlinked CSV input without reading target', (t) =>
   }
 });
 
-test('import-tracker refuses existing symlink tracker cleanly', (t) => {
+test('import-tracker follows an existing symlink tracker on read', (t) => {
   const fx = makeRoot({ tracker: null });
-  const target = join(fx.root, 'outside.md');
-  writeFileSync(target, '# Outside\n');
+  const target = join(fx.root, 'linked', 'applications.md');
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, TRACKER_HEADER);
+  try {
+    if (!trySymlink(target, fx.trackerPath)) { t.skip('symlink creation requires elevated privilege on Windows'); return; }
+    const r = runCli([fx.csvPath], fx.root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Acme Example/);
+    assert.doesNotMatch(r.stderr, /Refusing symlink tracker/i);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('import-tracker --confirm writes through an existing symlink tracker', (t) => {
+  const fx = makeRoot({ tracker: null });
+  const target = join(fx.root, 'linked', 'applications.md');
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, TRACKER_HEADER);
   try {
     if (!trySymlink(target, fx.trackerPath)) { t.skip('symlink creation requires elevated privilege on Windows'); return; }
     const r = runCli([fx.csvPath, '--confirm'], fx.root);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /Refusing symlink tracker/i);
-    assert.equal(readFileSync(target, 'utf-8'), '# Outside\n');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(target, 'utf-8'), /Acme Example/);
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }
@@ -152,15 +169,15 @@ test('import-tracker refuses broken symlink tracker before creating file', (t) =
   }
 });
 
-test('import-tracker refuses broken symlink tracker even when legacy applications.md exists', (t) => {
+test('import-tracker reads the legacy applications.md when the data link is broken', (t) => {
   const fx = makeRoot({ tracker: null });
   const missingTarget = join(fx.root, 'dangling-target.md');
-  writeFileSync(join(fx.root, 'applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n');
+  writeFileSync(join(fx.root, 'applications.md'), TRACKER_HEADER);
   try {
     if (!trySymlink(missingTarget, fx.trackerPath)) { t.skip('symlink creation requires elevated privilege on Windows'); return; }
     const r = runCli([fx.csvPath], fx.root);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /Refusing symlink tracker/i);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Acme Example/);
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }
