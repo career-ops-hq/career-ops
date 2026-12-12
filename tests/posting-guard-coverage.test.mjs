@@ -277,24 +277,51 @@ test('the thin-action gate counts an invisible-only page as empty', () => {
   }
 });
 
-test('archive_guarded_jd saves the evaluated text for a report that points at a capture', () => {
+test('archive_guarded_jd saves the evaluated text under a name check-jd-archive credits', async () => {
+  const { checkJdArchive } = await import(pathToFileURL(join(ROOT, 'check-jd-archive.mjs')).href);
   const dir = mkdtempSync(join(tmpdir(), 'guard-archive-'));
   try {
     const reports = join(dir, 'reports');
+    const jds = join(dir, 'jds');
     mkdirSync(reports);
     const jd = join(dir, 'batch-jd-1');
     writeFileSync(jd, 'raw prefetch');
-    writeFileSync(`${jd}.clean.txt`, 'Cleaned posting text the worker evaluated.\n');
+    const evaluated = `${'Cleaned posting text the worker evaluated. '.repeat(3)}\n`;
+    writeFileSync(`${jd}.clean.txt`, evaluated);
     const env = { REPORTS_DIR: toBashPath(reports), DATA_ROOT: toBashPath(dir) };
 
-    writeFileSync(join(reports, '042-acme-2026-12-12.md'), '# Acme\n\n## Job Description (archived verbatim)\n\nSee jds/042-batch-jd.md for the full archive.\n');
-    runRunnerFunction('archive_guarded_jd', ['042', jd], env);
-    assert.equal(readFileSync(join(dir, 'jds', '042-batch-jd.md'), 'utf8'), 'Cleaned posting text the worker evaluated.\n');
+    writeFileSync(join(reports, '042-acme-2026-12-12.md'), '# Acme\n\n## Job Description (archived verbatim)\n\nSee jds/042-acme-batch-jd.md for the full archive.\n');
+    assert.equal(runRunnerFunction('archive_guarded_jd', ['042', jd], env).stdout.trim(), 'yes');
+    assert.equal(readFileSync(join(jds, '042-acme-batch-jd.md'), 'utf8'), evaluated);
+    const { findings } = checkJdArchive(reports, jds, { trackerPath: null });
+    assert.deepEqual(findings.filter((x) => JSON.stringify(x).includes('042')), [], 'check-jd-archive does not credit the capture');
 
     writeFileSync(join(reports, '043-acme-2026-12-12.md'), `# Acme\n\n## Job Description (archived verbatim)\n\n${'Real posting text. '.repeat(5)}\n`);
     runRunnerFunction('archive_guarded_jd', ['043', jd], env);
-    assert.ok(!existsSync(join(dir, 'jds', '043-batch-jd.md')), 'a report that embeds its JD needs no capture');
+    assert.ok(!existsSync(join(jds, '043-acme-batch-jd.md')), 'a report that embeds its JD needs no capture');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a failed archive copy keeps the evaluated JD instead of deleting it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-archive-fail-'));
+  try {
+    const reports = join(dir, 'reports');
+    mkdirSync(reports);
+    writeFileSync(join(dir, 'jds'), 'a file where the jds/ directory should be');
+    const jd = join(dir, 'batch-jd-1');
+    writeFileSync(jd, 'Cleaned posting text.\n');
+    writeFileSync(join(reports, '044-acme-2026-12-12.md'), '# Acme\n\n## Job Description (archived verbatim)\n\nSee jds/044-acme-batch-jd.md for the full archive.\n');
+    const r = runRunnerFunction('archive_guarded_jd', ['044', jd], { REPORTS_DIR: toBashPath(reports), DATA_ROOT: toBashPath(dir) });
+    assert.equal(r.stdout.trim(), 'no', 'a copy failure must reach the caller');
+    const src = read('batch/batch-runner.sh');
+    assert.match(src, /if archive_guarded_jd "\$report_num" "\$jd_file"; then\n\s+rm -f "\$jd_file"/, 'the JD is deleted even when the archive copy failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('browser-extract output must have visible text before a worker gets it', () => {
+  assert.match(read('batch/batch-runner.sh'), /if \[\[ "\$be_words" -ge 200 \]\] && jd_has_visible_text "\$jd_file"; then/);
 });

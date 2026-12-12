@@ -896,10 +896,12 @@ jd_has_visible_text() {
 }
 
 # Save the guarded JD a worker evaluated when its report points at a jds/
-# capture instead of pasting the text (#46). The capture is named by report
-# number, which check-jd-archive.mjs resolves; archive-posting.mjs would save
-# a fresh render of the live page, not the text that was evaluated. Best
-# effort: a report that already embeds its JD is left alone.
+# capture instead of pasting the text (#46). The capture is named
+# {report}-{company-slug}-batch-jd.md from the report's own filename, which is
+# what check-jd-archive.mjs resolves (report number and company slug);
+# archive-posting.mjs would save a fresh render of the live page instead. A
+# report that already embeds its JD is left alone. Returns 1 when the copy
+# fails, so the caller keeps the guarded text instead of deleting it.
 archive_guarded_jd() {
   local report_num="$1" jd_file="$2" source=""
   if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
@@ -910,13 +912,17 @@ archive_guarded_jd() {
 import { copyFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-const [checker, reportsDir, jdsDir, num, source] = process.argv.slice(1);
-const { hasEmbeddedJdArchive } = await import(pathToFileURL(checker).href);
-const report = readdirSync(reportsDir).find((f) => f.startsWith(`${num}-`) && f.endsWith(".md"));
+// The report number goes first: a checker path in argv[1] would make it run as main.
+const [num, checker, reportsDir, jdsDir, source] = process.argv.slice(1);
+const { hasEmbeddedJdArchive, parseReportFilename } = await import(pathToFileURL(checker).href);
+let names = [];
+try { names = readdirSync(reportsDir); } catch { process.exit(0); }
+const report = names.find((f) => f.startsWith(`${num}-`) && parseReportFilename(f));
 if (!report || hasEmbeddedJdArchive(readFileSync(join(reportsDir, report), "utf8"))) process.exit(0);
+const { companySlug } = parseReportFilename(report);
 mkdirSync(jdsDir, { recursive: true });
-copyFileSync(source, join(jdsDir, `${num}-batch-jd.md`));
-' "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$report_num" "$source" 2>/dev/null || true
+copyFileSync(source, join(jdsDir, `${num}-${companySlug}-batch-jd.md`));
+' "$report_num" "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$source"
 }
 
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
@@ -1652,15 +1658,16 @@ process_offer() {
     rm -f "$jd_api_tmp"
   fi
 
+  # Thin is judged on the guarded text: an invisible-only page counts as empty.
+  if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
+    : > "$jd_file"
+  fi
+
   # --thin-action: no usable JD text after the static fetch and the ATS API
   # fallback (a JS-rendered page, an empty shell, a failed fetch). The default,
   # 'webfetch', changes nothing: the worker is told to WebFetch. Detection only
   # here; the skip is recorded after the "Processing offer" line below.
   local jd_thin_skip=0 jd_thin_note="" jd_thin_retryable=0
-  # Thin is judged on the guarded text: an invisible-only page counts as empty.
-  if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
-    : > "$jd_file"
-  fi
   if [[ -n "$jd_closed_note" ]]; then
     # A closed posting is terminal ('skipped', not retryable) whatever --thin-action says.
     jd_thin_skip=1
@@ -1684,7 +1691,8 @@ process_offer() {
         ' < "$be_out" > "$jd_file" 2>/dev/null || : > "$jd_file"
         be_words=$(wc -w < "$jd_file" 2>/dev/null) || be_words=0
         be_words="${be_words//[^0-9]/}"; be_words="${be_words:-0}"
-        if [[ "$be_words" -ge 200 ]]; then
+        # Words of invisible characters count in wc -w; the guard strips them (#46).
+        if [[ "$be_words" -ge 200 ]] && jd_has_visible_text "$jd_file"; then
           echo "    🎭 Browser extract: recovered ${be_words} words"
           jd_prefetch_words="$be_words"
         else
@@ -2065,9 +2073,14 @@ process_offer() {
   done
 
   # Cleanup resolved prompt and pre-fetched JD file
-  archive_guarded_jd "$report_num" "$jd_file"
   # The worker guards a WebFetch fallback into these two files beside the JD file.
-  rm -f "$resolved_prompt" "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt" ${grok_task:+"$grok_task"}
+  if archive_guarded_jd "$report_num" "$jd_file"; then
+    rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+  else
+    # The report may point at a capture that was never written: keep the text it evaluated.
+    echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
+  fi
+  rm -f "$resolved_prompt" ${grok_task:+"$grok_task"}
 
   local completed_at
   completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
