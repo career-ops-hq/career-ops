@@ -17764,7 +17764,11 @@ try {
       // unreadable case already called fail() above, an empty directory is its own
       // fault, and only a non-empty list is actually run.
       // One budget for the run() timeout and the message that reports it.
-      const WEB_UNIT_BUDGET_MS = 180000;
+      // The batch grows with every new web suite, so a fixed limit needs a hand
+      // edit each time the tree outgrows it. One second per discovered file,
+      // with today's 180 s as the floor: a good run took 116 s for ~449 files,
+      // so 1 s/file is ~4x headroom and the limit tracks the batch (#8375).
+      const WEB_UNIT_BUDGET_MS = Math.max(180_000, webUnits.length * 1_000);
       if (webUnits.length === 0) {
         if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
           fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');

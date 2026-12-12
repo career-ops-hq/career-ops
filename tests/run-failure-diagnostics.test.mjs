@@ -141,3 +141,95 @@ const OK_CHILD = 'console.log("OK");';
     );
   }
 }
+
+// A timeout of the web-unit batch reads as a plain failure (#8375): node
+// --test handles SIGTERM and exits 1, so execFileSync throws with status 1,
+// signal null, code 'ETIMEDOUT' — the signal the batch site used to read is
+// empty, and the message drops any mention of a timeout. The premise, shown
+// live: a sleeping node --test child under a 2 s timeout leaves exactly that
+// record behind.
+{
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'web-batch-timeout-'));
+  const fixture = join(dir, 'sleeps.test.mjs');
+  writeFileSync(
+    fixture,
+    `const { test } = await import('node:test');\ntest('sleeps past the timeout', async () => { await new Promise((r) => setTimeout(r, 20_000)); });\n`,
+  );
+  try {
+    // Under an outer `node --test`, an inherited NODE_TEST_CONTEXT makes the
+    // child report to that runner and return at once, so the timeout never fires.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const out = run(NODE, ['--test', fixture], { timeout: 2000, env });
+    if (out !== null) fail(`a node --test child that outlives its timeout must fail, got ${JSON.stringify(out)}`);
+    else pass('a node --test child that outlives its timeout fails');
+    const f = lastRunFailure() ?? {};
+    if (f.code === 'ETIMEDOUT') pass("the timed-out child's record carries code 'ETIMEDOUT'");
+    else fail(`the timed-out child's record must carry code 'ETIMEDOUT', got ${JSON.stringify(f.code)}`);
+    // Windows has no SIGTERM handler to run: the kill is TerminateProcess, and
+    // Node reports it as signal 'SIGTERM' with a null status. Only POSIX shows
+    // the exit-1 record the old signal read missed; ETIMEDOUT above holds on both.
+    const [wantSignal, wantStatus] = process.platform === 'win32' ? ['SIGTERM', null] : [null, 1];
+    if (f.signal === wantSignal) pass(`the timed-out child has signal ${wantSignal} on ${process.platform}`);
+    else fail(`the timed-out child must have signal ${wantSignal} on ${process.platform}, got ${JSON.stringify(f.signal)}`);
+    if (f.status === wantStatus) pass(`the timed-out child has exit status ${wantStatus} on ${process.platform}`);
+    else fail(`the timed-out child must have exit status ${wantStatus} on ${process.platform}, got ${JSON.stringify(f.status)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The fix, pinned structurally for the same reason as the carrier check
+// above: the behaviour cannot be reached without making a real suite fail,
+// and the only way to do that is to write a failing file into web/tests/lib.
+// The invariant is that the failure line names the timeout and the limit,
+// and that the limit tracks the discovered file count instead of a fixed
+// number the batch outgrows (#8375).
+{
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { ROOT } = await import('./helpers.mjs');
+  const src = readFileSync(join(ROOT, 'test-all.mjs'), 'utf8');
+  const helpersSrc = readFileSync(join(ROOT, 'tests', 'helpers.mjs'), 'utf8');
+
+  const siteLines = src.split('\n');
+  const siteIdx = siteLines.findIndex((l) => l.includes('fail(') && l.includes('webUnits.join('));
+  const site = siteIdx >= 0 ? siteLines[siteIdx] : undefined;
+  // The ETIMEDOUT read lives in describeRunEnd (tests/helpers.mjs), not at
+  // the call site — check the block above the fail() call for the describeRunEnd
+  // wiring, and the helper itself for the code read.
+  const siteBlock = siteIdx >= 0 ? siteLines.slice(Math.max(0, siteIdx - 15), siteIdx + 1).join('\n') : '';
+  if (!site) {
+    fail('no web-unit batch fail() line found — this check has lost its subject');
+  } else if (/describeRunEnd\(lastRunFailure\(\)/.test(siteBlock) && site.includes('(${how})')) {
+    pass('the web-unit batch failure reports the run end through describeRunEnd, not a bare failure');
+  } else {
+    fail(`the web-unit batch failure must report through describeRunEnd — node --test exits 1 with signal null on a timeout: ${site.trim()}`);
+  }
+
+  const helperStart = helpersSrc.indexOf('export function describeRunEnd');
+  const helperBlock = helperStart >= 0 ? helpersSrc.slice(helperStart, helpersSrc.indexOf('\n}\n', helperStart)) : '';
+  if (/\.code\s*===\s*'ETIMEDOUT'/.test(helperBlock) && /killed after \$\{budgetMs \/ 1000\}s/.test(helperBlock)) {
+    pass("describeRunEnd reads the timeout off lastRunFailure().code and prints how long the batch ran");
+  } else {
+    fail("describeRunEnd must read code 'ETIMEDOUT' and report the budget in seconds — node --test exits 1 with signal null on a timeout");
+  }
+
+  const runLine = src.split('\n').find((l) => l.includes('...webUnits]') && l.includes('{ timeout:'));
+  if (!runLine) {
+    fail('no web-unit batch run() line found — this check has lost its subject');
+  } else if (/\{\s*timeout:\s*180_?000\s*\}/.test(runLine)) {
+    fail(`the web-unit batch timeout must scale with the file count, not a fixed 180000: ${runLine.trim()}`);
+  } else {
+    pass('the web-unit batch timeout is not a fixed 180000 literal');
+  }
+
+  if (/WEB_UNIT_BUDGET_MS\s*=\s*Math\.max\(\s*180_?000\s*,\s*webUnits\.length\s*\*\s*1_?000\s*\)/.test(src)) {
+    pass('the web-unit batch timeout is 1 s per discovered file, with the old 180 s as the floor');
+  } else {
+    fail('the web-unit batch timeout must be Math.max(180_000, webUnits.length * 1_000) — 1 s per file, floor 180 s');
+  }
+}
