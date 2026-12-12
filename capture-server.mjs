@@ -11,21 +11,25 @@
  *   - binds 127.0.0.1 by default; a wildcard host is refused unless
  *     CAREER_OPS_CAPTURE_ALLOW_NETWORK=1 is set, because a capture endpoint on
  *     the LAN is a write primitive for anyone on the network.
- *   - requires a bearer token from `data/.capture-token`, generated on first run.
+ *   - requires a bearer token from `data/.capture-token`, generated on first run
+ *     (mode 0600; a reused file is tightened to 0600 on POSIX). The run that
+ *     creates it prints it in full; later starts print it masked, and
+ *     `--show-token` prints it again.
  *     A token is not paranoia: a page in any tab can `fetch()` a localhost POST
  *     with a simple content type, and CORS preflight does not stop that. The
  *     header requirement plus an origin check does.
  *   - caps the request body, and accepts only http/https URLs.
  *
  * Usage:
- *   node capture-server.mjs [--port 7788] [--host 127.0.0.1] [--no-eval]
+ *   node capture-server.mjs [--port 7788] [--host 127.0.0.1] [--no-eval] [--show-token]
  *
  * Routes:
  *   GET  /health    → { ok, version }
  *   POST /capture   → { url, title?, text?, evaluate?, commit?, push? }  + X-Capture-Token
  *
- * A capture is committed unless `commit: false`; it is pushed only when the
- * request sets `push: true`.
+ * A capture is committed only when the request sets `commit: true`, and pushed
+ * only when it also sets `push: true`. The data root is often the user's own
+ * repo, so writing history there is the caller's choice, not the default.
  *
  * `evaluate: true` captures first, then starts ONE detached evaluation session
  * and returns immediately. The evaluation is logged to `data/capture-evals.log`;
@@ -34,7 +38,7 @@
  * run is not something this server should do by default.
  */
 
-import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { isIPv4 } from 'node:net';
 import path from 'node:path';
@@ -59,6 +63,7 @@ function parseArgs(argv) {
     else if (arg === '--host') flags.host = String(argv[++i]);
     else if (arg.startsWith('--host=')) flags.host = arg.slice(7);
     else if (arg === '--no-eval') flags.eval = false;
+    else if (arg === '--show-token') flags.showToken = true;
     else if (arg === '--help' || arg === '-h') flags.help = true;
   }
   return flags;
@@ -71,15 +76,56 @@ function parseArgs(argv) {
  * checkout update and is never committed with the code.
  */
 export function ensureToken(dataRoot) {
+  return loadToken(dataRoot).token;
+}
+
+/**
+ * The capture token, whether this call created it, and the file that holds it.
+ *
+ * A reused file is tightened to 0600 when other users can read it: one written
+ * by hand or copied in keeps whatever mode it was given, and the token is a
+ * bearer secret. POSIX only; Windows has no such modes, so `platform` (for
+ * tests) skips it there.
+ *
+ * @returns {{token: string, created: boolean, file: string}}
+ */
+export function loadToken(dataRoot, { platform = process.platform } = {}) {
   const file = path.join(dataRoot, 'data', '.capture-token');
   if (existsSync(file)) {
     const existing = readFileSync(file, 'utf-8').trim();
-    if (existing) return existing;
+    if (existing) {
+      if (platform !== 'win32') {
+        try {
+          if ((statSync(file).mode & 0o077) !== 0) chmodSync(file, 0o600);
+        } catch (err) {
+          console.error(`capture-server: could not restrict ${file} to 0600: ${err?.message || err}`);
+        }
+      }
+      return { token: existing, created: false, file };
+    }
   }
   mkdirSync(path.dirname(file), { recursive: true });
   const token = randomBytes(24).toString('hex');
+  // writeFileSync's mode applies only when it creates the file, so an empty
+  // token file left with a loose mode (made by `touch`, say) is restricted
+  // before the new token goes into it.
+  if (platform !== 'win32' && existsSync(file)) {
+    try {
+      chmodSync(file, 0o600);
+    } catch (err) {
+      console.error(`capture-server: could not restrict ${file} to 0600: ${err?.message || err}`);
+    }
+  }
   writeFileSync(file, token + '\n', { mode: 0o600 });
-  return token;
+  return { token, created: true, file };
+}
+
+/** Enough of the token to recognize it, not enough to use it. */
+export function maskToken(token) {
+  const t = String(token || '');
+  if (!t) return '';
+  if (t.length <= 8) return '…';
+  return `${t.slice(0, 4)}…${t.slice(-4)}`;
 }
 
 /** Constant-time-ish comparison; the token is not a password, but no free tells. */
@@ -216,7 +262,7 @@ async function handleCapture(req, res, ctx) {
     company: typeof body.company === 'string' ? body.company : '',
     role: typeof body.role === 'string' ? body.role : '',
     dataRoot: ctx.dataRoot,
-    commit: body.commit !== false,
+    commit: body.commit === true,
     // Pushing sends the JD and the inbox to the remote: only on an explicit request.
     push: body.push === true,
   });
@@ -283,6 +329,7 @@ Usage: node capture-server.mjs [options]
   --port <n>     Port to listen on (default: 7788)
   --host <addr>  Interface to bind (default: 127.0.0.1)
   --no-eval      Ignore evaluate:true; captures never start an evaluation
+  --show-token   Print the full token on start (it is masked after the first run)
   --help
 
 Environment:
@@ -290,8 +337,9 @@ Environment:
   CAREER_OPS_CAPTURE_ALLOW_NETWORK=1 Allow binding a non-loopback host
   CAREER_OPS_CLI=<name>              CLI used for the detached evaluation
 
-The token is read from data/.capture-token and created on first run. Paste it
-into the extension's options page.`);
+The token is read from data/.capture-token and created on first run, when it is
+printed in full. Later starts print it masked; use --show-token or read that
+file to see it again. Paste it into the extension's options page.`);
     return 0;
   }
 
@@ -302,7 +350,8 @@ into the extension's options page.`);
   }
 
   const dataRoot = getCareerOpsRoot();
-  const token = ensureToken(dataRoot);
+  const { token, created, file: tokenFile } = loadToken(dataRoot);
+  const showToken = created || flags.showToken === true;
   const evalEnabled = flags.eval && String(process.env.CAREER_OPS_CAPTURE_EVAL || '').toLowerCase() !== 'off';
 
   const server = createServer({ dataRoot, token, evalEnabled });
@@ -313,10 +362,15 @@ into the extension's options page.`);
     console.log(`  listening   http://${flags.host}:${flags.port}`);
     console.log(`  data root   ${dataRoot}`);
     console.log(`  evaluation  ${evalEnabled ? 'enabled (one detached session per capture)' : 'disabled'}`);
-    console.log(`  token       ${token}`);
+    console.log(`  token       ${showToken ? token : maskToken(token)}`);
     console.log('');
-    console.log('  Paste the token into the extension options page');
-    console.log('  (chrome-extension://<id>/options.html).');
+    if (showToken) {
+      console.log('  Paste the token into the extension options page');
+      console.log('  (chrome-extension://<id>/options.html).');
+    } else {
+      console.log('  Token masked. Run with --show-token to print it, or read');
+      console.log(`  ${tokenFile}`);
+    }
     console.log('');
   });
 
