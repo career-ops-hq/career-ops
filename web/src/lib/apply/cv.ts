@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
-import { careerOpsRoot, findApplication, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
+import { careerOpsRoot, findApplication, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
-import { matchesCompanyKeys, matchesTailoredCv, sortNewestFirst } from "./cv-match.mjs";
+import { keysHeldByOtherCompanies, matchesTailoredCv, preferredCompanyMatches, sortNewestFirst } from "./cv-match.mjs";
 import { styledCvNames } from "./ats-pdf.mjs";
 import { cvUploadName } from "./upload-name.mjs";
 
@@ -48,7 +48,14 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
   // `key.first` is deliberately NOT used as a fallback: matching a company by
   // its first token alone made "Acme" resolve an unrelated "Acme Bank" file,
   // and matchesTailoredCv already requires the cv- prefix AND a token boundary.
-  const matches = styledCvNames(files.filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys)));
+  // The folded slug is preferred across every candidate file, and the legacy
+  // slugs are only a fallback, so a pre-fold file cannot outrank one written
+  // under the current slug. A legacy slug that another tracker company answers
+  // to now is that company's ("caf" is CAF, not Café), so it is not tried.
+  const lower = new Map(files.map((f) => [f.toLowerCase(), f]));
+  const otherKeys = keysHeldByOtherCompanies(readApplications().map((a) => a.company ?? ""), keys[0]);
+  const matched = preferredCompanyMatches(matchesTailoredCv, [...lower.keys()], keys, { otherKeys });
+  const matches = styledCvNames(matched.map((name) => lower.get(name) ?? name));
   if (!matches.length) return null;
   const sorted = sortNewestFirst(dir, matches);
   if (!sorted.length) return null;
