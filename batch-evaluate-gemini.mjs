@@ -47,6 +47,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
+import { QuotaExhaustedError, withLlmRetry } from './lib/llm-failure.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 
@@ -419,38 +420,37 @@ export const usageTracker = new TokenAccumulator();
 usageTracker.recordZeroToken('scan');
 usageTracker.recordZeroToken('pdf payload');
 
-export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker) {
-  if (typeof retries !== 'number' || isNaN(retries) || retries < 1) retries = 1;
-  let attempt = 0;
-  let delay = 5000;
-  while (attempt < retries) {
-    try {
-      // Privacy gate. `assertGoogleRequestAllowed` builds the body from the same
-      // system + user parts passed to the SDK, so gate and call cannot drift.
-      // Checked inside the retry loop so a protected value aborts rather than
-      // being retried, and the ambient interceptor backstops the SDK's fetch.
-      const userTurn = untrustedInput(jdText);
-      assertGoogleRequestAllowed({
-        systemInstruction: systemPromptTemplate,
-        turns: [userTurn],
-      });
-      const result = await generate([
-        { text: systemPromptTemplate },
-        { text: userTurn },
-      ]);
-      tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
-      return result.response.text();
-    } catch (err) {
-      attempt++;
-      console.error(`⚠️ API Error (attempt ${attempt}/${retries}): ${err.message}`);
-      const status = err?.status ?? err?.response?.status;
-      const retryable = status === 429 || status === 503;
-      if (attempt >= retries || !retryable) throw err;
-      console.log(`⏳ Waiting ${delay/1000}s before retry...`);
-      await new Promise(r => setTimeout(r, delay));
-      delay *= 2; // Exponential backoff
-    }
-  }
+export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker, retryOptions = {}) {
+  // Failures are classified before any retry (lib/llm-failure.mjs): per-minute
+  // 429s, 5xx and network errors wait and retry, honouring Gemini's RetryInfo
+  // hint; a per-DAY quota throws QuotaExhaustedError at once so the batch can
+  // stop; anything else (bad key, the privacy gate) fails on the first attempt.
+  return withLlmRetry(async () => {
+    // Privacy gate. `assertGoogleRequestAllowed` builds the body from the same
+    // system + user parts passed to the SDK, so gate and call cannot drift.
+    // Checked inside the retry loop so a protected value aborts rather than
+    // being retried, and the ambient interceptor backstops the SDK's fetch.
+    const userTurn = untrustedInput(jdText);
+    assertGoogleRequestAllowed({
+      systemInstruction: systemPromptTemplate,
+      turns: [userTurn],
+    });
+    const result = await generate([
+      { text: systemPromptTemplate },
+      { text: userTurn },
+    ]);
+    tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
+    return result.response.text();
+  }, {
+    attempts: typeof retries === 'number' && retries >= 1 ? retries : 1,
+    baseMs: 5000,
+    capMs: 60_000,
+    onRetry: ({ attempt, delayMs, failure, error }) => {
+      console.error(`⚠️ API Error (attempt ${attempt}/${retries}, ${failure.reason}): ${error?.message ?? error}`);
+      console.log(`⏳ Waiting ${(delayMs / 1000).toFixed(1)}s before retry...`);
+    },
+    ...retryOptions,
+  });
 }
 
 async function verifyPostingLiveness(browser, url) {
@@ -577,8 +577,13 @@ ${withJdArchiveSection(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END
     return { line: newLine, processed: true };
 
   } catch (err) {
+    // Leave the line unchecked either way, so the next run picks it up.
+    if (err instanceof QuotaExhaustedError) {
+      console.error(`⛔ Daily Gemini quota used up at ${url}; it stays pending for the next run.`);
+      return { line, processed: false, outcome: 'quota-exhausted' };
+    }
     console.error(`❌ Failed processing ${url}: ${err.message}`);
-    return { line, processed: false }; // Leave unchecked
+    return { line, processed: false, outcome: 'failed', reason: err.message };
   }
 }
 
@@ -618,6 +623,34 @@ export async function finishPipelineBatch(pipelinePath, originals, results) {
   });
 }
 
+/** Exit status when the daily quota stopped the run (sysexits EX_TEMPFAIL). */
+export const EXIT_QUOTA = 75;
+
+/**
+ * Counts for the end-of-run summary, and the exit status they imply. Before,
+ * the run exited 0 whatever happened to the offers, so a scheduler could not
+ * tell a run that evaluated 15 offers from one where every call failed.
+ *   0           every started offer was evaluated, closed, or left for a re-check
+ *   EXIT_QUOTA  the daily quota stopped the run; the rest stays pending
+ *   1           at least one offer failed for another reason
+ *
+ * @param {Map<number, {processed: boolean, outcome?: string}>} results
+ * @param {number} pendingCount offers selected for this run
+ */
+export function summarizeBatch(results, pendingCount) {
+  const counts = { evaluated: 0, closed: 0, failed: 0, recheck: 0, quotaHit: false };
+  for (const res of results.values()) {
+    if (res.outcome === 'dead-posting') counts.closed++;
+    else if (res.processed) counts.evaluated++;
+    else if (res.outcome === 'quota-exhausted') counts.quotaHit = true;
+    else if (res.outcome === 'unconfirmed-dead-posting') counts.recheck++;
+    else counts.failed++;
+  }
+  const notStarted = pendingCount - results.size;
+  const exitCode = counts.failed > 0 ? 1 : counts.quotaHit ? EXIT_QUOTA : 0;
+  return { ...counts, notStarted, exitCode };
+}
+
 async function main() {
   const { limit: limitCount, concurrency: CONCURRENCY, model } = parseBatchArgs(process.argv.slice(2));
   let evalMode;
@@ -653,6 +686,11 @@ async function main() {
 
   await browser.close();
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
+  const summary = summarizeBatch(results, pendingIndices.length);
+  console.log(`\n📋 Evaluated ${summary.evaluated}, closed ${summary.closed}, failed ${summary.failed}, ` +
+    `left for re-check ${summary.recheck}, not started ${summary.notStarted}` +
+    (summary.quotaHit ? ' (daily quota reached; the rest stays pending)' : ''));
+  process.exitCode = summary.exitCode;
 
   // Rewrite pipeline.md inline
   await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
@@ -673,18 +711,22 @@ if (isMainModule(import.meta.url)) {
   });
 }
 
+// Once one offer reports the daily quota used up, no further offer is
+// started: each would spend its retries on requests that cannot succeed today.
+// Offers already running finish; offers never started stay pending.
 export async function processPipelineBatch(pendingIndices, concurrency, processorFn) {
   let active = 0;
   let index = 0;
+  let stopped = false;
   const results = new Map();
 
   await new Promise((resolve) => {
     function next() {
-      if (index >= pendingIndices.length && active === 0) {
+      if ((stopped || index >= pendingIndices.length) && active === 0) {
         resolve();
         return;
       }
-      while (active < concurrency && index < pendingIndices.length) {
+      while (!stopped && active < concurrency && index < pendingIndices.length) {
         active++;
         const currentIndex = index++;
         const lineIdx = pendingIndices[currentIndex];
@@ -692,6 +734,7 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
         processorFn(lineIdx, currentIndex + 1)
           .then(res => {
             results.set(lineIdx, res);
+            if (res?.outcome === 'quota-exhausted') stopped = true;
           })
           .catch(() => {})
           .finally(() => {
