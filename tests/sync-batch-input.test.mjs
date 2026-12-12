@@ -56,7 +56,7 @@ try {
   check('three pending rows parsed under a Spanish header', es.length === 3);
   check('bare row has empty company/notes', es[0].company === '' && es[0].notes === '');
   check('4-column row keeps company', es[1].company === 'Acme');
-  check('labelled segment becomes notes', es[2].notes === 'note: curated');
+  check('labelled segment and the compensation cell become notes', es[2].notes === 'note: curated | ats_comp=180000');
 
   const processed = parsePending([
     '## Pending',

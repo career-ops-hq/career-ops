@@ -41,7 +41,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkedInCanonicalKey, linkedInPathJobId } from './lib/linkedin-url.mjs';
-import { resolveHimalayasPosting } from './himalayas-posting.mjs';
+import { resolveHimalayasPosting } from './lib/himalayas-url.mjs';
 
 // Query params that identify a click/campaign, never the posting itself. Keep
 // this list literal and board-specific; see the RFC note above on why generic
@@ -342,7 +342,7 @@ const AGGREGATOR_POSTING_ID = {
     return jk && /^[\w-]+$/.test(jk) ? jk : null;
   },
   // himalayas.app/companies/{companySlug}/jobs/{jobSlug}, parsed by the resolver
-  // the liveness check already uses (himalayas-posting.mjs). A job slug is unique
+  // the liveness check already uses (lib/himalayas-url.mjs, re-exported by himalayas-posting.mjs). A job slug is unique
   // within its company: a second posting with the same title gets a numeric suffix
   // (`senior-security-engineer-6458775437`), so the pair is the posting identity.
   // Anything that resolver refuses (another host label, a non-tracking query

@@ -40,6 +40,11 @@
 // charset in the Content-Type), so they are read with `charset:
 // 'windows-1252'`, which is how browsers decode that label.
 //
+// COOKIE CHECK (measured 2026-12-09). A request without the `nechk=1` cookie
+// is redirected to `/nechk.html?r=<path>`, a page whose script sets that cookie
+// and reloads the path. Every page request sends it (lib/site-cookies.mjs), as a
+// browser does after its first page; without it page 1 is a refused redirect.
+//
 // EMPLOYER. Every card names one; 2 of 807 named "Anónimo" or "Confidencial".
 // Those name no employer (Source Indexing Policy rule 1), so they are counted
 // in `providerStats` under `no_employer` and not returned.
@@ -47,6 +52,7 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { siteCookieFor } from '../lib/site-cookies.mjs';
 
 const ORIGIN = 'https://www.net-empregos.com';
 const ALLOWED_HOSTS = new Set(['www.net-empregos.com', 'net-empregos.com']);
@@ -264,7 +270,10 @@ export default {
       if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       let parsed;
       try {
-        const html = await fetchTextWithRetry(ctx, buildPageUrl(entry?.careers_url, page), { redirect: 'error', charset: CHARSET });
+        const pageUrl = buildPageUrl(entry?.careers_url, page);
+        // Without the cookie the site's script sets, every page redirects to a
+        // cookie-setting page (lib/site-cookies.mjs), which redirect: 'error' refuses.
+        const html = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error', charset: CHARSET, headers: { cookie: siteCookieFor(pageUrl) } });
         parsed = parseNetEmpregosPage(html);
       } catch (err) {
         if (page === 1 || probing) throw err;
