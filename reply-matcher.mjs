@@ -3,6 +3,7 @@
  */
 
 import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { REJECTION_PHRASES_STRONG } from './invite-match.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -752,8 +753,10 @@ export function classifyReply(cand) {
     'offer letter', 'employment agreement', 'job offer', 'congratulations on the offer', 'compensation details', 'pleased to offer'
   ];
 
-  // 3. Rejected keywords
+  // 3. Rejected keywords. Many rejections open with "Thank you for applying", so a
+  //    rejection phrase missing here reads as a receipt (autoKeywords below).
   const rejectionKeywords = [
+    ...REJECTION_PHRASES_STRONG,
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
     'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
   ];
