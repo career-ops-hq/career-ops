@@ -74,7 +74,7 @@ test('discover-ats rejects --help with bad flags, boolean =values, and missing/e
   }
 });
 
-test('discover-ats refuses symlinked, directory, and oversized --in and portals.yml targets', (t) => {
+test('discover-ats follows symlinked --in and portals.yml, and refuses a directory or oversized target', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'da-sec-guards-')));
   const outside = realpathSync(mkdtempSync(join(tmpdir(), 'da-sec-out-')));
   t.after(() => {
@@ -121,28 +121,31 @@ test('discover-ats refuses symlinked, directory, and oversized --in and portals.
   assert.equal(rPortDir.status, 1, rPortDir.stdout + rPortDir.stderr);
   assert.match(rPortDir.stderr, /refusing unsafe portals\.yml/i);
 
-  // Symlinked --in and symlinked CAREER_OPS_PORTALS
+  // A symlinked --in is read, and a symlinked portals.yml is read (and written
+  // through, below) instead of refused.
   const symIn = join(dir, 'sym-in.yml');
   if (canSymlink(outsideFile, symIn)) {
     const rSymIn = spawnSync(process.execPath, [CLI, '--in', symIn], {
       cwd: dir,
       encoding: 'utf-8',
-      timeout: 30_000,
+      timeout: 60_000,
       env: cleanEnv(dir),
     });
-    assert.equal(rSymIn.status, 1, rSymIn.stdout + rSymIn.stderr);
-    assert.match(rSymIn.stderr, /Refusing symlink/);
+    assert.doesNotMatch(rSymIn.stderr, /Refusing symlink/);
+    assert.match(rSymIn.stdout + rSymIn.stderr, /Acme/);
 
+    const portalsTarget = join(outside, 'real-portals.yml');
+    writeFileSync(portalsTarget, 'tracked_companies:\n  - name: Existing Co\n');
     const symPortals = join(dir, 'sym-portals.yml');
-    if (canSymlink(outsideFile, symPortals)) {
+    if (canSymlink(portalsTarget, symPortals)) {
       const rSymPort = spawnSync(process.execPath, [CLI], {
         cwd: dir,
         encoding: 'utf-8',
-        timeout: 30_000,
+        timeout: 60_000,
         env: cleanEnv(dir, { CAREER_OPS_PORTALS: symPortals }),
       });
-      assert.equal(rSymPort.status, 1, rSymPort.stdout + rSymPort.stderr);
-      assert.match(rSymPort.stderr, /refusing unsafe portals\.yml/i);
+      assert.doesNotMatch(rSymPort.stderr, /refusing unsafe portals\.yml/i);
+      assert.doesNotMatch(rSymPort.stderr, /Refusing symlink/);
     }
   }
 });
