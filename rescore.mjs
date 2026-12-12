@@ -19,6 +19,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { fxRate, readProfileTarget } from './lib/comp-fields.mjs';
 import { clearsFloor } from './lib/pay-record.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue } from './lib/cli-flags.mjs';
 import { readScoringRules, readScoringWeights } from './lib/scoring-profile.mjs';
 
 // features.json is USER-layer derived data (data/*): resolve at the DATA root
@@ -254,8 +255,8 @@ function printSummary(rows) {
 function main() {
   const args = process.argv.slice(2);
   const asJson = args.includes('--json');
-  const topIdx = args.indexOf('--top');
-  const topN = topIdx !== -1 ? parseInt(args[topIdx + 1], 10) : null;
+  const topRaw = flagValue(args, '--top');
+  const topN = topRaw !== undefined ? parseInt(topRaw, 10) : null;
 
   let scored = rescoreAll(loadFeatures());
   if (topN && Number.isFinite(topN)) scored = scored.slice(0, topN);
