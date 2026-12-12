@@ -8,6 +8,9 @@ type CvRow = { n: string; company: string; trackerMarked?: boolean; reportNumber
 
 export async function readCvDiskForRows(rows: CvRow[]) {
   const filenames = listOutputPdfNames(path.join(careerOpsRoot(), "output"), isRegularContainedFile);
+  // Every company the tracker knows, so a legacy slug another company answers
+  // to now is not read as this row's pre-fold file.
+  const otherCompanies = rows.map((row) => row.company);
   const pairs = await Promise.all(
     rows.map(async (row) => {
       // The tracker row and the report are different counters. The caller
@@ -15,7 +18,7 @@ export async function readCvDiskForRows(rows: CvRow[]) {
       const indexStatus = row.reportNumber == null
         ? "not-found"
         : (await pdfPathStatusForReport(String(row.reportNumber))).status;
-      const onDisk = tailoredCvOnDisk({ indexStatus, filenames, company: row.company, reportNumber: row.reportNumber });
+      const onDisk = tailoredCvOnDisk({ indexStatus, filenames, company: row.company, reportNumber: row.reportNumber, otherCompanies });
       const disk = cvDiskState({ onDisk, trackerMarked: Boolean(row.trackerMarked) });
       return [row.n, { ...disk, applyPdfReady: reportApplyPdfReady(indexStatus) }] as const;
     }),
