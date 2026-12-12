@@ -15,7 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -48,6 +48,15 @@ AWS Certified Developer – Associate
 Python, Go
 `;
 const source = join(tmp, 'cv.md');
+// The builders run their own fact check against the data root's cv.md, and they
+// exit non-zero when it blocks. This test needs the document emitted either way,
+// because it asserts the verdict itself below. An empty data root makes the
+// builder skip that check — the same state CI is in, where cv.md is gitignored
+// and absent. Without it the builder reads the contributor's real cv.md (or, if
+// the root pointed at tmp, this fixture) and refuses to write the swapped-fact
+// fixtures at all.
+const EMPTY_DATA_ROOT = join(tmp, 'empty-data-root');
+mkdirSync(EMPTY_DATA_ROOT, { recursive: true });
 writeFileSync(source, CV);
 const options = (extra = {}) => ({ sourcePaths: [source], configPath: join(tmp, 'none.json'), ...extra });
 
@@ -55,7 +64,10 @@ function build(script, payload, ext) {
   const input = join(tmp, `${script}-${Math.random().toString(36).slice(2)}.json`);
   const output = `${input}.${ext}`;
   writeFileSync(input, JSON.stringify(payload));
-  const run = spawnSync(process.execPath, [join(ROOT, script), input, output], { encoding: 'utf-8' });
+  const run = spawnSync(process.execPath, [join(ROOT, script), input, output], {
+    encoding: 'utf-8',
+    env: { ...process.env, CAREER_OPS_ROOT: EMPTY_DATA_ROOT },
+  });
   assert.equal(run.status, 0, describeSpawn(run, `${script} failed`));
   return readFileSync(output, 'utf-8');
 }
