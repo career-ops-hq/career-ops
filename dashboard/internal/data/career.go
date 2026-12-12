@@ -36,6 +36,8 @@ var (
 	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
 	reDiscardReasons     = regexp.MustCompile(`(?s)discard_reasons:\s*\n((?:\s*-\s*.+?\n)+)`)
 	reDiscardItem        = regexp.MustCompile(`\s*-\s*([^\n]+)`)
+	// A status cell whose date is joined by a hyphen, `Contestada-2026-01-02`.
+	reJoinedStatusDate = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -720,6 +722,13 @@ func NormalizeStatus(raw string) string {
 	// Strip trailing date (e.g., "aplicado 2026-03-12")
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
+	}
+	// `Contestada-2026-01-02` joins the date with a hyphen, where the cut above
+	// finds no space, so the whole cell reached the alias match and came back
+	// unknown: the dashboard then dropped it from the responded and active
+	// counts (#8820).
+	if loc := reJoinedStatusDate.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		s = strings.TrimSpace(s[:loc[0]])
 	}
 
 	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
