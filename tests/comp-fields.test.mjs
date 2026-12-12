@@ -11,9 +11,10 @@ import { tmpdir } from 'os';
 console.log('\ncomp-fields — structured pay range');
 
 const {
-  COMP_FIELDS, readMachineSummary, normalizeCompFields, parseCompText,
+  COMP_FIELDS, normalizeCompFields, parseCompText,
   compFromReport, writeCompFields, normalizeSalary,
 } = await import(new URL('../lib/comp-fields.mjs', import.meta.url).href);
+const { loadMachineSummary } = await import(new URL('../lib/machine-summary.mjs', import.meta.url).href);
 
 function check(cond, msg) { if (cond) pass(msg); else fail(msg); }
 
@@ -54,7 +55,7 @@ const emitted = report({
   adv: '"$150K-$200K"',
   comp: 'comp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\ncomp_source: "jd_stated"\n',
 });
-const f = normalizeCompFields(readMachineSummary(emitted));
+const f = normalizeCompFields(loadMachineSummary(emitted));
 check(f && f.comp_min === 150000 && f.comp_max === 200000 && f.comp_currency === 'USD'
   && f.comp_period === 'year' && f.comp_type === 'base' && f.comp_source === 'jd_stated'
   && !('comp_confidence' in f), 'emitted comp_* block parses to all six fields');
@@ -71,7 +72,7 @@ check(none && none.comp_source === 'none' && COMP_FIELDS.filter((k) => k !== 'co
 
 const plain = report({ adv: '"$150K-$200K"' });
 const written = writeCompFields(plain, { comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' });
-const reread = normalizeCompFields(readMachineSummary(written));
+const reread = normalizeCompFields(loadMachineSummary(written));
 check(reread && reread.comp_min === 150000 && /advertised_comp: "\$150K-\$200K"\ncomp_min: 150000\n/.test(written),
   'writeCompFields inserts the block after advertised_comp and round-trips');
 check(writeCompFields(written, { ...reread, comp_max: 210000 }).match(/^comp_max:/gm).length === 1,
@@ -82,12 +83,12 @@ check(writeCompFields('# no summary here\n', reread) === null, 'writeCompFields 
 {
   const jd = '# R\n\n## Job Description (Archived)\n\n## Machine Summary\n\n```yaml\ncomp_source: "jd_stated"\ncomp_min: 1000\n```\n\n';
   const own = jd + '## Machine Summary\n\n```yaml\nadvertised_comp: "$150K-$200K"\ncomp_source: "jd_stated"\ncomp_min: 150000\n```\n';
-  check(readMachineSummary(own)?.comp_min === 150000, "a JD's own Machine Summary block is not read");
+  check(loadMachineSummary(own)?.comp_min === 150000, "a JD's own Machine Summary block is not read");
   const out = writeCompFields(own, { comp_min: 160000, comp_source: 'jd_stated' });
-  check(out.startsWith(jd) && readMachineSummary(out).comp_min === 160000, "a JD's own Machine Summary block is not rewritten");
+  check(out.startsWith(jd) && loadMachineSummary(out).comp_min === 160000, "a JD's own Machine Summary block is not rewritten");
   const crlf = '# R\r\n\r\n## Machine Summary\r\n\r\n```yaml\r\nadvertised_comp: x\r\n```\r\n';
   const wrote = writeCompFields(crlf, { comp_min: 5000, comp_source: 'jd_stated' });
-  check(wrote !== null && !/[^\r]\n/.test(wrote) && readMachineSummary(wrote).comp_min === 5000, 'a CRLF report round-trips');
+  check(wrote !== null && !/[^\r]\n/.test(wrote) && loadMachineSummary(wrote).comp_min === 5000, 'a CRLF report round-trips');
 }
 
 // ── 2. Backfill parser on real-shaped snippets ──────────────────────

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { JSON_SCHEMA } from 'js-yaml';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummaryStart } from './lib/machine-summary-section.mjs';
+import { machineSummaryFence, machineSummaryStart } from './lib/machine-summary-section.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { acquireTrackerLock, trackerLockDirFor, renameSyncWithRetry } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -48,11 +48,9 @@ function machineSummary(markdown) {
     offset += line.length;
   }
   if (headings.length !== 1 || headings[0].line !== machineSummaryStart(markdown)) return null;
-  const start = headings[0].end;
-  const match = markdown.slice(start).match(/^(?:[ \t]*\r?\n)*(`{3,})(?:yaml|yml|json)[ \t]*\r?\n([\s\S]*?)\r?\n\1[ \t]*(?=\r?\n|$)/);
-  if (!match) return null;
-  const raw = match[2];
-  const rawStart = start + match[0].indexOf(raw);
+  const block = machineSummaryFence(markdown);
+  if (!block) return null;
+  const { body: raw, start: rawStart } = block;
   try {
     const summary = loadYaml(raw, { schema: JSON_SCHEMA });
     return isObject(summary) ? { summary, raw, rawStart } : null;
