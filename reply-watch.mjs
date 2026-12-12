@@ -74,18 +74,19 @@ function getSignalDesc(text, signal) {
 const MAX_CANDIDATES_BYTES = 16 * 1024 * 1024;
 
 function readBoundedJsonFile(filePath, maxBytes = MAX_CANDIDATES_BYTES) {
-  const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  // A linked candidates file is followed on read: `main` keeps the user layer
+  // linkable outside the repo and reads through links on purpose. The write
+  // side (ensureCandidatesFile) is the one that refuses a link.
+  const st = fs.statSync(filePath, { throwIfNoEntry: false });
   if (!st) return { exists: false, data: [] };
-  if (st.isSymbolicLink()) throw new Error(`refusing symlink candidates file: ${filePath}`);
   if (!st.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
   if (st.size > maxBytes) throw new Error(`candidates file exceeds ${maxBytes} byte limit`);
 
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
   let fd;
   try {
-    fd = fs.openSync(filePath, openFlags);
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY);
   } catch (err) {
-    if (err?.code === 'ELOOP') throw new Error(`refusing symlink candidates file: ${filePath}`);
+    if (err?.code === 'ENOENT') return { exists: false, data: [] };
     throw err;
   }
   try {
@@ -184,11 +185,12 @@ function loadTrackerApps() {
 
 // Load followups history
 function loadFollowups() {
-  const st = fs.lstatSync(FOLLOWUPS_FILE, { throwIfNoEntry: false });
+  // A linked follow-ups.md is followed on read, like the other user-layer files.
+  const st = fs.statSync(FOLLOWUPS_FILE, { throwIfNoEntry: false });
   if (!st) {
     return [];
   }
-  if (st.isSymbolicLink() || !st.isFile()) {
+  if (!st.isFile()) {
     throw new Error(`refusing non-regular follow-ups file: ${FOLLOWUPS_FILE}`);
   }
   return parseFollowups(fs.readFileSync(FOLLOWUPS_FILE, 'utf-8'));
