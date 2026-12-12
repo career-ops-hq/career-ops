@@ -14,6 +14,9 @@ import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import * as yaml from "js-yaml";
+import { getProfilePath, profileRef, profileNote } from "@/lib/core/profile-path.mjs";
+import { exploreFilterFromProfile, exploreLocationClause } from "@/lib/explore-location-filter.mjs";
 
 // Deny list DERIVED, never hand-written: every one of the six advisor argvs
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
@@ -44,7 +47,7 @@ Follow modes/discover.md exactly. You are running headless for the web:
   Valid JSON, one per line, the moment you're confident — stream them as you go.
 - Between envelopes, narrate briefly (plain text) what you're searching — shown live as your reasoning.
 - Be frugal (~3–6 searches, stop at a strong set). EVERY candidate is UNVERIFIED.
-- Be a GENEROUS FINDER, not a judge: when a constraint (location, seniority, stage) can't be confirmed from the shallow signal, INCLUDE + flag the uncertainty in "why" — don't discard. NEVER score or judge fit; the A–F evaluation does that later, with the full JD.
+- Be a GENEROUS FINDER, not a judge: when a constraint (seniority, stage, comp) can't be confirmed from the shallow signal, INCLUDE + flag the uncertainty in "why" — don't discard. NEVER score or judge fit; the A–F evaluation does that later, with the full JD.
 - DEDUP: skip anything already known below; don't re-propose the user's existing companies.
 `;
 
@@ -76,7 +79,21 @@ export async function POST(req: Request) {
   const memory = readMemory();
   const memoryLine = memory.trim() ? `\n\nWHAT YOU KNOW ABOUT THE USER (persistent memory):\n${memory.trim()}` : "";
   const knownBlock = lines.length ? `\n\n--- ALREADY KNOWN (dedup — do NOT propose these) ---\n${lines.join("\n")}` : "";
-  const prompt = `${mode}${OUTPUT_CONTRACT}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
+  const profilePath = getProfilePath(careerOpsRoot());
+  let profile: unknown = null;
+  try {
+    const profileText = fs.readFileSync(profilePath, "utf8");
+    // js-yaml 5 throws on a document with no content; loadAll returns [] for an empty or comment-only profile and still rejects malformed input.
+    if (yaml.loadAll(profileText).length) profile = yaml.load(profileText);
+  } catch (err) {
+    // A missing profile keeps the generous default; any other failure is reported.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      const reason = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      return Response.json({ code: "PROFILE_INVALID", error: `Cannot read ${profilePath}: ${reason}` }, { status: 400 });
+    }
+  }
+  const locationClause = exploreLocationClause(exploreFilterFromProfile(profile), profilePath);
+  const prompt = `${profileNote(profileRef(careerOpsRoot()))}${mode}${OUTPUT_CONTRACT}${locationClause}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
 
   const isClaude = cliId === "claude";
   const isCodex = cliId === "codex";
