@@ -96,6 +96,29 @@ try {
     else fail(`funding against a floor → ${JSON.stringify(below)}`);
   }
 
+  // ── A grouped figure is one number, not the run after its comma ──────────
+  one('Compensation: 1,000 lakhs', 100_000_000, 100_000_000, 'INR');
+
+  // ── A finance word elsewhere is not the company's money ──────────────────
+  {
+    const raises = extractJdComp('Salary: 24 lakhs with annual raises').annual;
+    if (raises.length === 1 && raises[0].min === 2_400_000) pass('"with annual raises" keeps the salary');
+    else fail(`raises → ${JSON.stringify(raises)}`);
+    const analyst = extractJdComp('Investment analyst salary: USD 100000 per year').annual;
+    if (analyst.length === 1 && analyst[0].min === 100_000) pass('a finance role name keeps the salary');
+    else fail(`investment analyst → ${JSON.stringify(analyst)}`);
+    const below = scoreComp(extractJdComp('Investment analyst salary: USD 100000 per year'), profileFloor({ compensation: { minimum: '150000', currency: 'USD' } }));
+    if (below.score === 1 && !below.unknown) pass('a finance role name does not hide a below-floor figure');
+    else fail(`investment analyst against a USD floor → ${JSON.stringify(below)}`);
+  }
+
+  // ── Revenue on a monthly cadence adds neither output ─────────────────────
+  {
+    const got = extractJdComp('Salary: INR 1200000 per year\nRevenue: 1 crore per month');
+    if (got.annual.length === 1 && got.annual[0].min === 1_200_000 && got.nonAnnual === null) pass('a monthly revenue line is not read as pay');
+    else fail(`monthly revenue → ${JSON.stringify(got)}`);
+  }
+
   // ── A scale word applies to both bounds of a range ──────────────────────
   one('Salary: 18-24 lakhs', 1_800_000, 2_400_000, 'INR');
   one('Salary: 18 to 24 lakhs', 1_800_000, 2_400_000, 'INR');

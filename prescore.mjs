@@ -851,7 +851,12 @@ const INDIAN_SCALE_RE = /^\s*(lakhs?|lacs?|crores?|crs?)\b/i;
 // was read as annual pay (#8922).
 // Both bounds are captured: "18-24 lakhs" states a range, and reading only the
 // figure next to the scale word turned it into a single 2,400,000 band (#8922).
-const INDIAN_SCALE_FIGURE_RE = /(?<![\d.])(\d+(?:\.\d+)?)(?:[^\S\r\n]*(?:[-\u2013\u2014]|to)[^\S\r\n]*(\d+(?:\.\d+)?))?[^\S\r\n]*(lakhs?|lacs?|crores?|crs?)\b/gi;
+// A grouped figure is one number: "1,000 lakhs" is a thousand lakhs, so the
+// commas stay inside the run and the match cannot start after one of them.
+const INDIAN_SCALE_NUM = String.raw`(\d(?:[\d,]*\d)?(?:\.\d+)?)`;
+const INDIAN_SCALE_FIGURE_RE = new RegExp(String.raw`(?<![\d.,])${INDIAN_SCALE_NUM}(?:[^\S\r\n]*(?:[-\u2013\u2014]|to)[^\S\r\n]*${INDIAN_SCALE_NUM})?[^\S\r\n]*(lakhs?|lacs?|crores?|crs?)\b`, 'gi');
+/** Value of a scale figure, with any thousands grouping removed. */
+const scaleNumber = (token) => Number(String(token).replace(/,/g, ''));
 // The same word can count people or things instead of money: "we serve 50 lakh
 // users" is a headcount, and reading it as pay invents a salary (#8922). A
 // closed list, and only consulted for a figure with no currency marker.
@@ -1238,15 +1243,18 @@ function isOpenLowerBound(before, after, hi) {
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
 const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on)|salary|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
-// The company's money, not the candidate's: a scale word makes a funding round
-// or a revenue figure read like a salary ("We raised 50 crore in funding" is
-// 500,000,000 that no posting pays). Read in the figure's own sentence, so the
-// salary line above it is untouched.
-const FUNDING_CONTEXT_RE = /\b(?:raised|raises?|raising|funding|funded|fundraise|fundraising|valued|valuation|revenue|revenues|turnover|arr|series\s+[a-e]|investors?|invested|investment|market\s+cap)\b/i;
+// The company's money, not the candidate's: a funding round or a revenue figure
+// with a scale word reads like a salary ("We raised 50 crore in funding" is
+// 500,000,000 that no posting pays). The money has to be named on one side of
+// the figure — the verb in front ("raised", "valued at") or the noun behind
+// ("in funding", "revenue") — so "24 lakhs with annual raises" and "Investment
+// analyst salary: USD 100000" keep their figures (#8922).
+const FUNDING_LEAD_RE = /\b(?:raised|raise|raises|raising|secured|closed|closing|valued|valuation|revenue|revenues|turnover|arr|market\s+cap|funding|funded|invested|investment|series\s+[a-e])\b\s*(?:(?:of|at|is|was|were|in|to|:|=)\s*)?(?:a|an|the)?\s*$/i;
+const FUNDING_TRAIL_RE = /^\s*(?:in\s+funding|in\s+revenue|of\s+funding|funding\b|round\s+of\s+funding|valuation|revenue|turnover|arr\b|market\s+cap|series\s+[a-e]\b)/i;
 function isFundingFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
-  return FUNDING_CONTEXT_RE.test(before) || FUNDING_CONTEXT_RE.test(after);
+  return FUNDING_LEAD_RE.test(before) || FUNDING_TRAIL_RE.test(after);
 }
 function isNonSalaryFigure(text, index, length) {
   const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
@@ -1391,8 +1399,8 @@ export function extractJdComp(jdText) {
     // however much whitespace sits between the marker and the number
     // ("USD          2 lakh").
     if (withCurrency.some((c) => m.index < c.index + c[0].length && c.index < m.index + m[0].length)) continue;
-    if (!Number.isFinite(Number(m[1]))) continue;
-    if (m[2] !== undefined && !Number.isFinite(Number(m[2]))) continue;
+    if (!Number.isFinite(scaleNumber(m[1]))) continue;
+    if (m[2] !== undefined && !Number.isFinite(scaleNumber(m[2]))) continue;
     if (!INDIAN_SCALE[m[3].toLowerCase().replace(/s$/, '')]) continue;
     // Same line only: the sentence after a line break belongs to another figure
     // ("Compensation: 24 lakhs" then "Employees receive health insurance").
@@ -1462,15 +1470,17 @@ export function extractJdComp(jdText) {
   for (const item of leadingItems) consider(item.match, item.token, item.lo, item.hi);
   for (const m of trailing) consider(m, m[4], m[1], m[3]);
   for (const m of scaleOnly) {
-    const lo = Number(m[1]);
-    const hi = m[2] === undefined ? lo : Number(m[2]);
+    const lo = scaleNumber(m[1]);
+    const hi = m[2] === undefined ? lo : scaleNumber(m[2]);
     const scale = INDIAN_SCALE[m[3].toLowerCase().replace(/s$/, '')];
     const { before: ctxBefore, after: ctxAfter } = figureContext(text, m.index, m[0].trimEnd().length);
+    // A company's money is excluded before the cadence is read: "Revenue: 1
+    // crore per month" must add neither an annual figure nor a non-annual one.
+    if (isFundingFigure(text, m.index, m[0].length)) continue;
     if (hasNonAnnualCadence(m)) {
       nonAnnual ??= { raw: m[0].trim() };
       continue;
     }
-    if (isFundingFigure(text, m.index, m[0].length)) continue;
     // A currency named after the scale word outranks the INR default: a
     // posting that says "2 lakh USD" states USD, and reading it as 200,000
     // rupees compared it with a rupee floor it never mentioned (#8922).
