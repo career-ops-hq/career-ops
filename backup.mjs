@@ -228,7 +228,8 @@ function isContactFile(dir, base) {
 }
 
 /**
- * Never copied: secrets, rebuildable caches, lock/temp files, and (unless
+ * Never copied: secrets, rebuildable caches, lock/temp files, a mailbox run's
+ * scratch folder, and (unless
  * `includeContacts`) the files holding other people's contact details.
  */
 export function isExcluded(relPath, { includeContacts = false, skipAgentSettings = false } = {}) {
@@ -245,6 +246,9 @@ export function isExcluded(relPath, { includeContacts = false, skipAgentSettings
   // URLs can embed tokens) and dependency folders are not.
   if (lower.split('/').some((seg) => seg === '.git' || seg === 'node_modules')) return true;
   if (lower === 'data/cache' || lower.startsWith('data/cache/')) return true;
+  // A mailbox run's folder holds email subjects and quotes only until its commit
+  // deletes it (modes/mailbox.md); a backup would keep them.
+  if (/^data\/mailbox\/run-[^/]+(\/|$)/.test(lower)) return true;
   if (skipAgentSettings && isAgentSetting(lower)) return true;
   // Any .vcf is a vCard export from contacts.mjs, which takes a custom path.
   if (!includeContacts && isContactFile(dir, base)) return true;
