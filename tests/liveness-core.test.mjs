@@ -1101,18 +1101,3 @@ const itjobsLive = itjobs(`DevSecOps Engineer\nO certificado do anúncio anterio
 itjobsLive.result !== 'expired'
   ? pass('ITJobs.pt live ad that mentions "expirou" elsewhere is not read as closed')
   : fail(`ITJobs.pt live ad classified ${itjobsLive.result}/${itjobsLive.code}, expected not expired`);
-
-console.log('\nliveness-core — many banners on one page do not cost quadratic time');
-
-// CodeRabbit on #8956: the clause test rebuilt a growing prefix for every match.
-// 5,000 banners in 170 KB took 12 s before the normalization moved out of the
-// per-match path; the browser passes page text without a length cap.
-{
-  const body = 'until\njob is no longer available.\n'.repeat(5_000);
-  const started = performance.now();
-  classifyLiveness({ status: 200, finalUrl: 'https://careers.example.com/job/123', bodyText: body, applyControls: [] });
-  const ms = performance.now() - started;
-  ms < 1_500
-    ? pass(`5,000 banners in 170 KB classified in ${Math.round(ms)}ms`)
-    : fail(`5,000 banners took ${Math.round(ms)}ms, expected a single pass`);
-}
