@@ -98,8 +98,8 @@ function ensureGitignored() {
 }
 
 function oneLine(s) {
-  // markdown-checklist-safe: collapse to a single bullet line
-  return String(s ?? '').replace(/\s*\n\s*/g, ' ').trim();
+  // markdown-checklist-safe: collapse newlines and tabs to a single bullet line
+  return String(s ?? '').replace(/\s*[\r\n\t]+\s*/g, ' ').trim();
 }
 
 // MUST be called with the queue lock held — see add(). Creating the file is
@@ -326,74 +326,162 @@ function list() {
   }
 }
 
-async function resolve() {
+/**
+ * Extract the displayed request text from a parsed checklist item by stripping
+ * any completion result suffix and local timestamp prefix.
+ */
+function extractItemRequest(target) {
+  let req = target.text;
+  if (target.done) {
+    const resultSplit = req.split(/\s*→\s*result:\s*/i);
+    if (resultSplit.length > 1) req = resultSplit[0];
+  }
+  const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*(.*)$/.exec(req);
+  if (stampMatch) req = stampMatch[2];
+  return req;
+}
+
+/**
+ * Shared locked transaction for item-number mutations (`resolve`, `reopen`, `delete`).
+ * Validates the 1-based item number, CLI flags, existence, and `--expect` /
+ * `--expect-exact` guards inside `withPipelineLock`, then atomically rewrites
+ * the queue file.
+ */
+async function mutateItem(cmdName, handler) {
   const n = Number(process.argv[3]);
-  if (!Number.isInteger(n) || n < 1) fail('resolve needs a 1-based item number (see `list`)');
-  // Before the lock and before anything is written: a flag resolve does not
-  // know (a mistyped --expect among them) was skipped, so the item was
-  // resolved with the guard the caller meant to set turned off. A flag with no
-  // value is refused too: a bare --result recorded nothing at exit 0.
-  validateFlags(process.argv.slice(4), ['--expect', '--result', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect', '--result'],
-    requireOperand: true,
-  });
+  if (!Number.isInteger(n) || n < 1) fail(`${cmdName} needs a 1-based item number (see \`list\`)`);
+
   const outcome = await withPipelineLock(PATH, () => {
-    // The item snapshot, line lookup, and rewrite are one transaction. An
-    // add between the old read and write was acknowledged, then overwritten by
-    // this stale snapshot even though add itself correctly held this same lock.
-    // Number inside the critical section too, so the selected item and the
-    // rewritten line always come from one locked view.
-    //
-    // Number against the FULL item list, not the pending subset. `add` only ever
-    // appends, so an item's position is stable for the life of the file and a
-    // batch of resolves read off one `list` stays correct. Numbering against the
-    // pending view instead made each resolve shift every higher number down by
-    // one — silently stamping later results onto the wrong items.
     const items = parseItems();
     const target = items[n - 1];
     if (!target) {
       const pending = items.filter((it) => !it.done).length;
       return { error: `no item #${n} — inbox has ${items.length} item(s), ${pending} pending. Run \`list --all\`.` };
     }
-    // Already-resolved is an error, not a silent re-stamp: it is what a stale
-    // number from an older `list` most often lands on.
-    if (target.done) return { error: `item #${n} is already resolved — refusing to overwrite it:\n  #${n}: ${target.text}` };
-    // Optional caller-side guard: abort unless the target says what the caller
-    // thinks it says. Catches "right command, wrong target" generally.
-    // Every --expect given must hold, and every one must carry a value: a bare
-    // --expect anywhere on the line is a guard the caller meant to set and did
-    // not, so it fails instead of being skipped behind an earlier valid one.
     const expects = optAll('expect');
     if (expects.includes('')) return { error: '--expect needs a substring, e.g. --expect "Dana-Farber"' };
     const missing = expects.find((expect) => !target.text.toLowerCase().includes(expect.toLowerCase()));
     if (missing !== undefined) {
-      return { error: `item #${n} does not contain --expect ${JSON.stringify(missing)} — refusing to resolve:\n  #${n}: ${target.text}` };
+      return { error: `item #${n} does not contain --expect ${JSON.stringify(missing)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
     }
-    const result = oneLine(opt('result'));
+    const exactExpects = optAll('expect-exact');
+    if (exactExpects.includes('')) return { error: '--expect-exact needs the exact expected request text' };
+    const actualRequest = extractItemRequest(target);
+    const mismatch = exactExpects.find((expected) => actualRequest !== expected);
+    if (mismatch !== undefined) {
+      return { error: `item #${n} does not match --expect-exact ${JSON.stringify(mismatch)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
+    }
+
     const lines = readFileSync(PATH, 'utf8').split('\n');
+    const result = handler({ n, target, lines });
+    if (result?.error) return result;
+
+    // Replace, don't rewrite in place. The lock serialises writers, but `list`
+    // and anything reading the file by hand do not take it, and writeFileSync
+    // truncates before it writes: a reader in that window, or a crash inside
+    // it, sees a queue with items missing. writeQueue uses a same-directory temp
+    // file renamed over the real path, keeping file permissions.
+    writeQueue(lines);
+    return { target, ...result };
+  }, { timeoutMs: 30_000 });
+
+  if (outcome.error) fail(outcome.error);
+  return { n, ...outcome };
+}
+
+async function resolve() {
+  if (process.argv[3] === '--help' || process.argv[3] === '-h') {
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--result', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact', '--result'],
+      requireOperand: true,
+    });
+    return;
+  }
+  const n = Number(process.argv[3]);
+  if (!Number.isInteger(n) || n < 1) fail('resolve needs a 1-based item number (see `list`)');
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--result', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact', '--result'],
+    requireOperand: true,
+  });
+  const outcome = await mutateItem('resolve', ({ n: num, target, lines }) => {
+    if (target.done) return { error: `item #${num} is already resolved — refusing to overwrite it:\n  #${num}: ${target.text}` };
+    const result = oneLine(opt('result'));
     // The line's CR belongs after the result, not before it.
     const cr = lines[target.line].endsWith('\r') ? '\r' : '';
     let updated = lines[target.line].replace(/\r$/, '').replace('[ ]', '[x]');
     if (result && !/→ result:/.test(updated)) updated += ` → result: ${result}`;
     lines[target.line] = updated + cr;
-    // Replace, don't rewrite in place. The lock serialises writers, but `list`
-    // and anything reading the file by hand do not take it, and writeFileSync
-    // truncates before it writes: a reader in that window, or a crash inside
-    // it, sees a queue with items missing. A same-directory temp file renamed
-    // over the original is the repo's existing helper for exactly this.
-    //
-    // A rename replaces the directory entry it is given and installs a new
-    // file, so two things the in-place write got for free have to be asked
-    // for: write THROUGH a symlinked inbox (rename over the link would swap it
-    // for a regular file and leave its target stale), and keep the queue's
-    // permissions (a 0600 inbox must not come back 0644 under the umask).
-    writeQueue(lines);
-    return { target };
+    return {};
+  });
+  if (outcome) process.stdout.write(`Resolved #${outcome.n}: ${outcome.target.text}\n`);
+}
+
+async function reopen() {
+  if (process.argv[3] === '--help' || process.argv[3] === '-h') {
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact'],
+      requireOperand: true,
+    });
+    return;
+  }
+  const n = Number(process.argv[3]);
+  if (!Number.isInteger(n) || n < 1) fail('reopen needs a 1-based item number (see `list`)');
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact'],
+    requireOperand: true,
+  });
+  const outcome = await mutateItem('reopen', ({ n: num, target, lines }) => {
+    if (!target.done) return { error: `item #${num} is already pending:\n  #${num}: ${target.text}` };
+    const cr = lines[target.line].endsWith('\r') ? '\r' : '';
+    const body = lines[target.line]
+      .replace(/\r$/, '')
+      .replace(/^(\s*-\s*)\[[xX]\]\s*/, '$1[ ] ')
+      .replace(/\s*→\s*result:.*$/i, '');
+    lines[target.line] = body + cr;
+    return {};
+  });
+  if (outcome) process.stdout.write(`Reopened #${outcome.n}: ${outcome.target.text}\n`);
+}
+
+async function remove() {
+  if (process.argv[3] === '--help' || process.argv[3] === '-h') {
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact'],
+      requireOperand: true,
+    });
+    return;
+  }
+  const n = Number(process.argv[3]);
+  if (!Number.isInteger(n) || n < 1) fail('delete needs a 1-based item number (see `list`)');
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact'],
+    requireOperand: true,
+  });
+  const outcome = await mutateItem('delete', ({ target, lines }) => {
+    lines.splice(target.line, 1);
+    return {};
+  });
+  if (outcome) process.stdout.write(`Deleted #${outcome.n}: ${outcome.target.text}\n`);
+}
+
+async function clearResolved() {
+  validateFlags(process.argv.slice(3), ['--help', '-h'], USAGE);
+  const outcome = await withPipelineLock(PATH, () => {
+    if (!existsSync(PATH)) return { cleared: 0 };
+    const lines = readFileSync(PATH, 'utf8').split('\n');
+    const kept = [];
+    let cleared = 0;
+    for (const line of lines) {
+      if (/^- \[([xX])\]\s*/.test(line.trim())) {
+        cleared++;
+      } else {
+        kept.push(line);
+      }
+    }
+    if (cleared > 0) writeQueue(kept);
+    return { cleared };
   }, { timeoutMs: 30_000 });
-  // Fail only after withPipelineLock has released. process.exit() inside the
-  // callback would bypass the lock's finally block and strand the directory.
-  if (outcome.error) fail(outcome.error);
-  process.stdout.write(`Resolved #${n}: ${outcome.target.text}\n`);
+  process.stdout.write(`Cleared ${outcome.cleared} resolved item(s).\n`);
 }
 
 function fail(msg) {
@@ -405,11 +493,15 @@ const USAGE =
   'Usage:\n' +
   '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
-  '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--result "..."]\n' +
+  '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--expect-exact "exact request"] [--result "..."]\n' +
+  '  node agent-inbox.mjs reopen <n> [--expect "substring"] [--expect-exact "exact request"]\n' +
+  '  node agent-inbox.mjs delete <n> [--expect "substring"] [--expect-exact "exact request"]\n' +
+  '  node agent-inbox.mjs clear-resolved\n' +
   '\n' +
   'Numbers are stable file positions: `list` shows gaps once items are\n' +
   'resolved, and a batch of resolves read off one `list` stays correct.\n' +
   '--expect aborts unless the target item contains that substring.\n' +
+  '--expect-exact aborts unless the target item request matches exactly.\n' +
   '--supersede resolves pending items whose request starts with the prefix,\n' +
   'then queues the new one (for a job that re-queues the same alert).\n';
 
@@ -417,6 +509,9 @@ const cmd = process.argv[2];
 if (cmd === 'add') await add();
 else if (cmd === 'list') list();
 else if (cmd === 'resolve') await resolve();
+else if (cmd === 'reopen') await reopen();
+else if (cmd === 'delete') await remove();
+else if (cmd === 'clear-resolved') await clearResolved();
 else if (cmd === undefined || cmd === '--help' || cmd === '-h') process.stdout.write(USAGE);
 else {
   // A word that is not a subcommand (`ad` for `add`) queued nothing, so it must
