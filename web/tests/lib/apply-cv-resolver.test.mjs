@@ -28,7 +28,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -443,12 +443,39 @@ test('locateTailoredPdf: another report\'s folded file does not hide this report
   });
 });
 
-test('resolveTailoredCv keeps case-distinct filenames until the newest-first pick', async () => {
+test('resolveTailoredCv keeps case-distinct filenames until the newest-first pick', async (t) => {
+  // Same date, same name but for case: only the filenames' case tells them
+  // apart, so a lowercase-keyed map would silently drop one of the two.
   await withFixture([
     ['CV-acme-corp-cv-jane-doe-2026-12-02.pdf', 0],
-    ['cv-acme-corp-cv-jane-doe-2026-12-01.pdf', -60_000],
+    ['cv-acme-corp-cv-jane-doe-2026-12-02.pdf', -60_000],
   ], async (outputDir) => {
-    // Both match on a case-sensitive filesystem; the newer one must win.
+    const both = readdirSync(outputDir).filter((f) => /^cv-acme-corp-cv-jane-doe-2026-12-02\.pdf$/i.test(f));
+    if (both.length < 2) {
+      t.skip('this filesystem cannot hold two names differing only by case');
+      return;
+    }
     assert.equal(await resolveTailoredCv('Acme Corp'), join(outputDir, 'CV-acme-corp-cv-jane-doe-2026-12-02.pdf'));
+  });
+});
+
+test('locateTailoredPdf: the styled-file filter runs before the folded preference', async () => {
+  await withFixture([
+    ['cv-orsted-jane-doe.ats.pdf', 0],
+    ['cv-rsted-jane-doe.pdf', -60_000],
+  ], async (outputDir) => {
+    // The folded name is only the ATS copy, which styledCvNames hides. The route
+    // must serve the usable legacy-named styled CV rather than 404.
+    const result = await locateTailoredPdf({ n: '', company: 'Ørsted', application: '', kind: 'cv' });
+    assert.deepEqual(result, { file: join(outputDir, 'cv-rsted-jane-doe.pdf') });
+  });
+});
+
+test('resolveTailoredCv: a directory named like the folded slug does not hide the legacy file', async () => {
+  await withFixture([['cv-caf-jane.pdf', -60_000]], async (outputDir) => {
+    mkdirSync(join(outputDir, 'cv-cafe-jane.pdf'));
+    // A directory is not a CV. Dropping it before the folded preference keeps
+    // the real legacy-named file reachable.
+    assert.equal(await resolveTailoredCv('Café'), join(outputDir, 'cv-caf-jane.pdf'));
   });
 });

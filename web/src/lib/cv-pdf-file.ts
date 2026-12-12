@@ -62,11 +62,12 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
     // names are kept, so case-distinct files both reach the newest-first pick.
     const apps = readApplications();
     const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
+    const reportNumbers = reportNumbersForCompany(company, apps);
     const companyEligible = listed.filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, {
       otherKeys,
-      reportNumbers: reportNumbersForCompany(company, apps),
+      reportNumbers,
     }));
-    const eligible = companyEligible
+    const eligible = styledCvNames(companyEligible
       // A report with no indexed CV must not be served another report's
       // numbered CV for the same company (report 81 was shown 080-acme-cv-...).
       .filter((f) => !namesOtherReport(f.toLowerCase(), n))
@@ -74,14 +75,14 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
       // it, but not a symlink PLACED in output/ that resolves elsewhere: that
       // one stats as a regular file and would be served. The realpath check is
       // the same one the indexed path above applies.
-      .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
+      .filter((f) => isRegularContainedFile(path.join(dir, f), dir)));
     files = preferFoldedSlug(matchesTailoredCv, eligible, keys[0]);
   } catch {
     return { status: 404, message: TAILORED_CV_MISSING };
   }
   if (!files.length) return { status: 404, message: TAILORED_CV_MISSING };
 
-  const sorted = sortNewestFirst(dir, styledCvNames(files));
+  const sorted = sortNewestFirst(dir, files);
   if (!sorted.length) return { status: 404, message: TAILORED_CV_MISSING };
   return { file: path.join(dir, sorted[0]) };
 }

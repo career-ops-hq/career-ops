@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
-import { careerOpsRoot, findApplication, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
+import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
@@ -57,10 +57,14 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
   // names are kept, so case-distinct files both reach the newest-first pick.
   const apps = readApplications();
   const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
-  const companyEligible = files.filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, {
-    otherKeys,
-    reportNumbers: reportNumbersForCompany(c, apps),
-  }));
+  // Computed once, not per file: the helper scans every tracker row and folds
+  // each company name.
+  const reportNumbers = reportNumbersForCompany(c, apps);
+  const companyEligible = files
+    .filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, { otherKeys, reportNumbers }))
+    // A directory or a symlink placed in output/ is not a CV. Dropped before the
+    // preference, so it cannot hide the usable file beside it.
+    .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
   const matches = preferFoldedSlug(matchesTailoredCv, styledCvNames(companyEligible), keys[0]);
   if (!matches.length) return null;
   const sorted = sortNewestFirst(dir, matches);
