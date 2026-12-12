@@ -47,6 +47,8 @@ test('the render says the profile was never read, and which sheet it used', asyn
   assert.equal(declared.warnings.length, 1);
   assert.match(declared.warnings[0], /page_format in your profile was not read/);
   assert.match(declared.warnings[0], /the a4 the agent declared/);
+  // The path the reader tried is named, so a broken install is locatable.
+  assert.ok(declared.warnings[0].includes(MISSING_CORE), 'the warning names the core path it tried');
 
   const fallback = await resolveRenderPageFormat(MISSING_CORE, {
     setting: null,

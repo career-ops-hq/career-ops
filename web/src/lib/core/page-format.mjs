@@ -152,8 +152,11 @@ export async function resolveRenderPageFormat(coreRoot, { setting = null, declar
   // the one being ignored. Say that rather than let a null look like "nothing
   // set".
   if (coreUnavailable) {
+    // Name the path the reader tried, as the `auto` warning above does: it is
+    // the one thing a user can act on when the install is the problem.
+    const where = coreRoot ? ` from ${String(coreRoot).slice(0, 120)}` : "";
     warnings.push(
-      `The core module could not be loaded, so page_format in your profile was not read; this renders ${declared && PAGE_FORMATS.has(declared) ? `the ${declared} the agent declared` : `the ${DEFAULT_PAGE_FORMAT} default`}.`,
+      `The core module could not be loaded${where}, so page_format in your profile was not read; this renders ${declared && PAGE_FORMATS.has(declared) ? `the ${declared} the agent declared` : `the ${DEFAULT_PAGE_FORMAT} default`}.`,
     );
   }
   if (declared && PAGE_FORMATS.has(declared)) return { format: declared, warnings };
