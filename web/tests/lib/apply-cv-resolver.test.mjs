@@ -396,3 +396,25 @@ test('resolveTailoredCv: the folded slug wins across all candidate files, and th
     assert.equal(await resolveTailoredCv('Ørsted'), join(outputDir, '007-rsted-cv-dana-quinn-2026-12-01.pdf'));
   });
 });
+
+test('resolveTailoredCv: a legacy slug only claims a report this company actually has (Zoë vs Zo)', async () => {
+  // "zo" is both Zoë's pre-fold slug and Zo's own name, and Zo is not in the
+  // tracker here. The report number in the filename is the tie-break: report 24
+  // is not Zoë's, so 024-zo-cv-... is not served for Zoë.
+  await withFixture([
+    ['024-zo-cv-jane-smith-2026-11-07.pdf', 0],
+    ['025-zo-cv-jane-smith-2026-11-08.pdf', -60_000],
+  ], async (outputDir) => {
+    const root = dirname(outputDir);
+    mkdirSync(join(root, 'data'), { recursive: true });
+    mkdirSync(join(root, 'reports'), { recursive: true });
+    writeFileSync(join(root, 'reports', '025-zo-2026-11-08.md'), '# Zoë analyst\n');
+    writeFileSync(join(root, 'data', 'applications.md'), [
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|---|',
+      '| 41 | 2026-11-08 | Zoë | Analyst | 4.0/5 | Evaluated | | [025](../reports/025-zo-2026-11-08.md) | |',
+    ].join('\n'));
+
+    assert.equal(await resolveTailoredCv('Zoë'), join(outputDir, '025-zo-cv-jane-smith-2026-11-08.pdf'));
+  });
+});
