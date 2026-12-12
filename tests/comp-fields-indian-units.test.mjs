@@ -141,3 +141,20 @@ test('a dollar figure before lakh keeps its dollars', () => {
   const code = parseCompText('USD 18-24 lakh');
   assert.deepEqual([code.min, code.max, code.currency], [1800000, 2400000, 'USD']);
 });
+
+// santifer on #8957: the annual period belongs to the band that says LPA, not to
+// every band on the line. "₹50,000 - ₹70,000 per month (6-8.4 LPA)" is a monthly
+// band annualised to 600000-840000 beside an LPA band of the same figures; it
+// used to read as 50000-840000.
+test('the annual period applies only to the band that states it', () => {
+  const parsed = parseCompText('₹50,000 - ₹70,000 per month (6-8.4 LPA)');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period, parsed.bands], [600000, 840000, 'INR', 'year', 2]);
+});
+
+// santifer on #8957, optional: a label names the currency for the whole line, so
+// the figures carry it even though it sits outside the range.
+test('a currency named in the label reaches the figures', () => {
+  assert.equal(expandIndianUnits('Salary ($): 18-24 lakh'), 'Salary ($): $1800000 - $2400000 per year');
+  const parsed = parseCompText('Salary ($): 18-24 lakh');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'USD', 'year']);
+});
