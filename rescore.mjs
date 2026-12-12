@@ -19,7 +19,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { fxRate, readProfileTarget } from './lib/comp-fields.mjs';
 import { clearsFloor } from './lib/pay-record.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { readScoringRules, readScoringWeights } from './lib/scoring-profile.mjs';
 
 // features.json is USER-layer derived data (data/*): resolve at the DATA root
@@ -257,10 +257,10 @@ function main() {
   const asJson = args.includes('--json');
   const topRaw = flagValue(args, '--top');
   let topN = null;
-  if (topRaw !== undefined) {
+  if (hasFlag(args, '--top')) {
     topN = Number(topRaw);
-    if (!Number.isInteger(topN) || topN <= 0) {
-      console.error(`--top value "${topRaw}" is not a valid positive integer`);
+    if (topRaw === undefined || !Number.isInteger(topN) || topN <= 0) {
+      console.error(`--top value "${topRaw ?? ''}" is not a valid positive integer`);
       process.exit(1);
     }
   }

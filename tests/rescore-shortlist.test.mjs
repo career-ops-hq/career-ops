@@ -267,7 +267,7 @@ test('rescore --top reads both "--top N" and "--top=N"', () => {
 test('rescore --top rejects zero, negative, and non-numeric limits', () => {
   withDataRoot((dataRoot) => {
     assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
-    for (const args of [['--top=-1'], ['--top', '0'], ['--top=abc']]) {
+    for (const args of [['--top=-1'], ['--top', '0'], ['--top=abc'], ['--top']]) {
       const r = run(dataRoot, 'rescore.mjs', ['--json', ...args]);
       assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}`);
       assert.match(r.stderr, /--top/);
