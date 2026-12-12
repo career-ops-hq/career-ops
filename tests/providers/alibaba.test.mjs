@@ -109,17 +109,6 @@ try {
     fail(`parseAlibabaResponse() job[1] = ${JSON.stringify(j2)}`);
   }
 
-  // The joined description is cut at 4,000 characters.
-  const longJob = parseAlibabaResponse({
-    success: true,
-    content: { totalCount: 1, datas: [{ id: 100000000001, name: '长描述岗位', description: '职'.repeat(5000), requirement: '要求' }] },
-  }, '阿里巴巴').jobs[0];
-  if (longJob?.description?.length === 4000 && longJob.description.startsWith('职')) {
-    pass('parseAlibabaResponse() cuts the description at 4000 characters');
-  } else {
-    fail(`parseAlibabaResponse() long description length = ${longJob?.description?.length}`);
-  }
-
   const empty = parseAlibabaResponse({ success: true, content: { totalCount: 0, datas: null } }, '阿里巴巴');
   if (empty.jobs.length === 0 && empty.total === 0) {
     pass('parseAlibabaResponse() handles a missing datas array');

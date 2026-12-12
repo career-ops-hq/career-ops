@@ -113,17 +113,6 @@ try {
     fail(`parseFeishuJobsResponse() description = ${JSON.stringify(j1 && j1.description)}`);
   }
 
-  // The joined description is cut at 4,000 characters.
-  const longJob = parseFeishuJobsResponse({
-    code: 0,
-    data: { count: 1, job_post_list: [{ id: '9', title: '长描述岗位', description: '职'.repeat(5000), requirement: '要求' }] },
-  }, 'Example Labs', 'https://example-labs.jobs.feishu.cn').jobs[0];
-  if (longJob?.description?.length === 4000 && longJob.description.startsWith('职')) {
-    pass('parseFeishuJobsResponse() cuts the description at 4000 characters');
-  } else {
-    fail(`parseFeishuJobsResponse() long description length = ${longJob?.description?.length}`);
-  }
-
   if (j1 && j1.postedAt === 1785762382342) {
     pass('parseFeishuJobsResponse() reads publish_time as postedAt');
   } else {

@@ -203,16 +203,15 @@ function stripMarkup(content) {
  *
  * Exported for tests.
  *
+ * The whole text is returned: the description filters (content_filter,
+ * visa_filter, country eligibility) read the end of a JD too, where visa and
+ * location wording usually sits. The HTTP body cap in _http.mjs bounds the
+ * input size.
+ *
  * @param {unknown} content
- * @param {{cap?: number}} [options] - `cap`: maximum length of the result.
- *   No limit by default: the description filters (content_filter,
- *   visa_filter, country eligibility) read the end of a JD too, where visa
- *   and location wording usually sits. Scan history keeps only a fingerprint
- *   of the text; the HTTP cache stores the raw response body, before any
- *   conversion.
  * @returns {string}
  */
-export function htmlToText(content, { cap = Infinity } = {}) {
+export function htmlToText(content) {
   if (typeof content !== 'string' || !content) return '';
   // Strip literal markup before decoding: quote entities inside a quoted
   // attribute are data, and decoding them first would turn them into false
@@ -225,8 +224,7 @@ export function htmlToText(content, { cap = Infinity } = {}) {
   return stripMarkup(decodedTwice)
     .replace(/<(?=\/?[a-z!?])/gi, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, cap);
+    .trim();
 }
 
 /**

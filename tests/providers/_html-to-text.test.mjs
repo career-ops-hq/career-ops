@@ -148,24 +148,6 @@ try {
     fail(`collapse = ${JSON.stringify(htmlToText('<p>a</p>\t\n <p>b</p>'))}`);
   }
 
-  const longBody = `<p>${'word '.repeat(1200)}</p>`;
-  // No limit by default: the description filters read the end of a JD too.
-  const uncapped = htmlToText(longBody);
-  if (uncapped.length === 'word '.repeat(1200).trim().length) {
-    pass('htmlToText() returns the whole text by default');
-  } else {
-    fail(`default: length=${uncapped.length}`);
-  }
-
-  // The cap slices after trim+collapse, so the cut can land mid-pattern —
-  // assert only the budget, not the tail.
-  const capped = htmlToText(longBody, { cap: 100 });
-  if (capped.length === 100 && capped.startsWith('word')) {
-    pass('htmlToText(content, { cap }) cuts the output at cap characters');
-  } else {
-    fail(`cap 100: length=${capped.length}, tail=${JSON.stringify(capped.slice(-10))}`);
-  }
-
   // Linear-time guard: text with many `<` openers and no closing `>` must not
   // backtrack quadratically (10k openers took ~7 s before the tag body class
   // excluded `<`). The bound is generous; the linear form takes a few ms.
@@ -211,7 +193,7 @@ try {
     ['<script> openers and one </style>', `${'<script>'.repeat(40000)}</style>`],
   ]) {
     const started = performance.now();
-    htmlToText(input, { cap: Infinity });
+    htmlToText(input);
     const ms = performance.now() - started;
     if (ms < 500) pass(`htmlToText() stays linear on ${label} with no closer of their kind (${Math.round(ms)} ms)`);
     else fail(`htmlToText() took ${Math.round(ms)} ms on ${label}, expected < 500`);
@@ -231,7 +213,7 @@ try {
     ['<script>İ</script>Body', 'Body'],
     ['<p>İstanbul</p><style>x</style>After', 'İstanbul After'],
   ]) {
-    const out = htmlToText(input, { cap: Infinity });
+    const out = htmlToText(input);
     if (out === expected) pass(`htmlToText() strips script/style blocks as before: ${JSON.stringify(input)}`);
     else fail(`script/style block ${JSON.stringify(input)} = ${JSON.stringify(out)}, expected ${JSON.stringify(expected)}`);
   }

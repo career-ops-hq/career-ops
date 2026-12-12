@@ -92,16 +92,6 @@ try {
     fail(`parseMeituanResponse() description = ${JSON.stringify(j1 && j1.description)}`);
   }
 
-  // The joined description is cut at 4,000 characters.
-  const longJob = parseMeituanResponse({
-    data: { page: { pageNo: 1, pageSize: 100, totalCount: 1 }, list: [{ jobUnionId: 'long-1', name: '长描述岗位', jobDuty: '职'.repeat(5000), jobRequirement: '要求' }] },
-  }, '美团').jobs[0];
-  if (longJob?.description?.length === 4000 && longJob.description.startsWith('职')) {
-    pass('parseMeituanResponse() cuts the description at 4000 characters');
-  } else {
-    fail(`parseMeituanResponse() long description length = ${longJob?.description?.length}`);
-  }
-
   if (j1 && j1.postedAt === 1751500800000) {
     pass('parseMeituanResponse() passes epoch-ms refreshTime through');
   } else {
