@@ -760,9 +760,12 @@ export function classifyReply(cand) {
   //    successful" in an interview invite is about the call, not the application.
   const rejectionKeywords = [
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
-    'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer',
-    'not be sending you an offer', 'not be sending an offer', 'not be extending an offer', 'cannot extend an offer', 'unable to extend an offer'
+    'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
   ];
+  // An offer that will not come: a negation, up to three words, then send,
+  // extend or make (you) an offer. "We will not be extending you an offer
+  // letter" still contains 'offer letter', so it has to be caught here.
+  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+\w+){0,3}?\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -804,11 +807,13 @@ export function classifyReply(cand) {
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
   const hasRejectionKeywords = check(rejectionKeywords);
+  const negatedOfferMatch = textLower.match(negatedOffer);
+  if (negatedOfferMatch) evidence.push(negatedOfferMatch[0]);
   const rejectionPhrases = classifyEmail(`${subject} ${body}`);
   const hasRejectionPhrases = rejectionPhrases.phraseStrength === 'strong'
     && rejectionPhrases.classification === 'rejection';
   if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
-  const isRejected = signal === 'rejection' || hasRejectionKeywords || hasRejectionPhrases;
+  const isRejected = signal === 'rejection' || hasRejectionKeywords || Boolean(negatedOfferMatch) || hasRejectionPhrases;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
     return {

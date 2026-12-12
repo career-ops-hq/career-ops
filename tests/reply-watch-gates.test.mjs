@@ -29,12 +29,12 @@ function run(ws, input = '') {
     input,
     encoding: 'utf-8',
     timeout: 30000,
-    // Pin every path an accepted update touches, the sync's database included,
-    // so an exported override never points a run at real data.
+    // Drop every inherited CAREER_OPS_* override (a lock, an activity folder,
+    // a database) and pin the workspace paths, so a run never touches real
+    // data and behaves the same on every machine.
     env: {
-      ...process.env,
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_'))),
       CAREER_OPS_ROOT: ws.tmp,
-      CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_TRACKER: ws.tracker,
       CAREER_OPS_TRACKER_DB: join(ws.tmp, 'data', 'applications.db'),
     },

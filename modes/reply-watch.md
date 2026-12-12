@@ -43,8 +43,8 @@ The script will analyze candidate replies and output a structured digest:
 ```text
 Today: 3 application updates need review
 
-1. 杭州赢云贸易有限公司 — PY01_python开发工程师
-   From: "recruiter@wingyun.com"  Subject: "恭喜简历通过，杭州赢云贸易有限公司邀您面试"
+1. 示例科技有限公司 — PY01_python开发工程师
+   From: "recruiter@example.com"  Subject: "恭喜简历通过，示例科技有限公司邀您面试"
    Type: Interview
    Signal: resume passed + AI WeChat mini-program interview
    Evidence: 简历通过; 邀您面试; AI微信小程序面试
