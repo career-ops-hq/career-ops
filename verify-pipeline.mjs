@@ -49,7 +49,7 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { parseMachineSummaryBlock } from './lib/machine-summary-section.mjs';
 
 const USAGE = `Usage: node verify-pipeline.mjs [--no-hints]
 
@@ -429,11 +429,8 @@ const normalizeKey = normalizeTextKey;
 // skipped rather than grouped by company alone, which would false-positive
 // on two different roles at the same company.
 function extractRole(reportContent) {
-  const fence = machineSummarySection(reportContent).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (fence) {
-    const m = fence[1].match(/^role:\s*["']?(.+?)["']?\s*$/m);
-    if (m && m[1].trim()) return m[1].trim();
-  }
+  const role = parseMachineSummaryBlock(reportContent)?.summary?.role;
+  if (typeof role === 'string' && role.trim()) return role.trim();
   const title = reportContent.split('\n').find(l => l.startsWith('# '));
   if (title) {
     const parts = title.split(/[—–]/);
