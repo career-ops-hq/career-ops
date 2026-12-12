@@ -36,8 +36,21 @@ const CASES = [
   ['十年以上经验', 'stated', 10, null, true, '10+'],
   ['任职要求：五年以上经验', 'stated', 5, null, true, '5+'],
   ['团队希望候选人拥有10年经验', 'stated', 10, null, true, '10+'],
+  // A request verb or a candidate word hands the years to the candidate.
+  ['集团要求候选人拥有5年以上工作经验', 'stated', 5, null, true, '5+'],
+  ['公司要求应聘人员具备5年以上工作经验', 'stated', 5, null, true, '5+'],
+  ['我们希望你拥有3年以上产品经验', 'stated', 3, null, true, '3+'],
+  ['具有5年以上经验的候选人优先考虑', 'preferred-only', null, null, false, 'pref 5+'],
+  // A team named as a skill is not the subject of the holding verb.
+  ['任职要求：具有团队管理经验且拥有5年以上工作经验', 'stated', 5, null, true, '5+'],
+  ['具备团队管理经验，拥有5年以上工作经验', 'stated', 5, null, true, '5+'],
+  // A head noun that is a role, not the company.
+  ['拥有5年以上经验的公司财务人员', 'stated', 5, null, true, '5+'],
   ['合同管理5年以上工作经验', 'stated', 5, null, true, '5+'],
   ['十五年以上从业经验', 'stated', 15, null, true, '15+'],
+  // No size cap: a figure above 20 is read whole, whose it is decides.
+  ['需要25年以上工作经验', 'stated', 25, null, true, '25+'],
+  ['二十五年以上从业经验', 'stated', 25, null, true, '25+'],
   ['两年以上工作经验', 'stated', 2, null, true, '2+'],
   ['2.5年以上工作经验', 'stated', 2.5, null, true, '2.5+'],
   ['5年后端开发经验', 'stated', 5, null, true, '5+'],
@@ -55,8 +68,8 @@ const CASES = [
   ['有3年以上工作经验者优先', 'preferred-only', null, null, false, 'pref 3+'],
   ['有3年以上工作经验的，优先考虑', 'preferred-only', null, null, false, 'pref 3+'],
   ['加分项：5年以上大厂经验', 'preferred-only', null, null, false, 'pref 5+'],
-  // Years instead of a degree bind only candidates without it
-  ['本科学历或5年以上工作经验', 'none', null, null, false, 'none stated'],
+  // Years instead of a degree bind only candidates without it: shown, never a gate
+  ['本科学历或5年以上工作经验', 'substitute-only', null, null, false, 'degree or 5+'],
   ['本科及以上学历，5年以上工作经验', 'stated', 5, null, true, '5+'],
   // Degree-conditional bars: the lowest gates
   ['本科5年以上工作经验，硕士3年以上', 'stated', 3, null, true, '3/5+ by degree'],
@@ -89,6 +102,15 @@ const NOT_A_BAR = [
   '我们团队拥有10年行业经验',             // the team's experience
   '团队成员平均8年经验',
   '团队拥有10年以上行业经验',
+  '公司成立30年，拥有丰富的行业经验',
+  '我们团队拥有25年行业经验',
+  '公司深耕行业25年以上，经验丰富',
+  '公司深耕行业10年以上，经验丰富',           // the same at any size
+  '这是一家拥有25年行业经验的企业。',      // the years describe the company
+  '这是一家拥有15年行业经验的企业。',
+  '我们是一家拥有10年以上经验的公司',
+  '我们邀请拥有25年行业经验的专家为你提供指导。', // the expert's years
+  '我们邀请拥有10年行业经验的导师带教',
   '5年内有相关经验',                      // a time window
   '近3年有互联网行业经验',
   '过去五年的项目经验',
