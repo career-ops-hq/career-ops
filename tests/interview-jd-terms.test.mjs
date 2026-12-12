@@ -268,3 +268,16 @@ test('--self-test passes without any user files', () => {
   const out = execFileSync(process.execPath, [SCRIPT, '--self-test'], { encoding: 'utf-8', timeout: 20000 });
   assert.doesNotMatch(out, /FAIL/);
 });
+
+test('terms keep accented and non-Latin letters inside the word', () => {
+  const de = termsOf('Zuverlässigkeit und Prüfung von Datenbanken.');
+  assert.ok(de.has('zuverlässigkeit') && de.has('prüfung'), 'German words stay whole');
+  assert.ok(!de.has('zuverl') && !de.has('ssigkeit') && !de.has('fung'), 'no fragments at the umlaut');
+  const fr = termsOf('Développeur Python confirmé.');
+  assert.ok(fr.has('développeur') && fr.has('développeur python') && fr.has('confirmé'));
+  assert.ok(!fr.has('veloppeur'));
+  const ru = termsOf('Разработчик Python в команду.');
+  assert.ok(ru.has('разработчик') && ru.has('разработчик python'), 'Cyrillic words are read, not dropped');
+  const tech = termsOf('C++ and C# on node.js.');
+  assert.ok(tech.has('c++') && tech.has('c#') && tech.has('node.js'), 'symbol-bearing terms are unchanged');
+});

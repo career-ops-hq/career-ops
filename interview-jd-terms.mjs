@@ -101,9 +101,11 @@ const BOILERPLATE = new Set((
   'perks paid pto'
 ).split(/\s+/));
 
+// Letters in any script, so "zuverlässigkeit" or "développeur" stays one word
+// instead of splitting at the accent into "zuverl" and "ssigkeit".
 function tokenize(sentence) {
   const out = [];
-  for (const raw of sentence.match(/[a-z0-9][a-z0-9+#.-]*[a-z0-9+#]|[a-z0-9]/g) || []) {
+  for (const raw of sentence.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}+#.-]*[\p{L}\p{M}\p{N}+#]|[\p{L}\p{N}]/gu) || []) {
     const t = raw.replace(/^[.-]+|[.-]+$/g, '');
     if (t) out.push(t);
   }
