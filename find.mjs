@@ -28,7 +28,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { resolveColumns, parseTrackerRow, parseMarkdownLinks } from './tracker-parse.mjs';
-import { resolvePdfIndexPathFor, resolveWorkspaceRootFor, pathIsInside, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { resolvePdfIndexPathFor, resolveWorkspaceRootFor, pathIsInside, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -237,6 +237,8 @@ function main() {
   // Root-based, so a symlinked tracker file still finds the manifest beside the
   // link instead of one beside its target (#5374).
   const manifestPath = resolvePdfIndexPathFor(DATA_ROOT);
+  // An older manifest beside the link's target would otherwise be a silent gap.
+  warnStaleLinkedPdfIndex(DATA_ROOT);
   const pdfIndex = existsSync(manifestPath)
     ? parsePdfIndex(readFileSync(manifestPath, 'utf-8'))
     : new Map();
