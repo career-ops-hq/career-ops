@@ -20,14 +20,15 @@ function laneOverride(name) {
   return value ? path.resolve(resolveCodeRoot(process.cwd(), process.env), value) : null;
 }
 
-// Only a missing current inbox falls back to the legacy one: an unreadable
-// data/ is an error to report, not a reason to read another file.
+// Only a missing current inbox (ENOENT, or ENOTDIR when data is a file) falls
+// back to the legacy one: an unreadable data/ is an error to report, not a
+// reason to read another file.
 function isMissing(file) {
   try {
     fs.statSync(file);
     return false;
   } catch (error) {
-    if (error.code === "ENOENT") return true;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return true;
     throw error;
   }
 }

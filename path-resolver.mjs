@@ -331,14 +331,15 @@ export function defaultPipelinePath(rootDir) {
   return isMissing(current) && existsSync(legacy) ? legacy : current;
 }
 
-// Only a missing current inbox falls back to the legacy one: an unreadable
-// data/ is an error to report, not a reason to read another file.
+// Only a missing current inbox (ENOENT, or ENOTDIR when data is a file) falls
+// back to the legacy one: an unreadable data/ is an error to report, not a
+// reason to read another file.
 function isMissing(file) {
   try {
     statSync(file);
     return false;
   } catch (err) {
-    if (err.code === 'ENOENT') return true;
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return true;
     throw err;
   }
 }
