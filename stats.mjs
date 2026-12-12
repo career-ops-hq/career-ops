@@ -64,7 +64,10 @@ function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'stats f
   }
   let fd;
   try {
-    fd = openSync(filePath, fsConstants.O_RDONLY);
+    // O_NONBLOCK so a FIFO swapped in for a source cannot hang the open: without
+    // it, opening a FIFO for reading waits for a writer and stats never returns.
+    // The fstat below then refuses it, since it is not a regular file.
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
   } catch (err) {
     if (err?.code === 'ENOENT') return null;
     throw err;
@@ -871,6 +874,12 @@ if (isMainModule(import.meta.url)) {
   // request for the usage block. Everything else is validateFlags' job
   // (lib/cli-flags.mjs), which rejects an unrecognized flag before --help so
   // `--help --bogus` still errors.
+  //
+  // It is the same filter shape validateFlags uses for unknown flags
+  // (lib/cli-flags.mjs:142) minus its consumed-operand bookkeeping, and that
+  // part is why it cannot just be that line: this filter has to stay ahead of
+  // validateFlags to make `--help extra` a usage error, and stats has no
+  // value-taking flags, so there is no operand index to skip.
   const unexpectedPositionals = args.filter((a) => typeof a === 'string' && !a.startsWith('-'));
   if (unexpectedPositionals.length > 0) {
     console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}\n${USAGE}`);
