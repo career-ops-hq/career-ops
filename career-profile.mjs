@@ -17,6 +17,8 @@ import { validateProfile, loadValidatedProfile } from './lib/career-profile.mjs'
 import { prepareCvSelection, verifyCvSelection } from './lib/profile-cv-selection.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { headingText, normalizePandocLine, unwrapPandocLine } from './lib/cv-markdown.mjs';
+import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 
 const root = getCareerOpsRoot();
 const profilePath = join(root, 'data', 'career-profile.yml');
@@ -66,7 +68,12 @@ function classifyHeading(heading) {
   if (/^(skills?|technical skills|core competencies|keahlian|keterampilan)$/.test(text)) return 'skills';
   if (/^(certifications?|certificates?|licenses?|sertifikasi|sertifikat)$/.test(text)) return 'certifications';
   if (/^(summary|profile|about|professional summary|ringkasan|profil)$/.test(text)) return 'summary';
-  return null;
+  // Any other name the section table reads (`Berufserfahrung`, `Kenntnisse`),
+  // as the PDF build and the cv.md checks do. Its keys with no collection here
+  // (competencies, awards, interests) stay unrecognized.
+  const key = aliasSectionKey(heading);
+  if (key === 'experience') return 'experiences';
+  return ['projects', 'education', 'skills', 'certifications', 'summary'].includes(key) ? key : null;
 }
 
 // Splits a skills line on `,` `;` and `|`, except inside (), [] or {}.
@@ -136,12 +143,20 @@ function parseCv(text, source) {
 
   lines.forEach((raw, index) => {
     const lineNo = index + 1;
-    const line = raw.trim();
+    // Pandoc's hard break (a trailing `\`) and `[text]{.class}` spans come off,
+    // so `**Title**\` reads as a title. Its `--` stays as written: a plain cv.md
+    // uses it too, and the ids built from that text must not change.
+    const line = unwrapPandocLine(raw).trim();
     if (!line) return;
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    // The `#` prefix is read from the line as written, so a body span that
+    // wraps it (`[## Honors]{.smallcaps}`) stays text.
+    const heading = /^#{1,6}\s/.test(raw.trim()) ? line.match(/^(#{1,6})\s+(.+?)\s*#*$/) : null;
     if (heading) {
       const title = heading[2].trim();
-      const found = classifyHeading(title);
+      // A section is named by the heading's plain text, as the other cv.md
+      // readers see it (lib/cv-markdown.mjs): `## **[Experience]{.smallcaps}**`
+      // and `## Skills {#skills}` open Experience and Skills.
+      const found = classifyHeading(headingText(normalizePandocLine(line), heading[1].length) ?? title);
       if (found) { section = found; sectionDepth = heading[1].length; entity = null; entityOrigin = null; return; }
       if (section && heading[1].length <= sectionDepth) { section = null; entity = null; entityOrigin = null; return; }
       if (section && ['experiences', 'projects', 'education'].includes(section)) {

@@ -543,8 +543,12 @@ if (dupReports === 0) ok('No duplicate reports for the same company+role');
 // [902](…)" is the documented form for a re-evaluation that keeps both reports
 // on record — and a single .match() sees only the first, so every later link
 // in the cell false-positives as an orphan.
+//
+// A re-evaluation's earlier report is on record too: merge-tracker keeps it in
+// Notes as `Superseded report [N]`, the marker Check 9 reads (#8988).
 const referencedNums = new Set();
 for (const e of entries) {
+  for (const m of e.notes.matchAll(SUPERSEDED_RE)) referencedNums.add(parseInt(m[1], 10));
   const nums = linkedReportNums(e.report);
   if (nums.length === 0 && parseMarkdownLinks(e.report).length === 0) {
     referencedNums.add(e.num);

@@ -42,7 +42,7 @@
  * `clashes` group. Without the flag the output is unchanged.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -573,9 +573,13 @@ if (isMainModule(import.meta.url)) {
 
   const warnings = [];
   let trackerMd = '';
-  if (existsSync(trackerPath)) {
+  try {
+    if (!statSync(trackerPath).isFile()) {
+      fail(`Cannot read tracker at ${trackerPath}: expected a file.`);
+    }
     trackerMd = readFileSync(trackerPath, 'utf-8');
-  } else {
+  } catch (err) {
+    if (err.code !== 'ENOENT') fail(`Cannot read tracker at ${trackerPath} (${err.code || err.message}).`);
     warnings.push(`No tracker found at ${trackerPath}; nothing to check.`);
   }
 
