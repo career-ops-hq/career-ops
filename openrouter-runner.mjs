@@ -32,7 +32,7 @@ import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
-import { anonymizeContext } from './utils/privacy-filter.mjs';
+import { anonymizeContext, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
@@ -626,8 +626,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
   throw new Error(`All ${active.length} active models failed. Last error: ${lastError?.message}`);
 }
 
-// Exported so tests/openrouter-runner-429-reset.test.mjs and
-// tests/openrouter-runner-validation.test.mjs can script fetch()
+// Exported so tests/openrouter-runner-429-reset.test.mjs,
+// tests/openrouter-runner-validation.test.mjs and
+// tests/openrouter-apply-restore.test.mjs can script fetch()
 // against the real rotation and blacklist logic without a network or a CLI run.
 export {
   callOpenRouter,
@@ -636,6 +637,7 @@ export {
   blacklistedModels,
   getModelTimeoutMs,
   getMaxTokens,
+  cmdApply,
   cmdEvaluate,
   cmdPipeline,
 };
@@ -1394,7 +1396,10 @@ async function cmdApply(ref, ctx) {
     return false;
   }
   tracker.record('apply', resultObj.usage);
-  const result = resultObj.content;
+  // The prompt went out redacted, so the answers can carry placeholders
+  // ("Candidate Name") where the candidate's details belong. Put them back
+  // from the real profile: ctx.profile is itself redacted.
+  const result = restoreIfEnabled(resultObj.content, readProfile() ?? '');
 
   console.log('\n─── APPLICATION ANSWERS ─────────────────────────────\n');
   console.log(result);
