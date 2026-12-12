@@ -228,6 +228,8 @@ const AGGREGATOR_SUPPLEMENT = [
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
   'jobs.hiringourheroes.org', // association board
+  // A board with no provider: its URLs reach the tracker only when pasted by hand.
+  'arc.dev',            // multi-employer remote board, board-controlled URLs; no provider (ToS bars automated access)
 ];
 
 /** Path to the shared scraper list, overridable the same way scan.mjs allows. */
