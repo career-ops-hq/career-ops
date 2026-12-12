@@ -108,16 +108,17 @@ test('the scan report names the list the run read, not the legacy filename', () 
   rmSync(root, { recursive: true, force: true });
 });
 
-test('the batch runner resolves data/blocklist.md before data/blacklist.md and honours the env names', () => {
+test('the batch runner resolves the list through the shared resolver, after the .env load', () => {
   const source = readFileSync(new URL('../batch/batch-runner.sh', import.meta.url), 'utf-8');
   const fn = source.slice(source.indexOf('blacklist_path()'), source.indexOf('# Print the hold line for a posting'));
   assert.ok(fn.length > 0, 'batch-runner.sh has no blacklist_path() helper');
-  assert.match(fn, /CAREER_OPS_BLOCKLIST/);
-  assert.match(fn, /CAREER_OPS_BLACKLIST/);
-  assert.ok(
-    fn.indexOf('data/blocklist.md') < fn.indexOf('data/blacklist.md'),
-    'batch-runner.sh checks data/blacklist.md before data/blocklist.md',
-  );
+  // One order, one implementation: the override names, the renamed file and the
+  // data root's .env all resolve in the module scan.mjs itself uses, so a second
+  // copy in bash cannot drift from it (#8638 review).
+  assert.match(fn, /lib\/blocklist-path\.mjs/);
+  assert.match(fn, /resolveBlocklistPath\(/);
+  assert.match(fn, /scan\.mjs/, 'the runner never loads DATA_ROOT/.env the way the CLI does');
+  assert.doesNotMatch(fn, /CAREER_OPS_BLOCKLIST|CAREER_OPS_BLACKLIST/, 'the override is resolved twice, in two languages');
   assert.doesNotMatch(source, /-f "\$DATA_ROOT\/data\/blacklist\.md" \]\] && ! blacklist_hold/, 'the gate still tests only the old path');
 });
 
