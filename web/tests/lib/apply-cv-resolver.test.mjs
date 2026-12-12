@@ -62,6 +62,7 @@ register('data:text/javascript,' + encodeURIComponent(loaderSrc), pathToFileURL(
 const { resolveTailoredCv } = await import('../../src/lib/apply/cv.ts');
 const { locateTailoredPdf } = await import('../../src/lib/cv-pdf-file.ts');
 const { sortNewestFirst } = await import('../../src/lib/apply/cv-match.mjs');
+const { TAILORED_CV_MISSING } = await import('../../src/lib/tailored-cv-ready.mjs');
 const { findReportFile } = await import('../../src/lib/career-ops.ts');
 const { resolvePdfPaths } = await import('../../src/lib/pdf-paths.mjs');
 
@@ -496,16 +497,22 @@ test('an unreadable tracker does not turn a CV that is on disk into a missing on
 test('an unreadable tracker keeps another company\'s key reserved instead of dropping the check', async () => {
   // data/applications.md as a DIRECTORY: the company list cannot be read, so the
   // reservation rule cannot run. A standard name under an ambiguous legacy slug
-  // is then refused rather than risk serving CAF's CV for Café; the non-standard
-  // name, whose layout predates the standard one, still resolves.
-  await withFixture([
-    ['031-caf-cv-jane-doe-2026-11-09.pdf', 0],
-    ['cv-cafe-jane-doe.pdf', -60_000],
-  ], async (outputDir) => {
+  // is then refused rather than risk serving CAF's CV for Café. The standard
+  // file is the ONLY candidate here, so this assertion fails if the reservation
+  // is skipped (with a non-standard folded name in the fixture it would pass on
+  // that name instead, whatever the rule did).
+  await withFixture([['031-caf-cv-jane-doe-2026-11-09.pdf', 0]], async (outputDir) => {
     const root = dirname(outputDir);
     mkdirSync(join(root, 'data', 'applications.md'), { recursive: true });
+    assert.equal(await resolveTailoredCv('Café'), null);
+    assert.deepEqual(await locateTailoredPdf({ n: '', company: 'Café', application: '', kind: 'cv' }), {
+      status: 404,
+      message: TAILORED_CV_MISSING,
+    });
+
+    // A non-standard name, whose layout predates the standard one, still
+    // resolves: the reservation only governs the standard layout.
+    writeFileSync(join(outputDir, 'cv-cafe-jane-doe.pdf'), 'stub-pdf-bytes');
     assert.equal(await resolveTailoredCv('Café'), join(outputDir, 'cv-cafe-jane-doe.pdf'));
-    const located = await locateTailoredPdf({ n: '', company: 'Café', application: '', kind: 'cv' });
-    assert.deepEqual(located, { file: join(outputDir, 'cv-cafe-jane-doe.pdf') });
   });
 });

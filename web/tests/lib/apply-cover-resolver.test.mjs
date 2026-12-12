@@ -591,3 +591,14 @@ test('resolveTailoredCover: the role filter runs before the folded-slug preferen
     [{ n: '41', company: 'Ørsted', role: 'Analyst' }]
   );
 });
+
+test('an unreadable tracker does not turn a cover that is on disk into a 404', async () => {
+  await withFixture([['rsted-analyst-cover.pdf']], async (outputDir) => {
+    const root = dirname(outputDir);
+    // data/applications.md as a DIRECTORY: the company list cannot be read. The
+    // company-only cover lookup served this file before the reservation rule
+    // existed, and it still must.
+    mkdirSync(join(root, 'data', 'applications.md'), { recursive: true });
+    assert.equal(await resolveTailoredCover('Ørsted'), join(outputDir, 'rsted-analyst-cover.pdf'));
+  });
+});

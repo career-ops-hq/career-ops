@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
+import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readReport } from "@/lib/career-ops";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
+import { trackerApplications } from "@/lib/apply/cv";
 import { hasToken, isStandardName, keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCover, preferFoldedSlug, sortNewestFirst, standardKind } from "./cv-match.mjs";
 
 /** The length generate-cover-letter.mjs truncates a role slug to when it builds
@@ -79,9 +80,14 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
     // preference is applied below, AFTER the role and report filters: preferring
     // first can keep only a cover the role filter then drops, and resolve
     // nothing while this row's legacy-named cover is right there.
-    const otherKeys = keysHeldByOtherCompanies(readApplications().map((a) => a.company ?? ""), key.keys[0]);
+    // Same rule as the CV side: an unreadable tracker must not turn a cover that
+    // is on disk into a 404, and it must not drop the cross-company reservation
+    // either — with the company list unknown, a standard name may not use a
+    // legacy slug at all.
+    const apps = trackerApplications();
+    const otherKeys = keysHeldByOtherCompanies((apps ?? []).map((a) => a.company ?? ""), key.keys[0]);
     files = listed.filter((f) => byReport(f.toLowerCase())
-      || matchesCompanyKeys(matchesTailoredCover, f.toLowerCase(), key.keys, { otherKeys }))
+      || matchesCompanyKeys(matchesTailoredCover, f.toLowerCase(), key.keys, { otherKeys, trackerKnown: apps !== null }))
       // sortNewestFirst drops directories and files that vanish under it, but
       // not a symlink PLACED in output/ that resolves elsewhere: that one stats
       // as a regular file. Same realpath guard /api/cv-pdf applies, here rather
