@@ -97,11 +97,16 @@ for (const [label, zone, start, duration, endUtc, endTime, minutes] of [
   });
 }
 
-for (const duration of ['P99979480D', '-P99979480D']) {
-  test(`DURATION past the Date range is unreadable, not a crash: ${duration}`, () => {
+for (const [start, duration] of [
+  ['America/New_York:20260307T090000', 'P99979480D'],
+  ['America/New_York:20260307T090000', '-P99979480D'],
+  // Ends in year 99, which Date.UTC would read as 1999.
+  ['UTC:10000101T090000', '-P328719D'],
+]) {
+  test(`DURATION past the readable years is unreadable, not a crash: ${start} ${duration}`, () => {
     const input = [
       'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'SUMMARY:Interview',
-      'DTSTART;TZID=America/New_York:20260307T090000', `DURATION:${duration}`,
+      `DTSTART;TZID=${start}`, `DURATION:${duration}`,
       'END:VEVENT', 'END:VCALENDAR',
     ].join('\r\n');
     const { event, warnings } = parseIcs(input, { displayZone: 'UTC' });

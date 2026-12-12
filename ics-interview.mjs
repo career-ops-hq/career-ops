@@ -381,7 +381,8 @@ function zonedInstant(t, vtimezones) {
 
 function addCalendarDays(t, days, vtimezones) {
   const target = new Date(Date.UTC(t.y, t.mo - 1, t.d + days));
-  if (Number.isNaN(target.getTime())) return null;
+  // Same floor as parseIcsDate: Date.UTC would read year 99 as 1999.
+  if (Number.isNaN(target.getTime()) || target.getUTCFullYear() < 1000) return null;
   return zonedInstant({
     ...t, y: target.getUTCFullYear(), mo: target.getUTCMonth() + 1, d: target.getUTCDate(),
   }, vtimezones);
