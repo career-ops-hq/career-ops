@@ -273,14 +273,18 @@ function reconcile() {
     const url = lineUrl(body);
     const key = urlKey(url);
     const done = DONE.get(key);
-    if (!done) {
-      // Not processed. With --refilter, drop it when today's filters reject it.
+    // With --refilter, a row batch reconcile cannot move leaves Pending when
+    // today's filters reject it.
+    const dropIfRefiltered = () => {
       const posting = refilter && entryPosting(parsePipelineEntry(lines[i]));
       const reason = posting && refilter(posting);
-      if (reason) {
-        removeIdx.add(i);
-        refiltered.push({ company: posting.company, role: posting.role, reason });
-      }
+      if (!reason) return false;
+      removeIdx.add(i);
+      refiltered.push({ company: posting.company, role: posting.role, reason });
+      return true;
+    };
+    if (!done) {
+      dropIfRefiltered();
       continue;
     }
 
@@ -303,6 +307,7 @@ function reconcile() {
     const reportFile = findReportFile(done.reportNum);
     if (!reportFile) {
       // No report on disk — leave it in Pendientes rather than write a dead link.
+      if (dropIfRefiltered()) continue;
       skippedNoReport.push({ url, reportNum: done.reportNum || '?' });
       continue;
     }

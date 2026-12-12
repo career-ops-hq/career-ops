@@ -3819,6 +3819,12 @@ export function sanitizeMarkdownField(value) {
     .replace(/\|/g, '/');
 }
 
+// The inverse of the escapes above, for a reader that matches a stored cell
+// against the text the scanner saw. The `|` → `/` swap cannot be undone.
+export function unescapeMarkdownField(value) {
+  return String(value ?? '').replace(/\\([\\[\]])/g, '$1');
+}
+
 function sanitizePipelineUrl(value) {
   // Percent-encode the three characters that can break the row's markdown cell:
   // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding

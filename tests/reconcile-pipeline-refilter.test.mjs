@@ -124,3 +124,25 @@ test('--refilter without portals.yml fails and changes nothing', (t) => {
   assert.match(r.stderr, /needs portals\.yml/);
   assert.equal(readFileSync(f.pipeline, 'utf-8'), PIPELINE);
 });
+
+test('a title the scanner stored with Markdown escapes is matched unescaped', (t) => {
+  const f = fixture(t);
+  const row = '- [ ] https://jobs.example.test/9 | Example Company | Platform \\[Backend\\] | Remote';
+  writeFileSync(f.pipeline, `# Pipeline\n\n## Pending\n\n${row}\n\n## Processed\n\n`);
+  writeFileSync(join(f.root, 'portals.yml'), 'title_filter:\n  positive: ["Platform [Backend]"]\n');
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(readFileSync(f.pipeline, 'utf-8').includes(row), r.stdout);
+});
+
+test('a batch-completed row whose report is missing is still refiltered', (t) => {
+  const f = fixture(t);
+  const state = join(f.root, 'data', 'batch-state.tsv');
+  writeFileSync(state, 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+    + '1\thttps://jobs.example.test/3\tcompleted\t-\t-\t77\t3.1\t-\t0\n');
+  // The `=` form wins over the fixture's own space-separated --state.
+  const r = f.run(`--state=${state}`, '--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!readFileSync(f.pipeline, 'utf-8').includes(ROWS.title), r.stdout);
+  assert.match(r.stdout, /Sales Manager \(title_filter\)/);
+});
