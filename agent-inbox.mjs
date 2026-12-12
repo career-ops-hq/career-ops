@@ -37,7 +37,7 @@
 
 import {
   readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync,
-  openSync, fstatSync, readSync, closeSync, realpathSync, statSync,
+  openSync, fstatSync, readSync, closeSync, realpathSync, statSync, truncateSync,
 } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
@@ -58,8 +58,6 @@ const DEFAULT_REL = 'data/agent-inbox.md';
 const INBOX_OVERRIDE = process.env.CAREER_OPS_INBOX?.trim();
 const DATA_ROOT = INBOX_OVERRIDE ? null : getCareerOpsRoot();
 const PATH = INBOX_OVERRIDE ? resolvePath(INBOX_OVERRIDE) : join(DATA_ROOT, DEFAULT_REL);
-// The keys `add --once` has queued, one per line, beside the queue.
-const ONCE_PATH = `${PATH}.once`;
 
 const HEADER = [
   '# Agent Inbox',
@@ -231,8 +229,9 @@ async function add() {
   }
   // `--once <key>` makes a retried producer safe: an add whose key was queued
   // before (the item pending, resolved or deleted since) queues nothing. Keys
-  // are kept apart from the items, one per line in ONCE_PATH, so no request or
-  // result text can look like one. The check runs inside the lock, with the append.
+  // are kept apart from the items, one per line in `<queue>.once` beside the real
+  // queue file (so a symlinked queue shares them), and no request or result text
+  // can look like one. The check runs inside the lock, with the append.
   let once = null;
   while ((at = args.findIndex((arg) => hasFlag([arg], '--once'))) !== -1) {
     const spaced = args[at] === '--once';
@@ -305,8 +304,10 @@ async function add() {
   let duplicate = false;
   await withPipelineLock(PATH, () => {
     ensureFile();
-    if (once !== null && existsSync(ONCE_PATH)
-        && readFileSync(ONCE_PATH, 'utf8').split(/\r?\n/).includes(once)) {
+    const real = realpathSync(PATH);
+    const oncePath = `${real}.once`;
+    const keys = once !== null && existsSync(oncePath) ? readFileSync(oncePath, 'utf8').split(/\r?\n/).filter(Boolean) : [];
+    if (keys.includes(once)) {
       duplicate = true;
       return;
     }
@@ -328,9 +329,17 @@ async function add() {
       }
     }
     const separator = needsLeadingNewline(PATH) ? eol : '';
-    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
-    // After the item: a failure in between can queue a request twice, never lose one.
-    if (once !== null) appendFileSync(ONCE_PATH, `${existsSync(ONCE_PATH) && needsLeadingNewline(ONCE_PATH) ? '\n' : ''}${once}\n`);
+    // The item and its key land together or not at all: a failed or partial write
+    // takes the item out again, so a retry neither queues it twice nor finds a key
+    // for a request that was never queued. The key file is replaced whole.
+    const size = statSync(real).size;
+    try {
+      appendFileSync(real, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
+      if (once !== null) writeFileAtomic(oncePath, `${[...keys, once].join('\n')}\n`);
+    } catch (err) {
+      try { truncateSync(real, size); } catch { /* the error below says what failed */ }
+      throw err;
+    }
   }, { timeoutMs: 30_000 });
   if (duplicate) {
     process.stdout.write(`Already queued: ${once}\n`);

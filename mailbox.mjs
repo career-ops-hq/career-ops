@@ -889,9 +889,11 @@ function applyPlan(state, saved, failed) {
   for (const [id, t] of Object.entries(state.threads)) {
     if (t.date < forget && !t.labels.some(l => QUEUES.includes(l))) delete state.threads[id];
   }
-  // Per skipped label, the last run that read its mail (see cmdQuery).
-  const skipped = { ...state.skipped };
-  for (const label of saved.skipped ?? []) skipped[label] ??= state.last_run ?? addDays(saved.since, 1);
+  // Per skipped label, how far back its mail was last read (see cmdQuery). A label
+  // first skipped now keeps this search's own bound, which also covers mail another
+  // label kept out of earlier searches. No prototype: a label can be any name.
+  const skipped = Object.assign(Object.create(null), state.skipped);
+  for (const label of saved.skipped ?? []) if (!Object.hasOwn(skipped, label)) skipped[label] = addDays(saved.since, 1);
   for (const label of Object.keys(skipped)) if (!(saved.skipped ?? []).includes(label)) delete skipped[label];
   if (Object.keys(skipped).length) state.skipped = skipped;
   else delete state.skipped;
