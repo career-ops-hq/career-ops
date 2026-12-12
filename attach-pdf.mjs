@@ -35,7 +35,7 @@
 import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
-import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPathFor, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPathFor, resolveWorkspaceRootFor, warnStaleLinkedPdfIndex, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { parseTrackerRows, parsePdfIndex } from './find.mjs';
 import { applyManifestRow } from './generate-pdf.mjs';
@@ -166,6 +166,8 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const rows = parseTrackerRows(readFileSync(trackerPath, 'utf-8'));
   const manifestPath = resolvePdfIndexPathFor(dataRoot);
+  // An older manifest beside the link's target would otherwise be a silent gap.
+  warnStaleLinkedPdfIndex(dataRoot);
   const readIndex = () => (existsSync(manifestPath) ? readFileSync(manifestPath, 'utf-8') : '');
 
   if (opts.missing) {
