@@ -66,7 +66,6 @@ const rssProviders = [
   ['jobspresso.mjs', 'parseJobspressoFeed', 'https://jobspresso.co/job/x/'],
   ['higheredjobs.mjs', 'parseHigherEdJobsFeed', 'https://www.higheredjobs.com/details.cfm?JobCode=1'],
   ['nodesk.mjs', 'parseNodeskFeed', 'https://nodesk.co/remote-jobs/x/'],
-  ['larajobs.mjs', 'parseLarajobsFeed', 'https://larajobs.com/job/1'],
   ['teamtailor.mjs', 'parseTeamtailorFeed', 'https://x.teamtailor.com/jobs/1'],
   ['weworkremotely.mjs', 'parseWwrFeed', 'https://weworkremotely.com/remote-jobs/x'],
 ];
@@ -176,7 +175,7 @@ for (const [label, getTitle] of checked) {
   // and so does not match either.
 
   const MIGRATED = [
-    '_wp-job-feed.mjs', 'higheredjobs.mjs', 'nodesk.mjs', 'larajobs.mjs',
+    '_wp-job-feed.mjs', 'higheredjobs.mjs', 'nodesk.mjs',
     'personio.mjs', 'teamtailor.mjs', 'weworkremotely.mjs',
   ];
 
