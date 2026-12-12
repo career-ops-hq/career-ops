@@ -1,0 +1,22 @@
+{
+  "name": "career-ops-plugin-specstream",
+  "id": "specstream",
+  "repo": "https://github.com/Specstreamai/career-ops-plugin-specstream",
+  "author": "Specstreamai",
+  "hooks": [
+    "search"
+  ],
+  "description": "Find job postings on employers' own ATS pages (Greenhouse, Lever, Ashby and more) with SpecStream web search, one query at a time; you review every lead.",
+  "requiredEnv": [
+    "SPECSTREAM_API_KEY"
+  ],
+  "allowedHosts": [
+    "api.specstream.ai"
+  ],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "sha": "53a6f360e9cccc831adbf8441af27f3e66ad845c",
+  "registrationIssue": "https://github.com/career-ops-hq/career-ops/issues/8381",
+  "addedAt": "2026-12-06"
+}
