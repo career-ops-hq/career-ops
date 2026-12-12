@@ -103,7 +103,9 @@ const BOILERPLATE = new Set((
 
 // Scripts written without spaces between words. A run of them is split from
 // adjacent Latin text, so "熟悉phoenix" gives "熟悉" and "phoenix".
-const CJK = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC`;
+// Script_Extensions, not Script: the long-vowel mark "ー" and the half-width
+// voiced marks in "ｴﾝｼﾞﾆｱ" are Script=Common but belong to the kana run.
+const CJK = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}`;
 const CJK_EDGE = new RegExp(String.raw`(?<=[${CJK}])(?=[^${CJK}])|(?<=[^${CJK}])(?=[${CJK}])`, 'u');
 
 // Letters in any script, so "zuverlässigkeit" or "développeur" stays one word

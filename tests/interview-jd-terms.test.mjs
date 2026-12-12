@@ -288,6 +288,9 @@ test('Latin next to CJK text, full-width digits and decomposed accents', () => {
   const zh = termsOf('熟悉Phoenix和C++开发。');
   assert.ok(zh.has('phoenix') && zh.has('c++') && zh.has('开发'), 'Latin is split from the CJK run');
   assert.ok(!zh.has('熟悉phoenix'));
+  const kana = termsOf('ｴﾝｼﾞﾆｱ募集、サーバーエンジニア。');
+  assert.ok(kana.has('ｴﾝｼﾞﾆｱ募集') && kana.has('サーバーエンジニア'), 'voiced and long-vowel marks stay in the kana word');
+  assert.ok(!kana.has('ｴﾝｼ') && !kana.has('ﾆｱ募集'));
   const ko = termsOf('Python개발자 우대');
   assert.ok(ko.has('python') && ko.has('개발자'));
   assert.ok(!termsOf('２０２５年入社、経験者。').has('２０２５'), 'a full-width year is numeric, not a term');
