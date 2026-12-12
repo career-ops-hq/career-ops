@@ -74,7 +74,7 @@ export function parseTraffitPage(json, host, company) {
   const jobs = [];
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
-    const title = htmlToText(str(r.title) || str(r.name), { cap: 300 });
+    const title = htmlToText(str(r.title) || str(r.name));
     let url = '';
     try {
       const u = new URL(str(r.url));
