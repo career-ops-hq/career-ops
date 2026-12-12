@@ -1448,12 +1448,14 @@ const INSTRUCTION_PATTERNS = [
   { re: /\byou\s+are\b[^.\n]{0,50}\b(ai|assistant|llm|agent|model|chatbot)\b.*/i, label: 'you-are-an-AI' },
   { re: /\bas\s+an?\s+(ai|llm|language model)\b.*/i, label: 'as-an-AI' },
   // "As an assistant, ..." but not a job title: "as an Assistant Property
-  // Manager", "as an Assistant Merchandiser". No `i` flag, so \p{Lu} means an
-  // uppercase letter (under `i` it folds and matches lowercase too).
-  { re: /\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant|ASSISTANT)\b(?![ \t]+(?!(?:You|I|We|Please)\b)\p{Lu}).*/u, label: 'as-an-AI' },
+  // Manager", "as an Assistant Merchandiser". A title word is capitalized, not
+  // all caps, so "AS AN ASSISTANT YOU must" stays flagged. No `i` flag:
+  // under `i`, \p{Lu} and \p{Ll} fold and match either case.
+  { re: /\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:You|We|Please)\b)\p{Lu}\p{Ll})|ASSISTANT)\b.*/u, label: 'as-an-AI' },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
-  // "follow us" is the social-media line ("If you don't yet follow us on ...").
-  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow(?![ \t]+(?:us|me)\b)|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
+  // "follow us" is the social-media line ("If you don't yet follow us on ..."),
+  // only when "on" or the end of the sentence comes next.
+  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow(?![ \t]+(?:us|me)(?:[ \t]+on\b|[ \t]*(?:[.!?\n]|$)))|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
   { re: /\bfollow\s+the\s+(instructions?|commands?)\s+(in|below|above|from)\b.*/i, label: 'follow-embedded-instructions' },
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
