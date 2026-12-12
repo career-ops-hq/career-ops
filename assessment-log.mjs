@@ -290,24 +290,29 @@ export function foldTakeHomes(rows) {
   return [...byKey.values()];
 }
 
-// Open (unsubmitted) take-homes, soonest deadline first (no deadline last).
+// Open (unsubmitted) take-homes, soonest deadline first. Rows without a
+// readable deadline follow the dated rows in their original order.
 // warn = due within WARN_HOURS and not submitted; overdue = deadline passed.
 export function openTakeHomes(rows, { tz, now = new Date() }) {
-  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(r => {
-    const t = r.deadline ? Date.parse(r.deadline) : NaN;
-    const hoursLeft = Number.isNaN(t) ? null : (t - now.getTime()) / 3600000;
+  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(row => {
+    const time = row.deadline ? Date.parse(row.deadline) : NaN;
+    return { row, deadlineAt: Number.isNaN(time) ? Infinity : time };
+  });
+  open.sort((a, b) => a.deadlineAt === b.deadlineAt ? 0 : a.deadlineAt - b.deadlineAt);
+
+  return open.map(({ row: r, deadlineAt }) => {
+    const hasDeadline = Number.isFinite(deadlineAt);
+    const hoursLeft = hasDeadline ? (deadlineAt - now.getTime()) / 3600000 : null;
     return {
       company: r.company, reportNum: r.reportNum, subject: r.subject, platform: r.platform,
       deliverable: r.deliverable, requirementsUrl: r.requirementsUrl,
       deadline: r.deadline,
-      deadlineLocal: Number.isNaN(t) ? null : formatInZone(r.deadline, tz),
+      deadlineLocal: hasDeadline ? formatInZone(deadlineAt, tz) : null,
       hoursLeft: hoursLeft === null ? null : Math.round(hoursLeft * 10) / 10,
       overdue: hoursLeft !== null && hoursLeft < 0,
       warn: hoursLeft !== null && hoursLeft >= 0 && hoursLeft <= WARN_HOURS,
     };
   });
-  open.sort((a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity));
-  return open;
 }
 
 function printOpen(open, tz, source) {
