@@ -87,6 +87,9 @@ import { parseAmount, compensationCurrency } from './providers/_salary-text.mjs'
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
+
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
 
 // ── Weights and threshold ────────────────────────────────────────────
 //
@@ -576,24 +579,37 @@ function titlesOverlapAsPhrase(jd, target) {
   // II" is the same title as "Site Reliability Engineer"): tokens already
   // drop them, and the phrase must too, or the ending fold cannot see the
   // real title ending.
-  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii|iv)$/, '')} `.replace(/ sre engineer $/, ' sre ');
+  const canon = (t) => ` ${t.trim().replace(/ (?:i|ii|iii|iv|v)$/, '')} `.replace(/ sre engineer /g, ' sre ');
   const jdText = canon(jd.text);
   const targetText = canon(target.text);
   if (jdText === targetText) return true;
-  // A folded bare "sre" is a title ENDING: it matches inside the other title
-  // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
-  // "SRE Manager" keeps its own role and does not.
-  // Leadership titles that merely END in the discipline ("Director of SRE")
-  // are not the engineer role: they stay at the token tier, like "SRE Manager".
-  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
+  // A folded bare "sre" is the discipline/engineer role: it matches another
+  // title containing "sre" (with optional trailing tags like "(Remote)" or
+  // team modifiers) when it is not a leadership or distinct occupation title.
+  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|vice president|chief)\b/;
+  const SRE_OTHER_ROLE_RE = /\b(?:architect|analyst|consultant|designer|recruiter|specialist|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|advisor|auditor|controller|supervisor|operator)\b/;
+  const isBareSre = (text) => text === ' sre ';
+  const allowsBareSre = (outer) =>
+    outer.includes(' sre ') && !SRE_LEADERSHIP_RE.test(outer) && !SRE_OTHER_ROLE_RE.test(outer);
   const contained = (outer, inner) => {
-    if (inner !== ' sre ') return outer.includes(inner);
-    return outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length));
+    if (isBareSre(inner)) return allowsBareSre(outer);
+    const hasSre = outer.includes(' sre ') || inner.includes(' sre ');
+    return outer.includes(inner)
+      && (SRE_LEADERSHIP_RE.test(inner) || !SRE_LEADERSHIP_RE.test(outer))
+      && (!hasSre || SRE_OTHER_ROLE_RE.test(inner) || !SRE_OTHER_ROLE_RE.test(outer));
   };
   if (contained(jdText, targetText)) return true;
   // A canonical bare "sre" (either spelling) is specific enough on its own:
   // the two-token guard exists for generic one-word titles, not for it.
-  return contained(targetText, jdText) && (jd.tokens.length >= 2 || jdText === ' sre ');
+  if (contained(targetText, jdText) && (jd.tokens.length >= 2 || isBareSre(jdText) || (allowsBareSre(jdText) && !SRE_LEADERSHIP_RE.test(targetText) && !SRE_OTHER_ROLE_RE.test(targetText)))) {
+    return true;
+  }
+  // Symmetric SRE variants such as "Site Reliability Engineer (Remote)" vs
+  // "Senior Site Reliability Engineer" both collapse to bare SRE once stopwords
+  // and location tags are excluded.
+  return allowsBareSre(jdText) && allowsBareSre(targetText)
+    && jd.tokens.every(w => w === 'sre' || w === 'engineer')
+    && target.tokens.every(w => w === 'sre' || w === 'engineer');
 }
 
 /**
@@ -1620,14 +1636,90 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    const bullet = /^\s*[-*•]\s*(.+?)\s*$/.exec(line);
+    // "-", "+", "•" accept optional whitespace ("-Acme" and "- Acme"), whereas
+    // "*" requires whitespace so "*Note:...*" / "**Bold:**" prose is ignored.
+    const bullet = /^\s*(?:[-+•]\s*|\*\s+|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
-    const company = bullet[1].split(/\s+[—–-]\s+/)[0].trim();
-    if (company) out.push(company);
+    // The reason follows a spaced dash, an em dash or a colon ("Acme: warm
+    // intro"). A separator inside a Markdown link label ("[Acme: Labs](...)")
+    // belongs to the company name, so unwrap a leading link before splitting.
+    const trimmedBullet = bullet[1].trim();
+    const mdLink = /^\[([^\]]+)\]\([^)]+\)(?:\s+[—–-]\s+|\s*—\s*|:\s+|$)/.exec(trimmedBullet);
+    const rawName = mdLink
+      ? mdLink[1]
+      : trimmedBullet.split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    const company = rawName
+      .replace(/^(\*\*|__|\*|_)(.+)\1$/, '$2')
+      .trim();
+    // A company name has at least one letter ("3M" yes, "42" or a rule "---" no).
+    if (company && /\p{L}/u.test(company)) out.push(company);
   }
   return out;
+}
+
+/**
+ * Drop trailing legal-form words ("inc", "gmbh", "ltd", "B.V.") from a company
+ * name, folded for comparison. Works on the raw text so punctuation can tell a
+ * dotted form ("B.V.", "P.L.C.", "B. V.") from plain letters ("Team A B" keeps
+ * its "A B"), removes forms until none is left ("Acme Inc B.V." becomes
+ * "acme"), and always keeps at least one word ("X B.V." stays "x").
+ */
+const AMBIGUOUS_STACKED_LEGAL_WORDS = new Set([
+  'spa', 'as', 'sa', 'se', 'sl', 'nv', 'cv', 'ab', 'oy', 'ag', 'ug', 'company',
+]);
+
+function stripLegalForm(value) {
+  const tokens = String(value ?? '').split(/[\s,()[\]{};]+/u).filter(Boolean);
+  const letters = (t) => foldForCompare(t).replace(/ /g, '');
+  const DOTTED = /^\p{L}(?:\.\p{L})+\.?$/u;
+  let strippedAny = false;
+  for (;;) {
+    while (tokens.length >= 2 && /^[.;:]+$/.test(tokens[tokens.length - 1])) tokens.pop();
+    const last = tokens[tokens.length - 1];
+    if (!last) break;
+    // Punctuation-joined legal suffix ("Acme-Inc", "Acme/Inc") even as a single token,
+    // without splitting genuine one-token legal forms like "A/S".
+    const sepMatch = /^(.+?)[-/]([^-/]+)$/.exec(last);
+    if (sepMatch && /\p{L}|\p{N}/u.test(sepMatch[1]) && !LEGAL_FORM_WORDS.has(letters(last)) && LEGAL_FORM_WORDS.has(foldForCompare(sepMatch[2]))) {
+      tokens[tokens.length - 1] = sepMatch[1];
+      strippedAny = true;
+      continue;
+    }
+    if (tokens.length < 2) break;
+    // "B.V." / "P.L.C." / "A/S" as one token.
+    if ((DOTTED.test(last) || /\//.test(last)) && LEGAL_FORM_WORDS.has(letters(last))) {
+      tokens.pop();
+      strippedAny = true;
+      continue;
+    }
+    // "B. V." / "S. A." / "S. A. B. V." as separate one-letter dotted tokens:
+    // pop the trailing legal-form suffix without breaking multi-letter initialisms
+    // such as "U. S. A." (so either consume the whole dotted run or leave >=2 tokens).
+    let start = tokens.length;
+    while (start > 0 && /^\p{L}\.$/u.test(tokens[start - 1])) start--;
+    let poppedDotted = false;
+    for (let k = tokens.length - 2; k >= Math.max(1, start); k--) {
+      if ((k === start || k - start >= 2) && LEGAL_FORM_WORDS.has(tokens.slice(k).map(letters).join(''))) {
+        tokens.length = k;
+        poppedDotted = true;
+        strippedAny = true;
+        break;
+      }
+    }
+    if (poppedDotted) continue;
+    // "Inc", "GmbH", "Ltd." as a plain word; skip ambiguous ordinary nouns
+    // ("Spa", "As", "Company") once a terminal legal form was already stripped.
+    const folded = foldForCompare(last);
+    if (LEGAL_FORM_WORDS.has(folded) && !(strippedAny && AMBIGUOUS_STACKED_LEGAL_WORDS.has(folded))) {
+      tokens.pop();
+      strippedAny = true;
+      continue;
+    }
+    break;
+  }
+  return foldForCompare(tokens.join(' '));
 }
 
 /**
@@ -1646,10 +1738,17 @@ export function matchPriorityOverride(company, overrides) {
   const folded = foldForCompare(company);
   if (!folded) return null;
   const padded = ` ${folded} `;
+  // The same names without a trailing legal form: "Acme" on the list and
+  // "Acme Inc" on the posting (or the reverse) are one employer.
+  const bare = stripLegalForm(company);
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
+    // Once legal forms are stripped the names compare for equality only:
+    // "Acme Labs" must not match an "Acme Inc" entry it merely contains.
+    const entryBare = stripLegalForm(entry);
+    if (entryBare === bare || entryBare === folded || bare === entryFolded) return entry;
   }
   return null;
 }
