@@ -16,7 +16,9 @@
  *   node check-liveness.mjs <url1> [url2] ...
  *   node check-liveness.mjs --file urls.txt
  *
- * Exit code: 0 if all active, 1 if any expired or uncertain
+ * Exit code: 0 if all active, 1 if any expired or uncertain.
+ * --uncertain-ok: 1 only if any expired; uncertain postings alone exit 0.
+ * --expired-ok: expired postings no longer fail the run (a sweep that closes them has done its job).
  */
 
 import { readFile } from 'fs/promises';
@@ -53,13 +55,31 @@ const USAGE = `Usage:
   node check-liveness.mjs --tracker --discard-expired [--apply]    # dry-run move expired Evaluated rows to Discarded; --apply writes
   node check-liveness.mjs --pipeline [--discard-expired [--apply]] # open Pending rows of data/pipeline.md; --apply closes expired ones ([x])
   node check-liveness.mjs --no-record             # check only; write nothing to scan-history
+  node check-liveness.mjs --uncertain-ok ...      # exit 0 when postings are only uncertain; any expired still exits 1
+  node check-liveness.mjs --expired-ok ...        # exit 0 when postings are expired; a sweep that closes them has done its job
   node check-liveness.mjs --help                  # print this usage block and exit
   node check-liveness.mjs -h                      # alias for --help`;
 
 const KNOWN_FLAGS = [
   '--no-fallback', '--throttle', '--no-record', '--file', '--tracker', '--pipeline', '--status',
-  '--discard-expired', '--apply', '--help', '-h',
+  '--discard-expired', '--apply', '--uncertain-ok', '--expired-ok', '--help', '-h',
 ];
+
+/**
+ * The run's exit code from its verdict counts. An uncertain posting fails the
+ * run unless `uncertainOk`: a scheduled sweep always meets some pages it cannot
+ * read, and that is not a failed sweep. An expired posting fails the run unless
+ * `expiredOk`: a sweep that closes expired postings reports them as its result.
+ *
+ * @param {{ expired: number, uncertain: number }} counts
+ * @param {{ uncertainOk?: boolean, expiredOk?: boolean }} [opts]
+ * @returns {0 | 1}
+ */
+export function livenessExitCode({ expired, uncertain }, { uncertainOk = false, expiredOk = false } = {}) {
+  if (expired > 0 && !expiredOk) return 1;
+  if (uncertain > 0 && !uncertainOk) return 1;
+  return 0;
+}
 
 /**
  * `--throttle` alone means the 5000ms default. `--throttle 1000` and
@@ -539,7 +559,7 @@ async function main() {
     }
   }
 
-  if (expired > 0 || uncertain > 0) process.exitCode = 1;
+  if (livenessExitCode({ expired, uncertain }, { uncertainOk: args.includes('--uncertain-ok'), expiredOk: args.includes('--expired-ok') })) process.exitCode = 1;
 }
 
 // Only run main() when invoked directly (`node check-liveness.mjs`), not when
