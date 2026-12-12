@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { styledCvNames } from "@/lib/apply/ats-pdf.mjs";
-import { resolveTailoredCv } from "@/lib/apply/cv";
+import { reportNumbersForCompany, resolveTailoredCv } from "@/lib/apply/cv";
 import { keysHeldByOtherCompanies, matchesTailoredCv, namesOtherReport, preferredCompanyMatches, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
 import { careerOpsRoot, isRegularContainedFile, pdfPathStatusForReport, readApplications } from "@/lib/career-ops";
 import { companySlug } from "@/lib/company-slug.mjs";
@@ -59,8 +59,12 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
     // slugs are only a fallback. A legacy slug that another tracker company
     // answers to now is that company's ("caf" is CAF, not Café), so it is not
     // tried.
-    const otherKeys = keysHeldByOtherCompanies(readApplications().map((a) => a.company ?? ""), keys[0]);
-    const matched = preferredCompanyMatches(matchesTailoredCv, [...lower.keys()], keys, { otherKeys });
+    const apps = readApplications();
+    const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
+    const matched = preferredCompanyMatches(matchesTailoredCv, [...lower.keys()], keys, {
+      otherKeys,
+      reportNumbers: reportNumbersForCompany(company, apps),
+    });
     files = matched
       .map((name) => lower.get(name) ?? name)
       // A report with no indexed CV must not be served another report's
