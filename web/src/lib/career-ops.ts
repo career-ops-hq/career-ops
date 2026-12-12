@@ -912,6 +912,10 @@ export type LanguageConfig = {
   modesDirs: string[];
   /** The primary market's evaluation-mode file, repo-root-relative. Default "modes/oferta.md". */
   evalModeFile: string;
+  /** modes/_shared.md, then each declared market's `_shared.md`, primary first. */
+  sharedFiles: string[];
+  /** modes/oferta.md, then the primary market's evaluation mode when it is not oferta.md. */
+  evaluationFiles: string[];
 };
 
 /**
@@ -943,10 +947,10 @@ export function readLanguageConfig(): LanguageConfig {
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
-  const { markets, evalModeFile, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
+  const { markets, evalModeFile, sharedFiles, evaluationFiles, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
   // A skipped modes_dir entry falls back to English; the server log says why.
   for (const warning of warnings) console.warn(`readLanguageConfig: language.${warning}`);
-  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile };
+  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile, sharedFiles, evaluationFiles };
 }
 
 export type TriageProfile = {

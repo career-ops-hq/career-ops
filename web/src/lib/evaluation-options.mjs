@@ -45,8 +45,11 @@ export function instructionSections(markdown) {
   return sections;
 }
 
-/** Select excerpts of the canonical mode instead of making the worker read omitted tasks. */
-export function selectedEvaluationInstructions({ mode, canonicalMode, shared, batch, sections }) {
+/**
+ * Select excerpts of the canonical mode instead of making the worker read omitted tasks.
+ * `marketShared` holds the text of each declared market's `_shared.md`, primary first.
+ */
+export function selectedEvaluationInstructions({ mode, canonicalMode, shared, marketShared = /** @type {string[]} */ ([]), batch, sections }) {
   const parsed = parseEvaluationOptions(sections);
   if (!parsed.ok) throw new Error(parsed.error);
   if (parsed.full) return null;
@@ -64,13 +67,14 @@ export function selectedEvaluationInstructions({ mode, canonicalMode, shared, ba
     throw new Error("The evaluation instructions are incomplete. No AI run was started.");
   }
   const gates = canonical.slice(0, firstBlock).filter((part) => part.heading && !/Bounded Research Budget/.test(part.heading)).map((part) => part.text).join("\n");
-  const instructions = [gates, ...scoring.map((part) => part.text), a.text, b.text, evidence];
   // Localized modes can lag the canonical scoring rules. Add market context;
   // never replace the canonical requirement-importance or work-authorization gates.
+  const marketContext = (text) => `MARKET CONTEXT (canonical scoring rules still apply)\n${text}`;
+  const instructions = [gates, ...scoring.map((part) => part.text), ...marketShared.map(marketContext), a.text, b.text, evidence];
   const addMarket = (letter) => {
     const market = block(localized, letter);
     const base = block(canonical, letter);
-    if (market && market.text !== base?.text) instructions.push(`MARKET CONTEXT (canonical scoring rules still apply)\n${market.text}`);
+    if (market && market.text !== base?.text) instructions.push(marketContext(market.text));
   };
   addMarket("A");
   addMarket("B");
