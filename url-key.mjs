@@ -144,6 +144,13 @@ const AGGREGATOR_SUPPLEMENT = [
   'ziprecruiter.com', // primary board; employers post directly
   'dice.com',        // primary board for tech; employers post directly
   'wellfound.com',   // primary board for startups; employers post directly; providers/wellfound.mjs
+  'arbeitsagentur.de', // multi-employer board; providers/arbeitsagentur.mjs (#8844)
+  // More specific before its parent: app posting IDs and company/job slugs
+  // are different identity schemes, not evidence of different requisitions.
+  'app.welcometothejungle.com', // board with opaque /jobs/{id} URLs
+  'welcometothejungle.com', // both www and app boards; providers/wttj.mjs (#8844)
+  'ycombinator.com', // portfolio-company jobs, not YC's own employer board (#8844)
+  'getro.com',       // hosted multi-employer boards; vanity domains come from portals.yml (#8844)
   // Boards this repository's own scanner reads (#3652). Each host is emitted by
   // the provider named beside it, so a row arriving through scan, pipeline and
   // evaluate carries one of these URLs rather than an employer-controlled one.
@@ -186,7 +193,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'simplyhired.ie',       // board (regional SimplyHired)
   'resumegeni.com',       // board
   'findroles.com',        // board
-  'app.welcometothejungle.com', // board
   'aijobs.net',           // board
   'aijobs.app',           // board
   'voiceaispace.com',     // board
@@ -331,6 +337,29 @@ function foldHostname(host) {
 // Extractors are keyed on the DOMAIN, never on the path: `/jobs/view/{id}` is
 // also Workable's employer-board shape, where it means something else.
 const AGGREGATOR_POSTING_ID = {
+  // Match the reference decoding in liveness-api.mjs: one URI decode plus
+  // the detail page's special twice-encoded slash, never a second full decode.
+  'arbeitsagentur.de': (u) => {
+    const match = /^\/jobsuche\/jobdetail\/([^/]+)\/?$/.exec(u.pathname);
+    if (!match) return null;
+    try { return decodeURIComponent(match[1]).replace(/%2f/gi, '/'); }
+    catch { return null; }
+  },
+  // The existing app board exposes opaque IDs. Keep its domain separate
+  // from the website's company-scoped slug IDs; those pairs remain UNKNOWN.
+  'app.welcometothejungle.com': (u) => /^\/jobs\/([a-z0-9_-]+)\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // providers/wttj.mjs emits organization.slug + job.slug. The locale is a
+  // URL alias, while the company scopes the slug just as on Himalayas.
+  'welcometothejungle.com': (u) => {
+    const match = /^\/[a-z]{2}(?:-[a-z]{2})?\/companies\/([a-z0-9_-]+)\/jobs\/([a-z0-9_-]+)\/?$/i.exec(u.pathname);
+    return match ? `${match[1]}/${match[2]}` : null;
+  },
+  // Public YC company postings carry a case-sensitive seven-character job
+  // token (or numeric ID); the company and human-readable title may change.
+  'ycombinator.com': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+|[a-z0-9]{7})(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // Getro's numeric job ID is shared by its hosted collection boards; neither
+  // the company slug nor the job-title suffix is the posting's identity.
+  'getro.com': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
   // The shapes and the /comm/ email link are documented in lib/linkedin-url.mjs.
   // parseAggregator has already matched the folded host, so only the path is read.
   'linkedin.com': linkedInPathJobId,
