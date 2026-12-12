@@ -95,7 +95,7 @@ const WORD_NUMBERS = /** @type {Record<string, number>} */ ({
 // "twenty" or as "five".
 const TENS_WORDS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
 const COMPOUND_NUMBER = `(?:${TENS_WORDS.join('|')})[\\s\u2013\u2014-]+(?:one|two|three|four|five|six|seven|eight|nine)`;
-const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
+const NUM = `(?:\\d{1,2}(?:[.,]\\d(?!\\d))?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
 // "five (5)" or "5 (five)" — a number restated in the other spelling.
 const RESTATED = `(?:\\s*\\(\\s*(?:\\d{1,2}|${Object.keys(WORD_NUMBERS).join('|')})\\s*\\+?\\s*\\))?`;
 const PLUS = `(?:\\s*\\+|[\\s-]*plus\\b)?`;
@@ -103,13 +103,18 @@ const OR_MORE = `(?:\\s+(?:or\\s+(?:more|greater|longer|higher|above|over)|and\\
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
-  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and))\\s*(${NUM})${RESTATED}${PLUS})?`
+  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|(?:through|thru)\\b|and))\\s*(${NUM})${RESTATED}${PLUS})?`
   + `[\\s-]*(years?|yrs?|months?)\\b`,
   'gi',
 );
 // "a year of experience", "one full year". Only with experience named right
 // after it: "$100K a year, depending on experience" is pay, not a bar.
 const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
+// "a decade of experience", "two decades of experience", "half a decade". A
+// decade is ten years. Bare "decades of experience" states no figure and is
+// left out; "decade" alone is read only with a number or article before it.
+// A range ('1-2 decades', '2 to 3 decades') names both ends.
+const DECADE_RE = new RegExp(`\\b(?:(half)\\s+(?:of\\s+)?)?(?:(a|an|one)|(${NUM})(?:\\s*(?:[-~～\\u2013\\u2014]|(?:to|through|thru|and)\\b)\\s*(${NUM}))?)[\\s-]*(?:\\+\\s*)?decades?\\b(?:\\s*\\+)?`, 'gi');
 // A tens word right before a single-year match: the "one" is the tail of a
 // compound dropped by the 20-year cutoff ("twenty-one year"), not a bar.
 const TENS_BEFORE_YEAR_RE = new RegExp(`(?:${TENS_WORDS.join('|')})[\\s\\u2013\\u2014-]+$`, 'i');
@@ -125,7 +130,7 @@ const NON_EXPERIENCE_OF = /^(?:'s|')?\s*of\s+(?:age|college|university|school|sc
 const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past)|(?:first|next|last|past)|in the|for the|over the|up to the|aged?|age of)\s*$/i;
 // A ceiling, not a floor: "up to 10 years", "less than 8 years", "6 years
 // or less", "5 years maximum". Never a minimum, so never a bar.
-const CEILING_LEAD = /\b(?:up to|less than|fewer than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
+const CEILING_LEAD = /\b(?:up to|(?<!\b(?:no|not)\s+)(?:less|fewer) than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
 const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:[\w/&-]+\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
 // Sentences about something other than the candidate's experience.
 const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|in business|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
@@ -232,7 +237,8 @@ function toNumber(raw) {
   if (compound.length === 2 && Object.hasOwn(WORD_NUMBERS, compound[0]) && Object.hasOwn(WORD_NUMBERS, compound[1])) {
     return WORD_NUMBERS[compound[0]] + WORD_NUMBERS[compound[1]];
   }
-  return Number(raw);
+  // A decimal comma ("1,5 years") is the spelling in de, fr, nl and es.
+  return Number(raw.replace(',', '.'));
 }
 
 const LIST_MARKER = /^\s*(?:[-*•·]|\d+[.)])(?:\s+|$)/;
@@ -256,9 +262,11 @@ function toLines(input) {
   // item: read without its marker, "Strong analytical skills" under Preferred
   // opened a Required section. A heading after an empty `<li></li>` looks the
   // same, and the flag only ever keeps a line without a colon from opening one.
+  // A hyphen, non-breaking hyphen, figure dash or minus sign all join a range:
+  // "3\u20115 years" read as a bare 5+ and the experience filter rejected a 3-5 role.
   const lines = [];
   let marker = false;
-  for (const l of text.replace(/[’‘]/g, "'").replace(/[^\S\r\n]+/g, ' ').split(/\r?\n/)) {
+  for (const l of text.replace(/[’‘]/g, "'").replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-').replace(/[\uFF10-\uFF19]/g, (d) => String(d.charCodeAt(0) - 0xFF10)).replace(/[^\S\r\n]+/g, ' ').split(/\r?\n/)) {
     const item = LIST_MARKER.test(l);
     const rest = l.replace(LIST_MARKER, '').trim();
     if (!rest) { marker ||= item; continue; }
@@ -270,12 +278,15 @@ function toLines(input) {
 
 /**
  * Sentence split that leaves abbreviations ("B.S.", "e.g.", "U.S.") whole:
+ * a leading "Exp." abbreviation stays ("Exp. 3-5 years"), a trailing one ends
+ * the sentence before a capital ("3 years of exp. Acme was founded"),
+ * unless a cue or label word leads it ("Preferred Exp. 3 years" stays one).
  * a break needs two word characters before the stop. A Chinese full stop
  * (。！？；) always ends a sentence.
  * @param {string} line
  */
 function sentences(line) {
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])|;\s+|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:[Pp]referred|[Rr]equired|[Dd]esired|[Mm]in(?:imum)?|[Mm]ax(?:imum)?|[Ee]xperience|[Bb]onus|[Nn]ice-to-have|[Ii]deally|[Ii]deal|[Pp]lus)\s+[Ee]xp[.])\s+(?=[A-Z("0-9])|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -307,7 +318,8 @@ function headingKind(line, item) {
  */
 function hasFigure(text) {
   // A form value ("Years of experience: five") is a figure with the unit left off.
-  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text);
+  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text)
+    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1;
 }
 
 /**
@@ -347,6 +359,8 @@ function latinHeadingKind(line, item) {
  * @param {'required'|'preferred'|'unclear'} fallback
  * @returns {'required'|'preferred'|'unclear'}
  */
+const BARE_FIGURE_WORDS = new Set(['preferred', 'preferably', 'prefer', 'ideally', 'ideal', 'required', 'nice', 'to', 'have', 'plus', 'bonus', 'desired', 'desirable', 'optional', 'a', 'is', 'are', 'but', 'and', 'or', 'better', 'minimum', 'min', 'max', 'of']);
+
 function mentionKind(sentence, at, fallback) {
   /** @type {{pos: number, kind: 'required'|'preferred'}[]} */
   const cues = [];
@@ -363,7 +377,10 @@ function mentionKind(sentence, at, fallback) {
   const echoed = [...sentence.matchAll(/\(\s*\d+\s*\)/g)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length]);
   for (const m of sentence.matchAll(/[,;()]/g)) {
     const i = m.index ?? 0;
-    if (!echoed.some(([lo, hi]) => i >= lo && i < hi)) bounds.push(i);
+    if (echoed.some(([lo, hi]) => i >= lo && i < hi)) continue;
+    // A decimal comma ("1,5 years") is inside the figure, not a boundary.
+    if (m[0] === ',' && /\d/.test(sentence[i - 1] ?? '') && /\d/.test(sentence[i + 1] ?? '')) continue;
+    bounds.push(i);
   }
   bounds.push(sentence.length);
   const clauseOf = (pos) => {
@@ -376,7 +393,38 @@ function mentionKind(sentence, at, fallback) {
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
   // A hyphenated count ("a 3-person team") is not an experience figure,
   // but a hyphenated year mention ("3-year experience") is one.
-  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  // A clause owns a cue only when it holds an experience figure of its own:
+  // "a year abroad" is a figure but not an experience one, so in "Preferred: a
+  // year abroad, 5 years of experience" the cue still reaches the 5 years.
+  const hasFigure = (i) => {
+    const clause = sentence.slice(bounds[i] + 1, bounds[i + 1]);
+    if (!new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b|\\b(?:a|an|one)\\s+(?:full\\s+)?(?:year|decade)\\b`, 'iu').test(clause)) return false;
+    if (/\bexperience\b|\bexp\b/i.test(clause)) return true;
+    for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
+      if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
+    }
+    // A figure right beside a cue ("preferably 5+ in fintech") is that cue's
+    // own figure, domain qualifier or not - but a time span is not one
+    // ("Preferred: 1 year abroad" leaves the cue for the real figure).
+    // The figure may carry a decimal-comma or a range tail ("1,5", "1-2").
+    const CUE_FIG = "\\d+(?:[.,]\\d+)?(?:\\s*[-~\\u2013\\u2014]\\s*\\d+(?:[.,]\\d+)?)?\\+?";
+    const cueFig = new RegExp(`(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\\b|maximum|max\\b|bonus|desired|optional)\\s*(?:[:=]\\s*)?${CUE_FIG}`, 'i').exec(clause)
+      ?? new RegExp(`${CUE_FIG}\\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)`, 'i').exec(clause);
+    if (cueFig) {
+      // The unit that matters is the one on the cue's own figure: "preferably
+      // 5+ including 1 year abroad" owns the cue (no unit on the 5), while
+      // "Preferred: 1 year abroad" leaves it for the real figure.
+      const afterFig = clause.slice((cueFig.index ?? 0) + cueFig[0].length);
+      const unit = /^\s*(?:years?|yrs?|decades?)\b/i.exec(afterFig);
+      if (!unit) return true;
+      if (EXPERIENCE_TRAIL.test(afterFig.slice(unit[0].length))) return true;
+    }
+    // "15+ preferred", "ideally 8": a bare figure with only cue words around it
+    // is an experience figure whose unit was left off.
+    const rest = clause.replace(new RegExp(`\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'gi'), ' ').replace(/[\d.+,()\s-]+/g, ' ');
+    return !/\b(?:years?|yrs?|decades?|months?)\b/i.test(clause)
+      && rest.split(/\s+/).filter(Boolean).every((w) => BARE_FIGURE_WORDS.has(w.toLowerCase()));
+  };
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {
@@ -414,6 +462,11 @@ function withYearsUnit(sentence) {
  */
 function mentionsIn(sentence, sectionKind) {
   sentence = withYearsUnit(sentence);
+  // "6 months to 1 year of experience": the first figure is in months and only
+  // the second names the unit, so it read as a bare 1+ bar. Put both in years.
+  const quoted = sentence;
+  sentence = sentence.replace(new RegExp(`\\b(\\d{1,3})\\s*months?\\s*(?:to|[-\u2013\u2014]|through|thru)\\s*(${NUM})\\s*(years?|yrs?)\\b`, 'gi'),
+    (whole, months, top, unit) => (Number(months) < toNumber(top) * 12 ? `${Math.round(Number(months) / 12 * 10) / 10} to ${top} ${unit}` : whole));
   if (NOT_A_REQUIREMENT.test(sentence)) return [];
   if (COMPANY_VOICE.test(sentence) && !CANDIDATE_VOICE.test(sentence)) return [];
   if (THIRD_PARTY_SENTENCE.test(sentence)) return [];
@@ -454,29 +507,50 @@ function mentionsIn(sentence, sectionKind) {
       kind: mentionKind(sentence, at, sectionKind),
       scope,
       degreeAlt: false,
-      quote: sentence.length > 220 ? `${sentence.slice(0, 217)}...` : sentence,
+      quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
     });
   };
 
+  // Year, single-year and decade mentions are read in the order they appear, so
+  // the earlier-bar checks in consider() see the same sentence whatever the unit.
+  /** @type {Array<{at: number, run: () => void}>} */
+  const spans = [];
   for (const m of sentence.matchAll(MENTION_RE)) {
     const [whole, between, a, joiner, b, unit] = m;
     const at = m.index ?? 0;
-    // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
-    if (b && joiner?.toLowerCase() === 'and' && !between) {
-      consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
-      continue;
-    }
-    consider(at, at + whole.length, toNumber(a), b ? toNumber(b) : null, unit);
+    spans.push({ at, run: () => {
+      // "and" joins a range only after "between"; otherwise "3 and 5 years" is two bars.
+      if (b && joiner?.toLowerCase() === 'and' && !between) {
+        consider(at + whole.length - (unit.length), at + whole.length, toNumber(b), null, unit);
+        return;
+      }
+      consider(at, at + whole.length, toNumber(a), b ? toNumber(b) : null, unit);
+    } });
   }
   for (const m of sentence.matchAll(SINGLE_YEAR_RE)) {
     const at = m.index ?? 0;
-    if (found.some(f => at >= f.at && at < f.end)) continue;
-    if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) continue;
-    if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) continue;
-    consider(at, at + m[0].length, 1, null, 'year');
+    spans.push({ at, run: () => {
+      if (found.some(f => at >= f.at && at < f.end)) return;
+      if (TENS_BEFORE_YEAR_RE.test(sentence.slice(0, at))) return;
+      if (!SINGLE_YEAR_TRAIL.test(sentence.slice(at + m[0].length))) return;
+      consider(at, at + m[0].length, 1, null, 'year');
+    } });
   }
+  for (const m of sentence.matchAll(DECADE_RE)) {
+    const at = m.index ?? 0;
+    spans.push({ at, run: () => {
+      const count = m[1] ? 0.5 : m[2] ? 1 : toNumber(m[3]);
+      const top = m[4] ? toNumber(m[4]) : null;
+      if (Number.isNaN(count) || count <= 0 || (top !== null && (Number.isNaN(top) || top <= count))) return;
+      // "twenty-one decades" and the like are not a bar; "a decade ago" never
+      // reaches here, the trail check in consider() drops it.
+      consider(at, at + m[0].length, count * 10, top === null ? null : top * 10, 'year');
+    } });
+  }
+  spans.sort((x, y) => x.at - y.at);
+  for (const span of spans) span.run();
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
   found.push(...zh);
