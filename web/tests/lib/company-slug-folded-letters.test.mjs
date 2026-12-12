@@ -16,6 +16,13 @@ test("companySlug keeps the old accent-dropping slug as a legacy key", () => {
 test("companySlug lowercases compatibility-form uppercase after NFKD", () => {
   assert.equal(companySlug("\u{1D400}\u{1D402}\u{1D40C}\u{1D404} Corp").slug, "acme-corp");
 });
+test("companySlug folds through the same web mirror the logo route uses", () => {
+  // One fold for the key and the filename: the mirror must give what kebab()
+  // gives for every case the parity test covers.
+  for (const name of ["Ørsted", "Ŋaro", "\u{1D400}\u{1D402}\u{1D40C}\u{1D404} Corp", "ＮＴＴ Ｄａｔａ"]) {
+    assert.equal(companySlug(name)?.slug ?? "", kebab(name), name);
+  }
+});
 test("companySlug still returns null with no Latin letters", () => {
   assert.equal(companySlug("日本電産"), null);
 });
