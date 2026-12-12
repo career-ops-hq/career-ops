@@ -165,9 +165,16 @@ export function keysHeldByOtherCompanies(otherCompanyNames, ownFoldedSlug) {
  * both Zoë's pre-fold slug and Zo's own), so the report is the tie-breaker.
  * Null means the caller cannot say, and the slug test stands alone.
  *
- * @param {{otherKeys?: Set<string>, reportNumbers?: Set<number> | null}} [options]
+ * `trackerKnown: false` says the caller could not read the tracker at all. The
+ * reservation rule then has nothing to check against, so a standard name may
+ * NOT use a legacy slug: without the list, "031-caf-cv-..." cannot be shown to
+ * be Café's rather than CAF's, and serving the wrong company's CV is worse than
+ * serving none. Folded-slug files are unaffected, and non-standard names keep
+ * their fallback because that layout predates the standard one.
+ *
+ * @param {{otherKeys?: Set<string>, reportNumbers?: Set<number> | null, trackerKnown?: boolean}} [options]
  */
-export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = NO_KEYS, reportNumbers = null } = {}) {
+export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = NO_KEYS, reportNumbers = null, trackerKnown = true } = {}) {
   const [folded, ...legacy] = keys;
   if (matcher(filenameLower, folded)) return true;
   if (!legacy.length) return false;
@@ -175,6 +182,7 @@ export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = N
   const reportNumber = standard ? standardReportNumber(filenameLower) : null;
   return legacy.some((key) => {
     if (standard) {
+      if (!trackerKnown) return false;
       if (otherKeys.has(key)) return false;
       if (reportNumbers && (reportNumber === null || !reportNumbers.has(reportNumber))) return false;
     }
@@ -228,7 +236,7 @@ export function preferFoldedSlug(matcher, filenames, foldedSlug) {
  * @param {(filenameLower: string, slug: string) => boolean} matcher
  * @param {string[]} filenamesLower
  * @param {string[]} keys - companySlug().keys: folded first, legacy after.
- * @param {{otherKeys?: Set<string>, reportNumbers?: Set<number> | null}} [options]
+ * @param {{otherKeys?: Set<string>, reportNumbers?: Set<number> | null, trackerKnown?: boolean}} [options]
  * @returns {string[]}
  */
 export function preferredCompanyMatches(matcher, filenamesLower, keys, options = {}) {

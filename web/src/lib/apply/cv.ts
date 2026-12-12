@@ -56,12 +56,16 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
   // resolve nothing while a usable legacy-named CV is right there. Original
   // names are kept, so case-distinct files both reach the newest-first pick.
   const apps = trackerApplications();
-  const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
+  const otherKeys = keysHeldByOtherCompanies((apps ?? []).map((a) => a.company ?? ""), keys[0]);
   // Computed once, not per file: the helper scans every tracker row and folds
   // each company name.
-  const reportNumbers = reportNumbersForCompany(c, apps);
+  const reportNumbers = apps ? reportNumbersForCompany(c, apps) : null;
   const companyEligible = files
-    .filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, { otherKeys, reportNumbers }))
+    .filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, {
+      otherKeys,
+      reportNumbers,
+      trackerKnown: apps !== null,
+    }))
     // A directory or a symlink placed in output/ is not a CV. Dropped before the
     // preference, so it cannot hide the usable file beside it.
     .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
@@ -73,21 +77,25 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
 }
 
 /**
- * The tracker's applications, or none when the tracker cannot be read.
+ * The tracker's applications, or null when the tracker cannot be read.
  *
  * The company-only CV lookup never read the tracker before the reservation rule
  * needed it, so an unreadable tracker (a directory at data/applications.md, a
  * permission error) must not turn a CV that IS on disk into "no CV". ENOENT is
- * already an empty list inside readApplications; this covers every other
- * failure by falling back to the pre-existing behaviour: no reservations.
+ * already an empty list inside readApplications. Every other failure comes back
+ * as null — distinct from "no applications" — so callers can keep serving the
+ * CV while refusing the ambiguous legacy fallback they can no longer check.
  *
- * @returns {ReturnType<typeof readApplications>}
+ * @returns {ReturnType<typeof readApplications> | null}
  */
-export function trackerApplications(): ReturnType<typeof readApplications> {
+export function trackerApplications(): ReturnType<typeof readApplications> | null {
   try {
     return readApplications();
-  } catch {
-    return [];
+  } catch (err) {
+    // Surface it: the pre-fold fallback is off for this lookup, and a silent
+    // skip is how the cross-company reservation quietly stops working.
+    console.warn(`career-ops web: tracker could not be read (${err instanceof Error ? err.message : String(err)}); pre-fold CV names will not be matched`);
+    return null;
   }
 }
 
@@ -104,7 +112,8 @@ export function trackerApplications(): ReturnType<typeof readApplications> {
  * @param {{ company?: string, report?: string }[]} [apps]
  * @returns {Set<number> | null}
  */
-export function reportNumbersForCompany(companyName: string, apps: { company?: string; report?: string }[] = trackerApplications()): Set<number> | null {
+export function reportNumbersForCompany(companyName: string, apps: { company?: string; report?: string }[] | null = trackerApplications()): Set<number> | null {
+  if (!apps) return null;
   const want = companySlug(companyName)?.slug;
   if (!want) return null;
   const numbers = new Set<number>();

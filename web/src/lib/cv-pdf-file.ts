@@ -62,12 +62,15 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
     // names are kept, so case-distinct files both reach the newest-first pick.
     // Read outside the missing-output catch: an unreadable tracker must not be
     // reported as a missing CV, and it must not throw past this point either.
+    // null (unreadable) turns the ambiguous legacy fallback off rather than
+    // silently dropping the cross-company reservation.
     const apps = trackerApplications();
-    const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
-    const reportNumbers = reportNumbersForCompany(company, apps);
+    const otherKeys = keysHeldByOtherCompanies((apps ?? []).map((a) => a.company ?? ""), keys[0]);
+    const reportNumbers = apps ? reportNumbersForCompany(company, apps) : null;
     const companyEligible = listed.filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, {
       otherKeys,
       reportNumbers,
+      trackerKnown: apps !== null,
     }));
     const eligible = styledCvNames(companyEligible
       // A report with no indexed CV must not be served another report's

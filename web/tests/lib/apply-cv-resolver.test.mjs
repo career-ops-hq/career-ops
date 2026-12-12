@@ -492,3 +492,20 @@ test('an unreadable tracker does not turn a CV that is on disk into a missing on
     assert.deepEqual(located, { file: join(outputDir, 'cv-acme.pdf') });
   });
 });
+
+test('an unreadable tracker keeps another company\'s key reserved instead of dropping the check', async () => {
+  // data/applications.md as a DIRECTORY: the company list cannot be read, so the
+  // reservation rule cannot run. A standard name under an ambiguous legacy slug
+  // is then refused rather than risk serving CAF's CV for Café; the non-standard
+  // name, whose layout predates the standard one, still resolves.
+  await withFixture([
+    ['031-caf-cv-jane-doe-2026-11-09.pdf', 0],
+    ['cv-cafe-jane-doe.pdf', -60_000],
+  ], async (outputDir) => {
+    const root = dirname(outputDir);
+    mkdirSync(join(root, 'data', 'applications.md'), { recursive: true });
+    assert.equal(await resolveTailoredCv('Café'), join(outputDir, 'cv-cafe-jane-doe.pdf'));
+    const located = await locateTailoredPdf({ n: '', company: 'Café', application: '', kind: 'cv' });
+    assert.deepEqual(located, { file: join(outputDir, 'cv-cafe-jane-doe.pdf') });
+  });
+});

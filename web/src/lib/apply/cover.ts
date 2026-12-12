@@ -73,7 +73,7 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
     // slug. A number found only through readReport's numeric fallback is not
     // proof the report belongs to this row, so those names keep the company
     // filter.
-    const byReport = (name) => linkedReport && isStandardName(name);
+    const byReport = (name: string) => linkedReport && isStandardName(name);
     // A legacy slug that another tracker company answers to now is that
     // company's ("caf" is CAF, not Café), so it is not tried. The folded-slug
     // preference is applied below, AFTER the role and report filters: preferring
