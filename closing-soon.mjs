@@ -105,7 +105,19 @@ const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+befor
 // would hide the date a capture states. The tail is matched from its start, so
 // a month word inside prose ("close the loop, we may follow up") is not a date.
 const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
-const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
+const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
+// `last date` is ordinary prose as well ("last date of contact"), so it states a
+// deadline only when a deadline continuation follows the marker: a date shape is
+// handled by readDate above, and these are the phrasings that carry a claim with
+// no date in it. Without this, "last date of contact" added an unreadable marker
+// that then kept the capture's own deadline from being read, the same failure the
+// bare `close` rule avoids (CodeRabbit on #8960).
+const LAST_DATE_CLAIM_RE = new RegExp(
+  '^\\s*\\(?\\s*(?:(?:to\\s+(?:apply|submit|register|enter|send))'
+  + '|(?:for\\s+(?:applications?|submissions?|entries|roles?|consideration))'
+  + `|(?:TBD|DOE|ASAP)\\b)`,
+  'i',
+);
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
@@ -206,12 +218,17 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const proseClose = marker === 'close'
       && !CLOSE_SUBJECT_RE.test(source.slice(0, match.index))
       && !CLOSE_DATE_CLAIM_RE.test(tail);
+    // Only a tail that is not a date at all can be prose: a date the reader
+    // could not parse is a claim that belongs in the report. A marker that
+    // consumed its own continuation ("last date to apply") is a claim by itself.
+    const proseLastDate = !read && marker === 'last date' && !LAST_DATE_CLAIM_RE.test(tail);
+    const prose = proseClose || proseLastDate;
 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      if (!proseClose) unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
-    } else if (strictMarkers && marker !== 'closing' && !proseClose) {
+      if (!prose) unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
+    } else if (strictMarkers && marker !== 'closing' && !prose) {
       unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }

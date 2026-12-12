@@ -65,3 +65,25 @@ test('the markers that were already read are unchanged', () => {
   assert.deepEqual(dates('apply by 12/20/2026'), ['2026-12-20']);
   assert.deepEqual(unparsed('closes 20/12/2026'), ['not a valid MM/DD/YYYY date']);
 });
+
+// CodeRabbit on #8960: "last date" is ordinary prose too ("last date of
+// contact"), and a false marker adds an unreadable entry that then keeps the
+// capture's own deadline from being read - the failure the bare `close` rule
+// already avoids.
+test('a "last date" that is not a deadline is prose, not an unreadable marker', () => {
+  assert.deepEqual(dates('last date of contact with the recruiter'), []);
+  assert.deepEqual(unparsed('last date of contact with the recruiter'), []);
+  assert.deepEqual(unparsed('last date of contact, the posting closes 2026-12-20'), []);
+  assert.deepEqual(dates('last date of contact, the posting closes 2026-12-20'), ['2026-12-20']);
+  // A deadline claim with no date is still reported.
+  assert.deepEqual(unparsed('last date to apply'), ['no date after marker']);
+  assert.deepEqual(unparsed('last date (to apply)'), ['no date after marker']);
+  assert.deepEqual(unparsed('last date: TBD'), ['no date after marker']);
+});
+
+// CodeRabbit on #8960: the claim check took "4 Nov 2026" but not the same date
+// written with "of", so an unreadable deadline was dropped instead of reported.
+test('a day-first date written with "of" is still a claim that cannot be read', () => {
+  assert.deepEqual(unparsed('close 4th of November 2026'), ['unrecognized date format']);
+  assert.deepEqual(unparsed('close the loop, we may follow up'), []);
+});
