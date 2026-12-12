@@ -116,5 +116,8 @@ test('a numeric quantity after a marker is not a date claim', () => {
   assert.deepEqual(unparsed('close 2/3 of the roles'), []);
   // A genuine numeric date claim is still reported, the ambiguous ones included.
   assert.deepEqual(unparsed('closes 04/05/2026'), ['ambiguous MM/DD vs DD/MM']);
+  // Two fields are a date claim too: the quantity exclusion is what keeps
+  // "3-4 positions" out, not a narrower date shape (CodeRabbit on #8960).
+  assert.deepEqual(unparsed('close 10/22'), ['unrecognized date format']);
   assert.deepEqual(dates('open until 2026-12-31'), ['2026-12-31']);
 });
