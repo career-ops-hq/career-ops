@@ -124,6 +124,8 @@ Output: `{"onboardingNeeded": <bool>, "data_root": "<path>", "project_root": "<p
 - CV template design → a copy of `templates/cv-template.html` saved as `{DATA_ROOT}/data/templates/cv-template.{name}.html`, selected with `cv.template: {name}` in `config/profile.yml`. Never edit `templates/cv-template.html` itself: the next update replaces it
 - Scoring weights → `modes/_profile.md` for the user; `modes/_shared.md` + `batch/batch-prompt.md` only when changing shared defaults for everyone
 
+After changing profile compensation, follow [Review brief compensation](modes/triage.md#review-brief-compensation) for an existing triage brief.
+
 ### Output Language vs Market Modes
 
 `config/profile.yml` may set two separate axes:

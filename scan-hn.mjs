@@ -73,7 +73,16 @@ function loadKeywords(portals) {
   // (title_filter's bare-string case gets one in validate-portals), so the
   // obvious reading is taken: one keyword.
   if (typeof keywords === 'string' && keywords.trim()) return [keywords];
-  return keywords || ["Software Engineer"];
+  if (!keywords) return ["Software Engineer"];
+  if (!Array.isArray(keywords)) {
+    // A number, boolean or map here is truthy, so it used to be returned as
+    // the keyword list — and buildTitleFilter reads only a list, so the
+    // positive filter silently dropped out and every HN post matched. Same
+    // exit as a portals.yml parse failure above.
+    console.error(`Error: hn_hiring.keywords in ${PORTALS_PATH} must be a list of keywords (or one keyword as a bare string).`);
+    process.exit(1);
+  }
+  return keywords;
 }
 
 // hn_hiring.keywords is this scanner's positive list: a post's header line

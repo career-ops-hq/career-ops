@@ -60,6 +60,7 @@ import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { relativeAgeMs } from './lib/relative-age.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -279,9 +280,6 @@ export function resolvePostingUrl(href) {
   }
 }
 
-const MINUTE_MS = 60 * 1000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
 
 /**
  * Parse TopDev's relative publication label ("3 ngày trước", "2 hours ago")
@@ -297,24 +295,8 @@ const DAY_MS = 24 * HOUR_MS;
  * @returns {number|undefined}
  */
 export function parseRelativeAge(text, nowMs = Date.now()) {
-  if (typeof text !== 'string') return undefined;
-  const t = text.trim().toLowerCase();
-  if (!t) return undefined;
-
-  if (/^(vừa xong|just now|vừa đăng)$/.test(t)) return nowMs;
-
-  const m = t.match(/^(\d+)\s*(minutes|minute|min|hours|hour|days|day|weeks|week|months|month|phút|giờ|ngày|tuần|tháng)(?:\s|$)/);
-  if (!m) return undefined;
-  const n = Number(m[1]);
-  if (!Number.isFinite(n)) return undefined;
-  switch (m[2]) {
-    case 'phút': case 'minute': case 'minutes': case 'min': return nowMs - n * MINUTE_MS;
-    case 'giờ': case 'hour': case 'hours': return nowMs - n * HOUR_MS;
-    case 'ngày': case 'day': case 'days': return nowMs - n * DAY_MS;
-    case 'tuần': case 'week': case 'weeks': return nowMs - n * 7 * DAY_MS;
-    case 'tháng': case 'month': case 'months': return nowMs - n * 30 * DAY_MS;
-    default: return undefined;
-  }
+  const ageMs = relativeAgeMs(text);
+  return ageMs === undefined ? undefined : nowMs - ageMs;
 }
 
 /**

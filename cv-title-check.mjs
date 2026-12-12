@@ -281,7 +281,7 @@ function foldAccents(s) {
 export function normalizeDates(s) {
   return foldAccents(String(s ?? '').toLowerCase())
     .replace(DURATION_SUFFIX, '')
-    .replace(/[–—]/g, '-')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/aujourd['’]hui/g, 'present')
     .replace(/\p{L}+\.?/gu, word => {
       const bare = word.replace(/\.$/, '');
