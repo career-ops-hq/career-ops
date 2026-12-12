@@ -19,7 +19,14 @@ import { validateFlags } from './lib/cli-flags.mjs';
  * #1604 PR-2) — null until the first non-dry scan creates the file.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -35,6 +42,58 @@ import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const APPS_FILE = resolveTrackerPath(DATA_ROOT);
+const MAX_STATS_FILE_BYTES = 32 * 1024 * 1024;
+
+function statOrNull(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+// Sources are read through a link: `main` supports a user layer whose tracker,
+// scan history and portals file are links into a private repo, and stats must
+// read the same files the other scripts read. The size cap stays.
+function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'stats file') {
+  const lst = statOrNull(filePath);
+  if (!lst) return null;
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
 const SCAN_HISTORY_FILE = join(DATA_ROOT, 'data', 'scan-history.tsv');
 const FOLLOWUPS_FILE = join(DATA_ROOT, 'data', 'follow-ups.md');
 const SCAN_RUNS_FILE = join(DATA_ROOT, 'data', 'scan-runs.tsv');
@@ -648,14 +707,14 @@ export function computeAllStats({
   statusLogFile = join(dirname(appsFile), 'status-log.tsv'),
   prune = false,
 } = {}) {
-  const read = (f) => (existsSync(f) ? readFileSync(f, 'utf-8') : null);
-  const apps = read(appsFile);
-  const scanHist = read(scanHistoryFile);
-  const fups = read(followupsFile);
-  const portals = read(portalsFile);
-  const runs = read(scanRunsFile);
-  const portalHealth = read(portalHealthFile);
-  const statusLog = read(statusLogFile);
+  const read = (f, label = 'stats file') => readOptionalRegularFileUtf8Bounded(f, MAX_STATS_FILE_BYTES, label);
+  const apps = read(appsFile, 'tracker file');
+  const scanHist = read(scanHistoryFile, 'scan-history.tsv');
+  const fups = read(followupsFile, 'follow-ups.md');
+  const portals = read(portalsFile, 'portals.yml');
+  const runs = read(scanRunsFile, 'scan-runs.tsv');
+  const portalHealth = read(portalHealthFile, 'portal-health.tsv');
+  const statusLog = read(statusLogFile, 'status-log.tsv');
   const trackerBase = apps ? computeTrackerStats(apps) : null;
   const scan = scanHist ? computeScanStats(scanHist) : null;
 
@@ -807,9 +866,24 @@ const USAGE = `Usage:
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
 
+  // stats takes no positional operand at all, which validateFlags does not
+  // cover, so that check runs first: `--help extra` is a usage error, not a
+  // request for the usage block. Everything else is validateFlags' job
+  // (lib/cli-flags.mjs), which rejects an unrecognized flag before --help so
+  // `--help --bogus` still errors.
+  const unexpectedPositionals = args.filter((a) => typeof a === 'string' && !a.startsWith('-'));
+  if (unexpectedPositionals.length > 0) {
+    console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE);
 
-  const stats = computeAllStats({ prune: args.includes('--prune') });
-  if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled() });
-  else console.log(JSON.stringify(stats, null, 2));
+  try {
+    const stats = computeAllStats({ prune: args.includes('--prune') });
+    if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled() });
+    else console.log(JSON.stringify(stats, null, 2));
+  } catch (err) {
+    console.error(`stats: ${err.message}`);
+    process.exit(1);
+  }
 }
