@@ -410,6 +410,14 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.careers-page.com/acme/job/AB12',
   );
 
+  // peopleforce.parsePeopleForceResponse — for…of over the feed array; id feeds the posting URL.
+  const { parsePeopleForceResponse } = await load('peopleforce.mjs');
+  check(
+    'peopleforce.parsePeopleForceResponse',
+    () => parsePeopleForceResponse([{ id: `${LONE}bad`, title: 'Bad Id' }, { id: 8, title: 'Good Id' }], 'Acme', 'acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.peopleforce.io/careers/v/8',
+  );
+
   // paycom.parsePaycom — for…of over jobPostingPreviews; jobId feeds the posting URL.
   const { parsePaycom } = await load('paycom.mjs');
   check(

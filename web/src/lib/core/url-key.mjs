@@ -374,6 +374,15 @@ function smartRecruitersJobId(url) {
   return match ? `${match[1].toLowerCase()}/${match[2].toLowerCase()}` : null;
 }
 
+// A PeopleForce vacancy as `<tenant>/<id>` (mirror of the core's
+// peopleForceJobId): the slug, `/a/new` and the query are spellings of one page.
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === "app") return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get("jk") ?? url.searchParams.get("vjk");
@@ -419,6 +428,9 @@ export function canonicalJobKey(raw) {
 
   const smartRecruiters = smartRecruitersJobId(u);
   if (smartRecruiters) return `smartrecruiters:${smartRecruiters}`;
+
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
 
   if (u.hostname === "jobs.ashbyhq.com") {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, "$1");

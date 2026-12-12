@@ -40,6 +40,7 @@ import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-p
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { parseWwrFeed } from './providers/weworkremotely.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
+import { peopleForceDetailUrl, peopleForceTenantOf, peopleForceVacancyId } from './providers/peopleforce.mjs';
 import { ZOHO_HOST_RE, isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
 import { HOST_RE as ULTIPRO_HOST_RE, extractCandidateOpportunityDetail } from './providers/ultipro.mjs';
 import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
@@ -386,6 +387,29 @@ const ATS_PROVIDERS = [
       let json;
       try { json = await res.json(); } catch { return null; }
       return classifyHireHivePosting(json, id, res.status);
+    },
+  },
+  {
+    id: 'peopleforce',
+    // <tenant>.peopleforce.io/careers/v/<id>[-<title-slug>][/a/new] reads the
+    // tenant's per-vacancy JSON (/careers/v/<id>.json). It answers 200 with the
+    // vacancy and 404 {"error":"Not found"} once the vacancy is closed, as the
+    // posting page itself does; an unknown tenant redirects to /404, which the
+    // request refuses, so it stays inconclusive. Only that 404 body proves
+    // closure; any other answer is inconclusive.
+    api404Authoritative: false,
+    match(u) {
+      const tenant = peopleForceTenantOf(u.hostname);
+      if (!tenant) return null;
+      const m = u.pathname.match(/^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/);
+      return m ? { tenant, id: m[1] } : null;
+    },
+    api: ({ tenant, id }) => peopleForceDetailUrl(tenant, id),
+    interpretStatuses: [200, 404],
+    async interpret(res, { id }) {
+      let json;
+      try { json = await res.json(); } catch { return null; }
+      return classifyPeopleForceVacancy(json, id, res.status);
     },
   },
   {
@@ -1019,6 +1043,24 @@ export function classifyHireHivePosting(json, id, httpStatus = 200) {
 }
 
 /**
+ * Classify one PeopleForce per-vacancy answer (see the `peopleforce` entry).
+ * A 200 counts only when the body is the vacancy the URL names; a 404 only
+ * with PeopleForce's own `{"error":"Not found"}` body.
+ * @param {any} json
+ * @param {string} id - the decimal vacancy id from the posting URL
+ * @param {number} httpStatus
+ */
+export function classifyPeopleForceVacancy(json, id, httpStatus = 200) {
+  if (httpStatus === 404) {
+    return json?.error === 'Not found'
+      ? { result: 'expired', code: 'peopleforce_not_found', reason: 'PeopleForce API 404: vacancy not found (closed)' }
+      : null;
+  }
+  if (httpStatus !== 200 || !json || peopleForceVacancyId(json.id) !== id || typeof json.title !== 'string' || !json.title.trim()) return null;
+  return { result: 'active', code: 'peopleforce_api_ok', reason: 'PeopleForce API returns the vacancy (live)' };
+}
+
+/**
  * Decide liveness for one Zoho Recruit posting from its own page.
  * Pure + deterministic (no I/O), mirroring classifyAshbyBoard.
  *
@@ -1172,7 +1214,8 @@ export function isAtsPosting(url) {
 // description, responsibilities, requirements and benefits.
 // Workable canonical and share links expose description, requirements and benefits
 // on the per-posting v2 API, after the existing guarded account-resolution hop.
-// HireHive, BambooHR and Himalayas expose the description in per-posting APIs.
+// HireHive, PeopleForce, BambooHR and Himalayas expose the description in
+// per-posting APIs.
 // The last two also have JD-specific routes in resolveJdApi().
 // Microsoft and LinkedIn are on ATS_PROVIDERS
 // for liveness only — their public endpoints answer search/status, never body
@@ -1190,6 +1233,7 @@ export const JD_TEXT_API_ATS = new Set([
   'himalayas',
   'hirehive',
   'lever',
+  'peopleforce',
   'smartrecruiters',
   'ultipro',
   'workable',
