@@ -96,7 +96,7 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 // "last date to apply", "due by" and "open until", so those read too. Like
 // `closing`, a bare `close` with no date after it is not a marker ("close the
 // loop").
-const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply)?|due\s+by|open\s+until)\b/gi;
+const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply|\s+for\s+(?:applications?|submissions?|entries|roles?|consideration))?|due\s+by|open\s+until)\b/gi;
 
 // `close` is also ordinary prose, so it states a deadline only when the text
 // makes it one: a subject that pluralises the verb ("applications close"), or
@@ -109,7 +109,9 @@ const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s
 // `last date` is ordinary prose as well ("last date of contact"), so it states a
 // deadline only when a deadline continuation follows the marker: a date shape is
 // handled by readDate above, and these are the phrasings that carry a claim with
-// no date in it. Without this, "last date of contact" added an unreadable marker
+// no date in it. The continuations MARKER_RE consumes ("to apply", "for
+// applications") are spent by the match, so the date after them is read from
+// what follows the phrase, not from a tail still starting with it (#8960). Without this, "last date of contact" added an unreadable marker
 // that then kept the capture's own deadline from being read, the same failure the
 // bare `close` rule avoids (CodeRabbit on #8960).
 const LAST_DATE_CLAIM_RE = new RegExp(

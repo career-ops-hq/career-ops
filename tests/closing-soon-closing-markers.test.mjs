@@ -87,3 +87,16 @@ test('a day-first date written with "of" is still a claim that cannot be read', 
   assert.deepEqual(unparsed('close 4th of November 2026'), ['unrecognized date format']);
   assert.deepEqual(unparsed('close the loop, we may follow up'), []);
 });
+
+// santifer on #8960: "last date for applications: 2026-12-20" was recognised as a
+// marker, but the text handed to the date reader still began with "for
+// applications:", so the date after it was never read.
+test('the continuation a marker consumes does not hide the date after it', () => {
+  assert.deepEqual(dates('last date for applications: 2026-12-20'), ['2026-12-20']);
+  assert.deepEqual(unparsed('last date for applications: 2026-12-20'), []);
+  assert.deepEqual(dates('last date for submissions: Dec 20'), ['2026-12-20']);
+  // Still a claim, with or without a date behind it.
+  assert.deepEqual(unparsed('last date for applications'), ['no date after marker']);
+  assert.deepEqual(unparsed('last date for entries 4 Nov 2026'), ['unrecognized date format']);
+  assert.deepEqual(unparsed('last date of contact with the recruiter'), []);
+});
