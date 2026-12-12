@@ -7,6 +7,7 @@
 
 import { classifyLiveness, jobIdToken, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
+import { atsVendorOf } from './ats-vendor.mjs';
 import { isIP } from 'node:net';
 import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
@@ -769,6 +770,22 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
             code: 'empty_page',
             reason: 'page still empty when the poll ended — not trusted as evidence of removal',
           };
+    }
+
+    // Workday renders its posting client-side and has an authoritative per-job
+    // API (404 = removed, 403 S22 = withdrawn) that rung 1 reads first. The
+    // browser only runs when that API call was inconclusive (egress proxy
+    // error, 429, timeout), and there a thin shell is a render failure, not a
+    // closure: live postings were written as skipped_expired this way on the
+    // day they were first seen.
+    if (verdict.code === 'insufficient_content') {
+      if (atsVendorOf(url) === 'workday') {
+        verdict = {
+          result: 'uncertain',
+          code: 'workday_render_unconfirmed',
+          reason: 'Workday page did not render the posting and its API was inconclusive — not trusted as evidence of removal',
+        };
+      }
     }
 
     if (page && page._blockedByGuard) {
