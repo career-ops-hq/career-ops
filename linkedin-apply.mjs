@@ -36,6 +36,7 @@ import { join, resolve } from 'path';
 
 import { isMainModule } from './lib/is-main-module.mjs';
 import { boardTruncation } from './lib/board-truncation.mjs';
+import { linkedInJobId } from './lib/linkedin-url.mjs';
 import { getDataRoot, resolveUserPath } from './path-resolver.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
@@ -78,37 +79,14 @@ const CANDIDATE_FLOOR = 0.3;
 
 // ── Guest page parsing (pure) ─────────────────────────────────────────
 
-/**
- * The numeric LinkedIn job id, or null when the URL is not one posting.
- *
- * Mirrors `linkedInJobId` in web/src/lib/job-url.mjs. Kept as its own copy on
- * purpose: root scripts and the Next app cannot share a module (Next's bundler
- * statically traces root .mjs literals and fails the production build), and this
- * is small enough that a duplicated regex beats a build-breaking import. The
- * self-test below pins the shared cases so the two cannot drift silently.
- *
- * @param {string} raw
- * @returns {string|null}
- */
-export function linkedInJobId(raw) {
+function parseLinkedInJobId(raw) {
   let u;
   try {
     u = new URL(String(raw ?? '').trim());
   } catch {
     return null;
   }
-  if (!/(^|\.)linkedin\.com$/i.test(u.hostname)) return null;
-  const seg = u.pathname.match(/\/jobs\/view\/([^/]+)/i);
-  if (seg) {
-    if (/^\d+$/.test(seg[1])) return seg[1];
-    // "senior-ai-engineer-at-acme-4434693435": the id is the trailing number.
-    // 6+ digits so a title ending in "-2" cannot be read as a job id.
-    const tail = seg[1].match(/-(\d{6,})$/);
-    if (tail) return tail[1];
-  }
-  // Collections and search views carry the id only in the query string.
-  const cur = u.searchParams.get('currentJobId');
-  return cur && /^\d+$/.test(cur) ? cur : null;
+  return linkedInJobId(u);
 }
 
 function collapse(s) {
@@ -395,7 +373,7 @@ export async function fetchBoardJobs(board, ctx) {
  */
 export async function resolveApplyUrl(url, opts = {}) {
   const ctx = opts.ctx || makeHttpCtx();
-  const jobId = linkedInJobId(url);
+  const jobId = parseLinkedInJobId(url);
   if (!jobId) {
     return { ok: false, status: 'unresolved', reason: 'that is not a single LinkedIn job posting URL', posting: null, board: null, applyUrl: null, candidates: [] };
   }
@@ -565,13 +543,14 @@ function runSelfTest() {
     if (cond) { pass += 1; } else { fail += 1; console.error(`  FAIL: ${label}`); }
   };
 
-  // linkedInJobId - shared cases pinned against web/src/lib/job-url.mjs
-  check(linkedInJobId('https://www.linkedin.com/jobs/view/4446829641/') === '4446829641', 'jobId from a canonical view URL');
-  check(linkedInJobId('https://www.linkedin.com/jobs/view/senior-software-engineer-at-gradial-4446829641') === '4446829641', 'jobId from a slugged view URL');
-  check(linkedInJobId('https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4446829641') === '4446829641', 'jobId from a collections URL');
-  check(linkedInJobId('https://www.linkedin.com/jobs/view/some-role-at-acme-2') === null, 'a 1-digit tail is not a job id');
-  check(linkedInJobId('https://example.com/jobs/view/4446829641') === null, 'non-LinkedIn host rejected');
-  check(linkedInJobId('not a url') === null, 'garbage input rejected');
+  // linkedInJobId (via lib/linkedin-url.mjs)
+  check(parseLinkedInJobId('https://www.linkedin.com/jobs/view/4446829641/') === '4446829641', 'jobId from a canonical view URL');
+  check(parseLinkedInJobId('https://www.linkedin.com/jobs/view/senior-software-engineer-at-gradial-4446829641') === '4446829641', 'jobId from a slugged view URL');
+  check(parseLinkedInJobId('https://www.linkedin.com/jobs/collections/recommended/?currentJobId=4446829641') === '4446829641', 'jobId from a collections URL');
+  check(parseLinkedInJobId('https://www.linkedin.com/comm/jobs/view/4446829641?trk=eml') === '4446829641', 'jobId from a /comm/jobs/view/ email URL');
+  check(parseLinkedInJobId('https://www.linkedin.com/jobs/view/some-role-at-acme-2') === null, 'a 1-digit tail is not a job id');
+  check(parseLinkedInJobId('https://example.com/jobs/view/4446829641') === null, 'non-LinkedIn host rejected');
+  check(parseLinkedInJobId('not a url') === null, 'garbage input rejected');
 
   // parseGuestPosting - markup shaped like the live guest response
   const html = `
