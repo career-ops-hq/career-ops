@@ -40,9 +40,10 @@ import {
   appendToPipeline, appendToScanHistory, atomicWriteFile, BROWSER_PROCESS_ENV,
 } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
+import { pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
@@ -1014,21 +1015,18 @@ export function parsePortals(rawOverride) {
 // ---------------------------------------------------------------------------
 // pipeline.md management
 // ---------------------------------------------------------------------------
+function isOpenRow(entry) {
+  return !entry.finished && !entry.indented && !entry.expired;
+}
+
 function readPipeline() {
-  const content = readFile('data/pipeline.md') ?? '';
-  const pending = [];
-  for (const line of content.split('\n')) {
-    const m = line.match(/^- \[ \] (.+)/);
-    if (m) {
-      const parts = m[1].split(' | ');
-      pending.push({
-        url: parts[0]?.trim() ?? '',
-        company: parts[1]?.trim() ?? 'Unknown',
-        role: parts[2]?.trim() ?? 'Unknown',
-      });
-    }
-  }
-  return pending;
+  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+  const content = fs.existsSync(pipelinePath) ? fs.readFileSync(pipelinePath, 'utf-8') : '';
+  return pipelineEntries(content).filter(isOpenRow).map(({ cells }) => ({
+    url: cells[0],
+    company: cells[1] || 'Unknown',
+    role: cells[2] || 'Unknown',
+  }));
 }
 
 // Tick the pending row whose URL is exactly `url`. The previous version matched
@@ -1036,13 +1034,14 @@ function readPipeline() {
 // finishing jobs/1 ticked jobs/12. It also rewrote the file with an unlocked,
 // truncating writeFileSync, which erased any row a scanner appended through
 // appendToPipeline in between. The URL is read the way readPipeline reads it.
-export async function markPipelineDone(url, { pipelinePath = path.join(DATA_ROOT, 'data', 'pipeline.md') } = {}) {
+export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath(DATA_ROOT) } = {}) {
   await withPipelineLock(pipelinePath, async () => {
     if (!fs.existsSync(pipelinePath)) return;
-    const lines = fs.readFileSync(pipelinePath, 'utf-8').split('\n');
-    const i = lines.findIndex(line => /^- \[ \] /.test(line) && line.slice(6).split(' | ')[0].trim() === url);
-    if (i === -1) return;
-    lines[i] = lines[i].replace('- [ ]', '- [x]');
+    const content = fs.readFileSync(pipelinePath, 'utf-8');
+    const row = pipelineEntries(content).find(entry => isOpenRow(entry) && entry.cells[0] === url);
+    if (!row) return;
+    const lines = content.split('\n');
+    lines[row.index] = setEntryChecked(lines[row.index], true);
     atomicWriteFile(pipelinePath, lines.join('\n'));
   });
 }

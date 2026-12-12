@@ -47,6 +47,15 @@ function section(text, heading) {
   return rest.slice(0, end < 0 ? undefined : end).filter((line) => line.startsWith('- ['));
 }
 
+// Sandboxed scan history and an empty policy, so the developer's own
+// data/scan-history.tsv and portals.yml never reach these tests.
+async function appendNew(pipeline) {
+  await appendToPipeline(
+    [{ url: 'https://jobs.example.com/new', company: 'Globex', title: 'Data Engineer', location: 'Remote' }],
+    { pipelinePath: pipeline, scanHistoryPath: join(dirname(pipeline), 'scan-history.tsv'), historyPolicy: {} },
+  );
+}
+
 const pipelineIn = (pending, processed) =>
   `# Pipeline\n\n## ${pending}\n\n- [ ] ${DONE} | Acme | Engineer\n- [ ] ${OPEN} | Initech | Analyst\n${processed ? `\n## ${processed}\n\n` : ''}`;
 
@@ -66,7 +75,7 @@ test('reconcile names a missing processed section in the pending section languag
 
 test('scan adds new postings to a German Offen section, not a second Pending section', async (t) => {
   const { pipeline } = sandbox(t, pipelineIn('Offen', 'Verarbeitet'));
-  await appendToPipeline([{ url: 'https://jobs.example.com/new', company: 'Globex', title: 'Data Engineer', location: 'Remote' }], { pipelinePath: pipeline });
+  await appendNew(pipeline);
   const out = readFileSync(pipeline, 'utf8');
   assert.doesNotMatch(out, /^## Pending$/m);
   assert.equal(section(out, '## Offen').length, 3);
@@ -75,10 +84,18 @@ test('scan adds new postings to a German Offen section, not a second Pending sec
 
 test('scan starts a Pending section before a localized processed section', async (t) => {
   const { pipeline } = sandbox(t, '# Pipeline\n\n## Verwerkt\n\n- [x] #1 | https://jobs.example.com/old | Acme | Engineer | 3.0/5 | PDF ❌\n');
-  await appendToPipeline([{ url: 'https://jobs.example.com/new', company: 'Globex', title: 'Data Engineer', location: 'Remote' }], { pipelinePath: pipeline });
+  await appendNew(pipeline);
   const out = readFileSync(pipeline, 'utf8');
   assert.ok(out.indexOf('## Pending') < out.indexOf('## Verwerkt'), out);
   assert.equal(section(out, '## Verwerkt').length, 1);
+});
+
+test('scan appends to Pending when a tab separates the next heading from its ##', async (t) => {
+  const { pipeline } = sandbox(t, `## Pending\n\n- [ ] ${OPEN} | Acme | One\n\n##\tProcessed\n\n- [x] ${DONE} | Initech | Two\n`);
+  await appendNew(pipeline);
+  const out = readFileSync(pipeline, 'utf8');
+  const added = out.indexOf('jobs.example.com/new');
+  assert.ok(added >= 0 && added < out.indexOf('##\tProcessed'), out);
 });
 
 test('sync-batch-input reads a Dutch pending section', () => {
