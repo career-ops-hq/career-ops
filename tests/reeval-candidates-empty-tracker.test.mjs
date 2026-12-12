@@ -13,6 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, NODE } from './helpers.mjs';
+import { canonicalizeTrackerPath } from '../path-resolver.mjs';
 
 const TRACKER = [
   '# Applications Tracker',
@@ -65,7 +66,7 @@ test('a missing explicit tracker fails without printing an empty report', () => 
     const result = run('--json', '--tracker', missing);
     assert.equal(result.status, 2, result.stdout + result.stderr);
     assert.match(result.stderr, /--tracker not found/);
-    assert.ok(result.stderr.includes(missing));
+    assert.ok(result.stderr.includes(canonicalizeTrackerPath(missing)));
     assert.equal(result.stdout, '');
   });
 });
