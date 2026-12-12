@@ -74,7 +74,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run jd-archive` | `check-jd-archive.mjs` | Validate every `reports/*.md` has an archived JD (embedded section, numbered `jds/` capture, or a capture its tracker row links) — `missing-jd-archive` with no tracker to join, `jd-archive-review-due` for a live row |
 | `npm run openai:tailor` | `openai-tailor.mjs` | Tailor a CV via any OpenAI-compatible endpoint (headless companion to `openai-eval.mjs`) |
 | `npm run or` | `openrouter-runner.mjs` | Run scan/evaluate/pipeline/apply on OpenRouter free models — no Claude CLI required |
-| `npm run reconcile` | `reconcile-pipeline.mjs` | Remove batch-evaluated offers from pipeline.md "Pendientes" |
+| `npm run reconcile` | `reconcile-pipeline.mjs` | Remove batch-evaluated offers from pipeline.md "Pendientes"; `--refilter` also drops pending offers the current filters reject |
 | `npm run cover-letter` | `generate-cover-letter.mjs` | Render a cover-letter JSON payload to PDF |
 | `npm run verify:portals` | `verify-portals.mjs` | Probe ATS endpoints to confirm portals.yml slugs resolve (network) |
 | `node fix-slugs.mjs` | `fix-slugs.mjs` | Write `verify-portals.mjs`'s suggested ATS slug fixes back to portals.yml (dry run by default, `--fix` to write) |
@@ -1733,7 +1733,22 @@ re-surfaced by every later scan or pipeline run.
 
 ```bash
 npm run reconcile
+npm run reconcile -- --refilter --dry-run   # list pending offers today's filters reject
+npm run reconcile -- --refilter             # remove them from Pendientes
 ```
+
+`--refilter` is opt-in. After you tighten `portals.yml` or `data/blacklist.md`,
+it replays the scanner's own filters over every row still in "Pendientes" and
+removes the rows they now reject, so those offers cannot reach scoring. It
+replays `data/blacklist.md`, `title_filter` (a `tracked_companies` entry's own
+`title_filter` replaces the global one, as in a scan) and the `location_filter`
+tiers (`block_hard`, `always_allow`, `block`, `allow`). A row without a
+location cell is kept, and filters that need the job description or provider
+fields (`content_filter`, `salary_filter`, `workplace_policy`, `skip_tiers`
+and the like) are not replayed. With `--dry-run` it lists each row and the
+filter that rejects it and writes nothing. A live run takes the pipeline lock
+and saves the old file as `pipeline.md.pre-reconcile.bak`. A second run with
+the same rules changes nothing.
 
 ---
 

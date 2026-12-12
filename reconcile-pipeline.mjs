@@ -18,7 +18,13 @@
  * an entry already present in Procesadas is dropped from Pendientes without a
  * second copy. Safe to run after every batch.
  *
- * Run: node reconcile-pipeline.mjs [--dry-run] [--state <path>] [--pipeline <path>]
+ * --refilter (#9103) also replays the current portals.yml filters (and
+ * data/blacklist.md) over every row still in Pendientes and drops the rows
+ * they now reject. Opt-in, since a pending row can be one the user added by
+ * hand; pair it with --dry-run to see the list first. A second run with the
+ * same rules changes nothing.
+ *
+ * Run: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
  */
 
 import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync } from 'fs';
@@ -31,14 +37,17 @@ import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { sectionKind, processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { normalizeUrl } from './url-key.mjs';
+import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
 
-const KNOWN_FLAGS = ['--dry-run', '--pipeline', '--state', '--help', '-h'];
+const KNOWN_FLAGS = ['--dry-run', '--refilter', '--pipeline', '--state', '--help', '-h'];
 const VALUE_FLAGS = ['--pipeline', '--state'];
-const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--state <path>] [--pipeline <path>]
-  Moves batch-processed offers out of pipeline.md "Pendientes" into "Procesadas".`;
+const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
+  Moves batch-processed offers out of pipeline.md "Pendientes" into "Procesadas".
+  --refilter also drops pending offers that the current portals.yml filters
+  (title_filter, location_filter, data/blacklist.md) now reject.`;
 
 // An unrecognized flag (typo'd --dry-run, say) used to be silently ignored
 // and fall through to a LIVE run that writes pipeline.md — the caller
@@ -47,6 +56,7 @@ const args = process.argv.slice(2);
 validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
 const DRY_RUN = args.includes('--dry-run');
+const REFILTER = args.includes('--refilter');
 
 // Pipeline writes stay inside the data root. Batch state can also live in the
 // code checkout, where batch-runner.sh keeps it under batch/.
@@ -88,13 +98,25 @@ const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_R
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
 // ---- guards ----
-if (!existsSync(STATE_FILE)) {
+if (!existsSync(STATE_FILE) && !REFILTER) {
   console.log('No batch-state.tsv found — nothing to reconcile.');
   process.exit(0);
 }
 if (!existsSync(PIPELINE_FILE)) {
   console.log('No pipeline.md found — nothing to reconcile.');
   process.exit(0);
+}
+
+// Loaded only on --refilter: it pulls in scan.mjs and reads portals.yml.
+let refilter = null;
+if (REFILTER) {
+  const { loadPendingRefilter } = await import('./lib/pipeline-refilter.mjs');
+  const { PORTALS_PATH } = await import('./scan.mjs');
+  if (!existsSync(PORTALS_PATH)) {
+    console.error(`❌ --refilter needs portals.yml, not found at ${PORTALS_PATH}. Nothing was changed.`);
+    process.exit(1);
+  }
+  refilter = loadPendingRefilter(PORTALS_PATH);
 }
 
 // ---- parse batch-state.tsv ----
@@ -105,7 +127,7 @@ const DONE = new Map(); // url key -> { reportNum, score }
 // way pipeline.md does. Compare keys, or the offer stays Pending for good. A
 // local:jds/ row has no key, so it compares as written.
 const urlKey = (url) => normalizeUrl(url) || url;
-for (const line of readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/)) {
+for (const line of existsSync(STATE_FILE) ? readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/) : []) {
   if (!line.trim() || line.startsWith('id\t')) continue;
   const c = line.split('\t');
   if (c.length < 7) continue;
@@ -119,7 +141,7 @@ for (const line of readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/)) {
   DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
 }
 
-if (DONE.size === 0) {
+if (DONE.size === 0 && !REFILTER) {
   console.log('No completed batch entries in batch-state.tsv — nothing to reconcile.');
   process.exit(0);
 }
@@ -243,6 +265,7 @@ function reconcile() {
   const movedProcLines = [];
   const moved = [];
   const skippedNoReport = [];
+  const refiltered = [];
 
   for (let i = pendStart + 1; i < pendEnd; i++) {
     if (!PENDING_ITEM_RE.test(lines[i])) continue; // blank lines, "- [!]" errors → keep
@@ -250,7 +273,16 @@ function reconcile() {
     const url = lineUrl(body);
     const key = urlKey(url);
     const done = DONE.get(key);
-    if (!done) continue; // not processed → keep in Pendientes
+    if (!done) {
+      // Not processed. With --refilter, drop it when today's filters reject it.
+      const posting = refilter && entryPosting(parsePipelineEntry(lines[i]));
+      const reason = posting && refilter(posting);
+      if (reason) {
+        removeIdx.add(i);
+        refiltered.push({ company: posting.company, role: posting.role, reason });
+      }
+      continue;
+    }
 
     if (procUrls.has(key)) {
       // Already recorded in Procesadas — just drop the stale Pendientes copy.
@@ -335,10 +367,16 @@ function reconcile() {
   })();
 
   const realMoves = moved.filter(m => !m.dup);
-  console.log(`🔄 ${realMoves.length} processed entr${realMoves.length === 1 ? 'y' : 'ies'} moved Pendientes → Procesadas:`);
-  for (const m of realMoves) console.log(`   + #${m.num} ${m.company} — ${m.role} (${m.score})`);
+  if (realMoves.length || !REFILTER) {
+    console.log(`🔄 ${realMoves.length} processed entr${realMoves.length === 1 ? 'y' : 'ies'} moved Pendientes → Procesadas:`);
+    for (const m of realMoves) console.log(`   + #${m.num} ${m.company} — ${m.role} (${m.score})`);
+  }
   const dups = moved.filter(m => m.dup);
   if (dups.length) console.log(`🧹 ${dups.length} stale Pendientes entr${dups.length === 1 ? 'y' : 'ies'} dropped (already in Procesadas).`);
+  if (refiltered.length) {
+    console.log(`🚫 ${refiltered.length} pending entr${refiltered.length === 1 ? 'y' : 'ies'} removed: the current filters reject ${refiltered.length === 1 ? 'it' : 'them'}:`);
+    for (const r of refiltered) console.log(`   - ${r.company} — ${r.role} (${r.reason})`);
+  }
   console.log(`📋 Pendientes now: ${newCount} entr${newCount === 1 ? 'y' : 'ies'}`);
 
   if (DRY_RUN) {
