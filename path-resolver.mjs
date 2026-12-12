@@ -1,6 +1,6 @@
 import { resolve, dirname, join, basename, parse, sep, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -328,7 +328,19 @@ export function rawTrackerPath(rootDir) {
 export function defaultPipelinePath(rootDir) {
   const current = join(rootDir, 'data', 'pipeline.md');
   const legacy = join(rootDir, 'pipeline.md');
-  return !existsSync(current) && existsSync(legacy) ? legacy : current;
+  return isMissing(current) && existsSync(legacy) ? legacy : current;
+}
+
+// Only a missing current inbox falls back to the legacy one: an unreadable
+// data/ is an error to report, not a reason to read another file.
+function isMissing(file) {
+  try {
+    statSync(file);
+    return false;
+  } catch (err) {
+    if (err.code === 'ENOENT') return true;
+    throw err;
+  }
 }
 
 /**

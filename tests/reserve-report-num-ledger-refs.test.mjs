@@ -225,3 +225,24 @@ async function check(name, dir, expect, peekOpts) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// The same relocated tracker, with numbers still cited in data/: older versions
+// wrote follow-ups and contacts there when the tracker lived elsewhere (#9088).
+// The ledgers now resolve beside the tracker, but a number a stray copy cites
+// stays taken.
+{
+  const dir = scratchRoot([], { reports: ['001-acme-2026-10-01.md'] });
+  const elsewhere = join(dir, 'elsewhere');
+  mkdirSync(elsewhere, { recursive: true });
+  writeFileSync(join(elsewhere, 'applications.md'), HEADER
+    + '| 1 | 2026-10-01 | Acme | Backend Engineer | 4.0/5 | Applied | ❌ | [001](reports/001-acme-2026-10-01.md) | |\n');
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data/follow-ups.md'), '- next #6 2026-10-20 (set 2026-10-13)\n');
+  writeFileSync(join(dir, 'data/contacts.tsv'), 'Ada\tAcme\trecruiter\tTA\t\t\t\t8\t\n');
+  try {
+    await check('numbers cited in data/ ledgers stay taken after the tracker moves', dir, 9,
+      { trackerPath: join(elsewhere, 'applications.md') });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

@@ -20,6 +20,18 @@ function laneOverride(name) {
   return value ? path.resolve(resolveCodeRoot(process.cwd(), process.env), value) : null;
 }
 
+// Only a missing current inbox falls back to the legacy one: an unreadable
+// data/ is an error to report, not a reason to read another file.
+function isMissing(file) {
+  try {
+    fs.statSync(file);
+    return false;
+  } catch (error) {
+    if (error.code === "ENOENT") return true;
+    throw error;
+  }
+}
+
 /** The pipeline inbox: CAREER_OPS_PIPELINE, else root/data/pipeline.md, or a
  *  legacy root/pipeline.md when only that one exists. */
 export function pipelinePath(root) {
@@ -27,7 +39,7 @@ export function pipelinePath(root) {
   if (lane) return lane;
   const current = path.join(root, "data", "pipeline.md");
   const legacy = path.join(root, "pipeline.md");
-  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
+  return isMissing(current) && fs.existsSync(legacy) ? legacy : current;
 }
 
 /** The scan history: CAREER_OPS_SCAN_HISTORY, else root/data/scan-history.tsv. */

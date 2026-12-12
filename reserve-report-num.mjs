@@ -170,11 +170,18 @@ function ledgerPathsFor(trackerPath, options = {}) {
   return {
     // Beside the tracker, as lib/status-hooks.mjs statusLogPath() writes it.
     statusLog: join(dirname(trackerPath), 'status-log.tsv'),
-    // Where every writer and reader of the follow-up log resolves it.
-    followups: followupsPath(rootDir),
+    // Every place a follow-up log or contacts ledger can hold a number: where
+    // they resolve now (path-resolver.mjs), plus data/ and beside the tracker,
+    // where older versions wrote them when the tracker lived elsewhere (#9088).
+    // A number still cited in a stray copy stays taken.
+    followups: ledgerCandidates(followupsPath(rootDir), dataDir, trackerPath, 'follow-ups.md'),
     salary: join(dataDir, 'salary-observations.tsv'),
-    contacts: contactsPath(rootDir),
+    contacts: ledgerCandidates(contactsPath(rootDir), dataDir, trackerPath, 'contacts.tsv'),
   };
+}
+
+function ledgerCandidates(resolved, dataDir, trackerPath, name) {
+  return [...new Set([resolved, join(dataDir, name), join(dirname(trackerPath), name)].map((p) => resolve(p)))];
 }
 
 // A missing ledger is normal (most installs never write one). Any other read
@@ -204,9 +211,9 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
     for (const line of readLines(path)) addLedgerNum(occupied, line.split('\t')[0]);
   }
   // contacts.tsv: tracker# in column 8, `-` for no application.
-  for (const line of readLines(paths.contacts)) addLedgerNum(occupied, line.split('\t')[7]);
+  for (const line of paths.contacts.flatMap(readLines)) addLedgerNum(occupied, line.split('\t')[7]);
   // follow-ups.md: table rows are `| num | appNum | ...`.
-  for (const line of readLines(paths.followups)) {
+  for (const line of paths.followups.flatMap(readLines)) {
     if (line.startsWith('|')) {
       const parts = line.split('|');
       if (LEDGER_NUM_RE.test(String(parts[1] ?? '').trim())) addLedgerNum(occupied, parts[2]);
