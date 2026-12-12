@@ -116,6 +116,15 @@ test("multicast and limited-broadcast addresses are refused before planning a bi
   }
 });
 
+test("an IPv6 address whose text starts with ff but whose first byte is not 0xff is not multicast", () => {
+  for (const host of ["fff::1", "0fff::1", "2001:db8::1"]) {
+    assert.equal(validateAllowedHosts(host).ok, true, `${host} is unicast`);
+  }
+  for (const host of ["ff02::1", "ff00::1", "ffff::1"]) {
+    assert.equal(validateAllowedHosts(host).ok, false, `${host} is multicast`);
+  }
+});
+
 test("every spelling of every-interface is recognised as a wildcard", () => {
   // Given the wildcards, and the specific addresses they must not be confused
   // with. `loopbackUnreachable` is derived from this rather than from equality
