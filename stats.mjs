@@ -23,9 +23,9 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
-  lstatSync,
   openSync,
   readSync,
+  statSync,
 } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -33,7 +33,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
-import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
@@ -41,36 +41,32 @@ import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
-const RAW_APPS_FILE = rawTrackerPath(DATA_ROOT);
 const APPS_FILE = resolveTrackerPath(DATA_ROOT);
 const MAX_STATS_FILE_BYTES = 32 * 1024 * 1024;
 
-function lstatOrNull(filePath) {
+function statOrNull(filePath) {
   try {
-    return lstatSync(filePath);
+    return statSync(filePath);
   } catch (err) {
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     throw err;
   }
 }
 
+// Sources are read through a link: `main` supports a user layer whose tracker,
+// scan history and portals file are links into a private repo, and stats must
+// read the same files the other scripts read. The size cap stays.
 function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'stats file') {
-  const lst = lstatOrNull(filePath);
+  const lst = statOrNull(filePath);
   if (!lst) return null;
-  if (lst.isSymbolicLink()) {
-    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
-  }
   if (!lst.isFile()) {
     throw new Error(`Refusing non-regular ${label}: ${filePath}`);
   }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   let fd;
   try {
-    fd = openSync(filePath, flags);
+    fd = openSync(filePath, fsConstants.O_RDONLY);
   } catch (err) {
-    if (err?.code === 'ELOOP') {
-      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
-    }
+    if (err?.code === 'ENOENT') return null;
     throw err;
   }
   try {
@@ -712,18 +708,6 @@ export function computeAllStats({
   prune = false,
 } = {}) {
   const read = (f, label = 'stats file') => readOptionalRegularFileUtf8Bounded(f, MAX_STATS_FILE_BYTES, label);
-  if (appsFile === APPS_FILE) {
-    if (!process.env.CAREER_OPS_TRACKER?.trim()) {
-      const defaultDataStat = lstatOrNull(join(DATA_ROOT, 'data', 'applications.md'));
-      if (defaultDataStat && (defaultDataStat.isSymbolicLink() || !defaultDataStat.isFile())) {
-        throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${join(DATA_ROOT, 'data', 'applications.md')}`);
-      }
-    }
-    const rawStat = lstatOrNull(RAW_APPS_FILE);
-    if (rawStat && (rawStat.isSymbolicLink() || !rawStat.isFile())) {
-      throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
-    }
-  }
   const apps = read(appsFile, 'tracker file');
   const scanHist = read(scanHistoryFile, 'scan-history.tsv');
   const fups = read(followupsFile, 'follow-ups.md');
@@ -882,17 +866,16 @@ const USAGE = `Usage:
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
 
+  // stats takes no positional operand at all, which validateFlags does not
+  // cover, so that check runs first: `--help extra` is a usage error, not a
+  // request for the usage block. Everything else is validateFlags' job
+  // (lib/cli-flags.mjs), which rejects an unrecognized flag before --help so
+  // `--help --bogus` still errors.
   const unexpectedPositionals = args.filter((a) => typeof a === 'string' && !a.startsWith('-'));
   if (unexpectedPositionals.length > 0) {
     console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}\n${USAGE}`);
     process.exit(1);
   }
-  const unknownFlags = args.filter((a) => typeof a === 'string' && a.startsWith('-') && !KNOWN_FLAGS.includes(a));
-  if (unknownFlags.length > 0) {
-    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
-    process.exit(1);
-  }
-
   validateFlags(args, KNOWN_FLAGS, USAGE);
 
   try {
