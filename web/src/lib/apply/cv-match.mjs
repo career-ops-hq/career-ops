@@ -159,17 +159,39 @@ export function keysHeldByOtherCompanies(otherCompanyNames, ownFoldedSlug) {
  * @param {(filenameLower: string, slug: string) => boolean} matcher
  * @param {string} filenameLower
  * @param {string[]} keys
- * @param {{otherKeys?: Set<string>}} [options]
+ * When the caller knows which reports this company owns (reportNumbers, a Set),
+ * a standard name admitted by a legacy slug must carry one of them: the name
+ * numbers a report, and a legacy slug is ambiguous by construction ("zo" is
+ * both Zoë's pre-fold slug and Zo's own), so the report is the tie-breaker.
+ * Null means the caller cannot say, and the slug test stands alone.
+ *
+ * @param {{otherKeys?: Set<string>, reportNumbers?: Set<number> | null}} [options]
  */
-export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = NO_KEYS } = {}) {
+export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = NO_KEYS, reportNumbers = null } = {}) {
   const [folded, ...legacy] = keys;
   if (matcher(filenameLower, folded)) return true;
   if (!legacy.length) return false;
   const standard = isStandardName(filenameLower);
+  const reportNumber = standard ? standardReportNumber(filenameLower) : null;
   return legacy.some((key) => {
-    if (standard && otherKeys.has(key)) return false;
+    if (standard) {
+      if (otherKeys.has(key)) return false;
+      if (reportNumbers && (reportNumber === null || !reportNumbers.has(reportNumber))) return false;
+    }
     return matcher(filenameLower, key);
   });
+}
+
+/**
+ * The report number a standard-layout name carries, as a number, or null.
+ * `007-rsted-cv-...` -> 7.
+ *
+ * @param {string} filenameLower
+ * @returns {number | null}
+ */
+export function standardReportNumber(filenameLower) {
+  const m = /^(\d+)-/.exec(filenameLower);
+  return m ? Number.parseInt(m[1], 10) : null;
 }
 
 /**
@@ -185,7 +207,7 @@ export function matchesCompanyKeys(matcher, filenameLower, keys, { otherKeys = N
  * @param {(filenameLower: string, slug: string) => boolean} matcher
  * @param {string[]} filenamesLower
  * @param {string[]} keys - companySlug().keys: folded first, legacy after.
- * @param {{otherKeys?: Set<string>}} [options]
+ * @param {{otherKeys?: Set<string>, reportNumbers?: Set<number> | null}} [options]
  * @returns {string[]}
  */
 export function preferredCompanyMatches(matcher, filenamesLower, keys, options = {}) {
