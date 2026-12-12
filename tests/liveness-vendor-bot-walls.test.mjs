@@ -184,3 +184,38 @@ test('a Sucuri product line with a denial word on the next line stays active', (
   });
   assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
 });
+// CodeRabbit follow-up on #8956: the two DataDome patterns are matched on the
+// flattened body, where the newline is already a space, so an attribution on one
+// line and a denial word on the next read as a wall. They are line-scoped now,
+// the same way the Sucuri pattern is.
+test('a DataDome attribution with a denial word on the next line stays active', () => {
+  const body = 'Our edge stack: DataDome\n'
+    + 'Access Denied error investigation is part of the on-call rotation.\n'
+    + 'Apply for this job';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: '',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
+
+// The same follow-up: on a line-preserved body, the bare word "human" made a
+// posting that mentions DataDome and its own Human Resources team a wall.
+test('a DataDome line that only mentions Human Resources stays active', () => {
+  const body = 'We build and maintain websites protected by DataDome\n'
+    + 'Human Resources\n'
+    + 'Apply for this job';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: '',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
