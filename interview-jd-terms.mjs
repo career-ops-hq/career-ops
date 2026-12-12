@@ -101,13 +101,20 @@ const BOILERPLATE = new Set((
   'perks paid pto'
 ).split(/\s+/));
 
+// Scripts written without spaces between words. A run of them is split from
+// adjacent Latin text, so "熟悉phoenix" gives "熟悉" and "phoenix".
+const CJK = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC`;
+const CJK_EDGE = new RegExp(String.raw`(?<=[${CJK}])(?=[^${CJK}])|(?<=[^${CJK}])(?=[${CJK}])`, 'u');
+
 // Letters in any script, so "zuverlässigkeit" or "développeur" stays one word
 // instead of splitting at the accent into "zuverl" and "ssigkeit".
 function tokenize(sentence) {
   const out = [];
   for (const raw of sentence.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}+#.-]*[\p{L}\p{M}\p{N}+#]|[\p{L}\p{N}]/gu) || []) {
-    const t = raw.replace(/^[.-]+|[.-]+$/g, '');
-    if (t) out.push(t);
+    for (const piece of raw.split(CJK_EDGE)) {
+      const t = piece.replace(/^[^\p{L}\p{N}]+|[.-]+$/gu, '');
+      if (t) out.push(t);
+    }
   }
   return out;
 }
@@ -127,7 +134,7 @@ export function stripHtmlComments(text, replacement = ' ') {
   }
 }
 
-const isNumeric = (t) => /^[\d.,-]+$/.test(t);
+const isNumeric = (t) => /^[\p{N}.,-]+$/u.test(t);
 const usableWord = (t) => t.length >= 2 && !isNumeric(t) && !STOP_WORDS.has(t) && !BOILERPLATE.has(t);
 
 /**
@@ -136,7 +143,8 @@ const usableWord = (t) => t.length >= 2 && !isNumeric(t) && !STOP_WORDS.has(t) &
  */
 export function termsOf(text) {
   const terms = new Map();
-  const uncommented = stripHtmlComments(text);
+  // NFC, so a decomposed accent ("e" + U+0301) is the same term as "é".
+  const uncommented = stripHtmlComments(text).normalize('NFC');
   const clean = uncommented
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/[`*_>#|]/g, ' ')
@@ -159,8 +167,8 @@ export function termsOf(text) {
 
 /** True when `entry` appears in `term` as a whole-word sequence (or equals it). */
 function coveredBy(term, entry) {
-  const t = tokenize(term.toLowerCase());
-  const e = tokenize(String(entry).toLowerCase());
+  const t = tokenize(term.normalize('NFC').toLowerCase());
+  const e = tokenize(String(entry).normalize('NFC').toLowerCase());
   if (e.length === 0 || e.length > t.length) return false;
   for (let i = 0; i + e.length <= t.length; i++) {
     if (e.every((w, j) => t[i + j] === w)) return true;

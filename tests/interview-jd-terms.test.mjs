@@ -283,3 +283,21 @@ test('terms keep accented and non-Latin letters inside the word', () => {
   const tech = termsOf('C++ and C# on node.js.');
   assert.ok(tech.has('c++') && tech.has('c#') && tech.has('node.js'), 'symbol-bearing terms are unchanged');
 });
+
+test('Latin next to CJK text, full-width digits and decomposed accents', () => {
+  const zh = termsOf('熟悉Phoenix和C++开发。');
+  assert.ok(zh.has('phoenix') && zh.has('c++') && zh.has('开发'), 'Latin is split from the CJK run');
+  assert.ok(!zh.has('熟悉phoenix'));
+  const ko = termsOf('Python개발자 우대');
+  assert.ok(ko.has('python') && ko.has('개발자'));
+  assert.ok(!termsOf('２０２５年入社、経験者。').has('２０２５'), 'a full-width year is numeric, not a term');
+  assert.ok(termsOf('Polaris General™ side-by-side.').has('general'), 'a trademark sign stays apart from the word');
+  assert.ok(termsOf('Développeur Go.').has('développeur'), 'a decomposed accent matches the composed form');
+
+  const nfd = 'Développeur Kotlin senior.';
+  const positives = Array.from({ length: MIN_POSITIVE }, () => nfd);
+  const baseline = Array.from({ length: MIN_BASELINE }, () => 'Unrelated baseline text about logistics.');
+  const ranked = rankTerms(positives, baseline, ['développeur']);
+  assert.ok(ranked.sufficient);
+  assert.ok(!ranked.suggestions.some((s) => s.term.includes('veloppeur')), 'an NFC entry covers NFD JD text');
+});
