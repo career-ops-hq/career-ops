@@ -99,7 +99,7 @@ Modları özelleştirirken veya genişletirken bu kelime dağarcığına uy — 
 | Cover letter | Ön yazı |
 | Resume / CV | Özgeçmiş |
 | Salary | Maaş / Ücret |
-| Compensation | Tazminat |
+| Compensation | Ücret paketi (maaş + yan haklar) |
 | Skills | Beceriler |
 | Interview | Mülakat |
 | Hiring manager | İşe alım yöneticisi / Hiring Manager |
