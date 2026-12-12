@@ -30,6 +30,7 @@
  *   node agent-inbox.mjs add "evaluate https://acme.com/jobs/42"
  *   node agent-inbox.mjs add "follow-up alert: 5 overdue" --supersede "follow-up alert:"
  *   node agent-inbox.mjs add "mailbox: ..." --once <key>   # skipped if <key> was ever queued
+ *                                                 # (keys are kept in <queue file>.once)
  *   node agent-inbox.mjs list [--all]                 # pending only, or every item
  *   node agent-inbox.mjs resolve 1 [--expect "Acme"] [--result "scored 4.3 — report 012"]
  */
@@ -57,6 +58,8 @@ const DEFAULT_REL = 'data/agent-inbox.md';
 const INBOX_OVERRIDE = process.env.CAREER_OPS_INBOX?.trim();
 const DATA_ROOT = INBOX_OVERRIDE ? null : getCareerOpsRoot();
 const PATH = INBOX_OVERRIDE ? resolvePath(INBOX_OVERRIDE) : join(DATA_ROOT, DEFAULT_REL);
+// The keys `add --once` has queued, one per line, beside the queue.
+const ONCE_PATH = `${PATH}.once`;
 
 const HEADER = [
   '# Agent Inbox',
@@ -226,9 +229,10 @@ async function add() {
     supersede ??= value;
     args.splice(at, spaced ? 2 : 1);
   }
-  // `--once <key>` makes a retried producer safe: the key goes into the item as
-  // `[once:<key>]`, and an add whose key is already in the file (pending or
-  // resolved) queues nothing. The check runs inside the lock, with the append.
+  // `--once <key>` makes a retried producer safe: an add whose key was queued
+  // before (the item pending, resolved or deleted since) queues nothing. Keys
+  // are kept apart from the items, one per line in ONCE_PATH, so no request or
+  // result text can look like one. The check runs inside the lock, with the append.
   let once = null;
   while ((at = args.findIndex((arg) => hasFlag([arg], '--once'))) !== -1) {
     const spaced = args[at] === '--once';
@@ -239,10 +243,8 @@ async function add() {
     once ??= value;
     args.splice(at, spaced ? 2 : 1);
   }
-  const request = oneLine(args.join(' '));
-  if (!request) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
-  const marker = once === null ? '' : `[once:${once}]`;
-  const text = marker ? `${request} ${marker}` : request;
+  const text = oneLine(args.join(' '));
+  if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
   // Append rather than rewrite. This is the queue's concurrent path — anything
   // running in the background can drop an item in — and a read-whole-file /
   // write-whole-file cycle loses every request that lands between the two. With
@@ -303,7 +305,8 @@ async function add() {
   let duplicate = false;
   await withPipelineLock(PATH, () => {
     ensureFile();
-    if (marker && readFileSync(PATH, 'utf8').includes(marker)) {
+    if (once !== null && existsSync(ONCE_PATH)
+        && readFileSync(ONCE_PATH, 'utf8').split(/\r?\n/).includes(once)) {
       duplicate = true;
       return;
     }
@@ -326,9 +329,11 @@ async function add() {
     }
     const separator = needsLeadingNewline(PATH) ? eol : '';
     appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
+    // After the item: a failure in between can queue a request twice, never lose one.
+    if (once !== null) appendFileSync(ONCE_PATH, `${existsSync(ONCE_PATH) && needsLeadingNewline(ONCE_PATH) ? '\n' : ''}${once}\n`);
   }, { timeoutMs: 30_000 });
   if (duplicate) {
-    process.stdout.write(`Already queued: ${marker}\n`);
+    process.stdout.write(`Already queued: ${once}\n`);
     return;
   }
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
