@@ -351,8 +351,13 @@ export function wallToInstant(d, zone) {
   const guess = Date.UTC(d.y, d.mo - 1, d.d, d.h, d.mi, d.s);
   // Sample both sides of a transition instead of letting the UTC guess choose
   // an arbitrary side. Offsets need not differ by a whole hour.
-  const offsets = new Set([-86400000, 0, 86400000].map(delta => offsetMs(guess + delta, zone)));
+  // Intl throws past the Date range (+/-8.64e15 ms): such a time has no instant.
+  const inRange = ms => Math.abs(ms) <= 8.64e15;
+  const samples = [guess - 86400000, guess, guess + 86400000];
+  if (!samples.every(inRange)) return null;
+  const offsets = new Set(samples.map(ms => offsetMs(ms, zone)));
   const candidates = [...offsets].map(offset => guess - offset);
+  if (!candidates.every(inRange)) return null;
   const matches = candidates.filter(ms => ms + offsetMs(ms, zone) === guess);
   // An overlap means two matches: use the first occurrence. A gap has none:
   // applying the pre-gap offset gives the later instant (RFC 5545 3.3.5).

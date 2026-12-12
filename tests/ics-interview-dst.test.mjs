@@ -96,3 +96,17 @@ for (const [label, zone, start, duration, endUtc, endTime, minutes] of [
     assert.ok(buildRow(event).includes(`${minutes} min`));
   });
 }
+
+for (const duration of ['P99979480D', '-P99979480D']) {
+  test(`DURATION past the Date range is unreadable, not a crash: ${duration}`, () => {
+    const input = [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'SUMMARY:Interview',
+      'DTSTART;TZID=America/New_York:20260307T090000', `DURATION:${duration}`,
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const { event, warnings } = parseIcs(input, { displayZone: 'UTC' });
+    assert.deepEqual(warnings.map((w) => w.code), ['bad-duration']);
+    assert.equal(event.summary, 'Interview');
+    assert.equal(event.durationMinutes, null);
+  });
+}
