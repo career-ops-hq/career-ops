@@ -706,6 +706,10 @@ export async function POST(req: Request) {
                   setting: pageFormat?.setting ?? null,
                   declared: envelope.format,
                   country: envelope.country,
+                  // A reader that could not load the core reports it here, so the
+                  // run can say the profile was never read instead of letting a
+                  // null look like "nothing stated".
+                  coreUnavailable: pageFormat?.coreUnavailable ?? false,
                 });
                 sendWarnings(sheet.warnings);
                 await saveBuiltCv({
