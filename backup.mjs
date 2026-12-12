@@ -47,7 +47,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { walkTree } from './lib/walk-tree.mjs';
 import { kebab, loadProfileDefault } from './cv-templates.mjs';
-import { recordedFiles } from './lib/templates-install.mjs';
+import { acquireTemplateLocks, recordedFiles, releaseTemplateLocks } from './lib/templates-install.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import {
   LOCAL_PATHS_FILE,
@@ -651,33 +651,52 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   let skippedAgentFiles = 0;
   // The pack files are listed from templates.lock, and templates.lock is copied
   // with them. A reinstall in between would leave the copy half old and half new.
-  const lockBefore = readLockText(dataRoot);
-  const entries = backupPaths(dataRoot, result.warnings, result.failed);
-  for (const entry of entries) {
-    // Count what a synced destination leaves out, from the effective backup
-    // paths themselves (declared ones such as .claude/settings.local.json too),
-    // so the warning below appears only when a settings file was really skipped.
-    if (syncedTo && isAgentSetting(entry.toLowerCase())) {
-      try {
-        skippedAgentFiles += listEntry(dataRoot, entry, { include: { includeContacts }, onError: () => {} }).length;
-      } catch { /* unreadable: nothing to count */ }
-      continue;
-    }
-    let files;
+  // A reinstall deletes the old pack files before it writes the new lock, so the
+  // lock is held from listing to the last copy: no install, replace or remove can
+  // run meanwhile. A dry run writes nothing and takes none, and a data root with
+  // no templates.lock has no pack to protect (a lock file that appears during the
+  // run is still caught by the comparison below).
+  let held = [];
+  if (!dryRun && readLockText(dataRoot) !== null) {
     try {
-      files = listEntry(dataRoot, entry, {
-        include,
-        onError: fail,
-        onSkip: (p) => result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`),
-      });
+      held = acquireTemplateLocks(dataRoot);
     } catch (error) {
-      fail(entry, error);
-      continue;
+      result.failed.push({ path: 'templates.lock', error: `${error.message}; nothing was copied` });
+      return result;
     }
-    for (const file of files) copyFile(dataRoot, file, file.rel);
   }
-  if (readLockText(dataRoot) !== lockBefore) {
-    result.failed.push({ path: 'templates.lock', error: 'templates.lock changed while the backup ran, so the copied lock and pack files may not match; run the backup again' });
+  let entries;
+  try {
+    const lockBefore = readLockText(dataRoot);
+    entries = backupPaths(dataRoot, result.warnings, result.failed);
+    for (const entry of entries) {
+      // Count what a synced destination leaves out, from the effective backup
+      // paths themselves (declared ones such as .claude/settings.local.json too),
+      // so the warning below appears only when a settings file was really skipped.
+      if (syncedTo && isAgentSetting(entry.toLowerCase())) {
+        try {
+          skippedAgentFiles += listEntry(dataRoot, entry, { include: { includeContacts }, onError: () => {} }).length;
+        } catch { /* unreadable: nothing to count */ }
+        continue;
+      }
+      let files;
+      try {
+        files = listEntry(dataRoot, entry, {
+          include,
+          onError: fail,
+          onSkip: (p) => result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`),
+        });
+      } catch (error) {
+        fail(entry, error);
+        continue;
+      }
+      for (const file of files) copyFile(dataRoot, file, file.rel);
+    }
+    if (readLockText(dataRoot) !== lockBefore) {
+      result.failed.push({ path: 'templates.lock', error: 'templates.lock changed while the backup ran, so the copied lock and pack files may not match; run the backup again' });
+    }
+  } finally {
+    releaseTemplateLocks(held);
   }
   if (includeClaudeMemory) {
     result.claudeMemory = 0;

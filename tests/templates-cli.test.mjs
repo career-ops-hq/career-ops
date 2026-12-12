@@ -976,6 +976,66 @@ test('a backup fails when templates.lock changes while it runs, instead of repor
   assert.match(JSON.stringify(result.failed), /templates\.lock[\s\S]*changed while the backup ran/);
 });
 
+// A reinstall deletes the old pack files before it writes the new lock, so a
+// backup that only compares lock bytes can copy the old lock beside missing files.
+test('a backup does not run while an install holds templates.lock, and copies nothing', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const dest = mk('tpl-bk-');
+  const held = tryAcquireDirLockSync(join(realpathSync(r), 'templates.lock.lock'), { staleMs: 60_000 });
+  assert.ok(held, 'the test took the install lock');
+  let result;
+  try { result = runBackup({ dataRoot: r, dest }); } finally { held.release(); }
+  assert.match(JSON.stringify(result.failed), /templates\.lock[\s\S]*being changed by another templates\.mjs process[\s\S]*nothing was copied/);
+  assert.equal(result.copied, 0);
+  assert.deepEqual(readdirSync(dest), [], 'no lock and no pack file reached the destination');
+});
+
+test('a backup also waits for a command changing a checkout outside the data root', () => {
+  const checkout = root();
+  const data = root(false);
+  installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+  const dest = mk('tpl-bk-');
+  const held = tryAcquireDirLockSync(join(realpathSync(checkout), 'templates.lock.lock'), { staleMs: 60_000 });
+  assert.ok(held, 'the test took the checkout lock');
+  let result;
+  try { result = runBackup({ dataRoot: data, dest }); } finally { held.release(); }
+  assert.match(JSON.stringify(result.failed), /being changed by another templates\.mjs process/);
+  assert.deepEqual(readdirSync(dest), []);
+});
+
+test('a backup frees the install locks when it finishes, and when it is refused', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const lockDir = join(realpathSync(r), 'templates.lock.lock');
+  assert.deepEqual(runBackup({ dataRoot: r, dest: mk('tpl-bk-') }).failed, []);
+  const after = tryAcquireDirLockSync(lockDir, { staleMs: 60_000 });
+  assert.ok(after, 'an install can take the lock after a backup');
+  after.release();
+  const held = tryAcquireDirLockSync(lockDir, { staleMs: 60_000 });
+  runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  held.release();
+  const again = tryAcquireDirLockSync(lockDir, { staleMs: 60_000 });
+  assert.ok(again, 'the install lock was left alone by a refused backup and is free once its owner lets go');
+  again.release();
+});
+
+test('a dry run takes no install lock and does not wait for one', () => {
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const held = tryAcquireDirLockSync(join(realpathSync(r), 'templates.lock.lock'), { staleMs: 60_000 });
+  let result;
+  try { result = runBackup({ dataRoot: r, dest: mk('tpl-bk-'), dryRun: true }); } finally { held.release(); }
+  assert.deepEqual(result.failed, []);
+});
+
+test('a backup of a data root with no templates.lock leaves no lock folder behind', () => {
+  const r = root(false);
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  assert.deepEqual(runBackup({ dataRoot: r, dest: mk('tpl-bk-') }).failed, []);
+  assert.equal(existsSync(join(r, 'templates.lock.lock')), false);
+});
+
 test('a backup of an unchanged templates.lock reports no failure', () => {
   const r = root();
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
