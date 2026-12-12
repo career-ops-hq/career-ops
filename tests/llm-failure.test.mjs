@@ -1,0 +1,165 @@
+// Failure classification, retry delays, and the batch evaluator's behaviour
+// when the Gemini free tier's daily quota runs out mid-run.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { ROOT } from './helpers.mjs';
+import {
+  classifyLlmFailure, retryDelayMs, parseRetryDelayMs, withLlmRetry, QuotaExhaustedError,
+} from '../lib/llm-failure.mjs';
+import { processPipelineBatch, summarizeBatch, EXIT_QUOTA } from '../batch-evaluate-gemini.mjs';
+
+const sandboxes = [];
+after(() => { for (const d of sandboxes) rmSync(d, { recursive: true, force: true }); });
+
+// Shapes as @google/generative-ai builds them (GoogleGenerativeAIFetchError).
+function geminiError(status, details) {
+  const e = new Error(`[${status}] synthetic`);
+  e.name = 'GoogleGenerativeAIFetchError';
+  e.status = status;
+  e.errorDetails = details;
+  return e;
+}
+const PER_MINUTE_429 = geminiError(429, [
+  { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier' }] },
+  { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '37s' },
+]);
+const PER_DAY_429 = geminiError(429, [
+  { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] },
+]);
+
+test('classifies each failure kind', () => {
+  const cases = [
+    [PER_MINUTE_429, 'transient'],
+    [PER_DAY_429, 'quota'],
+    [Object.assign(new Error('Daily limit exceeded for free models'), { status: 429 }), 'quota'],
+    [geminiError(503), 'transient'],
+    [geminiError(500), 'transient'],
+    [geminiError(504), 'transient'],
+    [geminiError(400), 'permanent'],
+    [geminiError(401), 'permanent'],
+    [geminiError(403), 'permanent'],
+    [geminiError(404), 'permanent'],
+    [new Error('Error fetching from https://generativelanguage.googleapis.com: fetch failed'), 'transient'],
+    [Object.assign(new Error('read'), { code: 'ECONNRESET' }), 'transient'],
+    [Object.assign(new Error('x'), { name: 'GoogleGenerativeAIAbortError' }), 'transient'],
+    [new Error('privacy guard: request contains a protected value'), 'permanent'],
+    [new QuotaExhaustedError('done'), 'quota'],
+  ];
+  for (const [err, kind] of cases) {
+    assert.equal(classifyLlmFailure(err).kind, kind, `${err.message} (status ${err.status})`);
+  }
+});
+
+test('reads the server retry hint from RetryInfo and Retry-After', () => {
+  assert.equal(classifyLlmFailure(PER_MINUTE_429).retryAfterMs, 37_000);
+  const withHeader = Object.assign(new Error('slow down'), { status: 429, headers: new Headers({ 'retry-after': '12' }) });
+  assert.equal(classifyLlmFailure(withHeader).retryAfterMs, 12_000);
+  assert.equal(parseRetryDelayMs('1.5s'), 1500);
+  assert.equal(parseRetryDelayMs('Thu, 01 Jan 2026 00:00:10 GMT', Date.parse('Thu, 01 Jan 2026 00:00:00 GMT')), 10_000);
+  assert.equal(parseRetryDelayMs('soon'), undefined);
+});
+
+test('backoff is capped, jittered, and clamps the server hint', () => {
+  const max = () => 0.999999;
+  assert.equal(retryDelayMs(1, { baseMs: 1000, capMs: 8000, random: max }), 999);
+  assert.equal(retryDelayMs(3, { baseMs: 1000, capMs: 8000, random: max }), 3999);
+  assert.equal(retryDelayMs(10, { baseMs: 1000, capMs: 8000, random: max }), 7999, 'never above the cap');
+  assert.equal(retryDelayMs(1, { random: () => 0 }), 0, 'full jitter can pick zero');
+  assert.equal(retryDelayMs(1, { retryAfterMs: 37_000, capMs: 60_000 }), 37_000);
+  assert.equal(retryDelayMs(1, { retryAfterMs: 3_600_000, capMs: 60_000 }), 60_000, 'a huge hint is clamped');
+});
+
+test('withLlmRetry: transient retries then succeeds, using the hint', async () => {
+  const sleeps = [];
+  let calls = 0;
+  const out = await withLlmRetry(async () => {
+    calls++;
+    if (calls < 3) throw PER_MINUTE_429;
+    return 'ok';
+  }, { attempts: 5, sleep: async (ms) => { sleeps.push(ms); } });
+  assert.equal(out, 'ok');
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, [37_000, 37_000]);
+});
+
+test('withLlmRetry: permanent fails on the first call', async () => {
+  let calls = 0;
+  await assert.rejects(withLlmRetry(async () => { calls++; throw geminiError(401); }, { sleep: async () => {} }), { status: 401 });
+  assert.equal(calls, 1);
+});
+
+test('withLlmRetry: daily quota throws QuotaExhaustedError without retrying', async () => {
+  let calls = 0;
+  await assert.rejects(
+    withLlmRetry(async () => { calls++; throw PER_DAY_429; }, { sleep: async () => {} }),
+    (err) => err instanceof QuotaExhaustedError && err.cause === PER_DAY_429,
+  );
+  assert.equal(calls, 1);
+});
+
+test('withLlmRetry: gives up after the attempt budget', async () => {
+  let calls = 0;
+  await assert.rejects(withLlmRetry(async () => { calls++; throw geminiError(503); }, { attempts: 3, sleep: async () => {} }), { status: 503 });
+  assert.equal(calls, 3);
+});
+
+test('batch stops starting offers once the quota is reported', async () => {
+  const started = [];
+  const results = await processPipelineBatch([10, 11, 12, 13, 14, 15], 2, async (lineIdx) => {
+    started.push(lineIdx);
+    await new Promise((r) => setTimeout(r, 5));
+    if (lineIdx === 11) return { line: 'x', processed: false, outcome: 'quota-exhausted' };
+    return { line: 'x', processed: true };
+  });
+  // 10 and 11 run together; 12 starts when 10 finishes, before 11 reports.
+  // Nothing starts after 11 reports the quota.
+  assert.ok(started.length <= 3, `started ${started.join(',')}`);
+  assert.ok(!started.includes(14) && !started.includes(15));
+  const summary = summarizeBatch(results, 6);
+  assert.equal(summary.quotaHit, true);
+  assert.equal(summary.exitCode, EXIT_QUOTA);
+  assert.equal(summary.notStarted, 6 - results.size);
+});
+
+test('summary exit codes: clean run 0, any failure 1, failure beats quota', () => {
+  const r = (...outs) => new Map(outs.map((o, i) => [i, o]));
+  assert.equal(summarizeBatch(r({ processed: true }, { processed: true, outcome: 'dead-posting' }, { processed: false, outcome: 'unconfirmed-dead-posting' }), 3).exitCode, 0);
+  assert.equal(summarizeBatch(r({ processed: true }, { processed: false, outcome: 'failed' }), 2).exitCode, 1);
+  assert.equal(summarizeBatch(r({ processed: false, outcome: 'failed' }, { processed: false, outcome: 'quota-exhausted' }), 2).exitCode, 1);
+  assert.equal(summarizeBatch(new Map(), 0).exitCode, 0);
+});
+
+test('evaluateWithRetry stops at once on a daily quota and retries a per-minute limit', () => {
+  // A child with its own data root: the privacy gate reads config/privacy.yml
+  // from the data root, so in this process it would read the developer's own.
+  const dir = mkdtempSync(join(tmpdir(), 'co-llm-failure-'));
+  sandboxes.push(dir);
+  const child = join(dir, 'retry.mjs');
+  writeFileSync(child, `
+import { TokenAccumulator } from ${JSON.stringify(pathToFileURL(join(ROOT, 'utils', 'token-tracker.mjs')).href)};
+import { evaluateWithRetry } from ${JSON.stringify(pathToFileURL(join(ROOT, 'batch-evaluate-gemini.mjs')).href)};
+const err = (status, quotaId) => Object.assign(new Error('synthetic ' + status), { status, errorDetails: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId }] }] });
+const fast = { sleep: async () => {} };
+const out = {};
+let n = 0;
+try { await evaluateWithRetry('JD', 5, async () => { n++; throw err(429, 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'); }, new TokenAccumulator(), fast); }
+catch (e) { out.daily = { name: e.name, calls: n }; }
+n = 0;
+const ok = { response: { text: () => 'done', usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } } };
+out.minute = { text: await evaluateWithRetry('JD', 5, async () => { if (++n < 3) throw err(429, 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'); return ok; }, new TokenAccumulator(), fast), calls: n };
+console.log(JSON.stringify(out));
+`);
+  const r = spawnSync(process.execPath, [child], {
+    cwd: dir, encoding: 'utf-8', timeout: 60_000,
+    env: { PATH: process.env.PATH, HOME: dir, CAREER_OPS_ROOT: dir, DOTENV_CONFIG_QUIET: 'true' },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.deepEqual(out.daily, { name: 'QuotaExhaustedError', calls: 1 });
+  assert.deepEqual(out.minute, { text: 'done', calls: 3 });
+});
