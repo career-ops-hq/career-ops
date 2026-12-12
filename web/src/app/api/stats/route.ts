@@ -7,6 +7,7 @@ import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { filesToken } from "@/lib/stat-file-cache.mjs";
 import { createRunCache, localModulesToken } from "@/lib/stats-cache.mjs";
+import { localDay } from "@/lib/home/awaiting.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,16 +25,13 @@ const cache = createRunCache<StatsBody>({
   fallback: () => ({ available: false, stats: null }),
 });
 
-function localDay(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
-
 function statsToken(script: string, root: string): string {
   const tracker = resolveTrackerPath(root);
   const data = path.join(root, "data");
   const code = path.dirname(script);
   return [
+    // No argument: localDay() reads the clock on every call, so the token
+    // changes at local midnight.
     localDay(),
     localModulesToken(script, filesToken),
     filesToken([

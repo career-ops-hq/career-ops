@@ -98,7 +98,7 @@ function tree() {
 test("localModules follows relative imports through the graph, once each", () => {
   const dir = tree();
   try {
-    const found = localModules(join(dir, "entry.mjs")).map((f) => f.slice(dir.length + 1)).sort();
+    const found = localModules(join(dir, "entry.mjs")).map((f) => f.slice(dir.length + 1).replaceAll("\\", "/")).sort();
     assert.deepEqual(found, ["b.mjs", "c.mjs", "entry.mjs", "lib/a.mjs", "lib/d.mjs"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
