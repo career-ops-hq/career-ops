@@ -125,6 +125,10 @@ const LAST_DATE_CLAIM_RE = new RegExp(
   + `|(?:TBD|DOE|ASAP)\\b)`,
   'i',
 );
+// A recognised continuation is part of the deadline phrase, not the date:
+// "last date to submit 2026-12-20", "last date (to apply): 2026-12-20". Stripped
+// before the date is read, so the date behind it is read (CodeRabbit on #8960).
+const CONTINUATION_RE = /^\s*\(?\s*(?:to\s+(?:apply|submit|register|enter|send)|for\s+(?:applications?|submissions?|entries|roles?|consideration))\s*\)?/i;
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
@@ -220,7 +224,9 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const marker = match[1].toLowerCase().replace(/\s+/g, ' ');
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
     const tail = after.replace(LEAD_IN_RE, '');
-    const read = readDate(tail, today);
+    // The date is read from behind a recognised continuation; the claim check
+    // still sees it, so an undated "last date to submit" stays a claim.
+    const read = readDate(after.replace(CONTINUATION_RE, '').replace(LEAD_IN_RE, ''), today);
     // A bare `close` that names no subject and no date shape is prose.
     const proseClose = marker === 'close'
       && !CLOSE_SUBJECT_RE.test(source.slice(0, match.index))

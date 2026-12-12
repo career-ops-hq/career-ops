@@ -95,6 +95,11 @@ test('the continuation a marker consumes does not hide the date after it', () =>
   assert.deepEqual(dates('last date for applications: 2026-12-20'), ['2026-12-20']);
   assert.deepEqual(unparsed('last date for applications: 2026-12-20'), []);
   assert.deepEqual(dates('last date for submissions: Dec 20'), ['2026-12-20']);
+  // The continuation a marker does not consume is stripped before the date is
+  // read, so the bracketed and "to submit" forms read too (CodeRabbit on #8960).
+  assert.deepEqual(dates('last date to submit 2026-12-20'), ['2026-12-20']);
+  assert.deepEqual(dates('last date (to apply): 2026-12-20'), ['2026-12-20']);
+  assert.deepEqual(unparsed('last date to submit'), ['no date after marker']);
   // Still a claim, with or without a date behind it.
   assert.deepEqual(unparsed('last date for applications'), ['no date after marker']);
   assert.deepEqual(unparsed('last date for entries 4 Nov 2026'), ['unrecognized date format']);
