@@ -31,6 +31,15 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
 // guard below rejects every four-digit year and the current one is matched
 // separately (#8339).
 const JA_CURRENT_YEAR = new Date().getFullYear();
+// A notice about an earlier cycle is history, not this posting's closure, so a
+// year in front of it rules the notice out. Only years before this one are
+// earlier: "2027年の募集は終了しました" states that the cycle this page
+// advertises has ended, so it stays a closure (#8339).
+const JA_PAST_YEARS = (() => {
+  const years = [];
+  for (let year = 1900; year < JA_CURRENT_YEAR; year++) years.push(String(year));
+  return years.join('|');
+})();
 // The notice itself, shared by the earlier-cycle guard and the current-year
 // pattern: not a question (しましたか？), not a conditional (しましたら), and
 // しましたから… / しましたが… stay closures, since normalizeForMatch() turns が
@@ -192,9 +201,7 @@ const HARD_EXPIRED_PATTERNS = [
   // base and a combining mark that normalizeForMatch() strips ("すでに" → "すてに").
   // Not a notice about an earlier cycle: 昨年の募集は… and any explicit year in
   // front of the notice is history, whether it is 2025 or 1999 (#8339).
-  new RegExp(`(?<!昨年度?の|去年の|前年度?の|前回の|前期の|過去の|以前の|\\d{4}年度?の)${JA_CLOSURE_BODY}`, 'u'),
-  // The current year is this cycle's notice, so it stays a closure.
-  new RegExp(`(?<!\\d)${JA_CURRENT_YEAR}年度?の${JA_CLOSURE_BODY}`, 'u'),
+  new RegExp(`(?<!昨年度?の|去年の|前年度?の|前回の|前期の|過去の|以前の|(?:${JA_PAST_YEARS})年度?の)${JA_CLOSURE_BODY}`, 'u'),
   // Chinese, simplified and traditional.
   /(?<!如果|若是|若|假如|倘若|一旦|如)(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
   /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
