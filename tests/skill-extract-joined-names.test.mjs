@@ -60,6 +60,17 @@ try {
 
   if (canonicalize('Next JS') === 'Next.js' && canonicalize('ML-Ops') === 'MLOps') pass('canonicalize resolves the alias spellings');
   else fail(`canonicalize("Next JS")=${canonicalize('Next JS')}, canonicalize("ML-Ops")=${canonicalize('ML-Ops')}`);
+
+  // ── Power BI is also written PowerBI, in both directions ─────────────────
+  // CodeRabbit on #8993: the token list knew only the spaced spelling, so a CV
+  // that writes "PowerBI" could not cover a posting that asks for "Power BI".
+  has('PowerBI', 'Power BI');
+  has('PowerBI dashboards in production', 'Power BI');
+  has('Power BI', 'Power BI');
+  if (canonicalize('PowerBI') === 'Power BI' && canonicalize('powerbi') === 'Power BI') pass('canonicalize folds PowerBI into Power BI');
+  else fail(`canonicalize("PowerBI")=${canonicalize('PowerBI')}, canonicalize("powerbi")=${canonicalize('powerbi')}`);
+  if (!extractSkills('PowerBI').has('Power BI ') && extractSkills('Power BI').size === 1) pass('PowerBI and Power BI register one skill');
+  else fail(`PowerBI → ${[...extractSkills('PowerBI')].join(',')}; Power BI → ${[...extractSkills('Power BI')].join(',')}`);
 } catch (err) {
   fail(`skill-extract joined-name suite threw: ${err && err.stack ? err.stack : err}`);
 }

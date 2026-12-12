@@ -228,6 +228,10 @@ const SAFE_CERT_PATTERN = /(?<!\w)SAFe(?!\w)/;
 const ALIAS_TOKENS = [
   'Next\\s+JS', 'Node\\s+JS', 'Vue\\s+JS',
   'ML[\\s-]Ops', 'Hugging[- ]Face', 'ASP\\.NET',
+  // 'Power BI' is spelled 'PowerBI' just as often, and the spaced token above
+  // requires the space, so a CV that writes 'PowerBI' could not cover a posting
+  // that asks for 'Power BI' (CodeRabbit on #8993).
+  'PowerBI',
 ];
 
 export const SKILL_PATTERN = new RegExp(
@@ -368,7 +372,7 @@ export const CANONICAL = {
   'llm': 'LLMs', 'llms': 'LLMs',
   'finetuning': 'Fine-tuning', 'fine-tuning': 'Fine-tuning',
   'fine tuning': 'Fine-tuning',
-  'power bi': 'Power BI',
+  'power bi': 'Power BI', 'powerbi': 'Power BI',
   'github actions': 'GitHub Actions',
   'gitlab ci': 'GitLab CI',
   'ci/cd': 'CI/CD', 'cicd': 'CI/CD', 'ci cd': 'CI/CD',

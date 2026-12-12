@@ -44,7 +44,12 @@ import { loadYaml } from './lib/yaml-document.mjs';
  */
 function canonicalize(token) {
   const s = String(token ?? '');
-  const key = s.toLowerCase();
+  // A requirement reaches this module as the JD wrote it, and a JD writes
+  // "Next  JS" as readily as "Next JS". Every alias key in CANONICAL is
+  // single-spaced, so collapse the runs before the lookup: without this the
+  // target stayed "Next  JS", no evidence could match it, and a README that
+  // stores "Next.js" came back UNABLE TO VERIFY (CodeRabbit on #8993).
+  const key = s.replace(/\s+/g, ' ').trim().toLowerCase();
   if (Object.hasOwn(CANONICAL, key)) return CANONICAL[key];
   if (Object.hasOwn(DISPLAY, key)) return DISPLAY[key];
   // Extension-based language names (e.g. 'go' → 'Go') — only when the token
