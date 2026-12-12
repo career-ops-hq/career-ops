@@ -429,13 +429,18 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 const CLAUSE_OPENER_AT_BREAK =
   /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)\n/giu;
 
-function opensTimeOrConditionClause(lines, match) {
+// The clause reaches back at most ten words from the match end, so a bounded
+// window before it is all the test can see. Testing the whole prefix for every
+// match made a page carrying many banners quadratic - 5,000 of them in 170 KB
+// took 12 s (CodeRabbit on #8956).
+const CLAUSE_LOOKBACK = 600;
+
+function opensTimeOrConditionClause(clauseText, match) {
   const end = match.index + match[0].length;
-  // The match always ends with the one break it found; drop that break, keep
-  // the opener and put a space in its place.
-  const join = (text) => text.replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `);
-  if (TIME_OR_CONDITION_CLAUSE.test(join(lines.slice(0, end)))) return true;
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(join(lines.slice(0, match.index)));
+  const window = clauseText.slice(Math.max(0, end - CLAUSE_LOOKBACK), end);
+  if (TIME_OR_CONDITION_CLAUSE.test(window)) return true;
+  return DEADLINE_NOUN_START.test(match[0])
+    && ETTER_BEFORE_MATCH.test(clauseText.slice(Math.max(0, match.index - 40), match.index));
 }
 
 // `lines` keeps its line breaks (normalizeForMatch with keepLineBreaks). The
@@ -444,9 +449,13 @@ function opensTimeOrConditionClause(lines, match) {
 // breaks.
 function firstStatedMatch(patterns, lines = '') {
   const text = lines.replace(/\n/g, ' ');
+  // The clause test's copy joins a break only after an opener. Both copies keep
+  // one character per line break, so a match's index in `text` is its index in
+  // `clauseText`, and the replacement runs once for the whole page.
+  const clauseText = lines.replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `);
   return patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
-      if (!opensTimeOrConditionClause(lines, match)) return true;
+      if (!opensTimeOrConditionClause(clauseText, match)) return true;
     }
     return false;
   });
