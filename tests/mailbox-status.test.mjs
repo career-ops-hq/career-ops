@@ -135,15 +135,18 @@ test('a status change moves the thread, and only then', t => {
   const p = box.sync();
   assert.deepEqual(p.ops, [{
     thread: 't7', add: ['Applications/Past', 'Applications/Past/Rejected'],
-    remove: ['Applications/Ongoing', 'Applications/Offers', 'Applications/Past/Accepted', 'Applications/Past/Withdrawn'],
+    remove: ['Applications/Offers', 'Applications/Ongoing', 'Applications/Past/Accepted', 'Applications/Past/Withdrawn'],
   }]);
   assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Past/Rejected'));
   assert.match(p.err, /labels used: Applications\/Past, Applications\/Past\/Rejected/);
+  // Moved by hand again, Past too: a new status sets its whole target.
+  box.gmail.t7 = ['Applications/Offers'];
   box.status({ 7: 'Discarded' });
   assert.deepEqual(box.sync().ops, [{
-    thread: 't7', add: ['Applications/Past/Withdrawn'],
-    remove: ['Applications/Past/Rejected', 'Applications/Ongoing', 'Applications/Offers', 'Applications/Past/Accepted'],
+    thread: 't7', add: ['Applications/Past', 'Applications/Past/Withdrawn'],
+    remove: ['Applications/Offers', 'Applications/Ongoing', 'Applications/Past/Accepted', 'Applications/Past/Rejected'],
   }]);
+  assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Past/Withdrawn'));
   box.status({ 7: 'Evaluated' });
   box.sync();
   assert.deepEqual(box.gmail.t7, []);
@@ -188,11 +191,20 @@ test('done refuses an unknown plan id and threads the plan does not name', t => 
 
 test('asked again before anything changed, plan prints the same id', t => {
   const box = setup(t);
+  box.sync();
+  box.gmail.t7 = ['Applications/Offers']; // moved by hand
+  box.status({ 7: 'Rejected' });
   const first = box.run('plan');
   const again = box.run('plan');
   assert.equal(again.id, first.id);
-  box.status({ 7: 'Rejected' });
-  assert.notEqual(box.run('plan').id, first.id);
+  assert.deepEqual(again.ops, first.ops, 'the recheck asks for exactly what the user approved');
+  // A thread new to the plan too.
+  box.match({ t7: 7, t8: 7 });
+  const withNew = box.run('plan');
+  assert.deepEqual(box.run('plan').ops, withNew.ops);
+  assert.notEqual(withNew.id, first.id);
+  box.status({ 7: 'Offer' });
+  assert.notEqual(box.run('plan').id, withNew.id, 'a tracker change makes another plan');
 });
 
 test('a replaced plan applied after the newer one is repaired by the next plan', t => {

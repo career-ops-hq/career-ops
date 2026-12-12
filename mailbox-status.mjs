@@ -131,16 +131,17 @@ function allLabels(prefix) {
 /**
  * The change from what is known to be on a thread to `target`, or null. While the
  * target is what was recorded, a label the user moved by hand stays. When it moves,
- * every other label under the prefix comes off a thread labelled here before,
- * wherever the user had moved it.
+ * the whole target is added, and every other label under the prefix comes off a
+ * thread that had labels from here, wherever the user had moved them. Asked again
+ * after `notePlan`, it prints the same change, so a recheck keeps the plan id.
  */
 function changeTo(thread, app, target, known, prefix) {
   const on = known?.labels ?? [];
   const unsure = known?.unsure ?? [];
   if (!unsure.length && on.length === target.length && on.every(l => target.includes(l))) return null;
-  const add = unsure.length ? target : target.filter(l => !on.includes(l));
-  // A thread labelled here before may carry any of them; a new one carries none of ours.
-  const remove = [...new Set([...on, ...unsure, ...(known ? allLabels(prefix) : [])])].filter(l => !target.includes(l));
+  const add = [...target].sort();
+  // Labels set here before may have been moved anywhere; a thread without any carries none of ours.
+  const remove = [...new Set([...on, ...unsure, ...(on.length ? allLabels(prefix) : [])])].filter(l => !target.includes(l)).sort();
   return { thread, app, target, add, remove };
 }
 
@@ -150,12 +151,12 @@ export function clearChanges(record, prefix = DEFAULT_PREFIX) {
 }
 
 /**
- * A plan is named by the targets it moves threads to, not by its lines: asked again
- * before anything changed, `plan` prints the same id, so the agent can check that the
- * plan it is about to apply is still the current one.
+ * A plan is named by its lines and targets. Asked again before anything changed,
+ * `plan` prints the same lines, so the same id: the agent applies a plan only when
+ * the recheck shows the id the user approved.
  */
 function planId(changes) {
-  return createHash('sha256').update(JSON.stringify(changes.map(c => [c.thread, c.target]))).digest('hex').slice(0, 12);
+  return createHash('sha256').update(JSON.stringify(changes.map(c => [c.thread, c.target, c.add, c.remove]))).digest('hex').slice(0, 12);
 }
 
 /** How many replaced plans `done` still recognises (see noteDone). */

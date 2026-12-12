@@ -166,14 +166,16 @@ HALT:
 1. `node mailbox-status.mjs plan`. It prints one label change per line,
    `{"thread", "add": [...], "remove": [...]}`, and on stderr `plan: <id>`, the count and
    the labels used. No lines: nothing to do.
-2. Show the user the count and ask once: **apply these status label changes?** On a no,
-   stop: the next run offers them again.
+2. Show the user the count and, for each label, how many threads it is added to and
+   removed from, and ask once: **apply these status label changes?** On a no, stop: the
+   next run offers them again.
 3. On a yes, run `node mailbox-status.mjs plan` again: the tracker may have changed
-   while the user decided. If it prints another `plan: <id>`, or no lines, apply nothing
-   and go back to step 2 with what it printed. Else create each label named on stderr that does not
-   exist yet. For each line add the labels in `add`, then remove the ones in `remove`.
-   A label to remove that the thread does not have, or that does not exist, counts as
-   removed.
+   while the user decided. If it prints no lines, stop: nothing is left to do. If it
+   prints another `plan: <id>`, apply nothing and go back to step 2 with what it
+   printed. The same id means the same lines: create each label named on stderr that
+   does not exist yet, and for each line add the labels in `add`, then remove the ones
+   in `remove`. A label to remove that the thread does not have, or that does not
+   exist, counts as removed.
 4. `node mailbox-status.mjs done --plan <id> <thread> ...` with the threads whose changes
    all worked, and those Gmail says no longer exist. The rest are planned again next run.
 
