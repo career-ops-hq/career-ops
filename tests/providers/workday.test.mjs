@@ -13,7 +13,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
-  const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms, isLocationCountPlaceholder } = workdayModule;
+  const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms, deriveSearchTerms, isLocationCountPlaceholder } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
   // tenant must collapse to one key; different tenants/instances must not.
@@ -1436,6 +1436,53 @@ try {
       pass('workday.fetch() does not fan out keywords under ctx.maxPages=1');
     } else {
       fail(`keyword probe: requests=${probeBodies}, jobs=${probeKeywordJobs?.length}, scope=${JSON.stringify(probeKeywordJobs?.queryScope)}`);
+    }
+
+    // Fork: the scan's title_filter.positive feeds the same keyword search.
+    const derived = deriveSearchTerms(['word:Fraud', 'stem:Invest', 'Risk + Director', ' fraud ', '', 7]);
+    if (JSON.stringify(derived) === JSON.stringify(['Fraud', 'Invest', 'Risk Director'])) {
+      pass('deriveSearchTerms() strips word:/stem:, joins an AND group, and dedupes');
+    } else {
+      fail(`deriveSearchTerms() = ${JSON.stringify(derived)}`);
+    }
+    const titleBodies = [];
+    const titleJobs = await workday.fetch(entry, mkWorkdayCtx(async (_url, opts) => {
+      titleBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Fraud Analyst', externalPath: '/job/USA/Fraud-Analyst_R9' }] };
+    }, { titleFilterPositive: ['Fraud', 'Risk + Director'] }));
+    if (JSON.stringify(titleBodies.map((b) => b.searchText)) === JSON.stringify(['Fraud', 'Risk Director'])
+      && JSON.stringify(titleJobs.queryScope?.config) === JSON.stringify('keywords')) {
+      pass('workday.fetch() searches the scan title_filter.positive terms when the entry has no keywords');
+    } else {
+      fail(`title_filter search: ${JSON.stringify(titleBodies.map((b) => b.searchText))}`);
+    }
+    const manyTerms = Array.from({ length: 61 }, (_, i) => `Term${i}`);
+    const cappedJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms }));
+    const exactJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms.slice(0, 60) }));
+    if (cappedJobs.truncated?.reason === 'search-terms-capped' && !exactJobs.truncated) {
+      pass('workday.fetch() marks the board partial when derived terms exceed the cap, not at exactly 60');
+    } else {
+      fail(`term cap marker: capped=${JSON.stringify(cappedJobs.truncated)} exact=${JSON.stringify(exactJobs.truncated)}`);
+    }
+    const optOutBodies = [];
+    await workday.fetch({ ...entry, workday_search: false }, mkWorkdayCtx(async (_url, opts) => {
+      optOutBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R3' }] };
+    }, { titleFilterPositive: ['Fraud'] }));
+    if (optOutBodies.length === 1 && optOutBodies[0].searchText === '') {
+      pass('workday.fetch() keeps the blind walk when the entry sets workday_search: false');
+    } else {
+      fail(`workday_search false: ${JSON.stringify(optOutBodies.map((b) => b.searchText))}`);
+    }
+    const ownBodies = [];
+    await workday.fetch({ ...entry, keywords: ['Data'] }, mkWorkdayCtx(async (_url, opts) => {
+      ownBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Data Engineer', externalPath: '/job/USA/Data-Engineer_R2' }] };
+    }, { titleFilterPositive: ['Fraud'] }));
+    if (JSON.stringify(ownBodies.map((b) => b.searchText)) === JSON.stringify(['Data'])) {
+      pass('workday.fetch() lets the entry keywords win over the scan title_filter');
+    } else {
+      fail(`entry keywords precedence: ${JSON.stringify(ownBodies.map((b) => b.searchText))}`);
     }
 
     let keywordCalls = 0;

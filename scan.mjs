@@ -5934,6 +5934,11 @@ async function main() {
       // the title filter below will drop. Absent when this company's filter_on
       // leaves the title out, since then no title is dropped.
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
+      // Terms come from the effective title gate, and only when the title is gated at all.
+      ...(normalizeFilterOn(company.filter_on).includes('title') && Array.isArray(resolveEntryTitleGate(company).rawFilter?.positive)
+        ? { titleFilterPositive: resolveEntryTitleGate(company).rawFilter.positive }
+        : {}),
+      workdaySearchTerms: Array.isArray(config.workday_search_terms) ? config.workday_search_terms : undefined,
       idCache: idCaches.forProvider(provider.id),
     };
     applyEntryResponseCap(ctx, company);
