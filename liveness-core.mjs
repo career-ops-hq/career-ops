@@ -736,9 +736,15 @@ const SIGN_IN_BODY_PATTERNS = [
   /\bforgot (?:your )?password\b/i,
 ];
 
-export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = null, expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
   const bodyText = bodyLines.replace(/\n/g, ' ');
+  // An omitted `applyControls` means the caller never read the page's controls
+  // (a text-only fetch such as lib/jd-page-fetch.mjs:771), which is a different
+  // claim from `[]`: a page that was read and offered none. Only a confirmed
+  // absence may close a posting on its closing date — a live page closed on a
+  // guess is dropped from every later scan (CodeRabbit on #8339).
+  const controlsKnown = rawApplyControls !== null && rawApplyControls !== undefined;
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
 
   if (status === 404 || status === 410) {
@@ -868,7 +874,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // scan. The banner-free UK public-sector fixtures in
   // tests/liveness-uk-gov-closed.test.mjs keep a past closing date on a page
   // that still offers Apply and are read active (#8339, #8730).
-  const labelledDeadline = genericDeadlinePassed(bodyText, now, bodyLines);
+  const labelledDeadline = controlsKnown ? genericDeadlinePassed(bodyText, now, bodyLines) : null;
   if (labelledDeadline) {
     return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${labelledDeadline}` };
   }
@@ -898,7 +904,9 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'uncertain', code: 'insufficient_content', reason: 'insufficient content — likely nav/footer only, or not rendered yet' };
   }
 
-  return { result: 'uncertain', code: 'no_apply_control', reason: 'content present but no visible apply control found' };
+  // An unread control set ends here too: nothing actionable was observed, and
+  // that is the same "could not tell" answer as a page read that showed none.
+  return { result: 'uncertain', code: 'no_apply_control', reason: controlsKnown ? 'content present but no visible apply control found' : 'apply controls were not read (text-only fetch) and no closure notice was found' };
 }
 
 // A scan-history status that already carries a death certificate for its row:

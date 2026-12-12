@@ -36,6 +36,20 @@ for (const [label, body, want, opts] of [
   test(label, () => assert.equal(classify(body, opts), want));
 }
 
+test('a closing date does not close a posting whose apply controls were never read', () => {
+  const bodyText = `Senior Engineer\nClosing date: 30 November 2026${FILLER}`;
+  const base = { status: 200, requestedUrl: 'https://jobs.example.com/j/1', finalUrl: 'https://jobs.example.com/j/1', bodyText, now: NOW };
+  // A text-only fetch omits applyControls: the control set is unknown, not
+  // confirmed absent, so a past date is not evidence the posting is closed.
+  const textOnly = classifyLiveness(base);
+  assert.equal(textOnly.result, 'uncertain');
+  assert.equal(textOnly.code, 'no_apply_control');
+  // A page that was read and offered none still closes on its date.
+  const readNone = classifyLiveness({ ...base, applyControls: [] });
+  assert.equal(readNone.result, 'expired');
+  assert.equal(readNone.code, 'deadline_passed');
+});
+
 test('a closure notice on a lost-ID landing page beats sign-in copy', () => {
   const result = classify('This posting is closed. Please sign in to apply.', {
     requestedUrl: 'https://jobs.example.com/jobs/123456',
