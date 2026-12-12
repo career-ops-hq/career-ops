@@ -39,6 +39,13 @@ export const NODE = process.execPath;
 // CAREER_OPS_PIPELINE). A test that needs the override sets its own.
 process.env.CAREER_OPS_TRACKER = '';
 
+// Most render tests hand generate-pdf.mjs a one-line stand-in for Chromium's
+// PDF, which the Poppler check (lib/pdf-verify.mjs) rightly refuses, and
+// whether Poppler is installed differs from machine to machine. Off for the
+// whole run, the same way, for the same reason as above; the suites that test
+// verification pass `verifyPdf` or set the variable for their own renders.
+process.env.CAREER_OPS_PDF_VERIFY = 'off';
+
 // The same discipline for browser auto-detection (lib/browser-launch.mjs). A
 // developer's data-root .env may switch it on so career-ops runs on an OS the
 // bundled Chromium has dropped — correct for their own use, wrong for the

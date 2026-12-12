@@ -94,6 +94,7 @@ import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { POPPLER_INSTALL_HINT, VERIFY_MODE_ENV, resolveVerifyMode, writeVerifiedPdf } from './lib/pdf-verify.mjs';
 import { unwrapPandocLine } from './lib/cv-markdown.mjs';
 // The section-title table and its folding live in lib/cv-section-aliases.mjs, so
 // the cv.md checks read the same names this script renders. Re-exported for the
@@ -2620,9 +2621,13 @@ export async function launchChromium(options = {}) {
  *   workspaceRoot?: string,
  *   maxPages?: number,
  *   strictPages?: boolean,
+ *   verifyPdf?: 'auto'|'require'|'off',
+ *   pdfVerifier?: typeof import('./lib/pdf-verify.mjs').verifyPdfFile,
  *   launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>
  * }} [opts]
- * @returns {Promise<{outputPath: string, pageCount: number, size: number, draftPath?: string}>}
+ *   `verifyPdf` defaults to CAREER_OPS_PDF_VERIFY, then `auto`; `pdfVerifier`
+ *   replaces the Poppler check (tests only).
+ * @returns {Promise<{outputPath: string, pageCount: number, size: number, draftPath?: string, verification?: 'verified'|'unverified'|'skipped'}>}
  *   `draftPath` is set when the render ran over a warn-only page budget: the
  *   PDF is at that sibling draft and nothing was written to outputPath.
  */
@@ -2631,6 +2636,10 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   // reaches the painter as JSON, which turns NaN into null, and the painter
   // would read that as no budget, paint with the default 2 and replace the PDF.
   assertValidMaxPages(opts.maxPages ?? 2);
+  // Resolved here, before Chromium starts, so a mistyped CAREER_OPS_PDF_VERIFY
+  // fails the render outright. The painter may also have started under another
+  // environment, so this process's mode travels with every request.
+  opts = { ...opts, verifyPdf: resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() }) };
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
@@ -2663,6 +2672,14 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       const fillWarning = pageFillWarning(result.pageFill, { pageCount: result.pageCount, kind: resolveArtifactKind(opts.kind, outputPath).kind ?? 'cv' });
       if (fillWarning) console.warn(fillWarning);
       console.log(`📦 Size: ${(result.size / 1024).toFixed(1)} KB`);
+      if (result.verification === 'verified') console.log('🔎 Verified with Poppler before indexing');
+      else if (result.verification) reportVerification({ verification: result.verification, result: null });
+      else if (opts.verifyPdf === 'require') {
+        // A painter from before verification refuses the request without
+        // painting (see requestPdfRender), so reaching this takes a painter
+        // that painted and still sent no verdict.
+        throw new Error(`The shared PDF browser did not report verification, and ${VERIFY_MODE_ENV}=require. ${result.outputPath} may be unverified; stop the painter and rerun.`);
+      } else console.warn('⚠️  The shared PDF browser did not report verification; it may predate it. Stop it and rerun to verify.');
       return result;
     } catch (err) {
       if (err?.code !== 'PDF_SERVER_UNAVAILABLE') throw err;
@@ -2781,6 +2798,26 @@ function configuredPhotoPath(profilePath) {
 }
 
 /**
+ * Print how the published PDF was verified. `unverified` and `skipped` go to
+ * stderr: the PDF was indexed without the check, and the user should know.
+ *
+ * @param {{verification: string, result?: object|null}} published
+ * @returns {void}
+ */
+function reportVerification({ verification, result }) {
+  if (verification === 'verified') {
+    const d = result.details;
+    console.log(`🔎 Verified with Poppler: ${d.pages} page(s), ${d.fonts.length} embedded font(s) with Unicode maps, ${d.textChars} text characters, not encrypted`);
+    for (const warning of result.warnings || []) console.warn(`⚠️  Poppler noted, while reading the PDF: ${warning}`);
+  } else if (verification === 'unverified') {
+    const missing = result?.missing?.length ? result.missing.join(', ') : 'Poppler';
+    console.warn(`⚠️  PDF not verified: ${missing} not found on PATH, so the checks that need ${result?.missing?.length === 1 ? 'it' : 'them'} did not run before indexing. ${POPPLER_INSTALL_HINT} Set ${VERIFY_MODE_ENV}=require to refuse unverified PDFs.`);
+  } else if (verification === 'skipped') {
+    console.warn(`⚠️  PDF verification skipped (${VERIFY_MODE_ENV}=off).`);
+  }
+}
+
+/**
  * Render one already-normalized HTML document to a PDF on an already-launched
  * browser. This is the page-level half of the render — it owns the per-document
  * work (theme/print/font injection, temp file, page, PDF, page-budget, manifest)
@@ -2839,6 +2876,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   // PDF at outputPath, and only then be rejected by enforcePageBudget().
   const budget = { maxPages: opts.maxPages ?? 2, strictPages: opts.strictPages ?? false, kind: artifactKind };
   assertValidMaxPages(budget.maxPages);
+  // Resolved before the page renders: a batch entry or a painter request
+  // reaches this function without passing through renderHtmlToPdf.
+  const verifyMode = resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() });
 
   // Reject an escaping destination before creating directories, launching
   // Chromium, or writing any renderer temporary files (#2844).
@@ -2960,10 +3000,23 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       return { outputPath, draftPath, pageCount, size: pdfBuffer.length };
     }
 
-    // Write PDF only after rendering has completed. Renderer cleanup still runs
-    // if an injected browser fails before producing a buffer. The atomic write
-    // keeps the previous PDF intact if this write fails partway.
-    writeFileAtomic(outputPath, pdfBuffer);
+    // Write PDF only after rendering has completed, and publish it only once
+    // the written bytes pass verification (#1926). The PDF lands in a temp
+    // file first, so a failed check, a failed write or a killed process keeps
+    // the previous PDF intact, and the manifest below is never reached.
+    let published;
+    try {
+      published = await writeVerifiedPdf(outputPath, pdfBuffer, {
+        mode: verifyMode,
+        expectedPages: pageCount,
+        ...(opts.pdfVerifier ? { verifier: opts.pdfVerifier } : {}),
+      });
+    } catch (err) {
+      if (err?.code === 'PDF_VERIFICATION_FAILED') {
+        err.message += `\n${existsSync(outputPath) ? 'The existing PDF was left unchanged' : 'Nothing was written to the output path'}, and data/pdf-index.tsv was not updated.`;
+      }
+      throw err;
+    }
 
     console.log(`✅ PDF generated: ${outputPath}`);
     console.log(`📊 Pages: ${pageCount}`);
@@ -2971,6 +3024,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     const fillWarning = pageFillWarning(pageFill, { pageCount, kind: artifactKind });
     if (fillWarning) console.warn(fillWarning);
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
+    reportVerification(published);
 
     try {
       await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind);
@@ -2980,7 +3034,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       console.error(`⚠️  Manifest update failed: ${err.message}`);
     }
 
-    return { outputPath, pageCount, size: pdfBuffer.length, pageFill };
+    return { outputPath, pageCount, size: pdfBuffer.length, pageFill, verification: published.verification };
   } finally {
     // Close the page so a batch does not accumulate pages into the shared
     // browser (leak → OOM). Optional-chained: the single path's browser.close()
@@ -3053,7 +3107,7 @@ export async function renderBatch(entries, opts = {}) {
         const r = await renderInPage(browser, entry.html, entry.outputPath, entry);
         // A warn-only overflow is not a failure, but its PDF is the draft, not
         // outputPath, and the results manifest says so (#6377).
-        results.push({ outputPath: entry.outputPath, ok: true, pageCount: r.pageCount, size: r.size, ...(r.draftPath ? { draftPath: r.draftPath } : {}) });
+        results.push({ outputPath: entry.outputPath, ok: true, pageCount: r.pageCount, size: r.size, ...(r.verification ? { verification: r.verification } : {}), ...(r.draftPath ? { draftPath: r.draftPath } : {}) });
       } catch (err) {
         console.error(`❌ Batch entry failed (${entry.outputPath}): ${err.message}`);
         results.push({ outputPath: entry.outputPath, ok: false, error: err.message });

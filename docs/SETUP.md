@@ -5,6 +5,7 @@
 - An AI coding CLI — [Claude Code](https://claude.ai/code), Codex, Qwen Code, OpenCode, Pi, Oh My Pi, GitHub Copilot CLI, Antigravity CLI, Grok Build CLI, or Hermes Agent (see [Supported CLIs](SUPPORTED_CLIS.md))
 - [Node.js](https://nodejs.org) 22.13+ and `git` (`npx` ships with Node — the installer refuses to run without them). 22.13 is the first release where `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag
 - (Optional) Go 1.26+ (for the dashboard TUI)
+- (Optional, recommended) Poppler's `pdfinfo`, `pdffonts` and `pdftotext`, so each generated PDF is checked before it is indexed. Without them, PDFs are published unverified (see [Checking generated PDFs](#checking-generated-pdfs))
 
 ## Quick Start
 
@@ -133,6 +134,29 @@ export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="/Applications/Google Chrome.app/Cont
 The same setting applies to every command that launches a browser (scan, liveness checks, `doctor` and the PDF step), and it can go in your shell or in the `.env` of your data root. To let career-ops find an installed browser instead of naming one, set `CAREER_OPS_BROWSER_AUTODETECT=true`: it uses the first browser it finds at its standard install location, in this order: Brave, Chrome, Edge, Chromium on macOS; Brave, Chrome, Chromium, Edge on Linux; Brave, Chrome, Edge on Windows (it does not look for Chromium there, so name it with `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`). Auto-detect is off by default, so a machine where the bundled Chromium works keeps using it, and `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` wins when both are set.
 
 On a machine with several displays, set `CAREER_OPS_BROWSER_WINDOW_POSITION` to an `x,y` point on a display you are not using (in your shell or the data-root `.env`), so the windows that apply and liveness checks open land there instead of on your main screen. Coordinates are in points from the top-left corner of the main display, so a display to its left has a negative `x`: `CAREER_OPS_BROWSER_WINDOW_POSITION=-3840,-143`, for example. macOS moves a window placed where no display exists back onto the main display.
+
+### Checking generated PDFs
+
+When Poppler is installed, `generate-pdf.mjs` reads every PDF back before it records it in `data/pdf-index.tsv`: the file must parse, not be encrypted, embed its fonts with Unicode maps, and carry selectable text. A PDF that fails is not written and not indexed, and the previous PDF at that path stays. Install Poppler once:
+
+```bash
+brew install poppler                 # macOS
+sudo apt install poppler-utils       # Debian / Ubuntu
+sudo dnf install poppler-utils       # Fedora
+winget install oschwartz10612.Poppler   # Windows (or: scoop install poppler)
+```
+
+On Windows, open a new terminal afterwards and check that `pdfinfo -v` runs. Xpdf's tools of the same names also work. The flake dev shell ([NIXOS.md](NIXOS.md)) already includes Poppler.
+
+Without Poppler, PDFs still render and are published unverified: that is the default (`auto`). Each one is written and indexed with a warning that it was not verified, `data/pdf-index.tsv` does not record which PDFs were checked, and `doctor` reports the missing tools. `CAREER_OPS_PDF_VERIFY` changes that, in your shell or the data-root `.env`; set it to `require` if an unverified PDF should never be published:
+
+| Value | Without Poppler | With Poppler |
+|---|---|---|
+| `auto` (default) | render, index, warn "not verified" | verify; a failure blocks the PDF |
+| `require` | refuse every PDF | verify; a failure blocks the PDF |
+| `off` | render and index without checking, with a warning | same: nothing is checked |
+
+A file's byte structure (header, `%%EOF`, cross-reference pointer) is checked in every mode except `off`, Poppler or not.
 
 Pages career-ops does not control (job boards, ATS pages, application forms) open in your installed Google Chrome when no browser is configured, because Google patches it faster than Playwright ships Chromium builds, and always with Chromium's sandbox on where it can start. On Linux the sandbox needs either the setuid `chrome-sandbox` helper that Google's Chrome package installs, or unprivileged user namespaces, and it never runs as root; where neither is available, career-ops launches without it and `doctor` warns. If a launch fails with "No usable sandbox", set `CAREER_OPS_BROWSER_SANDBOX=off` in your shell or the data-root `.env` to launch without it, as Playwright does by default; `doctor` warns while it is set.
 

@@ -22,6 +22,7 @@ import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
 import { isNixOS, playwrightInstallFix } from './lib/playwright-install-hint.mjs';
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
+import { POPPLER_INSTALL_HINT, VERIFY_MODE_ENV, probePoppler, resolveVerifyMode } from './lib/pdf-verify.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -1412,6 +1413,37 @@ function checkFonts() {
   return { pass: true, label: 'Fonts directory ready' };
 }
 
+// generate-pdf.mjs reads every PDF back with Poppler before indexing it
+// (lib/pdf-verify.mjs). Without Poppler it still renders, but indexes the PDF
+// unverified, or refuses it under CAREER_OPS_PDF_VERIFY=require; either way the
+// user should hear about it here, before a tailored CV is rendered.
+async function checkPdfVerifier() {
+  let mode;
+  try {
+    mode = resolveVerifyMode(undefined, { projectRoot });
+  } catch (err) {
+    return { pass: false, label: err.message, fix: `Unset ${VERIFY_MODE_ENV}, or set it to auto, require or off.` };
+  }
+  if (mode === 'off') {
+    return { warn: true, label: `PDF verification is off (${VERIFY_MODE_ENV}=off): PDFs are indexed without checking fonts or selectable text` };
+  }
+  const { available, missing, unusable } = await probePoppler();
+  if (available) return { pass: true, label: 'PDF verification ready (Poppler: pdfinfo, pdffonts, pdftotext)' };
+  // A tool that is installed but cannot run does not fall back to unverified
+  // publishing: every render fails until it is fixed, whatever the mode.
+  if (unusable.length) {
+    return {
+      pass: false,
+      label: `PDF verification cannot run: ${unusable.map(({ tool, reason }) => `${tool} ${reason}`).join('; ')}, so every PDF render will fail`,
+      fix: 'Check that the Poppler tools on PATH are executable (run pdfinfo -v), or reinstall Poppler.',
+    };
+  }
+  const label = `PDF verification unavailable: ${missing.join(', ')} not found on PATH`;
+  return mode === 'require'
+    ? { pass: false, label: `${label}, and ${VERIFY_MODE_ENV}=require refuses every PDF until it is installed`, fix: POPPLER_INSTALL_HINT }
+    : { warn: true, label: `${label}; PDFs will be indexed unverified`, fix: POPPLER_INSTALL_HINT };
+}
+
 function checkAutoDir(name) {
   const dirPath = join(projectRoot, name);
   if (existsSync(dirPath)) {
@@ -1724,6 +1756,7 @@ async function main() {
     profileParses && checkScanExtractor(projectRoot),
     ...prereqChecks.values(),
     checkFonts(),
+    await checkPdfVerifier(),
     checkPersonalization(projectRoot),
     // The shape check quotes the parser's message for a profile that does not
     // parse, and that message can carry file content (an alias or tag name).
