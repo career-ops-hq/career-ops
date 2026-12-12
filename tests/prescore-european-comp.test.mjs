@@ -41,6 +41,15 @@ test('a band whose bounds both carry the currency, or "a", "tot", "do", is one b
   ]) assert.deepEqual(bands(text), expected, text);
 });
 
+test('a band closed by a second symbol is one band, not a lone upper bound beside it', () => {
+  // "Salary €60.000 – €80.000 €": the closing "€" also reads as a single
+  // 80.000 figure, which sat beside the band as a duplicate [80000, 80000].
+  assert.deepEqual(bands('Salary €60.000 – €80.000 €'), [[60000, 80000, 'EUR']]);
+  // The overlap is only a duplicate when it ends on the same amount: here the
+  // trailing match ends at 95.000, so it is a band of its own and stays.
+  assert.deepEqual(bands('Salary €60.000 – €80.000 – 95.000 €'), [[60000, 80000, 'EUR'], [80000, 95000, 'EUR']]);
+});
+
 test('"euro" and "zł" after the figure name the currency', () => {
   assert.deepEqual(bands('RAL 35.000 - 45.000 euro'), [[35000, 45000, 'EUR']]);
   assert.deepEqual(bands('Stipendio annuo lordo 32.000 - 38.000 euro'), [[32000, 38000, 'EUR']]);
