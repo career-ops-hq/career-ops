@@ -418,7 +418,7 @@ func loadBatchInputURLs(inputPath string) map[string]string {
 	}
 	result := make(map[string]string)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -461,7 +461,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Parse batch-input: extract job URL, company, and role from notes
 	entries := make(map[string]batchEntry) // keyed by id
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -504,7 +504,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Strategy 1: map report_num -> URL only for COMPLETED jobs
 	reportToURL := make(map[string]string)
 	for _, line := range strings.Split(string(stateData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 6 || fields[0] == "id" {
 			continue
 		}
@@ -541,7 +541,7 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 	}
 	byCompany := make(map[string][]scanEntry)
 	for _, line := range strings.Split(string(scanData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 5 || fields[0] == "url" {
 			continue
 		}
@@ -588,11 +588,24 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 
 // normalizeCompany strips common suffixes and lowercases a company name.
 func normalizeCompany(name string) string {
-	s := strings.ToLower(strings.TrimSpace(name))
-	for _, suffix := range []string{" inc.", " inc", " llc", " ltd", " corp", " corporation", " technologies", " technology", " group", " co."} {
-		s = strings.TrimSuffix(s, suffix)
+	// Commas and trailing dots are punctuation around the legal suffix, so
+	// "Acme, Inc." and "Acme Inc" name the same company.
+	words := strings.Fields(strings.ToLower(strings.ReplaceAll(name, ",", " ")))
+	for len(words) > 1 {
+		last := strings.TrimRight(words[len(words)-1], ".")
+		if !companySuffixes[last] {
+			break
+		}
+		words = words[:len(words)-1]
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimRight(strings.Join(words, " "), ".")
+}
+
+// companySuffixes are legal-form and generic trailing words that differ
+// between a tracker row and a batch or scan entry for the same company.
+var companySuffixes = map[string]bool{
+	"inc": true, "llc": true, "ltd": true, "corp": true, "corporation": true,
+	"technologies": true, "technology": true, "group": true, "co": true,
 }
 
 // enrichAppURLsByCompany fills in JobURL for apps that didn't get one via report_num mapping.
@@ -610,7 +623,7 @@ func enrichAppURLsByCompany(inputPath string, apps []model.CareerApplication) {
 	}
 	byCompany := make(map[string][]entry)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
