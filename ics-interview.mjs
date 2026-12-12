@@ -109,16 +109,24 @@ export function unescapeText(value) {
   return String(value ?? '').replace(/\\([nN,;\\])/g, (_, c) => (c === 'n' || c === 'N' ? '\n' : c));
 }
 
-/** Parse an iCalendar DURATION (PT45M, PT1H30M, P1D, P1W, -PT15M) into minutes, or null. */
-export function parseDurationMinutes(value) {
-  const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(String(value ?? '').trim());
+function parseDuration(value) {
+  const text = String(value ?? '').trim();
+  const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(text);
   if (!m) return null;
   const [, sign, w, d, h, mi, s] = m;
   // "PT" and "P" carry no length, and a "T" must be followed by a time part.
   if (w === undefined && d === undefined && h === undefined && mi === undefined && s === undefined) return null;
-  if (/T$/i.test(String(value).trim())) return null;
-  const total = (Number(w || 0) * 7 + Number(d || 0)) * 1440 + Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60;
-  return (sign === '-' ? -1 : 1) * Math.round(total);
+  if (/T$/i.test(text)) return null;
+  const direction = sign === '-' ? -1 : 1;
+  const days = direction * (Number(w || 0) * 7 + Number(d || 0));
+  const timeMinutes = direction * Math.round(Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60);
+  const nominalMinutes = days * 1440 + timeMinutes;
+  return Number.isFinite(nominalMinutes) ? { days, timeMinutes, nominalMinutes } : null;
+}
+
+/** Read a DURATION in nominal minutes, with no start date or time zone. */
+export function parseDurationMinutes(value) {
+  return parseDuration(value)?.nominalMinutes ?? null;
 }
 
 /**
@@ -360,6 +368,20 @@ export function formatInZone(ms, zone) {
 const pad = (n) => String(n).padStart(2, '0');
 const wallString = (d) => `${d.y}-${pad(d.mo)}-${pad(d.d)}T${pad(d.h)}:${pad(d.mi)}:${pad(d.s)}`;
 
+function zonedInstant(t, vtimezones) {
+  if (isValidZone(t.tzid)) return wallToInstant(t, t.tzid);
+  const observances = vtimezones.get(t.tzid);
+  return observances ? vtimezoneToInstant(t, observances) : null;
+}
+
+function addCalendarDays(t, days, vtimezones) {
+  const target = new Date(Date.UTC(t.y, t.mo - 1, t.d + days));
+  if (Number.isNaN(target.getTime())) return null;
+  return zonedInstant({
+    ...t, y: target.getUTCFullYear(), mo: target.getUTCMonth() + 1, d: target.getUTCDate(),
+  }, vtimezones);
+}
+
 /**
  * Describe one parsed DTSTART/DTEND: the time as stated, plus its instant when
  * one can be established without assuming anything.
@@ -370,13 +392,8 @@ function describeTime(t, warnings, label, vtimezones = new Map()) {
   if (t.kind === 'utc') {
     out.epochMs = Date.UTC(t.y, t.mo - 1, t.d, t.h, t.mi, t.s);
   } else if (t.kind === 'zoned') {
-    const viaVtimezone = isValidZone(t.tzid) ? null : vtimezones.get(t.tzid);
-    const fromVtimezone = viaVtimezone ? vtimezoneToInstant(t, viaVtimezone) : null;
-    if (isValidZone(t.tzid)) {
-      out.epochMs = wallToInstant(t, t.tzid);
-    } else if (fromVtimezone !== null) {
-      out.epochMs = fromVtimezone;
-    } else {
+    out.epochMs = zonedInstant(t, vtimezones);
+    if (out.epochMs === null) {
       out.kind = 'unknown-tzid';
       warnings.push({ code: 'unknown-tzid', message: `${label} TZID "${t.tzid}" is not an IANA time zone this tool can read; the time is shown as written and not converted.` });
     }
@@ -434,7 +451,8 @@ export function parseIcs(text, { displayZone } = {}) {
 
   const vtimezones = parseVtimezones(text);
   const dtstartProp = get('DTSTART');
-  const start = describeTime(dtstartProp ? parseIcsDate(dtstartProp.value, dtstartProp.params) : null, warnings, 'DTSTART', vtimezones);
+  const startDate = dtstartProp ? parseIcsDate(dtstartProp.value, dtstartProp.params) : null;
+  const start = describeTime(startDate, warnings, 'DTSTART', vtimezones);
   if (!start) warnings.push({ code: 'no-start', message: dtstartProp ? `DTSTART "${dtstartProp.value}" is not readable.` : 'No DTSTART.' });
 
   const dtendProp = get('DTEND');
@@ -459,12 +477,24 @@ export function parseIcs(text, { displayZone } = {}) {
       durationMinutes = Math.round((Date.parse(`${end.local}Z`) - Date.parse(`${start.local}Z`)) / 60000);
     }
   } else if (start && !end && durProp) {
-    durationMinutes = parseDurationMinutes(durProp.value);
-    if (durationMinutes === null) warnings.push({ code: 'bad-duration', message: `DURATION "${durProp.value}" is not readable.` });
-    else if (start.kind !== 'date' && start.epochMs !== null) {
-      const epochMs = start.epochMs + durationMinutes * 60000;
-      end = { raw: null, kind: 'derived', tzid: start.tzid, local: null, utc: new Date(epochMs).toISOString().replace('.000Z', 'Z'), epochMs };
+    const duration = parseDuration(durProp.value);
+    durationMinutes = duration?.nominalMinutes ?? null;
+    if (duration && start.epochMs !== null) {
+      let epochMs = start.epochMs + durationMinutes * 60000;
+      if (start.kind === 'zoned' && duration.days !== 0) {
+        // RFC 5545 3.3.6 applies calendar days before elapsed time.
+        const calendarEnd = addCalendarDays(startDate, duration.days, vtimezones);
+        epochMs = calendarEnd === null ? NaN : calendarEnd + duration.timeMinutes * 60000;
+      }
+      const endDate = new Date(epochMs);
+      if (Number.isNaN(endDate.getTime())) {
+        durationMinutes = null;
+      } else {
+        durationMinutes = Math.round((epochMs - start.epochMs) / 60000);
+        end = { raw: null, kind: 'derived', tzid: start.tzid, local: null, utc: endDate.toISOString().replace('.000Z', 'Z'), epochMs };
+      }
     }
+    if (durationMinutes === null) warnings.push({ code: 'bad-duration', message: `DURATION "${durProp.value}" is not readable.` });
   } else if (start && !end) {
     warnings.push({ code: 'no-end', message: 'No DTEND or DURATION; the length is not stated in the .ics.' });
   }
