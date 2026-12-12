@@ -1419,15 +1419,29 @@ reserve_report_num_retrying() {
 # CAREER_OPS_BLACKLIST, then data/blocklist.md when the user has renamed the
 # file, then data/blacklist.md. Prints the path; it may not exist, which means
 # no gate.
+#
+# The override can live in DATA_ROOT/.env rather than the shell environment:
+# scan.mjs loads that file before it resolves the list, so the runner has to ask
+# the same module after the same load, or a batch run falls back to the legacy
+# filename and misses a company that is only in the override (#8638 review).
+# Resolved once, since neither the file nor the environment changes mid-run.
+BLACKLIST_PATH=""
 blacklist_path() {
-  local override="${CAREER_OPS_BLOCKLIST:-${CAREER_OPS_BLACKLIST:-}}"
-  if [[ -n "$override" ]]; then
-    printf '%s' "$override"
-  elif [[ -f "$DATA_ROOT/data/blocklist.md" ]]; then
-    printf '%s' "$DATA_ROOT/data/blocklist.md"
-  else
-    printf '%s' "$DATA_ROOT/data/blacklist.md"
+  if [[ -z "$BLACKLIST_PATH" ]]; then
+    BLACKLIST_PATH="$(node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const [, project, dataRoot] = process.argv;
+      // Importing scan.mjs is the .env load: it runs dotenv on DATA_ROOT/.env
+      // before anything resolves a path, exactly as a CLI run does.
+      await import(pathToFileURL(`${project}/scan.mjs`).href);
+      const { resolveBlocklistPath } = await import(pathToFileURL(`${project}/lib/blocklist-path.mjs`).href);
+      process.stdout.write(resolveBlocklistPath(dataRoot));
+    ' "$PROJECT_DIR" "$DATA_ROOT" 2>/dev/null)" || BLACKLIST_PATH=""
+    if [[ -z "$BLACKLIST_PATH" ]]; then
+      BLACKLIST_PATH="$DATA_ROOT/data/blacklist.md"
+    fi
   fi
+  printf '%s' "$BLACKLIST_PATH"
 }
 
 # Print the hold line for a posting on the candidate's do-not-apply list
