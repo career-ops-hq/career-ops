@@ -1,102 +1,144 @@
 // tests/providers/larajobs.test.mjs — provider-contract tests for the LaraJobs
-// board-wide RSS provider (providers/larajobs.mjs).
+// provider (providers/larajobs.mjs), which reads the jobs employers post on the
+// board out of the JSON its home page embeds (#8307).
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
 console.log('\nProvider — larajobs');
 
+const check = (ok, label, got) => (ok ? pass(label) : fail(`${label}, got: ${JSON.stringify(got)}`));
+
+// One posted ad, with the fields and value shapes the live page carried on
+// 2026-12-02.
+const ad = (over = {}) => ({
+  id: 'v3-1-acme-laravel-developer',
+  title: 'Laravel & Vue Developer',
+  company: 'Acme,  Inc.',
+  origin: 'direct',
+  source: null,
+  applyUrl: '/jobs/v3-1-acme-laravel-developer/apply',
+  destinationHost: 'acme.example',
+  detailsUrl: null,
+  workplaces: [],
+  employment: ['Full-time'],
+  locations: [{ label: 'Lakeland, FL', country: null, kind: 'workplace' }],
+  remoteWorldwide: false,
+  salary: { amount: '$150,000', period: null },
+  postedOn: '2026-11-25',
+  ...over,
+});
+
+const collected = ad({
+  id: 'bigco-php-developer-01abc',
+  title: 'Collected PHP Developer',
+  company: 'BigCo',
+  origin: 'imported',
+  source: 'indeed.com',
+  applyUrl: '/jobs/bigco-php-developer-01abc/apply',
+  detailsUrl: '/jobs/bigco-php-developer-1',
+});
+
+const homePage = (rows, group = {}) => {
+  const direct = { data: rows, total: rows.length, page: 1, lastPage: 1, previousUrl: null, nextUrl: null, ...group };
+  const data = { component: 'Jobs/Index', props: { groups: { direct, imported: { data: [collected], total: 2513 } } } };
+  return '<!DOCTYPE html><html><head><script type="module" src="/app.js"></script></head><body>'
+    + `<script data-page="app" type="application/json">${JSON.stringify(data)}</script><div id="app"></div></body></html>`;
+};
+
+const thrown = (fn) => {
+  try { fn(); } catch (e) { return e.message; }
+  return null;
+};
+
 try {
   const larajobsModule = await import(pathToFileURL(join(ROOT, 'providers/larajobs.mjs')).href);
   const larajobs = larajobsModule.default;
-  const { parseLarajobsFeed } = larajobsModule;
+  const { parseLarajobsPage } = larajobsModule;
 
-  if (larajobs.id === 'larajobs') pass('larajobs.id is "larajobs"');
-  else fail(`larajobs.id is ${JSON.stringify(larajobs.id)}`);
+  check(larajobs.id === 'larajobs', 'larajobs.id is "larajobs"', larajobs.id);
 
-  // detect() — explicit provider selection only (board-wide feed)
+  // detect(): explicit provider selection only (one board, no per-entry URL)
   const hit = larajobs.detect({ name: 'LaraJobs', provider: 'larajobs' });
-  if (hit && hit.url === 'https://larajobs.com/feed') pass('larajobs.detect() resolves provider:larajobs → feed URL');
-  else fail(`larajobs.detect() returned ${JSON.stringify(hit)}`);
-  if (larajobs.detect({ name: 'X' }) === null) pass('larajobs.detect() returns null without provider:larajobs');
-  else fail('larajobs.detect() should require provider:larajobs');
+  check(hit?.url === 'https://larajobs.com/', 'larajobs.detect() resolves provider:larajobs to the board', hit);
+  check(larajobs.detect({ name: 'X' }) === null, 'larajobs.detect() returns null without provider:larajobs', larajobs.detect({ name: 'X' }));
 
-  // parseLarajobsFeed — company/location from the job: namespace, entity decode
-  const sampleXml = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<rss version="2.0" xmlns:job="https://larajobs.com/ns/job" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>',
-    '<title>LaraJobs</title>',
-    '<item>',
-    '  <title>Laravel &amp; Vue Developer</title>',
-    '  <link>https://larajobs.com/job/3899</link>',
-    '  <pubDate>Thu, 02 Jul 2026 13:09:40 +0000</pubDate>',
-    '  <dc:creator><![CDATA[Fallback Co]]></dc:creator>',
-    '  <job:company><![CDATA[Acme PHP]]></job:company>',
-    '  <job:location><![CDATA[Lakeland, FL]]></job:location>',
-    '</item>',
-    '<item>',
-    '  <title>Remote Backend Engineer</title>',
-    '  <link>https://larajobs.com/job/3900</link>',
-    '  <dc:creator><![CDATA[Only Creator Co]]></dc:creator>',
-    '</item>',
-    '<item>',
-    '  <title>Ghost (no link)</title>',
-    '</item>',
-    '</channel></rss>',
-  ].join('\n');
+  // Normalization, and the collected postings left out
+  const jobs = parseLarajobsPage(homePage([ad()]));
+  check(jobs.length === 1, 'keeps the posted ad and leaves out the one collected from another board', jobs);
+  const expected = {
+    title: 'Laravel & Vue Developer',
+    company: 'Acme, Inc.',
+    location: 'Lakeland, FL',
+    locations: ['Lakeland, FL'],
+    url: 'https://larajobs.com/jobs/v3-1-acme-laravel-developer/apply',
+    employmentType: 'full_time',
+    postedAt: Date.parse('2026-11-25'),
+  };
+  check(JSON.stringify(jobs[0]) === JSON.stringify(expected), 'normalizes title, company, location, url, employment type and date', jobs[0]);
+  check(jobs.truncated === undefined, 'a complete list is not marked partial', jobs.truncated);
 
-  const jobs = parseLarajobsFeed(sampleXml, 'LaraJobs');
-  if (jobs.length === 2) pass('parseLarajobsFeed keeps 2 valid items (drops the link-less one)');
-  else fail(`parseLarajobsFeed returned ${jobs.length} jobs, expected 2`);
+  // Location and work model
+  const one = (over) => parseLarajobsPage(homePage([ad(over)]))[0];
+  const offices = one({ locations: [{ label: 'Berlin, Germany' }, { label: 'Paris, France' }, { label: 'Berlin, Germany' }], workplaces: ['Hybrid'] });
+  check(offices.location === 'Berlin, Germany · Paris, France' && offices.workplaceType === 'hybrid', 'joins several offices once each and reads the work model', offices);
+  check(JSON.stringify(offices.locations) === '["Berlin, Germany","Paris, France"]', 'keeps the offices as separate locations, once each', offices.locations);
+  const remote = one({ locations: [{ label: 'Germany', kind: 'remote_eligibility' }], workplaces: ['Remote'] });
+  check(remote.location === 'Germany · Remote' && remote.workplaceType === 'remote', 'a remote ad says so in its location', remote);
+  check(JSON.stringify(remote.locations) === '["Germany"]', 'the appended "Remote" stays out of locations', remote.locations);
+  const onlyRemote = one({ locations: [{ label: 'Remote' }] });
+  check(onlyRemote.location === 'Remote' && !('locations' in onlyRemote), 'an ad whose only label is "Remote" has no locations', onlyRemote);
+  const remoteLabel = one({ locations: [{ label: 'Remote / EMEA' }], workplaces: ['Remote'] });
+  check(remoteLabel.location === 'Remote / EMEA', 'a location that already says remote is kept as given', remoteLabel);
+  const several = one({ workplaces: ['Hybrid', 'Remote'] });
+  check(!('workplaceType' in several), 'an ad open to several work models sets no workplaceType', several);
+  const bare = one({ locations: null, workplaces: null, employment: null, postedOn: null });
+  check(bare.location === '' && !('locations' in bare) && !('employmentType' in bare) && !('postedAt' in bare), 'tolerates missing location, employment and date', bare);
 
-  if (jobs[0]?.title === 'Laravel & Vue Developer' && jobs[0]?.url === 'https://larajobs.com/job/3899') {
-    pass('parseLarajobsFeed decodes the title and keeps the job URL');
-  } else {
-    fail(`row 0 = ${JSON.stringify(jobs[0])}`);
+  // Rows that cannot be used are skipped, one at a time
+  const mixed = parseLarajobsPage(homePage([
+    null,
+    ad({ title: ' ' }),
+    ad({ company: null }),
+    ad({ applyUrl: null }),
+    ad({ applyUrl: 'https://evil.example/jobs/1/apply' }),
+    ad({ applyUrl: 'http://larajobs.com/jobs/1/apply' }),
+    ad({ title: 'Kept' }),
+  ]));
+  check(mixed.length === 1 && mixed[0].title === 'Kept', 'skips rows with no title, employer or HTTPS link on larajobs.com', mixed);
+
+  // Empty board vs broken page
+  check(parseLarajobsPage(homePage([])).length === 0, 'an empty list is an empty board', null);
+  const broken = [
+    ['an empty body', '', /no data-page JSON/],
+    ['a null body', null, /no data-page JSON/],
+    ['a page without the JSON', '<html><body><h1>LaraJobs</h1></body></html>', /no data-page JSON/],
+    ['JSON that does not parse', '<script data-page="app" type="application/json">{"props":</script>', /failed to parse/],
+    ['JSON without the posted list', '<script data-page="app" type="application/json">{"props":{"groups":{}}}</script>', /no props\.groups\.direct\.data list/],
+    ['a list with no readable row', homePage([{ name: 'renamed' }]), /none readable/],
+  ];
+  for (const [label, html, re] of broken) {
+    const message = thrown(() => parseLarajobsPage(html));
+    check(message !== null && re.test(message), `throws on ${label}`, message);
   }
-  if (jobs[0]?.company === 'Acme PHP' && jobs[0]?.location === 'Lakeland, FL') {
-    pass('parseLarajobsFeed reads company/location from the job: namespace');
-  } else {
-    fail(`row 0 company/location = ${JSON.stringify([jobs[0]?.company, jobs[0]?.location])}`);
-  }
-  if (jobs[0]?.postedAt === Date.parse('Thu, 02 Jul 2026 13:09:40 +0000')) {
-    pass('parseLarajobsFeed parses pubDate → postedAt');
-  } else {
-    fail(`row 0 postedAt = ${JSON.stringify(jobs[0]?.postedAt)}`);
-  }
-  if (jobs[1]?.company === 'Only Creator Co' && jobs[1]?.location === '' && jobs[1]?.postedAt === undefined) {
-    pass('parseLarajobsFeed falls back to dc:creator and tolerates a missing location/date');
-  } else {
-    fail(`row 1 = ${JSON.stringify(jobs[1])}`);
-  }
 
-  // Robustness
-  if (parseLarajobsFeed('', 'X').length === 0) pass('empty input → empty result');
-  else fail('empty input should yield empty result');
-  if (parseLarajobsFeed(null, 'X').length === 0) pass('null input → empty result (no crash)');
-  else fail('null input should yield empty result without crashing');
+  // A list longer than the page is reported as partial
+  const byUrl = parseLarajobsPage(homePage([ad()], { nextUrl: 'https://larajobs.com?direct_page=2' }));
+  const byTotal = parseLarajobsPage(homePage([ad()], { total: 9 }));
+  check(byUrl.truncated?.reason === 'first-page-only', 'a next page marks the read partial', byUrl.truncated);
+  check(byTotal.truncated?.reason === 'first-page-only' && byTotal.truncated.total === 9, 'a total above the rows returned marks the read partial', byTotal.truncated);
 
-  // Company fallback to the entry name when the feed carries neither job:company nor dc:creator
-  const bareJobs = parseLarajobsFeed('<item><title>Bare</title><link>https://larajobs.com/job/1</link></item>', 'FallbackName');
-  if (bareJobs[0]?.company === 'FallbackName') pass('parseLarajobsFeed falls back to the entry name for company');
-  else fail(`bare company fallback = ${JSON.stringify(bareJobs[0]?.company)}`);
-
-  // fetch() pins the request to larajobs.com and passes redirect:'error'
-  const fetchJobs = await larajobs.fetch(
+  // fetch(): one request, pinned to larajobs.com
+  const calls = [];
+  const fetched = await larajobs.fetch(
     { name: 'LaraJobs', provider: 'larajobs' },
     {
       transport: 'http',
-      fetchText: async (url, options) => {
-        if (url !== 'https://larajobs.com/feed') throw new Error(`fetchText called with unexpected URL: ${url}`);
-        if (options?.redirect !== 'error') throw new Error(`fetchText called without redirect:'error': ${JSON.stringify(options)}`);
-        return sampleXml;
-      },
+      fetchText: async (url, options) => { calls.push([url, options?.redirect]); return homePage([ad()]); },
       fetchJson: async () => { throw new Error('fetchJson should not be called'); },
     },
   );
-  if (fetchJobs.length === 2) pass('larajobs.fetch() hits the feed with redirect:error and returns parsed jobs');
-  else fail(`larajobs.fetch() returned ${fetchJobs.length} jobs, expected 2`);
-
+  check(fetched.length === 1 && JSON.stringify(calls) === '[["https://larajobs.com/","error"]]', 'larajobs.fetch() makes one request, to the board, with redirect:error', calls);
 } catch (e) {
   fail(`larajobs provider tests crashed: ${e.message}`);
 }
