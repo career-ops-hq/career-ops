@@ -51,7 +51,7 @@ export const SKILL_TOKENS = [
   'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
-  'PyTorch', 'TensorFlow', 'scikit-learn', 'Pandas', 'NumPy', 'Spark',
+  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark',
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
   'Machine Learning', 'Computer Vision', 'NLP',
@@ -233,11 +233,13 @@ const SAFE_CERT_PATTERN = /(?<!\w)SAFe(?!\w)/;
 // needs one BEFORE the dot), so C++/C#/.NET would never match standalone.
 // (?<!\w)/(?!\w) are equivalent to \b for word-char edges and correct for
 // symbol edges.
-// A posting writes a spaced token with a doubled space as readily as with one
-// ("Next  JS"), so the gap between a token's words matches a run of whitespace.
-// The token list stays the only table of spellings and canonicalize collapses
-// the run, so the match still resolves to the display form (#8922).
-const spaced = (token) => token.replace(/ /g, '\\s+');
+// A posting writes a spaced token with a doubled space or a tab as readily as
+// with one space ("Next  JS"), so the gap between a token's words matches a run
+// of horizontal whitespace. Not \s: a Skills section that ends with "Product"
+// and one that starts with "Marketing" are two lines, not that skill. The token
+// list stays the only table of spellings, and canonicalize collapses the run so
+// the match still resolves to the display form (#8922).
+const spaced = (token) => token.replace(/ /g, '[ \\t]+');
 
 export const SKILL_PATTERN = new RegExp(
   '(?<!\\w)(?:' + SKILL_TOKENS.map(spaced).join('|') + ')(?!\\w)',
@@ -377,7 +379,7 @@ export const CANONICAL = {
   'react native': 'React Native',
   'prompt engineering': 'Prompt Engineering',
   'computer vision': 'Computer Vision',
-  'scikit-learn': 'scikit-learn',
+  'scikit-learn': 'scikit-learn', 'scikit learn': 'scikit-learn',
   'c++': 'C++', 'c#': 'C#', '.net': '.NET',
   // Other spellings of the same skill, each landing on the display name its
   // sibling token already resolves to (so a CV that writes "ReactJS" meets a JD

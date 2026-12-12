@@ -174,6 +174,7 @@ check(JSON.stringify(normalizeTargetSkills(['Next  JS'])) === '["Next.js"]', 'do
 check(JSON.stringify(normalizeTargetSkills(['Hugging  Face', 'PowerBI'])) === '["Hugging Face","Power BI"]', 'doubled whitespace and the joined PowerBI spelling both canonicalize');
 check(levelOf('Next  JS', [readme('Next.js')]) === LEVELS.PARTIAL, 'a doubled-space target meets the README declaration instead of UNABLE TO VERIFY');
 check(classifySkill('Next  JS', [readme('Next.js')], FULL).skill === 'Next.js', 'the classified row is named by its display form');
+check(levelOf('Next.js', readmeSignals(R, 'README.md', 'Built with Next  JS')) === LEVELS.PARTIAL, 'a doubled-space README declaration meets the target instead of NO EVIDENCE');
 {
   const goCode = [{skill:'Go',repo:R,path:'main.go',kind:'path',weight:'code',detail:'2 .go files'},{skill:'Go',repo:R,path:'handler.go',kind:'path',weight:'code',detail:'2 .go files'}];
   check(levelOf('go', goCode) === LEVELS.STRONG, 'explicit lowercase "go" target matches Go evidence → STRONG');

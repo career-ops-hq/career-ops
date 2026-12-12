@@ -24,6 +24,19 @@ test('a hyphenated or spaced spelling of Hugging Face and MLOps is one skill', (
   assert.equal(canonicalize('hugging-face'), 'Hugging Face');
 });
 
+test('a token does not match across a line break', () => {
+  assert.deepEqual([...extractSkills('Product\nMarketing')], []);
+  assert.deepEqual([...extractSkills('Next\nJS')], []);
+  assert.deepEqual([...extractSkills('Next  JS')], ['Next.js']);
+});
+
+test('Scikit Learn with a space is the same skill as scikit-learn', () => {
+  assert.deepEqual([...extractSkills('Scikit Learn')], ['scikit-learn']);
+  assert.deepEqual([...extractSkills('scikit-learn')], ['scikit-learn']);
+  assert.equal(canonicalize('Scikit Learn'), 'scikit-learn');
+  assert.equal(canonicalize('scikit learn'), 'scikit-learn');
+});
+
 test('the fused PowerBI spelling is the same skill as Power BI', () => {
   assert.deepEqual([...extractSkills('PowerBI')], ['Power BI']);
   assert.deepEqual([...extractSkills('Power BI')], ['Power BI']);
