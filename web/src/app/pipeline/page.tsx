@@ -11,6 +11,8 @@ import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { readPipelineHealth } from "@/lib/pipeline-health-server";
+import { healthLine } from "@/lib/pipeline-health.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -72,9 +74,12 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       commuteError = `${COMMUTE_FILE} could not be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}), so drive times are not shown.`;
     }
   }
+  const health = readPipelineHealth(pending.map((job) => job.url));
   return (
     <Suspense>
       <PipelineView
+        health={healthLine(health, Date.now())}
+        scoreStates={onInbox ? health.scoring.byUrl : {}}
         applications={applications}
         inboxAges={inboxAges}
         inbox={fitted ? fitted.jobs : null}

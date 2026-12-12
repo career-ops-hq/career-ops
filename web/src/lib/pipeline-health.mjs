@@ -1,0 +1,358 @@
+/**
+ * pipeline-health.mjs — what the scanner and the batch scorer last did, read
+ * from the ledgers they already write. Pure: text in, facts out.
+ *
+ *   data/scan-runs.tsv      one row per scan run (scan.mjs appendScanRunSummary)
+ *   data/portal-health.tsv  one row per company per run (scan.mjs appendPortalHealth)
+ *   batch/batch-state.tsv   one row per scored posting (batch/batch-runner.sh)
+ *
+ * A page that shows no new roles has to say whether the scan ran, so an idle
+ * page and a broken scan do not look the same.
+ */
+
+const lines = (text) => String(text ?? "").split(/\r?\n/).filter((line) => line.trim() !== "");
+
+const count = (cell) => {
+  const n = Number(String(cell ?? "").trim());
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+};
+
+const validTime = (cell) => {
+  const text = String(cell ?? "").trim();
+  return text && Number.isFinite(Date.parse(text)) ? text : null;
+};
+
+/**
+ * Rows of data/scan-runs.tsv, oldest first. Columns are found by header name,
+ * so a ledger with added columns still parses. A row with no readable
+ * timestamp is dropped.
+ *
+ * @param {string | null | undefined} tsv
+ * @returns {{timestamp: string, status: string, companies: number, found: number, newAdded: number, errors: number}[]}
+ */
+export function parseScanRuns(tsv) {
+  const rows = lines(tsv);
+  if (rows.length < 2) return [];
+  const header = rows[0].split("\t").map((cell) => cell.trim());
+  const at = (name) => header.indexOf(name);
+  const col = { timestamp: at("timestamp"), status: at("status"), companies: at("companies"), found: at("found"), newAdded: at("new_added"), errors: at("errors") };
+  if (col.timestamp < 0) return [];
+  const out = [];
+  for (const row of rows.slice(1)) {
+    const cells = row.split("\t");
+    const timestamp = validTime(cells[col.timestamp]);
+    if (!timestamp) continue;
+    out.push({
+      timestamp,
+      status: col.status < 0 ? "" : String(cells[col.status] ?? "").trim(),
+      companies: col.companies < 0 ? 0 : count(cells[col.companies]),
+      found: col.found < 0 ? 0 : count(cells[col.found]),
+      newAdded: col.newAdded < 0 ? 0 : count(cells[col.newAdded]),
+      errors: col.errors < 0 ? 0 : count(cells[col.errors]),
+    });
+  }
+  return out;
+}
+
+/**
+ * The most recent scan run by timestamp, or null when none is recorded.
+ *
+ * @param {ReturnType<typeof parseScanRuns>} runs
+ */
+export function lastScanRun(runs) {
+  let last = null;
+  for (const run of Array.isArray(runs) ? runs : []) {
+    if (!last || Date.parse(run.timestamp) >= Date.parse(last.timestamp)) last = run;
+  }
+  return last;
+}
+
+export const WIDE_SCAN_DAYS = 7;
+
+/**
+ * The run that checked the most companies in the last `WIDE_SCAN_DAYS`, when
+ * that is more than the latest run checked. A one-company run by hand is the
+ * latest scan but says little about coverage, so the line names both. Null
+ * when the latest run is already the widest.
+ *
+ * @param {ReturnType<typeof parseScanRuns>} runs
+ */
+export function widerRecentScan(runs) {
+  const last = lastScanRun(runs);
+  if (!last) return null;
+  const floor = Date.parse(last.timestamp) - WIDE_SCAN_DAYS * 86_400_000;
+  let widest = null;
+  for (const run of runs) {
+    if (Date.parse(run.timestamp) < floor || run.companies <= last.companies) continue;
+    if (!widest || run.companies > widest.companies || (run.companies === widest.companies && Date.parse(run.timestamp) > Date.parse(widest.timestamp))) widest = run;
+  }
+  return widest;
+}
+
+/**
+ * How scan.mjs's portal-health statuses read to a person. The groups follow
+ * scan.mjs computeConsecutiveFailures: reachable, empty and partial are a
+ * board that answered. `unverified_zero` is a board that returned 0 jobs with
+ * no successful response to confirm it. Every other status is a failed read,
+ * including one this table does not list yet.
+ */
+export const PORTAL_STATUS = Object.freeze({
+  reachable: { group: "ok", label: "Answered" },
+  empty: { group: "ok", label: "Answered, 0 open jobs" },
+  partial: { group: "partial", label: "Read only partly" },
+  unverified_zero: { group: "unverified", label: "0 jobs, not confirmed" },
+  slug_gone: { group: "failing", label: "Board address no longer exists" },
+  network: { group: "failing", label: "Network error" },
+  auth: { group: "failing", label: "Blocked (401 or 403)" },
+  server: { group: "failing", label: "Server error (5xx)" },
+  unknown: { group: "failing", label: "Unknown error" },
+});
+
+/** @param {string} status */
+export function portalStatusInfo(status) {
+  const key = String(status ?? "").trim();
+  return PORTAL_STATUS[key] ?? { group: "failing", label: key ? `Failed (${key})` : "Failed" };
+}
+
+/**
+ * Each company's most recent row in data/portal-health.tsv.
+ *
+ * @param {string | null | undefined} tsv
+ * @returns {Map<string, {timestamp: string, status: string}>}
+ */
+export function latestPortalHealth(tsv) {
+  const latest = new Map();
+  const rows = lines(tsv);
+  for (let i = 0; i < rows.length; i++) {
+    const cells = rows[i].split("\t");
+    if (cells.length < 3) continue;
+    const timestamp = validTime(cells[0]);
+    const company = cells[1].trim();
+    if (!timestamp || !company) continue;
+    const seen = latest.get(company);
+    if (!seen || Date.parse(timestamp) >= Date.parse(seen.timestamp)) latest.set(company, { timestamp, status: cells[2].trim() });
+  }
+  return latest;
+}
+
+export const PORTAL_WINDOW_DAYS = 7;
+
+/**
+ * Portal counts from each company's latest check. A company whose latest
+ * check is older than `windowDays` before the newest check in the ledger is
+ * left out: it was removed from portals.yml or paused, and its old status is
+ * not current. `names`, when given, limits the count to those companies.
+ *
+ * @param {Map<string, {timestamp: string, status: string}>} latest
+ * @param {{windowDays?: number, names?: Iterable<string> | null}} [options]
+ * @returns {{checked: number, ok: number, partial: number, unverified: number, failing: number, asOf: string | null, problems: {company: string, status: string, label: string, group: string, timestamp: string}[]}}
+ */
+export function summarizePortals(latest, { windowDays = PORTAL_WINDOW_DAYS, names = null } = {}) {
+  const only = names ? new Set(names) : null;
+  let newest = -Infinity;
+  for (const [company, row] of latest) {
+    if (only && !only.has(company)) continue;
+    newest = Math.max(newest, Date.parse(row.timestamp));
+  }
+  const summary = { checked: 0, ok: 0, partial: 0, unverified: 0, failing: 0, asOf: null, problems: [] };
+  if (!Number.isFinite(newest)) return summary;
+  summary.asOf = new Date(newest).toISOString();
+  const floor = newest - windowDays * 86_400_000;
+  for (const [company, row] of latest) {
+    if (only && !only.has(company)) continue;
+    if (Date.parse(row.timestamp) < floor) continue;
+    const info = portalStatusInfo(row.status);
+    summary.checked += 1;
+    summary[info.group] += 1;
+    if (info.group === "failing" || info.group === "unverified") {
+      summary.problems.push({ company, status: row.status, label: info.label, group: info.group, timestamp: row.timestamp });
+    }
+  }
+  summary.problems.sort((a, b) => (a.group === b.group ? a.company.localeCompare(b.company) : a.group === "failing" ? -1 : 1));
+  return summary;
+}
+
+/**
+ * batch/batch-state.tsv by posting URL. A URL listed twice keeps its last row,
+ * which is the row batch-runner.sh updated most recently.
+ *
+ * @param {string | null | undefined} tsv
+ * @returns {Map<string, {status: string, error: string, startedAt: string, completedAt: string, retries: number}>}
+ */
+export function parseBatchState(tsv) {
+  const byUrl = new Map();
+  const rows = lines(tsv);
+  if (rows.length < 2) return byUrl;
+  const header = rows[0].split("\t").map((cell) => cell.trim());
+  const at = (name) => header.indexOf(name);
+  const col = { url: at("url"), status: at("status"), error: at("error"), started: at("started_at"), completed: at("completed_at"), retries: at("retries") };
+  if (col.url < 0 || col.status < 0) return byUrl;
+  const text = (cells, index) => {
+    const value = index < 0 ? "" : String(cells[index] ?? "").trim();
+    return value === "-" ? "" : value;
+  };
+  for (const row of rows.slice(1)) {
+    const cells = row.split("\t");
+    const url = text(cells, col.url);
+    const status = text(cells, col.status);
+    if (!url || !status) continue;
+    byUrl.set(url, {
+      status,
+      error: text(cells, col.error),
+      startedAt: text(cells, col.started),
+      completedAt: text(cells, col.completed),
+      retries: count(cells[col.retries]),
+    });
+  }
+  return byUrl;
+}
+
+/**
+ * Where one unscored posting stands with the scorer.
+ *
+ *   unscored  no scoring run has taken it
+ *   scoring   a run took it and has not finished (batch status `processing`)
+ *   paused    the run stopped on a rate limit and resumes later
+ *   held      the run stopped for a person to answer a question (batch status `needs_confirmation`)
+ *   failed    the run ended in an error
+ *   skipped   the run closed it without a score (dealbreaker, expired posting)
+ *
+ * A `completed` row is `unscored` here: the caller asks only about postings
+ * that are still pending, and a finished score is shown from the tracker.
+ *
+ * @param {{status: string, error: string, startedAt: string} | null | undefined} row
+ * @returns {{state: "unscored" | "scoring" | "paused" | "held" | "failed" | "skipped", detail: string, startedAt: string}}
+ */
+export function scoreState(row) {
+  const status = String(row?.status ?? "").trim().toLowerCase();
+  const detail = String(row?.error ?? "").trim();
+  const startedAt = String(row?.startedAt ?? "").trim();
+  if (status === "processing") return { state: "scoring", detail: "", startedAt };
+  if (status === "paused_rate_limit" || status === "rate_limited") return { state: "paused", detail, startedAt };
+  if (status === "needs_confirmation") return { state: "held", detail, startedAt };
+  if (status === "failed") return { state: "failed", detail, startedAt };
+  if (status === "skipped") return { state: "skipped", detail, startedAt };
+  return { state: "unscored", detail: "", startedAt: "" };
+}
+
+/**
+ * Score states for the pending inbox, plus their counts.
+ *
+ * @param {string[]} pendingUrls
+ * @param {ReturnType<typeof parseBatchState>} batch
+ * @returns {{counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
+ */
+export function inboxScoreStates(pendingUrls, batch) {
+  const counts = { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
+  const byUrl = {};
+  for (const url of Array.isArray(pendingUrls) ? pendingUrls : []) {
+    const state = scoreState(batch.get(url));
+    counts[state.state] += 1;
+    if (state.state !== "unscored") byUrl[url] = state;
+  }
+  return { counts, byUrl };
+}
+
+/**
+ * "3 hours ago" for a past instant, by the largest whole unit. Empty for an
+ * unreadable or future instant, so a clock skew prints nothing, not "in 2h".
+ *
+ * @param {string | null | undefined} iso
+ * @param {number} now epoch ms
+ */
+export function agoText(iso, now) {
+  const then = Date.parse(String(iso ?? ""));
+  if (!Number.isFinite(then) || !Number.isFinite(now) || then > now) return "";
+  const minutes = Math.floor((now - then) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} days ago`;
+}
+
+export const STALE_SCAN_HOURS = 36;
+
+/**
+ * True when the last scan is older than `STALE_SCAN_HOURS`. Not every install
+ * schedules a daily scan, so this is a prompt to check and not a failure.
+ *
+ * @param {string | null | undefined} iso
+ * @param {number} now epoch ms
+ */
+export function scanIsStale(iso, now) {
+  const then = Date.parse(String(iso ?? ""));
+  return Number.isFinite(then) && now - then > STALE_SCAN_HOURS * 3_600_000;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The three facts of the pipeline health line, as text. Each fact has a tone
+ * so the page can mark it, and the tone is never the only signal: the text
+ * says what is wrong.
+ *
+ *   scan     when the scanner last ran and what it added
+ *   portals  how many watched boards failed their latest read
+ *   scoring  how many found roles have no score, and why
+ *
+ * @param {{lastScan: {timestamp: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
+ * @param {number} now epoch ms
+ * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
+ */
+export function healthLine(health, now) {
+  const out = [];
+  const scan = health.lastScan;
+  if (!scan) {
+    out.push({ key: "scan", tone: "warn", text: "No scan recorded yet", href: "/explore" });
+  } else {
+    const ago = agoText(scan.timestamp, now);
+    const stale = scanIsStale(scan.timestamp, now);
+    const what = `${plural(scan.companies, "company", "companies")} checked, ${plural(scan.newAdded, "new role", "new roles")}`;
+    const errors = scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";
+    const wider = health.widerScan && !stale
+      ? `. Largest scan this week: ${plural(health.widerScan.companies, "company", "companies")}, ${plural(health.widerScan.newAdded, "new role", "new roles")}, ${agoText(health.widerScan.timestamp, now)}`
+      : "";
+    out.push({
+      key: "scan",
+      tone: stale || scan.errors > 0 ? "warn" : "ok",
+      text: stale ? `Last scan ${ago}. No scan has run since` : `Last scan ${ago || "recorded"}: ${what}${errors}${wider}`,
+      href: "/portals",
+      at: scan.timestamp,
+    });
+  }
+
+  const portals = health.portals;
+  if (portals && portals.checked > 0) {
+    const parts = [];
+    if (portals.failing > 0) parts.push(`${portals.failing} of ${plural(portals.checked, "portal", "portals")} failing`);
+    else if (portals.unverified > 0) parts.push(`${portals.checked - portals.unverified} of ${plural(portals.checked, "portal", "portals")} answered`);
+    else parts.push(`All ${plural(portals.checked, "portal", "portals")} answered`);
+    if (portals.unverified > 0) parts.push(`${portals.unverified} returned 0 jobs, not confirmed`);
+    if (portals.partial > 0) parts.push(`${portals.partial} read only partly`);
+    out.push({
+      key: "portals",
+      tone: portals.failing > 0 ? "bad" : portals.unverified > 0 || portals.partial > 0 ? "warn" : "ok",
+      text: parts.join(", "),
+      href: "/portals",
+    });
+  } else {
+    out.push({ key: "portals", tone: "idle", text: "No portal check recorded yet", href: "/portals" });
+  }
+
+  const c = health.scoring.counts;
+  const waiting = c.unscored + c.scoring + c.paused + c.held + c.failed + c.skipped;
+  if (waiting === 0) {
+    out.push({ key: "scoring", tone: "ok", text: "Every found role is scored", href: "/pipeline" });
+  } else {
+    const parts = [];
+    if (c.unscored > 0) parts.push(`${plural(c.unscored, "role", "roles")} not scored yet`);
+    if (c.scoring > 0) parts.push(`${c.scoring} scoring now`);
+    if (c.paused > 0) parts.push(`${c.paused} paused on a rate limit`);
+    if (c.held > 0) parts.push(`${c.held} held for review`);
+    if (c.failed > 0) parts.push(`${c.failed} scoring failed`);
+    if (c.skipped > 0) parts.push(`${c.skipped} closed without a score`);
+    out.push({ key: "scoring", tone: c.failed > 0 ? "bad" : "warn", text: parts.join(", "), href: "/pipeline" });
+  }
+  return out;
+}
