@@ -35,6 +35,7 @@ import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMark
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parsedScanHistory } from './lib/scan-history-columns.mjs';
+import { foldObservations, parseStatusLog } from './funnel-velocity.mjs';
 import { fileURLToPath } from 'url';
 
 // System-layer states.yml resolves from the codebase, not the data root (#3500).
@@ -247,7 +248,7 @@ function reportNumberFromReportCell(cell) {
   return match ? Number(match[1]) : null;
 }
 
-/** All tracker rows whose canonical state is Hired, as {report, role, company, location, date}. */
+/** All tracker rows whose canonical state is Hired, as {num, report, role, company, location, date}. */
 export function hiredRows(trackerText) {
   const lines = trackerText.split('\n');
   const colmap = resolveColumns(lines);
@@ -265,6 +266,7 @@ export function hiredRows(trackerText) {
     const reportNumbers = extractTrackerReportNumbers(row.report ?? '', row.notes ?? '');
     const loose = reportNumbers.length > 0 ? null : reportNumberFromReportCell(row.report ?? '');
     out.push({
+      num: row.num,
       report: reportNumbers.length > 0 ? String(reportNumbers[0]) : (loose != null ? String(loose) : ''),
       role: row.role ?? '',
       company: row.company ?? '',
@@ -273,6 +275,20 @@ export function hiredRows(trackerText) {
     });
   }
   return out;
+}
+
+/**
+ * The day the row moved to Hired, from status-log.tsv. The tracker's own Date
+ * is the evaluation date, often weeks before the hire. Null when the log has no
+ * dated Hired entry for the row: it was set by hand, or the log is missing.
+ *
+ * @param {string} statusLogText
+ * @param {number} num - Tracker row number, not the report number.
+ * @returns {string|null}
+ */
+export function hiredDateFromStatusLog(statusLogText, num) {
+  const timeline = foldObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
+  return timeline.filter((o) => o.to === 'Hired' && o.dayMath).pop()?.date ?? null;
 }
 
 /**
@@ -437,7 +453,9 @@ async function main() {
   let weeks = flagValue(args, '--weeks');
   if (!weeks) {
     const shPath = join(root, 'data', 'scan-history.tsv');
-    weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', hire.date) ?? '';
+    const logPath = join(dirname(trackerPath), 'status-log.tsv');
+    const hiredOn = existsSync(logPath) ? hiredDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num) : null;
+    weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', hiredOn ?? hire.date) ?? '';
   }
 
   const story = flagValue(args, '--story') || '';
@@ -447,7 +465,7 @@ async function main() {
     companyType: '',
     story,
     feature,
-    timeToHire: weeks ? `${weeks} weeks` : '',
+    timeToHire: weeks ? `${weeks} week${Number(weeks) === 1 ? '' : 's'}` : '',
     anonymity,
   };
 
