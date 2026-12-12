@@ -277,3 +277,14 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-12 `2026-12-12-santifer.3` (1967 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-12 `2026-12-12-santifer.4` (1011 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-12 `2026-12-12-santifer.5` (56 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-12 `2026-12-12-santifer.6` (23 boards, source `web-index:wayback@2026-11-12`): Found by the project's discoverer in a public web index
+- 2026-12-12 `2026-12-12-santifer.7` (9 boards, source `ats-directory`): ATS Company Directory by LastRound AI, CC BY 4.0: https://lastroundai.com/blog/salary-transparency-study-2026
+- 2026-12-12 `2026-12-12-santifer.8` (2 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-12 `2026-12-12-santifer.9` (3 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-12-12 `2026-12-12-santifer.10` (24 boards, source `web-index:wayback@2026-11-12`): Found by the project's discoverer in a public web index
+- 2026-12-12 `2026-12-12-santifer.12` (1 board, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
+- 2026-12-12 `2026-12-12-santifer.13` (8 boards, source `ats-directory`): ATS Company Directory by LastRound AI, CC BY 4.0: https://lastroundai.com/blog/salary-transparency-study-2026
+- 2026-12-12 `2026-12-12-santifer.14` (2 boards, source `ats-directory`): StoreSignal ATS job boards directory, https://github.com/storesignalhq/ats-job-boards, CC BY 4.0
+- 2026-12-12 `2026-12-12-santifer.15` (1 board, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-12 `2026-12-12-santifer.17` (11 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-12-12 `2026-12-12-santifer.18` (1 board, source `web-index:wayback@2026-11-12`): Found by the project's discoverer in a public web index
