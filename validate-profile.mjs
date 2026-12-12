@@ -47,6 +47,7 @@ import {
   lstatSync,
   openSync,
   readSync,
+  statSync,
 } from 'fs';
 import { join, dirname, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
@@ -67,18 +68,30 @@ function lstatOrNull(filePath) {
   }
 }
 
-function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file') {
-  const lst = lstatOrNull(filePath);
+function statOrNull(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+// `followLink` is for the profile: `main` keeps the user layer linkable to a
+// private repo, and doctor.mjs accepts the same linked config/profile.yml, so
+// this CLI must read it too. The example profile keeps the no-follow guard.
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { followLink = false } = {}) {
+  const lst = followLink ? statOrNull(filePath) : lstatOrNull(filePath);
   if (!lst) {
     throw new Error(`${label} not found: ${filePath}`);
   }
-  if (lst.isSymbolicLink()) {
+  if (!followLink && lst.isSymbolicLink()) {
     throw new Error(`Refusing symlink for ${label}: ${filePath}`);
   }
   if (!lst.isFile()) {
     throw new Error(`Refusing non-regular ${label}: ${filePath}`);
   }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const flags = followLink ? fsConstants.O_RDONLY : fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   let fd;
   try {
     fd = openSync(filePath, flags);
@@ -429,7 +442,7 @@ Examples:
     process.exit(1);
   }
   const profilePath = explicitProfile || DEFAULT_PROFILE_PATH;
-  const profileStat = lstatOrNull(profilePath);
+  const profileStat = statOrNull(profilePath);
   if (!profileStat) {
     // A path the user typed that is not there is a usage error (exit 1, as the
     // header says); "nothing to validate" at exit 0 would read as a clean bill
@@ -442,8 +455,8 @@ Examples:
     console.log(`No profile at ${profilePath} — nothing to validate.`);
     process.exit(0);
   }
-  if (profileStat.isSymbolicLink() || !profileStat.isFile()) {
-    console.error(`validate-profile: refusing unsafe profile target (symlink or non-regular file): ${profilePath}`);
+  if (!profileStat.isFile()) {
+    console.error(`validate-profile: refusing unsafe profile target (non-regular file): ${profilePath}`);
     process.exit(1);
   }
   let example = '';
@@ -452,7 +465,7 @@ Examples:
     example = lstatOrNull(EXAMPLE_PATH)
       ? readRegularFileUtf8Bounded(EXAMPLE_PATH, MAX_YAML_BYTES, 'example profile file')
       : '';
-    profileText = readRegularFileUtf8Bounded(profilePath, MAX_YAML_BYTES, 'profile file');
+    profileText = readRegularFileUtf8Bounded(profilePath, MAX_YAML_BYTES, 'profile file', { followLink: true });
   } catch (err) {
     console.error(`validate-profile: ${err.message}`);
     process.exit(1);
