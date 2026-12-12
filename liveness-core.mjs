@@ -234,9 +234,12 @@ const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   // already gone, so "[^\n]" there could never see them (CodeRabbit on #8956).
   // "human" is deliberately not one of the alternatives: on a line-preserved
   // body "DataDome ... Human Resources" is a posting, and the interstitial's own
-  // "verify you are human" is already matched above.
-  /\bdatadome\b[^\n]{0,80}\b(?:blocked|denied|deny|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|automated)\b/i,
-  /\b(?:blocked|denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker)\b[^\n]{0,80}\bdatadome\b/i,
+  // "verify you are human" is already matched above. Nor is a bare "blocked":
+  // "triage requests blocked by DataDome" is incident-response prose on a live
+  // posting, so the denial has to be of the visitor's own access (CodeRabbit on
+  // #8956).
+  /\bdatadome\b[^\n]{0,80}\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b/i,
+  /\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b[^\n]{0,80}\bdatadome\b/i,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the

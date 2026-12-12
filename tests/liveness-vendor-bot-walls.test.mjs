@@ -219,3 +219,31 @@ test('a DataDome line that only mentions Human Resources stays active', () => {
   });
   assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
 });
+
+// CodeRabbit on #8956: "blocked" beside the vendor name is incident-response
+// prose on a live posting, not a denial of the visitor's access.
+test('a posting that triages requests blocked by DataDome stays active', () => {
+  const body = 'Senior Backend Engineer. You will triage requests blocked by DataDome, own the '
+    + 'incident runbook and keep the edge tier healthy for our retail customers.\n'
+    + 'Apply for this job';
+  const verdict = classifyLiveness({
+    status: 200,
+    requestedUrl: POSTING_URL,
+    finalUrl: POSTING_URL,
+    bodyText: body,
+    applyControls: ['Apply for this job'],
+    expectedTitle: '',
+  });
+  assert.equal(verdict.result, 'active', `got ${verdict.code}: ${verdict.reason}`);
+});
+
+test('the visitor-denial wordings still read as the DataDome wall', () => {
+  for (const body of [
+    'Access Denied. This page is protected by DataDome.',
+    'Your access has been denied. This page is protected by DataDome.',
+    'You have been blocked. This page is protected by DataDome.',
+    'Please enable JS and disable any ad blocker. This page is protected by DataDome.',
+  ]) {
+    assert.equal(classify(body).code, 'bot_challenge', body);
+  }
+});

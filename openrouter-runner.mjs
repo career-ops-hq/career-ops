@@ -928,11 +928,16 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
       const page = await browser.newPage();
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await waitForJobText(page, { status: response?.status() ?? 0, url }); // wait for SPA render
-      const text = await page.evaluate((selector) => {
+      // The page text reaches the liveness check with its line breaks: the vendor
+      // patterns are line-scoped, and collapsing them here put a vendor name and a
+      // denial word from different blocks on one line (CodeRabbit on #8956). Only
+      // the text handed back is flattened.
+      const pageText = await page.evaluate((selector) => {
         document.querySelectorAll(selector).forEach(el => el.remove());
-        return (document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim();
+        return document.body?.innerText || document.body?.textContent || '';
       }, NON_CONTENT_SELECTOR);
-      unreadable = unreadableJobPage({ status: response?.status() ?? 0, requestedUrl: url, finalUrl: page.url(), text });
+      const text = pageText.replace(/\s+/g, ' ').trim();
+      unreadable = unreadableJobPage({ status: response?.status() ?? 0, requestedUrl: url, finalUrl: page.url(), text: pageText.trim() });
       if (!unreadable) return text.slice(0, JD_TEXT_CAP);
     } catch (e) {
       console.warn(`[fetch] Playwright error: ${e.message} — falling back to plain fetch.`);
@@ -964,8 +969,19 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     }
     if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
     const html = await r.text();
-    const text = html.replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)).replace(/\s+/g, ' ').trim();
-    const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text });
+    // Same reason as the browser path: the liveness check reads the page with its
+    // line structure, so a block end or a <br> becomes a line break instead of
+    // being flattened into the same line as the block before it. The text handed
+    // back is still flattened.
+    const pageText = html
+      .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+      .replace(/<\s*\/\s*(?:p|div|li|tr|h[1-6]|section|article|header|footer|ul|ol|table)\s*>/gi, '\n')
+      .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\s*\n\s*/g, '\n')
+      .trim();
+    const text = pageText.replace(/\s+/g, ' ').trim();
+    const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text: pageText });
     if (unreadable) throw new Error(`no job description (${unreadable})`);
     return text.slice(0, JD_TEXT_CAP);
   } catch (e) {
