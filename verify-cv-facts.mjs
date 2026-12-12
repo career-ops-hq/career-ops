@@ -3323,9 +3323,10 @@ function frOpensPredicate(text) {
     || FR_SCOPE_PHRASE_TIERS.some(([phrase]) => phrase.test(rest))) return true;
   const first = rest.split(/\s+/u)[0] ?? '';
   // The infinitive table the drift reader uses counts too ("écrire", "mettre",
-  // "prendre", "conduire"), not only the -er form.
+  // "prendre", "conduire"), not only the -er form, and so do the participles
+  // that do not end in "-é" ("écrit", "mis", "pris").
   return FR_VERB_TIERS.has(first) || FR_PRESENT_TIERS.has(first) || /(?:er|é|ée|és|ées)$/u.test(first)
-    || FR_DRIFT_INFINITIVES.has(frFold(first));
+    || FR_DRIFT_INFINITIVES.has(frFold(first)) || FR_DRIFT_PARTICIPLES.has(frFold(first));
 }
 
 /** Split a French statement into clauses, so a verb is weighed only against its own work item. */
@@ -3639,11 +3640,13 @@ function frPredicateWords(statement) {
   const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
   if (label) {
     const [first, afterFirst] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
-    // A "-é" label is a verb only when no noun complement follows it:
-    // "Marché du paiement mobile" is a market, not an action.
-    if (first && (isIrregular(first) || (isRegular(first) && !FR_DRIFT_NOUN_ENDING_RE.test(first)
-      && !FR_DRIFT_COMPLEMENT_OPENERS.has(frFold(afterFirst ?? ''))))) {
-      words.push({ word: frFold(first), certain: true });
+    // A "-é" label before a noun complement ("Marché du paiement mobile") is
+    // more likely a noun than a verb, but it can be a verb with a partitive
+    // object ("Développé des outils"), so it stays a candidate without being
+    // certain: a wrong reading here warns instead of blocking.
+    if (first && (isIrregular(first) || (isRegular(first) && !FR_DRIFT_NOUN_ENDING_RE.test(first)))) {
+      const complement = FR_DRIFT_COMPLEMENT_OPENERS.has(frFold(afterFirst ?? ''));
+      words.push({ word: frFold(first), certain: !complement });
     }
   }
   frScopeClauses(label ? text.slice(label[0].length) : text).forEach((clause, index) => {

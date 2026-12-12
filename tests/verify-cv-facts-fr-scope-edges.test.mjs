@@ -62,6 +62,17 @@ try {
     multiword.unsupportedFacts,
   );
 
+  const participle = run(
+    'irregular-participle',
+    'Participé à la migration du système pour cette équipe.',
+    'Participé à la migration du système et écrit le service de facturation pour cette équipe.',
+  );
+  check(
+    'a coordinated irregular participle ("écrit") starts its own clause, so the unsupported action is reported',
+    participle.unsupportedFacts.some(fact => fact.kind === 'drift' && fact.added.includes('ecrit')),
+    participle.unsupportedFacts,
+  );
+
   const label = run(
     'noun-label',
     'Analysé le paiement mobile pour cette équipe.',
@@ -71,6 +82,16 @@ try {
     'a noun label ("Marché du paiement mobile") is not read as a verb, so no blocking drift',
     !label.unsupportedFacts.some(fact => fact.kind === 'drift'),
     label.unsupportedFacts,
+  );
+  const partitive = run(
+    'partitive-label',
+    'Analysé les données du service pour cette équipe.',
+    'Développé des outils : Analysé les données du service pour cette équipe.',
+  );
+  check(
+    'an action label before a partitive ("Développé des outils") keeps its finding',
+    [...partitive.unsupportedFacts, ...partitive.advisoryFacts].some(fact => fact.kind === 'drift' && fact.added.includes('developpe')),
+    [...partitive.unsupportedFacts, ...partitive.advisoryFacts],
   );
 } finally {
   rmSync(work, { recursive: true, force: true });
