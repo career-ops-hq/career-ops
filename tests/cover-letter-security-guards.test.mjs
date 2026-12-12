@@ -188,3 +188,61 @@ test('CLI rejects symlinked/directory/malformed/oversized --payload cleanly with
   const rBlank = run(['--payload', '   ']);
   assert.equal(rBlank.status, 1, rBlank.stdout + rBlank.stderr);
 });
+
+test('safeOutputPath accepts an output/ linked inside the workspace and refuses one linked outside it', (t) => {
+  const insideRoot = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-cover-link-in-')));
+  const outsideRoot = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-cover-link-out-')));
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-cover-link-elsewhere-')));
+  t.after(() => {
+    for (const dir of [insideRoot, outsideRoot, elsewhere]) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  // A data root whose output/ links to a sibling directory inside the same root.
+  mkdirSync(join(insideRoot, 'data'), { recursive: true });
+  mkdirSync(join(insideRoot, 'real-output'), { recursive: true });
+  writeFileSync(join(insideRoot, 'data', 'applications.md'), '# Applications Tracker\n');
+  // A data root whose output/ links to a directory outside the workspace.
+  mkdirSync(join(outsideRoot, 'data'), { recursive: true });
+  writeFileSync(join(outsideRoot, 'data', 'applications.md'), '# Applications Tracker\n');
+
+  const linkedInside = canSymlink(join(insideRoot, 'real-output'), join(insideRoot, 'output'), 'dir');
+  const linkedOutside = canSymlink(elsewhere, join(outsideRoot, 'output'), 'dir');
+  if (!linkedInside || !linkedOutside) {
+    t.skip('symlink creation requires elevated privilege on Windows');
+    return;
+  }
+
+  const probe = (root) => {
+    const script = `
+      import { join } from 'node:path';
+      import { pathToFileURL } from 'node:url';
+      const [root] = process.argv.slice(1);
+      const { safeOutputPath } = await import(pathToFileURL(join(root, 'generate-cover-letter.mjs')).href);
+      const attempt = (val) => {
+        try { return { ok: true, path: safeOutputPath(val) }; }
+        catch (err) { return { ok: false, error: err.message }; }
+      };
+      console.log('RESULT ' + JSON.stringify({ out: attempt('output/cover.pdf') }));
+    `;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, ROOT], {
+      cwd: root,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: cleanEnv(root),
+    });
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('RESULT '));
+    assert.ok(line, `missing RESULT line: ${r.stdout}`);
+    return JSON.parse(line.slice('RESULT '.length)).out;
+  };
+
+  const inside = probe(insideRoot);
+  assert.equal(inside.ok, true, inside.error);
+  assert.equal(inside.path, join(insideRoot, 'output', 'cover.pdf'));
+
+  const outside = probe(outsideRoot);
+  assert.equal(outside.ok, false);
+  assert.match(outside.error, /Refusing to write the cover letter outside output\//);
+});
