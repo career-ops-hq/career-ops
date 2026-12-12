@@ -201,6 +201,36 @@ export function foldObservations(observations) {
   return byNum;
 }
 
+/**
+ * Ledger lines that give a merged row's history to the row that kept its place
+ * (dedup-tracker). The ledger is append-only, so the removed row's lines stay as
+ * written and these copies go under the kept number: each surviving observation
+ * of the removed row (retractions and corrections already applied), with its
+ * date and source and a `moved from #N` note. A corrected observation is copied
+ * as `set-status`, a day-math source that accumulates: copied as `correction`,
+ * it would be applied again on read and replace an earlier observation of the
+ * same state. The note keeps the provenance. Moves are applied in order, so a
+ * chain (#12 → #9, then #9 → #7) carries #12's history on to #7.
+ *
+ * @param {string} logContent - status-log.tsv as it is now.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {object[]} states - loadCanonicalStates() output.
+ * @returns {string} Lines to append, each ending in `\n`; '' when none.
+ */
+export function movedLedgerLines(logContent, moves, states) {
+  const timelines = foldObservations(parseStatusLog(logContent, states).observations);
+  let out = '';
+  for (const { from, to } of moves) {
+    const lines = (timelines.get(from) ?? [])
+      .map(o => o.source === 'correction'
+        ? `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\tset-status\tmoved from #${from} (a correction there)\n`
+        : `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\t${o.source}\tmoved from #${from}\n`);
+    out += lines.join('');
+    if (lines.length > 0) timelines.set(to, [...(timelines.get(to) ?? []), ...timelines.get(from)]);
+  }
+  return out;
+}
+
 // --- Percentiles ---
 export function median(nums) {
   if (!nums.length) return null;
@@ -407,7 +437,10 @@ export function analyze({ trackerContent, logContent, benchmarks, states, todayS
   const coveredRows = [...timelines.keys()].filter(n => trackerNums.has(n)).length;
   const newestObs = observations.reduce((max, o) => (o.date > max ? o.date : max), '');
 
-  const velocity = computeVelocity(timelines, todayStr);
+  // Only rows in the tracker. A deleted row's lines stay in the ledger, and a
+  // merged row's history is also copied under the row that kept its place, so
+  // counting orphans would count a deleted application, or a merged one twice.
+  const velocity = computeVelocity(new Map([...timelines].filter(([n]) => trackerNums.has(n))), todayStr);
   // The one hop with a candidate-side day benchmark gets it attached, so the
   // renderer can show market context next to the own-median (same denominator:
   // per-successful-process). Gated on an existing median: with insufficientData

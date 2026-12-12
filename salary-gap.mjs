@@ -78,12 +78,13 @@ import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-res
 import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { replaceUserFile } from './tracker-utils.mjs';
 import { machineSummarySection } from './lib/machine-summary-section.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
-const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
+export const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 // templates/ is SYSTEM layer (Data Contract) — resolved relative to this
 // script's own directory, never the (possibly different) user data root.
@@ -213,6 +214,44 @@ export function parseObservations(content) {
     out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAnnualCompensation(amount) });
   }
   return out;
+}
+
+/**
+ * Give a merged row's observations to the row that kept its place
+ * (dedup-tracker). The log is append-only, so the removed row's lines stay as
+ * written and copies go under the kept number, with `moved from #N` in front of
+ * the note. A copy the kept row already has (same date, type, amount, currency,
+ * source, round and interviewer) is not written again. A move whose source number is a live row is
+ * skipped. Moves are applied in order, so a chain carries on.
+ *
+ * @param {string} path - salary-observations.tsv.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function copySalaryObservations(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  const content = readFileSync(path, 'utf-8');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const rows = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).map(l => l.split('\t'));
+  // Every column but the number and the note, which the copy rewrites.
+  const sameFact = (a, b) => [1, 2, 3, 4, 5, 7, 8].every(i => String(a[i] ?? '').trim() === String(b[i] ?? '').trim());
+  const added = [];
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    for (const cells of rows.filter(c => c.length >= 6 && normalizeId(c[0]) === String(from))) {
+      const copy = [String(to), ...cells.slice(1)];
+      const note = String(copy[6] ?? '').trim();
+      copy[6] = note ? `moved from #${from}; ${note}` : `moved from #${from}`;
+      if (rows.some(c => c.length >= 6 && normalizeId(c[0]) === String(to) && sameFact(c, copy))) continue;
+      rows.push(copy);
+      added.push(copy.join('\t'));
+    }
+  }
+  if (added.length === 0) return { moved: 0 };
+  const base = content === '' || /\r?\n$/.test(content) ? content : content + eol;
+  replaceUserFile(path, `${base}${added.join(eol)}${eol}`);
+  return { moved: added.length };
 }
 
 // --- Stated-comp lookup ---

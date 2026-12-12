@@ -65,12 +65,12 @@ import { roleFuzzyMatch } from './role-matcher.mjs';
 import { normalizeCompanyName, companySimilarity, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput } from './tracker-utils.mjs';
+import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, replaceUserFile } from './tracker-utils.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const DEFAULT_APPS_FILE = resolveTrackerPath(DATA_ROOT);
-const DEFAULT_INTERVIEWS_FILE = existsSync(join(DATA_ROOT, 'data/active-interviews.md'))
+export const DEFAULT_INTERVIEWS_FILE = existsSync(join(DATA_ROOT, 'data/active-interviews.md'))
   ? join(DATA_ROOT, 'data/active-interviews.md')
   : join(DATA_ROOT, 'active-interviews.md');
 
@@ -222,6 +222,33 @@ const TRACKER_REF_RE = /#\s*(\d+)\s+in\s+tracker/i;
 export function extractTrackerRef(notes) {
   const m = String(notes ?? '').match(TRACKER_REF_RE);
   return m ? parseInt(m[1], 10) : null;
+}
+
+/**
+ * Point `#N in tracker` references in active-interviews.md at the row that
+ * kept their place (dedup-tracker). The file is hand-edited, so the reference
+ * is rewritten in place. A move whose source number is a live row is skipped.
+ * Moves are applied in order, so a chain carries on.
+ *
+ * @param {string} path - active-interviews.md.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function rekeyTrackerRefs(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  let content = readFileSync(path, 'utf-8');
+  let moved = 0;
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    content = content.replace(new RegExp(TRACKER_REF_RE.source, 'gi'), (ref, num) => {
+      if (Number(num) !== from) return ref;
+      moved++;
+      return ref.replace(num, String(to));
+    });
+  }
+  if (moved > 0) replaceUserFile(path, content);
+  return { moved };
 }
 
 // --- applications.md loader (line-number aware, for git blame) ---
