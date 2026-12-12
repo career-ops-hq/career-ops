@@ -11,6 +11,7 @@ import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
+import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
@@ -582,6 +583,8 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   phase: LifecyclePhase;
   onboardingNeeded: boolean;
   missing: string[];
+  /** config/profile.yml still carries the example's sample email (doctor's reason). */
+  sampleProfile: boolean;
   hasCv: boolean;
   hasData: boolean;
 } {
@@ -597,6 +600,7 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   ];
   const missing: string[] = [];
   let emptyYaml = false;
+  let sampleProfile = false;
   for (const [rel, label] of prereqs) {
     let file: string;
     try {
@@ -622,6 +626,11 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
         });
         const value = hasContent ? yaml.load(source) : null;
         emptyYaml ||= value == null || (Object.prototype.toString.call(value) === "[object Object]" && Object.keys(value as object).length === 0);
+        // Mirror doctor's sample-profile check: still the example's email.
+        if (rel === "config/profile.yml" && hasContent) {
+          const example = path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml");
+          if (fs.existsSync(example)) sampleProfile = carriesSampleEmail(source, fs.readFileSync(example, "utf8"));
+        }
       } catch {
         // Match doctor.mjs when a file exists but cannot be read.
       }
@@ -632,9 +641,9 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   // neither parses the tracker twice nor disagrees with the rendered queue.
   const hasData = (snapshot?.applications ?? readApplications()).length > 0 ||
     (snapshot?.inbox ?? readInbox()).some((j) => !j.done);
-  const onboardingNeeded = missing.length > 0 || emptyYaml;
+  const onboardingNeeded = missing.length > 0 || emptyYaml || sampleProfile;
   const phase: LifecyclePhase = !hasCv && !hasData ? "first-run" : onboardingNeeded ? "in-between" : "established";
-  return { phase, onboardingNeeded, missing, hasCv, hasData };
+  return { phase, onboardingNeeded, missing, sampleProfile, hasCv, hasData };
 }
 
 export type PipelineSummary = {
