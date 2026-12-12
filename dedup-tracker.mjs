@@ -18,6 +18,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  statSync,
   openSync,
   readSync,
   unlinkSync,
@@ -76,18 +77,30 @@ function lstatOrNull(filePath) {
   }
 }
 
-function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file') {
-  const lst = lstatOrNull(filePath);
+function statOrNull(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+// `followLink` is for the tracker: `main` supports data/applications.md linked
+// to a private repo, so a linked tracker is read through. Every other file this
+// script touches keeps the no-follow guard.
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { followLink = false } = {}) {
+  const lst = followLink ? statOrNull(filePath) : lstatOrNull(filePath);
   if (!lst) {
     throw new Error(`${label} not found: ${filePath}`);
   }
-  if (lst.isSymbolicLink()) {
+  if (!followLink && lst.isSymbolicLink()) {
     throw new Error(`Refusing symlink for ${label}: ${filePath}`);
   }
   if (!lst.isFile()) {
     throw new Error(`Refusing non-regular ${label}: ${filePath}`);
   }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const flags = followLink ? fsConstants.O_RDONLY : fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   let fd;
   try {
     fd = openSync(filePath, flags);
@@ -482,24 +495,27 @@ function parseAppLine(line) {
 }
 
 // Read
+// A linked tracker is followed on read: `main` supports data/applications.md
+// pointing at a private repo, including through CAREER_OPS_TRACKER. Only a
+// tracker that is not a regular file at all is refused.
 const defaultDataTracker = join(CAREER_OPS, 'data', 'applications.md');
-const dataTrackerStat = !process.env.CAREER_OPS_TRACKER?.trim() ? lstatOrNull(defaultDataTracker) : null;
-if (dataTrackerStat && (dataTrackerStat.isSymbolicLink() || !dataTrackerStat.isFile())) {
-  console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${defaultDataTracker}`);
+const dataTrackerStat = !process.env.CAREER_OPS_TRACKER?.trim() ? statOrNull(defaultDataTracker) : null;
+if (dataTrackerStat && !dataTrackerStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (non-regular file): ${defaultDataTracker}`);
   process.exit(1);
 }
-const rawAppsStat = lstatOrNull(RAW_APPS_FILE);
-if (rawAppsStat && (rawAppsStat.isSymbolicLink() || !rawAppsStat.isFile())) {
-  console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
+const rawAppsStat = statOrNull(RAW_APPS_FILE);
+if (rawAppsStat && !rawAppsStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (non-regular file): ${RAW_APPS_FILE}`);
   process.exit(1);
 }
-const appsStat = lstatOrNull(APPS_FILE);
+const appsStat = statOrNull(APPS_FILE);
 if (!rawAppsStat && !appsStat) {
   console.log('No applications.md found. Nothing to dedup.');
   process.exit(0);
 }
-if (appsStat && (appsStat.isSymbolicLink() || !appsStat.isFile())) {
-  console.error(`Refusing unsafe tracker target (symlink or non-regular file): ${APPS_FILE}`);
+if (appsStat && !appsStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (non-regular file): ${APPS_FILE}`);
   process.exit(1);
 }
 
@@ -524,7 +540,7 @@ if (!DRY_RUN) {
   try {
     trackerTransaction = await openTrackerTransaction(APPS_FILE);
     trackerTransaction.read = () =>
-      readRegularFileUtf8Bounded(trackerTransaction.path, MAX_TRACKER_BYTES, 'tracker file');
+      readRegularFileUtf8Bounded(trackerTransaction.path, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
   } catch (err) {
     console.error(`Cannot acquire tracker lock: ${err.message}`);
     process.exit(1);
@@ -534,13 +550,13 @@ if (!DRY_RUN) {
   });
 }
 try {
-const rawAppCheck = lstatOrNull(RAW_APPS_FILE);
-if (rawAppCheck && (rawAppCheck.isSymbolicLink() || !rawAppCheck.isFile())) {
-  throw new Error(`Refusing unsafe tracker target (symlink or non-regular file): ${RAW_APPS_FILE}`);
+const rawAppCheck = statOrNull(RAW_APPS_FILE);
+if (rawAppCheck && !rawAppCheck.isFile()) {
+  throw new Error(`Refusing unsafe tracker target (non-regular file): ${RAW_APPS_FILE}`);
 }
 const content = trackerTransaction
   ? trackerTransaction.read()
-  : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file');
+  : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
 // Header-aware column map (tolerates an inserted Location column, etc.).
 COLMAP = resolveColumns(lines);
