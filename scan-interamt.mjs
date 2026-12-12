@@ -109,10 +109,39 @@ if (existsSync(PORTALS_PATH)) {
   config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
 }
 
-const interamtSearches = config.interamt_searches || DEFAULT_KEYWORDS.map(k => ({ was: k }));
-const keywords = SINGLE_KEYWORD
-  ? [SINGLE_KEYWORD]
-  : interamtSearches.map(s => s.was).filter(Boolean);
+/**
+ * The keywords one run searches. A bare string entry (`- Informatiker`) is a
+ * keyword — scan-seek reads its own list the same way — while `was:` stays the
+ * documented mapping form. Read as-is, a string entry mapped to `undefined`
+ * and was filtered out, so `interamt_searches: [Informatiker]` ran zero
+ * keywords to a green exit 0 and reported nothing; a non-list block crashed
+ * the module on `.map`. A bad block or entry is now a configuration error
+ * that names its position, returned for the caller to report before the
+ * browser starts.
+ *
+ * @param {unknown} searches - portals.yml `interamt_searches`, verbatim.
+ * @param {string|null} singleKeyword - The --keyword value, which replaces the list.
+ * @returns {{ keywords: string[] | null, error?: string }}
+ *   `keywords: null` with no error means "no block configured" — the caller
+ *   falls back to DEFAULT_KEYWORDS.
+ */
+export function resolveInteramtKeywords(searches, singleKeyword) {
+  if (singleKeyword) return { keywords: [singleKeyword] };
+  if (searches === undefined || searches === null) return { keywords: null };
+  if (!Array.isArray(searches)) {
+    return { keywords: null, error: 'interamt_searches must be a list of "- was: <keyword>" entries' };
+  }
+  const keywords = [];
+  for (let i = 0; i < searches.length; i++) {
+    const entry = searches[i];
+    const keyword = typeof entry === 'string' ? entry : entry?.was;
+    if (typeof keyword !== 'string' || !keyword.trim()) {
+      return { keywords: null, error: `interamt_searches[${i}] must be a "- was: <keyword>" entry with a non-empty keyword` };
+    }
+    keywords.push(keyword.trim());
+  }
+  return { keywords };
+}
 
 // ── Filters ──────────────────────────────────────────────────────────
 
@@ -318,6 +347,14 @@ async function searchInteramt(page, keyword, isFirst) {
 // ── Main ─────────────────────────────────────────────────────────────
 
 async function main() {
+  const resolved = resolveInteramtKeywords(config.interamt_searches, SINGLE_KEYWORD);
+  if (resolved.error) {
+    console.error(`Error: ${resolved.error}`);
+    process.exitCode = 1;
+    return;
+  }
+  const keywords = resolved.keywords ?? DEFAULT_KEYWORDS;
+
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
 
   const gate = createAdmissionGate({ config });

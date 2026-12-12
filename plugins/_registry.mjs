@@ -17,6 +17,10 @@ import path from 'node:path';
 
 import { fileURLToPath } from 'url';
 
+// One copy of the host spelling, shared with the egress guard: a zoned IPv6
+// literal reads the same to both, and a fix to one cannot miss the other.
+import { isLoopbackHost, normalizeHostEntry } from './_net.mjs';
+
 const CODEBASE_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 export function registryDirPath(root) {
@@ -139,28 +143,6 @@ export function sourceBadge(source) {
 }
 
 const REPO_RE = /^https:\/\/github\.com\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}(?:\.git)?$)(?!.*\.git$)[A-Za-z0-9_.-]+$/;
-
-function normalizeHostEntry(raw) {
-  const s = String(raw ?? '').trim().replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
-  if (isIP(s) === 6) {
-    try {
-      return new URL(`http://[${s}]/`).hostname.slice(1, -1);
-    } catch {
-      return s;
-    }
-  }
-  return s;
-}
-
-function isLoopbackHost(raw) {
-  const host = normalizeHostEntry(raw);
-  if (!host) return false;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
-  if (isIP(host) === 4) return host.split('.')[0] === '127';
-  if (host === '::1') return true;
-  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host)) return true;
-  return false;
-}
 
 /**
  * Validate one registry entry's shape (used by the registry CI + a test-all
