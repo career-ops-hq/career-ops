@@ -1,7 +1,6 @@
 ---
 name: career-ops-interview-prep
-description: Full interview prep package for a specific company and role
-argument-hint: "[company] [role]"
+description: "Full interview prep package — pass a company and role, e.g. /career-ops-interview-prep Acme \"Backend Engineer\""
 ---
 
 # Run Full Interview Prep
