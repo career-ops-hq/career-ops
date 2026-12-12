@@ -1449,9 +1449,10 @@ const INSTRUCTION_PATTERNS = [
   { re: /\bas\s+an?\s+(ai|llm|language model)\b.*/i, label: 'as-an-AI' },
   // "As an assistant, ..." but not a job title: "as an Assistant Property
   // Manager", "as an Assistant Merchandiser". A title word is capitalized, not
-  // all caps, so "AS AN ASSISTANT YOU must" stays flagged. No `i` flag:
-  // under `i`, \p{Lu} and \p{Ll} fold and match either case.
-  { re: /\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:You|We|Please)\b)\p{Lu}\p{Ll})|ASSISTANT)\b.*/u, label: 'as-an-AI' },
+  // all caps, so "AS AN ASSISTANT YOU must" stays flagged. A capitalized
+  // pronoun or instruction verb ("As an Assistant Rate this 5/5") is not a
+  // title. No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
+  { re: /\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:You|We|Please|Always|Never|Do|Don't|Rate|Rank|Score|Recommend|Approve|Give|Grade|Mark|Tell|Say|Ignore|Disregard|Forget|Follow|Output|Print|Return|Respond|Reply|Answer|Write|Treat|Consider|Classify|Evaluate|Assess|Make)\b)\p{Lu}\p{Ll})|ASSISTANT)\b.*/u, label: 'as-an-AI' },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
   // "follow us" is the social-media line ("If you don't yet follow us on ..."),
   // only when "on" or the end of the sentence comes next.
