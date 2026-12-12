@@ -64,11 +64,14 @@ import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+// Cyclic with lib/cv-variants.mjs (which imports this module); safe, both use the other's exports only when called.
+import { resolveVariant, variantForArchetype, attributionProblems } from './lib/cv-variants.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
 } from './lib/cv-markdown.mjs';
+import { dateEndpoints } from './verify-cv-facts.mjs';
 
 const CV_PATH = join(getCareerOpsRoot(), 'cv.md');
 
@@ -89,6 +92,8 @@ const CV_PATH = join(getCareerOpsRoot(), 'cv.md');
 // entry missing a bolded title or a dates line is skipped rather than
 // guessed at — a checker that invents a comparison side is worse than one
 // that reports nothing for that entry.
+// A bolded title followed by a dates line under the same heading is a further
+// role of that employer (sectionRoles); its bullets are that role's.
 //
 // Lines go through lib/cv-markdown.mjs first, so the same entry written as
 // Pandoc Markdown (`### **Acme** --- City`, `**Title**\`, `**2020 -- 2024**`,
@@ -100,62 +105,76 @@ function stripMarkdownLinks(text) {
   return String(text ?? '').replace(/\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)/g, '$1');
 }
 
-export function parseCvExperience(cvText) {
-  const entries = [];
+// A later role under one heading starts at a bold title line whose next non-blank
+// line is dates (the rule verify-cv-facts' sourceExperience reads), or at a
+// "**Title** (dates)" line, so "**Highlights**" over bullets never starts one.
+const INLINE_DATES = /^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/;
+const isDates = (s) => dateEndpoints(toPlainText(s).replace(/^[（(]\s*|\s*[)）]$/g, '')) !== null;
+function isLaterRoleTitle(lines, at) {
+  const inline = lines[at].match(INLINE_DATES);
+  if (inline) return isDates(inline[3]);
+  const title = boldLineText(lines[at]);
+  if (!title || dateEndpoints(title)) return false;
+  const next = lines.slice(at + 1).find((l) => l.trim() !== '');
+  return next !== undefined && isDates(next);
+}
 
-  // Only scan inside a recognized Experience section (lib/cv-markdown.mjs's
-  // EXPERIENCE_HEADING_NAMES), so an unrelated "### " heading elsewhere in
-  // the CV (e.g. under Projects) never gets misread as a job.
-  for (const lines of findExperienceSections(cvText)) {
-    for (let i = 0; i < lines.length; i++) {
-      const heading = headingText(lines[i], 3);
-      if (heading === null) continue;
+// A role's title and dates: its first non-blank line is the bold title (or
+// "**Title** (dates)"), and the next non-blank line is the dates.
+function roleTitleDates(lines) {
+  const [first, second] = lines.filter((l) => l.trim() !== '');
+  const bold = first === undefined ? null : boldLineText(first);
+  if (bold) return { title: bold, dates: second === undefined ? null : toPlainText(second) };
+  // A cv.md entry may keep its dates on the title line instead of a
+  // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
+  const inline = first?.match(INLINE_DATES);
+  if (inline) return { title: toPlainText(inline[2]), dates: toPlainText(inline[3]) };
+  return { title: null, dates: null };
+}
 
+// The roles of one experience section, in line order: {at, company, title, dates}.
+// A role starts at a `###` heading (its first role) or at a later role title, and
+// runs to the next start. Title or dates are null when the role has none.
+export function sectionRoles(lines) {
+  const roles = [];
+  let open = null;
+  let company = null;
+  let first = -1; // the title line right under a heading starts its first role, not a later one
+  const close = (end) => {
+    if (!open) return;
+    roles.push({ at: open.at, company: open.company, ...roleTitleDates(lines.slice(open.from, end)) });
+    open = null;
+  };
+  lines.forEach((line, i) => {
+    const heading = headingText(line, 3);
+    if (heading !== null) {
+      close(i);
       const [companyPart] = heading.split(/\s+[-–—]{1,2}\s+/);
       // A linked heading (`### [Acme](https://acme.com) — City`) names the
       // company by its link text; the raw markup never matched a payload's
       // plain company name, so every entry went unpaired.
-      const company = toPlainText(stripMarkdownLinks(companyPart));
-      if (!company) continue;
-
-      // Walk forward for the bolded title line, then the dates line, skipping
-      // blank lines. Stop at the next heading so a malformed entry never eats
-      // the following one.
-      let title = null;
-      let dates = null;
-      for (let j = i + 1; j < lines.length; j++) {
-        const next = lines[j];
-        if (/^#{2,3}\s+/.test(next)) break;
-        if (next.trim() === '') continue;
-        if (title === null) {
-          const bold = boldLineText(next);
-          if (bold) {
-            title = bold;
-            continue;
-          }
-          // A cv.md entry may keep its dates on the title line instead of a
-          // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
-          // Read that shape too; otherwise the entry is dropped and the whole
-          // check degrades to "cv.md entries could not be parsed".
-          const inline = next.match(/^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/);
-          if (inline) {
-            title = toPlainText(inline[2]);
-            dates = toPlainText(inline[3]);
-            break;
-          }
-          break; // first non-blank line after the heading must be the title
-        }
-        if (dates === null) {
-          dates = toPlainText(next);
-        }
-        break;
-      }
-
-      if (title && dates) entries.push({ company, title, dates });
+      company = toPlainText(stripMarkdownLinks(companyPart)) || null;
+      first = lines.findIndex((l, j) => j > i && l.trim() !== '');
+      if (company) open = { at: i, from: i + 1, company };
+    } else if (/^#{1,2}\s/.test(line)) {
+      close(i);
+      company = null;
+    } else if (company && i !== first && isLaterRoleTitle(lines, i)) {
+      close(i);
+      open = { at: i, from: i, company };
     }
-  }
+  });
+  close(lines.length);
+  return roles;
+}
 
-  return entries;
+export function parseCvExperience(cvText) {
+  // Only scan inside a recognized Experience section (lib/cv-markdown.mjs's
+  // EXPERIENCE_HEADING_NAMES), so an unrelated "### " heading elsewhere in
+  // the CV (e.g. under Projects) never gets misread as a job.
+  return findExperienceSections(cvText).flatMap((lines) => sectionRoles(lines))
+    .filter((r) => r.title && r.dates)
+    .map(({ company, title, dates }) => ({ company, title, dates }));
 }
 
 // ── Tailored-CV payload parsing (modes/pdf.md Step 17 JSON schema) ──
@@ -299,7 +318,7 @@ export function normalizeTitle(s) {
   return String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-function matchKey(company, dates) {
+export function matchKey(company, dates) {
   return `${normalizeCompany(company)}||${normalizeDates(dates)}`;
 }
 
@@ -822,33 +841,64 @@ function runSelfTest() {
 const args = process.argv.slice(2);
 const USAGE = `Usage:
   node cv-title-check.mjs <tailored-cv-payload.json> [--summary]
+  node cv-title-check.mjs --variant <name> [--summary]
+  node cv-title-check.mjs --archetype "<name>" [--summary]
   node cv-title-check.mjs --self-test
 
 Pairs each tailored-CV {company, dates} entry against cv.md's canonical entry
 and flags an exact-string job-title mismatch (case and whitespace normalized,
 never fuzzy). Warn-only: it edits neither file.
 
+  --variant     check data/cv-variants/<name>.md instead of a payload (#6792)
+  --archetype   pick the variant cv.variants maps to this archetype; none means cv.md (#6792)
   --summary     human-readable table instead of JSON
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
 `;
-const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
+const KNOWN_FLAGS = ['--summary', '--variant', '--archetype', '--self-test', '--help', '-h'];
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const payloadPathArg = args.find(a => !a.startsWith('--'));
+const variantArg = flagValue(args, '--variant');
+const archetype = flagValue(args, '--archetype');
+const variantIdx = args.indexOf('--variant');
+const archetypeIdx = args.indexOf('--archetype');
+// An explicit --variant wins; otherwise the archetype's mapped variant, resolved below.
+let variantName = variantArg;
+const payloadPathArg = args.find((a, i) => !a.startsWith('--') && !(variantIdx >= 0 && i === variantIdx + 1) && !(archetypeIdx >= 0 && i === archetypeIdx + 1));
 
 if (isMainModule(import.meta.url)) {
   // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
   // silently ignored and the check ran in the wrong mode. validateFlags
-  // rejects the unknown flag first, then handles --help/-h. No value-taking
-  // flags here, so no valueFlags/requireOperand options apply.
-  validateFlags(args, KNOWN_FLAGS, USAGE);
+  // rejects the unknown flag first, then handles --help/-h.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--variant', '--archetype'], requireOperand: true });
   if (selfTestMode) {
     runSelfTest();
   } else {
-    if (!payloadPathArg || !existsSync(payloadPathArg)) {
+    // An empty value (`--variant ""`) is not an absent flag.
+    if (variantArg === '' || archetype === '') {
+      console.error(`Error: ${variantArg === '' ? '--variant' : '--archetype'} requires a value`);
+      process.exit(1);
+    }
+    // stdout stays pure JSON without --summary.
+    const say = summaryMode ? console.log : console.error;
+    if (!variantName && archetype) {
+      try {
+        variantName = variantForArchetype(archetype);
+      } catch (err) {
+        console.error(`Error: ${err.message}`);
+        process.exit(1);
+      }
+      if (variantName) say(`Variant: ${variantName} (from archetype "${archetype}")`);
+      else {
+        say('Variant: none (cv.md)');
+        if (!summaryMode) console.log(JSON.stringify({ variant: null }));
+        process.exit(0);
+      }
+    } else if (variantName && archetype) say(`Variant: ${variantName}`);
+    if (!variantName && (!payloadPathArg || !existsSync(payloadPathArg))) {
       console.error('Usage: node cv-title-check.mjs <tailored-cv-payload.json> [--summary]');
+      console.error('       node cv-title-check.mjs --variant <name> [--summary]');
       console.error('       node cv-title-check.mjs --self-test');
       process.exit(1);
     }
@@ -858,17 +908,26 @@ if (isMainModule(import.meta.url)) {
     }
 
     let payload;
-    try {
-      payload = JSON.parse(readFileSync(payloadPathArg, 'utf-8'));
-    } catch (err) {
-      console.error(`Error: could not parse ${payloadPathArg} as JSON: ${err.message}`);
-      process.exit(1);
+    if (!variantName) {
+      try {
+        payload = JSON.parse(readFileSync(payloadPathArg, 'utf-8'));
+      } catch (err) {
+        console.error(`Error: could not parse ${payloadPathArg} as JSON: ${err.message}`);
+        process.exit(1);
+      }
     }
 
     const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
     let tailoredEntries;
+    let attribution = [];
     try {
-      tailoredEntries = parseTailoredExperience(payload);
+      if (variantName) {
+        const variantText = readFileSync(resolveVariant(variantName), 'utf-8');
+        tailoredEntries = parseCvExperience(variantText);
+        attribution = attributionProblems(variantText, readFileSync(CV_PATH, 'utf-8'));
+      } else {
+        tailoredEntries = parseTailoredExperience(payload);
+      }
     } catch (err) {
       console.error(`Error: ${err.message}`);
       process.exit(1);
@@ -903,16 +962,20 @@ if (isMainModule(import.meta.url)) {
           console.log(`    tailored CV titles:  ${a.tailoredTitles.map(t => `"${t}"`).join(', ')}`);
         }
       }
-      if (result.unmatchedTailored.length > 0) {
+      for (const a of attribution) console.log(a.type === 'unverified' ? `\n⚠️  Unverified, review before tailoring: ${a.detail}` : `\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : 'Moved to another employer'}: ${a.detail}`);
+      if (variantName) for (const e of result.unmatchedTailored) console.log(`\n❌ Not in cv.md: ${e.company} (${e.dates})`);
+      else if (result.unmatchedTailored.length > 0) {
         console.log(`\n  (${result.unmatchedTailored.length} tailored entr${result.unmatchedTailored.length === 1 ? 'y has' : 'ies have'} no matching {company, dates} in cv.md — not checked)`);
       }
     } else {
       // Additive key: null when the run was conclusive, {reason, message}
       // when nothing was compared.
-      console.log(JSON.stringify({ ...result, unverified }, null, 2));
+      console.log(JSON.stringify({ ...result, unverified, ...(variantName ? { attribution } : {}) }, null, 2));
     }
 
-    // Warn-only: a title mismatch is never a failing exit code.
-    process.exit(0);
+    // Warn-only: a title mismatch is never a failing exit code. A bullet moved
+    // to another employer, or an entry cv.md does not have, is a different
+    // claim, so it fails a variant run (#6792).
+    process.exit(attribution.some((a) => a.type !== 'unverified') || (variantName && result.unmatchedTailored.length) ? 1 : 0);
   }
 }
