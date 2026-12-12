@@ -359,3 +359,40 @@ test('locateTailoredPdf: company fallback skips a numbered CV made for another r
     },
   );
 });
+
+test('resolveTailoredCv: a pre-fold legacy slug does not claim another company\'s standard CV (Café vs CAF)', async () => {
+  // CAF's file is the newest, so a legacy-slug fallback that ignored the other
+  // companies would hand Café the CV tailored for CAF.
+  await withFixture([
+    ['031-caf-cv-dana-quinn-2026-11-09.pdf', 0],
+    ['032-cafe-cv-dana-quinn-2026-11-09.pdf', -60_000],
+  ], async (outputDir) => {
+    const root = dirname(outputDir);
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'applications.md'), [
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+      '|---|---|---|---|---|---|---|---|---|',
+      '| 31 | 2026-11-09 | CAF | Analyst | 4.0/5 | Evaluated | | | |',
+      '| 32 | 2026-11-09 | Café | Analyst | 4.0/5 | Evaluated | | | |',
+    ].join('\n'));
+
+    assert.equal(await resolveTailoredCv('Café'), join(outputDir, '032-cafe-cv-dana-quinn-2026-11-09.pdf'));
+    assert.equal(await resolveTailoredCv('CAF'), join(outputDir, '031-caf-cv-dana-quinn-2026-11-09.pdf'));
+  });
+});
+
+test('resolveTailoredCv: the folded slug wins across all candidate files, and the old slug still resolves alone', async () => {
+  await withFixture([
+    // The pre-fold file is the newer of the two: a per-file preference would
+    // pick it and serve the older spelling of the same company's CV.
+    ['007-rsted-cv-dana-quinn-2026-12-01.pdf', 0],
+    ['008-orsted-cv-dana-quinn-2026-12-02.pdf', -3_600_000],
+  ], async (outputDir) => {
+    assert.equal(await resolveTailoredCv('Ørsted'), join(outputDir, '008-orsted-cv-dana-quinn-2026-12-02.pdf'));
+  });
+  // With only the pre-fold file on disk it is still found: that is the fallback
+  // the review asked for.
+  await withFixture([['007-rsted-cv-dana-quinn-2026-12-01.pdf', 0]], async (outputDir) => {
+    assert.equal(await resolveTailoredCv('Ørsted'), join(outputDir, '007-rsted-cv-dana-quinn-2026-12-01.pdf'));
+  });
+});
