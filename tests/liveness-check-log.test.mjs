@@ -20,7 +20,7 @@ const { recordLivenessChecks, sweepThrottleBaseMs } = await import('../check-liv
 const { parseLivenessLog } = await import('../lib/posting-facts.mjs');
 const { localToday } = await import('../lib/local-today.mjs');
 
-test('recordLivenessChecks writes active and closed verdicts with today, creating the data dir', async () => {
+test('recordLivenessChecks writes active, closed, and uncertain verdicts with today, creating the data dir', async () => {
   const log = process.env.CAREER_OPS_LIVENESS_LOG;
   assert.equal(existsSync(log), false);
   const n = await recordLivenessChecks([
@@ -28,11 +28,11 @@ test('recordLivenessChecks writes active and closed verdicts with today, creatin
     { url: 'https://a.example.com/j/2', result: 'expired', code: 'expired_banner' },
     { url: 'https://a.example.com/j/3', result: 'uncertain', code: 'blocked' },
   ]);
-  assert.equal(n, 2);
+  assert.equal(n, 3);
   const parsed = parseLivenessLog(readFileSync(log, 'utf-8'));
   assert.deepEqual(parsed.get('https://a.example.com/j/1'), { result: 'active', day: localToday(), at: localToday() });
   assert.equal(parsed.get('https://a.example.com/j/2').result, 'expired');
-  assert.equal(parsed.has('https://a.example.com/j/3'), false);
+  assert.deepEqual(parsed.get('https://a.example.com/j/3'), { result: 'uncertain', day: localToday(), at: localToday(), reason: 'blocked' });
 });
 
 test('main() calls recordLivenessChecks inside the record gate', () => {

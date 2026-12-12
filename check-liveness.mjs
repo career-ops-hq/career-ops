@@ -190,12 +190,13 @@ export function localStamp(now = new Date()) {
 export const LIVENESS_LOG_PATH = process.env.CAREER_OPS_LIVENESS_LOG || join(DATA_ROOT, 'data', 'liveness-checks.tsv');
 
 /**
- * Record each conclusive verdict (open or closed) with the time it was
- * observed, so the Today page can show when a posting was last checked. Uncertain and unreadable
- * verdicts are skipped: they say nothing about the posting.
+ * Record each verdict with the time it was observed, so the Today page can
+ * show when a posting was last checked. An uncertain or unreadable verdict is
+ * kept with its code only while the posting has no conclusive answer: it says
+ * nothing about the posting, so it never replaces one.
  *
  * @param {{url: string, result: string, code?: string, checkedAt?: string}[]} verdicts
- * @returns {Promise<number>} conclusive verdicts applied
+ * @returns {Promise<number>} postings whose stored verdict is from today
  */
 export async function recordLivenessChecks(verdicts) {
   mkdirSync(dirname(LIVENESS_LOG_PATH), { recursive: true });

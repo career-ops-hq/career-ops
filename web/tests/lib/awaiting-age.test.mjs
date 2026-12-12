@@ -40,9 +40,9 @@ test("open state: checked open, closed by verdict, closed by close date, never c
 
 test("labels read plainly", () => {
   const l = ageLabels(awaitingAge({ firstSeen: "2026-11-22", postedAt: "2026-11-10", check: { result: "active", day: "2026-11-23" } }, TODAY));
-  assert.deepEqual(l, { found: "Found 1 day ago", posted: "Posted 13 days ago", open: "Open, checked today" });
+  assert.deepEqual(l, { found: "Found 1 day ago", posted: "Posted 13 days ago", open: "Open, checked today", stale: "" });
   const u = ageLabels(awaitingAge({}, TODAY));
-  assert.deepEqual(u, { found: "Found: unknown", posted: "Posted: unknown", open: "Not checked" });
+  assert.deepEqual(u, { found: "Found: unknown", posted: "Posted: unknown", open: "Not checked", stale: "" });
   assert.equal(ageLabels(awaitingAge({ postedAt: TODAY, check: { result: "expired", day: TODAY } }, TODAY)).open, "Closed, checked today");
   assert.equal(ageLabels(awaitingAge({ check: { result: "expired", day: "2026-11-21" } }, TODAY)).open, "Closed, checked 2 days ago");
   assert.equal(ageLabels(awaitingAge({ check: { result: "active", day: "2026-11-21" } }, TODAY, "2026-11-22")).open, "Closed", "a close date has no check day");
@@ -85,10 +85,30 @@ test("agesByUrl gives every listing found, posted, and open facts, and never gue
     "https://a.example/2": { firstSeen: "2026-11-21", postedAt: "", check: { result: "expired", day: "2026-11-22" } },
   };
   const ages = agesByUrl(["https://a.example/1", "https://a.example/2", "https://a.example/3"], (url) => facts[url] ?? null, TODAY);
-  assert.deepEqual(ages["https://a.example/1"], { foundDays: 3, postedDays: 13, open: { state: "open", checkedDays: 1 } });
+  assert.deepEqual(ages["https://a.example/1"], { foundDays: 3, postedDays: 13, open: { state: "open", checkedDays: 1 }, stale: false, staleAfter: 60 });
   assert.equal(ages["https://a.example/2"].open.state, "closed");
   assert.equal(ages["https://a.example/2"].postedDays, null);
-  assert.deepEqual(ages["https://a.example/3"], { foundDays: null, postedDays: null, open: { state: "unchecked", checkedDays: null } });
+  assert.deepEqual(ages["https://a.example/3"], { foundDays: null, postedDays: null, open: { state: "unchecked", checkedDays: null }, stale: false, staleAfter: 60 });
+});
+
+test("an uncertain check shows its reason and day instead of Not checked", () => {
+  const age = awaitingAge({ check: { result: "uncertain", day: "2026-11-23", reason: "insufficient_content" } }, TODAY);
+  assert.deepEqual(age.open, { state: "uncertain", checkedDays: 0, reason: "insufficient_content" });
+  assert.equal(ageLabels(age).open, "Uncertain (insufficient content), checked today");
+  assert.equal(ageLabels(awaitingAge({ check: { result: "uncertain", day: "2026-11-21" } }, TODAY)).open, "Uncertain (unconfirmed), checked 2 days ago");
+});
+
+test("a posting older than the threshold is stale; a closed one never is", () => {
+  // The Block card: found 105 days ago, posted 193 days ago.
+  const block = awaitingAge({ firstSeen: "2026-08-10", postedAt: "2026-05-14" }, TODAY, "", 30);
+  assert.equal(block.postedDays, 193);
+  assert.equal(block.stale, true);
+  assert.equal(ageLabels(block).stale, "Stale: over 30 days old");
+  assert.equal(awaitingAge({ postedAt: "2026-10-24" }, TODAY, "", 30).stale, false, "30 days is not over 30");
+  assert.equal(awaitingAge({ firstSeen: "2026-09-01" }, TODAY).stale, true, "no posted date: the first sighting is a lower bound");
+  assert.equal(awaitingAge({ postedAt: "2026-09-01" }, TODAY, "", 0).staleAfter, 60, "an invalid threshold falls back to 60");
+  assert.equal(awaitingAge({ postedAt: "2026-05-14", check: { result: "expired", day: TODAY } }, TODAY, "", 30).stale, false);
+  assert.equal(awaitingAge({}, TODAY).stale, false);
 });
 
 test("a posted day one ahead of today (UTC evening skew) reads as posted today", () => {
