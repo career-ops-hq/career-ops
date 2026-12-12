@@ -706,7 +706,7 @@ if (isMainModule(import.meta.url)) {
   // gap; it only changes the --from/--to message in the same edge case, from
   // "Invalid --from/--to date" to "requires a value" — still a clear, non-zero
   // exit either way.
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
 
   // `--dir ""` (a shell variable that expanded to nothing) passes
   // requireOperand, which catches only `--dir=` and a swallowed flag. Read as

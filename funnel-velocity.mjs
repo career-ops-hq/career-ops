@@ -869,7 +869,7 @@ function main() {
     console.error('Error: --benchmarks requires a value');
     process.exit(1);
   }
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
 
   const summaryMode = args.includes('--summary');
   const selfTestMode = args.includes('--self-test');
