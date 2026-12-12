@@ -25,7 +25,7 @@ const TABLE = [
 // The runner fixture mirrors batch-runner-reserve-failure.test.mjs: the
 // allocator always fails, so reaching it proves the gate let the posting
 // through, and a held posting must never reach it.
-function runnerFixture({ blacklist, notes = 'first' }) {
+function runnerFixture({ blacklist, notes = 'first', brokenResolver = false }) {
   const root = mkdtempSync(join(tmpdir(), 'batch-blacklist-run-'));
   const batch = join(root, 'batch');
   const bin = join(root, 'bin');
@@ -37,6 +37,8 @@ function runnerFixture({ blacklist, notes = 'first' }) {
   writeFileSync(join(root, 'scan.mjs'), shim('scan.mjs'));
   mkdirSync(join(root, 'lib'));
   writeFileSync(join(root, 'lib', 'blocklist-path.mjs'), shim('lib/blocklist-path.mjs'));
+  // A resolver that cannot load is the case where the gate must not guess.
+  if (brokenResolver) writeFileSync(join(root, 'scan.mjs'), 'throw new Error("resolver unavailable");\n');
   writeFileSync(join(batch, 'company-scope.mjs'), shim('batch/company-scope.mjs'));
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
   // localhost is refused by the JD prefetch guard, so nothing touches the network.
@@ -126,6 +128,27 @@ test('an override set only in DATA_ROOT/.env still holds the posting', () => {
     assert.ok(row, `no state row:\n${f.state()}`);
     assert.equal(row[2], 'needs_confirmation');
     assert.match(row[7], /^blacklist "Fabrikam"/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a list that cannot be resolved leaves the offer pending instead of falling back', () => {
+  // The legacy filename is a guess, and a guess here means a company on the
+  // candidate's own list is evaluated without a word (#8638 review). The offer
+  // stays pending, exactly as a blacklist check that cannot run does.
+  const f = runnerFixture({ blacklist: TABLE, notes: 'Fabrikam - Staff Engineer', brokenResolver: true });
+  try {
+    const result = f.run();
+    assert.ifError(result.error);
+    // The runner already treats a gate that cannot run as a fatal worker
+    // failure, the same way it does a blacklist check that throws; what matters
+    // here is that the offer is still pending and nothing guessed a filename.
+    assert.equal(result.status, 1, describeSpawn(result));
+    const output = result.stdout + result.stderr;
+    assert.match(output, /Could not resolve the do-not-apply list for offer id=1/, describeSpawn(result));
+    assert.doesNotMatch(output, /Report-number reservation/, 'the offer reached the allocator without the gate running');
+    assert.equal(existsSync(f.marker), false, 'a worker was launched without the gate running');
+    assert.doesNotMatch(f.state(), /needs_confirmation/, 'the runner fell back to the legacy filename and held on it');
+    assert.equal(stateRow(f.state(), 1), undefined, 'the offer was recorded as handled');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
