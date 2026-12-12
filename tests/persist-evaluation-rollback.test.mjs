@@ -7,7 +7,7 @@ import { writeEvaluationArtifacts } from '../persist-evaluation-report.mjs';
 
 const payload = {
   num: '035', today: '2026-10-22', company: 'Globex', role: 'Analyst', score: '4.2/5',
-  reportFile: '035-globex-2026-10-22.md', markdown: '# New evaluation\n', notes: 'synthetic fixture',
+  reportFile: '035-globex-2026-10-22.md', markdown: '# New evaluation\n\n## Job Description (archived verbatim)\n\nThe analyst monitors service delivery, documents requirements, and coordinates quality improvements across product and engineering.\n', notes: 'synthetic fixture',
 };
 
 for (const kind of ['report', 'tsv', 'symlink']) {

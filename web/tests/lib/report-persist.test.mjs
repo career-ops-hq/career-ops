@@ -110,7 +110,10 @@ via: null
 \`\`\`
 
 ## A) Role Summary
-A role.`;
+A role.
+
+## Job Description (archived verbatim)
+The engineer owns reliable service delivery, works with product stakeholders, documents requirements, and improves quality with the engineering team.`;
 
 test("evaluateRunOutcome: missing envelope fails closed", () => {
   const outcome = evaluateRunOutcome({
