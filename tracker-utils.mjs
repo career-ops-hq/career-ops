@@ -582,6 +582,56 @@ export function resolvePdfIndexPathFor(rootDir) {
 }
 
 /**
+ * An older `data/pdf-index.tsv` sitting beside the tracker link's TARGET.
+ *
+ * Before #5374 every reader looked for the manifest beside the canonical
+ * tracker path, so a checkout whose `data/applications.md` links into a private
+ * repo recorded its rows in the target's `data/` directory. Those rows are the
+ * record of which CVs were marked, and the live manifest beside the link knows
+ * nothing about them: a user who upgrades quietly loses the marks. Returning
+ * the old path lets each command say so, instead of leaving a silent gap.
+ *
+ * Null when there is nothing to report: an explicit CAREER_OPS_PDF_INDEX, a
+ * tracker that is not a link (both spellings name one file), or no non-empty
+ * manifest at the old location.
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @returns {string|null} The stale manifest path, when one holds rows.
+ */
+export function staleLinkedPdfIndexPath(rootDir) {
+  if (process.env.CAREER_OPS_PDF_INDEX) return null;
+  const live = resolvePdfIndexPathFor(rootDir);
+  const besideTarget = resolvePdfIndexPath(canonicalizeTrackerPath(rawTrackerPath(rootDir)));
+  if (besideTarget === live) return null;
+  try {
+    const stat = statSync(besideTarget);
+    if (!stat.isFile() || stat.size === 0) return null;
+    const rows = readFileSync(besideTarget, 'utf-8').split('\n').filter((line) => line.trim() && !line.startsWith('#')).length;
+    if (rows === 0) return null;
+  } catch {
+    return null;
+  }
+  return besideTarget;
+}
+
+/**
+ * Warn on stderr about a stale manifest beside the tracker link's target.
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @param {(line: string) => void} [log] - Where the warning goes; stderr by default.
+ * @returns {string|null} The stale path that was reported.
+ */
+export function warnStaleLinkedPdfIndex(rootDir, log = (line) => console.error(line)) {
+  const stale = staleLinkedPdfIndexPath(rootDir);
+  if (!stale) return null;
+  const live = resolvePdfIndexPathFor(rootDir);
+  log(`⚠ data/pdf-index.tsv with marked CVs sits beside the tracker link's target: ${stale}`);
+  log(`  The live manifest is ${live}. Rows left only in the old file are not seen here, so those CVs would look unmarked.`);
+  log(`  Move the rows you still need into the live manifest (keeping its header), or delete the old file once you have.`);
+  return stale;
+}
+
+/**
  * Convert the tracker path into one stable absolute spelling before hashing it.
  *
  * Equivalent tracker paths can be written in multiple ways, such as a relative
