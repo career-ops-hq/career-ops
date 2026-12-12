@@ -5,6 +5,7 @@ import { careerOpsRoot, findApplication, pdfPathStatusForReport, readApplication
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
+import { reportNumberFromCell } from "./cv-selection.mjs";
 import { keysHeldByOtherCompanies, matchesTailoredCv, preferredCompanyMatches, sortNewestFirst } from "./cv-match.mjs";
 import { styledCvNames } from "./ats-pdf.mjs";
 import { cvUploadName } from "./upload-name.mjs";
@@ -53,13 +54,42 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
   // under the current slug. A legacy slug that another tracker company answers
   // to now is that company's ("caf" is CAF, not Café), so it is not tried.
   const lower = new Map(files.map((f) => [f.toLowerCase(), f]));
-  const otherKeys = keysHeldByOtherCompanies(readApplications().map((a) => a.company ?? ""), keys[0]);
-  const matched = preferredCompanyMatches(matchesTailoredCv, [...lower.keys()], keys, { otherKeys });
+  const apps = readApplications();
+  const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
+  const matched = preferredCompanyMatches(matchesTailoredCv, [...lower.keys()], keys, {
+    otherKeys,
+    reportNumbers: reportNumbersForCompany(c, apps),
+  });
   const matches = styledCvNames(matched.map((name) => lower.get(name) ?? name));
   if (!matches.length) return null;
   const sorted = sortNewestFirst(dir, matches);
   if (!sorted.length) return null;
   return path.join(dir, sorted[0]);
+}
+
+/**
+ * The report numbers the tracker links to this company's rows, or null when it
+ * links none.
+ *
+ * A legacy slug is ambiguous by construction: "zo" is both Zoë's pre-fold slug
+ * and Zo's own name. The report number in a standard filename is the tie-break,
+ * so a legacy slug may only claim a report this company actually has. Null
+ * (nothing linked) leaves the slug test alone rather than refusing everything.
+ *
+ * @param {string} companyName
+ * @param {{ company?: string, report?: string }[]} [apps]
+ * @returns {Set<number> | null}
+ */
+export function reportNumbersForCompany(companyName: string, apps: { company?: string; report?: string }[] = readApplications()): Set<number> | null {
+  const want = companySlug(companyName)?.slug;
+  if (!want) return null;
+  const numbers = new Set<number>();
+  for (const app of apps) {
+    if (companySlug(app.company ?? "")?.slug !== want) continue;
+    const n = reportNumberFromCell(app.report);
+    if (n != null) numbers.add(n);
+  }
+  return numbers.size ? numbers : null;
 }
 
 /**
