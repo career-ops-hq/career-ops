@@ -331,6 +331,13 @@ const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   // #8956).
   /\bdatadome\b[^\n]{0,80}\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b/i,
   /\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b[^\n]{0,80}\bdatadome\b/i,
+  // The interstitial can put its two sentences on separate lines - a <br> or a
+  // block end between them - and the runner keeps rendered line breaks so a
+  // posting's own lines stay apart. The attribution line is distinctive enough
+  // to pair with a denial on the line above it: a posting that names DataDome,
+  // even beside the word "denied", does not carry "this page is protected by
+  // DataDome" as a line of its own (CodeRabbit on #8956).
+  /^[^\n]*\b(?:denied|forbidden|blocked)\b[^\n]*\nthis page is protected by datadome\b/im,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
@@ -684,7 +691,8 @@ function opensTimeOrConditionClause(lines, match) {
     const prefix = before.replace(/\n/g, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
+  const before = lines.slice(0, match.index).replace(/\n(?=\p{Ll})/gu, ' ');
+  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(before);
 }
 
 // The date may start on the next line: extracted text keeps the line break
