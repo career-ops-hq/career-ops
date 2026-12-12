@@ -167,6 +167,13 @@ check(!coverageComplete({ ...FULL, reposCapped: 2 }), 'file cap makes coverage i
 check(!coverageComplete({ ...FULL, oversizedSkipped: 1 }) && levelOf('Rust', [], { ...FULL, oversizedSkipped: 1 }) === LEVELS.UNABLE, 'oversized skipped file makes coverage incomplete → UNABLE TO VERIFY');
 check(JSON.stringify(normalizeTargetSkills(['k8s', 'Kubernetes', ' Node.js ', 'nodejs'])) === '["Kubernetes","Node.js"]', 'target skills de-duplicate after canonicalization');
 check(JSON.stringify(normalizeTargetSkills(['go', 'Go'])) === '["Go"]', 'explicit "go" target normalizes to "Go" and deduplicates with "Go"');
+// CodeRabbit on #8993: a JD writes "Next  JS" with a doubled space, and the
+// canonicalizer kept the run, so README evidence stored as "Next.js" could never
+// match the target and the report came back UNABLE TO VERIFY.
+check(JSON.stringify(normalizeTargetSkills(['Next  JS'])) === '["Next.js"]', 'doubled whitespace in a target skill canonicalizes to the display form');
+check(JSON.stringify(normalizeTargetSkills(['Hugging  Face', 'PowerBI'])) === '["Hugging Face","Power BI"]', 'doubled whitespace and the joined PowerBI spelling both canonicalize');
+check(levelOf('Next  JS', [readme('Next.js')]) === LEVELS.PARTIAL, 'a doubled-space target meets the README declaration instead of UNABLE TO VERIFY');
+check(classifySkill('Next  JS', [readme('Next.js')], FULL).skill === 'Next.js', 'the classified row is named by its display form');
 {
   const goCode = [{skill:'Go',repo:R,path:'main.go',kind:'path',weight:'code',detail:'2 .go files'},{skill:'Go',repo:R,path:'handler.go',kind:'path',weight:'code',detail:'2 .go files'}];
   check(levelOf('go', goCode) === LEVELS.STRONG, 'explicit lowercase "go" target matches Go evidence → STRONG');

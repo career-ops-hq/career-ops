@@ -233,8 +233,22 @@ const SAFE_CERT_PATTERN = /(?<!\w)SAFe(?!\w)/;
 // needs one BEFORE the dot), so C++/C#/.NET would never match standalone.
 // (?<!\w)/(?!\w) are equivalent to \b for word-char edges and correct for
 // symbol edges.
+// Spellings that name a skill but are not its display form: how postings write
+// a joined name with a space or a hyphen (#8817). They join SKILL_PATTERN so
+// every reader that iterates it sees them, and resolve through CANONICAL below,
+// so DISPLAY keeps only the canonical spellings and no bogus key is derived
+// from a character class.
+const ALIAS_TOKENS = [
+  'Next\\s+JS', 'Node\\s+JS', 'Vue\\s+JS',
+  'ML[\\s-]Ops', 'Hugging[- ]Face', 'ASP\\.NET',
+  // 'Power BI' is spelled 'PowerBI' just as often, and the spaced token above
+  // requires the space, so a CV that writes 'PowerBI' could not cover a posting
+  // that asks for 'Power BI' (CodeRabbit on #8993).
+  'PowerBI',
+];
+
 export const SKILL_PATTERN = new RegExp(
-  '(?<!\\w)(?:' + SKILL_TOKENS.join('|') + ')(?!\\w)',
+  '(?<!\\w)(?:' + [...ALIAS_TOKENS, ...SKILL_TOKENS].join('|') + ')(?!\\w)',
   'gi'
 );
 
@@ -355,6 +369,14 @@ export const DISPLAY = Object.fromEntries(
 // failure mode. Every entry here maps spellings of the SAME skill.
 export const CANONICAL = {
   'k8s': 'Kubernetes',
+  // The spaced and hyphenated spellings of ALIAS_TOKENS above, so "Next JS"
+  // meets a CV that writes "Next.js" and "ML Ops" meets "MLOps" (#8817).
+  // 'asp.net' stays its own skill: it is a framework, not another way of
+  // writing '.NET', and folding the two hid the gap in both directions.
+  'next js': 'Next.js', 'node js': 'Node.js', 'vue js': 'Vue.js',
+  'ml ops': 'MLOps', 'ml-ops': 'MLOps',
+  'hugging-face': 'Hugging Face',
+  'asp.net': 'ASP.NET',
   'golang': 'Go',
   'postgres': 'PostgreSQL',
   'nodejs': 'Node.js', 'node.js': 'Node.js', 'nodejs.': 'Node.js',
@@ -363,7 +385,7 @@ export const CANONICAL = {
   'llm': 'LLMs', 'llms': 'LLMs',
   'finetuning': 'Fine-tuning', 'fine-tuning': 'Fine-tuning',
   'fine tuning': 'Fine-tuning',
-  'power bi': 'Power BI',
+  'power bi': 'Power BI', 'powerbi': 'Power BI',
   'github actions': 'GitHub Actions',
   'gitlab ci': 'GitLab CI',
   'ci/cd': 'CI/CD', 'cicd': 'CI/CD', 'ci cd': 'CI/CD',
@@ -472,7 +494,9 @@ export const CANONICAL = {
  * @returns {string}
  */
 export function canonicalize(token) {
-  const key = token.toLowerCase();
+  // Aliases are matched with flexible whitespace ("Next  JS"), so the lookup
+  // key collapses runs of it before reading the maps (#8922).
+  const key = token.toLowerCase().replace(/\s+/g, ' ');
   // Alias map first (k8s → Kubernetes), then display casing from the token
   // list (graphql → GraphQL, pytorch → PyTorch) — never title-case, which
   // manufactures keys like "Graphql" that miss the known-skills set.
