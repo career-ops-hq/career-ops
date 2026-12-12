@@ -189,7 +189,10 @@ export function classifyTier(title) {
   // entry-level role word in its own right, so a leading one keeps its level
   // too: "Administrative Associate, Office of the Jr. Program Director" is an
   // associate role, not the director's (#8990 review).
-  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|pleno|associate)\\b`, 'i');
+  // The Pleno rung keeps the full-time exclusion here too: "A tiempo pleno, Jr.
+  // Program Director" says full-time, not mid, so the director decides it
+  // (#8990 review).
+  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|(?<!tiempo\\s)pleno|associate)\\b`, 'i');
   // The marker must sit in a clause of its own, closed by a real separator:
   // "Intern, Office of the ..." keeps the level, while "Intern and Graduate
   // Program Director" is one clause about a programme and stays senior. An
@@ -205,10 +208,11 @@ export function classifyTier(title) {
     // Director"). A hyphen inside a word ("Vice-President") is no separator.
     const bridgeMatch = cleanTitle.match(programBridge);
     const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
-    // A hyphen before "Generation"/"Gen" belongs to "Lead-Generation", which the
+    // A hyphen straight after "Lead" belongs to "Lead-Generation", which the
     // senior nouns below already exclude: splitting there would leave a bare
-    // "Lead" and lift the title (#8990 review).
-    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-(?!\s*(?:generation|gen)\b)|-(?!\s*(?:generation|gen)\b)\s+/i);
+    // "Lead" and lift the title. Only that word takes the exception, so
+    // "Coordinator - Generation Director" still splits (#8990 review).
+    const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
     if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';

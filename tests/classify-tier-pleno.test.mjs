@@ -20,6 +20,9 @@ test('Pleno is the mid rung of the ladder', () => {
   // "A tiempo pleno" is full-time work, not the rung, so the senior word after
   // it still decides the title (#8990 review).
   assert.equal(classifyTier('Trabajo a tiempo pleno - Director de Ventas'), 'senior');
+  // The same exclusion holds for the earlier-clause marker: full-time before a
+  // programme bridge is not the mid rung either.
+  assert.equal(classifyTier('A tiempo pleno, Jr. Program Director'), 'senior');
 });
 
 test('a Pleno programme bridge keeps the title at mid', () => {

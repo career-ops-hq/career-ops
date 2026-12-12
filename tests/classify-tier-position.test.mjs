@@ -131,6 +131,9 @@ try {
   // lead-generation exclusion still applies (#8990 review).
   check('Intern Program Lead- Generation Specialist', 'intern');
   check('Intern Program Lead - Generation Specialist', 'intern');
+  // The exception is only for "Lead": a hyphen after any other word still
+  // separates, so a generation director's office does not lift the title.
+  check('Intern Program Coordinator - Generation Director', 'intern');
 
   // ── Guard (b) scoping: bridge noun present but NO trailing senior noun → stays at level marker ──
   // These cases prove the guard does not overreach. Removing the trailing-noun
