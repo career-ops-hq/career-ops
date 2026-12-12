@@ -436,6 +436,68 @@ const ACTIONS: Record<string, ActionDef> = {
       };
     },
   },
+
+  // ── Pipeline operations (the "Actions" panel) ────────────────────────────
+  // Deterministic ops (sideEffect "none") run plain-Node scripts via
+  // /api/pipeline-op — zero tokens, safe to run unattended. The job store routes
+  // their kind to that endpoint (PIPELINE_OP_KINDS). Gated ops (sideEffect
+  // "spend") drive the LLM CLI and pass through the confirm gate first.
+
+  // Archive every pending posting in data/pipeline.md (archive-posting --pipeline).
+  archivePostings: {
+    sideEffect: "none",
+    run: (_raw, ctx) => {
+      const id = ctx.startJob({ title: "Archive postings", subtitle: "pending pipeline URLs", kind: "archive", input: "", page: "/" });
+      return { status: "done", jobIds: id ? [id] : [] };
+    },
+  },
+
+  // Batch-evaluate every pending pipeline role (reuses the verified `evaluate`
+  // path, one worker per role). Spends LLM → gated behind a confirm.
+  backfillScores: {
+    sideEffect: "spend",
+    run: (_raw, ctx) => {
+      const pending = ctx.inbox
+        .filter((j) => !j.done)
+        .filter((j) => {
+          const ex = ctx.jobForUrl(j.url);
+          return !ex || ex.status === "error";
+        })
+        .slice(0, BATCH_CAP);
+      if (pending.length === 0) return { status: "ignored", note: "No pending pipeline roles left to score." };
+      const fire = (): DoneInfo => {
+        const batchId = pending.length > 1 ? genBatchId() : undefined;
+        const ids = pending
+          .map((j) => ctx.startJob({ title: `Evaluate · ${j.company}`, subtitle: j.role, kind: "evaluate", input: j.url, page: "/pipeline", batchId }))
+          .filter((x): x is string => !!x);
+        return { jobIds: ids, batchId };
+      };
+      return {
+        status: "confirm",
+        summary: `Backfill scores for ${pending.length} pending role${pending.length > 1 ? "s" : ""}? (~${pending.length} evaluation${pending.length > 1 ? "s" : ""} on your own AI — spends tokens)`,
+        run: fire,
+      };
+    },
+  },
+
+  // ATS structural scan (verify-ats.mjs, deterministic) + an LLM CV-review pass.
+  // The scan is zero-token but the review spends, so the whole button is gated.
+  cvReview: {
+    sideEffect: "spend",
+    run: (_raw, ctx) => ({
+      status: "confirm",
+      summary: "Run a CV review? (deterministic ATS scan + an LLM review pass — the review spends tokens)",
+      run: (): DoneInfo => {
+        const ids: string[] = [];
+        const scan = ctx.startJob({ title: "CV ATS scan", subtitle: "verify-ats.mjs · deterministic", kind: "cv-ats", input: "", page: "/cv" });
+        if (scan) ids.push(scan);
+        const review = ctx.startJob({ title: "CV review", subtitle: "ATS + content pass", kind: "cv-review", input: "cv", page: "/cv" });
+        if (review) ids.push(review);
+        return { jobIds: ids };
+      },
+    }),
+  },
+
 };
 
 export function actionExists(id: string): boolean {
