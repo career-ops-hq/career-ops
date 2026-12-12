@@ -35,6 +35,8 @@ function runnerFixture({ blacklist, notes = 'first' }) {
   // The gate imports the real matchers from the project root.
   const shim = (path) => `export * from ${JSON.stringify(pathToFileURL(join(ROOT, path)).href)};\n`;
   writeFileSync(join(root, 'scan.mjs'), shim('scan.mjs'));
+  mkdirSync(join(root, 'lib'));
+  writeFileSync(join(root, 'lib', 'blocklist-path.mjs'), shim('lib/blocklist-path.mjs'));
   writeFileSync(join(batch, 'company-scope.mjs'), shim('batch/company-scope.mjs'));
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
   // localhost is refused by the JD prefetch guard, so nothing touches the network.
@@ -52,9 +54,13 @@ function runnerFixture({ blacklist, notes = 'first' }) {
   const env = { ...process.env, PATH: bin + delimiter + process.env.PATH };
   env.CAREER_OPS_ROOT = root;
   delete env.CAREER_OPS_DATA_DIR;
+  // The list the gate reads is the subject here, so the caller's own override
+  // must not leak in; a test that wants one sets it in .env or on run().
+  delete env.CAREER_OPS_BLOCKLIST;
+  delete env.CAREER_OPS_BLACKLIST;
   return {
     root, batch, marker,
-    run: () => spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], { encoding: 'utf8', timeout: 60000, env }),
+    run: (extraEnv = {}) => spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], { encoding: 'utf8', timeout: 60000, env: { ...env, ...extraEnv } }),
     state: () => {
       const path = join(batch, 'batch-state.tsv');
       return existsSync(path) ? readFileSync(path, 'utf8') : '';
@@ -94,6 +100,50 @@ for (const [scope, opts, entry] of [
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
+
+// scan.mjs loads DATA_ROOT/.env before it resolves the list, so an override that
+// lives only there has to count for the runner too (#8638 review).
+const HOLD_LIST = '| Company | Since | Scope | Reason |\n|---|---|---|---|\n| Fabrikam | 2026-01-15 | company | Rescinded an offer |\n';
+
+function listFile(f, name, table) {
+  mkdirSync(join(f.root, 'lists'), { recursive: true });
+  const path = join(f.root, 'lists', name);
+  writeFileSync(path, table);
+  return path;
+}
+
+test('an override set only in DATA_ROOT/.env still holds the posting', () => {
+  const f = runnerFixture({ blacklist: null, notes: 'Fabrikam - Staff Engineer' });
+  try {
+    const list = listFile(f, 'do-not-apply.md', HOLD_LIST);
+    writeFileSync(join(f.root, '.env'), `CAREER_OPS_BLOCKLIST=${list}\n`);
+    const result = f.run();
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.doesNotMatch(result.stdout + result.stderr, /Report-number reservation/, 'the held posting reached the allocator');
+    assert.equal(existsSync(f.marker), false, 'a worker was launched for a blacklisted posting');
+    const row = stateRow(f.state(), 1);
+    assert.ok(row, `no state row:\n${f.state()}`);
+    assert.equal(row[2], 'needs_confirmation');
+    assert.match(row[7], /^blacklist "Fabrikam"/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('the shell environment wins over DATA_ROOT/.env, the way dotenv leaves it', () => {
+  const f = runnerFixture({ blacklist: null, notes: 'Fabrikam - Staff Engineer' });
+  try {
+    const quiet = listFile(f, 'empty.md', '| Company | Since | Scope | Reason |\n|---|---|---|---|\n');
+    const held = listFile(f, 'do-not-apply.md', HOLD_LIST);
+    writeFileSync(join(f.root, '.env'), `CAREER_OPS_BLOCKLIST=${quiet}\n`);
+    const result = f.run({ CAREER_OPS_BLOCKLIST: held });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, describeSpawn(result));
+    const row = stateRow(f.state(), 1);
+    assert.ok(row, `no state row:\n${f.state()}`);
+    assert.equal(row[2], 'needs_confirmation', 'the shell override was ignored in favour of .env');
+    assert.match(row[7], /^blacklist "Fabrikam"/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
 
 for (const [name, opts] of [
   ['no data/blacklist.md means no gate', { blacklist: null, notes: 'Fabrikam - Staff Engineer' }],
