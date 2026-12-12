@@ -27,6 +27,11 @@ for (const [label, body, want, opts] of [
   ['posted metadata then closed-on date with one space expires', 'Posted 27 Oct 2025 Closed on 26 Nov 2025', 'expired'],
   ['posted metadata then closed-on date with two spaces expires', 'Posted 27 Oct 2025  Closed on 26 Nov 2025', 'expired'],
   ['a posted note about another closure stays live', 'Posted a note that the office closed on 26 Nov 2025 for renovations.', 'active'],
+  // The date can start on the next line: extracted text keeps the break between
+  // "closed on" and its date, and main expired this form while the line-preserving
+  // scan first read it as active (CodeRabbit on #8339).
+  ['a closure notice wrapped before its date still expires', 'This posting was closed on\n15 December 2020', 'expired'],
+  ['a wrapped closure about another subject stays live', 'The office was closed on\n15 December 2020 for renovations.', 'active'],
 ]) {
   test(label, () => assert.equal(classify(body, opts), want));
 }

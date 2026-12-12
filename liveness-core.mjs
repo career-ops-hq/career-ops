@@ -635,9 +635,14 @@ function opensTimeOrConditionClause(lines, match) {
   return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
 }
 
+// The date may start on the next line: extracted text keeps the line break
+// between "closed on" and its date ("This posting was closed on\n15 December
+// 2020"), and requiring a literal space made a wrapped banner read as active
+// where main expired it (CodeRabbit on #8339). One break, nothing more, so the
+// date still has to sit in the notice's own clause.
 const CLOSED_ON_DATE_PART = String.raw`(?:\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}|\d{4}-\d{1,2}-\d{1,2}\b)`;
 const CLOSED_ON_DATE_RE = new RegExp(
-  String.raw`(?:^[ \t]*(?:[^\n]{0,30}\bposted\b[ \t]+(?:(?:\d[\w./,-]*|${MONTH_NAME}\.?,?|ago|days?|weeks?|hours?|today|yesterday|on)[ \t]+){1,6})?|\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing|advert(?:isement)?|applications?)\b[^.!?\n]{0,40}?\b)(?<!\b(?:will|to|may|might|could|should|would)\s+(?:be|remain|stay)(?:\s+(?:\w+ly|kept|held))?\s+)closed on ${CLOSED_ON_DATE_PART}(?![^\n]{0,20}\bfor\s+(?:the\s+)?(?:holidays?|maintenance|renovations?|christmas|new\s+year))`,
+  String.raw`(?:^[ \t]*(?:[^\n]{0,30}\bposted\b[ \t]+(?:(?:\d[\w./,-]*|${MONTH_NAME}\.?,?|ago|days?|weeks?|hours?|today|yesterday|on)[ \t]+){1,6})?|\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing|advert(?:isement)?|applications?)\b[^.!?\n]{0,40}?\b)(?<!\b(?:will|to|may|might|could|should|would)\s+(?:be|remain|stay)(?:\s+(?:\w+ly|kept|held))?\s+)closed on[ \t]*(?:\n[ \t]*)?${CLOSED_ON_DATE_PART}(?![^\n]{0,20}\bfor\s+(?:the\s+)?(?:holidays?|maintenance|renovations?|christmas|new\s+year))`,
   'img',
 );
 
