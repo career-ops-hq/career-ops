@@ -119,6 +119,43 @@ try {
   rmSync(outside, { recursive: true, force: true });
 }
 
+// An older manifest beside the link's TARGET holds rows the live manifest never
+// saw. The commands must say so, or a user upgrading quietly loses those marks.
+{
+  const repo = mkdtempSync(join(tmpdir(), 'cops-manifest-stale-'));
+  const outside = mkdtempSync(join(tmpdir(), 'cops-manifest-stale-target-'));
+  try {
+    mkdirSync(join(repo, 'data'), { recursive: true });
+    mkdirSync(join(repo, 'output'), { recursive: true });
+    mkdirSync(join(repo, 'reports'), { recursive: true });
+    mkdirSync(join(outside, 'data'), { recursive: true });
+    writeFileSync(join(repo, 'data', 'pdf-index.tsv'), MANIFEST);
+    writeFileSync(join(repo, 'output', '9-globex-cv.pdf'), '%PDF-1.4\n');
+    writeFileSync(join(repo, 'reports', '009-globex.md'), '# Globex\n');
+    writeFileSync(join(outside, 'applications.md'), TRACKER);
+    // The rows a pre-#5374 install wrote beside the link's target.
+    writeFileSync(join(outside, 'data', 'pdf-index.tsv'), MANIFEST);
+    symlinkSync(join(outside, 'applications.md'), join(repo, 'data', 'applications.md'));
+
+    const stalePath = join(outside, 'data', 'pdf-index.tsv');
+    for (const [script, args] of [
+      ['find.mjs', ['9', '--json']],
+      ['attach-pdf.mjs', ['--missing']],
+      ['sync-pdf-flags.mjs', ['--dry-run']],
+    ]) {
+      const r = run(script, args, repo);
+      if (r.stderr.includes(stalePath) && /pdf-index\.tsv/.test(r.stderr)) {
+        pass(`${script} warns about the older manifest beside the tracker link's target`);
+      } else {
+        fail(`${script} stayed silent about ${stalePath}: ${(r.stdout + r.stderr).trim().slice(0, 300)}`);
+      }
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+}
+
 // Control: the same workspace with a real tracker file keeps working.
 {
   const repo = mkdtempSync(join(tmpdir(), 'cops-manifest-plain-'));
