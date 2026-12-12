@@ -479,3 +479,16 @@ test('resolveTailoredCv: a directory named like the folded slug does not hide th
     assert.equal(await resolveTailoredCv('Café'), join(outputDir, 'cv-caf-jane.pdf'));
   });
 });
+
+test('an unreadable tracker does not turn a CV that is on disk into a missing one', async () => {
+  await withFixture([['cv-acme.pdf', 0]], async (outputDir) => {
+    const root = dirname(outputDir);
+    // data/applications.md as a DIRECTORY: readApplications throws EISDIR. The
+    // company-only lookup served this PDF before the reservation rule existed,
+    // and it still must: a broken tracker is not a missing CV.
+    mkdirSync(join(root, 'data', 'applications.md'), { recursive: true });
+    assert.equal(await resolveTailoredCv('Acme'), join(outputDir, 'cv-acme.pdf'));
+    const located = await locateTailoredPdf({ n: '', company: 'Acme', application: '', kind: 'cv' });
+    assert.deepEqual(located, { file: join(outputDir, 'cv-acme.pdf') });
+  });
+});

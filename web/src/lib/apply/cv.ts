@@ -55,7 +55,7 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
   // preference: preferring first can keep only a file styledCvNames drops and
   // resolve nothing while a usable legacy-named CV is right there. Original
   // names are kept, so case-distinct files both reach the newest-first pick.
-  const apps = readApplications();
+  const apps = trackerApplications();
   const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
   // Computed once, not per file: the helper scans every tracker row and folds
   // each company name.
@@ -73,6 +73,25 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
 }
 
 /**
+ * The tracker's applications, or none when the tracker cannot be read.
+ *
+ * The company-only CV lookup never read the tracker before the reservation rule
+ * needed it, so an unreadable tracker (a directory at data/applications.md, a
+ * permission error) must not turn a CV that IS on disk into "no CV". ENOENT is
+ * already an empty list inside readApplications; this covers every other
+ * failure by falling back to the pre-existing behaviour: no reservations.
+ *
+ * @returns {ReturnType<typeof readApplications>}
+ */
+export function trackerApplications(): ReturnType<typeof readApplications> {
+  try {
+    return readApplications();
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The report numbers the tracker links to this company's rows, or null when it
  * links none.
  *
@@ -85,7 +104,7 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
  * @param {{ company?: string, report?: string }[]} [apps]
  * @returns {Set<number> | null}
  */
-export function reportNumbersForCompany(companyName: string, apps: { company?: string; report?: string }[] = readApplications()): Set<number> | null {
+export function reportNumbersForCompany(companyName: string, apps: { company?: string; report?: string }[] = trackerApplications()): Set<number> | null {
   const want = companySlug(companyName)?.slug;
   if (!want) return null;
   const numbers = new Set<number>();

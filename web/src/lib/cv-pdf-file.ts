@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { styledCvNames } from "@/lib/apply/ats-pdf.mjs";
-import { reportNumbersForCompany, resolveTailoredCv } from "@/lib/apply/cv";
+import { reportNumbersForCompany, resolveTailoredCv, trackerApplications } from "@/lib/apply/cv";
 import { keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCv, namesOtherReport, preferFoldedSlug, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
-import { careerOpsRoot, isRegularContainedFile, pdfPathStatusForReport, readApplications } from "@/lib/career-ops";
+import { careerOpsRoot, isRegularContainedFile, pdfPathStatusForReport } from "@/lib/career-ops";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { TAILORED_CV_MISSING } from "@/lib/tailored-cv-ready.mjs";
 
@@ -60,7 +60,9 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
     // preference: preferring first can keep only another report's folded file
     // and 404 while this report's legacy-named CV is right there. Original
     // names are kept, so case-distinct files both reach the newest-first pick.
-    const apps = readApplications();
+    // Read outside the missing-output catch: an unreadable tracker must not be
+    // reported as a missing CV, and it must not throw past this point either.
+    const apps = trackerApplications();
     const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
     const reportNumbers = reportNumbersForCompany(company, apps);
     const companyEligible = listed.filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, {
