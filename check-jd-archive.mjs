@@ -17,6 +17,10 @@
  *       modes/pdf.md) with substantive content, not an empty placeholder, or
  *   (b) a corresponding jds/ capture exists for it.
  *
+ * A gambit report (`**Mode:** gambit`, modes/gambit.md) is out of scope: it has
+ * no posting (`**URL:** N/A (no posting)`), and the synthetic role it evaluates
+ * is written in the report itself, so there is nothing to archive.
+ *
  * (b) reuses jd-capture.mjs's findCaptureForReport — the same report-number
  * lookup outcome.mjs already relies on — rather than inventing a new slug
  * matcher. That function only resolves captures written with a numeric
@@ -537,6 +541,18 @@ export function mapTrackerCaptureLinks(trackerPath, jdsDir) {
 }
 
 // --- Core check ---
+// A gambit (create-a-role) report has no posting: its header says
+// `**URL:** N/A (no posting)` and the role it evaluates is the synthetic JD the
+// report itself carries in `## G1) The Synthetic Role` (modes/gambit.md). There
+// is no third-party text to archive and nothing that can go stale, so it is out
+// of scope for this check. Only the `**Mode:** gambit` line in the report header
+// counts: the header ends at the first `## ` heading, so a standard report that
+// quotes that line further down (a fenced example, say) is still checked.
+export function isGambitReport(content) {
+  const header = content.split(/^## /m)[0];
+  return /^\*\*Mode:\*\*[ \t]*gambit\b/im.test(header);
+}
+
 // Pure function over an already-resolved reports/jds directory pair, so the
 // self-test runs entirely on its own fixtures. `trackerPath`/`statesPath` are
 // optional — omitting trackerPath (or pointing it at a file that doesn't
@@ -570,6 +586,7 @@ export function checkJdArchive(reportsDir, jdsDir, { trackerPath = null, statesP
     }
 
     if (hasEmbeddedJdArchive(content)) continue;
+    if (isGambitReport(content)) continue; // no posting exists to archive
 
     const meta = parseReportFilename(file);
     let capture = null;
@@ -844,6 +861,41 @@ function runSelfTest() {
   check(hasEmbeddedJdArchive(
     '## Job Description (archived verbatim)\n\nThis role owns curriculum design end to end, including SCORM packaging and LMS rollout. See jds/legacy-notes.md for historical context on the prior version of this posting.\n\n## Machine Summary'),
     'hasEmbeddedJdArchive credits substantive JD prose even when it also mentions a jds/*.md path in passing — the section is not JUST the canonical pointer sentence, so it is read as archived text, not a pointer (CodeRabbit, PR #2791 round 4)');
+
+  // --- Gambit reports carry a synthetic JD, there is no posting to archive ---
+  check(isGambitReport('# Gambit: Acme — Widget Engineer\n\n**Date:** 2026-01-15\n**Mode:** gambit (speculative / create-a-role)\n'),
+    'isGambitReport recognizes the gambit header line');
+  check(!isGambitReport('# Evaluation: Acme\n\n**URL:** https://example.com\n'),
+    'isGambitReport is false for a standard evaluation report');
+  check(!isGambitReport('# Evaluation: Acme\n\nThe gambit mode is discussed in the notes.\n'),
+    'isGambitReport needs the **Mode:** header, not the bare word');
+  check(!isGambitReport('# Evaluation: Acme\n\n**URL:** https://example.com\n\n## Notes\n\n```\n**Mode:** gambit\n```\n'),
+    'isGambitReport ignores a **Mode:** gambit line quoted in the report body');
+  {
+    const gDir = mkdtempSync(join(tmpdir(), 'check-jd-archive-gambit-'));
+    try {
+      mkdirSync(join(gDir, 'reports'), { recursive: true });
+      writeFileSync(join(gDir, 'reports', '001-acme-2026-01-15.md'), [
+        '# Gambit: Acme — Widget Engineer',
+        '',
+        '**Mode:** gambit (speculative / create-a-role)',
+        '**URL:** N/A (no posting)',
+        '',
+        '## G1) The Synthetic Role',
+        '> Synthetic role — drafted as a proposal. Acme has not posted this role.',
+      ].join('\n'));
+      writeFileSync(join(gDir, 'reports', '002-globex-2026-01-16.md'),
+        '# Evaluation: Globex — Engineer\n\n**URL:** https://example.com/jobs/globex\n');
+      writeFileSync(join(gDir, 'reports', '003-initech-2026-01-17.md'),
+        '# Evaluation: Initech — Engineer\n\n**URL:** https://example.com/jobs/initech\n\n## Notes\n\n```\n**Mode:** gambit\n```\n');
+      const gResult = checkJdArchive(join(gDir, 'reports'), join(gDir, 'jds'));
+      check(gResult.findings.length === 2
+          && gResult.findings.map((f) => f.file).sort().join() === '002-globex-2026-01-16.md,003-initech-2026-01-17.md',
+        'a gambit report is not flagged for a missing JD archive, a standard report without one still is, even when it quotes the gambit header line in its body');
+    } finally {
+      rmSync(gDir, { recursive: true, force: true });
+    }
+  }
 
   // --- Fetch-failure / non-content markers (#3829) ---
   // A LinkedIn-style login wall clears MIN_ARCHIVE_CHARS comfortably on

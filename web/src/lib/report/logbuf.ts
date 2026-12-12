@@ -46,3 +46,7 @@ if (typeof window !== "undefined" && !window.__coLogBufInstalled) {
 export function recentLogs(): string[] {
   return BUF.slice();
 }
+
+export function recordWorkerStreamFailure(): void {
+  push("[error] /api/run worker-stream-failure");
+}

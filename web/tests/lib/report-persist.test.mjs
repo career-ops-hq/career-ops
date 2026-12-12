@@ -120,9 +120,15 @@ test("evaluateRunOutcome: missing envelope fails closed", () => {
     cleanExit: true,
   });
   assert.equal(outcome.ok, false);
-  assert.match(outcome.message, /no <<report-md>> envelope/);
+  assert.match(outcome.message, /didn't produce a report, so it isn't in your tracker/);
   assert.doesNotMatch(outcome.message, /re-run it to verify/);
-  assert.match(outcome.message, /Check the run log for what the agent saw/);
+  // Point at what the person can see on the job page, not at a "run log" that has no control there.
+  assert.match(outcome.message, /steps listed above and the Output section below/);
+  // A cause the person can act on, and no claim that a re-run cannot help once the text is supplied.
+  assert.match(outcome.message, /paste the job text or give the employer's link/);
+  assert.doesNotMatch(outcome.message, /Re-running won't help/);
+  // Internal envelope wording stays out of the screen text.
+  assert.doesNotMatch(outcome.message, /<<report-md>>|envelope/);
 });
 
 test("evaluateRunOutcome: a malformed envelope on a clean exit still asks for a re-run", () => {

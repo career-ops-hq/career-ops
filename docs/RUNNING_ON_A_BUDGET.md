@@ -396,6 +396,51 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
+> IteraCompute (`https://api.iteracompute.com/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `deepseek/deepseek-v4.1-flash-1017` or `anthropic/claude-sonnet-5-5`. Live vendor-prefixed model ids are listed at `https://iteracompute.com/models/` (and `https://api.iteracompute.com/v1/models`):
+> ```bash
+> OPENAI_BASE_URL=https://api.iteracompute.com/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash-1017 \
+> OPENAI_API_KEY=your_iteracompute_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. IteraCompute forwards each request to the model's upstream provider, and request-content handling is described at `https://iteracompute.com/privacy.html`.
+>
+> Lunomi (`https://api.lunomi.io/v1`) is another OpenAI-compatible endpoint, serving 1M-context open-weight FP8 models (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, and `qwen4-35b-a3b-uncensored-nothink`) with automatic prefix caching. Models and prices are listed at `https://lunomi.io/pricing`:
+> ```bash
+> OPENAI_BASE_URL=https://api.lunomi.io/v1 \
+> OPENAI_MODEL=deepseek-v4.1-flash-uncensored-nothink \
+> OPENAI_API_KEY=your_lunomi_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How Lunomi handles request content is described at `https://lunomi.io/privacy`.
+>
+> Atlara (`https://api.atlara.ai/v1`) is an OpenAI-compatible endpoint: one key serves open models such as DeepSeek and Qwen alongside Claude, GPT and Gemini. `GET /v1/models` with your key lists the model ids; docs are at `https://cloud.atlara.ai/docs`:
+> ```bash
+> OPENAI_BASE_URL=https://api.atlara.ai/v1 \
+> OPENAI_MODEL=DeepSeek-V4.1-Flash \
+> OPENAI_API_KEY=your_atlara_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How Atlara handles request content is described at `https://atlara.ai/privacy`.
+>
+> airub (`https://api.airub.ru/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `gpt-5.4-mini` or `claude-sonnet-5-5`. Model ids are listed at `https://airub.ru/models` (in Russian) and at `https://api.airub.ru/v1/models` (needs a key):
+> ```bash
+> OPENAI_BASE_URL=https://api.airub.ru/v1 \
+> OPENAI_MODEL=gpt-5.4-mini \
+> OPENAI_API_KEY=your_airub_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Request-content handling is described at `https://airub.ru/privacy` (in Russian).
+>
+> AIGROW (`https://aigrow.gg/v1`) is another OpenAI-compatible endpoint: one prepaid key serves Claude, GPT, Gemini, Grok, Qwen and Kimi models, for example `claude-haiku-5.5` or `claude-sonnet-5.5`. `GET https://aigrow.gg/v1/models` lists the model ids with their prices and needs no key:
+> ```bash
+> OPENAI_BASE_URL=https://aigrow.gg/v1 \
+> OPENAI_MODEL=claude-haiku-5.5 \
+> OPENAI_API_KEY=your_aigrow_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How AIGROW handles request content is described at `https://aigrow.gg/privacy`.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.

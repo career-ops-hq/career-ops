@@ -415,7 +415,7 @@ if (isMainModule(import.meta.url)) {
 
   const todayArg = valueOf('--today');
   if (todayArg !== null && !parseDate(todayArg)) fail(`--today expects YYYY-MM-DD, received "${todayArg}".`);
-  const today = todayArg ?? localToday();
+  const today = todayArg?.trim() ?? localToday();
 
   let days = DEFAULT_DAYS;
   const daysArg = valueOf('--days');

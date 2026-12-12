@@ -3317,7 +3317,10 @@ function frOpensPredicate(text) {
   const rest = String(text ?? '').replace(FR_ADVERB_RE, '').trim();
   if (FR_SUBJECT_RE.test(rest)) return true;
   const first = rest.split(/\s+/u)[0] ?? '';
-  return FR_VERB_TIERS.has(first) || FR_PRESENT_TIERS.has(first) || /(?:er|é|ée|és|ées)$/u.test(first);
+  // The infinitive table the drift reader uses counts too ("écrire", "mettre",
+  // "prendre", "conduire"), not only the -er form.
+  return FR_VERB_TIERS.has(first) || FR_PRESENT_TIERS.has(first) || /(?:er|é|ée|és|ées)$/u.test(first)
+    || FR_DRIFT_INFINITIVES.has(frFold(first));
 }
 
 /** Split a French statement into clauses, so a verb is weighed only against its own work item. */

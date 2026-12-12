@@ -1444,6 +1444,7 @@ search_queries:
 #   recruitee       <slug>.recruitee.com
 #   bamboohr        <tenant>.bamboohr.com               (or api: field)
 #   breezy          <tenant>.breezy.hr                  (or api: field)
+#   dvinci          <tenant>.dvinci-hr.com              (or provider: dvinci for a tenant on its own domain)
 #   taleez          <tenant>.taleez.com                 (or api: field)
 #   inhire          <tenant>.inhire.app                 (or api: field; Brazilian ATS, one list request per tenant)
 #   deel            jobs.deel.com/<slug>                (Deel job board; a tenant that redirects off-host is not readable)
@@ -1708,6 +1709,10 @@ search_queries:
 #
 # - name: Example Breezy Co
 #   careers_url: https://exampleco.breezy.hr              # any *.breezy.hr host
+#   enabled: true
+#
+# - name: Example d.vinci Co
+#   careers_url: https://exampleco.dvinci-hr.com/de/jobs   # any *.dvinci-hr.com host; a branded host also needs provider: dvinci
 #   enabled: true
 #
 # - name: Example Taleez Co
@@ -2503,6 +2508,17 @@ search_queries:
 #
 # - name: Himalayas
 #   provider: himalayas
+#   # Optional server-side filters (switches to https://himalayas.app/jobs/api/search):
+#   # q: "AI Engineer"               # free-text search query
+#   # country: US                    # ISO alpha-2, country name, or slug
+#   # worldwide: true                # limit to worldwide-friendly roles
+#   # exclude_worldwide: false       # exclude worldwide matches when country is set
+#   # seniority: [Mid-level, Senior] # Entry-level, Mid-level, Senior, Manager, Director, Executive
+#   # employment_type: Full Time     # Full Time, Part Time, Contractor, Temporary, Intern, Volunteer, Other
+#   # company: linear                # canonical company slug(s)
+#   # timezone: UTC-5                # numeric UTC offset or UTC+/-N
+#   # sort: recent                   # relevant | recent | salaryAsc | salaryDesc | nameAToZ | nameZToA | jobs
+#   # max_pages: 10                  # page cap (20 jobs/page, default 10, max 50)
 # - name: Landing.jobs                    # tech board, Europe-focused
 #   provider: landingjobs
 #   enabled: true
@@ -2576,15 +2592,6 @@ search_queries:
 #
 # - name: Jobspresso                      # curated remote roles (public WordPress feed)
 #   provider: jobspresso
-#   enabled: true
-#
-# - name: The Muse                        # board-wide search page (server-rendered HTML)
-#   # Availability: Cloudflare challenges this board from US and Canadian egresses
-#   # (2026-11-15), so a scan may fail with a named "Cloudflare challenge" error.
-#   # See The Muse in docs/SUPPORTED_JOB_BOARDS.md.
-#   provider: themuse
-#   location: Germany                     # optional: narrows the search (country or city)
-#   posted: 30                            # optional: 1, 7 or 30 (days) — keeps the run small
 #   enabled: true
 #
 # - name: LaraJobs                        # Laravel / PHP jobs (public RSS feed)
@@ -2839,6 +2846,11 @@ tracked_companies:
   - name: Västra Götalandsregionen
     careers_url: https://vgregion.varbi.com/se/
     enabled: true
+
+  # d.vinci tenant. Disabled so copying this file does not scan it.
+  - name: Hansgrohe
+    careers_url: https://hansgrohe.dvinci-hr.com/de/jobs
+    enabled: false
 
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
@@ -3173,8 +3185,8 @@ tracked_companies:
   - name: Safari AI
     careers_url: https://job-boards.greenhouse.io/safariai
     api: https://boards-api.greenhouse.io/v1/boards/safariai/jobs
-    notes: "Miami HQ / Vancouver engineering. Computer vision AI for operations in the physical economy."
-    enabled: true
+    notes: "Miami HQ / Vancouver engineering. Computer vision AI for operations in the physical economy. Disabled 2026-12-08: the Greenhouse board answers 404 and safari.ai redirects to a domain marketplace."
+    enabled: false
 
   - name: Hootsuite
     careers_url: https://job-boards.greenhouse.io/hootsuite
@@ -3744,8 +3756,9 @@ tracked_companies:
     enabled: true
 
   - name: CloudBees
-    careers_url: https://recruiting.paylocity.com/Recruiting/Jobs/All/a432d829-f701-4cf3-9108-56ef703b2ac5
-    notes: "CI/CD and software delivery platform."
+    careers_url: https://www.cloudbees.com/careers
+    api: https://api.ashbyhq.com/posting-api/job-board/cloudbees?includeCompensation=true
+    notes: "CI/CD and software delivery platform. Its careers page reads the cloudbees Ashby board; the old Paylocity board is empty."
     enabled: true
 
   - name: Kula
