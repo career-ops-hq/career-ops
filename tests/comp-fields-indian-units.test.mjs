@@ -158,3 +158,13 @@ test('a currency named in the label reaches the figures', () => {
   const parsed = parseCompText('Salary ($): 18-24 lakh');
   assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'USD', 'year']);
 });
+
+// CodeRabbit on #8957: a payroll phrase after the amount's own period must not
+// re-scale it. The period that belongs to the amount is the one stated before the
+// comma; "paid monthly" describes the payroll, not the figure.
+test('a payroll phrase does not re-scale the amount', () => {
+  const annual = parseCompText('Annual salary: £60,000-£70,000, paid monthly');
+  assert.deepEqual([annual.min, annual.max, annual.currency, annual.period], [60000, 70000, 'GBP', 'year']);
+  const hourly = parseCompText('$30 hourly - $35, paid monthly');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period], [30, 35, 'hour']);
+});
