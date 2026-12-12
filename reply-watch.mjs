@@ -110,11 +110,41 @@ function readBoundedJsonFile(filePath, maxBytes = MAX_CANDIDATES_BYTES) {
   }
 }
 
+// True when realPath stays inside the workspace (the data root).
+function insideDataRoot(realPath) {
+  let root;
+  try {
+    root = fs.realpathSync(DATA_ROOT);
+  } catch {
+    root = path.resolve(DATA_ROOT);
+  }
+  const rel = path.relative(root, realPath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 // Create a default set of mock candidates if the file doesn't exist
 function ensureCandidatesFile(filePath) {
   const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
   if (st) {
-    if (st.isSymbolicLink()) throw new Error(`refusing symlink candidates file: ${filePath}`);
+    if (st.isSymbolicLink()) {
+      // A link that resolves to a regular file IS the candidates file: `main`
+      // keeps the user layer linkable and reply-watch reads through links, so
+      // there is nothing to create and the `wx` write below is never reached.
+      // Only the two shapes that would put the demo file somewhere the user did
+      // not name are refused: a broken link, and one that leaves the workspace.
+      let real;
+      try {
+        real = fs.realpathSync(filePath);
+      } catch {
+        throw new Error(`refusing symlink candidates file: ${filePath} (the link target does not exist)`);
+      }
+      if (!insideDataRoot(real)) {
+        throw new Error(`refusing symlink candidates file: ${filePath} (the link resolves outside the workspace)`);
+      }
+      const target = fs.statSync(filePath, { throwIfNoEntry: false });
+      if (!target || !target.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
+      return;
+    }
     if (!st.isFile()) throw new Error(`candidates path is not a regular file: ${filePath}`);
     return;
   }
