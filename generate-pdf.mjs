@@ -86,7 +86,7 @@ import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-res
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder, readLockedSections, readCvPageBudget } from './theme-style.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateCvExperienceOrder } from './cv-experience-order.mjs';
-import { resolvePdfIndexPathFor, resolveTrackerPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { resolvePdfIndexPathFor, resolveTrackerPath, resolveWorkspaceRootFor, warnStaleLinkedPdfIndex, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { linkedReportNumbers, parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -3106,6 +3106,9 @@ if (isMain && process.argv[2] === '--pdf-server') {
     process.exit(1);
   });
 } else if (isMain) {
+  // An older manifest beside the tracker link's target holds marks this run
+  // would not see. Say so once, before any render.
+  warnStaleLinkedPdfIndex(getCareerOpsRoot());
   generatePDF().catch((err) => {
     console.error('❌ PDF generation failed:', err.message);
     process.exit(1);
