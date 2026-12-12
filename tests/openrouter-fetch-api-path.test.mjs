@@ -126,6 +126,14 @@ test('the plain-fetch path keeps the lines the liveness check needs', async () =
   assert.equal(content.includes('\n'), false, 'the returned text is flattened');
 });
 
+// CodeRabbit on #8956: a source line break inside one paragraph is not the
+// page's own line structure, so it must not split a denial from its vendor name.
+test('a source line break inside a paragraph does not hide the wall', async () => {
+  const wrapped = `<html><body><p>Access Denied.
+This page is protected by DataDome.</p><p>${PADDING} ${PADDING}</p></body></html>`;
+  await assert.rejects(fetchedPage(wrapped), /no job description \(bot_challenge/);
+});
+
 test('a DataDome wall whose denial is on the vendor line is still caught', async () => {
   await assert.rejects(fetchedPage(WALL_HTML), /no job description \(bot_challenge/);
 });

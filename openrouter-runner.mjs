@@ -974,11 +974,17 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     // being flattened into the same line as the block before it. The text handed
     // back is still flattened.
     const pageText = html
+      // The source's own line wrapping is not the page's structure: collapse it
+      // first, so a denial and its vendor name inside one paragraph cannot be
+      // split by where the HTML happened to wrap. Each step is a single
+      // quantifier over one class, so a long run of spaces costs one pass.
+      .replace(/\s+/g, ' ')
       .replace(/<\s*br\s*\/?\s*>/gi, '\n')
       .replace(/<\s*\/\s*(?:p|div|li|tr|h[1-6]|section|article|header|footer|ul|ol|table)\s*>/gi, '\n')
       .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
       .replace(/[ \t]+/g, ' ')
-      .replace(/\s*\n\s*/g, '\n')
+      .replace(/ ?\n ?/g, '\n')
+      .replace(/\n{2,}/g, '\n')
       .trim();
     const text = pageText.replace(/\s+/g, ' ').trim();
     const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text: pageText });
