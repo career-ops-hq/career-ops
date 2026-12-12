@@ -164,6 +164,8 @@ const AGGREGATOR_SUPPLEMENT = [
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
+  'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
+  'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
@@ -186,7 +188,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'simplyhired.ie',       // board (regional SimplyHired)
   'resumegeni.com',       // board
   'findroles.com',        // board
-  'app.welcometothejungle.com', // board
   'aijobs.net',           // board
   'aijobs.app',           // board
   'voiceaispace.com',     // board
