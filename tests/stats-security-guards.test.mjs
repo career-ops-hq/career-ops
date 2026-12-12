@@ -51,7 +51,7 @@ test('stats rejects positional arguments and unknown flags with USAGE while plai
   assert.equal(okHelp.status, 0, okHelp.stderr);
   assert.match(okHelp.stdout, /Usage:/);
 
-  for (const args of [['extra'], ['--summary', 'extra'], ['--help', 'extra'], ['--summry'], ['--help', '--bogus']]) {
+  for (const args of [['extra'], ['--summary', 'extra'], ['--help', 'extra']]) {
     const r = spawnSync(process.execPath, [CLI, ...args], {
       cwd: dir,
       encoding: 'utf-8',
@@ -61,9 +61,21 @@ test('stats rejects positional arguments and unknown flags with USAGE while plai
     assert.equal(r.status, 1, `args ${args.join(' ')} must exit 1: ${r.stdout}${r.stderr}`);
     assert.match(r.stderr, /Usage:/);
   }
+  // An unknown flag is validateFlags' error, the same wording every other
+  // script prints, and it still wins over --help.
+  for (const args of [['--summry'], ['--help', '--bogus']]) {
+    const r = spawnSync(process.execPath, [CLI, ...args], {
+      cwd: dir,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: cleanEnv(dir),
+    });
+    assert.equal(r.status, 1, `args ${args.join(' ')} must exit 1: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /unrecognized flag/);
+  }
 });
 
-test('stats refuses symlinked, directory, and oversized data sources cleanly', (t) => {
+test('stats follows symlinked sources and refuses a directory or oversized source cleanly', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'stats-sec-guards-')));
   const outside = realpathSync(mkdtempSync(join(tmpdir(), 'stats-sec-out-')));
   t.after(() => {
@@ -99,9 +111,14 @@ test('stats refuses symlinked, directory, and oversized data sources cleanly', (
   assert.match(rHuge.stderr, /exceeds maximum size/);
   rmSync(scanHist, { force: true });
 
-  // Symlinked CAREER_OPS_TRACKER
+  // A symlinked CAREER_OPS_TRACKER is followed, like the linked tracker the
+  // other scripts read.
   const outsideTracker = join(outside, 'secret-tracker.md');
-  writeFileSync(outsideTracker, '| # | Company | Role | Score | Status |\n');
+  writeFileSync(
+    outsideTracker,
+    '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n'
+      + '| 1 | 2026-10-01 | Acme | Backend Engineer | 4.5/5 | Evaluated | ❌ |  |  |\n',
+  );
   const symTracker = join(dir, 'sym-applications.md');
   if (canSymlink(outsideTracker, symTracker)) {
     const rSymTracker = spawnSync(process.execPath, [CLI], {
@@ -110,19 +127,22 @@ test('stats refuses symlinked, directory, and oversized data sources cleanly', (
       timeout: 30_000,
       env: cleanEnv(dir, { CAREER_OPS_TRACKER: symTracker }),
     });
-    assert.equal(rSymTracker.status, 1, rSymTracker.stdout + rSymTracker.stderr);
-    assert.match(rSymTracker.stderr, /Refusing unsafe tracker target/);
+    assert.equal(rSymTracker.status, 0, rSymTracker.stdout + rSymTracker.stderr);
+    assert.match(rSymTracker.stdout, /"tracker": true/);
+    assert.doesNotMatch(rSymTracker.stderr, /Refusing/);
   }
 
-  // Symlinked scan-history.tsv
-  if (canSymlink(outsideTracker, scanHist)) {
+  // A symlinked scan-history.tsv is followed too.
+  const outsideHistory = join(outside, 'history.tsv');
+  writeFileSync(outsideHistory, 'date\tportal\tstatus\tcompany\trole\n2026-10-01\tlinkedin\tscanned\tAcme\tBackend Engineer\n');
+  if (canSymlink(outsideHistory, scanHist)) {
     const rSymHist = spawnSync(process.execPath, [CLI], {
       cwd: dir,
       encoding: 'utf-8',
       timeout: 30_000,
       env: cleanEnv(dir),
     });
-    assert.equal(rSymHist.status, 1, rSymHist.stdout + rSymHist.stderr);
-    assert.match(rSymHist.stderr, /Refusing symlink/);
+    assert.equal(rSymHist.status, 0, rSymHist.stdout + rSymHist.stderr);
+    assert.doesNotMatch(rSymHist.stderr, /Refusing symlink/);
   }
 });
