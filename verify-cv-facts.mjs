@@ -3411,6 +3411,41 @@ function sourceMetricClaims(text, options) {
   return claims;
 }
 
+/**
+ * Does generated text use a configured phrase (forbidden_phrases, warn_phrases)?
+ *
+ * The match is anchored at the start of a word and left open at the end. A
+ * configured stem still catches its inflections ("patent" matches "patented"),
+ * while a short entry can no longer fire from inside an unrelated word: a plain
+ * `includes` made "TOC" match "s(toc)k", "NGA" match "e(nga)gement" and "IB"
+ * match "flex(ib)le", so acronyms — exactly what a user needs to forbid when the
+ * phrase is an internal system name — could not be configured at all.
+ *
+ * Matching stays case-insensitive: an internal name must be caught however the
+ * generated text capitalized it. A one- or two-letter entry is still a weak
+ * filter, because the open right side matches any longer word starting with it
+ * ("IB" matches "IBM"); that call belongs to whoever writes the config.
+ *
+ * An entry that does not start with a word character ("$8.8M") is matched as
+ * written, since a word boundary in front of it would never hold.
+ *
+ * @param {string} plainLowerText stripMarkup(target).toLowerCase(), hoisted by the caller
+ * @param {string} phrase one configured entry
+ * @returns {boolean}
+ */
+function usesConfiguredPhrase(plainLowerText, phrase) {
+  const needle = String(phrase).toLowerCase();
+  if (!needle) return false;
+  const WORD = /[a-z0-9_]/;
+  const anchored = WORD.test(needle[0]);
+  for (let from = 0; ; ) {
+    const at = plainLowerText.indexOf(needle, from);
+    if (at < 0) return false;
+    if (!anchored || at === 0 || !WORD.test(plainLowerText[at - 1])) return true;
+    from = at + 1;
+  }
+}
+
 /** Compare generated metric claims against source text without reading files. */
 export function auditClaims(targetText, sourceText, config = {}) {
   const allowed = allowedMetricSet(sourceText, config.allow_metrics);
@@ -3420,7 +3455,7 @@ export function auditClaims(targetText, sourceText, config = {}) {
   const targetPlain = stripMarkup(targetText).toLowerCase();
   const forbidden = (config.forbidden_phrases || [])
     .filter(Boolean)
-    .filter(phrase => targetPlain.includes(String(phrase).toLowerCase()));
+    .filter(phrase => usesConfiguredPhrase(targetPlain, phrase));
   return { invented, forbidden };
 }
 
@@ -3873,12 +3908,14 @@ export function verifyFacts(targetText, {
   ].filter(({ value }) => !allowedFacts.has(value));
   const unsupportedFacts = [...namedFacts, ...comparedFacts]
     .filter((claim, index, claims) => claims.findIndex(other => other.kind === claim.kind && other.value === claim.value) === index);
+  // One markup pass for both phrase lists, the same hoist auditClaims does.
+  const targetPlainLower = stripMarkup(targetText).toLowerCase();
   const forbidden = config.forbidden_phrases
       .filter(Boolean)
-      .filter(phrase => stripMarkup(targetText).toLowerCase().includes(String(phrase).toLowerCase()));
+      .filter(phrase => usesConfiguredPhrase(targetPlainLower, phrase));
   const warnings = config.warn_phrases
       .filter(Boolean)
-      .filter(phrase => stripMarkup(targetText).toLowerCase().includes(String(phrase).toLowerCase()));
+      .filter(phrase => usesConfiguredPhrase(targetPlainLower, phrase));
   // Never downgrades a block and never creates one: a document that fails on
   // real evidence still fails on that, and a coverage gap only turns a would-be
   // 'pass' into 'warn' so the caller is told the gate could not read it.
