@@ -135,6 +135,38 @@ test('a title the scanner stored with Markdown escapes is matched unescaped', (t
   assert.ok(readFileSync(f.pipeline, 'utf-8').includes(row), r.stdout);
 });
 
+test('a title whose `|` the scanner stored as `/` is not dropped', (t) => {
+  const f = fixture(t);
+  const row = '- [ ] https://jobs.example.test/10 | Example Company | Platform / Backend | Remote';
+  writeFileSync(f.pipeline, `# Pipeline\n\n## Pending\n\n${row}\n\n## Processed\n\n`);
+  writeFileSync(join(f.root, 'portals.yml'), 'title_filter:\n  positive: ["Platform | Backend"]\n');
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(readFileSync(f.pipeline, 'utf-8').includes(row), r.stdout);
+});
+
+test('entries that share a name keep a row any one of them accepts', (t) => {
+  const f = fixture(t);
+  const row = '- [ ] https://jobs.example.test/11 | Example Labs | Product Designer | Remote';
+  const reject = '- [ ] https://jobs.example.test/12 | Example Labs | Sales Manager | Remote';
+  writeFileSync(f.pipeline, `# Pipeline\n\n## Pending\n\n${row}\n${reject}\n\n## Processed\n\n`);
+  writeFileSync(join(f.root, 'portals.yml'), `tracked_companies:
+  - name: Example Labs
+    careers_url: https://careers.example.test/labs-a
+    title_filter:
+      positive: ["Engineer"]
+  - name: Example Labs
+    careers_url: https://careers.example.test/labs-b
+    title_filter:
+      positive: ["Designer"]
+`);
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const written = readFileSync(f.pipeline, 'utf-8');
+  assert.ok(written.includes(row), r.stdout);
+  assert.ok(!written.includes(reject), r.stdout);
+});
+
 test('a batch-completed row whose report is missing is still refiltered', (t) => {
   const f = fixture(t);
   const state = join(f.root, 'data', 'batch-state.tsv');
