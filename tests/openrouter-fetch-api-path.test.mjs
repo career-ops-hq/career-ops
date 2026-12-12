@@ -85,3 +85,47 @@ test('an inactive SmartRecruiters posting is rejected instead of read in the bro
   }, url);
   await rejectsClosed(url, { ...sr, ats: 'smartrecruiters' });
 });
+
+// CodeRabbit on #8956: the plain-fetch path flattened the page before the
+// liveness check, so a vendor name in one block and a denial word in the next
+// landed on the same line and a live posting read as a DataDome wall. The check
+// now sees the page with its line structure, and the text handed back is still
+// flattened.
+const PADDING = 'This page is protected by security software. If you are a visitor of this '
+  + 'website, please complete the verification below to continue. Your support ID is 12345678 '
+  + 'and the incident was logged automatically for the site owner to review later today.';
+const ADJACENT_LINES_HTML = `<html><body>
+<p>Our edge stack: DataDome</p>
+<p>Access Denied error investigation is part of the on-call rotation.</p>
+<p>${PADDING} ${PADDING}</p>
+<p>Apply for this job</p>
+</body></html>`;
+const WALL_HTML = `<html><body>
+<p>Access Denied. This page is protected by DataDome.</p>
+<p>${PADDING} ${PADDING}</p>
+</body></html>`;
+
+async function fetchedPage(html) {
+  const url = 'https://jobs.example.invalid/acme/1234';
+  const realFetch = globalThis.fetch;
+  const hadNoPlaywright = process.env.CAREER_OPS_NO_PLAYWRIGHT;
+  process.env.CAREER_OPS_NO_PLAYWRIGHT = '1';
+  globalThis.fetch = async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  try {
+    return await fetchJobPage(url, { fetchApi: async () => null });
+  } finally {
+    globalThis.fetch = realFetch;
+    if (hadNoPlaywright === undefined) delete process.env.CAREER_OPS_NO_PLAYWRIGHT;
+    else process.env.CAREER_OPS_NO_PLAYWRIGHT = hadNoPlaywright;
+  }
+}
+
+test('the plain-fetch path keeps the lines the liveness check needs', async () => {
+  const content = await fetchedPage(ADJACENT_LINES_HTML);
+  assert.match(content, /Access Denied error investigation is part of the on-call rotation\./);
+  assert.equal(content.includes('\n'), false, 'the returned text is flattened');
+});
+
+test('a DataDome wall whose denial is on the vendor line is still caught', async () => {
+  await assert.rejects(fetchedPage(WALL_HTML), /no job description \(bot_challenge/);
+});
