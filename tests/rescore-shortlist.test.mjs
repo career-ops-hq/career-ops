@@ -253,3 +253,13 @@ test('rescore and shortlist without features.json name the command that builds i
     }
   });
 });
+
+test('rescore --top reads both "--top N" and "--top=N"', () => {
+  withDataRoot((dataRoot) => {
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    const rows = (args) => JSON.parse(run(dataRoot, 'rescore.mjs', ['--json', ...args]).stdout).length;
+    assert.equal(rows([]), 2);
+    assert.equal(rows(['--top', '1']), 1);
+    assert.equal(rows(['--top=1']), 1);
+  });
+});
