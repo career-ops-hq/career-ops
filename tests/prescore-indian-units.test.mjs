@@ -1,0 +1,72 @@
+// India's lakh and crore pay notation in prescore.mjs -- the scanner's own
+// reading of a posting's stated pay, which the score and the report both use (#8967).
+// Run: node --test tests/prescore-indian-units.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { extractJdComp, profileFloor, scoreComp } from '../prescore.mjs';
+
+const bands = (text) => extractJdComp(text).annual.map((f) => [f.min, f.max, f.currency]);
+
+test('a range that repeats the currency on the upper bound is one band', () => {
+  assert.deepEqual(bands('Compensation: ₹18 - ₹24 LPA'), [[1800000, 2400000, 'INR']]);
+  assert.deepEqual(bands('Compensation: ₹18-24 LPA'), [[1800000, 2400000, 'INR']]);
+});
+
+test('crore, lakh, lac and Cr each carry their own multiplier', () => {
+  assert.deepEqual(bands('Compensation: ₹1.2 - 1.6 crore per annum'), [[12000000, 16000000, 'INR']]);
+  assert.deepEqual(bands('Compensation: ₹1.2 Cr - ₹1.6 Cr'), [[12000000, 16000000, 'INR']]);
+  assert.deepEqual(bands('Compensation: 18-24 lakhs per annum'), [[1800000, 2400000, 'INR']]);
+  assert.deepEqual(bands('Compensation: 12 Lacs'), [[1200000, 1200000, 'INR']]);
+});
+
+test('each bound keeps its own unit in a lakh-to-crore range', () => {
+  assert.deepEqual(bands('Compensation: ₹80 lakh - ₹1.2 crore'), [[8000000, 12000000, 'INR']]);
+});
+
+test('a floor written as a band is the bottom of that band', () => {
+  const floor = profileFloor({ compensation: { minimum: '18-24 LPA' } });
+  assert.deepEqual([floor.value, floor.currency], [1800000, 'INR']);
+  const scored = scoreComp(extractJdComp('Compensation: ₹18 - ₹22 LPA'), floor);
+  assert.equal(scored.unknown, false);
+  assert.ok(scored.score > 1, scored.evidence);
+});
+
+test('an annual lakh figure paid monthly stays annual', () => {
+  const comp = extractJdComp('Compensation: ₹18 - ₹24 LPA, paid monthly');
+  assert.deepEqual(comp.annual.map((f) => [f.min, f.max]), [[1800000, 2400000]]);
+  assert.equal(comp.nonAnnual, null);
+});
+
+test('the score compares a lakh band with a lakh floor', () => {
+  const floor = profileFloor({ compensation: { minimum: '20 LPA' } });
+  assert.deepEqual([floor.value, floor.currency], [2000000, 'INR']);
+  const above = scoreComp(extractJdComp('Compensation: ₹18 - ₹24 LPA'), floor);
+  assert.equal(above.unknown, false);
+  assert.ok(above.score > 1, above.evidence);
+  const below = scoreComp(extractJdComp('Compensation: ₹12 - ₹15 LPA'), floor);
+  assert.equal(below.unknown, false);
+  assert.equal(below.score, 1, below.evidence);
+});
+
+test('a crore floor reads as crores, not lakhs', () => {
+  assert.equal(profileFloor({ compensation: { minimum: '1.2 Cr' } }).value, 12000000);
+});
+
+test('a lakh figure on a monthly cadence is not annual pay', () => {
+  const comp = extractJdComp('Salary: ₹6 lakh per month');
+  assert.deepEqual(comp.annual, []);
+  assert.equal(comp.nonAnnual.raw, '₹6 lakh');
+  const floor = profileFloor({ compensation: { minimum: '20 LPA' } });
+  assert.equal(scoreComp(comp, floor).unknown, true);
+});
+
+test('a monthly lakh floor is unreadable, while annual lakh floors keep their value', () => {
+  const monthly = profileFloor({ compensation: { minimum: '6 lakh per month', currency: 'INR' } });
+  assert.equal(monthly.value, null);
+  assert.equal(monthly.raw, '6 lakh per month');
+  assert.equal(profileFloor({ compensation: { minimum: '6-8 lakh per month', currency: 'INR' } }).value, null);
+  assert.equal(profileFloor({ compensation: { minimum: '6 lakh', currency: 'INR' } }).value, 600000);
+  assert.equal(profileFloor({ compensation: { minimum: '18-24 LPA', currency: 'INR' } }).value, 1800000);
+});
