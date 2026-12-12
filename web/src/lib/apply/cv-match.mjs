@@ -195,6 +195,27 @@ export function standardReportNumber(filenameLower) {
 }
 
 /**
+ * Keep only the candidates that carry the folded slug, when any do.
+ *
+ * Call this on the candidates that are already ELIGIBLE — after the role, kind,
+ * report and containment filters. Preferring before filtering can keep only a
+ * file the filter then drops, and resolve nothing while a usable legacy-named
+ * file sits right there ("orsted-engineer-cover.pdf" hiding
+ * "rsted-analyst-cover.pdf"). Among eligible files the folded spelling still
+ * wins, which is the point of the rule.
+ *
+ * @param {(filenameLower: string, slug: string) => boolean} matcher
+ * @param {string[]} filenames - Eligible names, as written.
+ * @param {string} foldedSlug
+ * @returns {string[]}
+ */
+export function preferFoldedSlug(matcher, filenames, foldedSlug) {
+  if (!foldedSlug) return [];
+  const folded = filenames.filter((name) => matcher(name.toLowerCase(), foldedSlug));
+  return folded.length ? folded : filenames;
+}
+
+/**
  * The candidate files that belong to this company, folded slug first ACROSS ALL
  * of them.
  *

@@ -4,7 +4,7 @@ import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusFo
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
-import { hasToken, isStandardName, keysHeldByOtherCompanies, matchesTailoredCover, preferredCompanyMatches, sortNewestFirst, standardKind } from "./cv-match.mjs";
+import { hasToken, isStandardName, keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCover, preferFoldedSlug, sortNewestFirst, standardKind } from "./cv-match.mjs";
 
 /** The length generate-cover-letter.mjs truncates a role slug to when it builds
  *  a default output filename (`role.slice(0, 30)`). A role longer than this is
@@ -66,7 +66,6 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
     const listed = fs
       .readdirSync(dir)
       .filter((f) => f.toLowerCase().endsWith(".pdf"));
-    const lower = new Map(listed.map((f) => [f.toLowerCase(), f]));
     // When the row's own Report cell links its report, a standard name is
     // selected by that report number below, not by company: its company
     // segment is the report's slug, which can carry the role
@@ -75,15 +74,14 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
     // proof the report belongs to this row, so those names keep the company
     // filter.
     const byReport = (name) => linkedReport && isStandardName(name);
-    const companyCandidates = [...lower.keys()].filter((name) => !byReport(name));
-    // The folded slug is preferred across every candidate file, and the legacy
-    // slugs are only a fallback. A legacy slug that another tracker company
-    // answers to now is that company's ("caf" is CAF, not Café), so it is not
-    // tried.
+    // A legacy slug that another tracker company answers to now is that
+    // company's ("caf" is CAF, not Café), so it is not tried. The folded-slug
+    // preference is applied below, AFTER the role and report filters: preferring
+    // first can keep only a cover the role filter then drops, and resolve
+    // nothing while this row's legacy-named cover is right there.
     const otherKeys = keysHeldByOtherCompanies(readApplications().map((a) => a.company ?? ""), key.keys[0]);
-    const companyMatched = new Set(preferredCompanyMatches(matchesTailoredCover, companyCandidates, key.keys, { otherKeys }));
-    files = listed
-      .filter((f) => byReport(f.toLowerCase()) || companyMatched.has(f.toLowerCase()))
+    files = listed.filter((f) => byReport(f.toLowerCase())
+      || matchesCompanyKeys(matchesTailoredCover, f.toLowerCase(), key.keys, { otherKeys }))
       // sortNewestFirst drops directories and files that vanish under it, but
       // not a symlink PLACED in output/ that resolves elsewhere: that one stats
       // as a regular file. Same realpath guard /api/cv-pdf applies, here rather
@@ -110,6 +108,8 @@ export async function resolveTailoredCover(company?: string, applicationNumber?:
     });
   }
 
+  // Among the covers still eligible for THIS row, the folded spelling wins.
+  files = preferFoldedSlug(matchesTailoredCover, files, key.keys[0]);
   if (!files.length) return null;
   const sorted = sortNewestFirst(dir, files);
   if (!sorted.length) return null;

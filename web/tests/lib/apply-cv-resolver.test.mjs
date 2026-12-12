@@ -418,3 +418,37 @@ test('resolveTailoredCv: a legacy slug only claims a report this company actuall
     assert.equal(await resolveTailoredCv('Zoë'), join(outputDir, '025-zo-cv-jane-smith-2026-11-08.pdf'));
   });
 });
+
+test('resolveTailoredCv: the folded preference runs after the styled-file filter, not before it', async () => {
+  // The only folded-named CV is the ATS copy, which styledCvNames hides. Preferring
+  // the folded slug first would keep just that file, drop it, and resolve nothing
+  // while the usable legacy-named styled CV sits right there.
+  await withFixture([
+    ['cv-orsted-jane-doe.ats.pdf', 0],
+    ['cv-rsted-jane-doe.pdf', -60_000],
+  ], async (outputDir) => {
+    assert.equal(await resolveTailoredCv('Ørsted'), join(outputDir, 'cv-rsted-jane-doe.pdf'));
+  });
+});
+
+test('locateTailoredPdf: another report\'s folded file does not hide this report\'s legacy file', async () => {
+  await withFixture([
+    ['007-rsted-cv-jane-doe-2026-12-01.pdf', -60_000],
+    ['008-orsted-cv-jane-doe-2026-12-02.pdf', 0],
+  ], async (outputDir) => {
+    // Report 7 has no indexed CV. The folded file belongs to report 8, so it is
+    // filtered out; preferring it first would 404 while report 7's CV is on disk.
+    const result = await locateTailoredPdf({ n: '7', company: 'Ørsted', application: '', kind: 'cv' });
+    assert.deepEqual(result, { file: join(outputDir, '007-rsted-cv-jane-doe-2026-12-01.pdf') });
+  });
+});
+
+test('resolveTailoredCv keeps case-distinct filenames until the newest-first pick', async () => {
+  await withFixture([
+    ['CV-acme-corp-cv-jane-doe-2026-12-02.pdf', 0],
+    ['cv-acme-corp-cv-jane-doe-2026-12-01.pdf', -60_000],
+  ], async (outputDir) => {
+    // Both match on a case-sensitive filesystem; the newer one must win.
+    assert.equal(await resolveTailoredCv('Acme Corp'), join(outputDir, 'CV-acme-corp-cv-jane-doe-2026-12-02.pdf'));
+  });
+});

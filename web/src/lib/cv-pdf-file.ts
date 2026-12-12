@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { styledCvNames } from "@/lib/apply/ats-pdf.mjs";
 import { reportNumbersForCompany, resolveTailoredCv } from "@/lib/apply/cv";
-import { keysHeldByOtherCompanies, matchesTailoredCv, namesOtherReport, preferredCompanyMatches, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
+import { keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCv, namesOtherReport, preferFoldedSlug, sortNewestFirst } from "@/lib/apply/cv-match.mjs";
 import { careerOpsRoot, isRegularContainedFile, pdfPathStatusForReport, readApplications } from "@/lib/career-ops";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { TAILORED_CV_MISSING } from "@/lib/tailored-cv-ready.mjs";
@@ -54,19 +54,19 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
     const listed = fs
       .readdirSync(dir)
       .filter((f) => f.toLowerCase().endsWith(".pdf"));
-    const lower = new Map(listed.map((f) => [f.toLowerCase(), f]));
-    // The folded slug is preferred across every candidate file, and the legacy
-    // slugs are only a fallback. A legacy slug that another tracker company
-    // answers to now is that company's ("caf" is CAF, not Café), so it is not
-    // tried.
+    // Company eligibility first (folded slug or a legacy fallback; a legacy slug
+    // that another tracker company answers to now is that company's), then the
+    // other-report and containment filters, and only then the folded-slug
+    // preference: preferring first can keep only another report's folded file
+    // and 404 while this report's legacy-named CV is right there. Original
+    // names are kept, so case-distinct files both reach the newest-first pick.
     const apps = readApplications();
     const otherKeys = keysHeldByOtherCompanies(apps.map((a) => a.company ?? ""), keys[0]);
-    const matched = preferredCompanyMatches(matchesTailoredCv, [...lower.keys()], keys, {
+    const companyEligible = listed.filter((f) => matchesCompanyKeys(matchesTailoredCv, f.toLowerCase(), keys, {
       otherKeys,
       reportNumbers: reportNumbersForCompany(company, apps),
-    });
-    files = matched
-      .map((name) => lower.get(name) ?? name)
+    }));
+    const eligible = companyEligible
       // A report with no indexed CV must not be served another report's
       // numbered CV for the same company (report 81 was shown 080-acme-cv-...).
       .filter((f) => !namesOtherReport(f.toLowerCase(), n))
@@ -75,6 +75,7 @@ export async function locateTailoredPdf(query: CvPdfSelectors): Promise<LocatedC
       // one stats as a regular file and would be served. The realpath check is
       // the same one the indexed path above applies.
       .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
+    files = preferFoldedSlug(matchesTailoredCv, eligible, keys[0]);
   } catch {
     return { status: 404, message: TAILORED_CV_MISSING };
   }

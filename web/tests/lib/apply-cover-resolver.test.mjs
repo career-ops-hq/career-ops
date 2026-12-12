@@ -578,3 +578,16 @@ test("a numeric report fallback never lets another company's standard cover thro
     [{ n: '31', company: 'Acme', role: 'Engineer', reportCell: '—', reportFile: '031-other-engineer-2026-11-09.md' }]
   );
 });
+
+test('resolveTailoredCover: the role filter runs before the folded-slug preference', async () => {
+  await withFixture(
+    [['orsted-engineer-cover.pdf'], ['rsted-analyst-cover.pdf']],
+    async (outputDir) => {
+      // The folded-named cover is for another role. Preferring the folded slug
+      // before the role filter would keep only the Engineer cover, drop it, and
+      // return null while this row's Analyst cover is on disk.
+      assert.equal(await resolveTailoredCover(undefined, '41'), join(outputDir, 'rsted-analyst-cover.pdf'));
+    },
+    [{ n: '41', company: 'Ørsted', role: 'Analyst' }]
+  );
+});
