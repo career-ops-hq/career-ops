@@ -456,16 +456,20 @@ export function extractInterviewDate(text) {
 
 // "cancelled", "postponed", "called off", or "rescheduled". "rescheduled from
 // December 7" names the old date and keeps the one at the cue, unless a date
-// follows "to": "rescheduled from December 7 to December 16" moves the date
-// away, while "... to accommodate the panel" does not.
-const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\s+(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d))))\b/i;
+// follows "to", with or without a weekday: "rescheduled from December 7 to
+// (Wednesday,) December 16" moves the date away, while "... to accommodate the
+// panel" does not.
+const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d))))\b/i;
 const NOT_CALLED_OFF = /(?:\bnot|n't|\bnever)\s+(?:been\s+)?(?:cancell?ed|postponed|called\s+off|rescheduled)\b/gi;
 // A contrast can start a clause about another appointment: "We cancelled the
 // old appointment, but your interview on ... is confirmed."
 const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet)\b/gi;
-// A later clause is about another appointment only if it names one ("but the
-// old appointment was cancelled"); "but has been cancelled" is still this one.
-const OWN_SUBJECT = /^\W*\w+[\s,]+(?:the|that|this|our|your|their|an?|another|other)\b/i;
+// A later clause is about another appointment only if it has its own subject
+// ("but the old appointment was cancelled", "but we cancelled the old one") and
+// does not point back with "it". "but has been cancelled" and "but we
+// cancelled it" are still about this one.
+const OWN_SUBJECT = /^\W*\w+[\s,]+(?:the|that|this|our|your|their|an?|another|other|we|they|i|he|she)\b/i;
+const REFERS_BACK = /\b(?:it|this\s+one)\b/i;
 
 // Whether the clause holding the cue at `index` calls the interview off. The
 // whole clause is read, so "We cancelled your interview on ..." counts, and
@@ -479,7 +483,7 @@ function calledOff(body, index) {
   for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
     const at = sentenceStart + contrast.index;
     if (at < index) start = at;
-    else if (OWN_SUBJECT.test(text.slice(at, end))) { end = at; break; }
+    else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
   }
   return CALLED_OFF.test(text.slice(start, end).replace(NOT_CALLED_OFF, ''));
 }

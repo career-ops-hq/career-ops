@@ -756,6 +756,9 @@ eq('extractInterviewDate: a cancelled date is not read after a vague cue',
     ['does not apply a later clause\'s cancellation to this date', 'Your interview on December 16, 2026 is confirmed, but the old appointment was cancelled.', '2026-12-16'],
     ['keeps the date when "to" after "rescheduled from" is not a date', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026 to accommodate the panel).', '2026-12-16'],
     ['reads a cancellation in a later clause about the same interview', 'Your interview on December 7, 2026 was planned, but has been cancelled.', null],
+    ['rejects the old date when the new one has a weekday', 'Your interview on December 7, 2026 was rescheduled from December 7 to Wednesday, December 16.', null],
+    ['keeps the date when "we" cancelled another appointment', 'Your interview on December 16, 2026 is confirmed, but we cancelled the old appointment.', '2026-12-16'],
+    ['reads "but we cancelled it" as this interview', 'Your interview on December 7, 2026 was planned, but we cancelled it.', null],
   ]) {
     eq('extractInterviewDate: after a vague cue, ' + label, extractInterviewDate(vague + line), expected);
   }
