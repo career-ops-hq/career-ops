@@ -318,16 +318,17 @@ func locationNoisePart(part string) bool {
 
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
 func CanonicalizeLocation(raw string) string {
-	// A dash segment with nothing in it rejects the whole value, and the pass
-	// below would erase the evidence, so it is checked as written (#8831).
-	if hasEmptyDashSegment(raw) {
-		return ""
-	}
 	// One pass of whitespace normalization, so a non-breaking space around a
 	// dash or between words is the ASCII space the rules below look for. A
 	// value that skipped this stored "Remote, Tx - Usa" while the statistics
 	// label, canonicalized again, showed "Remote, TX - USA" (#8831).
 	loc := strings.Join(strings.Fields(raw), " ")
+	// A dash segment with nothing in it rejects the whole value. Checked as
+	// written, because the pass above erases the evidence, and again after it,
+	// because a non-breaking space only becomes a separator here (#8831).
+	if hasEmptyDashSegment(raw) || hasEmptyDashSegment(loc) {
+		return ""
+	}
 	if loc == "" || loc == "—" || loc == "-" || strings.EqualFold(loc, "n/a") {
 		return ""
 	}

@@ -146,6 +146,10 @@ func TestCanonicalizeLocation(t *testing.T) {
 		{raw: "Berlin, TX - - USA", expected: ""},
 		{raw: "Remote - ", expected: ""},
 		{raw: "Remote -", expected: ""},
+		// The same, with a non-breaking space, which only becomes a separator
+		// in the whitespace pass (#8831)
+		{raw: "Remote\u00a0-\u00a0", expected: ""},
+		{raw: "Boise\u00a0-\u00a0-\u00a0ID", expected: ""},
 		{raw: "Austin - TX - USA", expected: "Austin - TX - USA"},
 		{raw: "Boise - ID", expected: "Boise - ID"},
 		{raw: "Boise, ID", expected: "Boise, ID"},
