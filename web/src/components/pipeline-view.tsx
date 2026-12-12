@@ -11,6 +11,7 @@ import { CANONICAL_STATES, scoreNum, scoreTone } from "@/lib/format";
 import { StatusSelect } from "@/components/status-select";
 import { applicationKey, applySavedStatus, saveStatuses } from "@/lib/pipeline-status.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
+import { PipelineAddUrl } from "@/components/pipeline-add-url";
 import { cn } from "@/lib/cn";
 import { companyPresentation, companySearchText } from "@/lib/company-presentation.mjs";
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
@@ -1138,6 +1139,8 @@ export function PipelineView({
           ))}
         </div>
       )}
+
+      <PipelineAddUrl />
 
       {visibleTab !== "INBOX" && (
         <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
