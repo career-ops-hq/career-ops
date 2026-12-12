@@ -432,6 +432,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. Request-content handling is described at `https://airub.ru/privacy` (in Russian).
 >
+> AIGROW (`https://aigrow.gg/v1`) is another OpenAI-compatible endpoint: one prepaid key serves Claude, GPT, Gemini, Grok, Qwen and Kimi models, for example `claude-haiku-5.5` or `claude-sonnet-5.5`. `GET https://aigrow.gg/v1/models` lists the model ids with their prices and needs no key:
+> ```bash
+> OPENAI_BASE_URL=https://aigrow.gg/v1 \
+> OPENAI_MODEL=claude-haiku-5.5 \
+> OPENAI_API_KEY=your_aigrow_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How AIGROW handles request content is described at `https://aigrow.gg/privacy`.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
