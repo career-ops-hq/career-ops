@@ -18,7 +18,7 @@ Check, on demand, every posting career-ops is still holding: the open entries un
 
 ## Step 1 — Pending inbox entries
 
-1. Find the open entries in `{INBOX}`: lines under "Pending" that start with `- [ ] ` and hold an `http(s)` URL (`grep -n '^- \[ \] ' {INBOX}`; do not read the whole file, it keeps every processed URL). Skip every `local:` entry, even one that holds a link elsewhere on its line, and list it as "not checked (local entry)". List any other open entry with no `http(s)` URL as "not checked (no URL)". Neither kind is checked or moved.
+1. Find the open entries in `{INBOX}`: lines under "Pending" that start with `- [ ]` and a space or tab and hold an `http(s)` URL (`grep -nE '^- \[ \][[:space:]]' {INBOX}`; do not read the whole file, it keeps every processed URL). Skip every `local:` entry, even one that holds a link elsewhere on its line, and list it as "not checked (local entry)". List any other open entry with no `http(s)` URL as "not checked (no URL)". Neither kind is checked or moved.
 2. Leave LinkedIn URLs out. AGENTS.md → **LinkedIn JD loading guard (#4121)** gives each LinkedIn posting one bounded attempt in the per-URL loop of `pipeline`, and a bulk sweep must not spend it. List them as "not checked (LinkedIn)".
 3. Write the remaining URLs to a temp file, one per line, and run:
 
