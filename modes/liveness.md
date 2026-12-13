@@ -18,7 +18,7 @@ Check, on demand, every posting career-ops is still holding: the open entries un
 
 ## Step 1 — Pending inbox entries
 
-1. Find the open entries in `{INBOX}`: lines under "Pending" that start with `- [ ] ` and hold an `http(s)` URL (`grep -n '^- \[ \] ' {INBOX}`; do not read the whole file, it keeps every processed URL). Skip `local:` entries.
+1. Find the open entries in `{INBOX}`: lines under "Pending" that start with `- [ ] ` and hold an `http(s)` URL (`grep -n '^- \[ \] ' {INBOX}`; do not read the whole file, it keeps every processed URL). An open entry with no `http(s)` URL, `local:` entries included, is neither checked nor moved: list it as "not checked (no URL)".
 2. Leave LinkedIn URLs out. AGENTS.md → **LinkedIn JD loading guard (#4121)** gives each LinkedIn posting one bounded attempt in the per-URL loop of `pipeline`, and a bulk sweep must not spend it. List them as "not checked (LinkedIn)".
 3. Write the remaining URLs to a temp file, one per line, and run:
 
@@ -49,7 +49,7 @@ Show the plan in this order:
 1. **Inbox → Processed:** each pending entry whose verdict is `expired` (not `insufficient_content`), as `Company | Role | URL`.
 2. **Tracker → Discarded:** each `Evaluated` row the dry run planned, as the script printed it (`#num Company · Role`).
 3. **Closed after you applied (report only):** each row in a later state whose posting reads `expired`, including a row that shares its posting with an `Evaluated` row. Their status does not change. Point the user at `/career-ops followup` or `/career-ops outcome` if they want to act on one.
-4. **Left as they are:** `uncertain` and unreadable postings with their reason code, LinkedIn entries not checked, and tracker rows without a URL.
+4. **Left as they are:** `uncertain` and unreadable postings with their reason code, LinkedIn entries not checked, and inbox entries and tracker rows without a URL.
 5. **Counts:** active, expired, uncertain, for the inbox and the tracker.
 
 If nothing is planned in items 1 and 2, stop after the plan. Otherwise ask once: "Apply these changes?"
@@ -63,7 +63,7 @@ If nothing is planned in items 1 and 2, stop after the plan. Otherwise ask once:
    node set-status.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated --expect-row <hash>
    ```
 
-   with today's date, the note `check-liveness.mjs --discard-expired --apply` writes. Do not re-run the tracker sweep with `--apply`: it checks every `Evaluated` row again and would also discard a row that closed after the user saw the plan, which they never approved. `<hash>` is the row's `[expect-row …]` tag from Step 2. Under the tracker lock, `set-status.mjs` refuses the write when that row's status is no longer `Evaluated` or any other cell changed since Step 2, so a tracker edit cannot redirect the discard to a different posting. Report a refused row and leave it.
+   with today's date, the note `check-liveness.mjs --discard-expired --apply` writes. Do not re-run the tracker sweep with `--apply`: it checks every `Evaluated` row again and would also discard a row that closed after the user saw the plan, which they never approved. `<hash>` is the row's `[expect-row …]` tag from Step 2. Under the tracker lock, `set-status.mjs` refuses the write when that row's status is neither `Evaluated` nor already `Discarded`, or any other cell changed since Step 2, so a tracker edit cannot redirect the discard to a different posting. A row that something else already moved to `Discarded` keeps that status and can still gain the closing note. Report a refused row and leave it.
 3. Report what changed: entries moved, rows discarded, rows refused and why.
 
 ## Unattended runs

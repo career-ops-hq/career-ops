@@ -52,3 +52,18 @@ test('--skip-linkedin lists LinkedIn URLs as not checked and requests none of th
   assert.match(r.stdout, /Not checked \(LinkedIn\): 2/);
   assert.match(r.stdout, /Checking 0 URL\(s\)/);
 });
+
+test('an indented, reordered tracker header hashes the same row set-status.mjs reads', () => {
+  const indented = [
+    '  | # | Date | Role | Company | Score | Status | PDF | Report | Notes | URL |',
+    '|---|------|------|---------|-------|--------|-----|--------|-------|-----|',
+    `| 1 | 2026-11-01 | Platform Engineer | Acme | 4.1/5 | Evaluated | ❌ | — | | ${SHARED} |`,
+  ].join('\n');
+  const options = { allowTabs: true, allowIndentation: true };
+  const lines = indented.split('\n');
+  const row = parseTrackerRow(lines[2], resolveColumns(lines, options), options);
+  const [planned] = planExpiredDiscards(indented, [SHARED]);
+  assert.deepEqual([planned.company, planned.role], ['Acme', 'Platform Engineer']);
+  assert.equal(planned.rowIdentity, trackerRowIdentity(row));
+  assert.equal(trackerLivenessTargets(indented).targets[0].company, 'Acme');
+});

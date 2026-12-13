@@ -753,6 +753,10 @@ const isWebUrl = (url) => /^https?:\/\//i.test(url);
 const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
   : reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, isWebUrl));
 
+// Read rows as set-status.mjs does, so an --expect-row hash planned here matches
+// the row it re-reads under the lock.
+const TRACKER_PARSE = { allowTabs: true, allowIndentation: true };
+
 /**
  * Which tracker rows a liveness sweep checks, and at which posting URL: the
  * row's own URL cell, else the **URL:** of its report.
@@ -768,12 +772,12 @@ const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
 export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const lines = String(trackerText ?? '').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, TRACKER_PARSE);
   const targets = [];
   const noUrl = [];
   const rowsByUrl = new Map();
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, TRACKER_PARSE);
     if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
@@ -848,10 +852,10 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   const expired = new Set([...expiredUrls].filter(Boolean));
   if (expired.size === 0 || wanted.size === 0) return [];
   const lines = String(trackerText ?? '').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, TRACKER_PARSE);
   const rows = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, TRACKER_PARSE);
     if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
