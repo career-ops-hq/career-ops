@@ -62,11 +62,14 @@ function runScript(dir, script, args = [], env = {}) {
 }
 
 /**
- * A spawned writer that stamps the current date or minute, with the stamp
- * masked: the LF and CRLF runs can straddle a minute or midnight. The mask
- * leaves line endings alone.
+ * A spawned writer that stamps the current date or minute. The LF and CRLF
+ * runs can straddle a minute or midnight, so the stamp it adds is masked. A
+ * date already in the input is left as it is, so a writer that changes nothing,
+ * or rewrites an existing date, still fails the row. Fixture dates sit in 2001
+ * so today's stamp is never one of them. The mask leaves line endings alone.
  */
-const undated = (edit) => async (t, text) => (await edit(t, text)).replace(/\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?/g, 'YYYY-MM-DD');
+const undated = (edit) => async (t, text) => (await edit(t, text))
+  .replace(/(\d{4}-\d{2}-\d{2})(?: \d{2}:\d{2})?/g, (stamp, date) => (text.includes(date) ? stamp : 'STAMP'));
 
 /**
  * A writer that edits the file at `rel` inside a sandbox. `extra` files are
@@ -121,13 +124,13 @@ const WRITERS = [
   ['add-entry: an article-digest.md entry', async (_t, text) => applyAdd({ articleDigest: { dedupKey: 'NewOne', entry: '## NewOne -- x\n\nhello' } }, { articleText: text }).articleDigest, DIGEST],
   ['add-entry: an article-digest.md update bullet', async (_t, text) => applyAdd({ articleDigestUpdate: { dedupKey: 'Old', bullet: '- Update 2026-12-02: more' } }, { articleText: text }).articleDigest, DIGEST],
   ['agent-inbox: add', undated(fileWriter('data/agent-inbox.md', (dir) => runScript(dir, 'agent-inbox.mjs', ['add', 'third']))),
-    lines('# Agent Inbox', '', '- [ ] 2026-01-01 — first', '- [ ] 2026-01-02 — second', '')],
+    lines('# Agent Inbox', '', '- [ ] 2001-01-01 — first', '- [ ] 2001-01-02 — second', '')],
   ['agent-inbox: resolve puts the result before the line break', undated(fileWriter('data/agent-inbox.md', (dir) => runScript(dir, 'agent-inbox.mjs', ['resolve', '1', '--result', 'done it']))),
-    lines('# Agent Inbox', '', '- [ ] 2026-01-01 — first', '- [ ] 2026-01-02 — second', '')],
+    lines('# Agent Inbox', '', '- [ ] 2001-01-01 — first', '- [ ] 2001-01-02 — second', '')],
   ['application-answers: replaces an existing section', async (_t, text) => upsertApplicationAnswersSection(text, ANSWERS), REPORT],
   ['application-answers: appends a missing section', async (_t, text) => upsertApplicationAnswersSection(text, ANSWERS), lines('# Report', '', 'foo', '')],
   ['assessment-log: add', undated(fileWriter('data/assessments.tsv', (dir) => runScript(dir, 'assessment-log.mjs', ['add', '--company', 'ExampleCorp', '--platform', 'portal', '--subject', 'Demo']))),
-    '2026-07-01\tFakeCo\t-\teSkill\tExcel\t70\t90\t\n'],
+    '2001-07-01\tFakeCo\t-\teSkill\tExcel\t70\t90\t\n'],
   ['capture-jd: a row into an existing Pending section', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), PIPELINE],
   ['capture-jd: a row under an empty Pending heading', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), lines('# Pipeline', '', '## Pending', '')],
   ['capture-jd: a created Pending section', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), lines('# Pipeline', '', '## Processed', '')],
