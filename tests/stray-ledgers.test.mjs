@@ -70,7 +70,7 @@ test('a tracker reached through a symlinked data/ does not report its own ledger
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'stray-ledgers-')));
   try {
     mkdirSync(join(root, 'real-data'));
-    symlinkSync(join(root, 'real-data'), join(root, 'data'), 'dir');
+    symlinkSync(join(root, 'real-data'), join(root, 'data'), 'junction');
     writeFileSync(join(root, 'real-data', 'applications.md'), TRACKER);
     writeFileSync(join(root, 'real-data', 'follow-ups.md'), '- next #1 2026-10-20 (set 2026-10-13)\n');
     writeFileSync(join(root, 'real-data', 'contacts.tsv'), 'name\tapp\nAda\t1\n');
