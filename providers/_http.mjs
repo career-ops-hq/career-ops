@@ -849,6 +849,11 @@ const CAUSE_CODES = [
  * @param {any} err
  * @returns {string}
  */
+// "lever: unexpected response for acme — expected an array", "epam: unexpected
+// search response", "homerun: malformed feed": the provider read the body and
+// it was not what the API returns. Not "unexpected port", which is a URL check.
+const SHAPE_ERROR_RE = /^[\w.-]+: (?:unexpected (?:[\w-]+ )?(?:response|payload|page)\b|malformed (?:feed|response|payload)\b)/i;
+
 export function failureCause(err) {
   const status = err?.status;
   if (status === 429 || err?.rateLimited === true) return 'rate-limited';
@@ -868,6 +873,11 @@ export function failureCause(err) {
     if (e.name === 'AbortError') return 'aborted';
     if (e.name === 'SyntaxError') return 'parse';
   }
+  // Providers report a body of the wrong shape with a plain Error worded
+  // "unexpected … response" or "malformed feed" (ADDING_A_PROVIDER.md,
+  // "Defensive parsing"). Checked before the abort/timeout wording below, so a
+  // board name inside the message cannot change the label.
+  if (SHAPE_ERROR_RE.test(String(err?.message || ''))) return 'parse';
   if (/\babort/i.test(String(err?.message || ''))) return 'aborted';
   if (/\btimed? ?out\b/i.test(String(err?.message || ''))) return 'timeout';
   return 'other';

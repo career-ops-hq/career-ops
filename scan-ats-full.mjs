@@ -3124,7 +3124,10 @@ async function main() {
   const causeSummary = formatCauseCounts({ ...unreachableByCause, 'http-404': (unreachableByCause['http-404'] || 0) - totalRetiringBoards });
   if (causeSummary) log(`  by cause:         ${causeSummary}`);
   if (totalRetiringBoards) log(`Retiring boards:    ${totalRetiringBoards} (answered 404; skipped after ${DEAD_BOARD_MISSES} misses in a row)`);
-  if (totalErrors && !opts.dryRun) log(`  each board, with its cause: ${path.relative(process.cwd(), UNREACHABLE_BOARDS_PATH) || UNREACHABLE_BOARDS_PATH}`);
+  // The report holds directory-scan failures only; a seed pass (--seeds yc)
+  // counts its failures in the headline but records none, so it gets no pointer.
+  const reportedFailures = Object.values(unreachableByCause).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
+  if (reportedFailures && !opts.dryRun) log(`  each board, with its cause (directory scans): ${path.relative(process.cwd(), UNREACHABLE_BOARDS_PATH) || UNREACHABLE_BOARDS_PATH}`);
   if (checkpoint) {
     log(`This run:           ${Math.max(0, totalCompaniesScanned - runStart.companiesScanned)} companies scanned, ${Math.max(0, totalErrors - runStart.errors)} boards failed (totals above include the resumed checkpoint)`);
   }
