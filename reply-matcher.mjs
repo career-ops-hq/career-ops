@@ -718,14 +718,17 @@ export function matchCandidates(candidates, apps, followups = []) {
   return results;
 }
 
-// The word before a period that does not end a sentence: "U.S.", "e.g.", "Inc.".
+// The word before a period that may not end a sentence: "U.S.", "e.g.", "Inc.".
+// A title always comes before a name, so its period never ends one.
 const ABBREVIATION = /(?:\b[a-z]\.[a-z]|\b(?:mr|mrs|ms|dr|jr|sr|inc|ltd|co|corp|etc|vs|approx))$/i;
+const TITLE = /\b(?:mr|mrs|ms|dr)$/i;
 
 /**
  * Split text into sentences in one pass. A sentence ends at a semicolon, a
- * blank line, or a run of . ! ? followed by whitespace or the end of the text,
- * unless the period closes an abbreviation. A single line break is a wrapped
- * line inside one sentence.
+ * blank line, or a run of . ! ? followed by whitespace or the end of the text.
+ * A period after an abbreviation ends one only before a capital letter ("Acme
+ * Inc. Our team", not "per U.S. policy"), and never after a title. A single
+ * line break is a wrapped line inside one sentence.
  */
 export function splitSentences(text) {
   const sentences = [];
@@ -748,7 +751,11 @@ export function splitSentences(text) {
       let j = i + 1;
       while (j < text.length && (text[j] === '.' || text[j] === '!' || text[j] === '?')) j++;
       const followedByBreak = j === text.length || /\s/.test(text[j]);
-      const abbreviation = ch === '.' && j === i + 1 && ABBREVIATION.test(text.slice(Math.max(0, i - 8), i));
+      const before = text.slice(Math.max(0, i - 8), i);
+      let next = j;
+      while (next < text.length && /\s/.test(text[next])) next++;
+      const abbreviation = ch === '.' && j === i + 1 && ABBREVIATION.test(before)
+        && (TITLE.test(before) || !/\p{Lu}/u.test(text[next] ?? ''));
       if (followedByBreak && !abbreviation) {
         sentences.push(text.slice(start, i));
         start = j;

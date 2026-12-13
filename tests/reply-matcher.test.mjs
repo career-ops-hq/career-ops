@@ -933,6 +933,7 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'We are pleased to offer you the role. Unfortunately our HR system is not working today.',
     'Please return your signed offer letter no later than Friday.',
     'Your offer letter is attached. no action is required until Monday.',
+    'We are pleased to offer you the role at Acme Inc. Our HR system is not working today.',
   ]) {
     const offer = classifyReply({ from: 'careers@acme.com', subject: 'Your offer letter', body_snippet: body });
     assert.equal(offer.type, 'Offer', body);
@@ -973,6 +974,8 @@ test('splitSentences keeps abbreviations and wrapped lines, and runs in linear t
     ['Your offer letter is attached', ' no action is needed', '']);
   assert.deepEqual(splitSentences('Not able to, per U.S. policy, e.g. now, send an offer letter'),
     ['Not able to, per U.S. policy, e.g. now, send an offer letter']);
+  assert.deepEqual(splitSentences('Join Acme Inc. Our team meets Dr. Smith today.'),
+    ['Join Acme Inc', ' Our team meets Dr. Smith today', '']);
   assert.deepEqual(splitSentences('We will not,\nbe sending it.\n\nThanks; bye'),
     ['We will not,\nbe sending it', '', 'Thanks', ' bye']);
 
