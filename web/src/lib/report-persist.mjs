@@ -342,18 +342,20 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // A direct URL evaluation may have no inbox entry. Failure here must not
   // turn a saved evaluation into a failed one; readInbox also reconciles
   // against the tracker, so an old checkbox cannot resurrect the posting.
-  const pipelinePath = resolvePipelinePath(root);
   const inboxTarget = postingUrl || jdReference;
-  if (inboxTarget && fs.existsSync(pipelinePath)) {
+  if (inboxTarget) {
     try {
+      // Resolved inside the try: an unresolvable inbox is a warning too.
+      const pipelinePath = resolvePipelinePath(root);
+      if (!fs.existsSync(pipelinePath)) throw Object.assign(new Error("no inbox"), { skip: true });
       const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
         lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
       });
       if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {
         warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
       }
-    } catch {
-      warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
+    } catch (error) {
+      if (!error?.skip) warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
     }
   }
   return { ok: true, num, reportFile, warnings };

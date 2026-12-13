@@ -905,7 +905,7 @@ const stray = strayLedgers(CAREER_OPS);
 for (const { name, stray: file, resolved } of stray) {
   warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
     `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
-    + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : 'leave it'));
+    + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : `move it out of ${dirname(file)} (dedup-tracker holds contact moves until then)`));
 }
 if (stray.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
 
