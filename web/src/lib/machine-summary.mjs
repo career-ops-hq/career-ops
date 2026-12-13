@@ -1,4 +1,4 @@
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 import { machineSummarySection } from "./machine-summary-section.mjs";
 
 /**
@@ -42,7 +42,7 @@ export function readMachineSummary(report) {
   if (!fence) return null;
   let raw;
   try {
-    raw = yaml.load(fence);
+    raw = loadYaml(fence);
   } catch {
     return null;
   }
