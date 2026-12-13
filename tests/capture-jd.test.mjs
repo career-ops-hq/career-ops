@@ -179,6 +179,15 @@ test('a localized Pending heading is used as-is', async () => {
   assert.match(text, /## Pendientes\n\n- \[ \] https:\/\/a\.test\/10 \| A \| B\n\n## Procesadas/);
 });
 
+test('urlAlreadyPresent keeps a ~~ inside the URL of an expired row', () => {
+  const piped = '- [x] ~~https://example.com/jobs/a~~b | Acme | Engineer~~ — posting expired (liveness sweep)\n';
+  assert.equal(urlAlreadyPresent(piped, 'https://example.com/jobs/a~~b'), true);
+  assert.equal(urlAlreadyPresent(piped, 'https://example.com/jobs/a'), false);
+  const urlOnly = '- [x] ~~https://example.com/jobs/a~~b~~ — posting expired (liveness sweep)\n';
+  assert.equal(urlAlreadyPresent(urlOnly, 'https://example.com/jobs/a~~b'), true);
+  assert.equal(urlAlreadyPresent(urlOnly, 'https://example.com/jobs/a'), false);
+});
+
 test('urlAlreadyPresent ignores Processed rows mismatch and matches exact cells', () => {
   const text = '- [x] https://a.test/1 | A\n- [ ] https://a.test/2 | B\n';
   assert.equal(urlAlreadyPresent(text, 'https://a.test/1'), true);
