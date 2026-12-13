@@ -175,7 +175,8 @@ export function scoreRow(row, WEIGHTS = loadWeights(), rules = loadRules()) {
   score += ctDelta;
   if (ctDelta !== 0) reasons.push(`${companyType} ${fmt(ctDelta)}`);
 
-  if (rules.preferred_employer.test(row.company || '')) {
+  const preferredEmployer = rules.preferred_employer.test(row.company || '');
+  if (preferredEmployer) {
     score += WEIGHTS.preferred_employer;
     reasons.push(`preferred employer ${fmt(WEIGHTS.preferred_employer)}`);
   }
@@ -200,6 +201,8 @@ export function scoreRow(row, WEIGHTS = loadWeights(), rules = loadRules()) {
 
   return {
     ...row,
+    company_type: companyType,
+    preferred_employer: preferredEmployer,
     new_score,
     decision: new_score >= WEIGHTS.apply_bar ? 'PURSUE' : 'SKIP',
     delta: row.existing_score != null ? +(new_score - row.existing_score).toFixed(1) : null,
