@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Blocks, CheckCircle2, Key, Power } from "lucide-react";
 
 type Plugin = {
@@ -18,22 +18,30 @@ export default function PluginsPage() {
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latestFetchId = useRef(0);
 
   const fetchPlugins = async () => {
+    const requestId = ++latestFetchId.current;
+    const isLatest = () => requestId === latestFetchId.current;
     setLoading(true);
     setError(null);
     try {
       const res = await fetch("/api/plugins");
       const data = await res.json().catch(() => ({}));
+      if (!isLatest()) return;
       if (!res.ok) {
         setError(typeof data.error === "string" ? data.error : `Failed to load plugins (${res.status})`);
         return;
       }
       setPlugins(Array.isArray(data.plugins) ? data.plugins : []);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load plugins");
+      if (isLatest()) {
+        setError(err instanceof Error ? err.message : "Failed to load plugins");
+      }
     } finally {
-      setLoading(false);
+      if (isLatest()) {
+        setLoading(false);
+      }
     }
   };
 
