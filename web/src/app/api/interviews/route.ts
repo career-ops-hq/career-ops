@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, readApplications, withAppliedDates } from "@/lib/career-ops";
-import { companySlug } from "@/lib/company-slug.mjs";
 import { resolveUserFileWriteTarget, atomicWrite } from "@/lib/core/safe-write";
+import {
+  formatDebriefSection,
+  nextDebriefRoundNumber,
+  parseDebriefConfidence,
+  resolveDebriefFileName,
+} from "@/lib/interview-prep.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -88,8 +93,10 @@ export async function GET() {
     const storyBankPath = path.join(prepDir, "story-bank.md");
     try {
       storyBank = fs.readFileSync(storyBankPath, "utf8");
-    } catch {
-      // absent or unreadable — surface empty preview
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
     }
 
     let prepFiles: string[] = [];
@@ -98,8 +105,10 @@ export async function GET() {
         .readdirSync(prepDir)
         .filter((f) => f.endsWith(".md") && f !== "story-bank.md")
         .sort();
-    } catch {
-      // absent directory — return empty list
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
     }
 
     const latencyAlerts = interviews
@@ -159,34 +168,40 @@ export async function POST(req: Request) {
     const rawDate = typeof body.date === "string" ? body.date.trim() : "";
     const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : new Date().toISOString().slice(0, 10);
 
-    const rawConfidence = typeof body.confidence === "number" ? body.confidence : Number(body.confidence ?? 3);
-    const confidence = Number.isFinite(rawConfidence)
-      ? Math.min(5, Math.max(1, Math.round(rawConfidence)))
-      : 3;
+    const parsedConfidence = parseDebriefConfidence(body.confidence);
+    if (!parsedConfidence.ok) {
+      return Response.json({ error: parsedConfidence.error }, { status: 400 });
+    }
+    const confidence = parsedConfidence.value;
 
-    const slug = companySlug(company)?.slug ?? "interview";
-    const fileName = `${slug}-debrief.md`;
+    const fileName = resolveDebriefFileName(company, role);
+    if (!fileName) {
+      return Response.json({ error: "Company name must include letters or digits" }, { status: 400 });
+    }
 
     try {
       const root = careerOpsRoot();
       const targetPath = resolveUserFileWriteTarget(path.join(root, "interview-prep", fileName));
 
-      let current = `# Interview Debrief: ${company}\n`;
+      let current = `# Interview Prep & Debrief: ${company}${role ? ` — ${role}` : ""}\n`;
       if (fs.existsSync(targetPath)) {
         current = fs.readFileSync(targetPath, "utf8");
       }
 
-      const entry =
-        `\n### Debrief: ${round || "Interview"} (${date})\n` +
-        `- **Role:** ${role || "N/A"}\n` +
-        `- **Confidence:** ${confidence}/5\n` +
-        `- **Questions Asked:**\n` +
-        (question ? `  - ${question}\n` : "  - N/A\n") +
-        `- **My Response Summary:** ${answer || "N/A"}\n` +
-        `- **Notes & Next Steps:** ${notes || "None"}\n`;
+      const roundNumber = nextDebriefRoundNumber(current, round);
+      const entry = formatDebriefSection({
+        roundNumber,
+        date,
+        role,
+        roundType: round || "Interview",
+        confidence,
+        question,
+        answer,
+        notes,
+      });
 
       atomicWrite(targetPath, current + entry);
-      return Response.json({ success: true, file: fileName });
+      return Response.json({ success: true, file: fileName, roundNumber });
     } catch (err) {
       console.error("POST /api/interviews debrief write failed", err);
       return Response.json({ error: "Failed to save interview debrief" }, { status: 500 });

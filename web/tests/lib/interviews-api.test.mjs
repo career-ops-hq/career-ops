@@ -42,7 +42,8 @@ function postJson(payload) {
   );
 }
 
-test("GET /api/interviews filters active rounds, reads prep files, and flags >30d latency", async () => {
+test("GET /api/interviews filters active rounds, reads prep files, and flags >30d latency", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-04T12:00:00Z"));
   await withTempRoot(async (root) => {
     const tracker = `# Applications Tracker
 
@@ -83,12 +84,15 @@ test("POST /api/interviews rejects malformed bodies and missing required fields"
     const noCompany = await postJson({ action: "debrief", company: "   " });
     assert.equal(noCompany.status, 400);
 
+    const badConfidence = await postJson({ action: "debrief", company: "Acme", confidence: { toString: 0 } });
+    assert.equal(badConfidence.status, 400);
+
     const noAnswer = await postJson({ action: "practice-feedback", answer: "   " });
     assert.equal(noAnswer.status, 400);
   });
 });
 
-test("POST /api/interviews debrief writes sanitized markdown inside interview-prep", async () => {
+test("POST /api/interviews debrief writes Round N format under {company-slug}-{role-slug}.md and keeps non-Latin companies distinct", async () => {
   await withTempRoot(async (root) => {
     const res = await postJson({
       action: "debrief",
@@ -104,15 +108,37 @@ test("POST /api/interviews debrief writes sanitized markdown inside interview-pr
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.success, true);
-    assert.equal(data.file, "acme-cafe-debrief.md");
+    assert.equal(data.file, "acme-cafe-staff-engineer.md");
+    assert.equal(data.roundNumber, 1);
+
+    const res2 = await postJson({
+      action: "debrief",
+      company: "../Acme / Café",
+      role: "Staff Engineer",
+      round: "Behavioral",
+      question: "Tell me about a conflict.",
+      answer: "Aligned on SLAs.",
+      confidence: 4,
+      date: "2026-12-03",
+    });
+    assert.equal(res2.status, 200);
+    const data2 = await res2.json();
+    assert.equal(data2.file, data.file);
+    assert.equal(data2.roundNumber, 2);
 
     const savedPath = path.join(root, "interview-prep", data.file);
     assert.equal(existsSync(savedPath), true);
     const text = readFileSync(savedPath, "utf8");
-    assert.match(text, /# Interview Debrief: \.\.\/Acme \/ Café/);
-    assert.match(text, /### Debrief: System Design \(2026-12-01\)/);
+    assert.match(text, /# Interview Prep & Debrief: \.\.\/Acme \/ Café — Staff Engineer/);
+    assert.match(text, /## Round 1 Debrief — 2026-12-01/);
+    assert.match(text, /## Round 2 Debrief — 2026-12-03/);
     assert.match(text, /\*\*Confidence:\*\* 5\/5/);
     assert.match(text, /Review replication lag trade-offs\./);
+
+    const tokyo = await (await postJson({ action: "debrief", company: "東京", role: "Engineer", date: "2026-12-04" })).json();
+    const osaka = await (await postJson({ action: "debrief", company: "大阪", role: "Engineer", date: "2026-12-04" })).json();
+    assert.notEqual(tokyo.file, osaka.file);
+    assert.notEqual(tokyo.file, "interview-debrief.md");
   });
 });
 

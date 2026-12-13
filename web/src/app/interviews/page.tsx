@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { studyPlanDayTopic } from "@/lib/interview-prep.mjs";
 import {
   CalendarCheck2,
   BookOpen,
@@ -56,6 +57,7 @@ export default function InterviewCenterPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Practice state
+  const practiceRevRef = useRef(0);
   const [promptIdx, setPromptIdx] = useState(0);
   const [practiceQuestion, setPracticeQuestion] = useState(PRACTICE_PROMPTS[0]);
   const [practiceAnswer, setPracticeAnswer] = useState("");
@@ -64,16 +66,54 @@ export default function InterviewCenterPage() {
   const [submittingPractice, setSubmittingPractice] = useState(false);
 
   // Debrief state
+  type DebriefDraft = { round: string; question: string; answer: string; confidence: number; notes: string };
+  const EMPTY_DEBRIEF_DRAFT: DebriefDraft = {
+    round: "Technical Screen",
+    question: "",
+    answer: "",
+    confidence: 4,
+    notes: "",
+  };
+  const debriefDraftsRef = useRef<Record<string, DebriefDraft>>({});
+  const selectedDebriefKeyRef = useRef<string>("");
   const [debriefCompany, setDebriefCompany] = useState("");
   const [debriefRole, setDebriefRole] = useState("");
-  const [debriefRound, setDebriefRound] = useState("Technical Screen");
-  const [debriefQuestion, setDebriefQuestion] = useState("");
-  const [debriefAnswer, setDebriefAnswer] = useState("");
-  const [debriefConfidence, setDebriefConfidence] = useState(4);
-  const [debriefNotes, setDebriefNotes] = useState("");
+  const [debriefRound, setDebriefRound] = useState(EMPTY_DEBRIEF_DRAFT.round);
+  const [debriefQuestion, setDebriefQuestion] = useState(EMPTY_DEBRIEF_DRAFT.question);
+  const [debriefAnswer, setDebriefAnswer] = useState(EMPTY_DEBRIEF_DRAFT.answer);
+  const [debriefConfidence, setDebriefConfidence] = useState(EMPTY_DEBRIEF_DRAFT.confidence);
+  const [debriefNotes, setDebriefNotes] = useState(EMPTY_DEBRIEF_DRAFT.notes);
   const [debriefSaved, setDebriefSaved] = useState<string | null>(null);
   const [debriefSubmitting, setDebriefSubmitting] = useState(false);
   const [debriefError, setDebriefError] = useState<string | null>(null);
+
+  const selectDebriefApplication = (company: string, role: string) => {
+    const nextKey = `${company.trim()}::${role.trim()}`;
+    const prevKey = selectedDebriefKeyRef.current;
+    if (prevKey && prevKey !== nextKey) {
+      debriefDraftsRef.current[prevKey] = {
+        round: debriefRound,
+        question: debriefQuestion,
+        answer: debriefAnswer,
+        confidence: debriefConfidence,
+        notes: debriefNotes,
+      };
+    }
+    if (prevKey !== nextKey) {
+      const nextDraft = debriefDraftsRef.current[nextKey] ?? EMPTY_DEBRIEF_DRAFT;
+      setDebriefRound(nextDraft.round);
+      setDebriefQuestion(nextDraft.question);
+      setDebriefAnswer(nextDraft.answer);
+      setDebriefConfidence(nextDraft.confidence);
+      setDebriefNotes(nextDraft.notes);
+      setDebriefSaved(null);
+      setDebriefError(null);
+      selectedDebriefKeyRef.current = nextKey;
+    }
+    setDebriefCompany(company);
+    setDebriefRole(role);
+    setActiveTab("debrief");
+  };
 
   // Prep Plan state
   const [planDays, setPlanDays] = useState(5);
@@ -96,6 +136,9 @@ export default function InterviewCenterPage() {
       setPrepFiles(Array.isArray(data.prepFiles) ? data.prepFiles : []);
       setLatencyAlerts(Array.isArray(data.latencyAlerts) ? data.latencyAlerts : []);
       if (list[0]?.company) {
+        if (!selectedDebriefKeyRef.current) {
+          selectedDebriefKeyRef.current = `${list[0].company.trim()}::${(list[0].role || "").trim()}`;
+        }
         setDebriefCompany((prev) => prev || list[0].company);
         setDebriefRole((prev) => prev || list[0].role || "");
         setPlanCompany((prev) => prev || list[0].company);
@@ -114,6 +157,7 @@ export default function InterviewCenterPage() {
   const handlePracticeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!practiceAnswer.trim()) return;
+    const rev = practiceRevRef.current;
     setSubmittingPractice(true);
     setPracticeError(null);
     try {
@@ -127,12 +171,14 @@ export default function InterviewCenterPage() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (rev !== practiceRevRef.current) return;
       if (!res.ok) {
         setPracticeError(typeof data.error === "string" ? data.error : "Failed to analyze practice answer");
         return;
       }
       setPracticeFeedback(data.feedback || null);
     } catch (err: unknown) {
+      if (rev !== practiceRevRef.current) return;
       setPracticeError(err instanceof Error ? err.message : "Failed to analyze practice answer");
     } finally {
       setSubmittingPractice(false);
@@ -263,11 +309,7 @@ export default function InterviewCenterPage() {
                     </Link>
                     <button
                       type="button"
-                      onClick={() => {
-                        setDebriefCompany(item.company);
-                        setDebriefRole(item.role);
-                        setActiveTab("debrief");
-                      }}
+                      onClick={() => selectDebriefApplication(item.company, item.role)}
                       className="text-brand-text hover:underline font-medium"
                     >
                       Log Debrief →
@@ -367,15 +409,7 @@ export default function InterviewCenterPage() {
                   </div>
                   <div className="flex-1 space-y-1">
                     <div className="font-semibold text-foreground">
-                      {i === 0
-                        ? "Deep Dive: System Architecture & Core Requirements"
-                        : i === 1
-                        ? "STAR+R Stories Alignment (Scale, Conflict, Delivery)"
-                        : i === 2
-                        ? "Live Coding & API Design Practice"
-                        : i === planDays - 1
-                        ? "Final Mock Run, Questions for Interviewers, Rest"
-                        : "Technical Deep-dive & Edge Case Exploration"}
+                      {studyPlanDayTopic(i, planDays)}
                     </div>
                     <div className="text-faint">
                       Allocated time: {planHoursPerDay} hours ({planHoursPerDay * 60} minutes)
@@ -396,14 +430,16 @@ export default function InterviewCenterPage() {
               <span className="text-xs font-bold uppercase tracking-wider text-brand-text">Practice Prompt</span>
               <button
                 type="button"
+                disabled={submittingPractice}
                 onClick={() => {
+                  practiceRevRef.current += 1;
                   const next = (promptIdx + 1) % PRACTICE_PROMPTS.length;
                   setPromptIdx(next);
                   setPracticeQuestion(PRACTICE_PROMPTS[next]);
                   setPracticeFeedback(null);
                   setPracticeError(null);
                 }}
-                className="text-xs text-brand-text hover:underline font-medium"
+                className="text-xs text-brand-text hover:underline font-medium disabled:opacity-50"
               >
                 Next Question ↻
               </button>
