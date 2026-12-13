@@ -20,7 +20,7 @@ test('process_offer registers every prompt and JD file it writes', () => {
   assert.ok(body, 'process_offer() missing');
   assert.match(body, /track_offer_file "\$jd_file"/);
   assert.match(body, /track_offer_file "\$resolved_prompt"/);
-  assert.match(body, /track_offer_file "\$grok_task"/);
+  assert.match(body, /track_offer_file "\$task_file"/);
 });
 
 test('SIGTERM during a worker removes the registered files', { skip: (!bash && 'bash is required') || (process.platform === 'win32' && 'signals are not reliable on win32') }, async () => {

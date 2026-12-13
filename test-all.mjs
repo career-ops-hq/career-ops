@@ -14999,14 +14999,13 @@ try {
 console.log('\n15. Batch runner MCP isolation');
 
 try {
-  const batchRunner = readFileSync(join(ROOT, 'batch', 'batch-runner.sh'), 'utf-8');
   // Workers must be spawned with --strict-mcp-config so they don't inherit the
   // parent session's MCP servers (e.g. Playwright) and deadlock fighting over a
-  // single browser when --parallel > 1 (issue #506).
-  const claudeArgsLine = batchRunner
-    .split('\n')
-    .find(l => l.includes('claude_args=('));
-  if (claudeArgsLine && claudeArgsLine.includes('--strict-mcp-config')) {
+  // single browser when --parallel > 1 (issue #506). batch-runner.sh takes the
+  // argv from lib/headless-launch.mjs, so the check reads the argv it ships.
+  const { headlessCommand } = await import(pathToFileURL(join(ROOT, 'lib', 'headless-launch.mjs')).href);
+  const { args: claudeArgs } = headlessCommand({ worker: 'batch', cli: 'claude', prompt: 'P', systemPromptFile: 'F' });
+  if (claudeArgs.includes('--strict-mcp-config')) {
     pass('batch workers spawn with --strict-mcp-config (no inherited MCP)');
   } else {
     fail('batch-runner.sh worker spawn missing --strict-mcp-config (issue #506 regression)');

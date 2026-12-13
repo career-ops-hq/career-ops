@@ -201,6 +201,19 @@ if (ownsSandbox) {
   });
 }
 
+
+/**
+ * batch-runner.sh takes every worker's command from lib/headless-launch.mjs in
+ * its checkout. A suite that runs a copy of the runner from a temp tree puts
+ * that module (and the one it imports) beside it.
+ *
+ * @param {string} checkout - The temp tree's root, the parent of its batch/.
+ */
+export function installHeadlessLaunch(checkout) {
+  for (const file of ['headless-launch.mjs', 'is-main-module.mjs']) {
+    cpSync(join(ROOT, 'lib', file), join(checkout, 'lib', file));
+  }
+}
 /**
  * A merge-tracker fixture must not consult the install's batch history.
  * Keep the default state path beside the fixture additions directory; tests
