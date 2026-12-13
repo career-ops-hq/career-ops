@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { BookOpen, Plus, Award } from "lucide-react";
 
 type Assessment = {
@@ -26,22 +26,48 @@ export default function TrainingPage() {
   const [score, setScore] = useState("");
   const [status, setStatus] = useState<Assessment["status"]>("Passed");
   const [notes, setNotes] = useState("");
+  const latestFetchId = useRef(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const openTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setSaveError(null);
+    requestAnimationFrame(() => openTriggerRef.current?.focus());
+  };
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (modalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!modalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [modalOpen]);
 
   const fetchAssessments = async () => {
+    const requestId = ++latestFetchId.current;
+    const isLatest = () => requestId === latestFetchId.current;
     setLoading(true);
     setLoadError(null);
     try {
       const res = await fetch("/api/training");
       const data = await res.json().catch(() => ({}));
+      if (!isLatest()) return;
       if (!res.ok) {
         setLoadError(typeof data.error === "string" ? data.error : `Failed to load assessments (${res.status})`);
         return;
       }
       setAssessments(Array.isArray(data.assessments) ? data.assessments : []);
     } catch (err: unknown) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load assessments");
+      if (isLatest()) {
+        setLoadError(err instanceof Error ? err.message : "Failed to load assessments");
+      }
     } finally {
-      setLoading(false);
+      if (isLatest()) {
+        setLoading(false);
+      }
     }
   };
 
@@ -67,7 +93,7 @@ export default function TrainingPage() {
         return;
       }
 
-      setModalOpen(false);
+      closeModal();
       setSubject("");
       setScore("");
       setNotes("");
@@ -93,6 +119,7 @@ export default function TrainingPage() {
           </p>
         </div>
         <button
+          ref={openTriggerRef}
           type="button"
           onClick={() => setModalOpen(true)}
           className="flex items-center gap-2 rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-brand-foreground shadow-sm hover:opacity-90"
@@ -158,101 +185,114 @@ export default function TrainingPage() {
         </div>
       )}
 
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" aria-labelledby="add-assessment-title" className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-2xl">
-            <h3 id="add-assessment-title" className="text-base font-bold text-foreground">Log Technical Assessment</h3>
-            <form onSubmit={handleAdd} className="mt-4 space-y-3">
-              {saveError && (
-                <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-400">
-                  {saveError}
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="assess-platform" className="block text-xs font-medium text-muted mb-1">Platform *</label>
-                  <select
-                    id="assess-platform"
-                    value={platform}
-                    onChange={(e) => setPlatform(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                  >
-                    <option value="HackerRank">HackerRank</option>
-                    <option value="CodeSignal">CodeSignal</option>
-                    <option value="LeetCode">LeetCode</option>
-                    <option value="Triplebyte">Triplebyte</option>
-                    <option value="AWS / Cloud Cert">AWS / Cloud Cert</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="assess-score" className="block text-xs font-medium text-muted mb-1">Score / Percentile</label>
-                  <input
-                    id="assess-score"
-                    type="text"
-                    value={score}
-                    placeholder="e.g. 100%, 840/850"
-                    onChange={(e) => setScore(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="assess-status" className="block text-xs font-medium text-muted mb-1">Status</label>
-                <select
-                  id="assess-status"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as Assessment["status"])}
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                >
-                  <option value="Passed">Passed</option>
-                  <option value="Completed">Completed</option>
-                  <option value="In Progress">In Progress</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="assess-subject" className="block text-xs font-medium text-muted mb-1">Subject / Focus Area *</label>
-                <input
-                  id="assess-subject"
-                  type="text"
-                  required
-                  value={subject}
-                  placeholder="e.g. Algorithms & Data Structures, Distributed Systems"
-                  onChange={(e) => setSubject(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="assess-notes" className="block text-xs font-medium text-muted mb-1">Notes</label>
-                <textarea
-                  id="assess-notes"
-                  rows={2}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Key problem types encountered..."
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:bg-surface-hover"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-brand px-4 py-1.5 text-xs font-semibold text-brand-foreground hover:opacity-90 disabled:opacity-50"
-                >
-                  {submitting ? "Saving..." : "Save Score"}
-                </button>
-              </div>
-            </form>
+      <dialog
+        ref={dialogRef}
+        aria-labelledby="add-assessment-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!submitting) closeModal();
+        }}
+        onClick={(e) => {
+          if (e.target === dialogRef.current && !submitting) closeModal();
+        }}
+        className="m-auto w-full max-w-md rounded-xl border border-border bg-surface p-6 text-foreground shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      >
+        <h3 id="add-assessment-title" className="text-base font-bold text-foreground">Log Technical Assessment</h3>
+        <form onSubmit={handleAdd} className="mt-4 space-y-3">
+          {saveError && (
+            <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-400">
+              {saveError}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="assess-platform" className="block text-xs font-medium text-muted mb-1">Platform *</label>
+              <select
+                id="assess-platform"
+                disabled={submitting}
+                value={platform}
+                onChange={(e) => setPlatform(e.target.value)}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+              >
+                <option value="HackerRank">HackerRank</option>
+                <option value="CodeSignal">CodeSignal</option>
+                <option value="LeetCode">LeetCode</option>
+                <option value="Triplebyte">Triplebyte</option>
+                <option value="AWS / Cloud Cert">AWS / Cloud Cert</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="assess-score" className="block text-xs font-medium text-muted mb-1">Score / Percentile</label>
+              <input
+                id="assess-score"
+                type="text"
+                disabled={submitting}
+                value={score}
+                placeholder="e.g. 100%, 840/850"
+                onChange={(e) => setScore(e.target.value)}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+              />
+            </div>
           </div>
-        </div>
-      )}
+          <div>
+            <label htmlFor="assess-status" className="block text-xs font-medium text-muted mb-1">Status</label>
+            <select
+              id="assess-status"
+              disabled={submitting}
+              value={status}
+              onChange={(e) => setStatus(e.target.value as Assessment["status"])}
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            >
+              <option value="Passed">Passed</option>
+              <option value="Completed">Completed</option>
+              <option value="In Progress">In Progress</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="assess-subject" className="block text-xs font-medium text-muted mb-1">Subject / Focus Area *</label>
+            <input
+              id="assess-subject"
+              type="text"
+              required
+              disabled={submitting}
+              value={subject}
+              placeholder="e.g. Algorithms & Data Structures, Distributed Systems"
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label htmlFor="assess-notes" className="block text-xs font-medium text-muted mb-1">Notes</label>
+            <textarea
+              id="assess-notes"
+              rows={2}
+              disabled={submitting}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Key problem types encountered..."
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={closeModal}
+              className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:bg-surface-hover disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-brand px-4 py-1.5 text-xs font-semibold text-brand-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {submitting ? "Saving..." : "Save Score"}
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }

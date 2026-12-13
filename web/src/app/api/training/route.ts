@@ -3,6 +3,13 @@ import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
+import {
+  formatTrainingTsvRow,
+  normalizeTrainingStatus,
+  parseTrainingTsv,
+  sanitizeCell,
+  TRAINING_TSV_HEADER,
+} from "@/lib/training-tsv.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,43 +24,21 @@ export type AssessmentItem = {
   notes?: string;
 };
 
-const VALID_STATUSES = new Set<AssessmentItem["status"]>(["Passed", "Completed", "In Progress"]);
-
-const sanitizeCell = (val: unknown, def = ""): string => {
-  if (typeof val !== "string") return def;
-  return val.replace(/[\t\r\n]+/g, " ").trim() || def;
-};
-
 export async function GET() {
   const assessPath = path.join(careerOpsRoot(), "data", "assessments.tsv");
-  const assessments: AssessmentItem[] = [];
 
-  if (fs.existsSync(assessPath)) {
-    try {
-      const content = fs.readFileSync(assessPath, "utf8");
-      const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      for (let i = 1; i < lines.length; i++) {
-        const parts = lines[i].split("\t");
-        if (parts.length >= 3) {
-          const rawStatus = parts[4]?.trim() as AssessmentItem["status"];
-          assessments.push({
-            id: `ass-${i}`,
-            date: parts[0]?.trim() || "",
-            platform: parts[1]?.trim() || "",
-            subject: parts[2]?.trim() || "",
-            score: parts[3]?.trim() || "N/A",
-            status: VALID_STATUSES.has(rawStatus) ? rawStatus : "Completed",
-            notes: parts[5]?.trim() || "",
-          });
-        }
-      }
-    } catch (err) {
-      console.error("GET /api/training failed", err);
-      return Response.json({ error: "Failed to read data/assessments.tsv" }, { status: 500 });
+  let content: string;
+  try {
+    content = fs.readFileSync(assessPath, "utf8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return Response.json({ assessments: [] });
     }
+    console.error("GET /api/training failed", err);
+    return Response.json({ error: "Failed to read data/assessments.tsv" }, { status: 500 });
   }
 
-  return Response.json({ assessments });
+  return Response.json({ assessments: parseTrainingTsv(content) });
 }
 
 export async function POST(req: Request) {
@@ -71,8 +56,7 @@ export async function POST(req: Request) {
   const sPlatform = sanitizeCell(body.platform);
   const sSubject = sanitizeCell(body.subject);
   const sScore = sanitizeCell(body.score, "N/A");
-  const rawStatus = sanitizeCell(body.status, "Completed");
-  const sStatus = VALID_STATUSES.has(rawStatus as AssessmentItem["status"]) ? rawStatus : "Completed";
+  const sStatus = normalizeTrainingStatus(body.status);
   const sNotes = sanitizeCell(body.notes);
 
   if (!sPlatform || !sSubject) {
@@ -81,16 +65,27 @@ export async function POST(req: Request) {
 
   try {
     const targetPath = resolveUserFileWriteTarget(path.join(careerOpsRoot(), "data", "assessments.tsv"));
-    let current = "Date\tPlatform\tSubject\tScore\tStatus\tNotes\n";
-    if (fs.existsSync(targetPath)) {
+    let current = `${TRAINING_TSV_HEADER}\n`;
+    try {
       current = fs.readFileSync(targetPath, "utf8");
       if (current.length > 0 && !current.endsWith("\n")) {
         current += "\n";
       }
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
     }
 
     const today = new Date().toISOString().slice(0, 10);
-    const row = `${today}\t${sPlatform}\t${sSubject}\t${sScore}\t${sStatus}\t${sNotes}\n`;
+    const row = formatTrainingTsvRow({
+      date: today,
+      platform: sPlatform,
+      subject: sSubject,
+      score: sScore,
+      status: sStatus,
+      notes: sNotes,
+    });
     atomicWrite(targetPath, current + row);
 
     return Response.json({ success: true });
