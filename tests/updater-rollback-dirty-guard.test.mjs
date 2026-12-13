@@ -198,17 +198,19 @@ function seed(prefix, backup, target) {
 //    that file alone (it conflicts with the backup tree), so an edit to it
 //    needs no --force.
 {
-  const { dir } = seed('co-rollback-shape-', { 'system/shape/inner.txt': 'backup\n' }, {
-    'system/shape': null,
-    'system/shape.txt': 'unrelated\n',
+  const { dir, g } = seed('co-rollback-shape-', { 'system/shape/inner.txt': 'backup\n' }, {
+    'system/shape/inner.txt': null,
+    'system/shape': 'target file\n',
   });
   try {
-    put(dir, 'system/shape', 'target file\n');
+    put(dir, 'system/shape', 'local edit\n');
+    const tracked = g('ls-files', '--', 'system/shape') === 'system/shape';
     const result = runRollback(dir);
     check(
-      !/uncommitted changes/.test(result.output),
-      'an edit to a target file rollback leaves alone does not trigger the dirty refusal',
-      `rollback refused over a file it never touches: ${JSON.stringify(result.output)}`,
+      tracked && result.status === 0 && !/uncommitted changes/.test(result.output)
+        && read(dir, 'system/shape') === 'local edit\n',
+      'an edit to a tracked target file rollback leaves alone does not trigger the dirty refusal',
+      `rollback refused or touched a file it keeps: tracked ${tracked}, status ${result.status}, output ${JSON.stringify(result.output)}`,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
