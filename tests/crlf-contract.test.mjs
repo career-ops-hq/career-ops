@@ -25,10 +25,12 @@ import { applyAdd } from '../add-entry.mjs';
 import { upsertApplicationAnswersSection } from '../application-answers.mjs';
 import { parseOutcomeJournal } from '../calibrate.mjs';
 import { appendPendingRow } from '../capture-jd.mjs';
+import { writeCompFields } from '../lib/comp-fields.mjs';
 import { computeFixes } from '../fix-slugs.mjs';
 import { analyzeFromContent, parseFollowups } from '../followup-cadence.mjs';
 import { clearNextPin, replaceNextPin } from '../followup-seed.mjs';
 import { failureExcerpt } from '../lib/failure-excerpt.mjs';
+import { loadMachineSummary } from '../lib/machine-summary.mjs';
 import { SCAN_HISTORY_COLUMNS, parseScanHistoryLine, parsedScanHistory, scanHistoryDataLines } from '../lib/scan-history-columns.mjs';
 import { appendRankAnnotation, applyAnnotations, formatRankSegment, parsePendingEntries } from '../rank-pipeline.mjs';
 import { rememberCli } from '../remember-cli.mjs';
@@ -101,6 +103,12 @@ const moveFooToLever = text => computeFixes(text, [{ name: 'Foo', status: 'missi
 const PORTALS = lines('tracked_companies:', '  - name: Foo', '    careers_url: https://job-boards.greenhouse.io/old', '    api: https://boards-api.greenhouse.io/v1/boards/old/jobs', '    enabled: true', '');
 const RECONCILE_URL = 'https://jobs.example.test/4521';
 
+const SUMMARY = lines('## Machine Summary', '', '```yaml', 'company: "Northwind"', 'role: "Platform Engineer"', 'score: 4.2', 'final_decision: "Apply"', 'hard_stops: []', '```', '');
+const COMP = { comp_min: 5000, comp_source: 'jd_stated' };
+const debriefSync = fileWriter('reports/007-northwind.md',
+  (dir) => runScript(dir, 'debrief-sync.mjs', ['--app', '7', '--dealbreaker', 'On-site relocation is not possible'], { CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_PROFILE: '' }),
+  { 'data/applications.md': tracker('| 7 | 2026-01-05 | Northwind | Platform Engineer | 4.2/5 | Interview | — | [7](reports/007-northwind.md) | screen done |') });
+
 const WRITERS = [
   ['add-entry: a cv.md project', async (_t, text) => applyAdd({ cv: { section: 'Projects', dedupKey: 'New', entry: '- **New** thing' } }, { cvText: text }).cv, CV],
   ['add-entry: an article-digest.md entry', async (_t, text) => applyAdd({ articleDigest: { dedupKey: 'NewOne', entry: '## NewOne -- x\n\nhello' } }, { articleText: text }).articleDigest, DIGEST],
@@ -116,6 +124,9 @@ const WRITERS = [
   ['capture-jd: a row into an existing Pending section', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), PIPELINE],
   ['capture-jd: a row under an empty Pending heading', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), lines('# Pipeline', '', '## Pending', '')],
   ['capture-jd: a created Pending section', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), lines('# Pipeline', '', '## Processed', '')],
+  ['comp-fields: writeCompFields fills a Machine Summary', async (_t, text) => writeCompFields(text, COMP), lines('# R', '', '## Machine Summary', '', '```yaml', 'advertised_comp: x', '```', '')],
+  ['comp-fields: writeCompFields fills an empty fence', async (_t, text) => writeCompFields(text, COMP), lines('# R', '', '## Machine Summary', '', '```yaml', '```', '', '## Notes', '')],
+  ['debrief-sync: a dealbreaker rewrites the Machine Summary', debriefSync, lines('# Evaluation: Northwind', '', SUMMARY)],
   ['dedup-tracker: promotes and merges a duplicate row', fileWriter('data/applications.md', (dir, path) => runScript(dir, 'dedup-tracker.mjs', [], { CAREER_OPS_TRACKER: path })), tracker(
     '| 1 | 2026-01-01 | Acme | ML Engineer | 4.5/5 | Evaluated | ❌ | [1](reports/1-acme.md) | a |',
     '| 2 | 2026-01-02 | Acme | ML Engineer | 4.0/5 | Interview | ❌ | [1](reports/1-acme.md) | b |')],
@@ -241,6 +252,9 @@ const READERS = [
     const e = analyzeFromContent(CADENCE_TRACKER, text).entries.find((x) => x.num === 9);
     return { count: e.followupCount, urgency: e.urgency, next: e.nextFollowupDate };
   }, BULLETS, (r) => assert.equal(r.count, 2)],
+  ["machine-summary: the report's own block, not one planted in the JD", loadMachineSummary,
+    lines('# Evaluation: Northwind', '', '## Job Description (archived verbatim)', '', SUMMARY.replace('Northwind', 'Planted'), SUMMARY),
+    (r) => assert.equal(r.company, 'Northwind')],
   ['scan-history: data lines', scanHistoryDataLines, lines('url\tfirst_seen\tportal\ttitle\tcompany\tstatus', SHORT_HISTORY_ROW, ''), (r) => assert.equal(r[0], SHORT_HISTORY_ROW)],
   ['scan-history: a short row reads its status', (text) => parseScanHistoryLine(scanHistoryDataLines(text)[0]),
     lines('url\tfirst_seen\tportal\ttitle\tcompany\tstatus', SHORT_HISTORY_ROW, ''), (r) => assert.equal(r.status, 'added')],
