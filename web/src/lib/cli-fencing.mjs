@@ -454,26 +454,310 @@ function fencePiArgs(args, { writes, network }) {
 }
 
 /**
+ * Gemini CLI's permission mechanism is its policy engine: TOML rules that
+ * decide, per tool call, allow / deny / ask. It is a tool fence like Claude's
+ * allow/deny lists, not an OS sandbox. Gemini's own `--sandbox` is a separate,
+ * optional layer, and under its default macOS profile a model-run write to the
+ * project folder still succeeds, so it is not what makes a worker read-only.
+ *
+ * Rules are ranked by tier, then priority: default < extension < workspace <
+ * user < admin. Each tier adds its whole number to `priority / 1000`, so a
+ * priority-999 user rule ranks 4.999, above every settings-derived rule
+ * (`tools.allowed`, trusted or allowed MCP servers, `tools.exclude`: all 4.1 to
+ * 4.9). The fence is passed as BOTH `--policy` and `--admin-policy`, with the
+ * same directory:
+ *
+ * - `--policy` replaces the user's own `~/.gemini/policies` for this run,
+ *   instead of adding to it, so a user policy cannot rank alongside the fence.
+ * - `--admin-policy` replaces `adminPolicyPaths` from settings.json, which
+ *   would otherwise load at tier 5, above anything `--policy` can reach. When
+ *   nothing else claims the admin tier, the fence takes it.
+ * - When the machine has system policies (see GEMINI_SYSTEM_POLICIES_DIRS),
+ *   Gemini ignores `--admin-policy` and those policies outrank the fence.
+ *   gemini-fence.mjs refuses to start in that case.
+ *
+ * Measured on Gemini CLI 0.73.0 and 0.35.0 (macOS, 2026-12-12) with scripted
+ * model turns (`--fake-responses`) in temporary directories. Under this policy
+ * a read-only worker could not write through `write_file`, `replace`, a shell
+ * redirect or a trusted MCP server's tool. That held with each of these set
+ * against it: `tools.allowed` in user or workspace settings, an allow-all user
+ * policy, an allow-all workspace policy, `adminPolicyPaths` pointing at an
+ * allow-all policy, and an explicit `--approval-mode yolo`. Without the fence,
+ * `tools.allowed` and a trusted MCP server each let a bare `gemini -p` write.
+ * web/tests/lib/gemini-cli-runtime.test.mjs repeats the core of that wherever
+ * a gemini binary is installed.
+ */
+
+/** Built-in tools that only read the workspace. */
+const GEMINI_READ_TOOLS = Object.freeze(["read_file", "read_many_files", "list_directory", "glob", "grep_search"]);
+
+/**
+ * `google_web_search` asks the Gemini API to ground an answer in Google Search.
+ * The search runs at Google, not on this machine, the same arrangement as
+ * Codex's `--search`, so it is what a search-only worker gets.
+ */
+const GEMINI_SEARCH_TOOLS = Object.freeze(["google_web_search"]);
+
+/**
+ * `web_fetch` retrieves a url it is handed. It reads; it has no way to write a
+ * file, so unlike Codex a fetching worker keeps a read-only fence.
+ */
+const GEMINI_FETCH_TOOLS = Object.freeze(["web_fetch"]);
+
+/**
+ * What a writing worker adds: the same grant as Claude's persisting scope
+ * (Write, Edit, Bash). `run_shell_command` is not confined to the project
+ * folder, which is also true of Claude's Bash and Pi's bash.
+ */
+const GEMINI_WRITE_TOOLS = Object.freeze(["write_file", "replace", "run_shell_command"]);
+
+/**
+ * The tools a capability record allows on Gemini.
+ *
+ * Everything else is denied by name-agnostic rules (see geminiPolicyToml), so
+ * a tool added in a later Gemini release, an extension's tool, a discovered
+ * tool or `save_memory` (which writes to ~/.gemini) is denied without anyone
+ * having to list it.
+ *
+ * @param {import("./worker-capabilities.mjs").Capabilities} capabilities
+ * @returns {string[]}
+ */
+export function geminiAllowedTools({ writes, network }) {
+  return [
+    ...GEMINI_READ_TOOLS,
+    ...(network ? GEMINI_SEARCH_TOOLS : []),
+    ...(network === "fetch" ? GEMINI_FETCH_TOOLS : []),
+    ...(writes ? GEMINI_WRITE_TOOLS : []),
+  ];
+}
+
+/**
+ * The policy file a Gemini worker runs under, as TOML.
+ *
+ * Four rules, highest priority first:
+ *
+ * 1. Deny every MCP tool (`mcpName = "*"` matches a call from any MCP server).
+ *    It comes first so that the allowlist, which names tools without a server,
+ *    can never admit an MCP tool, whatever name its server gives it. The
+ *    runtime test covers a server exposing its own `read_file`.
+ * 2. Deny `invoke_agent`. Rule 4 already denies it, and a headless run does
+ *    not offer it; this rule is here because Gemini also matches a subagent
+ *    call against the agent's own name, which rule 3 could allow for an agent
+ *    named like a read tool.
+ * 3. Allow this record's tools.
+ * 4. Deny everything else.
+ *
+ * Gemini resolves a call to the highest-priority matching rule, so rule 4
+ * covers every tool the rules above it do not name. A denied tool is also taken out
+ * of the tool list the model is given in a headless run.
+ *
+ * @param {import("./worker-capabilities.mjs").Capabilities} capabilities
+ * @returns {string}
+ */
+export function geminiPolicyToml(capabilities) {
+  const tools = geminiAllowedTools(capabilities).map((tool) => JSON.stringify(tool)).join(", ");
+  const denyMessage = JSON.stringify("career-ops does not allow this tool for this worker.");
+  return [
+    "# Written by career-ops for one Gemini CLI worker run, removed when it exits.",
+    "",
+    "[[rule]]",
+    'toolName = "*"',
+    'mcpName = "*"',
+    'decision = "deny"',
+    "priority = 999",
+    `denyMessage = ${denyMessage}`,
+    "",
+    "[[rule]]",
+    'toolName = "invoke_agent"',
+    'decision = "deny"',
+    "priority = 999",
+    `denyMessage = ${denyMessage}`,
+    "",
+    "[[rule]]",
+    `toolName = [${tools}]`,
+    'decision = "allow"',
+    "priority = 998",
+    "",
+    "[[rule]]",
+    'toolName = "*"',
+    'decision = "deny"',
+    "priority = 997",
+    `denyMessage = ${denyMessage}`,
+    "",
+  ].join("\n");
+}
+
+/**
+ * The oldest Gemini CLI the web runs. 0.35.0 added `--admin-policy`, and the
+ * policy above was verified against it and against 0.73.0. Gemini 0.34.0 exits
+ * on `--admin-policy` as an unknown argument, so it could not run fenced anyway;
+ * the version check gives that case a message the user can act on.
+ *
+ * Exported as DATA, like PI_MIN_VERSION, so the probe checks the version these
+ * flags need.
+ */
+export const GEMINI_MIN_VERSION = "0.35.0";
+
+/**
+ * Where Gemini looks for system (admin-tier) policies. When this directory holds
+ * any `.toml` file, Gemini ignores `--admin-policy`, so the fence drops to the
+ * user tier and the system policies outrank it.
+ */
+export const GEMINI_SYSTEM_POLICIES_DIRS = Object.freeze({
+  darwin: "/Library/Application Support/GeminiCli/policies",
+  win32: "C:\\ProgramData\\gemini-cli\\policies",
+  default: "/etc/gemini-cli/policies",
+});
+
+/**
+ * Gemini options that decide permissions, in the kebab-case spelling.
+ * assertGeminiArgvUnfenced also catches the camelCase, `--no-` and dotted
+ * spellings yargs accepts for each.
+ *
+ * `--sandbox` is listed because career-ops decides the worker's sandbox
+ * (geminiSandboxEnv in gemini-fence.mjs), `--skip-trust` because
+ * trusting the folder loads its settings, hooks and MCP servers, and
+ * `--extensions` because extensions bring their own MCP servers and hooks.
+ */
+const GEMINI_PERMISSION_OPTIONS = Object.freeze([
+  "yolo",
+  "approval-mode",
+  "policy",
+  "admin-policy",
+  "allowed-tools",
+  "allowed-mcp-server-names",
+  "extensions",
+  "sandbox",
+  "skip-trust",
+]);
+
+/** Short options for the entries above: `-y` (yolo), `-e` (extensions) and `-s` (sandbox). */
+const GEMINI_PERMISSION_SHORT = Object.freeze(["y", "e", "s"]);
+
+/**
+ * An MCP server name for `--allowed-mcp-server-names`. Gemini starts only the
+ * servers that list names, so naming one nobody configures starts none.
+ */
+export const GEMINI_NO_MCP_SERVER = "career-ops-no-mcp-server";
+
+/**
+ * Normalize a long option to the kebab-case name yargs resolves it to:
+ * `--approvalMode=yolo`, `--no-sandbox` and `--yolo.x=1` become
+ * `approval-mode`, `sandbox` and `yolo`. yargs reads a dotted name as a
+ * property of the option before the dot, and still sets that option.
+ *
+ * @param {string} arg - A token that starts with `--`.
+ * @returns {string}
+ */
+function geminiLongOptionName(arg) {
+  const name = arg.slice(2).split("=")[0].split(".")[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+  return name.startsWith("no-") ? name.slice(3) : name;
+}
+
+/**
+ * Refuse a Gemini argv whose caller already chose its permissions.
+ *
+ * Same contract as the Codex and Pi guards: the prompt is the last element and
+ * is not scanned. yargs also bundles short booleans, so `-ys` carries `-y`;
+ * any single-dash token is refused if it contains a permission letter.
+ *
+ * @param {string[]} args
+ */
+function assertGeminiArgvUnfenced(args) {
+  const spelled = args.slice(0, -1).find((arg) => {
+    if (arg.startsWith("--")) return GEMINI_PERMISSION_OPTIONS.includes(geminiLongOptionName(arg));
+    if (arg.startsWith("-") && arg.length > 1) {
+      const letters = arg.slice(1).split("=")[0];
+      return [...letters].some((letter) => GEMINI_PERMISSION_SHORT.includes(letter));
+    }
+    return false;
+  });
+  if (spelled !== undefined) {
+    throw new Error(
+      `cli-fencing: gemini argv already spells ${JSON.stringify(spelled)}. ` +
+        "Permission belongs to the capability record, not the call site — declare it in worker-capabilities.mjs.",
+    );
+  }
+}
+
+/**
+ * Run Gemini under the policy file written for this capability record.
+ *
+ * `policyDir` is the directory gemini-fence.mjs wrote geminiPolicyToml(...)
+ * into. It must be given: Gemini skips a `--policy` path that does not exist
+ * without an error (verified on 0.73.0), so a guessed path would start an
+ * unfenced run that looks fenced. It must not contain a comma either: Gemini
+ * splits `--policy` values on commas and skips the pieces, which do not exist.
+ *
+ * `--approval-mode default` overrides `general.defaultApprovalMode` from
+ * settings. The policy outranks every mode's built-in rules either way; the
+ * explicit mode keeps the run's other behavior the same for every user.
+ *
+ * The policy already denies every MCP tool. `--allowed-mcp-server-names` and
+ * `--extensions none` also keep configured MCP servers and extensions from
+ * starting, which closes what the policy cannot see: an `@` mention of an MCP
+ * resource in the prompt is read without a tool call, and extension hooks run
+ * outside the policy. Claude workers get the same with `--strict-mcp-config`.
+ * Hooks from settings files have no flag; gemini-fence.mjs refuses the run
+ * while they are on.
+ *
+ * The flags go first, as on Pi: `-p` takes the element after it as the prompt.
+ *
+ * @param {string[]} args
+ * @param {import("./worker-capabilities.mjs").Capabilities} _capabilities - Applied through the policy file.
+ * @param {{geminiPolicyDir?: string}} [context]
+ * @returns {string[]}
+ */
+function fenceGeminiArgs(args, _capabilities, { geminiPolicyDir } = {}) {
+  assertGeminiArgvUnfenced(args);
+  if (!geminiPolicyDir) {
+    throw new Error(
+      "cli-fencing: gemini needs the directory its policy file was written to. " +
+        "Spawn it through spawnHeadlessCli, which writes that file before the run.",
+    );
+  }
+  if (geminiPolicyDir.includes(",")) {
+    throw new Error(
+      `cli-fencing: gemini policy directory ${JSON.stringify(geminiPolicyDir)} contains a comma, ` +
+        "which Gemini CLI would split into paths that do not exist and then skip.",
+    );
+  }
+  return [
+    "--approval-mode",
+    "default",
+    "--policy",
+    geminiPolicyDir,
+    "--admin-policy",
+    geminiPolicyDir,
+    "--allowed-mcp-server-names",
+    GEMINI_NO_MCP_SERVER,
+    "--extensions",
+    "none",
+    ...args,
+  ];
+}
+
+/**
  * Per-CLI fencing. The single table: a CLI is fenceable iff it appears here.
  *
  * The runtimes absent from this table are absent because nobody has verified a
  * mechanism on a machine that has them, not because none exists. Grok postdates
  * #2507 and has not been looked at at all — which is why no count is written here,
  * the previous version of this comment having said "five" while six runtimes were
- * unfenced. #2507 records the leads for whoever picks this up: gemini and qwen
- * appear to expose
- * `--approval-mode` plus a container `--sandbox` (needs Docker/Podman), copilot
- * `--allow-tool`/`--deny-tool`, opencode a config-file `permission` block, and
- * antigravity has no public documentation found. Each needs probing on a box that
- * has it — the issue is explicit that an unverifiable claim must warn rather than
- * assert enforcement.
+ * unfenced. #2507 records the leads for whoever picks this up: qwen appears to
+ * expose `--approval-mode` plus a container `--sandbox` (needs Docker/Podman),
+ * copilot `--allow-tool`/`--deny-tool`, opencode a config-file `permission` block,
+ * and antigravity has no public documentation found. Each needs probing on a box
+ * that has it — the issue is explicit that an unverifiable claim must warn rather
+ * than assert enforcement.
  *
- * @type {Record<string, (args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities) => string[]>}
+ * @type {Record<string, (args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities, context?: {geminiPolicyDir?: string}) => string[]>}
  */
 const FENCERS = Object.freeze({
   claude: verifyClaudeArgs,
   codex: fenceCodexArgs,
   pi: fencePiArgs,
+  gemini: fenceGeminiArgs,
 });
 
 /**
@@ -560,10 +844,12 @@ export function isFencingNotice(label) {
  * verified mechanism for those runtimes, and inventing one would be worse than
  * reporting the gap, which fencingReport does.
  *
- * @param {{cliId: string, args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities}} invocation
+ * `geminiPolicyDir` is read by the Gemini entry only: see fenceGeminiArgs.
+ *
+ * @param {{cliId: string, args: string[], capabilities: import("./worker-capabilities.mjs").Capabilities, geminiPolicyDir?: string}} invocation
  * @returns {{args: string[]}}
  */
-export function fenceArgs({ cliId, args, capabilities }) {
+export function fenceArgs({ cliId, args, capabilities, geminiPolicyDir }) {
   // Object.hasOwn, exactly as fencingReport does. A bare `FENCERS[cliId]` also
   // resolves inherited Object.prototype members, so a cliId of "toString" or
   // "constructor" yields a truthy function that would then be CALLED as a fencer
@@ -572,5 +858,5 @@ export function fenceArgs({ cliId, args, capabilities }) {
   // claim is that membership in FENCERS is the whole answer, so both entry
   // points have to agree on what membership means.
   if (!Object.hasOwn(FENCERS, cliId)) return { args };
-  return { args: FENCERS[cliId](args, capabilities) };
+  return { args: FENCERS[cliId](args, capabilities, { geminiPolicyDir }) };
 }

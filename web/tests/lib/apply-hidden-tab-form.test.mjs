@@ -391,6 +391,49 @@ test("tryApplyTrigger does not look for Apply when a failed link replaced the po
   }
 });
 
+test("tryApplyTrigger clicks Apply when the application link resolves without leaving the posting", async (t) => {
+  const fx = await fixturePage(t, POSTING_WITH_APPLICATION_LINK);
+  if (!fx) return;
+  const { page, close } = fx;
+  try {
+    await page.route("**/c/new", (route) => route.fulfill({ status: 204, body: "" }));
+    // The wrapper stands in for a browser where the 204 resolves goto (with no
+    // response) instead of rejecting it. Either way the posting stays loaded.
+    const goto = page.goto.bind(page);
+    page.goto = (...args) => goto(...args).catch(() => null);
+    await page.locator("#cta").waitFor({ state: "visible" });
+    const acted = await tryApplyTrigger(page);
+    assert.ok(acted && typeof acted === "object" && "followed" in acted);
+    await page
+      .locator("#panel-apply")
+      .waitFor({ state: "visible", timeout: 10_000 })
+      .catch(() => assert.fail("the Apply button was not clicked after the link left the posting in place"));
+  } finally {
+    await close();
+  }
+});
+
+test("tryApplyTrigger does not click Apply on the page a working application link opened", async (t) => {
+  const fx = await fixturePage(t, POSTING_WITH_APPLICATION_LINK);
+  if (!fx) return;
+  const { page, close } = fx;
+  try {
+    // The application page has its own Apply button; clicking it would be an
+    // action on a page the trigger did not inspect.
+    await page.route("**/c/new", (route) => route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: `<!doctype html><body><button type="button" id="cta" onclick="window.__clicked = true">Apply</button></body>`,
+    }));
+    const acted = await tryApplyTrigger(page);
+    assert.ok(acted && typeof acted === "object" && "followed" in acted);
+    assert.equal(page.url(), "https://acme.recruitee.com/o/android-developer/c/new");
+    assert.equal(await page.evaluate(() => window.__clicked ?? false), false);
+  } finally {
+    await close();
+  }
+});
+
 test("same-name radios and checkboxes in different forms are separate questions", async (t) => {
   const html = `<!doctype html>
     <form id="newsletter">
