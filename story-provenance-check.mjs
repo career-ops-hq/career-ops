@@ -161,6 +161,7 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { splitStoryBlocks, isValidStory, getField, STORY_FIELDS } from './lib/story-bank.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -614,10 +615,16 @@ function classifyStoryBank(storyBankText, cvText) {
  * classifies the ATS answer it formats, so every warning is about a figure in
  * that answer.
  * @param {Array<{title: string, provenance: string|null, body: string}>} stories
- * @param {string} cvText
+ * @param {string} cvMarkdown - Raw cv.md
  * @returns {ReturnType<typeof classifyStoryBank>}
  */
-function classifyEntries(stories, cvText) {
+function classifyEntries(stories, cvMarkdown) {
+  // Only what a reader of cv.md sees is evidence: a link's text, not its
+  // target. "[a blog post](https://blog.example.com/checkout-latency)" says
+  // nothing about checkout latency, but its URL's words matched a story's
+  // "Cut checkout latency 40%" and moved that figure from derived-unverified
+  // to supportedByResume. Same rule as verify-cv-facts.mjs and upskill.mjs.
+  const cvText = collapseMarkdownLinks(String(cvMarkdown ?? ''));
   const cvNumberContexts = buildCvNumberContexts(cvText);
 
   const buckets = { existing: [], supportedByResume: [], derivedUnverified: [], userCannotConfirm: [] };
