@@ -39,6 +39,7 @@ Do not submit the form. Stop before Submit, Send, or Apply. Continue only after 
 5e. FIXED TERM → Surface any explicit fixed-term disclosure before drafting (warn-only; continue)
 6. ANALYZE     → Identify ALL visible form questions
 7. GENERATE    → For each question, generate a personalized response
+7a. FACT GATE  → Run `verify-cv-facts.mjs` on the drafted answers; nothing is shown until it passes
 7b. SWEEP      → Enumerate the step's required controls and assert each is non-empty before Save/Next/Continue/Submit
 8. PRESENT     → Show formatted responses for copy-paste
 9. PERSIST     → Save the final filled/submitted answers into the report of this posting, never another one
@@ -365,6 +366,22 @@ no field naturally fits or when the note cannot fit the confirmed limit without
 displacing the answer. Keep it out of the CV and leave uploaded files alone.
 
 Before marking any free-text answer ready for copy-paste, count the **final** response against that field's confirmed limit, including spaces and punctuation. For HTML `maxlength`, use the browser's JavaScript string length (UTF-16 code units), the same measure the control enforces. For a word limit, follow the form's displayed counter when available. Shorten and recount any over-limit answer; if it still cannot fit without losing essential facts, flag it for the candidate to revise instead of presenting it as ready. Recheck after every edit. Show `used/allowed characters` (or words) next to each answer with a confirmed limit; show `limit unknown` when no limit was confirmed. A missing limit is never proof that an answer fits.
+
+## Step 7a — Fact gate on the drafted answers
+
+Run the fact gate on every drafted answer before showing any of them, here and in an unattended run. The gate that checks a generated CV checks these answers too: a number, an employer, a title or a tool the sources do not state blocks.
+
+1. Write the response text of every answer to `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md` (`data_root` from `node doctor.mjs --json`), one paragraph per answer. Leave out the form questions and any "Ask candidate" line: a figure in a question is the employer's, not the candidate's.
+2. When the candidate stated a fact in this conversation for this application (a notice period, a start date, a salary figure), write their words verbatim to `{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`. Only the candidate's own words go there, never a drafted answer. Pass the file to the gate only when this run wrote it for this application: inputs the candidate gave for another role are not evidence for this one, even under the same name.
+3. Run the gate with every primary source that exists:
+
+   ```bash
+   node verify-cv-facts.mjs "{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md" --source "{data_root}/cv.md" --source "{profile}" --source "{data_root}/article-digest.md" --source "{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md"
+   ```
+
+   `{profile}` is the file `CAREER_OPS_PROFILE` names when that variable is set, and `{data_root}/config/profile.yml` otherwise. Leave out a `--source` whose file does not exist: the gate refuses a missing one. Pass `--allow-ask=<id>` only for an ask-first `cv.md` entry the candidate agreed to use for this application.
+4. Exit code 1 is a block. For each claim it lists, take the figure or the name out of the answer, or ask the candidate with AGENTS.md's four outcomes. A figure the candidate confirms goes in the inputs file of step 2 for this application, or in `cv.md` through the `add` mode for every application. Never reword an answer to get a claim past the gate. Rerun until it passes. In an unattended run, leave a blocked field blank and list it in the `needs_confirmation` line.
+5. A `warn` verdict passes. Show its warnings in the Notes of the output below.
 
 **Output format:**
 

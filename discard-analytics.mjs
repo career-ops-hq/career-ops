@@ -188,6 +188,7 @@ if (isMainModule(import.meta.url)) {
   validateFlags(args, ['--log', '--reason', '--top', '--since', '--help', '-h'], USAGE, {
     valueFlags: ['--log', '--reason', '--top', '--since'],
     requireOperand: true,
+    rejectPositionals: true,
   });
 
   const argValue = (flag) => flagValue(args, flag) ?? null;

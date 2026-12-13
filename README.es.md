@@ -603,6 +603,8 @@ el gráfico de arriba no puede mostrar.
 
 ## Licencia y marca
 
+**career-ops es gratis y de código abierto (MIT).** La licencia permite a cualquiera usarlo, cambiarlo e incluso vender copias, pero el proyecto no cobra por career-ops y nadie lo vende en su nombre. Las fuentes oficiales son github.com/career-ops-hq/career-ops y career-ops.org. Las cifras de búsqueda de empleo de este README son del autor, Santiago Fernández de Valderrama Aparicio. No ha dado su consentimiento para que se usen en la promoción de ningún otro producto.
+
 El código se distribuye bajo licencia [MIT](LICENSE). El nombre y la marca
 "career-ops" se rigen por la [política de marca](TRADEMARK.md), permisiva
 para el uso comunitario y reservada para nombrar productos comerciales y

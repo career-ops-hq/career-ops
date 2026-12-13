@@ -30,7 +30,7 @@ import { ROOT } from './helpers.mjs';
 const DIR = join(ROOT, '.github/workflows');
 const GUARD = "github.repository == 'career-ops-hq/career-ops'";
 const EXEMPT = new Set(['codeql.yml']);
-const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml']);
+const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml', 'tests-on-main.yml']);
 const MAINTAINER_ONLY = new Set([
   'auto-triage-scan-output.yml',
   'depends-on.yml',

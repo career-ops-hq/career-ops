@@ -29,14 +29,14 @@
  * hangs the agent or fills the disk before the digest check can reject it.
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, copyFileSync, chmodSync, rmSync, readdirSync } from 'fs';
+import { constants, existsSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync, copyFileSync, chmodSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { resolveLatexEngine, localTectonicPath } from './generate-latex.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
@@ -114,27 +114,40 @@ function tarBinary(platform) {
  * Throws an Error whose message says which limit was hit.
  */
 async function boundedDownload(fetchImpl, url, { timeoutMs, maxBytes }) {
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DOWNLOAD_TIMEOUT_MS;
+  const safeMaxBytes = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_DOWNLOAD_BYTES;
   const controller = new AbortController();
   let timer;
   const timedOut = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      const err = new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`);
+      const err = new Error(`timed out after ${Math.round(safeTimeoutMs / 1000)}s`);
       controller.abort(err);
       reject(err);
-    }, timeoutMs);
+    }, safeTimeoutMs);
   });
   timedOut.catch(() => {});
   // Raced as well as passed as `signal`, so an implementation that ignores the
   // signal still cannot outlive the timeout.
   const bounded = (p) => Promise.race([p, timedOut]);
-  const tooLarge = () => new Error(`response exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB limit`);
+  const tooLarge = () => new Error(`response exceeds the ${Math.round(safeMaxBytes / 1024 / 1024)} MB limit`);
 
   let reader;
   try {
     const res = await bounded(fetchImpl(url, { signal: controller.signal }));
+    if (res.url) {
+      let finalUrl;
+      try { finalUrl = new URL(res.url); } catch { throw new Error(`invalid response URL: ${res.url}`); }
+      if (finalUrl.protocol !== 'https:' || finalUrl.username || finalUrl.password) {
+        const safeDest = finalUrl.origin && finalUrl.origin !== 'null' ? finalUrl.origin : `${finalUrl.protocol} ${finalUrl.hostname}`;
+        throw new Error(`untrusted redirect destination: ${safeDest}`);
+      }
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-    const declared = Number(res.headers?.get?.('content-length'));
-    if (declared > maxBytes) throw tooLarge();
+    const contentLengthHeader = res.headers?.get?.('content-length');
+    if (contentLengthHeader != null && String(contentLengthHeader).trim() !== '') {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > safeMaxBytes) throw tooLarge();
+    }
     if (!res.body?.getReader) throw new Error('response has no readable body');
 
     reader = res.body.getReader();
@@ -143,8 +156,8 @@ async function boundedDownload(fetchImpl, url, { timeoutMs, maxBytes }) {
     for (;;) {
       const { done, value } = await bounded(reader.read());
       if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) throw tooLarge();
+      total += value?.byteLength ?? 0;
+      if (total > safeMaxBytes) throw tooLarge();
       chunks.push(value);
     }
     reader = null;
@@ -160,7 +173,7 @@ async function boundedDownload(fetchImpl, url, { timeoutMs, maxBytes }) {
 
 function binaryWorks(bin) {
   try {
-    return execFileSync(bin, ['--version'], { stdio: 'pipe', encoding: 'utf-8' }).trim();
+    return execFileSync(bin, ['--version'], { stdio: 'pipe', encoding: 'utf-8', timeout: 15_000 }).trim();
   } catch {
     return null;
   }
@@ -211,11 +224,32 @@ export async function installTectonic({
       error: `No pinned tectonic build for ${platform}-${arch}. Install tectonic or pdflatex manually: ${MANUAL_INSTALL_URL}`,
     };
   }
+  if (
+    typeof asset.file !== 'string' ||
+    !asset.file ||
+    basename(asset.file) !== asset.file ||
+    asset.file === '.' ||
+    asset.file === '..' ||
+    asset.file.startsWith('-') ||
+    asset.file.includes('..')
+  ) {
+    return { status: 'failed', error: `Invalid asset filename: ${String(asset.file)}` };
+  }
+  let assetUrl;
+  try {
+    const parsedUrl = new URL(String(asset.url || ''));
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+      return { status: 'failed', error: `Untrusted asset download URL: ${String(asset.url)}` };
+    }
+    assetUrl = parsedUrl.href;
+  } catch {
+    return { status: 'failed', error: `Invalid asset download URL: ${String(asset.url)}` };
+  }
 
   let buf;
   try {
     onDownload(asset);
-    buf = await boundedDownload(fetchImpl, asset.url, { timeoutMs, maxBytes });
+    buf = await boundedDownload(fetchImpl, assetUrl, { timeoutMs, maxBytes });
   } catch (err) {
     return { status: 'failed', error: `Download failed: ${err.message}` };
   }
@@ -228,6 +262,18 @@ export async function installTectonic({
   }
 
   const target = localTectonicPath(root, platform);
+  let targetStat;
+  try {
+    targetStat = lstatSync(target, { throwIfNoEntry: false });
+  } catch (err) {
+    return { status: 'failed', error: `Cannot inspect ${target}: ${err.message}` };
+  }
+  if (targetStat?.isSymbolicLink()) {
+    return { status: 'failed', error: `Refusing to install over symbolic link at ${target}` };
+  }
+  if (targetStat?.isDirectory()) {
+    return { status: 'failed', error: `Refusing to install over directory at ${target}` };
+  }
   const work = mkdtempSync(join(tmpdir(), 'career-ops-tectonic-'));
   let staged = null;
   let version;
@@ -237,17 +283,25 @@ export async function installTectonic({
     const extractDir = join(work, 'x');
     mkdirSync(extractDir);
     const tarArgs = asset.file.endsWith('.zip') ? ['-xf', archive, '-C', extractDir] : ['-xzf', archive, '-C', extractDir];
-    execFileSync(tarBinary(platform), tarArgs, { stdio: 'pipe' });
+    execFileSync(tarBinary(platform), tarArgs, { stdio: 'pipe', timeout: 60_000 });
 
     const binName = platform === 'win32' ? 'tectonic.exe' : 'tectonic';
-    if (!readdirSync(extractDir).includes(binName)) {
-      return { status: 'failed', error: `${asset.file} did not contain ${binName}` };
+    const extractedBin = join(extractDir, binName);
+    const extractedStat = lstatSync(extractedBin, { throwIfNoEntry: false });
+    if (!extractedStat || !extractedStat.isFile() || extractedStat.isSymbolicLink()) {
+      return { status: 'failed', error: `${asset.file} did not contain a regular ${binName} file` };
     }
-    // Stage beside the target and probe it there, so a --force reinstall that
-    // is interrupted or produces a binary that won't run never replaces a
-    // working one. Keep .exe last on Windows so the staged file still runs.
-    staged = target.replace(/(\.exe)?$/, '.part$1');
-    copyFileSync(join(extractDir, binName), staged);
+    mkdirSync(dirname(target), { recursive: true });
+    if (lstatSync(dirname(target), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return { status: 'failed', error: `Refusing to install into symlinked directory ${dirname(target)}` };
+    }
+    // Stage under an exclusive PID+UUID name beside the target and probe it there,
+    // so a --force reinstall that is interrupted or fails probe never replaces a
+    // working binary and concurrent runs cannot collide on one .part filename.
+    // Keep .exe last on Windows so the staged file still runs.
+    const suffix = `.part.${process.pid}.${randomUUID()}`;
+    staged = target.replace(/(\.exe)?$/, `${suffix}$1`);
+    copyFileSync(extractedBin, staged, constants.COPYFILE_EXCL);
     if (platform !== 'win32') chmodSync(staged, 0o755);
     version = probe(staged);
     if (!version) {
@@ -281,18 +335,23 @@ release (~10-22 MB). Nothing about you is sent anywhere.`;
 
 async function main() {
   const args = process.argv.slice(2);
+  const positionals = args.filter(a => typeof a === 'string' && !a.startsWith('-'));
+  if (positionals.length > 0) {
+    console.error(`Error: unexpected argument(s): ${positionals.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE);
-  const json = args.includes('--json');
+  const json = hasFlag(args, '--json');
 
   let result;
-  if (args.includes('--check')) {
+  if (hasFlag(args, '--check')) {
     const engine = resolveLatexEngine();
     const local = localTectonicPath();
     result = { status: engine ? 'available' : 'missing', engine, localBinary: existsSync(local) ? local : null };
     if (!engine) result.installHint = 'node install-latex-engine.mjs';
   } else {
     result = await installTectonic({
-      force: args.includes('--force'),
+      force: hasFlag(args, '--force'),
       onDownload: (asset) => { if (!json) console.error(`Downloading ${asset.file}…`); },
     });
   }
@@ -312,7 +371,7 @@ async function main() {
   }
 
   const ok = ['installed', 'already-available', 'available'].includes(result.status);
-  process.exit(ok ? 0 : 1);
+  process.exitCode = ok ? 0 : 1;
 }
 
 if (isMainModule(import.meta.url)) {

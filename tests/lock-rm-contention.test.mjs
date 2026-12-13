@@ -168,11 +168,11 @@ const mkErr = (code) => Object.assign(new Error(code), { code });
 {
   const src = readFileSync(join(ROOT, DEFINITION), 'utf-8');
   ok(
-    /return err\?\.code === 'ENOENT' \? RECOVER_VANISHED : RECOVER_LIVE;/.test(src),
+    /return errnoCode\(err\) === 'ENOENT' \? RECOVER_VANISHED : RECOVER_LIVE;/.test(src),
     `${DEFINITION}: the stat catch answers VANISHED only on ENOENT, never on "could not look"`,
   );
   ok(
-    !/return err\?\.code === 'ENOENT';/.test(src),
+    !/return errnoCode\(err\) === 'ENOENT';/.test(src),
     `${DEFINITION}: the judgment is a verdict, not a boolean that conflates vanished with stale`,
   );
   ok(

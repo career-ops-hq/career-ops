@@ -480,10 +480,11 @@ function selfTest() {
 // it, importing this module to unit-test its exports would run the whole CLI
 // against the real tracker inside the test process.
 import { isMainModule } from './lib/is-main-module.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
+const KNOWN_FLAGS = ['--json', '--min-band-n', '--self-test', '--help', '-h'];
 const USAGE = `Usage:
   node calibrate.mjs [--json] [--min-band-n <n>] [--self-test]
 
@@ -493,21 +494,23 @@ const USAGE = `Usage:
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
   const argv = process.argv.slice(2);
+  // An empty or blank operand is a MISSING value whichever way it was spelled:
+  // check before validateFlags so `--min-band-n "" --help` exits 1 just like `--min-band-n= --help`.
+  const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
+  const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
+  if (minBandRaw !== undefined && minBandText === '') {
+    console.error('Error: --min-band-n requires a value');
+    process.exit(1);
+  }
+  // BEFORE any work: validateFlags handles missing operand (`--min-band-n`)
+  // and `--help`/`-h`.
+  validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: ['--min-band-n'], requireOperand: true });
   if (argv.includes('--self-test')) selfTest();
 
   // indexOf() cannot see `--min-band-n=3`, which ran on the default floor of 5,
   // and parseInt read `2.5` as 2 and `3abc` as 3, each at exit 0. The value has
   // to be a whole number of at least 1, in either flag spelling.
-  const minBandRaw = hasFlag(argv, '--min-band-n') ? (flagValue(argv, '--min-band-n') ?? '') : undefined;
-  const minBandText = minBandRaw === undefined ? '' : minBandRaw.trim();
   const minBandN = minBandRaw === undefined ? 5 : (/^[1-9]\d*$/.test(minBandText) ? Number(minBandText) : NaN);
   if (!Number.isSafeInteger(minBandN) || minBandN < 1) {
     console.error('--min-band-n must be a positive integer');

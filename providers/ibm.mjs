@@ -19,6 +19,7 @@
 // a short page, or until `max_pages` (default DEFAULT_MAX_PAGES) is reached.
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
 import { parseDate } from '../lib/parse-date.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -80,8 +81,14 @@ export function parseIbmResponse(json) {
     const s = (h && h._source) || {};
     if (typeof s.title !== 'string' || s.title.trim() === '') continue;
     if (typeof s.url !== 'string' || !/^https?:\/\//i.test(s.url.trim())) continue;
-    const loc = typeof s.field_keyword_19 === 'string' ? s.field_keyword_19.trim() : '';
+    const city = typeof s.field_keyword_19 === 'string' ? s.field_keyword_19.trim() : '';
     const mode = typeof s.field_keyword_17 === 'string' ? s.field_keyword_17.trim() : '';
+    const country = typeof s.field_keyword_05 === 'string' ? s.field_keyword_05.trim() : '';
+    // "Multiple Cities" names no country, so a country-based location filter
+    // rejected every such posting. Add the country IBM files the job under,
+    // unless the city already names one ("London, GB", "Berlin, Germany").
+    const namesCountry = /,\s*[A-Z]{2}$/.test(city) || containsWholeWord(city, country);
+    const loc = country && !namesCountry ? [city, country].filter(Boolean).join(', ') : city;
     /** @type {{title: string, url: string, company: string, location: string, postedAt?: number}} */
     const job = {
       title: s.title.trim(),

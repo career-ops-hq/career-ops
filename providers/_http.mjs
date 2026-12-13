@@ -70,7 +70,8 @@ let directTransportPromise = null;
 
 // Preserve test stubs installed either before module load (--import/--require)
 // or after load (globalThis.fetch = ...), while routing unstubbed native
-// Node fetch through an undici Agent that omits ALPNProtocols (#7785).
+// Node fetch through an undici Agent built on directConnect, which sets the TLS
+// ClientHello per host (see providers/_tls-connect.mjs).
 function isNativeFetch(fn) {
   if (typeof fn !== 'function' || fn !== INITIAL_GLOBAL_FETCH) return false;
   return Function.prototype.toString.call(fn).includes('internal/deps/undici/undici');
@@ -407,7 +408,7 @@ function resolveMaxBytes(value) {
  * @param {{truncate?: boolean, charset?: string}} [opts]
  * @returns {Promise<string>} The body, decoded as UTF-8 unless `charset` names another encoding.
  */
-async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
+export async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
   const decoder = charset ? new TextDecoder(charset) : null;
   const declared = Number(res.headers.get('content-length'));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
@@ -485,6 +486,8 @@ async function readBoardText(url, opts, maxBytes, conditional) {
     return {
       body: text,
       etag: res.headers.get('etag'),
+      status: res.status,
+      headers: Object.fromEntries(res.headers),
       noStore: cacheControl.toLowerCase().includes('no-store'),
     };
   });
@@ -822,6 +825,24 @@ export function isRefusedRedirectError(err) {
 }
 
 /**
+ * Print a provider's informational line: a note about one board that is not a
+ * failure and asks nothing of the user (Workday resolving multi-location
+ * placeholders, Greenhouse falling back to its plain list). The caller decides
+ * whether it is wanted: a context with an `info` function gets the line, and
+ * scan-ats-full.mjs passes one that prints only under --verbose, because a full
+ * directory sweep produced thousands of these lines (#8848). With no `info`, the
+ * line goes to stderr as before.
+ *
+ * @param {{ info?: (message: string) => void } | null | undefined} ctx
+ * @param {string} message
+ * @returns {void}
+ */
+export function providerInfo(ctx, message) {
+  if (typeof ctx?.info === 'function') ctx.info(message);
+  else console.error(message);
+}
+
+/**
  * Whether a failed request was a Cloudflare challenge, read from the
  * `cf-mitigated` header fetchInContext keeps on the error.
  *
@@ -916,7 +937,10 @@ export function isRetryableError(err) {
  *
  * @param {() => Promise<any>} request - Performs one attempt.
  * @param {{ sleep?: (ms: number) => Promise<void> }} ctx - Transport context (may supply a test clock).
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number,
+ * `deadlineAt` (epoch ms), when set, stops retrying once a backoff would end
+ * past it; the rethrown error carries `deadlineExceeded: true`.
+ *
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, maxAttempts?: number, deadlineAt?: number,
  *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number } }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
@@ -962,6 +986,13 @@ async function withRetry(request, ctx, policy = {}) {
       const delayMs = retryAfterMs !== null
         ? Math.min(retryAfterMs, clamp)
         : backoff + Math.random() * jitterMs;
+      // A caller's own deadline (epoch ms): a retry whose backoff would end past
+      // it is not scheduled, so the caller gets the failure back in time to
+      // keep what it already has instead of losing it to an outer watchdog.
+      if (Number.isFinite(policy.deadlineAt) && Date.now() + delayMs >= policy.deadlineAt) {
+        if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
+        throw err;
+      }
       const retryBudget = policy.retryBudget;
       if (retryBudget) {
         if (retryBudget.spentMs + delayMs > retryBudget.maxMs) {
@@ -975,6 +1006,11 @@ async function withRetry(request, ctx, policy = {}) {
       // a doomed attempt (#5570).
       await abortableSleep(delayMs, ctx, currentAbortSignal());
       if (currentAbortSignal()?.aborted) throw err;
+      // A sleep can overrun its delay; never start an attempt past the deadline.
+      if (Number.isFinite(policy.deadlineAt) && Date.now() >= policy.deadlineAt) {
+        if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
+        throw err;
+      }
     }
   }
 }

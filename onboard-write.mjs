@@ -3,8 +3,8 @@
 // answers. The templates are copied line for line and only the answered
 // fields change, so every comment and every tracked company survives.
 
-import { existsSync, mkdirSync, readFileSync } from 'fs';
-import { dirname, join, resolve } from 'path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { compileKeyword, foldTitle } from './title-keywords.mjs';
@@ -24,7 +24,8 @@ const USAGE = `
 
   node onboard-write.mjs --answers <file.json | -> [--target <dir>] [--force] [--only profile|portals]
 
-  Existing files are kept unless --force. --only limits the run to one file. Prints {"written":[],"kept":[]} as JSON.
+  Existing files are kept unless --force, which first copies each replaced file to {file}.bak-{timestamp}.
+  --only limits the run to one file. Prints {"written":[],"kept":[],"backedUp":[]} as JSON.
   Answers shape:
   {
     "candidate": { "full_name", "email", "location", "phone"?, "linkedin"?, "portfolio_url"?, "github"?, "twitter"?, "years_of_experience"? },
@@ -74,10 +75,21 @@ function list(value) {
   return Array.isArray(value) ? value.map((v) => String(v).trim()).filter(Boolean) : [];
 }
 
+// A free-text answer. JSON writes some of them as numbers ("minimum": 85000,
+// "phone": 5551234567), so a number is read as its text. Any other type is
+// refused with the field named, instead of crashing on .trim(), reading as a
+// missing answer, or leaving the field blank.
+function answerText(value, field) {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  throw new AnswerError(`${field} must be text, got ${Array.isArray(value) ? 'a list' : typeof value}`);
+}
+
 function required(value, field) {
-  const text = typeof value === 'string' ? value.trim() : '';
-  if (!text) throw new AnswerError(`missing answer: ${field}`);
-  return text;
+  const answer = answerText(value, field);
+  if (!answer) throw new AnswerError(`missing answer: ${field}`);
+  return answer;
 }
 
 export function normalizeAnswers(raw) {
@@ -101,7 +113,7 @@ export function normalizeAnswers(raw) {
   }
   const archetypes = Array.isArray(a.archetypes) ? a.archetypes.map((x, i) => ({
     name: required(x?.name, `archetypes[${i}].name`),
-    level: x?.level?.trim() || '',
+    level: answerText(x?.level, `archetypes[${i}].level`),
     fit: ['primary', 'secondary', 'adjacent'].includes(x?.fit) ? x.fit : 'primary',
   })) : [];
   const narrative = a.narrative || {};
@@ -148,21 +160,21 @@ export function normalizeAnswers(raw) {
       full_name: required(candidate.full_name, 'candidate.full_name'),
       email: required(candidate.email, 'candidate.email'),
       location: required(candidate.location, 'candidate.location'),
-      ...Object.fromEntries(CONTACT_KEYS.map((k) => [k, typeof candidate[k] === 'string' ? candidate[k].trim() : ''])),
+      ...Object.fromEntries(CONTACT_KEYS.map((k) => [k, answerText(candidate[k], `candidate.${k}`)])),
     },
     years_of_experience: years,
     target_roles: roles,
     compensation: {
       target_range: required(compensation.target_range, 'compensation.target_range'),
       currency: required(compensation.currency, 'compensation.currency'),
-      minimum: compensation.minimum?.trim() || '',
-      location_flexibility: compensation.location_flexibility?.trim() || '',
+      minimum: answerText(compensation.minimum, 'compensation.minimum'),
+      location_flexibility: answerText(compensation.location_flexibility, 'compensation.location_flexibility'),
     },
     location: {
       country: required(location.country, 'location.country'),
-      city: location.city?.trim() || '',
+      city: answerText(location.city, 'location.city'),
       timezone: required(location.timezone, 'location.timezone'),
-      visa_status: location.visa_status?.trim() || '',
+      visa_status: answerText(location.visa_status, 'location.visa_status'),
       authorized_in: list(location.authorized_in),
       needs_sponsorship: location.needs_sponsorship === true,
     },
@@ -170,13 +182,13 @@ export function normalizeAnswers(raw) {
     cv: { max_pages: maxPages, strict_pages: strictPages },
     archetypes,
     narrative: {
-      headline: narrative.headline?.trim() || '',
-      exit_story: narrative.exit_story?.trim() || '',
+      headline: answerText(narrative.headline, 'narrative.headline'),
+      exit_story: answerText(narrative.exit_story, 'narrative.exit_story'),
       superpowers: list(narrative.superpowers),
       proof_points: (Array.isArray(narrative.proof_points) ? narrative.proof_points : []).map((x, i) => ({
         name: required(x?.name, `narrative.proof_points[${i}].name`),
-        url: x?.url?.trim() || '',
-        hero_metric: x?.hero_metric?.trim() || '',
+        url: answerText(x?.url, `narrative.proof_points[${i}].url`),
+        hero_metric: answerText(x?.hero_metric, `narrative.proof_points[${i}].hero_metric`),
       })),
     },
     portals: {
@@ -404,6 +416,22 @@ export function main(argv = process.argv.slice(2)) {
     keep: (opts.only !== undefined && opts.only !== t.key) || (existsSync(t.path) && !opts.force),
   }));
   const texts = planned.map((t) => (t.keep ? null : t.build()));
+  // --force rebuilds the whole file from the template and the answers, so a
+  // setting the answers don't carry would be lost. Copy the file first, named
+  // like safe-write.ts's backups ({file}.bak-{ts}, gitignored by *.bak*). A
+  // failed copy stops the run before anything is replaced.
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const backedUp = [];
+  planned.forEach((t) => {
+    if (t.keep || !existsSync(t.path)) return;
+    const backup = `${t.path}.bak-${ts}`;
+    copyFileSync(t.path, backup);
+    // Report where the copy really is: relative to the data root when it sits
+    // inside it, else absolute (CAREER_OPS_PROFILE / CAREER_OPS_PORTALS can
+    // point outside the root).
+    const fromRoot = relative(root, resolve(backup));
+    backedUp.push(fromRoot && !fromRoot.startsWith('..') && !isAbsolute(fromRoot) ? fromRoot.split(sep).join('/') : resolve(backup));
+  });
   planned.forEach((t, i) => {
     if (t.keep) return;
     mkdirSync(dirname(t.path), { recursive: true });
@@ -412,6 +440,7 @@ export function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify({
     written: planned.filter((t) => !t.keep).map((t) => t.rel),
     kept: planned.filter((t) => t.keep).map((t) => t.rel),
+    backedUp,
   }));
   return 0;
 }

@@ -22,6 +22,7 @@ import { buildTitleFilter } from './title-keywords.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting } from './posting-guard.mjs';
 import { installPiiInterceptor, PrivacyGuardError } from './lib/pii-interceptor.mjs';
 
 // The Google SDK issues its own global fetch; this ambient install covers it.
@@ -73,7 +74,16 @@ function loadKeywords(portals) {
   // (title_filter's bare-string case gets one in validate-portals), so the
   // obvious reading is taken: one keyword.
   if (typeof keywords === 'string' && keywords.trim()) return [keywords];
-  return keywords || ["Software Engineer"];
+  if (!keywords) return ["Software Engineer"];
+  if (!Array.isArray(keywords)) {
+    // A number, boolean or map here is truthy, so it used to be returned as
+    // the keyword list — and buildTitleFilter reads only a list, so the
+    // positive filter silently dropped out and every HN post matched. Same
+    // exit as a portals.yml parse failure above.
+    console.error(`Error: hn_hiring.keywords in ${PORTALS_PATH} must be a list of keywords (or one keyword as a bare string).`);
+    process.exit(1);
+  }
+  return keywords;
 }
 
 // hn_hiring.keywords is this scanner's positive list: a post's header line
@@ -100,7 +110,8 @@ function yamlText(value) {
 
 // ── AI Extraction Layer ─────────────────────────────────────────
 export async function extractWithAI(rawText, model) {
-  const prompt = `--- BEGIN UNTRUSTED DATA ---\n${rawText.substring(0, 2000)}\n--- END UNTRUSTED DATA ---`;
+  // Posting integrity gate (#46): Gemini reads the guard's cleaned text, never the raw post.
+  const prompt = `--- BEGIN UNTRUSTED DATA ---\n${guardPosting(rawText).clean.substring(0, 2000)}\n--- END UNTRUSTED DATA ---`;
   // Privacy gate. Built from the same prompt handed to the SDK below, so the
   // inspected payload and the transmitted one cannot drift. HN postings are
   // public-third-party text, but they can carry a poster's contact details, and

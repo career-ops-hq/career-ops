@@ -93,11 +93,17 @@ export default {
   id: 'amazon',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
+    if (!entry || typeof entry !== 'object') return null;
+    const url = (typeof entry.api === 'string' && entry.api.trim()) ? entry.api : (entry.careers_url || '');
+    if (typeof url !== 'string' || !url.trim()) return null;
     // Match the host, not a path segment, to avoid spoofed URLs.
     try {
-      const host = new URL(url).host.toLowerCase();
+      const u = new URL(url);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+      if (u.username || u.password) return null;
+      const defaultPort = u.protocol === 'https:' ? '443' : '80';
+      if (u.port && u.port !== defaultPort) return null;
+      const host = u.hostname.replace(/\.$/, '').toLowerCase();
       if (host === 'amazon.jobs' || host.endsWith('.amazon.jobs')) return { url };
     } catch {
       /* not an absolute URL */
@@ -120,7 +126,8 @@ export default {
     // (3,171 postings, 2026-11-07) is then read in full instead of being sliced
     // by keyword queries that miss titles (a "business operations" query found
     // 1,239 CA+NY postings the six keyword slices never returned).
-    const probe = Number(ctx?.maxPages);
+    const probeRaw = Number(ctx?.maxPages);
+    const probe = Number.isInteger(probeRaw) && probeRaw > 0 ? probeRaw : 0;
     let maxPages = probe > 0 ? Math.min(MAX_PAGES, probe) : MAX_PAGES;
     let total = null;
     let ended = false; // set only by a natural end of the board
@@ -153,8 +160,22 @@ export default {
         // its URL enters `seen`, so a later valid duplicate is not shadowed.
         const title = typeof j.title === 'string' ? j.title.trim() : '';
         if (!title) continue;
+        let url2 = '';
+        if (/^https?:\/\//i.test(path)) {
+          try {
+            const parsed = new URL(path);
+            const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+            if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password && (host === 'amazon.jobs' || host.endsWith('.amazon.jobs'))) {
+              url2 = parsed.href;
+            }
+          } catch {
+            continue;
+          }
+        } else if (!path.startsWith('//')) {
+          url2 = ORIGIN + (path.startsWith('/') ? path : '/' + path);
+        }
+        if (!url2) continue;
         usable++;
-        const url2 = /^https?:\/\//i.test(path) ? path : ORIGIN + (path.startsWith('/') ? path : '/' + path);
         if (seen.has(url2)) continue;
         seen.add(url2);
         fresh++;
