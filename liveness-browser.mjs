@@ -653,7 +653,7 @@ export const readVisibleText = () => {
         continue;
       }
       if (child.localName === 'br') {
-        text += '\n';
+        if (!invisible(child)) text += '\n';
         continue;
       }
       const inner = child.innerText;
