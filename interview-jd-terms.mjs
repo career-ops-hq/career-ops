@@ -105,8 +105,16 @@ const BOILERPLATE = new Set((
 // adjacent Latin text, so "熟悉phoenix" gives "熟悉" and "phoenix".
 // Script_Extensions, not Script: the long-vowel mark "ー" and the half-width
 // voiced marks in "ｴﾝｼﾞﾆｱ" are Script=Common but belong to the kana run.
+// A combining mark never starts a piece and is skipped when reading the
+// previous letter: U+0323 is in the Han extensions too, and "q̣uran" must not
+// become "q" and "uran".
 const CJK = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}`;
-const CJK_EDGE = new RegExp(String.raw`(?<=[${CJK}])(?=[^${CJK}])|(?<=[^${CJK}])(?=[${CJK}])`, 'u');
+const CJK_BASE = String.raw`(?:(?!\p{M})[${CJK}])`;
+const OTHER_BASE = String.raw`[^${CJK}\p{M}]`;
+const CJK_EDGE = new RegExp(
+  String.raw`(?<=${CJK_BASE}\p{M}*)(?=${OTHER_BASE})|(?<=${OTHER_BASE}\p{M}*)(?=${CJK_BASE})`,
+  'u',
+);
 
 // Letters in any script, so "zuverlässigkeit" or "développeur" stays one word
 // instead of splitting at the accent into "zuverl" and "ssigkeit".
