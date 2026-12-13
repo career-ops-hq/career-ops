@@ -516,19 +516,7 @@ export function cell(v) {
  */
 export { resolveTrackerPath } from './path-resolver.mjs';
 
-/**
- * The content of a tracker created from nothing, the one skeleton every
- * creator writes. It carries the URL column so posting-URL dedup works from
- * the first merge; a tracker created without it fell back to fuzzy
- * company+role matching until someone ran `merge-tracker.mjs --backfill-urls`.
- */
-export const NEW_TRACKER_CONTENT = [
-  '# Applications Tracker',
-  '',
-  '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
-  '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
-  '',
-].join('\n');
+export { NEW_TRACKER_CONTENT } from './lib/new-tracker.mjs';
 
 /**
  * Resolve the workspace root that owns a tracker, i.e. where `reports/` and

@@ -13,7 +13,8 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { NEW_TRACKER_CONTENT } from './lib/new-tracker.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -2034,6 +2035,21 @@ function onboardingState(root) {
         // Gracefully handle read-only filesystems (e.g., CI/CD or containerized environments)
         // by leaving the file uncopied and letting onboardingNeeded/prereq checks handle it.
       }
+    }
+  }
+  // The tracker, so the dashboard and web have one before the first merge.
+  // --target names another checkout, so CAREER_OPS_TRACKER must not redirect it
+  // (the same rule checkDataRoot follows).
+  const trackerPath = explicitTarget ? defaultTrackerPath(root) : resolveTrackerPath(root);
+  if (INIT_TEMPLATES && userLayerWritable && !existsSync(trackerPath)) {
+    const writePath = explicitTarget ? join(root, 'data', 'applications.md') : resolveTrackerPathForWrite(root);
+    try {
+      mkdirSync(dirname(writePath), { recursive: true });
+      writeFileSync(writePath, NEW_TRACKER_CONTENT, { flag: 'wx' });
+      const rel = relative(root, writePath);
+      autoCopied.push(rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel.split(sep).join('/') : writePath);
+    } catch {
+      // Same as the templates: a read-only root leaves the tracker for the first merge.
     }
   }
   const missing = USER_LAYER_PREREQS
