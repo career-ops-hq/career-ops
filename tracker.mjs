@@ -862,10 +862,12 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * 1. Same # cell, company and role: the same row. Rows that share all three
  *    pair in file order.
  * 2. Otherwise a row whose number no other row carries pairs with the previous
- *    row of that number, if no other row carried it there either. The ledger
- *    names a row by its number, so a corrected company or role keeps its
- *    history. A previous row indexed before `num_cell` existed has no # cell on
- *    record and pairs by id, as every sync did before #9101.
+ *    row of that id, if no other row carried that number there either (the
+ *    ledger names a row by its number, so a corrected company or role keeps its
+ *    history), or if that row had the same company and role (`export --out`
+ *    writes the id the index assigned into a duplicate's # cell). A previous
+ *    row indexed before `num_cell` existed has no # cell on record and pairs by
+ *    id, as every sync did before #9101.
  *
  * A previous row left unpaired has gone from the tracker or can no longer be
  * told apart from another, and its events are dropped rather than given to a
@@ -909,7 +911,8 @@ function pairPreviousRows(previous, apps) {
     const p = previousById.get(a.id);
     if (!p || paired.has(p.id)) continue;
     const sameRow = p.num_cell === null
-      || (ownsUniqueNumber(a.numCell, a.id, counts) && ownsUniqueNumber(p.num_cell, p.id, previousCounts));
+      || (ownsUniqueNumber(a.numCell, a.id, counts)
+        && (ownsUniqueNumber(p.num_cell, p.id, previousCounts) || (p.company === a.company && p.role === a.role)));
     if (!sameRow) continue;
     previousOf.set(a.id, p.id);
     paired.add(p.id);
@@ -956,7 +959,11 @@ function syncIndex(db, states, ctx) {
   const payProfile = readProfileTarget();
   const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath, payProfile);
 
-  db.exec('BEGIN');
+  // IMMEDIATE: the rebuild reads the previous rows and events before its first
+  // write, and a read transaction that later upgrades to write fails at once
+  // with SQLITE_BUSY when another sync wrote in between. Taking the write lock
+  // first makes an overlapping sync wait out busy_timeout instead.
+  db.exec('BEGIN IMMEDIATE');
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
   try {
     // The observations only a sync made, read before the rebuild and handed to

@@ -129,6 +129,18 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  test('export --out writing the assigned id into Beta\'s # cell keeps its history', () => {
+    const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+    try {
+      run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
+      assert.match(readFileSync(sb.tracker, 'utf-8'), /\| 45 \| 2026-09-02 \| Beta \|/);
+      sync(sb);
+      assert.deepEqual(history(sb, 45), { company: 'Beta', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   test('a row whose events cannot be matched loses them rather than passing them on', () => {
     // Beta leaves and Delta arrives with Beta's old id in one edit.
     const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
