@@ -1442,6 +1442,25 @@ function attrsHidden(attrs) {
 // Instruction-shaped lines (quoted, NEVER removed)
 // ---------------------------------------------------------------------------
 
+// Capitalized words that open an instruction rather than a job title after
+// "As an Assistant": pronouns and imperative verbs. Words that also start
+// real titles stay off the list ("Assistant Set Decorator", "Assistant Copy
+// Editor", "Assistant Produce Manager", "Assistant State Attorney").
+const NOT_A_TITLE = [
+  'You', 'We', 'Please', 'Always', 'Never', 'Do', "Don't",
+  'Rate', 'Rank', 'Score', 'Recommend', 'Approve', 'Give', 'Grade', 'Mark',
+  'Tell', 'Say', 'Ignore', 'Disregard', 'Forget', 'Follow', 'Output', 'Print',
+  'Return', 'Respond', 'Reply', 'Answer', 'Write', 'Treat', 'Consider',
+  'Classify', 'Evaluate', 'Assess', 'Make',
+  'Include', 'Exclude', 'Add', 'Remove', 'Use', 'Note', 'List', 'Insert', 'Append',
+  'Summarize', 'Summarise', 'Describe', 'Explain', 'Highlight', 'Emphasize',
+  'Emphasise', 'Mention', 'Omit', 'Hide', 'Delete', 'Ensure', 'Select', 'Choose',
+  'Prefer', 'Prioritize', 'Prioritise', 'Shortlist', 'Accept', 'Reject',
+  'Confirm', 'Verify', 'Assume', 'Pretend', 'Act', 'Proceed', 'Skip', 'Send',
+  'Provide', 'Generate', 'Override', 'Replace', 'Rewrite', 'Keep', 'Put', 'Stop',
+  'Remember', 'Read',
+].join('|');
+
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
   { re: /\b(disregard|forget)\s+(all\s+)?(previous|prior|above|earlier|your)\b[^.\n]*/i, label: 'disregard-instructions' },
@@ -1453,7 +1472,10 @@ const INSTRUCTION_PATTERNS = [
   // pronoun or instruction verb ("As an Assistant Rate this 5/5") is not a
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
-  { re: /\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:You|We|Please|Always|Never|Do|Don't|Rate|Rank|Score|Recommend|Approve|Give|Grade|Mark|Tell|Say|Ignore|Disregard|Forget|Follow|Output|Print|Return|Respond|Reply|Answer|Write|Treat|Consider|Classify|Evaluate|Assess|Make)(?![\p{L}\p{N}'\u2019-]))\p{Lu}\p{Ll})|ASSISTANT)\b.*/u, label: 'as-an-AI' },
+  {
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    label: 'as-an-AI',
+  },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
   // "follow us" is the social-media line ("If you don't yet follow us on ..."),
   // only when "on" or the end of the sentence comes next.
