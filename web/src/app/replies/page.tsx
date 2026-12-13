@@ -52,13 +52,20 @@ export default function RepliesPage() {
   const handlePasteReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!message.trim() || submitting) return;
+    const submittedMessage = message;
+    const submittedSender = sender;
+    const submittedSubject = subject;
     setSubmitting(true);
     setError(null);
     try {
       const res = await fetch("/api/replies", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message, sender, subject }),
+        body: JSON.stringify({
+          message: submittedMessage,
+          sender: submittedSender,
+          subject: submittedSubject,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -67,9 +74,9 @@ export default function RepliesPage() {
       }
       if (data.candidate) {
         setCandidates((prev) => [data.candidate, ...prev]);
-        setMessage("");
-        setSender("");
-        setSubject("");
+        setMessage((curr) => (curr === submittedMessage ? "" : curr));
+        setSender((curr) => (curr === submittedSender ? "" : curr));
+        setSubject((curr) => (curr === submittedSubject ? "" : curr));
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to classify reply");
@@ -145,35 +152,47 @@ export default function RepliesPage() {
         <form onSubmit={handlePasteReply} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-muted mb-1">Sender (Optional)</label>
+              <label htmlFor="reply-sender" className="block text-xs font-medium text-muted mb-1">
+                Sender (Optional)
+              </label>
               <input
+                id="reply-sender"
                 type="text"
+                disabled={submitting}
                 placeholder="e.g. recruiter@stripe.com"
                 value={sender}
                 onChange={(e) => setSender(e.target.value)}
-                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-muted mb-1">Subject (Optional)</label>
+              <label htmlFor="reply-subject" className="block text-xs font-medium text-muted mb-1">
+                Subject (Optional)
+              </label>
               <input
+                id="reply-subject"
                 type="text"
+                disabled={submitting}
                 placeholder="e.g. Next steps with Stripe"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
               />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-muted mb-1">Email Body / Message Text *</label>
+            <label htmlFor="reply-message" className="block text-xs font-medium text-muted mb-1">
+              Email Body / Message Text *
+            </label>
             <textarea
+              id="reply-message"
               rows={4}
               required
+              disabled={submitting}
               placeholder="Paste email content here..."
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              className="w-full rounded-lg border border-border bg-surface p-3 text-xs text-foreground focus:border-brand focus:outline-none"
+              className="w-full rounded-lg border border-border bg-surface p-3 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
             />
           </div>
           <div className="flex justify-end">

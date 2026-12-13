@@ -112,3 +112,47 @@ test("email POST never invents fitPoints when empty and rejects non-object JSON"
     assert.match(filledData.body, /- Built TypeScript SDKs shipped to 12k developers/);
   });
 });
+
+test("cover-letter and email POST return 500 on broken profile.yml and use fallback when profile is missing", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "career-ops-cover-email-err-"));
+  const prevRoot = process.env.CAREER_OPS_ROOT;
+  const prevProfile = process.env.CAREER_OPS_PROFILE;
+  process.env.CAREER_OPS_ROOT = root;
+  delete process.env.CAREER_OPS_PROFILE;
+  try {
+    const missingRes = await postEmail(
+      new Request("http://fixture.invalid/api/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "followup", company: "Acme", role: "Engineer" }),
+      }),
+    );
+    assert.equal(missingRes.status, 200);
+    assert.match((await missingRes.json()).subject, /Candidate/);
+
+    mkdirSync(path.join(root, "config"), { recursive: true });
+    writeFileSync(path.join(root, "config", "profile.yml"), "candidate: [broken", "utf8");
+    const brokenCoverRes = await postCoverLetter(
+      new Request("http://fixture.invalid/api/cover-letter", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ company: "Acme", role: "Engineer" }),
+      }),
+    );
+    assert.equal(brokenCoverRes.status, 500);
+
+    const brokenEmailRes = await postEmail(
+      new Request("http://fixture.invalid/api/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "followup", company: "Acme", role: "Engineer" }),
+      }),
+    );
+    assert.equal(brokenEmailRes.status, 500);
+  } finally {
+    if (prevRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = prevRoot;
+    if (prevProfile !== undefined) process.env.CAREER_OPS_PROFILE = prevProfile;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

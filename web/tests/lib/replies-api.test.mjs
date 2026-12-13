@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import "../helpers/web-ts-alias-loader.mjs";
@@ -12,8 +12,10 @@ async function withTempRoot(fn) {
   mkdirSync(path.join(root, "data"), { recursive: true });
   const prevRoot = process.env.CAREER_OPS_ROOT;
   const prevCand = process.env.CAREER_OPS_REPLY_CANDIDATES;
+  const prevTracker = process.env.CAREER_OPS_TRACKER;
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_REPLY_CANDIDATES = path.join(root, "data", "reply-candidates.json");
+  delete process.env.CAREER_OPS_TRACKER;
   try {
     await fn({ root, candidatesPath: process.env.CAREER_OPS_REPLY_CANDIDATES });
   } finally {
@@ -21,6 +23,8 @@ async function withTempRoot(fn) {
     else process.env.CAREER_OPS_ROOT = prevRoot;
     if (prevCand === undefined) delete process.env.CAREER_OPS_REPLY_CANDIDATES;
     else process.env.CAREER_OPS_REPLY_CANDIDATES = prevCand;
+    if (prevTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = prevTracker;
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -91,5 +95,60 @@ test("replies POST rejects invalid JSON and returns fixed 500 without leaking ra
     const res2 = await postJson({ message: "Hello", subject: "Test" });
     assert.equal(res2.status, 500);
     assert.equal((await res2.json()).error, "Failed to parse data/reply-candidates.json");
+
+    writeFileSync(candidatesPath, "[null]", "utf8");
+    const res3 = await getReplies();
+    assert.equal(res3.status, 500);
+    assert.equal(readFileSync(candidatesPath, "utf8"), "[null]");
+  });
+});
+
+test("replies POST persists reply-watch schema via paste-reply CLI, avoids Meta/metadata collision, and omits suggestedStatus for other", async () => {
+  await withTempRoot(async ({ root, candidatesPath }) => {
+    writeFileSync(
+      path.join(root, "data", "applications.md"),
+      [
+        "# Applications Tracker",
+        "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+        "|---|------|---------|------|-------|--------|-----|--------|-------|",
+        "| 1 | 2026-01-01 | Meta | Staff Engineer | 4.5/5 | Interview | ✅ | [1](reports/1.md) | |",
+        "| 2 | 2026-01-02 | Stripe | Platform Engineer | 4.4/5 | Applied | ✅ | [2](reports/2.md) | |",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const metaRes = await postJson({
+      sender: "hr@stripe.com",
+      subject: "Follow up",
+      message: "Stripe wants to invite you to an interview on metadata pipelines.",
+    });
+    assert.equal(metaRes.status, 200);
+    const metaPayload = await metaRes.json();
+    assert.equal(metaPayload.candidate.matchedCompany, "Stripe");
+    assert.equal(metaPayload.candidate.matchedAppNumber, "2");
+    assert.equal(metaPayload.candidate.classification, "interview");
+
+    const otherRes = await postJson({
+      message: "Quick ping from Meta recruiter.",
+      subject: "Checking in",
+    });
+    assert.equal(otherRes.status, 200);
+    const otherPayload = await otherRes.json();
+    assert.equal(otherPayload.candidate.classification, "other");
+    assert.equal(otherPayload.candidate.suggestedStatus, undefined);
+    assert.notEqual(otherPayload.candidate.id, metaPayload.candidate.id);
+
+    const disk = JSON.parse(readFileSync(candidatesPath, "utf8"));
+    assert.equal(disk.length, 2);
+    assert.deepEqual(Object.keys(disk[0]).sort(), ["body_snippet", "from", "message_id", "signal", "subject"]);
+    assert.equal(disk[0].classification, undefined);
+
+    const listRes = await getReplies();
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.candidates.length, 2);
+    assert.equal(listData.candidates[0].classification, "other");
+    assert.equal(listData.candidates[1].matchedCompany, "Stripe");
   });
 });

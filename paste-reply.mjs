@@ -47,6 +47,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { randomUUID } from 'node:crypto';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -89,10 +90,9 @@ export function parseFileInput(raw) {
 }
 
 // No real email message ID exists on the manual path — synthesize a unique one
-// from a timestamp + short random suffix so two pastes in the same millisecond
-// can never collide.
+// via randomUUID so two pastes in the same millisecond can never collide.
 function nextMessageId() {
-  return `pasted-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return `pasted-${randomUUID()}`;
 }
 
 /**
