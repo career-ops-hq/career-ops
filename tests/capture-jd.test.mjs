@@ -245,6 +245,8 @@ test('URL-only then text duplicate creates no jds directory', async () => {
 for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
+  '- [x] ~~https://acme.test/jobs/processed~~ — posting expired (liveness sweep)',
+  '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer | note: referral~~ — posting expired (liveness sweep)',
 ]) {
   test(`documented Processed row is a genuine no-op: ${row}`, async () => {
     const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });
