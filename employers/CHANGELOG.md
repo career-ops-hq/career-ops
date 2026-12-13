@@ -306,5 +306,6 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-13 `2026-12-13-santifer.4` (22 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-12-13 `2026-12-13-santifer.5` (12 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-13 `2026-12-13-santifer.6` (1 board, source `web-index:wikidata@2026-11-21`): Employer websites from Wikidata, CC0
+- 2026-12-13 `2026-12-13-santifer.7` (52 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
 - 2026-12-13 `2026-12-13-santifer.10` (3 boards, source `web-index:wayback@2026-12-04`): Found by the project's discoverer in a public web index
 - 2026-12-13 `2026-12-13-santifer.20` (65 boards, source `web-index:commoncrawl@2026-12-08`): Sites from the Common Crawl URL index, CC-MAIN-2025-05 to CC-MAIN-2026-30 (Common Crawl terms of use)
