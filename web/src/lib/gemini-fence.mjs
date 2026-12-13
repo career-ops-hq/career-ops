@@ -76,12 +76,17 @@ export function assertNoGeminiSystemPolicies(dir) {
  * environment overrides Gemini does. A relative override is resolved against
  * the folder Gemini runs in, as Gemini resolves it.
  *
+ * The built-in locations belong to `platform` and are joined with that
+ * platform's path rules, so the answer for "linux" is the same on any
+ * machine. An override is a path on this machine and keeps its rules.
+ *
  * @param {NodeJS.ProcessEnv} env
  * @param {NodeJS.Platform} [platform]
  * @param {string} [cwd] - The folder the worker runs in.
  * @returns {{settings: string, defaults: string}}
  */
 export function geminiSystemSettingsPaths(env, platform = process.platform, cwd = process.cwd()) {
+  const settingsPath = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ? path : platform === "win32" ? path.win32 : path.posix;
   const settings = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH
     ? path.resolve(cwd, env.GEMINI_CLI_SYSTEM_SETTINGS_PATH)
     : platform === "darwin"
@@ -91,7 +96,7 @@ export function geminiSystemSettingsPaths(env, platform = process.platform, cwd 
         : "/etc/gemini-cli/settings.json";
   const defaults = env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH
     ? path.resolve(cwd, env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH)
-    : path.join(path.dirname(settings), "system-defaults.json");
+    : settingsPath.join(settingsPath.dirname(settings), "system-defaults.json");
   return { settings, defaults };
 }
 

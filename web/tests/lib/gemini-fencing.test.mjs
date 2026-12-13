@@ -385,7 +385,14 @@ test("Gemini settings are read in Gemini's precedence order, comments and all, a
   assert.deepEqual(layers.map((l) => l.scope), ["system", "workspace", "user", "defaults"]);
   assert.deepEqual(layers[2].settings, { a: "user /* not a comment */", url: "http://x//y" });
   assert.deepEqual(geminiSystemSettingsPaths({}, "linux"), { settings: "/etc/gemini-cli/settings.json", defaults: "/etc/gemini-cli/system-defaults.json" });
-  assert.equal(geminiSystemSettingsPaths({}, "darwin").settings, "/Library/Application Support/GeminiCli/settings.json");
+  assert.deepEqual(geminiSystemSettingsPaths({}, "darwin"), {
+    settings: "/Library/Application Support/GeminiCli/settings.json",
+    defaults: "/Library/Application Support/GeminiCli/system-defaults.json",
+  });
+  assert.deepEqual(geminiSystemSettingsPaths({}, "win32"), {
+    settings: "C:\\ProgramData\\gemini-cli\\settings.json",
+    defaults: "C:\\ProgramData\\gemini-cli\\system-defaults.json",
+  });
   f.write("user", "{ not json");
   assert.throws(() => f.layers(), /could not parse the Gemini CLI settings file/);
   for (const root of ["[]", "null", '"text"', "3"]) {
@@ -504,7 +511,8 @@ test("a tool discovery command in any settings file refuses the run", (t) => {
 test("the home folder and system settings paths are resolved where Gemini resolves them", (t) => {
   const f = settingsFixture(t);
   assert.equal(geminiHome({ GEMINI_CLI_HOME: "rel/home" }, "/work", "linux"), path.resolve("/work", "rel/home"));
-  assert.equal(geminiHome({ HOME: "/home/a" }, "/work", "linux"), "/home/a");
+  // HOME is a path on this machine, so it is resolved with this machine's rules (D:\home\a on Windows).
+  assert.equal(geminiHome({ HOME: "/home/a" }, "/work", "linux"), path.resolve("/home/a"));
   assert.equal(geminiHome({ USERPROFILE: "C:\\Users\\a", HOME: "/ignored" }, "/work", "win32").endsWith("a"), true);
   assert.deepEqual(geminiSystemSettingsPaths({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: "sys/s.json" }, "linux", "/work"), {
     settings: path.resolve("/work", "sys/s.json"),
