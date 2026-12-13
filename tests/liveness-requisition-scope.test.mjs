@@ -91,8 +91,12 @@ function fixtureRoot(t) {
   return { root, preload, tracker: join(root, 'data', 'applications.md') };
 }
 
-function runChecker({ root, preload }, args) {
-  const env = { ...process.env, CAREER_OPS_ROOT: root };
+// `inherited` stands in for variables a developer may have exported. The
+// fixture paths are set after it: scan.mjs reads CAREER_OPS_SCAN_HISTORY
+// before the data root, so an inherited value would point the recording runs
+// at the developer's real scan history.
+function runChecker({ root, preload }, args, inherited = {}) {
+  const env = { ...process.env, ...inherited, CAREER_OPS_ROOT: root, CAREER_OPS_SCAN_HISTORY: join(root, 'data', 'scan-history.tsv') };
   for (const key of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_LIVENESS_LOG']) delete env[key];
   const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'check-liveness.mjs'), ...args], {
     cwd: root,
@@ -228,6 +232,25 @@ test('machine-readable verdicts and the liveness log keep their shape', async (t
     [[URL.appliedOpen, 'active'], [URL.expired, 'expired'], [URL.rejectedOpen, 'active']].sort(),
     'uncertain is not recorded',
   );
+});
+
+test('a recording run never touches an inherited CAREER_OPS_SCAN_HISTORY', (t) => {
+  const fx = fixtureRoot(t);
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation';
+  const row = (day) => `${URL.expired}\t${day}\tgreenhouse\tBackend Engineer\tGlobex\tadded\tRemote`;
+  // Outside the fixture root, and it knows the expired posting, so a run
+  // that read it would append a skipped_expired row to it.
+  const outsideDir = mkdtempSync(join(tmpdir(), 'career-ops-liveness-scope-outside-'));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const outside = join(outsideDir, 'scan-history.tsv');
+  const outsideText = `${header}\n${row('2026-09-01')}\n`;
+  writeFileSync(outside, outsideText);
+  const fixtureHistory = join(fx.root, 'data', 'scan-history.tsv');
+  writeFileSync(fixtureHistory, `${header}\n${row('2026-09-02')}\n`);
+
+  const { out } = runChecker(fx, ['--tracker', '--status=Evaluated,Applied,Rejected'], { CAREER_OPS_SCAN_HISTORY: outside });
+  assert.equal(readFileSync(outside, 'utf-8'), outsideText, `the inherited history was written:\n${out}`);
+  assert.match(readFileSync(fixtureHistory, 'utf-8'), /\tskipped_expired\t/, `the fixture history records the verdict:\n${out}`);
 });
 
 test('--discard-expired --apply moves only the Evaluated expired row', (t) => {
