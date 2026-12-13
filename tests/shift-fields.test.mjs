@@ -134,6 +134,19 @@ test('a negation through "want to", "late", or a trailing "are free" is a negati
   assert.equal(parseShiftFields('Schedule: evenings and weekends.').shift_class, 'evening');
 });
 
+test('a trailing "are free" needs a whole word and an unqualified list', () => {
+  // "off-site" is not "off".
+  const offSite = parseShiftFields('Schedule: evenings and weekends are off-site.');
+  assert.deepEqual([offSite.shift_class, offSite.shift_weekend], ['evening', 'required']);
+  // "Most weekends are free" leaves some weekends worked.
+  assert.equal(parseShiftFields('Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Schedule: most evenings are free; occasional evening shift.').shift_class, 'evening');
+  // A named shift before the list is still worked.
+  const day = parseShiftFields('Schedule: day shift, evenings and weekends are free.');
+  assert.deepEqual([day.shift_class, day.shift_weekend], ['day', 'none']);
+  assert.equal(parseShiftFields('Schedule: evening shift, weekends are free.').shift_class, 'evening');
+});
+
 test('a negated rotation is not a rotation', () => {
   assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
   assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
