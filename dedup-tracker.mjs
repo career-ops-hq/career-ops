@@ -938,6 +938,10 @@ try {
     const left = { contacts: [], followups: [] };
     if (contactMoves.length > 0) {
       try {
+        // A stray ledger may hold the moved row's contacts (#9088): keep the
+        // move pending until the user merges it, as for follow-ups below.
+        const strayLedger = strayLedgers(CAREER_OPS).find((l) => l.name === 'contacts.tsv');
+        if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; merge its rows into ${strayLedger.resolved} and delete it`);
         const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
         const { moved } = await rekeyContacts(contactsPath(CAREER_OPS), contactMoves, { live: liveNums });
         if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);

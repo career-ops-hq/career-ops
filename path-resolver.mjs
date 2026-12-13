@@ -428,9 +428,10 @@ export function contactsPath(rootDir) {
 export function strayLedgers(rootDir) {
   const ledgers = [['contacts.tsv', contactsPath(rootDir)]];
   if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followupsPath(rootDir)]);
+  // Compared by real spelling: a symlinked data/ names the resolved file too.
   return ledgers.flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
     .map((candidate) => resolve(candidate))
-    .filter((candidate) => candidate !== resolved && existsSync(candidate))
+    .filter((candidate) => existsSync(candidate) && realSpelling(candidate) !== realSpelling(resolved))
     .map((stray) => ({ name, stray, resolved })));
 }
 

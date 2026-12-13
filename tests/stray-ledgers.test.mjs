@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, NODE } from './helpers.mjs';
@@ -66,6 +66,19 @@ test('the default layout reports nothing', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a tracker reached through a symlinked data/ does not report its own ledgers', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'stray-ledgers-')));
+  try {
+    mkdirSync(join(root, 'real-data'));
+    symlinkSync(join(root, 'real-data'), join(root, 'data'), 'dir');
+    writeFileSync(join(root, 'real-data', 'applications.md'), TRACKER);
+    writeFileSync(join(root, 'real-data', 'follow-ups.md'), '- next #1 2026-10-20 (set 2026-10-13)\n');
+    writeFileSync(join(root, 'real-data', 'contacts.tsv'), 'name\tapp\nAda\t1\n');
+    const found = withLanes({ CAREER_OPS_TRACKER: join(root, 'data', 'applications.md') }, () => strayLedgers(root));
+    assert.deepEqual(found, []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a legacy root-level follow-up log is reported', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'stray-ledgers-')));
   try {
@@ -122,7 +135,7 @@ test('close-stale --confirm refuses while a stray follow-up log may hold a pin',
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('dedup-tracker keeps a follow-up move pending while a stray log exists', () => {
+test('dedup-tracker keeps follow-up and contact moves pending while stray ledgers exist', () => {
   const root = movedTracker();
   const tracker = join(root, 'elsewhere', 'applications.md');
   writeFileSync(tracker, ['# Applications Tracker', '',
@@ -139,6 +152,8 @@ test('dedup-tracker keeps a follow-up move pending while a stray log exists', ()
     assert.doesNotMatch(readFileSync(resolvedLog, 'utf8'), /moved #9/, 'the redirect went to the resolved log');
     const pendingPath = join(root, 'elsewhere', '.dedup-pending-moves.json');
     assert.ok(existsSync(pendingPath), `no pending moves kept: ${r.stderr}`);
-    assert.deepEqual(JSON.parse(readFileSync(pendingPath, 'utf8')).followups, [{ from: 9, to: 7 }]);
+    const pending = JSON.parse(readFileSync(pendingPath, 'utf8'));
+    assert.deepEqual(pending.followups, [{ from: 9, to: 7 }]);
+    assert.deepEqual(pending.contacts, [{ from: 9, to: 7 }], 'the contact move was dropped');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
