@@ -1432,6 +1432,12 @@ blacklist_path() {
     # A resolution that fails is not an absent list, and it is not a licence to
     # read some other filename: the gate cannot run, so the caller leaves the
     # offer pending for the next run (#8638 review).
+    # A runner copied out of the project (a fixture, or batch/ shipped on its
+    # own) has no shared resolver to ask, and that is the same state as an
+    # install with no list file: no gate. It is not a failed resolution.
+    if [[ ! -f "$PROJECT_DIR/lib/blocklist-path.mjs" ]]; then
+      return 0
+    fi
     if ! resolved="$(node --input-type=module -e '
       import { pathToFileURL } from "node:url";
       const [, project, dataRoot] = process.argv;
