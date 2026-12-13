@@ -34,7 +34,7 @@ const NETWORK = '-c sandbox_workspace_write.network_access=true';
 const BYPASS = /--dangerously-bypass-approvals-and-sandbox|--yolo|--full-auto/;
 
 /** Prompts for a mode that must not run headless at all. */
-const NEVER_HEADLESS = /\bpdf mode\b/;
+const NEVER_HEADLESS = /\bpdf\b/i;
 /** Prompts whose mode fetches postings or job boards. */
 const FETCHES = /\bauto-pipeline\b|\bscan mode\b|\bpipeline mode\b|\bbatch mode\b/;
 
