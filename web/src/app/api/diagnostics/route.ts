@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
+import { isNodeVersionSupported, NODE_SUPPORT_RANGE } from "@/lib/diagnostics-domain.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,15 +12,15 @@ export async function GET() {
   try {
     const root = careerOpsRoot();
     const profilePath = getProfilePath(root);
+    const trackerPath = resolveTrackerPath(root);
 
-    const nodeParts = process.version.slice(1).split(".").map(Number);
-    const isNodeSupported = (nodeParts[0] || 0) > 22 || ((nodeParts[0] || 0) === 22 && (nodeParts[1] || 0) >= 6);
+    const isNodeSupported = isNodeVersionSupported(process.version);
 
     const hasCv = fs.existsSync(path.join(root, "cv.md"));
     const hasProfile = fs.existsSync(profilePath);
     const hasStrategy = fs.existsSync(path.join(root, "modes", "_profile.md"));
     const hasPortals = fs.existsSync(path.join(root, "portals.yml"));
-    const hasTracker = fs.existsSync(path.join(root, "data", "applications.md"));
+    const hasTracker = fs.existsSync(trackerPath);
     const hasReports = fs.existsSync(path.join(root, "reports"));
     const hasOutput = fs.existsSync(path.join(root, "output"));
 
@@ -27,7 +29,9 @@ export async function GET() {
         category: "System",
         name: "Node.js Runtime",
         status: isNodeSupported ? "ok" : "warn",
-        details: `${process.version} (${process.platform} ${process.arch}) — ${isNodeSupported ? "Supported (>=22.6.0)" : "Node >=22.6.0 recommended"}`,
+        details: `${process.version} (${process.platform} ${process.arch}) — ${
+          isNodeSupported ? `Supported (${NODE_SUPPORT_RANGE})` : `Node ${NODE_SUPPORT_RANGE} required`
+        }`,
       },
       {
         category: "System",

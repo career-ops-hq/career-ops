@@ -18,6 +18,7 @@ export default function DiagnosticsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedFix, setCopiedFix] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   const fetchDiagnostics = async () => {
     setLoading(true);
@@ -45,10 +46,21 @@ export default function DiagnosticsPage() {
     fetchDiagnostics();
   }, []);
 
-  const copyText = (txt: string, id: string) => {
-    void navigator.clipboard?.writeText(txt);
-    setCopiedFix(id);
-    setTimeout(() => setCopiedFix(null), 2000);
+  const copyText = async (txt: string, id: string) => {
+    setCopyError(null);
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setCopiedFix(null);
+      setCopyError("Clipboard is unavailable — copy the suggested fix manually.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(txt);
+      setCopiedFix(id);
+      setTimeout(() => setCopiedFix((curr) => (curr === id ? null : curr)), 2000);
+    } catch {
+      setCopiedFix(null);
+      setCopyError("Failed to copy to clipboard — copy the suggested fix manually.");
+    }
   };
 
   const categories = Array.from(new Set(checks.map((c) => c.category)));
@@ -90,6 +102,15 @@ export default function DiagnosticsPage() {
         <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-700 dark:text-red-400 flex items-center gap-2">
           <XCircle className="size-4 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {copyError && (
+        <div role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-400 flex items-center justify-between gap-2">
+          <span>{copyError}</span>
+          <button type="button" onClick={() => setCopyError(null)} className="underline text-[11px]">
+            Dismiss
+          </button>
         </div>
       )}
 

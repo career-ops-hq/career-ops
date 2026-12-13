@@ -36,12 +36,16 @@ async function withTempRoot(fn) {
   }
 }
 
-test("diagnostics GET reports runtime and CAREER_OPS_PROFILE state", async () => {
+test("diagnostics GET reports runtime, CAREER_OPS_PROFILE, and CAREER_OPS_TRACKER state", async () => {
   await withTempRoot(async (root) => {
     writeFileSync(path.join(root, "cv.md"), "# CV\n", "utf8");
     const customProfile = path.join(root, "custom-profile.yml");
     writeFileSync(customProfile, "candidate:\n  name: Test\n", "utf8");
     process.env.CAREER_OPS_PROFILE = customProfile;
+
+    const customTracker = path.join(root, "custom-tracker.md");
+    writeFileSync(customTracker, "# Applications Tracker\n", "utf8");
+    process.env.CAREER_OPS_TRACKER = customTracker;
 
     const res = await getDiagnostics();
     assert.equal(res.status, 200);
@@ -49,5 +53,9 @@ test("diagnostics GET reports runtime and CAREER_OPS_PROFILE state", async () =>
     assert.equal(data.root, root);
     const profileCheck = data.checks.find((c) => c.name.includes("Targeting Profile"));
     assert.equal(profileCheck.status, "ok");
+    const trackerCheck = data.checks.find((c) => c.name.includes("Applications Tracker"));
+    assert.equal(trackerCheck.details, "Active");
+    const nodeCheck = data.checks.find((c) => c.name === "Node.js Runtime");
+    assert.match(nodeCheck.details, /\^22\.13\.0 \|\| >=23\.4\.0/);
   });
 });
