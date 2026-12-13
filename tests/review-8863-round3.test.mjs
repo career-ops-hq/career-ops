@@ -17,8 +17,13 @@ test('a plus sign and other LPA wording survive in the evidence', () => {
   assert.equal(extractJdComp('Salary 18 LPA+').annual[0].raw, '18 LPA+');
 });
 
-test('a non-annual LPA figure keeps the original wording of a between band', () => {
+test('an LPA band next to a payroll phrase stays annual, as main reads it', () => {
+  // main keeps LPA per annum by definition (prescore.mjs, the LPA loop in
+  // extractJdComp): "18-24 LPA, paid monthly" describes the payroll, not a
+  // monthly rate. This branch follows that instead of reading the phrase as a
+  // cadence, and the band keeps the words as written.
   const comp = extractJdComp('Salary between 1 and 2 LPA per month');
-  assert.equal(comp.nonAnnual.raw, '1 and 2 LPA');
-  assert.equal(scoreComp(comp, floor).unknown, true);
+  assert.equal(comp.nonAnnual, null);
+  assert.equal(comp.annual[0].raw, '1 and 2 LPA');
+  assert.deepEqual([comp.annual[0].min, comp.annual[0].max], [100000, 200000]);
 });
