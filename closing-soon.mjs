@@ -20,7 +20,8 @@
  *   - ISO              2026-10-22
  *   - Mon D, YYYY      Oct 22, 2026   (month names or 3-letter abbreviations)
  *   - Mon D            Oct 22         (this year, or next year when the date
- *                                      passed more than ROLLOVER_GRACE_DAYS ago)
+ *                                      passed more than ROLLOVER_GRACE_DAYS ago,
+ *                                      or last year when that one passed less)
  *   - MM/DD/YYYY       10/22/2026     (only when unambiguous: the second part
  *                                      is above 12, or both parts are equal)
  * Anything else after a marker (04/05/2026, 4 Nov 2026, "TBD") is reported as
@@ -70,7 +71,7 @@ const TERMINAL_INTERVIEW_RE = /\b(?:rejected|declined|ghosted|done)\b/i;
 /**
  * A `Mon D` date (no year) that already passed by more than this many days is
  * read as next year's occurrence ("closes Jan 5" typed in December). Inside the
- * grace it stays this year and shows up as overdue.
+ * grace it shows up as overdue, last year's included ("Dec 30" read on Jan 10).
  */
 export const ROLLOVER_GRACE_DAYS = 60;
 
@@ -156,7 +157,12 @@ function readDate(tail, today) {
     const year = today.getUTCFullYear();
     let date = makeDate(year, month, day);
     if (!date) return { unparsed: 'invalid calendar date' };
-    if (daysBetween(date, today) > ROLLOVER_GRACE_DAYS) {
+    // The grace runs across New Year too: "Dec 30" read on Jan 10 passed 11
+    // days ago and is overdue, not next December.
+    const lastYear = makeDate(year - 1, month, day);
+    if (lastYear && daysBetween(lastYear, today) <= ROLLOVER_GRACE_DAYS) {
+      date = lastYear;
+    } else if (daysBetween(date, today) > ROLLOVER_GRACE_DAYS) {
       date = makeDate(year + 1, month, day);
       if (!date) return { unparsed: 'invalid calendar date' };
     }
