@@ -1861,6 +1861,6 @@ if (isMainModule(import.meta.url)) {
   // (`--sumary`) printed the full JSON report at exit 0, and a value flag with
   // no operand took the next flag as its value (`--posting-location
   // --home-location X` compared against a city named "--home-location").
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
   main();
 }
