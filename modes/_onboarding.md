@@ -109,13 +109,7 @@ max_posting_age_days: 45
 ```
 
 #### Step 4: Tracker
-If `data/applications.md` doesn't exist, create it:
-```markdown
-# Applications Tracker
-
-| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
-|---|------|---------|------|-------|--------|-----|--------|-------|
-```
+Do not write `data/applications.md` by hand. The first `merge-tracker.mjs` run creates it, or `import-tracker.mjs` when the user imports a tracker they already keep, and both write a header with the `URL` column that posting-URL dedup matches on first (`modes/_tracker-tsv.md`). If the user already has a tracker whose header has no `URL` column, offer `node merge-tracker.mjs --backfill-urls --dry-run`, then the same command without `--dry-run` once they agree.
 
 #### Step 5: Get to know the user (important for quality)
 
@@ -129,11 +123,28 @@ After the basics, proactively ask for more context:
 >
 > The more context you give me, the better I filter. Think of it as onboarding a recruiter — the first week I need to learn about you, then I become invaluable."
 
-Store insights in `config/profile.yml` (narrative), `modes/_profile.md`, or `article-digest.md` (proof points) — never in `modes/_shared.md`.
+Store insights in `config/profile.yml` (narrative) or `article-digest.md` (proof points); Step 6 writes the ones that belong in `modes/_profile.md`. Never write them to `modes/_shared.md`.
 
 **Learn through `retro`.** When the user corrects you ("this score is too high", "stop writing my summary in third person"), propose the rule through the `retro` mode, which writes only what the user accepts. A missed fact ("you missed my experience in X") goes through `add` or `expand`, which confirm before writing `cv.md` or `article-digest.md`. Personalization stays out of system-layer files.
 
-#### Step 6: Ready
+#### Step 6: Your profile (`modes/_profile.md`)
+If doctor lists `modes/_profile.md` in `unpersonalized`, it still holds the template author's archetypes and targeting, and every evaluation scores against them. Rewrite it for the user from `cv.md` and their answers in Steps 2, 3 and 5, whether or not they answered Step 5. Doctor reports the file until no `## Your …` section still matches the template, so rewrite each one:
+
+| Section | Write it from |
+|---|---|
+| `## Your Target Roles` | The target roles from Step 2, read against `cv.md`: one row per archetype, its name in bold in the first column. `modes/_shared.md` and the dashboard read the archetypes from the first column of this table, so keep it a table. |
+| `## Your Adaptive Framing` | For each archetype, what in `cv.md` to lead with and the file that backs it. |
+| `## Your Natural Level & Company-Stage Calibration` | Their years of experience and the level of their recent roles in `cv.md`. |
+| `## Your Exit Narrative` | Why they are moving, in their words. |
+| `## Your Cross-cutting Advantage` | The superpower from Step 5, or the thread that runs through `cv.md`. |
+| `## Your Portfolio / Demo` | Projects, demos or articles they named or `cv.md` lists. |
+| `## Your Comp Targets` | The target range, currency and minimum from Step 2. |
+| `## Your Negotiation Scripts` | The template's scripts with their range and currency in place of the placeholders. |
+| `## Your Location Policy` | Their location, timezone and the places they ruled in or out in Step 3. |
+
+Write only what `cv.md` or the user backs (AGENTS.md → "Source-of-Truth Boundary"). When nothing backs a section, say so in it, for example "No public portfolio yet.", rather than keeping the template's text or inventing one. Leave the `## Gambit Playbook` placeholders for the `gambit` mode. Show the user the archetype table before you write the file, then rerun `node doctor.mjs --json` and check that `modes/_profile.md` is gone from `unpersonalized`. A `_profile.md` that doctor does not list is the user's own: leave it.
+
+#### Step 7: Ready
 Once all files exist, record the agent CLI you are running in, so `doctor.mjs`, `rank-pipeline.mjs` and the web UI use it instead of guessing:
 
 ```bash

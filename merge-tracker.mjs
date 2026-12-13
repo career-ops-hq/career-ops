@@ -35,7 +35,7 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration, NEW_TRACKER_CONTENT } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
@@ -1619,8 +1619,8 @@ export async function mergeTracker(options = {}) {
   // ---- Main ----
 
   /**
-   * First-run tracker: the header from AGENTS.md onboarding step 4, plus the URL
-   * column so posting-URL dedup is active from the first merge. Returns the new
+   * First-run tracker: onboarding leaves its creation to the first merge, so
+   * this writes NEW_TRACKER_CONTENT (URL column included). Returns the new
    * content (written unless --dry-run), or null when nothing is pending.
    */
   function createMissingTracker() {
@@ -1631,13 +1631,7 @@ export async function mergeTracker(options = {}) {
       console.log('No applications.md found and no pending additions. Nothing to merge.');
       return null;
     }
-    const content = [
-      '# Applications Tracker',
-      '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
-      '',
-    ].join('\n');
+    const content = NEW_TRACKER_CONTENT;
     if (DRY_RUN) {
       console.log(`🔎 Dry-run: no tracker yet; would create ${APPS_FILE} for ${pending} pending addition(s).`);
       return content;
