@@ -42,6 +42,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { captureJd } from './capture-jd.mjs';
+import { guardPosting, integrityLine } from './posting-guard.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { AGENT_CLIS } from './lib/agent-cli.mjs';
 
@@ -238,9 +239,16 @@ async function handleCapture(req, res, ctx) {
     return send(res, 400, { ok: false, error: 'request body must be a JSON object' }, corsHeaders(req));
   }
 
+  const text = typeof body.text === 'string' ? body.text : '';
+  // Posting integrity gate (#46). The capture keeps the posting verbatim, as the
+  // JD archive requires; the verdict goes back to the extension now, and the
+  // evaluation this may start guards the capture again at auto-pipeline Step 0
+  // before any model reads it.
+  const integrity = text.trim() ? integrityLine(guardPosting(text).findings) : null;
+
   const result = await captureJd({
     url: body.url,
-    text: typeof body.text === 'string' ? body.text : '',
+    text,
     title: typeof body.title === 'string' ? body.title : '',
     company: typeof body.company === 'string' ? body.company : '',
     role: typeof body.role === 'string' ? body.role : '',
@@ -258,10 +266,11 @@ async function handleCapture(req, res, ctx) {
   console.log(
     `[capture] ${result.company || '?'} — ${result.role || '?'} · ` +
     `${result.duplicate ? 'duplicate' : 'new'}${result.capture ? ' · text' : ' · url only'}` +
+    `${integrity ? ` · ${integrity.replace(/\*\*/g, '')}` : ''}` +
     `${result.committed ? ` · ${result.sha}` : ''}${evaluation ? (evaluation.started ? ' · eval started' : ' · eval failed') : ''}`,
   );
 
-  return send(res, 200, { ...result, evaluation }, corsHeaders(req));
+  return send(res, 200, { ...result, integrity, evaluation }, corsHeaders(req));
 }
 
 /**

@@ -54,6 +54,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
 import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 
 // ---------------------------------------------------------------------------
@@ -1787,12 +1788,18 @@ function cleanHtml(markup, findings) {
 // Verdict
 // ---------------------------------------------------------------------------
 
+/** The signal classes that indicate targeting, by the name a report cites. */
+function flaggedClasses(f) {
+  const classes = [];
+  if (f.instruction_shaped.length > 0) classes.push('instruction-shaped lines');
+  if (f.invisible.tampering.length > 0) classes.push('tampering characters');
+  if (f.tag_chars_removed > 0) classes.push('tag characters');
+  if (f.mixed_script.length > 0) classes.push('mixed-script words');
+  return classes;
+}
+
 function verdict(f) {
-  const targeting =
-    f.instruction_shaped.length > 0 ||
-    f.invisible.tampering.length > 0 ||
-    f.mixed_script.length > 0 ||
-    f.tag_chars_removed > 0;
+  const targeting = flaggedClasses(f).length > 0;
   if (targeting) return '⚠ flagged — signals that may target an AI agent; review before use';
   if (f.hidden_blocks.length > 0 || f.hidden_urls.length > 0) {
     return '✅ clean — hidden page furniture only (context, no targeting signals)';
@@ -1822,6 +1829,7 @@ function parseArgs(argv) {
     } else if (a === '--html') args.mode = 'html';
     else if (a === '--text') args.mode = 'text';
     else if (a === '--json') args.json = true;
+    else if (a === '--verdict') args.verdict = true;
     else if (a === '--out') {
       args.out = value(i);
       if (!args.out) return { ...args, error: '--out needs a path' };
@@ -1833,6 +1841,7 @@ function parseArgs(argv) {
     // --out file). A mistyped argument must stop the run, not pass it.
     else return { ...args, error: `unknown argument: ${a}` };
   }
+  if (args.json && args.verdict) return { ...args, error: '--json and --verdict both own stdout: pick one' };
   return args;
 }
 
@@ -1843,7 +1852,53 @@ export function guard(raw, mode = null) {
   const { clean, findings: f } = scanText(visibleText, findings);
   f.mode = resolved;
   f.verdict = verdict(f);
+  f.integrity = flaggedClasses(f).length > 0 ? 'flagged' : 'clean';
   return { clean, findings: f };
+}
+
+/** The Block G line a report records: `**Integrity:** clean` or `flagged (classes)`. */
+export function integrityLine(findings) {
+  const classes = flaggedClasses(findings);
+  return classes.length > 0 ? `**Integrity:** flagged (${classes.join(', ')})` : '**Integrity:** clean';
+}
+
+/**
+ * The one call every code path makes before a model reads posting text.
+ * Returns the cleaned text the model must read instead of the raw posting, the
+ * findings, and `blockG`: the guard's result as Block G input for the prompt.
+ * It throws on a non-string, so a caller never sends raw text past a guard
+ * that could not run.
+ */
+export function guardPosting(raw, mode = null) {
+  if (typeof raw !== 'string') throw new TypeError('guardPosting needs the posting text as a string');
+  const { clean, findings } = guard(raw, mode);
+  // Only the verdict and its class names: the findings quote hidden-block text
+  // and excerpts, which must never sit outside the untrusted envelope.
+  const blockG = [
+    'POSTING INTEGRITY (posting-guard.mjs, deterministic; Block G input):',
+    integrityLine(findings),
+    'Record that line at the top of Block G. The job description below is the guard\'s cleaned text.',
+  ].join('\n');
+  return { clean, findings, blockG };
+}
+
+// The Block G headings the evaluators accept (openrouter-runner.mjs validateEvaluation).
+const BLOCK_G_HEADING = /^#{1,4}[ \t]*(?:G(?![A-Za-z0-9])[).:-]?|Block G\b|Posting Legitimacy\b|Legitimacy\b)[^\n]*\n/im;
+
+/**
+ * Pin a saved report's Block G integrity line to the guard's verdict. Any
+ * `**Integrity:**` line the model wrote is dropped, and the guard's line goes
+ * under the Block G heading, or at the end when the model wrote none.
+ */
+export function withIntegrityLine(report, findings) {
+  const line = integrityLine(findings);
+  const stripped = report.replace(/^[ \t>*-]*\*\*Integrity:\*\*[^\n]*(?:\n|$)/gm, '');
+  if (BLOCK_G_HEADING.test(stripped)) return stripped.replace(BLOCK_G_HEADING, (h) => `${h}\n${line}\n\n`);
+  // No Block G heading: put the line ahead of a JD section, which
+  // withJdArchiveSection replaces up to the next report section.
+  const jd = JD_HEADING_RE.exec(stripped);
+  if (jd) return `${stripped.slice(0, jd.index).trimEnd()}\n\n${line}\n\n${stripped.slice(jd.index)}`;
+  return `${stripped.trimEnd()}\n\n${line}\n`;
 }
 
 export function main(argv = process.argv.slice(2)) {
@@ -1853,7 +1908,7 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (args.help) {
-    console.log('Usage: node posting-guard.mjs [--in FILE] [--html|--text] [--json] [--out FILE] [--strict]');
+    console.log('Usage: node posting-guard.mjs [--in FILE] [--html|--text] [--json|--verdict] [--out FILE] [--strict]');
     return 0;
   }
   // Relative paths mean the data root, the way the modes write `jds/{slug}.md`.
@@ -1883,6 +1938,12 @@ export function main(argv = process.argv.slice(2)) {
     }
   }
 
+  // --verdict prints the Integrity line alone, for an agent: the findings
+  // quote hidden-block text and excerpts, which an agent must never read.
+  if (args.verdict) {
+    process.stdout.write(`${integrityLine(f)}\n`);
+    return args.strict && f.verdict.startsWith('⚠') ? 3 : 0;
+  }
   // --json owns stdout: a trailing `saved=` line would break JSON.parse.
   if (args.json) {
     process.stdout.write(JSON.stringify(f, null, 2) + '\n');
