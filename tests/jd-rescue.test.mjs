@@ -649,3 +649,34 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     else fail(`unexpected location line: ${JSON.stringify(noStreet.slice(0, 60))}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+{
+  // Finding: when the page shows neither place, the more detailed street address wins over the API city.
+  const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-both-'));
+  try {
+    const hooks = join(dir, 'hooks.mjs');
+    const apiText = 'Location: Chicago, IL\n\nA Medical Laboratory Scientist performs test procedures.';
+    writeFileSync(hooks, `export async function resolve(spec, ctx, next) {
+  if (spec.endsWith('browser-extract.mjs')) return { url: 'data:text/javascript,' + encodeURIComponent("export async function fetchJdViaKnownApi(){ return { text: " + JSON.stringify(${JSON.stringify(apiText)}) + ", ats: 'smartrecruiters' }; }"), shortCircuit: true };
+  return next(spec, ctx);
+}`);
+    const reg = join(dir, 'register.mjs');
+    writeFileSync(reg, `import { register } from 'node:module'; import { pathToFileURL } from 'node:url'; register(pathToFileURL(${JSON.stringify(hooks)}));`);
+    const pageText = Array.from({ length: 300 }, (_, n) => `w${n}`).join(' ');
+    const run = (withStreetLd) => {
+      const raw = join(dir, 'p.html');
+      const ld = JSON.stringify(jobPosting({ description: '<p>short</p>', jobLocation: withStreetLd ? { '@type': 'Place', address: { streetAddress: '251 E. Huron', addressLocality: 'Chicago', addressRegion: 'IL' } } : undefined }));
+      writeFileSync(raw, `<html><head><script type="application/ld+json">${ld}</script></head><body><p>${pageText}</p></body></html>`);
+      const out = join(dir, 'o.txt');
+      writeFileSync(out, pageText);
+      try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); } catch { /* exit 1 when nothing is rescued */ }
+      return readFileSync(out, 'utf8');
+    };
+    const both = run(true);
+    if (both.startsWith('Location: 251 E. Huron, Chicago, IL\n\n') && both.endsWith(pageText)) pass('CLI: the street address wins over the API city when the page shows neither');
+    else fail(`street address not preferred: ${JSON.stringify(both.slice(0, 60))}`);
+    const cityOnly = run(false);
+    if (cityOnly.startsWith('Location: Chicago, IL\n\n')) pass('CLI: the API city is still added when it is the only location');
+    else fail(`API city lost: ${JSON.stringify(cityOnly.slice(0, 60))}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
