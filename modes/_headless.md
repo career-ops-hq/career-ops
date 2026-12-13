@@ -8,7 +8,7 @@ Headless worker command per CLI:
 |-----|---------|
 | Antigravity CLI | `agy -p "prompt"` |
 | Claude Code | `claude -p "prompt"` |
-| Codex | `codex exec --sandbox workspace-write "prompt"` (the default sandbox is read-only; add `-c sandbox_workspace_write.network_access=true` for a worker that fetches; `docs/CODEX.md` has each mode) |
+| Codex | `codex exec --sandbox workspace-write "prompt"` (the default sandbox is read-only; add `-c sandbox_workspace_write.network_access=true` for a worker that fetches; no `pdf` worker, since the web runs `pdf` read-only; `docs/CODEX.md` has each mode) |
 | Copilot CLI | `copilot -p "prompt"` |
 | Gemini CLI | `gemini -p "prompt"` |
 | Grok Build CLI | `grok -p "prompt"` |

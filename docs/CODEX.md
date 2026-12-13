@@ -30,18 +30,23 @@ Run the career-ops tracker mode and summarize the current statuses.
 
 ## One-shot workers
 
-For single commands or batch workers, use `codex exec`. It runs in Codex's read-only sandbox by default, so a mode that writes a report, a PDF, a tracker row or `data/pipeline.md` fails there. Give those modes `--sandbox workspace-write`, which lets Codex write inside the folder it starts in. That sandbox still blocks the network, so a mode that fetches postings or job boards (auto-pipeline, scan, pipeline) also needs `-c sandbox_workspace_write.network_access=true`:
+For single commands or batch workers, use `codex exec`. It runs in Codex's read-only sandbox by default, so a mode that writes a report, a tracker row or `data/pipeline.md` fails there. Give those modes `--sandbox workspace-write`, which lets Codex write inside the folder it starts in. That sandbox still blocks the network, so a mode that fetches postings or job boards (auto-pipeline, scan, pipeline) also needs `-c sandbox_workspace_write.network_access=true`:
 
 ```bash
 codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"
 codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops scan mode in this repo and summarize new matches."
 codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops pipeline mode for data/pipeline.md."
-codex exec --sandbox workspace-write "Run career-ops pdf mode for the latest evaluated role."
 codex exec --sandbox workspace-write "Run career-ops email mode for the latest evaluated role. Draft only; do not send, submit, or click anything."
 codex exec "Run career-ops tracker mode and summarize the current statuses."
 ```
 
 The tracker summary only reads, so it runs in the default sandbox. Never use `--dangerously-bypass-approvals-and-sandbox` (`--yolo`) for career-ops workers.
+
+The auto-pipeline and pipeline modes read untrusted posting text with both write and network access on. The web UI is the safer way to run them: it gives its evaluation worker the network but no write access, and the backend saves the report itself.
+
+Don't run `pdf` through `codex exec`. A headless worker never gets more write power than the web grants the same kind (`modes/_headless.md`), and the web runs `pdf` read-only. Run it in an interactive `codex` session or from the web UI.
+
+`workspace-write` lets Codex write only inside the folder it starts in. If `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` points your data root somewhere else, the reports, tracker rows and `data/pipeline.md` these commands write live there, outside the sandbox, and the writes can fail.
 
 ## Notes
 

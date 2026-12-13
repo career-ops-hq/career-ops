@@ -2,11 +2,13 @@
 // command carries the sandbox flags its mode needs.
 //
 // `codex exec` runs in Codex's read-only sandbox by default, so the documented
-// one-liners for auto-pipeline, scan, pipeline and pdf could write nothing.
+// one-liners for auto-pipeline, scan and pipeline could write nothing.
 // `--sandbox workspace-write` allows writes in the folder Codex starts in; that
 // sandbox still blocks the network, which a mode that fetches postings or job
 // boards needs `-c sandbox_workspace_write.network_access=true` for. The web UI
-// fences Codex the same way (web/src/lib/cli-fencing.mjs).
+// fences Codex the same way (web/src/lib/cli-fencing.mjs). No doc may run `pdf`
+// headless: the web runs that kind read-only, and modes/_headless.md forbids a
+// headless worker more write power than the web grants the same kind.
 //
 // Run:  node --test tests/codex-exec-sandbox-docs.test.mjs
 
@@ -32,6 +34,8 @@ const BYPASS = /--dangerously-bypass-approvals-and-sandbox|--yolo|--full-auto/;
 
 /** Prompts that only read: they run in the default read-only sandbox. */
 const READ_ONLY = /\btracker mode\b/;
+/** Prompts for a mode that must not run headless at all. */
+const NEVER_HEADLESS = /\bpdf mode\b/;
 /** Prompts whose mode fetches postings or job boards. */
 const FETCHES = /\bauto-pipeline\b|\bscan mode\b|\bpipeline mode\b|\bbatch mode\b/;
 
@@ -46,7 +50,7 @@ function invocations(file) {
 }
 
 test('the Codex guide documents one-shot commands', () => {
-  assert.ok(invocations('docs/CODEX.md').length >= 6, 'docs/CODEX.md lost its codex exec examples');
+  assert.ok(invocations('docs/CODEX.md').length >= 5, 'docs/CODEX.md lost its codex exec examples');
 });
 
 for (const file of DOCS) {
@@ -54,6 +58,7 @@ for (const file of DOCS) {
     for (const { flags, prompt, line } of invocations(file)) {
       const where = `${file}:${line} codex exec${flags}"${prompt}"`;
       assert.doesNotMatch(flags, BYPASS, `${where}: never bypass the sandbox`);
+      assert.doesNotMatch(prompt, NEVER_HEADLESS, `${where}: the web runs pdf read-only, so it never runs headless`);
       if (READ_ONLY.test(prompt)) continue;
       assert.ok(flags.includes(WRITE), `${where}: needs ${WRITE}, the default sandbox is read-only`);
       if (FETCHES.test(prompt)) assert.ok(flags.includes(NETWORK), `${where}: needs ${NETWORK} to fetch`);
