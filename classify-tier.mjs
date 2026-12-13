@@ -75,6 +75,11 @@ export function classifyTier(title) {
     { pattern: /\bmid\b/i, tier: 'mid', weight: 3 },
     { pattern: /\b[a-z]{2,}[\s-](ii)\b/i, tier: 'mid', weight: 3 },
     { pattern: /\b(l4|l5)\b/i, tier: 'mid', weight: 3 },
+    // Portuguese and Spanish "Pleno" is the rung between Júnior and Sênior, so
+    // it is the mid band itself rather than a title with no level word in it
+    // (#8990 review). "A tiempo pleno" is full-time work, not a rung, so that
+    // phrase is left out of the marker.
+    { pattern: /(?<!tiempo\s)\bpleno\b/i, tier: 'mid', weight: 3 },
 
     // Entry Tier (weight 2)
     { pattern: /\bentry-level\b/i, tier: 'entry', weight: 2 },
@@ -168,6 +173,10 @@ export function classifyTier(title) {
   // not itself an internship. The bridge-noun set is a closed list — a generic
   // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
   // not a bridge word for this construction).
+  // "Pleno" is a mid-band word, not a junior one: a programme bridge does not
+  // lift it, because a "Pleno Program Director" is a mid-level title rather
+  // than a director's (#8990 review). It stays out of this list for that
+  // reason, and the position rule below reads it as mid.
   const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduate|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-]grad(?:uate)?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
   const programBridge = new RegExp(`\\b${levelMarkers}\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
   // An earlier level marker in its own clause ("Intern, Apprenticeship
@@ -176,12 +185,20 @@ export function classifyTier(title) {
   const bridgeAt = cleanTitle.search(programBridge);
   const beforeBridge = bridgeAt > 0 ? cleanTitle.slice(0, bridgeAt) : '';
   // Any clause of its own before the bridge ("Intern, Office of the ...") marks
-  // the level; the clause need not end right at the bridge.
-  const earlierLevel = new RegExp(`\\b${levelMarkers}\\b`, 'i');
+  // the level; the clause need not end right at the bridge. "associate" is an
+  // entry-level role word in its own right, so a leading one keeps its level
+  // too: "Administrative Associate, Office of the Jr. Program Director" is an
+  // associate role, not the director's (#8990 review).
+  // The Pleno rung keeps the full-time exclusion here too: "A tiempo pleno, Jr.
+  // Program Director" says full-time, not mid, so the director decides it
+  // (#8990 review).
+  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|(?<!tiempo\\s)pleno|associate)\\b`, 'i');
   // The marker must sit in a clause of its own, closed by a real separator:
   // "Intern, Office of the ..." keeps the level, while "Intern and Graduate
-  // Program Director" is one clause about a programme and stays senior.
-  const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014-]/);
+  // Program Director" is one clause about a programme and stays senior. An
+  // unspaced hyphen is part of a word, not a separator ("Co-op"), the same
+  // reading the role clause below uses (#8922).
+  const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014]|\s+-|-\s+/);
   const independentEarlierMarker = bridgeParts.length > 1 && bridgeParts.slice(0, -1).some((clause) => earlierLevel.test(clause));
   if (bridgeAt >= 0 && !independentEarlierMarker) {
     // Only the role clause counts: it runs from the bridge to the next real
@@ -191,7 +208,11 @@ export function classifyTier(title) {
     // Director"). A hyphen inside a word ("Vice-President") is no separator.
     const bridgeMatch = cleanTitle.match(programBridge);
     const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
-    const sep = rest.search(/[,;:|/\u2013\u2014]|\s+-\s+/);
+    // A hyphen straight after "Lead" belongs to "Lead-Generation", which the
+    // senior nouns below already exclude: splitting there would leave a bare
+    // "Lead" and lift the title. Only that word takes the exception, so
+    // "Coordinator - Generation Director" still splits (#8990 review).
+    const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
     const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
     if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
       return 'senior';
@@ -258,7 +279,7 @@ if (isDirect) {
   if (args.includes('--test')) {
     runTests();
   } else if (args.length > 0) {
-    console.log(classifyTier(args[0]));
+    console.log(classifyTier(args.join(' ')));
   } else {
     console.log(USAGE);
   }

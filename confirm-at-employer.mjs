@@ -113,6 +113,16 @@ const HISTORY_SEED_VENDORS = new Set([
   'keka', 'oraclecloud', 'polymer', 'schoolspring', 'teamtailor', 'trakstar', 'turbohire',
 ]);
 
+// An Ashby board id may hold a space or another character outside the
+// registry's slug set (jobs.ashbyhq.com/Acme%20Labs/<id>), which buildBoardUrl
+// refuses. providers/ashby.mjs reads the board from the careers URL's first
+// path segment as written, percent-encoding included, so the board URL keeps
+// the posting's segment unchanged.
+function ashbyBoardUrl(org) {
+  try { if (!decodeURIComponent(org).trim()) return ''; } catch { return ''; }
+  return `https://jobs.ashbyhq.com/${org}`;
+}
+
 /**
  * The careers URL of the board a posting URL belongs to, or '' when the URL is
  * not a posting on a board the providers can list.
@@ -125,7 +135,7 @@ export function boardOfPosting(url) {
     switch (api.ats) {
       case 'greenhouse': return buildBoardUrl({ ats: 'greenhouse', region: /\.eu\.greenhouse\.io$/.test(host) ? 'eu' : 'us', board: p.board }) || '';
       case 'lever': return buildBoardUrl({ ats: 'lever', region: /\.eu\./.test(p.apiHost || host) ? 'eu' : 'us', board: p.slug }) || '';
-      case 'ashby': return buildBoardUrl({ ats: 'ashby', board: p.org }) || '';
+      case 'ashby': return buildBoardUrl({ ats: 'ashby', board: p.org }) || ashbyBoardUrl(p.org);
       case 'smartrecruiters': return buildBoardUrl({ ats: 'smartrecruiters', board: p.company }) || '';
       case 'workable': return buildBoardUrl({ ats: 'workable', board: p.account }) || '';
       case 'workday':

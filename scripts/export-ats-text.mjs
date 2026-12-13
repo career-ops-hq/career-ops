@@ -9,7 +9,14 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { parseCompanyHeading, unescapeMarkdownPunctuation, unwrapPandocLine } from '../lib/cv-markdown.mjs';
+import {
+  headingTextWithoutLinks,
+  isExperienceHeading,
+  parseCompanyHeading,
+  unescapeMarkdownPunctuation,
+  unwrapPandocLine,
+} from '../lib/cv-markdown.mjs';
+import { aliasSectionKey } from '../lib/cv-section-aliases.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from '../path-resolver.mjs';
 import { validateFlags } from '../lib/cli-flags.mjs';
@@ -48,12 +55,41 @@ function isEmploymentPeriod(rawLine) {
   return CV_DATE_ONLY.test(boldValue(line) ?? line);
 }
 
+// The separator after the marker is whitespace, and a CV written in a word
+// processor carries U+00A0 there: a marker followed by a non-breaking space is
+// one item, not prose. It counts as one column below, like a space, so a
+// wrapped continuation still lines up under the item's text.
+const BULLET_LINE = /^([ \t]*)[-*+•]([ \t\u00a0]+)(\S.*)$/;
+
+function indentation(text) {
+  let column = 0;
+  for (const char of text) column += char === '\t' ? 4 - (column % 4) : 1;
+  return column;
+}
+
+// A line indented to the bullet's text column continues that bullet. Keep
+// blank lines as boundaries so later prose, job titles and dates stay separate.
+function joinWrappedBullets(body) {
+  const lines = [];
+  let textColumn = null;
+  for (const line of body.split(/\r?\n/)) {
+    const item = line.match(BULLET_LINE);
+    if (item) {
+      textColumn = indentation(`${item[1]}-${item[2]}`);
+    } else if (textColumn !== null && line.trim() && indentation(line.match(/^[ \t]*/)[0]) >= textColumn) {
+      lines[lines.length - 1] += ` ${line.trim()}`;
+      continue;
+    } else {
+      textColumn = null;
+    }
+    lines.push(line.trim());
+  }
+  return lines;
+}
+
 function bulletItems(body) {
-  return String(body ?? '')
-    .split('\n')
-    .map(line => line.trim())
-    .filter(line => /^[-*•]\s+/.test(line))
-    .map(line => line.replace(/^[-*•]\s+/, '').trim())
+  return joinWrappedBullets(body)
+    .map(line => line.match(BULLET_LINE)?.[3])
     .filter(Boolean);
 }
 
@@ -61,6 +97,24 @@ function firstList(primary, fallback) {
   if (Array.isArray(primary) && primary.length > 0) return primary;
   if (Array.isArray(fallback) && fallback.length > 0) return fallback;
   return [];
+}
+
+function exportSectionKey(title) {
+  const plain = headingTextWithoutLinks(`## ${unwrapPandocLine(title)}`, 2) ?? title;
+  const alias = aliasSectionKey(plain);
+  if (alias) return alias === 'competencies' ? 'skills' : alias;
+  if (isExperienceHeading(plain)) return 'experience';
+
+  // Keep the exporter's existing English headings not listed in the shared table,
+  // including the shipped example's Recent engineering and Skills & Competencies.
+  const lower = plain.toLowerCase();
+  if (lower.includes('summary')) return 'summary';
+  if (lower.includes('experience') || lower.includes('work history') || lower.includes('recent engineering')) return 'experience';
+  if (lower.includes('education')) return 'education';
+  if (lower.includes('skills')) return 'skills';
+  if (lower.includes('certification')) return 'certifications';
+  if (lower.includes('project')) return 'projects';
+  return null;
 }
 
 /**
@@ -116,12 +170,13 @@ export function parseCvMarkdown(markdown) {
   for (let i = 0; i < sections.length; i++) {
     const current = sections[i];
     const endIndex = (i + 1 < sections.length) ? sections[i + 1].start : markdown.length;
-    const body = markdown.slice(current.index, endIndex).trim();
-    const titleLower = current.title.toLowerCase();
+    const rawBody = markdown.slice(current.index, endIndex);
+    const body = rawBody.trim();
+    const sectionKey = exportSectionKey(current.title);
 
-    if (titleLower.includes('summary')) {
+    if (sectionKey === 'summary') {
       result.summary = body;
-    } else if (titleLower.includes('experience') || titleLower.includes('work history') || titleLower.includes('recent engineering')) {
+    } else if (sectionKey === 'experience') {
       const h3Regex = /^###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
@@ -137,7 +192,7 @@ export function parseCvMarkdown(markdown) {
         for (let j = 0; j < h3Sections.length; j++) {
           const h3Curr = h3Sections[j];
           const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
-          const h3Body = body.slice(h3Curr.index, h3End).trim();
+          const h3Body = body.slice(h3Curr.index, h3End);
 
           const companyTitle = unwrapPandocLine(h3Curr.title);
           const heading = parseCompanyHeading(`### ${companyTitle}`);
@@ -147,7 +202,7 @@ export function parseCvMarkdown(markdown) {
           };
           let entry = { ...employer, role: '', duration: '', bullets: [] };
 
-          const lines = h3Body.split('\n').map(l => l.trim()).filter(Boolean);
+          const lines = joinWrappedBullets(h3Body).filter(Boolean);
           for (const [index, l] of lines.entries()) {
             const line = unwrapPandocLine(l).trimEnd();
             const bold = boldValue(line);
@@ -161,14 +216,15 @@ export function parseCvMarkdown(markdown) {
                 entry = { ...employer, role: '', duration: '', bullets: [] };
               }
               entry.role ||= unescapeMarkdownPunctuation(bold);
-            } else if (l.startsWith('- ') || l.startsWith('* ') || l.startsWith('• ')) {
-              entry.bullets.push(l.replace(/^[-*•]\s+/, '').trim());
+            } else {
+              const bullet = l.match(BULLET_LINE);
+              if (bullet) entry.bullets.push(bullet[3]);
             }
           }
           result.experience.push(entry);
         }
       }
-    } else if (titleLower.includes('education')) {
+    } else if (sectionKey === 'education') {
       const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
       for (const l of lines) {
         const clean = l.replace(/^[-*•]\s+/, '').trim();
@@ -184,7 +240,7 @@ export function parseCvMarkdown(markdown) {
           result.education.push({ degree: clean });
         }
       }
-    } else if (titleLower.includes('skills')) {
+    } else if (sectionKey === 'skills') {
       const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
       for (const l of lines) {
         let content = l.replace(/^[-*•]\s+/, '').trim();
@@ -196,9 +252,9 @@ export function parseCvMarkdown(markdown) {
           }
         }
       }
-    } else if (titleLower.includes('certification')) {
-      result.certifications = bulletItems(body);
-    } else if (titleLower.includes('project')) {
+    } else if (sectionKey === 'certifications') {
+      result.certifications = bulletItems(rawBody);
+    } else if (sectionKey === 'projects') {
       const h3Regex = /^###\s+(.+)$/gm;
       let h3Match;
       const h3Sections = [];
@@ -213,11 +269,11 @@ export function parseCvMarkdown(markdown) {
         for (let j = 0; j < h3Sections.length; j++) {
           const h3Curr = h3Sections[j];
           const h3End = (j + 1 < h3Sections.length) ? h3Sections[j + 1].start : body.length;
-          const h3Body = body.slice(h3Curr.index, h3End).trim();
+          const h3Body = body.slice(h3Curr.index, h3End);
           result.projects.push({ name: h3Curr.title, bullets: bulletItems(h3Body) });
         }
       } else {
-        result.projects = bulletItems(body).map(name => ({ name, bullets: [] }));
+        result.projects = bulletItems(rawBody).map(name => ({ name, bullets: [] }));
       }
     }
   }

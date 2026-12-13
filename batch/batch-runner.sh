@@ -401,6 +401,22 @@ release_lock() {
 
 trap release_lock EXIT
 
+# The prompt, JD and task files an offer writes hold the scoring manual, the
+# profile and the posting. Ctrl+C and SIGTERM leave process_offer through
+# `exit 130` inside run_worker, past the rm at the end of process_offer, so the
+# files are registered here and run_worker removes them on that path.
+OFFER_TEMP_FILES=()
+track_offer_file() {
+  OFFER_TEMP_FILES+=("$@")
+}
+remove_offer_files() {
+  if (( ${#OFFER_TEMP_FILES[@]} > 0 )); then
+    rm -f "${OFFER_TEMP_FILES[@]}"
+  fi
+  OFFER_TEMP_FILES=()
+  return 0
+}
+
 # Validate prerequisites
 check_prerequisites() {
   if [[ ! -f "$INPUT_FILE" ]]; then
@@ -462,6 +478,23 @@ check_status_prerequisites() {
 init_state() {
   if [[ ! -f "$STATE_FILE" ]]; then
     printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+  fi
+}
+
+# Without its header, the rewrite in update_state_unlocked copies the first
+# data row as the header and writes that row again on every update. The caller
+# holds the state lock (run_with_state_lock), so the copy and rename cannot
+# drop a worker's concurrent update.
+repair_state_header_unlocked() {
+  [[ -s "$STATE_FILE" && "$(head -c 3 "$STATE_FILE")" != $'id\t' ]] || return 0
+  local heal
+  heal=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+  if { printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' && cat "$STATE_FILE"; } > "$heal"; then
+    chmod "${STATE_FILE_MODE:-644}" "$heal" 2>/dev/null || true
+    mv -f "$heal" "$STATE_FILE"
+  else
+    rm -f "$heal"
+    return 1
   fi
 }
 
@@ -774,7 +807,7 @@ run_worker() {
     ) &
     watchdog=$!
   fi
-  trap 'kill -TERM "$pid" 2>/dev/null; exit 130' INT TERM
+  trap 'kill -TERM "$pid" 2>/dev/null; if declare -F remove_offer_files >/dev/null; then remove_offer_files; fi; exit 130' INT TERM
   local rc=0
   wait "$pid" || rc=$?
   trap - INT TERM
@@ -857,6 +890,71 @@ liveness_gate_check() {
     return 3
   fi
   return 0
+}
+
+# Posting integrity gate (#46). Runs posting-guard.mjs over the prefetched JD
+# file. The cleaned text replaces the file, so the worker reads the guard's
+# output and never the raw posting, and its Integrity line lands in
+# "<file>.verdict" as the worker's Block G input. The worker never sees the
+# findings: they quote the hidden text the guard removed. Returns 1 when the guard
+# cannot run or write its output: the caller then fails the offer instead of
+# handing the worker raw text. POSTING_GUARD_SCRIPT is overridable for tests.
+guard_jd_file() {
+  local jd_file="$1"
+  local script="${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}"
+  local clean="${jd_file}.clean" verdict="${jd_file}.verdict"
+  if node "$script" --in "$jd_file" --out "$clean" --verdict > "$verdict" 2>/dev/null \
+    && grep -qE '^\*\*Integrity:\*\* (clean|flagged)' "$verdict" && mv -f "$clean" "$jd_file"; then
+    return 0
+  fi
+  rm -f "$clean" "$verdict"
+  return 1
+}
+
+# True when the guarded text of a JD file has anything visible in it (#46).
+# A page of invisible characters is non-empty, so a size test calls it a JD;
+# the guard strips it to whitespace. The thin-action gate asks this instead.
+# A guard that cannot run counts as visible: guard_jd_file fails the offer.
+jd_has_visible_text() {
+  local jd_file="$1"
+  local script="${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}"
+  local clean="${jd_file}.visible" visible=0
+  if node "$script" --in "$jd_file" --out "$clean" --verdict > /dev/null 2>&1; then
+    LC_ALL=C grep -q '[^[:space:]]' "$clean" && visible=1
+  else
+    visible=1
+  fi
+  rm -f "$clean"
+  (( visible == 1 ))
+}
+
+# Save the guarded JD a worker evaluated when its report points at a jds/
+# capture instead of pasting the text (#46). The capture is named
+# {report}-{company-slug}-batch-jd.md from the report's own filename, which is
+# what check-jd-archive.mjs resolves (report number and company slug);
+# archive-posting.mjs would save a fresh render of the live page instead. A
+# report that already embeds its JD is left alone. Returns 1 when the copy
+# fails, so the caller keeps the guarded text instead of deleting it.
+archive_guarded_jd() {
+  local report_num="$1" jd_file="$2" source=""
+  if [[ -s "${jd_file}.clean.txt" ]]; then source="${jd_file}.clean.txt"
+  elif [[ -s "$jd_file" ]]; then source="$jd_file"
+  else return 0
+  fi
+  node --input-type=module -e '
+import { copyFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+// The report number goes first: a checker path in argv[1] would make it run as main.
+const [num, checker, reportsDir, jdsDir, source] = process.argv.slice(1);
+const { hasEmbeddedJdArchive, parseReportFilename } = await import(pathToFileURL(checker).href);
+// A reports/ that cannot be read fails the call, so the caller keeps the JD.
+const report = readdirSync(reportsDir).find((f) => f.startsWith(`${num}-`) && parseReportFilename(f));
+if (!report || hasEmbeddedJdArchive(readFileSync(join(reportsDir, report), "utf8"))) process.exit(0);
+const { companySlug } = parseReportFilename(report);
+mkdirSync(jdsDir, { recursive: true });
+copyFileSync(source, join(jdsDir, `${num}-${companySlug}-batch-jd.md`));
+' "$report_num" "$PROJECT_DIR/check-jd-archive.mjs" "$REPORTS_DIR" "$DATA_ROOT/jds" "$source"
 }
 
 # The mode a plain redirect gives a new file (0644 under umask 022). mktemp
@@ -1394,6 +1492,8 @@ process_offer() {
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
+  # The worker guards a WebFetch fallback into the two files beside it (#46).
+  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
 
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
@@ -1592,6 +1692,11 @@ process_offer() {
     rm -f "$jd_api_tmp"
   fi
 
+  # Thin is judged on the guarded text: an invisible-only page counts as empty.
+  if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
+    : > "$jd_file"
+  fi
+
   # --thin-action: no usable JD text after the static fetch and the ATS API
   # fallback (a JS-rendered page, an empty shell, a failed fetch). The default,
   # 'webfetch', changes nothing: the worker is told to WebFetch. Detection only
@@ -1620,7 +1725,8 @@ process_offer() {
         ' < "$be_out" > "$jd_file" 2>/dev/null || : > "$jd_file"
         be_words=$(wc -w < "$jd_file" 2>/dev/null) || be_words=0
         be_words="${be_words//[^0-9]/}"; be_words="${be_words:-0}"
-        if [[ "$be_words" -ge 200 ]]; then
+        # Words of invisible characters count in wc -w; the guard strips them (#46).
+        if [[ "$be_words" -ge 200 ]] && jd_has_visible_text "$jd_file"; then
           echo "    🎭 Browser extract: recovered ${be_words} words"
           jd_prefetch_words="$be_words"
         else
@@ -1684,6 +1790,27 @@ process_offer() {
     return 0
   fi
 
+  # Posting integrity gate (#46): every extraction path above (curl prefetch, JD
+  # rescue, the ATS API, browser-extract) ends in $jd_file, so this one call
+  # guards them all. An empty file means the worker fetches the JD itself, and
+  # batch-prompt.md has it run the guard on what it fetched.
+  local jd_guard_verdict=""
+  if [[ -s "$jd_file" ]]; then
+    if ! guard_jd_file "$jd_file"; then
+      local guard_now guard_retries="$retries"
+      (( guard_retries < MAX_RETRIES )) && guard_retries=$((retries + 1))
+      guard_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      update_state_retrying "$id" "$url" "failed" "$started_at" "$guard_now" "-" "-" "posting-guard.mjs could not run on the JD — retryable" "$guard_retries" || true
+      release_report_num "$report_num"
+      rm -f "$jd_file"
+      echo "    🚫 posting-guard.mjs could not run on the JD — no worker spawned"
+      return 0
+    fi
+    jd_guard_verdict=$(head -n 1 "${jd_file}.verdict")
+    rm -f "${jd_file}.verdict"
+    echo "    🛡️  Posting guard: $jd_guard_verdict"
+  fi
+
   # Build the prompt with placeholders replaced
   local prompt
   if [[ "${MODE:-full}" == "match" ]]; then
@@ -1696,6 +1823,7 @@ process_offer() {
   fi
   prompt="$prompt URL: $url"
   prompt="$prompt JD file: $jd_file"
+  [[ -n "$jd_guard_verdict" ]] && prompt="$prompt Posting guard verdict: $jd_guard_verdict"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
@@ -1704,6 +1832,7 @@ process_offer() {
 
   # Prepare system prompt with placeholders resolved
   local resolved_prompt="$BATCH_DIR/.resolved-prompt-${id}.md"
+  track_offer_file "$resolved_prompt"
   # Resolve placeholders to STABLE labels, not per-offer values: the concrete
   # URL / JD file / report number / date / batch ID travel in the per-job user
   # prompt built above. Keeping the system prompt byte-identical across offers
@@ -1828,6 +1957,8 @@ process_offer() {
     else
       grok_task="$(mktemp "$BATCH_DIR/.task-${id}.XXXXXX")"
     fi
+    # The dispatch tests run this block without the helper defined.
+    if declare -F track_offer_file >/dev/null; then track_offer_file "$grok_task"; fi
     {
       cat "$resolved_prompt"
       printf '\n\n%s\n' "$prompt"
@@ -1979,7 +2110,15 @@ process_offer() {
   done
 
   # Cleanup resolved prompt and pre-fetched JD file
-  rm -f "$resolved_prompt" "$jd_file" ${grok_task:+"$grok_task"}
+  # The worker guards a WebFetch fallback into these two files beside the JD file.
+  if archive_guarded_jd "$report_num" "$jd_file"; then
+    rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+  else
+    # The report may point at a capture that was never written: keep the text it evaluated.
+    echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
+  fi
+  rm -f "$resolved_prompt" ${grok_task:+"$grok_task"}
+  OFFER_TEMP_FILES=()
 
   local completed_at
   completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -2519,6 +2658,7 @@ main() {
   init_state
 
   if [[ "$DRY_RUN" == "false" ]]; then
+    run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
   fi
 
