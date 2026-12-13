@@ -40,6 +40,7 @@ import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -206,6 +207,11 @@ if (!jdText) {
   console.error('❌  No Job Description provided. Run with --help for usage.');
   process.exit(1);
 }
+
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
 
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
@@ -393,7 +399,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: untrustedInput(jdText) },
+      { role: 'user',   content: `${posting.blockG}${untrustedInput(jdText)}` },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client
@@ -483,6 +489,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');

@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 const inheritedDomainsPath = process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
 process.env.CAREER_OPS_AGGREGATOR_DOMAINS =
   fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url));
-const { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey } =
+const { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey } =
   await import('../url-key.mjs?shipped-aggregator-list');
 // Put the environment back: the suites after this one share the process.
 if (inheritedDomainsPath === undefined) delete process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
@@ -83,6 +83,12 @@ ok('lang in the fragment and lang in the query name the same job', () => {
   assert.equal(postingUrlRelation(
     'https://jobs.example.com/careers#/jobs/123?lang=en',
     'https://jobs.example.com/careers?lang=en#/jobs/123'), 'same');
+});
+ok('a language query on a #detail/job/<id> route is folded like the other fragment routes', () => {
+  const base = 'https://acme.ripplehire.com/candidate/?token=t#detail/job/1001';
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=en-US`), 'same');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=de`), 'distinct');
+  assert.equal(postingUrlRelation(`${base}?lang=en`, base), 'one-sided-language');
 });
 ok('a fragment language against the bare fragment job is one-sided', () => {
   assert.equal(postingUrlRelation(
@@ -481,4 +487,38 @@ ok('the Microsoft fold is limited to the Microsoft host', () => {
   assert.notEqual(
     normalizeUrl('https://careers.example.com/careers/job/42'),
     normalizeUrl('https://careers.example.com/careers?pid=42&domain=example.com'));
+});
+ok('a #detail/job/<id> fragment route keeps two postings apart', () => {
+  assert.notEqual(
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'),
+    normalizeUrl('https://acme.ripplehire.com/candidate/?token=t#detail/job/1002'));
+});
+console.log('isLossyPostingKey()');
+ok('a dropped hash route is lossy: two SPA postings share one key (#9097)', () => {
+  const a = 'https://careers.acme.example/#/position/101';
+  const b = 'https://careers.acme.example/#/position/202';
+  assert.equal(normalizeUrl(a), normalizeUrl(b));
+  assert.equal(isLossyPostingKey(a), true);
+  assert.equal(isLossyPostingKey(b), true);
+});
+ok('a recognized #/job/{id} route is kept in the key, so it is not lossy', () => {
+  assert.equal(isLossyPostingKey('https://careers.acme.example/#/jobs/101'), false);
+  assert.equal(isLossyPostingKey('https://careers.acme.example/#!/job/101/'), false);
+  assert.equal(isLossyPostingKey('https://acme.ripplehire.com/candidate/?token=t#detail/job/1001'), false);
+});
+ok('an index page with no query is lossy', () => {
+  assert.equal(isLossyPostingKey('https://careers.acme.example/'), true);
+  assert.equal(isLossyPostingKey('https://careers.acme.example'), true);
+  assert.equal(isLossyPostingKey('https://careers.acme.example/index.html'), true);
+  assert.equal(isLossyPostingKey('https://careers.acme.example/?utm_source=x'), true, 'tracking params do not identify a posting');
+});
+ok('a posting path, or a root with an identifying query, is not lossy', () => {
+  assert.equal(isLossyPostingKey('https://boards.greenhouse.io/acme/jobs/9001'), false);
+  assert.equal(isLossyPostingKey('https://acme.example/?gh_jid=9001'), false);
+  assert.equal(isLossyPostingKey('https://acme.example/careers/index'), false);
+});
+ok('no key, no lossiness', () => {
+  assert.equal(isLossyPostingKey(''), false);
+  assert.equal(isLossyPostingKey('N/A'), false);
+  assert.equal(isLossyPostingKey('local:jds/acme.md'), false);
 });

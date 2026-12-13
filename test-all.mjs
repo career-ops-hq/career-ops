@@ -1022,6 +1022,7 @@ const scripts = [
   { name: 'verify-all.mjs --self-test', expectExit: 0 },
   { name: 'calibrate.mjs --self-test', expectExit: 0 },
   { name: 'check-table-freshness.mjs --self-test', expectExit: 0 },
+  { name: 'all-in-comp.mjs --self-test', expectExit: 0 },
   { name: 'check-jd-archive.mjs --self-test', expectExit: 0 },
   { name: 'check-output-names.mjs --self-test', expectExit: 0 },
   { name: 'upskill.mjs --self-test', expectExit: 0 },
@@ -1766,10 +1767,10 @@ try {
   const asUnlisted = classifyAshbyBoard({ jobs: [{ id: AS_UUID, isListed: false }] }, AS_UUID);
   const asBadShape = classifyAshbyBoard({ notJobs: [] }, AS_UUID);
   if (asListed?.result === 'active'
-      && asAbsent?.result === 'expired'
-      && asUnlisted?.result === 'expired'
+      && asAbsent?.result === 'uncertain' && asAbsent?.code === 'ashby_api_unlisted'
+      && asUnlisted?.result === 'uncertain' && asUnlisted?.code === 'ashby_api_unlisted'
       && asBadShape === null) {
-    pass('classifyAshbyBoard: listed→active, absent/unlisted→expired, bad shape→null');
+    pass('classifyAshbyBoard: listed→active, absent/unlisted→uncertain (an unlisted posting can be live), bad shape→null');
   } else {
     fail(`classifyAshbyBoard wrong: listed=${JSON.stringify(asListed)} absent=${JSON.stringify(asAbsent)} unlisted=${JSON.stringify(asUnlisted)} badShape=${JSON.stringify(asBadShape)}`);
   }
@@ -1816,7 +1817,7 @@ try {
     globalThis.fetch = async () => ({ status: 410 });
     const cvLvGone410 = await checkLivenessViaApi(lvUrl);
     if (cvAshbyLive?.result === 'active' && cvAshbyLive?.code === 'ashby_api_ok'
-        && cvAshbyGone?.result === 'expired' && cvAshbyGone?.code === 'ashby_api_unlisted'
+        && cvAshbyGone?.result === 'uncertain' && cvAshbyGone?.code === 'ashby_api_unlisted'
         && cvAshbyMalformed === null
         && cvGhLive?.result === 'active'
         && cvGone?.result === 'expired'
@@ -12890,32 +12891,23 @@ try {
   fail(`merge-tracker sibling-req clobber guard tests crashed: ${e.message}`);
 }
 
-// Tier-2 (entry num + company): pins the TITLE FIELD ONLY (#2166 review).
+// Tier-2 (entry num + company): an uncorroborated num collision must NOT
+// update the row in place (#8091).
 //
-// The title-preservation guard keys on reportNumMatched, which only tier-1
-// (report number + company) sets — so tier-2 preserves the existing title too.
-// That is intentional: tier-2 fires only AFTER tier-1 failed, i.e. the addition
-// carries a report link that did NOT match the row's while the bare num did.
-// Report-file numbering and tracker-row numbering drift independently, so a
-// tier-2 hit is "these two numbers coincide at this company" — a coincidence,
-// not an expressed intent to retitle. Since date/score/report/notes are all
-// overwritten unconditionally on the update path, the title is the only field
-// left carrying the evidence that two reqs were distinct. This test exists so a
-// future refactor cannot flip that behavior silently.
-//
-// SCOPE — read before extending this test. The fixture below is a deliberately
-// pathological isolation case, and the row it produces is internally
-// inconsistent: the preserved title describes one req while the overwritten
-// report link points at another req's evaluation. That inconsistency is
-// PRE-EXISTING tier-2 behavior, not something this change introduces — before
-// the guard, the same collision overwrote the title as well, which loses
-// strictly more information (the tracker no longer records that the original
-// req was ever applied to). This test therefore asserts ONLY that the title
-// survives; it does NOT endorse the rest of the merged row as correct. The
-// underlying question — whether an uncorroborated num+company collision should
-// update in place at all, versus adding the row or surfacing a conflict — is a
-// tier-2 redesign, deliberately out of scope for this #2165 bugfix.
-console.log('\n🧪 Testing merge-tracker tier-2 (entry num) title preservation...');
+// Tier-2 fires only AFTER tier-1 failed, i.e. the addition carries a report
+// link that did NOT match the row's while the bare num did. Report-file
+// numbering and tracker-row numbering drift independently, so a tier-2 hit is
+// "these two numbers coincide at this company" — a coincidence, not an
+// expressed intent to update. The collision can also be manufactured: a
+// hand-computed "max + 1", a legacy headerless TSV value, or a number
+// re-reserved after its stale sentinel was collected. Before #8091 the tier
+// then overwrote the row's score, date, report and notes while keeping its
+// title, so the result looked like a re-evaluation of a req the user never
+// re-evaluated. The tier now requires the same corroboration the fuzzy tier
+// asks for — a fuzzy title match, plus the cross-board seniority check when
+// the URLs sit on different boards — and otherwise appends the row: a visible
+// duplicate the user can merge beats a silent overwrite.
+console.log('\n🧪 Testing merge-tracker tier-2 (entry num) collision appends...');
 try {
   const { roleFuzzyMatch } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
   const tier2Tmp = mkdtempSync(join(tmpdir(), 'career-ops-tier2-'));
@@ -12941,44 +12933,37 @@ try {
       '7\t2026-02-02\tInitech\tTechnical Program Manager, Compliance\tEvaluated\t4.4/5\t❌\t[22](reports/022-initech-2026-02-02.md)\tnum collision, distinct role\n');
 
     // The isolation above is load-bearing: if these two titles ever DID fuzzy
-    // match, tier-3 could satisfy the assertions below and this would silently
-    // stop testing tier-2. Assert the premise rather than assuming it.
+    // match, tier-2 could satisfy the assertions below and this would silently
+    // stop testing the uncorroborated collision. Assert the premise instead.
     if (!roleFuzzyMatch('Staff Data Engineer, Batch Pipelines', 'Technical Program Manager, Compliance')) {
-      pass('tier-2 fixture roles do not fuzzy-match, so tier-2 is the only tier that can fire');
+      pass('tier-2 fixture roles do not fuzzy-match, so the tier-2 guard is what decides');
     } else {
       fail('tier-2 fixture roles now fuzzy-match — this test no longer isolates tier-2');
     }
 
     const tier2Result = run(NODE, ['merge-tracker.mjs', '--allow-headerless'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ADDITIONS: additionsDir } });
     if (tier2Result === null) {
-      fail('merge-tracker.mjs crashed during tier-2 title preservation test');
+      fail('merge-tracker.mjs crashed during tier-2 collision test');
     } else {
       const merged = readFileSync(tracker, 'utf-8');
       const initechRows = merged.split('\n').filter(l => l.includes('Initech'));
 
-      // Characterization only — this pins that the update path RAN (one row,
-      // not two, and the score moved), which is what makes the title assertion
-      // below non-vacuous. It is not a claim that in-place update is the right
-      // outcome for an uncorroborated tier-2 collision; see SCOPE above.
-      if (initechRows.length === 1 && initechRows[0].includes('4.4/5')) {
-        pass('tier-2 collision takes the in-place update path (pre-existing behavior)');
+      // The uncorroborated num+company collision must NOT update the row in
+      // place: the addition is appended as a second row, and the original row
+      // keeps its score, title and report link untouched.
+      if (initechRows.length === 2
+          && initechRows.some(l => l.includes('Staff Data Engineer, Batch Pipelines') && l.includes('3.6/5'))
+          && initechRows.some(l => l.includes('Technical Program Manager, Compliance') && l.includes('4.4/5'))) {
+        pass('tier-2 collision appends a second row instead of overwriting');
       } else {
-        fail(`tier-2 match/update broken: ${initechRows.length} Initech rows: ${initechRows.join(' // ')}`);
-      }
-
-      if (initechRows.length === 1
-          && initechRows[0].includes('Staff Data Engineer, Batch Pipelines')
-          && !initechRows[0].includes('Technical Program Manager')) {
-        pass('tier-2 update preserves the existing role title (only tier-1 may retitle)');
-      } else {
-        fail(`tier-2 title preservation broken: ${initechRows.join(' // ')}`);
+        fail(`tier-2 collision still updates in place: ${initechRows.length} Initech rows: ${initechRows.join(' // ')}`);
       }
     }
   } finally {
     rmSync(tier2Tmp, { recursive: true, force: true });
   }
 } catch (e) {
-  fail(`merge-tracker tier-2 title preservation tests crashed: ${e.message}`);
+  fail(`merge-tracker tier-2 collision tests crashed: ${e.message}`);
 }
 
 // ── MERGE-TRACKER CROSS-CHANNEL VIA GUARD: NON-LATIN AGENCIES (#1603) ─────
@@ -15936,11 +15921,14 @@ try {
   // inline template, or a named turn (#5571 hands the same turn to the PII guard
   // first in the same block). The named form is built either from the literal or
   // from untrustedInput(), the shared data-not-instructions envelope every
-  // evaluator now spreads in.
-  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\))';
+  // evaluator now spreads in, or exactly `${posting.blockG}${untrustedInput(...)}`
+  // with the posting guard's Block G input ahead of it (#46). Any other template
+  // prefix fails, and the declaration must end right after it, so a turn that
+  // repeats the system prompt, ahead or behind, cannot pass.
+  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\)|`\\$\\{posting\\.blockG\\}\\$\\{untrustedInput\\([^)]*\\)\\}`)';
   const carriesJdTurn =
     /generateContent\(`JOB DESCRIPTION TO EVALUATE/.test(src) ||
-    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
+    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}\\s*;[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
   if (usesSystemInstruction && noInlinePrefix && carriesJdTurn) {
     pass('gemini-eval moves the static prefix to systemInstruction and sends only the JD turn (#1709)');
   } else {
@@ -17764,7 +17752,11 @@ try {
       // unreadable case already called fail() above, an empty directory is its own
       // fault, and only a non-empty list is actually run.
       // One budget for the run() timeout and the message that reports it.
-      const WEB_UNIT_BUDGET_MS = 180000;
+      // The batch grows with every new web suite, so a fixed limit needs a hand
+      // edit each time the tree outgrows it. One second per discovered file,
+      // with today's 180 s as the floor: a good run took 116 s for ~449 files,
+      // so 1 s/file is ~4x headroom and the limit tracks the batch (#8375).
+      const WEB_UNIT_BUDGET_MS = Math.max(180_000, webUnits.length * 1_000);
       if (webUnits.length === 0) {
         if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
           fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');

@@ -169,6 +169,9 @@ const SANDBOX_FILES = [
   'lib/cli-flags.mjs', 'lib/linkedin-url.mjs', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs', 'lib/yaml-document.mjs',
   // url-key.mjs reads Himalayas posting ids through the URL-only resolver (#8906).
   'lib/himalayas-url.mjs',
+  // lib/jd-parse.mjs decodes entities with the shared provider decoder.
+  'lib/is-main-module.mjs', 'lib/jd-parse.mjs',
+  'providers/_html-entities.mjs', 'providers/_html-entity-table.mjs',
 ];
 const DUPLICATE_ROWS = [
   '| 1 | 2026-09-01 | Acme | Backend Engineer | 4.5/5 | Evaluated | ❌ | — | first |',
