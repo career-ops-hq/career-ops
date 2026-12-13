@@ -916,6 +916,8 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'We are not able to make you an offer.',
     'We are not going to send you an offer.',
     'We are not in a position to extend an offer.',
+    'Unfortunately, we cannot currently extend an offer letter.',
+    'We will not now be sending you an offer letter.',
   ]) {
     const noOffer = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(noOffer.type, 'Rejected', body);
