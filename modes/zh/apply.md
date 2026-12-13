@@ -313,15 +313,15 @@ process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1
 
 在展示任何回答之前，先对所有起草的回答运行事实关卡，无人值守运行时也一样。检查生成简历的同一个关卡也检查这些回答：来源中没有写明的数字、雇主、职位名称或工具，都会被拦下。
 
-1. 把每个回答的正文写入 `{data_root}/output/apply-answers-{company-slug}-{YYYY-MM-DD}.md`（`data_root` 取自 `node doctor.mjs --json`），每个回答一段。不要写入表单问题本身，也不要写入任何"Ask candidate"行：问题里的数字属于雇主，不属于候选人。
-2. 如果候选人在本次对话中为这次投递说明了某个事实（离职通知期、入职日期、薪资数字），把候选人的原话逐字写入 `{data_root}/output/apply-inputs-{company-slug}-{YYYY-MM-DD}.md`。这里只放候选人自己的话，绝不放起草的回答。
+1. 把每个回答的正文写入 `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`（`data_root` 取自 `node doctor.mjs --json`），每个回答一段。不要写入表单问题本身，也不要写入任何"Ask candidate"行：问题里的数字属于雇主，不属于候选人。
+2. 如果候选人在本次对话中为这次投递说明了某个事实（离职通知期、入职日期、薪资数字），把候选人的原话逐字写入 `{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`。这里只放候选人自己的话，绝不放起草的回答。只有这次运行为这次投递写入了这个文件，才把它传给关卡：候选人为另一个职位给出的信息，即使文件名相同，也不能作为这次投递的依据。
 3. 用所有存在的主要来源运行关卡：
 
    ```bash
-   node verify-cv-facts.mjs {data_root}/output/apply-answers-{company-slug}-{YYYY-MM-DD}.md --source {data_root}/cv.md --source {data_root}/config/profile.yml --source {data_root}/article-digest.md --source {data_root}/output/apply-inputs-{company-slug}-{YYYY-MM-DD}.md
+   node verify-cv-facts.mjs {data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md --source {data_root}/cv.md --source {profile} --source {data_root}/article-digest.md --source {data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md
    ```
 
-   文件不存在的 `--source` 不要传：关卡会拒绝不存在的来源。只有当候选人同意在这次投递中使用 `cv.md` 里某个 ask-first 条目时，才传 `--allow-ask=<id>`。
+   设置了 `CAREER_OPS_PROFILE` 时，`{profile}` 是它指向的文件，否则是 `{data_root}/config/profile.yml`。文件不存在的 `--source` 不要传：关卡会拒绝不存在的来源。只有当候选人同意在这次投递中使用 `cv.md` 里某个 ask-first 条目时，才传 `--allow-ask=<id>`。
 4. 退出码 1 表示被拦下。对列出的每一项，要么把这个数字或名称从回答中删掉，要么按 AGENTS.md 中的四种结果问候选人。候选人确认的数字，写进第 2 步的输入文件（只用于这次投递），或者通过 `add` 模式写进 `cv.md`（用于所有投递）。绝不为了让某项通过关卡而改写回答的措辞。重新运行，直到通过。无人值守运行时，被拦下的字段留空，并列入 `needs_confirmation` 行。
 5. `warn` 结论算通过。把其中的提醒写进下面输出格式的 Notes 部分。
 

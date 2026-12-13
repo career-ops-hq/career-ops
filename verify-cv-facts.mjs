@@ -3908,9 +3908,12 @@ const RANGE_END = String.raw`${BARE_NUMBER}${BARE_MAGNITUDE}?`;
 // "from A to B" needs its "from": "3 to 5 years" is a span the CV and the
 // source often hyphenate instead ("3-5 years"), and reading the lower end of
 // one spelling and not the other would fail a truthful restatement. An arrow
-// always marks a change.
+// always marks a change. The unit may sit after either end: "from 20 engineers
+// to 40" is the same claim as "from 20 to 40 engineers", so the words between
+// the low end and "to" are captured for the high end to borrow.
+const RANGE_GAP = String.raw`(?:\s*%|\s*[\p{L}][\p{L}\p{M}'’/-]*(?:\s+[\p{L}][\p{L}\p{M}'’/-]*){0,3}?)`;
 const RANGE_RE = new RegExp(
-  String.raw`\bfrom\s+(${RANGE_END})\s+to\s+(${RANGE_END})|(${RANGE_END})\s*(?:→|->|⟶|➔|➜|=>)\s*(${RANGE_END})`,
+  String.raw`\bfrom\s+(${RANGE_END})(${RANGE_GAP})?\s+to\s+(${RANGE_END})|(${RANGE_END})(${RANGE_GAP})?\s*(?:→|->|⟶|➔|➜|=>)\s*(${RANGE_END})`,
   'dgiu',
 );
 
@@ -3937,7 +3940,12 @@ function metricText(text) {
 function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
   const found = [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) found.push({ index: match.index, claim: canonicalMetric(match[0]) });
+    for (const match of clean.matchAll(pattern)) {
+      // A figure about the addressed employer asserts nothing about the
+      // candidate, the same exemption countMatches gives a count.
+      if (isEmployerFigure(clean, match)) continue;
+      found.push({ index: match.index, claim: canonicalMetric(match[0]) });
+    }
   }
   for (const match of countMatches(clean, { keepPlanHorizons, zhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
@@ -3975,17 +3983,23 @@ function bareClaims(clean, options) {
     const key = bareNumberKey(raw);
     if (!YEAR_LIKE.test(key) && !assertsNothing(index)) claims.add(key);
   };
+  // A claim for `number` read with the unit words that follow it elsewhere.
+  const borrow = (number, unitText) => unitClaims(`${number.replace(/[.,]+$/, '')}${unitText}`, options).filter(({ index }) => index === 0);
   for (const match of clean.matchAll(RANGE_RE)) {
-    const groups = match[1] === undefined ? [3, 4] : [1, 2];
-    const [low, high] = groups.map((group) => ({ raw: match[group], index: match.indices[group][0], end: match.indices[group][1] }));
-    if (covered(low.index) || assertsNothing(low.index)) continue;
+    const [lowGroup, gapGroup, highGroup] = match[1] === undefined ? [4, 5, 6] : [1, 2, 3];
+    const end = (group) => ({ raw: match[group], index: match.indices[group][0], end: match.indices[group][1] });
+    const low = end(lowGroup);
+    const high = end(highGroup);
+    if (assertsNothing(low.index)) continue;
     const lineEnd = clean.indexOf('\n', high.end);
     const tail = clean.slice(high.end, lineEnd === -1 ? clean.length : lineEnd);
-    const borrowed = unitClaims(`${low.raw}${tail}`, options).filter(({ index }) => index === 0);
-    for (const { claim } of borrowed) claims.add(claim);
-    if (borrowed.length) continue;
-    addBare(low.raw, low.index);
-    if (!covered(high.index)) addBare(high.raw, high.index);
+    const gap = match[gapGroup] ?? '';
+    for (const [point, unitText] of [[low, tail], [high, gap]]) {
+      if (covered(point.index)) continue;
+      const borrowed = unitText ? borrow(point.raw, unitText) : [];
+      for (const { claim } of borrowed) claims.add(claim);
+      if (!borrowed.length) addBare(point.raw, point.index);
+    }
   }
   for (const match of clean.matchAll(NUMBER_TOKEN_RE)) {
     if (match[1] !== undefined && !covered(match.index)) addBare(match[0], match.index);

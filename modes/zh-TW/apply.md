@@ -312,15 +312,15 @@ process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1
 
 在展示任何回答之前，先對所有起草的回答執行事實關卡，無人值守執行時也一樣。檢查產生履歷的同一個關卡也檢查這些回答：來源中沒有寫明的數字、雇主、職稱或工具，都會被擋下。
 
-1. 把每個回答的正文寫入 `{data_root}/output/apply-answers-{company-slug}-{YYYY-MM-DD}.md`（`data_root` 取自 `node doctor.mjs --json`），每個回答一段。不要寫入表單問題本身，也不要寫入任何「Ask candidate」行：問題裡的數字屬於雇主，不屬於求職者。
-2. 如果求職者在本次對話中為這次投遞說明了某個事實（離職預告期、到職日期、薪資數字），把求職者的原話逐字寫入 `{data_root}/output/apply-inputs-{company-slug}-{YYYY-MM-DD}.md`。這裡只放求職者自己的話，絕不放起草的回答。
+1. 把每個回答的正文寫入 `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`（`data_root` 取自 `node doctor.mjs --json`），每個回答一段。不要寫入表單問題本身，也不要寫入任何「Ask candidate」行：問題裡的數字屬於雇主，不屬於求職者。
+2. 如果求職者在本次對話中為這次投遞說明了某個事實（離職預告期、到職日期、薪資數字），把求職者的原話逐字寫入 `{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`。這裡只放求職者自己的話，絕不放起草的回答。只有這次執行為這次投遞寫入了這個檔案，才把它傳給關卡：求職者為另一個職缺給出的資訊，即使檔名相同，也不能作為這次投遞的依據。
 3. 用所有存在的主要來源執行關卡：
 
    ```bash
-   node verify-cv-facts.mjs {data_root}/output/apply-answers-{company-slug}-{YYYY-MM-DD}.md --source {data_root}/cv.md --source {data_root}/config/profile.yml --source {data_root}/article-digest.md --source {data_root}/output/apply-inputs-{company-slug}-{YYYY-MM-DD}.md
+   node verify-cv-facts.mjs {data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md --source {data_root}/cv.md --source {profile} --source {data_root}/article-digest.md --source {data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md
    ```
 
-   檔案不存在的 `--source` 不要傳：關卡會拒絕不存在的來源。只有當求職者同意在這次投遞中使用 `cv.md` 裡某個 ask-first 條目時，才傳 `--allow-ask=<id>`。
+   設定了 `CAREER_OPS_PROFILE` 時，`{profile}` 是它指向的檔案，否則是 `{data_root}/config/profile.yml`。檔案不存在的 `--source` 不要傳：關卡會拒絕不存在的來源。只有當求職者同意在這次投遞中使用 `cv.md` 裡某個 ask-first 條目時，才傳 `--allow-ask=<id>`。
 4. 結束碼 1 表示被擋下。對列出的每一項，要麼把這個數字或名稱從回答中刪掉，要麼依 AGENTS.md 中的四種結果詢問求職者。求職者確認的數字，寫進第 2 步的輸入檔（只用於這次投遞），或者透過 `add` 模式寫進 `cv.md`（用於所有投遞）。絕不為了讓某項通過關卡而改寫回答的措辭。重新執行，直到通過。無人值守執行時，被擋下的欄位留空，並列入 `needs_confirmation` 行。
 5. `warn` 結論算通過。把其中的提醒寫進下方輸出格式的 Notes 部分。
 

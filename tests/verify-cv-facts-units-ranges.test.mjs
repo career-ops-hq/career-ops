@@ -54,6 +54,14 @@ test('a range end borrows the unit of the other end', () => {
   assert.deepEqual(claims('Lifted retention from 30 to 60%.'), ['30%', '60%']);
   assert.deepEqual(claims('Cut latency from 300 to 80 ms.'), ['300 ms', '80 ms']);
   assert.deepEqual(claims('Grew the team from 30 to 60 engineers.'), ['30 engineers', '60 engineers']);
+  assert.deepEqual(claims('Grew the team from 20 engineers to 40.'), ['20 engineers', '40 engineers']);
+  assert.deepEqual(claims('Grew pipeline from 40 deals → 400.'), ['40 deals', '400 deals']);
+  assert.deepEqual(auditClaims('Grew the team from 20 engineers to 40.', 'Managed 20 engineers. Delivered 40 projects.').invented, ['40 engineers']);
+});
+
+test('a unit figure about the addressed employer is not the candidate\'s claim', () => {
+  assert.deepEqual(claims('You shipped 2 PB of data last quarter.'), []);
+  assert.deepEqual(claims('I managed your 2 PB data lake.'), ['2 pb']);
 });
 
 test('a magnitude with no noun is a bare claim', () => {

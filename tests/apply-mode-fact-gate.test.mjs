@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MODES = ['modes/apply.md', 'modes/zh/apply.md', 'modes/zh-TW/apply.md'];
-const ANSWERS = '{data_root}/output/apply-answers-{company-slug}-{YYYY-MM-DD}.md';
+const ANSWERS = '{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md';
 
 for (const mode of MODES) {
   const text = readFileSync(join(ROOT, mode), 'utf-8');
@@ -38,8 +38,9 @@ for (const mode of MODES) {
     assert.ok(output > step, 'the gate must come before the answers are shown');
     const body = text.slice(step, output);
     assert.ok(body.includes(`node verify-cv-facts.mjs ${ANSWERS}`), 'the gate no longer reads the answers file');
-    for (const source of ['cv.md', 'config/profile.yml', 'article-digest.md']) {
-      assert.ok(body.includes(`--source {data_root}/${source}`), `the gate no longer reads ${source}`);
+    for (const source of ['{data_root}/cv.md', '{profile}', '{data_root}/article-digest.md']) {
+      assert.ok(body.includes(`--source ${source}`), `the gate no longer reads ${source}`);
     }
+    assert.ok(body.includes('CAREER_OPS_PROFILE'), 'the profile source no longer follows CAREER_OPS_PROFILE');
   });
 }
