@@ -1405,6 +1405,6 @@ export function runCli({
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
   process.exitCode = runCli({ args });
 }

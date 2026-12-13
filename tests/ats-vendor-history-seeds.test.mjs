@@ -93,7 +93,7 @@ try {
     // Off the pinned hosts, the vendor's domain is its own site or another product.
     ['https://careers.jobvite.com/jobs', 'careers.jobvite.com'],
     ['https://jobs.adp.com/job/1', 'jobs.adp.com'],
-    ['https://myjobs.adp.com/acme/cx/job-details?reqId=1', 'myjobs.adp.com'],
+    ['https://myjobs.adp.com/acme/cx/job-details?reqId=1', 'adp-myjobs'],
     ['https://www.gem.com/careers', 'www.gem.com'],
     ['https://www.paylocity.com/careers', 'www.paylocity.com'],
     ['https://www.rippling.com/careers', 'www.rippling.com'],
@@ -107,6 +107,8 @@ try {
     ['https://jobs.lever.co../acme/id', 'jobs.lever.co.'],
   ];
   for (const [url, expected] of cases) assert.equal(atsVendorOf(url), expected, url);
+  // The adp-workforcenow rule pins its own host: ADP's myjobs board is the other product.
+  assert.notEqual(atsVendorOf('https://myjobs.adp.com/acme/cx/job-details?reqId=1'), 'adp-workforcenow');
   for (const invalid of ['', null, 'not a url', 'file:///tmp/jobs']) assert.equal(atsVendorOf(invalid), null);
   pass('atsVendorOf identifies known ATS hosts, rejects spoofing, and preserves an unknown hostname');
 

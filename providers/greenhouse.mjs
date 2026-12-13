@@ -11,7 +11,7 @@
 import { departmentTeamFields, sourceLabels } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -363,7 +363,13 @@ export default {
         // No opt-in, a probe, or no title filter to narrow the reads to: the
         // board stays readable, but description-based filters (content_filter,
         // visa, country eligibility) cannot judge these postings. Say so.
-        if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${fetchDetails ? '' : ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'}`);
+        // Suggest the opt-in only where it would change something: without a
+        // title filter (the full ATS scan, or a portal entry with no title
+        // filter) fetchDetails has no postings to narrow the reads to.
+        const hint = !fetchDetails && titleWanted && boardSlug
+          ? ' Set greenhouse.fetchDetails: true on this entry to fetch bodies for title-matched postings.'
+          : '';
+        if (!probing) console.warn(`[greenhouse] ${entry.name}: board too large for content=true; read without descriptions, so description-based filters (content_filter, visa, country eligibility) cannot judge these postings.${hint}`);
       } else {
         const wanted = usable.filter(/** @param {any} j */ j => j.id != null && titleWanted(j.title));
         const candidates = wanted.slice(0, detailLimit);
@@ -384,7 +390,7 @@ export default {
             // posting without it rather than lose it, and never the board.
           }
         }
-        console.error(`ℹ️  greenhouse: ${entry.name} board too large to read with bodies inline; read the plain list (${usable.length} jobs) and fetched bodies for ${filled} of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}`);
+        providerInfo(ctx, `ℹ️  greenhouse: ${entry.name} board too large to read with bodies inline; read the plain list (${usable.length} jobs) and fetched bodies for ${filled} of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}`);
       }
     }
 

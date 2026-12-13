@@ -6,7 +6,7 @@
  * is resolved at runtime via careerOpsRoot(), which the web bundle cannot
  * import from; and an install predating a given core file would not have it at
  * all. Keep the body byte-for-byte aligned with `lib/ascii-fold.mjs` — the
- * parity test in tests/lib/ascii-fold.test.mjs fails the build if they drift.
+ * parity test in tests/web-core-parity.test.mjs fails the build if they drift.
  *
  * WHAT IT IS FOR HERE: turning a company name into a DOMAIN GUESS
  * (app/api/logo/route.ts). That is the exact case the core module's docstring

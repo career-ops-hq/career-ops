@@ -1,0 +1,18 @@
+{
+  "id": "2026-12-08-santifer.12",
+  "contributor": "santifer",
+  "signed_by": "career-ops maintainers",
+  "rows": 2,
+  "source": "web-index:wayback@2026-12-04",
+  "origin": "Board addresses found in the Wayback Machine's public index, each checked live; the employer's name comes from a web search, checked against the site's address",
+  "no_conflicting_contract": true,
+  "personal_data": false,
+  "exclusive": false,
+  "license": "CC-BY-4.0",
+  "also_permits": [
+    "ODbL-1.0",
+    "CC0-1.0"
+  ],
+  "attribution": "Found by the project's discoverer in a public web index",
+  "date": "2026-12-08"
+}
