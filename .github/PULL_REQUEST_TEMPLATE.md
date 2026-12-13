@@ -20,7 +20,7 @@
 ## Checklist
 
 - [ ] I have read [CONTRIBUTING.md](https://github.com/career-ops-hq/career-ops/blob/main/CONTRIBUTING.md)
-- [ ] I opened an issue first for a new feature, an architecture change, or a change to an [owner-reviewed path](https://github.com/career-ops-hq/career-ops/blob/main/CONTRIBUTING.md#owner-reviewed-paths), or this PR is exempt (a typo fix on any path, or another bug fix, provider, doc or translation)
+- [ ] I opened an issue first for a new feature, an architecture change, or a change to an [owner-reviewed path](https://github.com/career-ops-hq/career-ops/blob/main/CONTRIBUTING.md#owner-reviewed-paths), or this PR is exempt (a typo fix on any path, or another bug fix, provider, doc, or translation)
 - [ ] My PR does not include personal data (CV, email, real names, scan results, or pipeline data)
 - [ ] I ran `node test-all.mjs` and all tests pass
 - [ ] My changes respect the [Data Contract](https://github.com/career-ops-hq/career-ops/blob/main/DATA_CONTRACT.md) (no modifications to user-layer files)
