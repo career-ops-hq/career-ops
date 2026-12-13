@@ -110,6 +110,19 @@ test('reply-watch follows a symlinked candidates file on read and refuses only a
   }
   rmSync(defaultCand, { force: true });
 
+  // A sibling directory whose name starts with two dots is still inside the
+  // workspace: only a real parent segment escapes it.
+  const dottedDir = join(fx.root, '..archive');
+  mkdirSync(dottedDir, { recursive: true });
+  const dottedTarget = join(dottedDir, 'linked.json');
+  writeFileSync(dottedTarget, '[{"message_id":"dotted","subject":"d","from":"a@b.c","body_snippet":"x"}]');
+  if (trySymlink(dottedTarget, defaultCand)) {
+    const dottedRun = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(dottedRun.status, 0, dottedRun.stderr);
+    assert.doesNotMatch(dottedRun.stderr, /outside the workspace/);
+    rmSync(defaultCand, { force: true });
+  }
+
   const danglingTarget = join(fx.root, 'dangling-target.json');
   assert.equal(trySymlink(danglingTarget, defaultCand), true);
   const defRun = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8', timeout: 15_000 });
