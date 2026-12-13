@@ -168,6 +168,14 @@ import { pass, fail, ROOT } from './helpers.mjs';    // tests/*.test.mjs
 import { pass, fail, ROOT } from '../helpers.mjs';   // tests/providers/*.test.mjs
 ```
 
+Some bug classes have a contract suite: one file that states the rule once and
+checks each script against it as a row in a table. A fix in one of these
+classes adds a row there instead of a new file.
+
+| Bug class | Contract suite | Add the row to |
+|-----------|----------------|----------------|
+| Line endings: a CRLF file must be edited or read like its LF version | `crlf-contract.test.mjs` | `WRITERS` or `READERS` |
+
 See `CONTRIBUTING.md` for the full contribution flow.
 
 ## The suite's data root
