@@ -7891,17 +7891,55 @@ function rollbackSkipReason(file, root = ROOT) {
  *   plus a `!!` entry for each ignored file on disk at a restore path.
  * @param {string[]} restoreFiles - Paths rollback checks out of the backup.
  * @param {string[]} removableFiles - Target-only paths rollback may remove.
+ * @param {Set<string>} [updateOwned] - stagedUpdateOwnedFiles(): uncommitted
+ *   changes that are a withheld update's own, which rollback exists to undo.
  * @returns {string[]} Sorted repo-relative paths.
  */
-export function rollbackDirtyFiles(statusEntries, restoreFiles, removableFiles) {
+export function rollbackDirtyFiles(statusEntries, restoreFiles, removableFiles, updateOwned = new Set()) {
   const restore = new Set(restoreFiles);
   const removable = new Set(removableFiles);
   const dirty = new Set();
   for (const { code, path, renameOrigin } of statusEntries) {
     if (renameOrigin) continue;
+    if (updateOwned.has(path) && code !== '??' && code !== '!!') continue;
     if (restore.has(path) || (removable.has(path) && code !== '??')) dirty.add(path);
   }
   return [...dirty].sort();
+}
+
+/**
+ * Files a withheld update (apply off the default branch, #3846) staged and
+ * nobody has changed since: the snapshot at STAGED_UPDATE_REF delivered them,
+ * and the index and the worktree both still match it. Their uncommitted
+ * change is the update itself, so rollback may undo it without --force. A
+ * path apply preserved as a local edit is never the update's own. Any read
+ * that fails returns an empty set, so every change still blocks.
+ *
+ * Unlike stagedUpdateBaseline(), this answers per file and needs both sides
+ * to match: an index match alone would let an edit made on top through.
+ *
+ * @param {{git?: Function, gitRaw?: Function}} [ctx] - test seams.
+ * @returns {Set<string>}
+ */
+export function stagedUpdateOwnedFiles(ctx = {}) {
+  const runGit = ctx.git || gitQuiet;
+  const runRaw = ctx.gitRaw || gitRaw;
+  try {
+    const ref = runGit('rev-parse', '--verify', '--quiet', `${STAGED_UPDATE_REF}^{commit}`).trim();
+    if (!ref) return new Set();
+    const marker = runGit('log', '-1', '--format=%B', ref)
+      .split('\n').find((line) => line.startsWith('Career-Ops-Preserved: '));
+    const preserved = new Set(marker ? JSON.parse(marker.slice('Career-Ops-Preserved: '.length)) : []);
+    const names = (...args) => runRaw(...args).split('\0').filter(Boolean);
+    const changedSince = new Set([
+      ...names('diff-index', '--cached', '--name-only', '-z', ref, '--'),
+      ...names('diff', '--name-only', '-z', ref, '--'),
+    ]);
+    return new Set(names('diff-tree', '--no-commit-id', '--name-only', '-r', '-z', ref)
+      .filter((file) => !preserved.has(file) && !changedSince.has(file)));
+  } catch {
+    return new Set();
+  }
 }
 
 /**
@@ -8099,10 +8137,13 @@ function rollback() {
     const untrackedOnDisk = restoreTargets
       .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
       .map((path) => ({ code: '!!', path }));
+    // An update apply left staged is uncommitted too, and undoing it is what
+    // rollback is for: only changes made on top of it block.
     const dirty = rollbackDirtyFiles(
       [...gitStatusEntries(), ...untrackedOnDisk],
       restoreTargets,
       removalCandidates.filter(willTouch),
+      stagedUpdateOwnedFiles(),
     );
     if (dirty.length > 0) {
       if (!process.argv.includes('--force')) {

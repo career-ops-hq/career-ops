@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_MODULE, rollbackDirtyFiles, saveRollbackBackups, targetRefForBackup } from '../update-system.mjs';
+import { MANIFEST_MODULE, STAGED_UPDATE_REF, rollbackDirtyFiles, saveRollbackBackups, targetRefForBackup } from '../update-system.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
 
 sealProcessGitEnv();
@@ -243,6 +243,94 @@ function seed(prefix, backup, target) {
         `symlink backups wrong: saved ${JSON.stringify(saved)}`,
       );
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 6. Real CLI: an update apply left staged rolls back without --force ──
+//    Off the default branch apply stages the update without committing it
+//    and records the index at STAGED_UPDATE_REF. Its message offers a plain
+//    `rollback` to undo it, so those staged files must not block. An edit on
+//    top of the staged update, or a local edit apply preserved, still does.
+function seedStaged(prefix, preserved = []) {
+  const fixture = makeUpdaterRepo({ prefix });
+  const { dir, g } = fixture;
+  const branch = 'backup-pre-update-1.2.3-20260907T120000Z';
+  putManifest(dir, ['update-system.mjs', 'system/']);
+  put(dir, 'system/a.txt', 'backup a\n');
+  put(dir, 'system/b.txt', 'backup b\n');
+  put(dir, 'system/gone.txt', 'backup gone\n');
+  g('add', '-A');
+  g('commit', '-qm', 'backup state');
+  g('branch', branch);
+  put(dir, 'system/a.txt', 'target a\n');
+  put(dir, 'system/b.txt', 'local b kept by apply\n');
+  g('rm', '-q', '--', 'system/gone.txt');
+  put(dir, 'system/new.txt', 'target new\n');
+  g('add', '-A');
+  const snapshot = g(
+    '-c', 'user.name=career-ops updater', '-c', 'user.email=updater@career-ops.invalid',
+    'commit-tree', g('write-tree'), '-p', g('rev-parse', 'HEAD'),
+    '-m', 'career-ops staged update to v1.2.4 (uncommitted)',
+    '-m', `Career-Ops-Preserved: ${JSON.stringify(preserved)}`,
+  );
+  g('update-ref', STAGED_UPDATE_REF, snapshot);
+  g('update-ref', targetRefForBackup(branch), snapshot);
+  return fixture;
+}
+
+{
+  const { dir, g } = seedStaged('co-rollback-staged-');
+  try {
+    const result = runRollback(dir);
+    const exists = (path) => g('ls-files', '--', path) !== '';
+    check(
+      result.status === 0
+        && read(dir, 'system/a.txt') === 'backup a\n'
+        && read(dir, 'system/gone.txt') === 'backup gone\n'
+        && !exists('system/new.txt')
+        && g('status', '--porcelain', '--untracked-files=no') === ''
+        && g('for-each-ref', STAGED_UPDATE_REF) === ''
+        && rollbackRuns(dir).length === 0,
+      'a plain rollback undoes an update apply left staged',
+      `staged update was not rolled back: status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const { dir } = seedStaged('co-rollback-staged-edited-');
+  try {
+    put(dir, 'system/a.txt', 'edited after apply\n');
+    const result = runRollback(dir);
+    check(
+      result.status === 1
+        && /uncommitted changes to 1 system file/.test(result.output)
+        && result.output.includes('system/a.txt')
+        && read(dir, 'system/a.txt') === 'edited after apply\n',
+      'an edit made on top of a staged update still blocks rollback, and only that file',
+      `edit on a staged update did not block alone: status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const { dir } = seedStaged('co-rollback-staged-preserved-', ['system/b.txt']);
+  try {
+    const result = runRollback(dir);
+    check(
+      result.status === 1
+        && result.output.includes('system/b.txt')
+        && !result.output.includes('system/a.txt')
+        && read(dir, 'system/b.txt') === 'local b kept by apply\n',
+      'a local edit apply preserved in the staged snapshot still blocks rollback',
+      `preserved edit did not block: status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
