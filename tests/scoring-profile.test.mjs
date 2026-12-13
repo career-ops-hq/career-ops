@@ -15,7 +15,7 @@ import { companyTypeOf, resolveRules, resolveWeights } from '../lib/scoring-prof
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
-test('with no scoring block only posted pay carries a weight', () => {
+test('with no scoring block only posted pay carries a weight, and unposted pay is neutral', () => {
   const w = resolveWeights(undefined);
   for (const group of ['archetype', 'seniority', 'companyType', 'icVsMgmt']) {
     assert.ok(Object.values(w[group]).every((v) => v === 0), group);
@@ -23,7 +23,8 @@ test('with no scoring block only posted pay carries a weight', () => {
   assert.equal(w.preferred_employer, 0);
   assert.equal(w.docked_role, 0);
   assert.equal(w.apply_bar, 4);
-  assert.deepEqual(w.comp, { aboveTarget: 0.2, meetsFloor: 0, belowFloor: -0.5, unknown: -0.1, noTarget: 0 });
+  assert.deepEqual(w.comp, { aboveTarget: 0.2, meetsFloor: 0, belowFloor: -0.5, unknown: 0, noTarget: 0 });
+  assert.equal(resolveWeights({ comp: { unknown: -0.2 } }).comp.unknown, -0.2);
   const rules = resolveRules(undefined);
   assert.equal(companyTypeOf('Any Bank', rules), 'other');
   assert.equal(rules.preferred_employer.test('Any Bank'), false);
