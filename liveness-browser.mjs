@@ -636,7 +636,7 @@ export const readVisibleText = () => {
   // a closed <details> is hidden like its elements. The pieces are joined as
   // the page lays them out: an inline element continues the sentence, so
   // "accepted until <span>the position</span> has been filled" stays one
-  // conditional sentence, and only a block starts a new line.
+  // conditional sentence, while a block or <br> starts a new line.
   const closedDetails = (node) => node.localName === 'details' && !node.open;
   const readChildren = (parent, styled) => {
     let text = '';
@@ -650,6 +650,10 @@ export const readVisibleText = () => {
       const display = window.getComputedStyle(child).display;
       if (display === 'contents') {
         if (!(child.localName === 'slot' && child.assignedNodes().length)) text += readChildren(child, child);
+        continue;
+      }
+      if (child.localName === 'br') {
+        text += '\n';
         continue;
       }
       const inner = child.innerText;
