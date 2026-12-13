@@ -51,8 +51,19 @@ const BUCKET_LABEL = {
 };
 
 // --- comp verdict for one role: the posted pay against the profile ---
+function structuredPayText(feat) {
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('en-US') : null);
+  const [lo, hi] = [n(feat?.comp_min), n(feat?.comp_max)];
+  const cur = feat?.comp_currency ? `${feat.comp_currency} ` : '';
+  if (lo && hi) return `${cur}${lo} - ${hi}`;
+  if (lo) return `${cur}from ${lo}`;
+  if (hi) return `${cur}up to ${hi}`;
+  return '';
+}
+
 export function compVerdict(feat, profile) {
-  const text = typeof feat?.advertised_comp === 'string' ? feat.advertised_comp.trim() : '';
+  const advertised = typeof feat?.advertised_comp === 'string' ? feat.advertised_comp.trim() : '';
+  const text = advertised || (isPosted(feat?.comp_source) ? structuredPayText(feat) : '');
   if (!isPosted(feat?.comp_source) || !text) return { status: 'unknown', bucket: 'unknown', posted: null, label: 'pay not posted' };
   const bucket = classifyComp(feat, profile);
   const status = bucket === 'belowFloor' ? 'below' : bucket === 'meetsFloor' || bucket === 'aboveTarget' ? 'meets' : 'unknown';
