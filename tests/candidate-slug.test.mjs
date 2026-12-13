@@ -26,6 +26,11 @@ test('openai-tailor builds the CV file name through candidateFileSlug', () => {
 test('legacyCandidateFileSlug keeps the name the tool wrote before the fold', () => {
   assert.equal(legacyCandidateFileSlug('José Müller'), 'jos-m-ller');
   assert.equal(legacyCandidateFileSlug('Jane Q. Smith'), 'jane-q-smith');
+  // main's own slug fell back to "candidate", so the pre-fold file it wrote for
+  // a name with no Latin letters is cv-candidate-<report>.html.
+  assert.equal(legacyCandidateFileSlug('李 雷'), 'candidate');
+  assert.equal(legacyCandidateFileSlug(''), 'candidate');
+  assert.equal(legacyCandidateFileSlug(undefined), 'candidate');
 });
 
 test('a re-tailor reuses the artifact this report already has', () => {
@@ -49,7 +54,9 @@ test('a re-tailor reuses the artifact this report already has', () => {
     // Writing the reused path replaces the restricted file in place, so the
     // wider copy the fold would have created never appears and the mode holds.
     writeFileSync(join(output, `${reused.stem}.html`), '<html>restricted again</html>');
-    assert.equal(statSync(legacy).mode & 0o777, 0o600);
+    // Windows has no POSIX mode bits: chmod there only toggles the read-only
+    // flag, so the exact 0600 assertion can only be made on POSIX.
+    if (process.platform !== 'win32') assert.equal(statSync(legacy).mode & 0o777, 0o600);
     assert.ok(!existsSync(join(output, 'cv-jose-muller-007-acme.html')), 'a second artifact was written beside the restricted one');
 
     // Nothing written yet: the folded name is the one to use.
