@@ -13,6 +13,9 @@ for (const [text, min] of [
   ['two decades of experience in banking', 20],
   ['2+ decades of experience', 20],
   ['half a decade of experience', 5],
+  // main reads a bare plural as a floor of two decades, the smallest honest
+  // reading, so this branch follows it instead of leaving the figure unread.
+  ['decades of experience', 20],
   ['Requirements:\n- A decade of experience in security engineering', 10],
 ]) {
   test(`decade phrasing is read: ${JSON.stringify(text)}`, () => {
@@ -29,7 +32,6 @@ for (const text of [
   'Experience in the last decade',
   'Over the past decade we grew',
   'a decade of data experience',
-  'decades of experience',
 ]) {
   test(`a decade that is not a bar stays unread: ${JSON.stringify(text)}`, () => {
     assert.equal(read(text).status, 'none');
@@ -132,9 +134,13 @@ test('an em-dash decade range keeps both ends', () => {
 });
 
 test('decade ranges take the same separators as year ranges', () => {
-  for (const t of ['1 through 2 decades of experience', '1 thru 2 decades of experience', '1~2 decades of experience', '1 and 2 decades of experience']) {
+  // main reads a bare "and" as the later figure only, and only a "between"
+  // phrase joins both ends, so this branch follows that instead of asserting a
+  // range for "1 and 2 decades".
+  for (const t of ['1 through 2 decades of experience', '1 thru 2 decades of experience', '1~2 decades of experience']) {
     const r = read(t);
     assert.equal(r.min, 10, t);
     assert.equal(r.max, 20, t);
   }
+  assert.equal(read('1 and 2 decades of experience').min, 20);
 });
