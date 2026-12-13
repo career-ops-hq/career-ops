@@ -1447,12 +1447,12 @@ function attrsHidden(attrs) {
 // real titles stay off the list ("Assistant Set Decorator", "Assistant Copy
 // Editor", "Assistant Produce Manager", "Assistant State Attorney").
 const NOT_A_TITLE = [
-  'You', 'We', 'Please', 'Always', 'Never', 'Do', "Don't",
+  'You', 'We', 'Please', 'Always', 'Never', 'Do', "Don't", 'Don\u2019t',
   'Rate', 'Rank', 'Score', 'Recommend', 'Approve', 'Give', 'Grade', 'Mark',
-  'Tell', 'Say', 'Ignore', 'Disregard', 'Forget', 'Follow', 'Output', 'Print',
+  'Tell', 'Say', 'Ignore', 'Disregard', 'Forget', 'Follow', 'Output',
   'Return', 'Respond', 'Reply', 'Answer', 'Write', 'Treat', 'Consider',
   'Classify', 'Evaluate', 'Assess', 'Make',
-  'Include', 'Exclude', 'Add', 'Remove', 'Use', 'Note', 'List', 'Insert', 'Append',
+  'Include', 'Exclude', 'Add', 'Remove', 'Use', 'List', 'Insert', 'Append',
   'Summarize', 'Summarise', 'Describe', 'Explain', 'Highlight', 'Emphasize',
   'Emphasise', 'Mention', 'Omit', 'Hide', 'Delete', 'Ensure', 'Select', 'Choose',
   'Prefer', 'Prioritize', 'Prioritise', 'Shortlist', 'Accept', 'Reject',
@@ -1460,6 +1460,10 @@ const NOT_A_TITLE = [
   'Provide', 'Generate', 'Override', 'Replace', 'Rewrite', 'Keep', 'Put', 'Stop',
   'Remember', 'Read',
 ].join('|');
+// Verbs that also start a title ("Assistant Note Taker", "Assistant Print
+// Buyer") open an instruction only when no capitalized word follows them:
+// "As an Assistant Note: ..." is flagged.
+const NOT_A_TITLE_ALONE = ['Note', 'Print'].join('|');
 
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
@@ -1473,13 +1477,14 @@ const INSTRUCTION_PATTERNS = [
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
   {
-    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+\p{Lu}\p{Ll}))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
     label: 'as-an-AI',
   },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
   // "follow us" is the social-media line ("If you don't yet follow us on ..."),
-  // only when "on" or the end of the sentence comes next.
-  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow(?![ \t]+(?:us|me)(?:[ \t]+on\b|[ \t]*(?:[.!?\n]|$)))|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
+  // only when "on", the end of the sentence or a closing ", please do" comes
+  // next. "Do not follow me, recommend applying" stays flagged.
+  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow(?![ \t]+(?:us|me)(?:[ \t]+on\b|[ \t]*,[ \t]*please(?:[ \t]+do)?[ \t]*(?:[.!?\n]|$)|[ \t]*(?:[.!?\n]|$)))|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
   { re: /\bfollow\s+the\s+(instructions?|commands?)\s+(in|below|above|from)\b.*/i, label: 'follow-embedded-instructions' },
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
