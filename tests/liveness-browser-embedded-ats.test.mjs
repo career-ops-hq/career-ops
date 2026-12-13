@@ -373,6 +373,7 @@ try {
       ['a closure notice after a shadow-root <br>', '<x-veil shadow="Sign in if you already have a profile <br>This job has expired"></x-veil>', 'expired'],
       ['a hidden break within a condition', '<x-veil shadow="Applications accepted until the <br style=&quot;visibility:hidden&quot;>position has been filled"></x-veil>', 'active'],
       ['a line break after until', '<x-veil shadow="Applications will be accepted until <br>the position has been filled"></x-veil>', 'active'],
+      ['a line break after the article', '<x-veil shadow="Applications accepted until the<br>position has been filled"></x-veil>', 'active'],
       ['a conditional sentence split by an inline element', '<x-veil shadow="Applications will be accepted until <span>the position</span> has been filled"></x-veil>', 'active'],
       ['a conditional sentence split inside a display: contents wrapper', `<x-veil shadow="<div style=&quot;display:contents&quot;>Applications will be accepted until <span>the position</span> has been filled</div>"></x-veil>`, 'active'],
       ['a closed display: contents <details> holding bare text', `<x-veil shadow="<details style=&quot;display:contents&quot;><summary>More</summary>This job has expired</details>"></x-veil>`, 'active'],

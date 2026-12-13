@@ -423,9 +423,9 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
   if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
-  // A line ending in "until" still needs its complement on the next line.
-  // Keep the boundary after complete clauses such as "if you have a profile".
-  if (/\buntil\n(?:the )?$/iu.test(lines.slice(0, match.index)) && /has been filled$/iu.test(match[0])) return true;
+  // "Until the position has been filled" can wrap between any two words.
+  // Only join this specific condition, never an unrelated line above a notice.
+  if (/has been filled$/iu.test(match[0]) && /\buntil\s+(?:the\s+)?$/iu.test(lines.slice(0, match.index))) return true;
   return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
 }
 
