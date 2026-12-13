@@ -50,3 +50,19 @@ test('a bare exact: matches nothing', () => {
   assert.equal(accepts('Paris', '', 'Engineer'), false);
   assert.equal(accepts('Remote', '', 'Engineer'), false);
 });
+
+test('an exact: country still counts as the home country', () => {
+  const accepts = buildLocationFilter({ allow: ['Remote', 'exact:United States'] });
+  for (const location of ['Remote (Hong Kong)', 'Remote, India']) {
+    assert.equal(accepts(location, '', 'Engineer'), false, JSON.stringify(location));
+  }
+  assert.equal(accepts('Remote', '', 'Engineer'), true);
+  assert.equal(accepts('Remote - US', '', 'Engineer'), true);
+});
+
+test('an exact: country in always_allow does not expand to US states', () => {
+  const accepts = buildLocationFilter({ always_allow: ['exact:United States'], allow: ['Remote'] });
+  assert.equal(accepts('United States', '', 'Engineer'), true);
+  assert.equal(accepts('San Francisco, CA', '', 'Engineer'), false);
+  assert.equal(accepts('Remote, India', '', 'Engineer'), false);
+});

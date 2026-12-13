@@ -838,7 +838,14 @@ export function buildLocationFilter(locationFilter) {
   // only other places ("Remote (Hong Kong)" for a US list). With no home
   // country to read, matching is unchanged.
   const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(allowKeywords[i])));
-  const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes([...alwaysAllowKeywords, ...allowKeywords], US_STATE_NAMES) : new Set();
+  // `exact:United States` still names the home country, so read through the
+  // prefix here. usExpansion above does not: adding the state matchers would
+  // admit the "City, ST" locations `exact:` is there to leave out.
+  const homeKeywords = [...alwaysAllowKeywords, ...allowKeywords].map((k) => {
+    const exact = EXACT_LOCATION_PREFIX.exec(k);
+    return exact ? exactLocationValue(exact[1]) : k;
+  });
+  const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
