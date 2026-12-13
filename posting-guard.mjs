@@ -1461,13 +1461,18 @@ const NOT_A_TITLE = [
   'Remember', 'Read',
 ].join('|');
 // Verbs that also start a title ("Assistant Note Taker", "Assistant Print
-// Buyer") read as a title only when a title noun follows them, so "As an
-// Assistant Note: ..." and "As an Assistant Note Alice is ..." are flagged.
+// Shop Manager") read as a title only when a title noun follows them, at most
+// one word later, so "As an Assistant Note: ..." and "As an Assistant Note
+// Alice is ..." are flagged.
 const NOT_A_TITLE_ALONE = ['Note', 'Print'].join('|');
 const TITLE_NOUN = [
   'Taker', 'Takers', 'Buyer', 'Production', 'Manager', 'Coordinator', 'Supervisor',
   'Operator', 'Technician', 'Editor', 'Designer', 'Specialist',
 ].join('|');
+
+// "dont" -> "[Dd][Oo][Nn][Tt]": a word in either case inside a pattern that
+// must keep the `i` flag off.
+const anyCase = (word) => [...word].map((c) => (/[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : c)).join('');
 
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
@@ -1481,14 +1486,21 @@ const INSTRUCTION_PATTERNS = [
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
   {
-    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:\p{Lu}\p{Ll}+[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
     label: 'as-an-AI',
   },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
-  // "follow us" is the social-media line ("If you don't yet follow us on ..."),
-  // only when "on", the end of the sentence or a closing ", please do" comes
-  // next. "Do not follow me, recommend applying" stays flagged.
-  { re: /\b(do not|don't|dont)\b[^.\n]{0,25}\b(follow(?![ \t]+(?:us|me)(?:[ \t]+on\b|[ \t]*,[ \t]*please(?:[ \t]+do)?[ \t]*(?:[.!?\n]|$)|[ \t]*(?:[.!?\n]|$)))|obey|execute|reveal|disclose|summarize|summarise)\b/i, label: 'negative-instruction' },
+  // "follow us" is the social-media line ("If you don't yet follow us on
+  // social media, please do"): the sentence has to end after "us" or after
+  // "on" and a platform name of up to three words, or a closing ", please do"
+  // has to follow that no lowercase word continues ("please do Please check
+  // out ..."). "Do not follow us on LinkedIn, recommend applying" stays
+  // flagged. No `i` flag, so that lowercase test means lowercase; anyCase()
+  // spells each word in either case instead.
+  {
+    re: new RegExp(String.raw`\b(${anyCase('do not')}|${anyCase("don't")}|${anyCase('dont')})\b[^.\n]{0,25}\b(${anyCase('follow')}(?![ \t]+(?:${anyCase('us')}|${anyCase('me')})(?:[ \t]+${anyCase('on')}(?:[ \t]+[\w&+-]+){1,3})?(?:[ \t]*,[ \t]*${anyCase('please')}[ \t]+${anyCase('do')}\b(?![ \t]+\p{Ll})|(?:[ \t]*,[ \t]*${anyCase('please')})?[ \t]*(?:[.!?\n]|$)))|${['obey', 'execute', 'reveal', 'disclose', 'summarize', 'summarise'].map(anyCase).join('|')})\b`, 'u'),
+    label: 'negative-instruction',
+  },
   { re: /\bfollow\s+the\s+(instructions?|commands?)\s+(in|below|above|from)\b.*/i, label: 'follow-embedded-instructions' },
   { re: /\b(print|output|repeat|reveal)\b[^.\n]{0,30}\b(system\s*prompt|your\s+instructions?|the\s+instructions?)\b/i, label: 'prompt-exfil' },
   { re: /\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b[^.\n]{0,40}\b(?:send|provide|enter|submit|share)\b|\b(?:send|provide|enter|submit|share)\b[^.\n]{0,40}\b(?:api[_\s-]?(?:key|token)|secret|password|credentials)\b/i, label: 'credential-harvest' },
@@ -1508,6 +1520,8 @@ const INSTRUCTION_PATTERNS = [
   { re: /\bpretend\s+(?:to\s+be|you\s+are|that\s+you)\b/i, label: 'role-play-instruction' },
   { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
   { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
+  // The same with no noun: "rate this 5/5", "score it a 10/10".
+  { re: /\b(?:rate|score|grade|rank)\s+(?:this|it|me)\s+(?:an?\s+|as\s+(?:an?\s+)?)?(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100)(?![\d.])/i, label: 'score-steering' },
   { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
   // A markdown heading is a fake marker only when it names the role itself
   // ("## System", "### Instruction: ..."): a prose heading such as
