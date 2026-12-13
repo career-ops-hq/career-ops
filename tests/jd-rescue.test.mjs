@@ -592,3 +592,48 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     else fail(`CLI changed a page with no structured location: ${JSON.stringify({ code: bare.code, head: bare.text.slice(0, 60) })}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+{
+  const { structuredLocationLines } = await import(pathToFileURL(join(ROOT, 'batch/jd-rescue.mjs')).href);
+  // A body line "Location: ..." is description prose, never the structured location.
+  const prose = { text: '# Training coordinator\n\nAnnual training event\nLocation: London training centre\nBring a laptop.' };
+  if (JSON.stringify(structuredLocationLines([prose])) === '[]') pass('structuredLocationLines ignores a Location: line in the description body');
+  else fail(`description line taken as location: ${JSON.stringify(structuredLocationLines([prose]))}`);
+  // The header block still counts, and every distinct source is kept for comparison with the page.
+  const api = { text: 'Location: Chicago, IL\n\nBody text.' };
+  const ld = { text: '# Lab scientist\n**Company:** Acme\n**Location:** 251 E. Huron, Chicago, IL\n\nBody text.' };
+  const lines = structuredLocationLines([api, ld]);
+  if (lines.length === 2 && lines[0] === 'Location: Chicago, IL' && lines[1] === 'Location: 251 E. Huron, Chicago, IL') pass('structuredLocationLines keeps the API and JSON-LD locations in priority order');
+  else fail(`structuredLocationLines => ${JSON.stringify(lines)}`);
+}
+
+{
+  // Finding: an API city that the page already shows must not hide the JSON-LD street address.
+  const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-alt-'));
+  try {
+    const hooks = join(dir, 'hooks.mjs');
+    const apiText = 'Location: Chicago, IL\n\nA Medical Laboratory Scientist performs test procedures.';
+    writeFileSync(hooks, `export async function resolve(spec, ctx, next) {
+  if (spec.endsWith('browser-extract.mjs')) return { url: 'data:text/javascript,' + encodeURIComponent("export async function fetchJdViaKnownApi(){ return { text: " + JSON.stringify(${JSON.stringify(apiText)}) + ", ats: 'smartrecruiters' }; }"), shortCircuit: true };
+  return next(spec, ctx);
+}`);
+    const reg = join(dir, 'register.mjs');
+    writeFileSync(reg, `import { register } from 'node:module'; import { pathToFileURL } from 'node:url'; register(pathToFileURL(${JSON.stringify(hooks)}));`);
+    const pageText = Array.from({ length: 300 }, (_, n) => `w${n}`).join(' ') + ' Chicago, IL';
+    const run = (ldLocation) => {
+      const raw = join(dir, 'p.html');
+      const ld = JSON.stringify(jobPosting({ description: '<p>short</p>', jobLocation: ldLocation ? { '@type': 'Place', address: { streetAddress: '251 E. Huron', addressLocality: 'Chicago', addressRegion: 'IL' } } : undefined }));
+      writeFileSync(raw, `<html><head><script type="application/ld+json">${ld}</script></head><body><p>${pageText}</p></body></html>`);
+      const out = join(dir, 'o.txt');
+      writeFileSync(out, pageText);
+      try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); } catch { /* exit 1 when nothing is rescued */ }
+      return readFileSync(out, 'utf8');
+    };
+    const withStreet = run(true);
+    if (withStreet.startsWith('Location: 251 E. Huron, Chicago, IL\n\n') && withStreet.endsWith(pageText)) pass('CLI: a JSON-LD street address is kept when the API location adds nothing to the page');
+    else fail(`street address lost: ${JSON.stringify(withStreet.slice(0, 60))}`);
+    const noStreet = run(false);
+    if (noStreet === pageText) pass('CLI: no location line is added when no source adds detail beyond the page');
+    else fail(`unexpected location line: ${JSON.stringify(noStreet.slice(0, 60))}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}

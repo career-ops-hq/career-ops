@@ -150,20 +150,27 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
     [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  return { ...chain, pageUnusable: !pageUsable, locationLine: structuredLocationLine([api, ld]) };
+  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]) };
 }
 
 /**
- * The first `Location:` line a structured source carries (the ATS API's
- * `Location: x` or JSON-LD's `**Location:** x`), as `Location: x`, or null.
+ * Every `Location:` line a structured source carries in its header block (the ATS API's
+ * `Location: x` or JSON-LD's `**Location:** x`), as `Location: x`, in source order. Only the
+ * header (the text before the first blank line) counts: a `Location:` line in the description
+ * body is prose, not the posting's location.
  * @param {Array<{ text?: string } | null | undefined>} candidates
+ * @returns {string[]}
  */
-export function structuredLocationLine(candidates) {
+export function structuredLocationLines(candidates) {
+  const lines = [];
   for (const c of candidates) {
-    const m = typeof c?.text === 'string' ? /^(?:\*\*Location:\*\*|Location:)[ \t]*(\S.*)$/m.exec(c.text) : null;
-    if (m) return `Location: ${m[1].trim()}`;
+    if (typeof c?.text !== 'string') continue;
+    const header = c.text.split(/\r?\n[ \t]*\r?\n/, 1)[0];
+    const m = /^(?:\*\*Location:\*\*|Location:)[ \t]*(\S.*)$/m.exec(header);
+    const line = m ? `Location: ${m[1].trim()}` : null;
+    if (line && !lines.includes(line)) lines.push(line);
   }
-  return null;
+  return lines;
 }
 
 async function main() {
@@ -209,15 +216,16 @@ Options:
     process.exit(4);
   }
 
-  if (!found && !thin && chain.locationLine) {
+  if (!found && !thin && chain.locationLines.length) {
     // The page's own text is kept, but a server-rendered page can hold its address only in
     // attributes or structured data the strip drops (SmartRecruiters' header). Put the
     // structured Location line on top so the worker can check the commute.
     let kept = '';
     try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
-    const place = chain.locationLine.slice('Location: '.length);
-    if (kept.trim() && !kept.includes(place)) {
-      const text = `${chain.locationLine}\n\n${kept}`;
+    // The first source whose place the kept text does not already show.
+    const locationLine = chain.locationLines.find((line) => !kept.includes(line.slice('Location: '.length)));
+    if (kept.trim() && locationLine) {
+      const text = `${locationLine}\n\n${kept}`;
       const tmp = `${outFile}.rescue-${process.pid}`;
       try {
         fs.writeFileSync(tmp, text);
