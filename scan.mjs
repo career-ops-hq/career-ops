@@ -581,6 +581,26 @@ const hintWithoutDcCity = (hint, display) => (typeof display === 'string' && DC_
   ? hint.replace(LEADING_WASHINGTON_RE, 'district of columbia')
   : hint);
 
+// `exact:` matches the WHOLE location string, not a word inside it. A plain
+// keyword cannot tell a bare country apart from a city in that country:
+// `allow: ["United States"]` admits "United States" and also
+// "San Francisco, CA, United States", so a config that wants remote and home
+// metro roles only has no way to accept an employer that writes just the
+// country. `allow: ["exact:United States"]` accepts the bare country and
+// nothing more. Case, surrounding whitespace and trailing punctuation are
+// ignored. Only the posting's own location is compared: the URL hint is a
+// fragment of a path, so it is never an exact location.
+const EXACT_LOCATION_PREFIX = /^exact:\s*(.*)$/i;
+const exactLocationValue = (s) => foldLocationWhitespace(s).toLowerCase().trim().replace(/[\s.,;:!-]+$/u, '');
+
+function compileExactLocation(value) {
+  const target = exactLocationValue(value);
+  // A bare `exact:` names nothing. Matching '' would admit every posting whose
+  // location trims to nothing, so it matches nothing instead.
+  if (!target) return () => false;
+  return (_lower, original) => typeof original === 'string' && exactLocationValue(original) === target;
+}
+
 function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
   // An entry written as two uppercase letters ("IN", "DE") is an ISO country
   // code. Lowercased like every other keyword it would match the plain word
@@ -595,6 +615,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
     .filter(k => typeof k === 'string' && k.trim())
     .map((entry) => {
       const trimmed = foldLocationWhitespace(entry).trim();
+      const exact = EXACT_LOCATION_PREFIX.exec(trimmed);
+      if (exact) return compileExactLocation(exact[1]);
       if (DC_ENTRY_RE.test(trimmed)) return (lower) => DC_LOCATION_RE.test(lower);
       if (stateNameSkipsDc && trimmed.toLowerCase() === 'washington') {
         const state = compileLocationKeyword('washington');
