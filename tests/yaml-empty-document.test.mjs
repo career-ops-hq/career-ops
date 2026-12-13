@@ -27,7 +27,7 @@ function sandbox(t) {
 }
 
 test('loadYaml returns null for text with no YAML content', () => {
-  for (const text of ['', '\n\n', '   \t\n', COMMENT_ONLY, '\uFEFF# only a comment\n', '# one\r\n# two\r\n']) {
+  for (const text of ['', '\n\n', '   \t\n', COMMENT_ONLY, '\uFEFF# only a comment\n', '# one\r\n# two\r\n', '# one\r# two\r']) {
     assert.equal(loadYaml(text), null, JSON.stringify(text));
   }
 });
@@ -37,6 +37,7 @@ test('loadYaml parses a document and forwards options', () => {
     title_filter: { positive: ['platform'] },
   });
   assert.deepEqual(loadYaml('applied: 2026-09-01\n', { schema: yaml.JSON_SCHEMA }), { applied: '2026-09-01' });
+  assert.deepEqual(loadYaml('# note\rspend_tier: economy\r'), { spend_tier: 'economy' }, 'CR-only line endings');
 });
 
 test('loadYaml still rejects malformed YAML', () => {
@@ -107,12 +108,13 @@ test('no shipped script calls js-yaml load directly', () => {
 test("the web's loadYaml matches the core helper", { skip: !HAS_WEB && 'no web/ in this checkout' }, async () => {
   assert.ok(existsSync(join(ROOT, WEB_HELPER)), `${WEB_HELPER} is missing`);
   const web = await import(pathToFileURL(join(ROOT, WEB_HELPER)).href);
-  for (const text of ['', '\n\n', COMMENT_ONLY, '﻿# only a comment\n', '# one\r\n# two\r\n', 'spend_tier: economy\n', '- a\n- b\n', 'applied: 2026-09-01\n']) {
+  for (const text of ['', '\n\n', COMMENT_ONLY, '﻿# only a comment\n', '# one\r\n# two\r\n', '# one\r# two\r', '# note\rspend_tier: economy\r', 'spend_tier: economy\n', '- a\n- b\n', 'applied: 2026-09-01\n']) {
     assert.equal(web.hasYamlContent(text), hasYamlContent(text), JSON.stringify(text));
     assert.deepEqual(web.loadYaml(text), loadYaml(text), JSON.stringify(text));
   }
   assert.deepEqual(web.loadYaml('applied: 2026-09-01\n', { schema: yaml.JSON_SCHEMA }), { applied: '2026-09-01' });
-  assert.throws(() => web.loadYaml('title_filter: [unclosed\n'), yaml.YAMLException);
+  // web/ may resolve its own js-yaml copy, whose YAMLException is a different class.
+  assert.throws(() => web.loadYaml('title_filter: [unclosed\n'), { name: 'YAMLException' });
 });
 
 test('the direct-load detector matches every import form in use', () => {
