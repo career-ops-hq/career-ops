@@ -550,7 +550,7 @@ cover_letter:
 #   docked_role: -0.3        # dock when rules.docked_role matches the title
 #   archetype: { strong: 1.0, qualified: 0.3, excluded: -1.0, none: -0.5 }
 #   seniority: { senior_or_lead: 0.3, below_floor_grind: -0.5, unknown: 0.0 }
-#   comp: { above_target: 0.2, meets_floor: 0.0, below_floor: -0.5, unknown: -0.1, no_target: 0.0 }
+#   comp: { above_target: 0.2, meets_floor: 0.0, below_floor: -0.5, unknown: 0.0, no_target: 0.0 }
 #   company_type: { startup: 0.2, agency: -0.2 }   # the types your rules name
 #   ic_vs_mgmt: { ic_technical: 0.2, ic: 0.0, mixed: 0.0, management: 0.0, unknown: 0.0 }
 #   rules:
