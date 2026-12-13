@@ -2,7 +2,8 @@
 // command carries the sandbox flags its mode needs.
 //
 // `codex exec` runs in Codex's read-only sandbox by default, so the documented
-// one-liners for auto-pipeline, scan and pipeline could write nothing.
+// one-liners could write nothing. That includes the tracker summary, since
+// `node tracker.mjs query` rebuilds data/applications.db after a change.
 // `--sandbox workspace-write` allows writes in the folder Codex starts in; that
 // sandbox still blocks the network, which a mode that fetches postings or job
 // boards needs `-c sandbox_workspace_write.network_access=true` for. The web UI
@@ -32,8 +33,6 @@ const WRITE = '--sandbox workspace-write';
 const NETWORK = '-c sandbox_workspace_write.network_access=true';
 const BYPASS = /--dangerously-bypass-approvals-and-sandbox|--yolo|--full-auto/;
 
-/** Prompts that only read: they run in the default read-only sandbox. */
-const READ_ONLY = /\btracker mode\b/;
 /** Prompts for a mode that must not run headless at all. */
 const NEVER_HEADLESS = /\bpdf mode\b/;
 /** Prompts whose mode fetches postings or job boards. */
@@ -59,7 +58,9 @@ for (const file of DOCS) {
       const where = `${file}:${line} codex exec${flags}"${prompt}"`;
       assert.doesNotMatch(flags, BYPASS, `${where}: never bypass the sandbox`);
       assert.doesNotMatch(prompt, NEVER_HEADLESS, `${where}: the web runs pdf read-only, so it never runs headless`);
-      if (READ_ONLY.test(prompt)) continue;
+      // The bare placeholder names no mode, so it has no flags to check: the
+      // modes/_headless.md row shows it read-only and adds the flags by kind.
+      if (prompt === 'prompt') continue;
       assert.ok(flags.includes(WRITE), `${where}: needs ${WRITE}, the default sandbox is read-only`);
       if (FETCHES.test(prompt)) assert.ok(flags.includes(NETWORK), `${where}: needs ${NETWORK} to fetch`);
     }
