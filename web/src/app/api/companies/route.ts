@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, readApplications, readInbox } from "@/lib/career-ops";
-import { companySlug } from "@/lib/company-slug.mjs";
 import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
+import {
+  addBlacklistTableRow,
+  aggregateCompanies,
+  parseBlacklistMarkdown,
+  removeBlacklistTableRows,
+} from "@/lib/companies-domain.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -31,6 +36,17 @@ type FundingEntry = {
   website?: string;
 };
 
+function readOptionalUtf8(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export async function GET() {
   try {
     const root = careerOpsRoot();
@@ -38,79 +54,20 @@ export async function GET() {
     const inbox = readInbox(apps);
 
     let fundingMap: Record<string, FundingEntry> = {};
-    const fundingPath = path.join(root, "funding.json");
-    try {
-      const parsed = JSON.parse(fs.readFileSync(fundingPath, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        fundingMap = parsed as Record<string, FundingEntry>;
+    const fundingRaw = readOptionalUtf8(path.join(root, "funding.json"));
+    if (fundingRaw !== null) {
+      const parsed: unknown = JSON.parse(fundingRaw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("funding.json must contain a JSON object");
       }
-    } catch {
-      // missing or unreadable funding.json — degrade gracefully
+      fundingMap = parsed as Record<string, FundingEntry>;
     }
 
-    const blacklistPath = path.join(root, "data", "blacklist.md");
-    const blacklisted = new Set<string>();
-    try {
-      const blContent = fs.readFileSync(blacklistPath, "utf8");
-      for (const raw of blContent.split("\n")) {
-        const line = raw.trim();
-        if (line && !line.startsWith("#")) blacklisted.add(line.toLowerCase());
-      }
-    } catch {
-      // absent blacklist.md
-    }
+    const blacklistRaw = readOptionalUtf8(path.join(root, "data", "blacklist.md"));
+    const blacklistMap = blacklistRaw !== null ? parseBlacklistMarkdown(blacklistRaw) : new Map();
 
-    const companiesMap = new Map<string, CompanyData>();
-
-    for (const app of apps) {
-      if (!app.company) continue;
-      const name = app.company.trim();
-      const key = name.toLowerCase();
-      const existing = companiesMap.get(key);
-      if (!existing) {
-        companiesMap.set(key, {
-          name,
-          slug: companySlug(name)?.slug ?? "company",
-          openRolesCount: 0,
-          applicationCount: 1,
-          isBlacklisted: blacklisted.has(key),
-        });
-      } else {
-        existing.applicationCount += 1;
-      }
-    }
-
-    for (const item of inbox) {
-      if (!item.company) continue;
-      const name = item.company.trim();
-      const key = name.toLowerCase();
-      const existing = companiesMap.get(key);
-      if (!existing) {
-        companiesMap.set(key, {
-          name,
-          slug: companySlug(name)?.slug ?? "company",
-          openRolesCount: 1,
-          applicationCount: 0,
-          isBlacklisted: blacklisted.has(key),
-        });
-      } else {
-        existing.openRolesCount += 1;
-      }
-    }
-
-    for (const [key, comp] of companiesMap.entries()) {
-      const f = fundingMap[key] ?? fundingMap[comp.name];
-      if (f && typeof f === "object") {
-        if (typeof f.stage === "string") comp.stage = f.stage;
-        const total = f.total_funding || f.funding;
-        if (typeof total === "string") comp.totalFunding = total;
-        if (typeof f.last_round === "string") comp.lastRound = f.last_round;
-        if (Array.isArray(f.investors)) comp.investors = f.investors.filter((v): v is string => typeof v === "string");
-        if (typeof f.website === "string") comp.website = f.website;
-      }
-    }
-
-    return Response.json({ companies: Array.from(companiesMap.values()) });
+    const companies = aggregateCompanies({ apps, inbox, fundingMap, blacklistMap });
+    return Response.json({ companies });
   } catch (err) {
     console.error("GET /api/companies failed", err);
     return Response.json({ error: "Failed to load company intelligence" }, { status: 500 });
@@ -118,7 +75,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ action?: unknown; company?: unknown }>(req);
+  const body = await readJsonObject<{ action?: unknown; company?: unknown; reason?: unknown }>(req);
   if (!body) {
     return Response.json({ error: "Expected a JSON object" }, { status: 400 });
   }
@@ -132,25 +89,19 @@ export async function POST(req: Request) {
   if (action !== "blacklist" && action !== "unblacklist") {
     return Response.json({ error: "Action must be 'blacklist' or 'unblacklist'" }, { status: 400 });
   }
+  const reason = typeof body.reason === "string" ? body.reason : undefined;
 
   try {
     const targetPath = resolveUserFileWriteTarget(path.join(careerOpsRoot(), "data", "blacklist.md"));
-    let current = "# Do-not-apply company blacklist\n\n";
-    if (fs.existsSync(targetPath)) {
-      current = fs.readFileSync(targetPath, "utf8");
-    }
+    const existing = readOptionalUtf8(targetPath) ?? "";
 
-    const lines = current.split(/\r?\n/);
-    const normalized = company.toLowerCase();
+    const result =
+      action === "blacklist"
+        ? addBlacklistTableRow(existing, company, { reason })
+        : removeBlacklistTableRows(existing, company);
 
-    if (action === "blacklist") {
-      if (!lines.some((l) => l.trim().toLowerCase() === normalized)) {
-        const prefix = current.trimEnd();
-        atomicWrite(targetPath, (prefix ? `${prefix}\n` : "") + `${company}\n`);
-      }
-    } else {
-      const filtered = lines.filter((l) => l.trim().toLowerCase() !== normalized);
-      atomicWrite(targetPath, filtered.join("\n"));
+    if (result.changed) {
+      atomicWrite(targetPath, result.text);
     }
 
     return Response.json({ success: true });

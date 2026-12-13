@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Building2, Search, DollarSign, Globe, Layers } from "lucide-react";
 
 type Company = {
@@ -35,22 +35,26 @@ export default function CompaniesPage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
+  const latestRequestId = useRef(0);
 
   const fetchCompanies = async () => {
+    const requestId = ++latestRequestId.current;
     setLoading(true);
     setError(null);
     try {
       const res = await fetch("/api/companies");
       const data = await res.json().catch(() => ({}));
+      if (requestId !== latestRequestId.current) return;
       if (!res.ok) {
         setError(typeof data.error === "string" ? data.error : `Failed to load companies (${res.status})`);
         return;
       }
       setCompanies(Array.isArray(data.companies) ? data.companies : []);
     } catch (err: unknown) {
+      if (requestId !== latestRequestId.current) return;
       setError(err instanceof Error ? err.message : "Failed to load companies");
     } finally {
-      setLoading(false);
+      if (requestId === latestRequestId.current) setLoading(false);
     }
   };
 

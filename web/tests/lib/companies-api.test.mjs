@@ -76,7 +76,13 @@ test("companies GET aggregates tracker + funding and POST manages blacklist atom
       }),
     );
     assert.equal(bl.status, 200);
-    assert.match(readFileSync(path.join(root, "data", "blacklist.md"), "utf8"), /Acme AI/);
+    const writtenBlacklist = readFileSync(path.join(root, "data", "blacklist.md"), "utf8");
+    assert.match(writtenBlacklist, /^\| Company \| Since \| Scope \| Reason \|/m);
+    assert.match(writtenBlacklist, /^\| Acme AI \| \d{4}-\d{2}-\d{2} \| company \|/m);
+
+    // Reload via GET reflects canonical table row
+    const afterAdd = await (await getCompanies()).json();
+    assert.equal(afterAdd.companies[0].isBlacklisted, true);
 
     const ubl = await postCompanies(
       new Request("http://fixture.invalid/api/companies", {
@@ -86,6 +92,16 @@ test("companies GET aggregates tracker + funding and POST manages blacklist atom
       }),
     );
     assert.equal(ubl.status, 200);
-    assert.doesNotMatch(readFileSync(path.join(root, "data", "blacklist.md"), "utf8"), /Acme AI/);
+    const afterRemoveText = readFileSync(path.join(root, "data", "blacklist.md"), "utf8");
+    assert.doesNotMatch(afterRemoveText, /Acme AI/);
+    assert.match(afterRemoveText, /^\| Company \| Since \| Scope \| Reason \|/m);
+  });
+});
+
+test("companies GET returns 500 on malformed funding.json instead of ignoring errors", async () => {
+  await withTempRoot(async (root) => {
+    writeFileSync(path.join(root, "funding.json"), "{ invalid json", "utf8");
+    const res = await getCompanies();
+    assert.equal(res.status, 500);
   });
 });
