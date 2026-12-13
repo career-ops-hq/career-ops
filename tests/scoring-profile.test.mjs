@@ -60,7 +60,7 @@ function runWith(profileYaml, script, args, features) {
     if (features) writeFileSync(join(dataRoot, 'data', 'features.json'), JSON.stringify(features));
     const r = spawnSync(process.execPath, [join(ROOT, script), ...args], {
       cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '' },
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
     });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout);
@@ -117,4 +117,18 @@ test('shortlist: --min defaults to scoring.apply_bar', () => {
   assert.equal(base.minFit, 4);
   const over = runWith('scoring:\n  apply_bar: 4.5\n', 'shortlist.mjs', ['--json'], rows);
   assert.equal(over.minFit, 4.5);
+});
+
+test('shortlist ignores a CAREER_OPS_PROFILE exported in the developer shell', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-profile-env-'));
+  const prev = process.env.CAREER_OPS_PROFILE;
+  try {
+    writeFileSync(join(dir, 'other.yml'), 'scoring:\n  apply_bar: 4.5\n');
+    process.env.CAREER_OPS_PROFILE = join(dir, 'other.yml');
+    const out = runWith('scoring:\n  apply_bar: 4\n', 'shortlist.mjs', ['--json'], [{ ...FEATURES[0], comp_mid: null, comp_high: null }]);
+    assert.equal(out.minFit, 4);
+  } finally {
+    if (prev === undefined) delete process.env.CAREER_OPS_PROFILE; else process.env.CAREER_OPS_PROFILE = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
