@@ -297,3 +297,12 @@ test('classifyComp: posted pay is converted under the active fx_rates even when 
   assert.equal(classifyComp({ ...row, pay_source: '' }, { ...krwNoFx, fxRates: { USD: 1400 } }), 'unknown');
 });
 
+test('compVerdict: structured ATS pay with no advertised_comp text is still posted pay', () => {
+  const ats = { advertised_comp: null, comp_source: 'jd_stated', comp_min: 180000, comp_max: 220000, comp_currency: 'USD', comp_mid: 200000, comp_high: 220000 };
+  const v = compVerdict(ats, PROFILE);
+  assert.equal(v.bucket, 'aboveTarget');
+  assert.doesNotMatch(v.label, /pay not posted/);
+  assert.match(v.label, /180,?000.*220,?000/);
+  assert.equal(compVerdict({ ...ats, comp_source: 'none', comp_mid: null, comp_high: null }, PROFILE).label, 'pay not posted');
+});
+
