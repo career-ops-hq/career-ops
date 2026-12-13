@@ -1144,13 +1144,14 @@ npm run update
 
 Restores system-layer files from the most recent backup branch created during an update. Rollback prefers the newest timestamped branch matching `backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>` and still accepts legacy `backup-pre-update-<version>` branches for older installs.
 
-Rollback does not keep local edits the way `update` does. It checks the backup's version of each system file out over the one on disk, apart from paths it reports as unsafe and leaves alone. An uncommitted change to a restored file is lost, with no `.bak` copy. Commit or copy such changes before you roll back. User-layer files are never touched.
+Rollback does not keep local edits the way `update` does. It checks the backup's version of each system file out over the one on disk, apart from paths it reports as unsafe and leaves alone. When a file it would overwrite or remove has uncommitted changes, rollback names those files and stops without changing anything. Commit or stash them and run it again, or pass `--force` to roll back anyway: it first copies each of those files into a new directory, `.git/career-ops/rollback/<YYYYMMDDTHHMMSSZ>-<random>/`, at its repo-relative path, and prints where. Every forced run gets its own directory, so a later rollback never replaces an earlier one's copies. User-layer files are never touched.
 
 ```bash
 npm run rollback
+node update-system.mjs rollback --force
 ```
 
-**Exit codes:** `0` success, `1` no backup branch found, git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
+**Exit codes:** `0` success, `1` no backup branch found, uncommitted changes to files rollback would overwrite (without `--force`), git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
 
 ---
 
