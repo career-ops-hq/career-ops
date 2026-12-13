@@ -198,3 +198,30 @@ test('a batch-completed row whose report is missing is still refiltered', (t) =>
   assert.ok(!readFileSync(f.pipeline, 'utf-8').includes(ROWS.title), r.stdout);
   assert.match(r.stdout, /Sales Manager \(title_filter\)/);
 });
+
+// Writes one Pending section and portals.yml, runs a live --refilter, and
+// returns the written pipeline.md with the run's output.
+function refilterRows(t, rows, portals) {
+  const f = fixture(t);
+  writeFileSync(f.pipeline, `# Pipeline\n\n## Pending\n\n${rows.join('\n')}\n\n## Processed\n\n`);
+  writeFileSync(join(f.root, 'portals.yml'), portals);
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return { ...f, r, written: readFileSync(f.pipeline, 'utf-8') };
+}
+
+test('a title whose `/` and `|` the scanner both stored as `/` is not dropped', (t) => {
+  const row = '- [ ] https://jobs.example.test/15 | Example Company | Platform / Backend / Hybrid | Remote';
+  const reject = '- [ ] https://jobs.example.test/16 | Example Company | Sales / Ops | Remote';
+  const { r, written } = refilterRows(t, [row, reject], 'title_filter:\n  positive: ["Platform / Backend | Hybrid"]\n');
+  assert.ok(written.includes(row), r.stdout);
+  assert.ok(!written.includes(reject), r.stdout);
+});
+
+test('a location whose `|` the scanner stored as `/` is not dropped', (t) => {
+  const row = '- [ ] https://jobs.example.test/17 | Example Company | Senior Engineer | Berlin / Munich';
+  const reject = '- [ ] https://jobs.example.test/18 | Example Company | Senior Engineer | Paris / Lyon';
+  const { r, written } = refilterRows(t, [row, reject], 'location_filter:\n  allow: ["Berlin | Munich"]\n');
+  assert.ok(written.includes(row), r.stdout);
+  assert.ok(!written.includes(reject), r.stdout);
+});
