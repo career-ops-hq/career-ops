@@ -25,8 +25,8 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
-import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, resolveWorkspaceRootFor, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
+import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -116,11 +116,8 @@ export async function syncTrackerPdfFlags(options = {}) {
       }
 
       // The workspace root is needed to resolve the workspace-relative pdf paths
-      // stored in the manifest (e.g. "output/042-acme-cv.pdf"). It must be the
-      // same root the manifest itself is found through: with a symlinked tracker
-      // file the canonical tracker path points at the link's target, so every
-      // live row in this workspace looked missing and --write deleted them all.
-      const workspaceRoot = resolveWorkspaceRootFor(DATA_ROOT);
+      // stored in the manifest (e.g. "output/042-acme-cv.pdf").
+      const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
       const outputDir = resolve(workspaceRoot, 'output');
 
       const inputLines = rawContent.split('\n');
@@ -289,8 +286,23 @@ export async function syncTrackerPdfFlags(options = {}) {
       const row = parseTrackerRow(lines[i], colmap);
       if (!row) continue;
 
-      const reportNums = extractTrackerReportNumbers(row.report);
-      const hasPdf = reportNums.some(num => manifestReports.has(num));
+      // The flag answers "does this row's report have a rendered CV?", so it
+      // follows the Report cell's link TARGET: that is the report file the row
+      // is joined against, the reasoning tracker-parse.mjs records for
+      // salary-gap.mjs (#4368). Reading the cell as membership (label OR
+      // target) let a row inherit another report's PDF: `[8](../reports/009-x.md)`
+      // was flagged ✅ when report 8 had a CV and report 9 had none.
+      //
+      // A label that disagrees with its target is a tracker typo, so say so
+      // instead of resolving it silently — the other callers still read the
+      // label, and a reviewer or the user needs to see the disagreement.
+      const links = extractTrackerReportLinks(row.report);
+      for (const link of links) {
+        if (link.label != null && link.label !== link.target) {
+          console.warn(`⚠️  #${row.num} ${row.company} — ${row.role}: Report cell labels report ${link.label} but links report ${link.target}; the PDF flag follows the link target`);
+        }
+      }
+      const hasPdf = links.some(link => manifestReports.has(link.target));
 
       if (hasPdf) {
         if (row.pdf !== '✅') {
@@ -382,18 +394,13 @@ if (isMainModule(import.meta.url)) {
   } else {
     const DATA_ROOT = getCareerOpsRoot();
     const appsFile = resolveTrackerPath(DATA_ROOT);
-    // An older manifest beside the link's target would otherwise be a silent
-    // gap: those rows are not synced, and --write would then clear their flags.
-    warnStaleLinkedPdfIndex(DATA_ROOT);
     // exitCode, not exit(): the transaction is closed on every path inside, and
     // a natural exit lets piped output (--json) flush.
     process.exitCode = await syncTrackerPdfFlags({
       appsFile,
-      // Derived from the TRACKER's workspace, not from this script's location, so a
-      // redirected CAREER_OPS_TRACKER moves the whole workspace together (#2471).
-      // Root-based, so a symlinked tracker file still finds the manifest that sits
-      // beside the link rather than one beside its target (#5374).
-      pdfManifest: resolvePdfIndexPathFor(DATA_ROOT),
+      // Derived from the TRACKER, not from this script's location, so a redirected
+      // CAREER_OPS_TRACKER moves the whole workspace together (#2471).
+      pdfManifest: resolvePdfIndexPath(appsFile),
       dataRoot: DATA_ROOT,
       flags,
     });
