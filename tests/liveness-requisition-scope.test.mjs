@@ -94,10 +94,11 @@ function fixtureRoot(t) {
 // `inherited` stands in for variables a developer may have exported. The
 // fixture paths are set after it: scan.mjs reads CAREER_OPS_SCAN_HISTORY
 // before the data root, so an inherited value would point the recording runs
-// at the developer's real scan history.
+// at the developer's real scan history. CAREER_OPS_PORTALS is dropped for the
+// same reason: the history write reads its scan_history.recheck_after_days.
 function runChecker({ root, preload }, args, inherited = {}) {
   const env = { ...process.env, ...inherited, CAREER_OPS_ROOT: root, CAREER_OPS_SCAN_HISTORY: join(root, 'data', 'scan-history.tsv') };
-  for (const key of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_LIVENESS_LOG']) delete env[key];
+  for (const key of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_LIVENESS_LOG', 'CAREER_OPS_PORTALS']) delete env[key];
   const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'check-liveness.mjs'), ...args], {
     cwd: root,
     encoding: 'utf-8',
@@ -251,6 +252,26 @@ test('a recording run never touches an inherited CAREER_OPS_SCAN_HISTORY', (t) =
   const { out } = runChecker(fx, ['--tracker', '--status=Evaluated,Applied,Rejected'], { CAREER_OPS_SCAN_HISTORY: outside });
   assert.equal(readFileSync(outside, 'utf-8'), outsideText, `the inherited history was written:\n${out}`);
   assert.match(readFileSync(fixtureHistory, 'utf-8'), /\tskipped_expired\t/, `the fixture history records the verdict:\n${out}`);
+});
+
+test('an inherited CAREER_OPS_PORTALS does not change what a recording run writes', (t) => {
+  const fx = fixtureRoot(t);
+  // The expired posting closed once and was relisted. With no portals.yml the
+  // old skipped_expired row still pins it, so this run writes nothing. An
+  // outside portals.yml with recheck_after_days: 0 would release that row and
+  // add a second one.
+  const fixtureHistory = join(fx.root, 'data', 'scan-history.tsv');
+  const historyText = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\n'
+    + `${URL.expired}\t2026-09-02\tgreenhouse\tBackend Engineer\tGlobex\tskipped_expired\tRemote\n`
+    + `${URL.expired}\t2026-10-02\tgreenhouse\tBackend Engineer\tGlobex\tadded\tRemote\n`;
+  writeFileSync(fixtureHistory, historyText);
+  const outsideDir = mkdtempSync(join(tmpdir(), 'career-ops-liveness-scope-portals-'));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const outsidePortals = join(outsideDir, 'portals.yml');
+  writeFileSync(outsidePortals, 'scan_history:\n  recheck_after_days: 0\n');
+
+  const { out } = runChecker(fx, ['--tracker', '--status=Evaluated,Applied,Rejected'], { CAREER_OPS_PORTALS: outsidePortals });
+  assert.equal(readFileSync(fixtureHistory, 'utf-8'), historyText, `the inherited portals.yml changed the history write:\n${out}`);
 });
 
 test('--discard-expired --apply moves only the Evaluated expired row', (t) => {
