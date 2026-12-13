@@ -88,6 +88,22 @@ test('every word in the bare-figure list keeps "Exp." in its sentence', () => {
   assert.equal(parseYearsRequirement('3 years of exp. Acme was founded in 2010.').status, 'stated');
 });
 
+test('"Yr." and "Yrs." before a figure keep the sentence whole', () => {
+  // "Yrs." is the same abbreviation as "Exp.": a split after it detached the
+  // figure from its cue word and read a preferred 3 as a required minimum.
+  for (const lead of ['Preferred', 'Preferably', 'Bonus']) {
+    const r = parseYearsRequirement(`${lead} Yrs. 3 years in sales.`);
+    assert.equal(r.status, 'preferred-only', lead);
+    assert.equal(r.mentions[0].quote, `${lead} Yrs. 3 years in sales.`, lead);
+    assert.equal(parseYearsRequirement(`${lead} Yr. 3 years in sales.`).status, 'preferred-only', lead);
+  }
+  // Without a cue word the figure is stated, and the next sentence still splits.
+  assert.equal(parseYearsRequirement('Yrs. 3 years in sales.').status, 'stated');
+  const r = parseYearsRequirement('Preferred Yrs. 3 years in sales. Must relocate.');
+  assert.equal(r.status, 'preferred-only');
+  assert.equal(r.mentions[0].quote, 'Preferred Yrs. 3 years in sales.');
+});
+
 test('"half of a decade" is five years', () => {
   const r = parseYearsRequirement('half of a decade of experience');
   assert.equal(r.min, 5);

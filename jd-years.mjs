@@ -290,6 +290,9 @@ function toLines(input) {
 const BARE_FIGURE_WORDS = new Set(['preferred', 'preferably', 'prefer', 'ideally', 'ideal', 'required', 'nice', 'nice-to-have', 'to', 'have', 'plus', 'bonus', 'desired', 'desirable', 'optional', 'a', 'is', 'are', 'but', 'and', 'or', 'better', 'minimum', 'min', 'max', 'of']);
 
 const escapeRegex = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// "Yr." and "Yrs." are the same abbreviation: a figure after them belongs to
+// the sentence that carries its cue word, so "Preferred Yrs. 5 in sales" keeps
+// its "Preferred" instead of reading the 5 as a required minimum.
 // The words that can lead a bare figure ("preferably 5+", "minimum 3") are the
 // same words that keep "Exp." from ending the sentence, so the sentence split
 // reads its guard from that one list: a word added there cannot be forgotten
@@ -301,7 +304,7 @@ const EXP_GUARD = [...BARE_FIGURE_WORDS]
   .map((word) => `[${word[0].toUpperCase()}${word[0]}]${escapeRegex(word.slice(1))}`)
   .join('|');
 const SENTENCE_SPLIT = new RegExp(
-  String.raw`(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])\s+(?=[A-Z("0-9])`
+  String.raw`(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])(?<!\b[Yy]rs?[.](?=\s*\d))\s+(?=[A-Z("0-9])`
   + String.raw`|;\s+`
   + String.raw`|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:${EXP_GUARD})\s+[Ee]xp[.])\s+(?=[A-Z("0-9])`
   + String.raw`|\s+[•·]\s+`
