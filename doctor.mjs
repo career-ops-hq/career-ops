@@ -1697,7 +1697,8 @@ function checkStrayLedgers(root) {
   return {
     warn: true,
     label: `${stray.length} follow-up/contacts ledger${stray.length === 1 ? ' is' : 's are'} no longer read`,
-    fix: stray.map(({ stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; merge the rows there if they belong to it, then delete ${file}`),
+    fix: stray.map(({ name, stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; merge the rows there if they belong to it, then delete ${file}`
+      + (name === 'follow-ups.md' ? `. If it is another tracker's log, set CAREER_OPS_FOLLOWUPS to ${resolved} (close-stale --confirm refuses until then)` : '')),
   };
 }
 

@@ -455,7 +455,7 @@ if (isMainModule(import.meta.url)) {
   const strayLog = strayLedgers(dataRoot).find((l) => l.name === 'follow-ups.md');
   if (strayLog) {
     const why = `${strayLog.stray} is no longer read, so its follow-up pins do not protect any row; this tracker's log is ${strayLog.resolved}. `
-      + 'Merge its rows there if they belong to this tracker, or set CAREER_OPS_FOLLOWUPS if it is another tracker\'s log.';
+      + 'Merge its rows there and delete it if they belong to this tracker, or set CAREER_OPS_FOLLOWUPS if it is another tracker\'s log.';
     if (confirm) fail(`--confirm refused: ${why}`, 2);
     warnings.push(why);
   }

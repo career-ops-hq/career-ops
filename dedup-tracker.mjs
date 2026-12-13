@@ -951,7 +951,7 @@ try {
         // A stray log may hold the moved row's follow-ups (#9088): keep the move
         // pending until the user merges it, rather than record it elsewhere.
         const strayLog = strayLedgers(CAREER_OPS).find((l) => l.name === 'follow-ups.md');
-        if (strayLog) throw new Error(`${strayLog.stray} is no longer read; merge its rows into ${strayLog.resolved} or set CAREER_OPS_FOLLOWUPS`);
+        if (strayLog) throw new Error(`${strayLog.stray} is no longer read; merge its rows into ${strayLog.resolved} and delete it, or set CAREER_OPS_FOLLOWUPS`);
         const { recordFollowupRedirects } = await import('./followup-seed.mjs');
         const { moved } = await recordFollowupRedirects(followupMoves, {
           followupsPath: followupsPath(CAREER_OPS),

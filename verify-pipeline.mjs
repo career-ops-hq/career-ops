@@ -904,9 +904,10 @@ if (outputNamesResult.findings.length === 0) {
 // beside a legacy root-level tracker) goes unread. It may belong to another
 // tracker, so the user decides whether to merge it.
 const stray = strayLedgers(CAREER_OPS);
-for (const { stray: file, resolved } of stray) {
+for (const { name, stray: file, resolved } of stray) {
   warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
-    `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise leave it`);
+    `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
+    + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : 'leave it'));
 }
 if (stray.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
 
