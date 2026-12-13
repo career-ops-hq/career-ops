@@ -18,7 +18,7 @@ Check, on demand, every posting career-ops is still holding: the open entries un
 
 ## Step 1 — Pending inbox entries
 
-1. Find the open entries in `{INBOX}`: lines under "Pending" that start with `- [ ] ` and hold an `http(s)` URL (`grep -n '^- \[ \] ' {INBOX}`; do not read the whole file, it keeps every processed URL). Skip every `local:` entry, even one that holds a link elsewhere on its line. A `local:` entry, or any other open entry with no `http(s)` URL, is neither checked nor moved: list it as "not checked (no URL)".
+1. Find the open entries in `{INBOX}`: lines under "Pending" that start with `- [ ] ` and hold an `http(s)` URL (`grep -n '^- \[ \] ' {INBOX}`; do not read the whole file, it keeps every processed URL). Skip every `local:` entry, even one that holds a link elsewhere on its line, and list it as "not checked (local entry)". List any other open entry with no `http(s)` URL as "not checked (no URL)". Neither kind is checked or moved.
 2. Leave LinkedIn URLs out. AGENTS.md → **LinkedIn JD loading guard (#4121)** gives each LinkedIn posting one bounded attempt in the per-URL loop of `pipeline`, and a bulk sweep must not spend it. List them as "not checked (LinkedIn)".
 3. Write the remaining URLs to a temp file, one per line, and run:
 
@@ -49,7 +49,7 @@ Show the plan in this order:
 1. **Inbox → Processed:** each pending entry whose verdict is `expired` (not `insufficient_content`), as `Company | Role | URL`.
 2. **Tracker → Discarded:** each `Evaluated` row the dry run planned, as the script printed it (`#num Company · Role`).
 3. **Closed after you applied (report only):** each row in a later state whose posting reads `expired`, including a row that shares its posting with an `Evaluated` row. Their status does not change. Point the user at `/career-ops followup` or `/career-ops outcome` if they want to act on one.
-4. **Left as they are:** `uncertain` and unreadable postings with their reason code, LinkedIn entries not checked, and inbox entries and tracker rows without a URL.
+4. **Left as they are:** `uncertain` and unreadable postings with their reason code, LinkedIn and `local:` entries not checked, and inbox entries and tracker rows without a URL.
 5. **Counts:** active, expired, uncertain, for the inbox and the tracker.
 
 If nothing is planned in items 1 and 2, stop after the plan. Otherwise ask once: "Apply these changes?"
