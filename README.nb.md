@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Denne oversettelsen kan henge etter den engelske README-en. Der de er ulike, er den <a href="README.md">engelske versjonen</a> gjeldende.</sub></p>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Laget av <a href="https://github.com/santifer"><strong>@santifer</strong></a>, sammen&nbsp;med&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders">900+ bidragsytere</a></p>
@@ -294,7 +297,7 @@ Lim inn en URL eller en stillingsbeskrivelse i AI-CLI-en din. career-ops sjekker
 
 `/career-ops` uten noe etter viser kommandomenyen i CLI-ene som bruker den. Vanlig språk fungerer i alle støttede CLI-er. Som Claude Code-plugin er kommandoen `/career-ops:career-ops`.
 
-Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*.md`-filene, så alle CLI-er ruter en forespørsel likt (modes som bruker nettleseren mye, trenger også Playwright-verktøy). Skråstrekkommandoer er ikke garantert i Codex: spør med vanlig språk, eller kjør én prompt headless med `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). Hvordan du kjører den i hver støttede CLI, headless-kommandoer der en CLI har det, og oppsettsnotater per CLI står i [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*.md`-filene, så alle CLI-er ruter en forespørsel likt (modes som bruker nettleseren mye, trenger også Playwright-verktøy). Skråstrekkommandoer er ikke garantert i Codex: spør med vanlig språk, eller kjør én prompt headless med `codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). Hvordan du kjører den i hver støttede CLI, headless-kommandoer der en CLI har det, og oppsettsnotater per CLI står i [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Kommandoene til hverdags
 
@@ -410,7 +413,7 @@ Skanneren kommer med **100+ selskaper** klare til skanning og **35+ søk** på t
 **Automatisering:** n8n, Zapier, Make.com
 **Europa:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Jobbportaler det søkes i:** 55+ leverandørmoduler dekker ATS-API-er, feeder for hele portaler, XML/RSS-feeder, markdown-feeder og lokale parsere. Se [Støttede jobbportaler](docs/SUPPORTED_JOB_BOARDS.md) for hele tabellen.
+**Jobbportaler det søkes i:** 190+ leverandørmoduler dekker ATS-API-er, feeder for hele portaler, XML/RSS-feeder, markdown-feeder og lokale parsere. Se [Støttede jobbportaler](docs/SUPPORTED_JOB_BOARDS.md) for hele tabellen.
 
 Hold listen oppdatert: `portals.yml` er laget for å holdes levende, ikke for å settes opp én gang. Se [Keeping portals.yml live](docs/KEEPING_PORTALS_LIVE.md) for husregelen som legger til nye selskaper automatisk, og kommandoene som validerer filen etter hver endring.
 
