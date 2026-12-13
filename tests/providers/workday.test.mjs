@@ -489,6 +489,52 @@ try {
   if (noLocParsed[2]?.location === 'Remote, Hungary') pass('parseWorkdayResponse prefers locationsText over URL path when present');
   else fail(`parseWorkdayResponse locationsText priority: expected "Remote, Hungary", got ${JSON.stringify(noLocParsed[2]?.location)}`);
 
+  // "<City> Area" (Workday's wording for a town's catchment) names the town; the suffix is dropped
+  // from the URL-path fallback ("Santiago-De-Quertaro_Area") and from locationsText ("Getafe Area"),
+  // but a region that merely ends in "Area" ("San Francisco Bay Area") is left alone.
+  const areaJson = {
+    jobPostings: [
+      { title: 'A', externalPath: '/job/Santiago-De-Quertaro_Area/A_JR1' },
+      { title: 'B', externalPath: '/job/Kuala-Lumpur-Area/B_JR2', locationsText: 'Kuala Lumpur Area' },
+      { title: 'C', externalPath: '/job/Getafe-Area/C_JR3', locationsText: 'Getafe Area' },
+      { title: 'D', externalPath: '/job/San-Francisco-Bay-Area/D_JR4', locationsText: 'San Francisco Bay Area' },
+      { title: 'E', externalPath: '/job/Greater-Boston-Area/E_JR5' },
+    ],
+  };
+  const areaParsed = parseWorkdayResponse(areaJson, noLocEntry).map((j) => j.location);
+  const areaWant = ['Santiago De Quertaro', 'Kuala Lumpur', 'Getafe', 'San Francisco Bay Area', 'Greater Boston Area'];
+  if (JSON.stringify(areaParsed) === JSON.stringify(areaWant)) pass('parseWorkdayResponse reads "<City> Area" as the named place and keeps regions');
+  else fail(`parseWorkdayResponse area suffix: expected ${JSON.stringify(areaWant)}, got ${JSON.stringify(areaParsed)}`);
+
+  // Filters read job.location — the same field the suffix drop writes; there is no separate
+  // display field to keep the raw wording in. Matching is substring-based, so a plain city
+  // allow/block entry decides a "<City> Area" posting the same before and after the drop:
+  // "Getafe" matched "Getafe Area" as a substring, and still matches "Getafe".
+  {
+    const { buildLocationFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const getafe = parseWorkdayResponse(areaJson, noLocEntry)[2];
+    const passes = (cfg) => buildLocationFilter(cfg)(getafe.location, getafe.url, getafe.title, getafe);
+    if (passes({ allow: ['Getafe'] }) && !passes({ block: ['Getafe'] }) && passes({ block: ['Madrid'] })) pass('location_filter city entries decide a "<City> Area" posting the same after the Area-suffix drop');
+    else fail(`location_filter on a "<City> Area" posting: allow Getafe / block Getafe / block Madrid -> ${passes({ allow: ['Getafe'] })}/${passes({ block: ['Getafe'] })}/${passes({ block: ['Madrid'] })}`);
+  }
+
+  // Underscore slugs name a region the same way as hyphenated ones, a hostile separator run is
+  // scanned in linear time, and a non-string locationsText skips to the path instead of throwing.
+  const weirdParsed = parseWorkdayResponse({
+    jobPostings: [
+      { title: 'F', externalPath: '/job/Greater_Boston_Area/F_JR6' },
+      { title: 'G', externalPath: '/job/Getafe-Area/G_JR7', locationsText: { toString: null } },
+      { title: 'H', externalPath: '/job/Getafe-Area/H_JR8', locationsText: 42 },
+    ],
+  }, noLocEntry).map((j) => j.location);
+  if (JSON.stringify(weirdParsed) === JSON.stringify(['Greater Boston Area', 'Getafe', 'Getafe'])) pass('parseWorkdayResponse keeps an underscore region and falls back to the path on a non-string locationsText');
+  else fail(`parseWorkdayResponse weird locations: got ${JSON.stringify(weirdParsed)}`);
+  const sepT0 = Date.now();
+  const sepRun = `City${' '.repeat(40000)}X`;
+  const sepOut = workdayModule.stripAreaSuffix(sepRun) === sepRun && workdayModule.stripAreaSuffix(`City${' '.repeat(40000)}Area`) === 'City';
+  if (sepOut && Date.now() - sepT0 < 500) pass('stripAreaSuffix is linear on a long separator run');
+  else fail(`stripAreaSuffix separator run: ok=${sepOut} took ${Date.now() - sepT0}ms`);
+
   // parseWorkdayResponse — malformed percent-encoding in the URL path segment
   // must not throw (decodeURIComponent) and must not abort processing of
   // other job records in the same response.
