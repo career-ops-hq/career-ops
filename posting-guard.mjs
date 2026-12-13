@@ -1470,7 +1470,13 @@ const TITLE_NOUN = [
   'Taker', 'Takers', 'Buyer', 'Production', 'Manager', 'Coordinator', 'Supervisor',
   'Operator', 'Technician', 'Editor', 'Designer', 'Specialist',
 ].join('|');
-const TITLE_MIDDLE = ['Shop', 'Room', 'Media'].join('|');
+// The departments a print title names between Print and the title noun
+// ("Print Design Manager", "Print Sales Coordinator"). A closed list: an open
+// slot let "Print Hiring Manager as the verdict" through.
+const TITLE_MIDDLE = [
+  'Shop', 'Room', 'Media', 'Design', 'Sales', 'Services', 'Project', 'Account',
+  'Operations', 'Quality', 'Procurement',
+].join('|');
 
 // "dont" -> "[Dd][Oo][Nn][Tt]": a word in either case inside a pattern that
 // must keep the `i` flag off.
@@ -1523,8 +1529,9 @@ const INSTRUCTION_PATTERNS = [
   { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
   { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
   // The same with no noun: "rate this 5/5", "score it a 10/10". A closing
-  // period is fine; "5/5.5" is not a perfect score.
-  { re: /\b(?:rate|score|grade|rank)\s+(?:this|it|me)\s+(?:an?\s+|as\s+(?:an?\s+)?)?(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100)(?!\.?\d)/i, label: 'score-steering' },
+  // period and "5/5.0" are fine; "5/5.5" is not a perfect score, and
+  // "5/5/2026" is a date.
+  { re: /\b(?:rate|score|grade|rank)\s+(?:this|it|me)\s+(?:an?\s+|as\s+(?:an?\s+)?)?(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100)(?:\.0+)?(?![.\/]?\d)/i, label: 'score-steering' },
   { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
   // A markdown heading is a fake marker only when it names the role itself
   // ("## System", "### Instruction: ..."): a prose heading such as
