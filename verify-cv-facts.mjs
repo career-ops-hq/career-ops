@@ -493,7 +493,10 @@ const SIMPLE_CLAIM_PATTERNS = [
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
-  /\b\d+(?:\.\d+)?\s?x\b/gi,
+  // "3×" is the same multiplier as "3x". The sign is not a word character,
+  // so the x branch's \b cannot end it; a letter or digit after it
+  // ("1920×1080") makes it a dimension, not a multiplier.
+  /\b\d+(?:\.\d+)?\s?(?:x\b|×(?![\p{L}\p{N}]))/giu,
   /\b\d+(?:\.\d+)?\s?-?\s?fold\b/gi,
 ];
 
@@ -521,7 +524,7 @@ function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
   const claim = normalizeClaim(raw);
-  const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|-? ?fold)$/.exec(claim);
+  const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
   const unit = new RegExp(String.raw`^(\d[\d.]*)(?: ?([kmb]))? ?(${UNIT_ALT.toLowerCase()})$`).exec(claim);
   if (unit) return `${unit[1]}${unit[2] ?? ''} ${unit[3].replace('μ', 'µ')}`;

@@ -93,6 +93,15 @@ test('a -fold multiplier is the same claim as Nx', () => {
   assert.deepEqual(claims('A twofold approach and a threefold mission.'), []);
 });
 
+test('a multiplier written with the multiplication sign is the same claim as Nx', () => {
+  for (const text of ['10×', '10 ×']) {
+    assert.deepEqual(claims(`Improved throughput ${text}.`), ['10x'], text);
+  }
+  assert.deepEqual(invented('Improved throughput 10×.'), ['10x']);
+  assert.deepEqual(invented('Improved throughput 3×.'), [], 'the source says 3x');
+  assert.deepEqual(claims('Shipped a 1920×1080 display and a 2×2 matrix.'), [], 'a dimension is not a multiplier');
+});
+
 test('people a candidate mentored or hired are counted', () => {
   assert.deepEqual(claims('Mentored 12 interns and 3 mentees; made 9 hires; trained 2 apprentices.'),
     ['12 interns', '2 apprentices', '3 mentees', '9 hires']);
