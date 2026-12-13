@@ -32,6 +32,7 @@
  */
 
 import {
+  chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
@@ -1428,6 +1429,10 @@ async function main() {
         const tmpPath = `${writePath}.tmp-${process.pid}-${randomUUID()}`;
         try {
           writeFileSync(tmpPath, next, { encoding: 'utf-8', mode: writeMode, flag: 'wx', flush: true });
+          // `mode` above is masked by the process umask, so a 0664 portals.yml
+          // would come back as 0644. Set the mode explicitly, before the rename,
+          // so writing through the link keeps the file's own permissions.
+          if (process.platform !== 'win32') chmodSync(tmpPath, writeMode);
           renameSyncWithRetry(tmpPath, writePath);
           written = true;
         } finally {
