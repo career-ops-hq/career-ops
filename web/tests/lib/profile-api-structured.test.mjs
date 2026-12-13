@@ -16,7 +16,12 @@ async function withFixture(source, fn) {
   mkdirSync(path.join(code, "config"));
   writeFileSync(path.join(code, "config", "profile.example.yml"), "candidate:\n  full_name: Template\ncompensation:\n  currency: USD\n");
   if (source !== undefined) writeFileSync(file, source);
-  const previous = { root: process.env.CAREER_OPS_ROOT, code: process.env.CAREER_OPS_CODE_ROOT };
+  const previous = {
+    root: process.env.CAREER_OPS_ROOT,
+    code: process.env.CAREER_OPS_CODE_ROOT,
+    profile: process.env.CAREER_OPS_PROFILE,
+  };
+  delete process.env.CAREER_OPS_PROFILE;
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = code;
   try {
@@ -26,6 +31,8 @@ async function withFixture(source, fn) {
     else process.env.CAREER_OPS_ROOT = previous.root;
     if (previous.code === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
     else process.env.CAREER_OPS_CODE_ROOT = previous.code;
+    if (previous.profile === undefined) delete process.env.CAREER_OPS_PROFILE;
+    else process.env.CAREER_OPS_PROFILE = previous.profile;
     rmSync(root, { recursive: true, force: true });
     rmSync(code, { recursive: true, force: true });
   }
@@ -79,11 +86,22 @@ test("POST /api/profile rejects null and invalid structured field types with 400
   await withFixture(source, async ({ file }) => {
     for (const badPayload of [
       { candidate: null },
+      { candidate: { phone: 12345 } },
+      { candidate: { full_name: 42 } },
       { compensation: null },
+      { compensation: { currency: 99 } },
       { candidate: "invalid string" },
       { compensation: 12345 },
       { target_roles: "not-a-list-or-map" },
+      { target_roles: { primary: [42] } },
       { location: null },
+      { narrative: { headline: "Should not be accepted" } },
+      { scan: { max: 5 } },
+      { proof_points: ["Point"] },
+      { dealbreakers: ["None"] },
+      { followup_cadence: { first_nudge_days: 7 } },
+      { language: "en" },
+      { candidate: { full_name: "Jane" }, narrative: { headline: "extra" } },
     ]) {
       const res = await postJson(badPayload);
       assert.equal(res.status, 400, JSON.stringify(badPayload));

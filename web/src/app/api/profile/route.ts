@@ -66,12 +66,28 @@ const KNOWN_STRUCTURED_PROFILE_KEYS = [
   "candidate",
   "target_roles",
   "compensation",
-  "narrative",
-  "language",
-  "scan",
-  "proof_points",
-  "dealbreakers",
-  "followup_cadence",
+] as const;
+
+const CANDIDATE_STRING_FIELDS = [
+  "full_name",
+  "title",
+  "email",
+  "phone",
+  "location",
+  "linkedin",
+  "github",
+  "portfolio_url",
+  "twitter",
+  "wechat",
+  "photo",
+  "photo_style",
+] as const;
+
+const COMPENSATION_STRING_FIELDS = [
+  "currency",
+  "target_range",
+  "minimum",
+  "location_flexibility",
 ] as const;
 
 function validateStructuredField(key: string, value: unknown): { valid: boolean; error?: string } {
@@ -80,28 +96,41 @@ function validateStructuredField(key: string, value: unknown): { valid: boolean;
   }
 
   switch (key) {
-    case "candidate":
-    case "compensation":
-    case "narrative":
-    case "scan":
-    case "followup_cadence":
-    case "location":
+    case "candidate": {
       if (!isObj(value)) {
-        return { valid: false, error: `Invalid '${key}': expected a mapping/object` };
+        return { valid: false, error: `Invalid 'candidate': expected a mapping/object` };
+      }
+      for (const field of CANDIDATE_STRING_FIELDS) {
+        if (field in value && typeof value[field] !== "string") {
+          return { valid: false, error: `Invalid 'candidate.${field}': expected a string` };
+        }
       }
       return { valid: true };
-    case "target_roles":
-    case "proof_points":
-    case "dealbreakers":
+    }
+    case "compensation": {
+      if (!isObj(value)) {
+        return { valid: false, error: `Invalid 'compensation': expected a mapping/object` };
+      }
+      for (const field of COMPENSATION_STRING_FIELDS) {
+        if (field in value && typeof value[field] !== "string") {
+          return { valid: false, error: `Invalid 'compensation.${field}': expected a string` };
+        }
+      }
+      return { valid: true };
+    }
+    case "target_roles": {
       if (!isObj(value) && !Array.isArray(value)) {
-        return { valid: false, error: `Invalid '${key}': expected a list or mapping` };
+        return { valid: false, error: `Invalid 'target_roles': expected a list or mapping` };
+      }
+      if (Array.isArray(value)) {
+        if (value.some((role) => typeof role !== "string")) {
+          return { valid: false, error: `Invalid 'target_roles': expected an array of strings` };
+        }
+      } else if ("primary" in value && (!Array.isArray(value.primary) || value.primary.some((role) => typeof role !== "string"))) {
+        return { valid: false, error: `Invalid 'target_roles.primary': expected an array of strings` };
       }
       return { valid: true };
-    case "language":
-      if (typeof value !== "string" && !isObj(value)) {
-        return { valid: false, error: `Invalid 'language': expected a string or mapping` };
-      }
-      return { valid: true };
+    }
     default:
       return { valid: true };
   }
@@ -146,10 +175,14 @@ export async function POST(req: Request) {
 
   let proposed: Record<string, unknown> = {};
   const payloadObj = payload as Record<string, unknown>;
-  const hasStructuredProfileKey =
-    KNOWN_STRUCTURED_PROFILE_KEYS.some((k) => k in payloadObj) || isMapping(payloadObj.location);
+  const hasStructuredProfileKey = KNOWN_STRUCTURED_PROFILE_KEYS.some((k) => k in payloadObj);
 
   if (hasStructuredProfileKey) {
+    for (const key of Object.keys(payloadObj)) {
+      if (!(KNOWN_STRUCTURED_PROFILE_KEYS as readonly string[]).includes(key)) {
+        return Response.json({ error: `Unsupported profile key '${key}'` }, { status: 400 });
+      }
+    }
     for (const key of KNOWN_STRUCTURED_PROFILE_KEYS) {
       if (key in payloadObj) {
         const val = payloadObj[key];
@@ -159,13 +192,6 @@ export async function POST(req: Request) {
         }
         proposed[key] = val;
       }
-    }
-    if ("location" in payloadObj) {
-      const check = validateStructuredField("location", payloadObj.location);
-      if (!check.valid) {
-        return Response.json({ error: check.error }, { status: 400 });
-      }
-      proposed.location = payloadObj.location;
     }
   } else {
     const error = profilePatchError(payload);

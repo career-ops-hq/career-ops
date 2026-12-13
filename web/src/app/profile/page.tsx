@@ -20,11 +20,47 @@ import {
 import Link from "next/link";
 import { cn } from "@/lib/cn";
 
+function asText(value: unknown, fallback = ""): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return fallback;
+}
+
+type ProfileBaseline = {
+  fullName: string;
+  title: string;
+  email: string;
+  phone: string;
+  location: string;
+  linkedin: string;
+  github: string;
+  targetRoles: string[];
+  currency: string;
+  targetRange: string;
+  locationFlexibility: string;
+};
+
+const EMPTY_BASELINE: ProfileBaseline = {
+  fullName: "",
+  title: "",
+  email: "",
+  phone: "",
+  location: "",
+  linkedin: "",
+  github: "",
+  targetRoles: [],
+  currency: "USD",
+  targetRange: "",
+  locationFlexibility: "remote",
+};
+
 export default function ProfilePage() {
   const [loading, setLoading] = useState(true);
+  const [loadedOk, setLoadedOk] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [baseline, setBaseline] = useState<ProfileBaseline>(EMPTY_BASELINE);
 
   // Form State
   const [fullName, setFullName] = useState("");
@@ -46,6 +82,7 @@ export default function ProfilePage() {
 
   const fetchProfile = async () => {
     setLoading(true);
+    setLoadedOk(false);
     setError(null);
     try {
       const res = await fetch("/api/profile");
@@ -54,29 +91,47 @@ export default function ProfilePage() {
         setError(data.error || "Failed to load profile");
         return;
       }
+      let loaded: ProfileBaseline = { ...EMPTY_BASELINE, targetRoles: [] };
       if (data.exists && data.profile) {
         const p = data.profile;
         const c = p.candidate || {};
-        setFullName(c.full_name || "");
-        setTitle(c.title || "");
-        setEmail(c.email || "");
-        setPhone(c.phone || "");
-        setLocation(c.location || "");
-        setLinkedin(c.linkedin || "");
-        setGithub(c.github || "");
-
-        const roles = Array.isArray(p.target_roles?.primary)
+        const rawRoles = Array.isArray(p.target_roles?.primary)
           ? p.target_roles.primary
           : Array.isArray(p.target_roles)
             ? p.target_roles
             : [];
-        setTargetRoles(roles);
-
+        const roles = rawRoles
+          .map((r: unknown) => asText(r).trim())
+          .filter((r: string) => r.length > 0);
         const comp = p.compensation || {};
-        setCurrency(comp.currency || "USD");
-        setTargetRange(comp.target_range || "");
-        setLocationFlexibility(comp.location_flexibility || "remote");
+
+        loaded = {
+          fullName: asText(c.full_name),
+          title: asText(c.title),
+          email: asText(c.email),
+          phone: asText(c.phone),
+          location: asText(c.location),
+          linkedin: asText(c.linkedin),
+          github: asText(c.github),
+          targetRoles: roles,
+          currency: asText(comp.currency, "USD"),
+          targetRange: asText(comp.target_range),
+          locationFlexibility: asText(comp.location_flexibility, "remote"),
+        };
       }
+      setFullName(loaded.fullName);
+      setTitle(loaded.title);
+      setEmail(loaded.email);
+      setPhone(loaded.phone);
+      setLocation(loaded.location);
+      setLinkedin(loaded.linkedin);
+      setGithub(loaded.github);
+      setTargetRoles(loaded.targetRoles);
+      setCurrency(loaded.currency);
+      setTargetRange(loaded.targetRange);
+      setLocationFlexibility(loaded.locationFlexibility);
+      setBaseline(loaded);
+      setLoadedOk(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load profile");
     } finally {
@@ -102,33 +157,58 @@ export default function ProfilePage() {
   };
 
   const handleSave = async () => {
+    if (!loadedOk) return;
     setSaving(true);
     setError(null);
     setSaved(false);
 
-    // Send only the edited keys per section so patchProfileText updates those
-    // exact lines and preserves comments and untouched sibling keys.
-    const payload = {
-      candidate: {
-        full_name: fullName.trim(),
-        title: title.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        location: location.trim(),
-        linkedin: linkedin.trim(),
-        github: github.trim(),
-      },
-      target_roles: {
-        primary: targetRoles,
-      },
-      compensation: {
-        currency: currency.trim(),
-        target_range: targetRange.trim(),
-        location_flexibility: locationFlexibility,
-      },
-    };
-
     try {
+      const current: ProfileBaseline = {
+        fullName: asText(fullName).trim(),
+        title: asText(title).trim(),
+        email: asText(email).trim(),
+        phone: asText(phone).trim(),
+        location: asText(location).trim(),
+        linkedin: asText(linkedin).trim(),
+        github: asText(github).trim(),
+        targetRoles: [...targetRoles],
+        currency: asText(currency).trim(),
+        targetRange: asText(targetRange).trim(),
+        locationFlexibility: asText(locationFlexibility),
+      };
+
+      const candidatePatch: Record<string, string> = {};
+      if (current.fullName !== baseline.fullName.trim()) candidatePatch.full_name = current.fullName;
+      if (current.title !== baseline.title.trim()) candidatePatch.title = current.title;
+      if (current.email !== baseline.email.trim()) candidatePatch.email = current.email;
+      if (current.phone !== baseline.phone.trim()) candidatePatch.phone = current.phone;
+      if (current.location !== baseline.location.trim()) candidatePatch.location = current.location;
+      if (current.linkedin !== baseline.linkedin.trim()) candidatePatch.linkedin = current.linkedin;
+      if (current.github !== baseline.github.trim()) candidatePatch.github = current.github;
+
+      const rolesChanged =
+        current.targetRoles.length !== baseline.targetRoles.length ||
+        current.targetRoles.some((r, idx) => r !== baseline.targetRoles[idx]);
+
+      const compensationPatch: Record<string, string> = {};
+      if (current.currency !== baseline.currency.trim()) compensationPatch.currency = current.currency;
+      if (current.targetRange !== baseline.targetRange.trim()) compensationPatch.target_range = current.targetRange;
+      if (current.locationFlexibility !== baseline.locationFlexibility) {
+        compensationPatch.location_flexibility = current.locationFlexibility;
+      }
+
+      // Send only fields edited since load so concurrent edits in other views are preserved.
+      const payload: Record<string, unknown> = {};
+      if (Object.keys(candidatePatch).length > 0) payload.candidate = candidatePatch;
+      if (rolesChanged) payload.target_roles = { primary: current.targetRoles };
+      if (Object.keys(compensationPatch).length > 0) payload.compensation = compensationPatch;
+
+      if (Object.keys(payload).length === 0) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 3000);
+        return;
+      }
+
       const res = await fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -136,6 +216,7 @@ export default function ProfilePage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save profile");
+      setBaseline(current);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (e) {
@@ -175,7 +256,7 @@ export default function ProfilePage() {
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving || loading}
+            disabled={saving || loading || !loadedOk}
             className={cn(
               "inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-sm transition",
               saved
@@ -223,8 +304,9 @@ export default function ProfilePage() {
 
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-medium text-muted">Full Name</label>
+                  <label htmlFor="profile-full-name" className="text-xs font-medium text-muted">Full Name</label>
                   <input
+                    id="profile-full-name"
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
@@ -234,8 +316,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">Professional Headline</label>
+                  <label htmlFor="profile-title" className="text-xs font-medium text-muted">Professional Headline</label>
                   <input
+                    id="profile-title"
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
@@ -245,10 +328,11 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">Email Address</label>
+                  <label htmlFor="profile-email" className="text-xs font-medium text-muted">Email Address</label>
                   <div className="relative mt-1">
                     <Mail className="absolute left-3 top-2.5 size-4 text-faint" />
                     <input
+                      id="profile-email"
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -259,10 +343,11 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">Phone Number</label>
+                  <label htmlFor="profile-phone" className="text-xs font-medium text-muted">Phone Number</label>
                   <div className="relative mt-1">
                     <Phone className="absolute left-3 top-2.5 size-4 text-faint" />
                     <input
+                      id="profile-phone"
                       type="text"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
@@ -273,10 +358,11 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">Location / Base</label>
+                  <label htmlFor="profile-location" className="text-xs font-medium text-muted">Location / Base</label>
                   <div className="relative mt-1">
                     <MapPin className="absolute left-3 top-2.5 size-4 text-faint" />
                     <input
+                      id="profile-location"
                       type="text"
                       value={location}
                       onChange={(e) => setLocation(e.target.value)}
@@ -287,8 +373,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">LinkedIn Profile</label>
+                  <label htmlFor="profile-linkedin" className="text-xs font-medium text-muted">LinkedIn Profile</label>
                   <input
+                    id="profile-linkedin"
                     type="text"
                     value={linkedin}
                     onChange={(e) => setLinkedin(e.target.value)}
@@ -298,8 +385,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="text-xs font-medium text-muted">GitHub Username / URL</label>
+                  <label htmlFor="profile-github" className="text-xs font-medium text-muted">GitHub Username / URL</label>
                   <input
+                    id="profile-github"
                     type="text"
                     value={github}
                     onChange={(e) => setGithub(e.target.value)}
@@ -371,8 +459,9 @@ export default function ProfilePage() {
 
               <div className="mt-4 grid gap-4 sm:grid-cols-3">
                 <div>
-                  <label className="text-xs font-medium text-muted">Currency</label>
+                  <label htmlFor="profile-currency" className="text-xs font-medium text-muted">Currency</label>
                   <input
+                    id="profile-currency"
                     type="text"
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value)}
@@ -382,8 +471,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">Target Comp Range</label>
+                  <label htmlFor="profile-target-range" className="text-xs font-medium text-muted">Target Comp Range</label>
                   <input
+                    id="profile-target-range"
                     type="text"
                     value={targetRange}
                     onChange={(e) => setTargetRange(e.target.value)}
@@ -393,8 +483,9 @@ export default function ProfilePage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-muted">Location Flexibility</label>
+                  <label htmlFor="profile-location-flexibility" className="text-xs font-medium text-muted">Location Flexibility</label>
                   <select
+                    id="profile-location-flexibility"
                     value={locationFlexibility}
                     onChange={(e) => setLocationFlexibility(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground focus:border-brand focus:outline-none"
