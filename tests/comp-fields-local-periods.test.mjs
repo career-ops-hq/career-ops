@@ -1,0 +1,59 @@
+// parseCompText reads the pay period a posting states in its own language:
+// "R$ 8.000 - R$ 10.000 por mês" is a monthly band, not R$8,000 a year.
+// advertised_comp is copied verbatim from the JD, so the words arrive in
+// Portuguese, Spanish, German or French.
+// Run: node --test tests/comp-fields-local-periods.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText, compFromReport } from '../lib/comp-fields.mjs';
+
+const range = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.period];
+};
+
+test('a monthly band in another language is annualised', () => {
+  assert.deepEqual(range('R$ 8.000 - R$ 10.000 por mês'), [96000, 120000, 'BRL', 'year']);
+  assert.deepEqual(range('R$ 8.000 - R$ 10.000 /mês'), [96000, 120000, 'BRL', 'year']);
+  assert.deepEqual(range('3.000 - 3.500 € al mes'), [36000, 42000, 'EUR', 'year']);
+  assert.deepEqual(range('3.000 - 3.500 € brutos mensuales'), [36000, 42000, 'EUR', 'year']);
+  assert.deepEqual(range('4.000 - 5.000 € pro Monat'), [48000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('4.000 - 5.000 € brutto monatlich'), [48000, 60000, 'EUR', 'year']);
+});
+
+test('weekly and hourly words in another language set the period too', () => {
+  assert.deepEqual(range('1.000 - 1.200 € por semana'), [52000, 62400, 'EUR', 'year']);
+  const hourly = parseCompText('€25 - €30 pro Stunde');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodInferred], [25, 30, 'hour', false]);
+});
+
+test('an annual word in another language keeps the figure as it is', () => {
+  assert.deepEqual(range('45.000 - 55.000 € al año'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('45.000 - 55.000 € brutto jährlich'), [45000, 55000, 'EUR', 'year']);
+});
+
+test('an English period word still wins over a later local one', () => {
+  assert.deepEqual(range('$120,000 - $150,000 per year, pagos mensalmente'), [120000, 150000, 'USD', 'year']);
+});
+
+test('working hours per week are not the pay period', () => {
+  // "35h/Woche" is the contract's hours; the figure is not paid weekly.
+  assert.deepEqual(range('bis zu 3.200 € (35h/Woche)'), [3200, 3200, 'EUR', 'year']);
+  assert.deepEqual(range('3.500 € brutto, 38,5h pro Woche'), [3500, 3500, 'EUR', 'year']);
+  assert.deepEqual(range('3.500 € brutto pro Monat, 38,5h pro Woche'), [42000, 42000, 'EUR', 'year']);
+});
+
+test('a "p/h" rate keeps the whole figure', () => {
+  assert.deepEqual(range('$27 - $30p/h'), [27, 30, 'USD', 'hour']);
+  assert.deepEqual(range('Salary: £9.97p/h'), [9.97, 9.97, 'GBP', 'hour']);
+  assert.deepEqual(range('£10 p/h'), [10, 10, 'GBP', 'hour']);
+});
+
+test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
+  const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
+  const r = compFromReport(md);
+  assert.equal(r.status, 'parsed');
+  assert.deepEqual([r.fields.comp_min, r.fields.comp_max, r.fields.comp_currency, r.fields.comp_period], [96000, 120000, 'BRL', 'year']);
+});
