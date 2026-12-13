@@ -6,9 +6,9 @@
  * Stdin is one JSON object:
  * { markdown, num, today, company, role, score, via, url, notes, reportFile }
  *
- * The web app validates the report, reserves the number, and merges.
- * This script does neither. It writes under the process cwd, which the
- * caller sets to the data root.
+ * The web app reserves the number and merges. This script validates/captures
+ * the full JD archive before writing report/TSV under the process cwd, which
+ * the caller sets to the data root. It never reserves or merges.
  *
  * Success prints {"ok":true} and exits 0. Failure prints on stderr and
  * exits 1. A failed write removes only files this call created.
@@ -16,8 +16,10 @@
 import fs from "node:fs";
 import { tryAcquireDirLockSync, releaseOrWarn } from "./lib/dir-lock.mjs";
 import path from "node:path";
+import { getCareerOpsRoot } from "./path-resolver.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { isPostingUrl, trackerTsvLine } from "./lib/tracker-addition.mjs";
+import { isEvaluationArtifactOwner, prepareEvaluationArchive, validateEvaluationArchive, archiveSourceCapabilities } from "./lib/evaluation-archive.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
 const NUM_RE = /^\d{3,}$/;
@@ -42,7 +44,7 @@ function textProblem(name, value) {
  * @param {Pick<typeof fs, "mkdirSync"|"mkdtempSync"|"openSync"|"closeSync"|"fstatSync"|"lstatSync"|"writeFileSync"|"linkSync"|"unlinkSync"|"rmSync">} [fsImpl]
  * @returns {{ok: true} | {ok: false, error: string}}
  */
-export function writeEvaluationArtifacts(root, payload, fsImpl = fs) {
+export function validateEvaluationArtifactPayload(root, payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return fail("expected one JSON object");
   }
@@ -91,11 +93,31 @@ export function writeEvaluationArtifacts(root, payload, fsImpl = fs) {
   }
 
   const tsv = trackerTsvLine({ num, today, company, role, score, reportFile, notes, via, url });
+  return { ok: true, reportPath, tsvPath, reportsDir, additionsDir, markdown, tsv };
+}
+
+/** Direct callers cannot bypass archive enforcement by skipping the CLI. */
+export function writeEvaluationArtifacts(root, payload, fsImpl = fs, { sourceAdapterLoader } = {}) {
+  const plan = validateEvaluationArtifactPayload(root, payload);
+  if (!plan.ok) return plan;
+  const archived = validateEvaluationArchive(root, payload, { sourceAdapterLoader });
+  if (!archived.ok) return archived;
+  const { reportPath, tsvPath, reportsDir, additionsDir, markdown, tsv } = plan;
   const attempted = [];
   let lock;
   try {
-    fsImpl.mkdirSync(reportsDir, { recursive: true });
-    fsImpl.mkdirSync(additionsDir, { recursive: true });
+    let dataRootUid;
+    for (const dir of [root, reportsDir, path.join(root, 'batch'), additionsDir]) {
+      if (fs.existsSync(dir)) {
+        const st = fs.lstatSync(dir);
+        if (dir === root) dataRootUid = st.uid;
+        if (!st.isDirectory() || st.isSymbolicLink() || !isEvaluationArtifactOwner(st, dataRootUid)) {
+          throw new Error('artifact directory is not a contained own-user directory');
+        }
+      }
+    }
+    fsImpl.mkdirSync(reportsDir, { recursive: true, mode: 0o700 });
+    fsImpl.mkdirSync(additionsDir, { recursive: true, mode: 0o700 });
     lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000, createParent: true });
     if (!lock) throw new Error(`report is busy: ${reportPath}; retry the save`);
     writeNew(fsImpl, reportPath, markdown, attempted);
@@ -121,7 +143,7 @@ function writeNew(fsImpl, filePath, content, attempted) {
   const stagedPath = path.join(staging, path.basename(filePath));
   let retained = false;
   try {
-    const fd = fsImpl.openSync(stagedPath, "wx");
+    const fd = fsImpl.openSync(stagedPath, "wx", 0o600);
     let identity;
     try {
       fsImpl.writeFileSync(fd, content, "utf8");
@@ -145,6 +167,15 @@ function removeStaging(fsImpl, staging) {
   } catch (err) {
     console.error(`Warning: evaluation staging cleanup failed at ${staging}: ${err.message}`);
   }
+}
+
+/** Reserved-number orchestration: capture/check before report, TSV or merge. */
+export async function persistEvaluationArtifacts(root, payload, { captureFn, fsImpl = fs, sourceAdapterLoader } = {}) {
+  const valid = validateEvaluationArtifactPayload(root, payload);
+  if (!valid.ok) return valid;
+  const prepared = await prepareEvaluationArchive(root, payload, { captureFn, sourceAdapterLoader });
+  if (!prepared.ok) return prepared;
+  return writeEvaluationArtifacts(root, { ...payload, markdown: prepared.markdown }, fsImpl, { sourceAdapterLoader });
 }
 
 function cleanupNew(fsImpl, attempted) {
@@ -175,6 +206,7 @@ function readStdin() {
 
 const USAGE_LINES = [
   "Usage: node persist-evaluation-report.mjs < payload.json",
+  "       node persist-evaluation-report.mjs --capabilities (read-only JSON)",
   "",
   "Read one JSON object on stdin and write the evaluation report plus a",
   "headed tracker-addition TSV under the process cwd (the data root).",
@@ -187,6 +219,10 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--help") || args.includes("-h")) {
     process.stdout.write(`${USAGE_LINES.join("\n")}\n`);
+    return;
+  }
+  if (args.length === 1 && args[0] === "--capabilities") {
+    process.stdout.write(`${JSON.stringify(archiveSourceCapabilities())}\n`);
     return;
   }
   if (args.length > 0) {
@@ -202,7 +238,10 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const result = writeEvaluationArtifacts(process.cwd(), payload);
+  const result = await persistEvaluationArtifacts(
+    process.env.CAREER_OPS_ROOT?.trim() || process.env.CAREER_OPS_DATA_DIR?.trim() ? getCareerOpsRoot() : process.cwd(),
+    payload,
+  );
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
     process.exitCode = 1;
