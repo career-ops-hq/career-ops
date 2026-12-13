@@ -66,3 +66,20 @@ test('an exact: country in always_allow does not expand to US states', () => {
   assert.equal(accepts('San Francisco, CA', '', 'Engineer'), false);
   assert.equal(accepts('Remote, India', '', 'Engineer'), false);
 });
+
+test('exact: does not widen through metro expansion', () => {
+  const accepts = buildLocationFilter({ allow: ['exact:Austin, TX'], remote_title_fallback: false });
+  assert.equal(accepts('Austin, TX', '', 'Engineer'), true);
+  assert.equal(accepts('Round Rock, TX', '', 'Engineer'), false);
+  // A plain keyword keeps its metro expansion.
+  const plain = buildLocationFilter({ allow: ['Austin, TX'], remote_title_fallback: false });
+  assert.equal(plain('Round Rock, TX', '', 'Engineer'), true);
+});
+
+test('a dotted exact: country alias still counts as the home country', () => {
+  for (const entry of ['exact:U.S.', 'exact:U.S.A.', 'exact:United States.']) {
+    const accepts = buildLocationFilter({ allow: ['Remote', entry] });
+    assert.equal(accepts('Remote (Hong Kong)', '', 'Engineer'), false, entry);
+    assert.equal(accepts('Remote', '', 'Engineer'), true, entry);
+  }
+});
