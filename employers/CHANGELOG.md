@@ -313,3 +313,6 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-13 `2026-12-13-santifer.13` (3 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-12-13 `2026-12-13-santifer.14` (1 board, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-12-13 `2026-12-13-santifer.20` (65 boards, source `web-index:commoncrawl@2026-12-08`): Sites from the Common Crawl URL index, CC-MAIN-2025-05 to CC-MAIN-2026-30 (Common Crawl terms of use)
+- 2026-12-13 `2026-12-13-santifer.40` (101 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-13 `2026-12-13-santifer.41` (612 boards, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-13 `2026-12-13-santifer.53` (31 boards, source `web-index:wayback@2026-11-12`): Found by the project's discoverer in a public web index

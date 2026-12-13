@@ -580,6 +580,31 @@ const hintWithoutDcCity = (hint, display) => (typeof display === 'string' && DC_
   ? hint.replace(LEADING_WASHINGTON_RE, 'district of columbia')
   : hint);
 
+// `exact:` matches the WHOLE location string, not a word inside it. A plain
+// keyword cannot tell a bare country apart from a city in that country:
+// `allow: ["United States"]` admits "United States" and also
+// "San Francisco, CA, United States", so a config that wants remote and home
+// metro roles only has no way to accept an employer that writes just the
+// country. `allow: ["exact:United States"]` accepts the bare country and
+// nothing more. Case, surrounding whitespace and trailing punctuation are
+// ignored. Only the posting's own location is compared: the URL hint is a
+// fragment of a path, so it is never an exact location.
+const EXACT_LOCATION_PREFIX = /^exact:\s*(.*)$/i;
+const exactLocationValue = (s) => foldLocationWhitespace(s).toLowerCase().trim().replace(/[\s.,;:!-]+$/u, '');
+
+function compileExactLocation(value) {
+  const target = exactLocationValue(value);
+  // A bare `exact:` names nothing. Matching '' would admit every posting whose
+  // location trims to nothing, so it matches nothing instead.
+  if (!target) return () => false;
+  const matcher = (_lower, original) => typeof original === 'string' && exactLocationValue(original) === target;
+  // Metro expansion hands a matcher the metro's name ("Austin, TX") in place of
+  // the posting's location ("Round Rock, TX"). That is a widening, so it skips
+  // exact matchers: see the `isExact` filter where matchesMetro is called.
+  matcher.isExact = true;
+  return matcher;
+}
+
 function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
   // An entry written as two uppercase letters ("IN", "DE") is an ISO country
   // code. Lowercased like every other keyword it would match the plain word
@@ -594,6 +619,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
     .filter(k => typeof k === 'string' && k.trim())
     .map((entry) => {
       const trimmed = foldLocationWhitespace(entry).trim();
+      const exact = EXACT_LOCATION_PREFIX.exec(trimmed);
+      if (exact) return compileExactLocation(exact[1]);
       if (DC_ENTRY_RE.test(trimmed)) return (lower) => DC_LOCATION_RE.test(lower);
       if (stateNameSkipsDc && trimmed.toLowerCase() === 'washington') {
         const state = compileLocationKeyword('washington');
@@ -815,7 +842,19 @@ export function buildLocationFilter(locationFilter) {
   // only other places ("Remote (Hong Kong)" for a US list). With no home
   // country to read, matching is unchanged.
   const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(allowKeywords[i])));
-  const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes([...alwaysAllowKeywords, ...allowKeywords], US_STATE_NAMES) : new Set();
+  // `exact:United States` still names the home country, so read through the
+  // prefix here. usExpansion above does not: adding the state matchers would
+  // admit the "City, ST" locations `exact:` is there to leave out.
+  // Both spellings are read: trimming trailing punctuation turns "U.S." into
+  // "u.s", which the country vocabulary does not know, while "United States."
+  // needs the trim to be recognized.
+  const homeKeywords = [...alwaysAllowKeywords, ...allowKeywords].flatMap((k) => {
+    const exact = EXACT_LOCATION_PREFIX.exec(k);
+    if (!exact) return [k];
+    const value = foldLocationWhitespace(exact[1]).trim().toLowerCase();
+    return [...new Set([value, exactLocationValue(value)])].filter(Boolean);
+  });
+  const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
@@ -860,7 +899,7 @@ export function buildLocationFilter(locationFilter) {
     if (allow.length === 0) return true;
     const allowHits = allow.filter(matches);
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
-    if (matchesMetro(original, [...alwaysAllow, ...allow])) return true;
+    if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
