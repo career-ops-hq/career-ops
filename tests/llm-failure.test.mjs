@@ -55,6 +55,19 @@ test('classifies each failure kind', () => {
   }
 });
 
+test('a privacy-guard refusal is permanent even when its message looks like a network error', async () => {
+  // Shaped like lib/privacy-guard.mjs PrivacyGuardError: the detail names the
+  // protected keys that matched, and a key may be called anything.
+  const refusal = Object.assign(
+    new Error('Privacy guard blocked an outbound LLM request: it contains a configured protected value. Found: configured protected value (protected.ECONNRESET). Nothing was sent.'),
+    { name: 'PrivacyGuardError', code: 'PRIVACY_GUARD_BLOCKED' },
+  );
+  assert.equal(classifyLlmFailure(refusal).kind, 'permanent');
+  let calls = 0;
+  await assert.rejects(withLlmRetry(async () => { calls++; throw refusal; }, { sleep: async () => {} }), { code: 'PRIVACY_GUARD_BLOCKED' });
+  assert.equal(calls, 1, 'never retried');
+});
+
 test('reads the server retry hint from RetryInfo and Retry-After', () => {
   assert.equal(classifyLlmFailure(PER_MINUTE_429).retryAfterMs, 37_000);
   const withHeader = Object.assign(new Error('slow down'), { status: 429, headers: new Headers({ 'retry-after': '12' }) });
