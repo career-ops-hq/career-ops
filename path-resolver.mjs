@@ -423,7 +423,7 @@ export function contactsPath(rootDir) {
  * lane's own choice, so it reports no stray follow-up log.
  *
  * @param {string} rootDir The career-ops data root directory
- * @returns {{stray: string, resolved: string}[]} Absolute paths
+ * @returns {{name: string, stray: string, resolved: string}[]} Absolute paths
  */
 export function strayLedgers(rootDir) {
   const ledgers = [['contacts.tsv', contactsPath(rootDir)]];
@@ -431,7 +431,7 @@ export function strayLedgers(rootDir) {
   return ledgers.flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
     .map((candidate) => resolve(candidate))
     .filter((candidate) => candidate !== resolved && existsSync(candidate))
-    .map((stray) => ({ stray, resolved })));
+    .map((stray) => ({ name, stray, resolved })));
 }
 
 /**

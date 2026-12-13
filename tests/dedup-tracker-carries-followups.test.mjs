@@ -35,7 +35,7 @@ function run(followupLines, contactLines = []) {
     if (contactLines.length) writeFileSync(join(dir, 'contacts.tsv'), contactLines.join('\n') + '\n');
     const r = spawnSync(process.execPath, [DEDUP], {
       encoding: 'utf-8',
-      env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
+      env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
     });
     assert.strictEqual(r.status, 0, `dedup-tracker exited ${r.status}: ${r.stderr}`);
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l));

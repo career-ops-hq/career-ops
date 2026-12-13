@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, NODE } from './helpers.mjs';
@@ -53,8 +53,8 @@ test('a moved tracker reports the data/ ledgers it no longer reads', () => {
   try {
     const found = withLanes({ CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') }, () => strayLedgers(root));
     assert.deepEqual(found, [
-      { stray: join(root, 'data', 'contacts.tsv'), resolved: join(root, 'elsewhere', 'contacts.tsv') },
-      { stray: join(root, 'data', 'follow-ups.md'), resolved: join(root, 'elsewhere', 'follow-ups.md') },
+      { name: 'contacts.tsv', stray: join(root, 'data', 'contacts.tsv'), resolved: join(root, 'elsewhere', 'contacts.tsv') },
+      { name: 'follow-ups.md', stray: join(root, 'data', 'follow-ups.md'), resolved: join(root, 'elsewhere', 'follow-ups.md') },
     ]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -71,7 +71,7 @@ test('a legacy root-level follow-up log is reported', () => {
   try {
     writeFileSync(join(root, 'follow-ups.md'), '- next #1 2026-10-20 (set 2026-10-13)\n');
     assert.deepEqual(withLanes({}, () => strayLedgers(root)),
-      [{ stray: join(root, 'follow-ups.md'), resolved: join(root, 'data', 'follow-ups.md') }]);
+      [{ name: 'follow-ups.md', stray: join(root, 'follow-ups.md'), resolved: join(root, 'data', 'follow-ups.md') }]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -102,5 +102,43 @@ test('doctor --json and verify-pipeline warn about each stray ledger', () => {
       assert.ok(verify.stdout.includes(`${join(root, 'data', name)} is no longer read: this tracker's ledger is ${join(root, 'elsewhere', name)}`),
         `verify-pipeline did not warn about data/${name}: ${verify.stdout.slice(-1500)}`);
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('close-stale --confirm refuses while a stray follow-up log may hold a pin', () => {
+  const root = movedTracker();
+  const tracker = join(root, 'elsewhere', 'applications.md');
+  writeFileSync(tracker, TRACKER.replace('| Evaluated |', '| Applied |').replace('2026-10-01', '2026-01-01'));
+  try {
+    const before = readFileSync(tracker, 'utf8');
+    const r = run('close-stale.mjs', ['--confirm', '--today', '2026-10-24'], root, { CAREER_OPS_TRACKER: tracker });
+    assert.equal(r.status, 2, `close-stale --confirm exited ${r.status}: ${r.stderr}`);
+    assert.ok(r.stderr.includes(`${join(root, 'data', 'follow-ups.md')} is no longer read`), r.stderr);
+    assert.equal(readFileSync(tracker, 'utf8'), before, 'the tracker was written');
+
+    const dry = run('close-stale.mjs', ['--today', '2026-10-24'], root, { CAREER_OPS_TRACKER: tracker });
+    assert.equal(dry.status, 0, `the dry run exited ${dry.status}: ${dry.stderr}`);
+    assert.ok(dry.stdout.includes(`${join(root, 'data', 'follow-ups.md')} is no longer read`), dry.stdout);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('dedup-tracker keeps a follow-up move pending while a stray log exists', () => {
+  const root = movedTracker();
+  const tracker = join(root, 'elsewhere', 'applications.md');
+  writeFileSync(tracker, ['# Applications Tracker', '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 7 | 2026-10-01 | Acme | Platform Engineer | 4.5/5 | Evaluated | ❌ | [40](reports/040-acme.md) |  |',
+    '| 9 | 2026-01-02 | Acme | Platform Engineer | 4.0/5 | Applied | ❌ | [40](reports/040-acme.md) |  |',
+    ''].join('\n'));
+  const resolvedLog = join(root, 'elsewhere', 'follow-ups.md');
+  writeFileSync(resolvedLog, '# Follow-ups\n');
+  try {
+    const r = run('dedup-tracker.mjs', [], root, { CAREER_OPS_TRACKER: tracker });
+    assert.equal(r.status, 0, `dedup-tracker exited ${r.status}: ${r.stderr}`);
+    assert.doesNotMatch(readFileSync(resolvedLog, 'utf8'), /moved #9/, 'the redirect went to the resolved log');
+    const pendingPath = join(root, 'elsewhere', '.dedup-pending-moves.json');
+    assert.ok(existsSync(pendingPath), `no pending moves kept: ${r.stderr}`);
+    assert.deepEqual(JSON.parse(readFileSync(pendingPath, 'utf8')).followups, [{ from: 9, to: 7 }]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
