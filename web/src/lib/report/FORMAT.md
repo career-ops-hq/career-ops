@@ -1,9 +1,9 @@
-# Bug-report body format — v1
+# Bug-report body format — v2
 
 The contract between the web's in-app bug reporter and any downstream tooling
 (the maintainer's triage Action pins to this document). Changes to section
 names, the fingerprint line, or field semantics require a version bump here
-(`v1` → `v2`) **and** an IPC heads-up to the maintainer — same discipline as
+(`v2` → `v3`) **and** an IPC heads-up to the maintainer — same discipline as
 the core↔web data contract.
 
 ## Identification
@@ -12,7 +12,7 @@ the core↔web data contract.
   **user** (preview-then-confirm; nothing is auto-filed).
 - Labels: `web-alpha, area:web`.
 - Title: `[web <channel>] <first 70 chars of the user's description>`.
-- The body's last line contains the literal marker `report-format: v1`.
+- The body's last line contains the literal marker `report-format: v2`.
 
 ## Body sections (stable order)
 
@@ -33,7 +33,10 @@ the core↔web data contract.
    - `- **Server:** node <version> · <platform>/<arch>`
 4. `## Recent errors` — fenced block, most recent last, max 20 entries,
    each `[error]|[onerror]|[rejection]|[api]`-prefixed and scrubbed. `[api]`
-   entries are `[api] <pathname> → <status>` (server-side failures).
+   entries are `[api] <METHOD> <pathname> → <status>` (server-side failures;
+   `<METHOD>` is upper-case, `GET` when the call named none, `?` when it is
+   not an HTTP token, and cut to its first 32 characters plus `…` when
+   longer). Pathname only: never a query string or a body.
 
 ## The fingerprint
 
@@ -49,6 +52,15 @@ Properties tooling may rely on: deterministic, stable across sessions and
 machines for the same underlying bug, extractable with
 `/\bco-web-[a-z0-9]+\b/`, and searchable via GitHub issue search (`in:body`).
 The reporter itself searches it on open to deflect duplicates at write time.
+
+## Version history
+
+- **v2** — `[api]` entries carry the HTTP method (`[api] POST /api/x → 422`;
+  v1 had `[api] /api/x → 422`). One route can fail for unrelated reasons per
+  method (#7409). The fingerprint input changes with it, so a report whose
+  newest entry is `[api]` gets a different fingerprint under v2 than the same
+  bug filed under v1; section names and the fingerprint line are unchanged.
+- **v1** — initial format.
 
 ## Privacy floor (invariant across versions)
 

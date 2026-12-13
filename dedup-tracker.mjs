@@ -12,15 +12,25 @@
  * Run: node career-ops/dedup-tracker.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  statSync,
+  openSync,
+  readSync,
+  unlinkSync,
+} from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
 import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
-  stripStatusDecoration, appendLedgerRows,
+  stripStatusDecoration, appendLedgerRows, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber, extractTrackerReportLinks, parseScore, normalizeTextKey } from './tracker-parse.mjs';
@@ -30,6 +40,7 @@ const CAREER_OPS = getCareerOpsRoot();
 // Support both layouts: data/applications.md (boilerplate) and applications.md
 // (original). CAREER_OPS_TRACKER lets tests point the script at an isolated
 // fixture so the real user tracker is never touched.
+const RAW_APPS_FILE = rawTrackerPath(CAREER_OPS);
 const APPS_FILE = resolveTrackerPath(CAREER_OPS);
 // Report links resolve against the same root merge-tracker.mjs uses, so the
 // two tools read the same report for the same cell.
@@ -45,8 +56,85 @@ const USAGE = `Usage: node dedup-tracker.mjs [--dry-run]`;
 
 const cliArgs = process.argv.slice(2);
 
+const unexpectedPositionals = cliArgs.filter((a) => typeof a === 'string' && !a.startsWith('-'));
+if (unexpectedPositionals.length > 0) {
+  console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}. ${USAGE}`);
+  process.exit(1);
+}
+
 validateFlags(cliArgs, KNOWN_FLAGS, USAGE);
-const DRY_RUN = process.argv.includes('--dry-run');
+const DRY_RUN = cliArgs.includes('--dry-run');
+
+const MAX_TRACKER_BYTES = 32 * 1024 * 1024;
+const MAX_PENDING_BYTES = 16 * 1024 * 1024;
+
+function lstatOrNull(filePath) {
+  try {
+    return lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function statOrNull(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+// `followLink` is for the tracker: `main` supports data/applications.md linked
+// to a private repo, so a linked tracker is read through. Every other file this
+// script touches keeps the no-follow guard.
+function readRegularFileUtf8Bounded(filePath, maxBytes, label = 'file', { followLink = false } = {}) {
+  const lst = followLink ? statOrNull(filePath) : lstatOrNull(filePath);
+  if (!lst) {
+    throw new Error(`${label} not found: ${filePath}`);
+  }
+  if (!followLink && lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+  }
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  const flags = followLink ? fsConstants.O_RDONLY : fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      throw new Error(`Refusing symlink for ${label}: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Status advancement order (higher = more advanced in pipeline), keyed by
 // states.yml id. Only the ORDER lives here. Every spelling of a state (label,
@@ -407,9 +495,28 @@ function parseAppLine(line) {
 }
 
 // Read
-if (!existsSync(APPS_FILE)) {
+// A linked tracker is followed on read: `main` supports data/applications.md
+// pointing at a private repo, including through CAREER_OPS_TRACKER. Only a
+// tracker that is not a regular file at all is refused.
+const defaultDataTracker = join(CAREER_OPS, 'data', 'applications.md');
+const dataTrackerStat = !process.env.CAREER_OPS_TRACKER?.trim() ? statOrNull(defaultDataTracker) : null;
+if (dataTrackerStat && !dataTrackerStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (non-regular file): ${defaultDataTracker}`);
+  process.exit(1);
+}
+const rawAppsStat = statOrNull(RAW_APPS_FILE);
+if (rawAppsStat && !rawAppsStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (non-regular file): ${RAW_APPS_FILE}`);
+  process.exit(1);
+}
+const appsStat = statOrNull(APPS_FILE);
+if (!rawAppsStat && !appsStat) {
   console.log('No applications.md found. Nothing to dedup.');
   process.exit(0);
+}
+if (appsStat && !appsStat.isFile()) {
+  console.error(`Refusing unsafe tracker target (non-regular file): ${APPS_FILE}`);
+  process.exit(1);
 }
 
 let trackerTransaction = null;
@@ -425,10 +532,15 @@ const promotions = [];
 const removedInto = [];
 let preLiveNums = new Set();
 let liveNums = new Set();
+const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
+let pending = { contacts: [], followups: [] };
+let pendingValid = true;
 let COLMAP;
 if (!DRY_RUN) {
   try {
     trackerTransaction = await openTrackerTransaction(APPS_FILE);
+    trackerTransaction.read = () =>
+      readRegularFileUtf8Bounded(trackerTransaction.path, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
   } catch (err) {
     console.error(`Cannot acquire tracker lock: ${err.message}`);
     process.exit(1);
@@ -438,7 +550,13 @@ if (!DRY_RUN) {
   });
 }
 try {
-const content = trackerTransaction ? trackerTransaction.read() : readFileSync(APPS_FILE, 'utf-8');
+const rawAppCheck = statOrNull(RAW_APPS_FILE);
+if (rawAppCheck && !rawAppCheck.isFile()) {
+  throw new Error(`Refusing unsafe tracker target (non-regular file): ${RAW_APPS_FILE}`);
+}
+const content = trackerTransaction
+  ? trackerTransaction.read()
+  : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
 // Header-aware column map (tolerates an inserted Location column, etc.).
 COLMAP = resolveColumns(lines);
@@ -715,9 +833,35 @@ for (const idx of sortedRemoveIndices) {
 
 console.log(`\n📊 ${removed} duplicates removed`);
 
-if (!DRY_RUN && removed > 0) {
+if (!DRY_RUN) {
+  // Validate pending moves BEFORE committing tracker removals so an unreadable,
+  // symlinked, non-object, or oversized file never loses prior pending moves.
+  try {
+    if (lstatOrNull(pendingPath)) {
+      const saved = JSON.parse(readRegularFileUtf8Bounded(pendingPath, MAX_PENDING_BYTES, 'pending moves file'));
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+        throw new Error('pending moves JSON must be an object');
+      }
+      const clean = (list) => (Array.isArray(list) ? list : [])
+        .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
+      pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
+    }
+  } catch (err) {
+    pendingValid = false;
+    console.error(`⚠ pending follow-up moves could not be read (${pendingPath}): ${err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+if (!DRY_RUN && pendingValid && removed > 0) {
   const backupPath = `${APPS_FILE}.bak`;
-  copyFileSync(APPS_FILE, backupPath);
+  const bakStat = lstatOrNull(backupPath);
+  if (bakStat && (bakStat.isSymbolicLink() || !bakStat.isFile())) {
+    console.error(`Refusing unsafe backup target (symlink or non-regular file): ${backupPath}`);
+    process.exitCode = 1;
+    throw new Error(`Refusing unsafe backup target: ${backupPath}`);
+  }
+  backupFileAtomically(APPS_FILE);
   // Loaded only when a status moves, so a run that just drops duplicates keeps
   // the import closure it always had.
   if (promotions.length > 0) {
@@ -765,6 +909,8 @@ if (!DRY_RUN && removed > 0) {
     console.log(`✅ Written to ${APPS_FILE} (backup: ${backupPath})`);
     committed = true;
   }
+} else if (!pendingValid) {
+  console.error('Refusing to mutate tracker while pending follow-up moves file is unreadable.');
 } else if (DRY_RUN) {
   console.log('(dry-run — no changes written)');
 } else {
@@ -778,23 +924,12 @@ liveNums = new Set(entries.filter(e => !committed || !linesToRemove.has(e.lineId
 
 // After the tracker lock is released: both hooks re-read the row this run
 // wrote, and the follow-up seeder takes its own lock.
+if (pendingValid) {
 try {
   // The removed rows' follow-ups and contacts belong to the row that kept
   // their place. Left under the old number the kept row shows none, and the
   // Applied seeding below would start its cadence over. A move that fails is
   // kept in a small pending file beside the tracker so a later run completes it.
-  const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
-  let pending = { contacts: [], followups: [] };
-  try {
-    if (existsSync(pendingPath)) {
-      const saved = JSON.parse(readFileSync(pendingPath, 'utf-8'));
-      const clean = (list) => (Array.isArray(list) ? list : [])
-        .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
-      pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
-    }
-  } catch (err) {
-    console.error(`⚠ pending follow-up moves could not be read (${pendingPath}): ${err.message}`);
-  }
   const fresh = committed ? removedInto : [];
   if (!DRY_RUN && (fresh.length > 0 || pending.contacts.length > 0 || pending.followups.length > 0)) {
     // Drop stale pending moves whose source number has since been reused by a live application.
@@ -824,8 +959,12 @@ try {
       }
     }
     try {
-      if (left.contacts.length > 0 || left.followups.length > 0) writeFileSync(pendingPath, JSON.stringify(left));
-      else if (existsSync(pendingPath)) unlinkSync(pendingPath);
+      const pendingOutStat = lstatOrNull(pendingPath);
+      if (pendingOutStat && (pendingOutStat.isSymbolicLink() || !pendingOutStat.isFile())) {
+        throw new Error(`Refusing unsafe pending moves path (symlink or non-regular file): ${pendingPath}`);
+      }
+      if (left.contacts.length > 0 || left.followups.length > 0) writeFileAtomic(pendingPath, JSON.stringify(left));
+      else if (pendingOutStat) unlinkSync(pendingPath);
     } catch (err) {
       console.error(`⚠ pending follow-up moves could not be saved (${pendingPath}): ${err.message}`);
     }
@@ -840,6 +979,7 @@ try {
   }
 } finally {
   for (const release of releaseClaims) release();
+}
 }
 
 // Off unless a test asks. The counts are how many times the keys were built,
