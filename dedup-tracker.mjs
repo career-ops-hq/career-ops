@@ -251,10 +251,9 @@ function pairKey(a, b) {
 const protectedTitlePairs = new Set();
 
 // Row identity lives in lib/tracker-identity.mjs, shared with merge-tracker.mjs
-// and verify-pipeline.mjs. This tool deletes rows, so it compares at role
-// tolerance `exact` and reads any two different posting URLs as two openings.
-// The snapshot builds each row's company and posting keys once.
-const ids = createTrackerIdentity({ reportsRoot: REPORTS_ROOT }).snapshot();
+// and verify-pipeline.mjs. `ids` is the run's comparer, built once the column
+// map is known.
+let ids;
 let pairsCompared = 0;
 
 /**
@@ -392,6 +391,11 @@ for (let i = 0; i < lines.length; i++) {
 }
 
 console.log(`📊 ${entries.length} entries loaded`);
+
+// This tool deletes rows, so it compares at role tolerance `exact` and reads
+// any two different posting URLs as two openings. The snapshot builds each
+// row's company and posting keys once.
+ids = createTrackerIdentity({ reportsRoot: REPORTS_ROOT }).snapshot({ viaColumn: COLMAP.via != null });
 
 // Group rows into the buckets that get compared pairwise: a blind row (`?`,
 // #1596) by its Via channel, a named row by its company stem. ids.bucketKey()

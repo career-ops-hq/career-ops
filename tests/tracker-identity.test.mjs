@@ -44,7 +44,7 @@ test('merge reads a cross-board URL pair as unknown and matches on company and t
 
 test('dedup and verify read the same cross-board pair as two openings', () => {
   withIdentity((identity) => {
-    const ids = identity.snapshot();
+    const ids = identity.snapshot({ viaColumn: true });
     const indeed = row({ num: 1, url: 'https://www.indeed.com/viewjob?jk=a1b2c3d4e5f6a7b8' });
     const linkedin = row({ num: 2, url: 'https://www.linkedin.com/jobs/view/4001' });
     assert.equal(ids.distinctOpenings(indeed, linkedin), true);
@@ -54,7 +54,7 @@ test('dedup and verify read the same cross-board pair as two openings', () => {
 
 test('dedup compares titles exactly: a seniority word keeps two rows apart', () => {
   withIdentity((identity) => {
-    const ids = identity.snapshot();
+    const ids = identity.snapshot({ viaColumn: true });
     const a = row({ num: 1 });
     assert.equal(ids.sameOpening(a, row({ num: 2 })), 'title');
     assert.equal(ids.sameOpening(a, row({ num: 2, role: 'Senior Analytics Engineer' })), null);
@@ -65,12 +65,16 @@ test('dedup compares titles exactly: a seniority word keeps two rows apart', () 
 
 test('two blind rows are one employer only through one channel inside the re-post window', () => {
   withIdentity((identity) => {
-    const ids = identity.snapshot();
+    const ids = identity.snapshot({ viaColumn: true });
     const blind = (fields) => row({ company: '?', via: 'Hays', ...fields });
     assert.equal(ids.sameEmployer(blind({}), blind({ date: '2026-11-15' })), true);
     assert.equal(ids.sameEmployer(blind({}), blind({ via: 'Randstad' })), false);
     assert.equal(ids.sameEmployer(blind({}), blind({ date: '2027-03-01' })), false);
     assert.equal(ids.sameEmployer(blind({}), row({})), false);
+    // Two blank channels say nothing when the tracker has a Via column.
+    assert.equal(ids.sameEmployer(blind({ via: '' }), blind({ via: '', date: '2026-11-15' })), false);
+    const legacy = identity.snapshot({ viaColumn: false });
+    assert.equal(legacy.sameEmployer(blind({ via: '' }), blind({ via: '', date: '2026-11-15' })), true);
   });
 });
 

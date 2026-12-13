@@ -207,7 +207,8 @@ if (badStatuses === 0) ok('All statuses are canonical');
 // that name different postings. A missing ID or URL proves nothing. An
 // unreadable report reads as "no URL", so the pair still warns.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
-const identity = createTrackerIdentity({ reportsRoot: REPORTS_ROOT, unreadableReportIsUnknown: true }).snapshot();
+const identity = createTrackerIdentity({ reportsRoot: REPORTS_ROOT, unreadableReportIsUnknown: true })
+  .snapshot({ viaColumn: COLMAP.via != null });
 const DUPLICATE_HINT = "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct";
 const openingGroups = new Map();
 const roleBuckets = new Map();
@@ -224,9 +225,11 @@ for (const e of entries) {
 }
 for (const group of openingGroups.values()) {
   if (group.length < 2) continue;
-  const hasPossibleDuplicate = group.some((a, i) => group.slice(i + 1).some(b => !identity.distinctOpenings(a, b)));
-  if (hasPossibleDuplicate) {
-    warn(`Possible duplicates: ${group.map(e => `#${e.num}`).join(', ')} (${group[0].company} — ${group[0].role})`, DUPLICATE_HINT);
+  // Only rows in at least one unproven pair: a row whose req ID or URL sets it
+  // apart from every other row in the group is not a possible duplicate.
+  const flagged = group.filter((a) => group.some(b => b !== a && !identity.distinctOpenings(a, b)));
+  if (flagged.length > 0) {
+    warn(`Possible duplicates: ${flagged.map(e => `#${e.num}`).join(', ')} (${flagged[0].company} — ${flagged[0].role})`, DUPLICATE_HINT);
     dupes++;
   }
 }
@@ -582,15 +585,15 @@ for (const e of entries) {
   if (!company || isBlindRow(e)) continue;
   if (isNeverSubmitted(e.status)) continue;
   const key = identity.openingKey(e, 'folded');
-  if (!channelsByRole.has(key)) channelsByRole.set(key, { label: `${company} / ${String(e.role || '').trim()}`, channels: new Map() });
-  const { channels } = channelsByRole.get(key);
+  if (!channelsByRole.has(key)) channelsByRole.set(key, new Map());
+  const channels = channelsByRole.get(key);
   const norm = normalizeChannel(e.via);
-  if (!channels.has(norm)) channels.set(norm, { raw: String(e.via || '').trim() || '—', num: e.num });
+  if (!channels.has(norm)) channels.set(norm, { raw: String(e.via || '').trim() || '—', num: e.num, label: `${company} / ${String(e.role || '').trim()}` });
 }
-for (const { label, channels: vias } of channelsByRole.values()) {
+for (const vias of channelsByRole.values()) {
   if (vias.size > 1) {
     const list = [...vias.values()];
-    warn(`Cross-channel duplicate — ${label} reached via ${list.map(v => v.raw).join(' AND ')} (rows ${list.map(v => `#${v.num}`).join(', ')}) — double-submission risk, resolve by hand`,
+    warn(`Cross-channel duplicate — ${list.map(v => `#${v.num} ${v.label} via ${v.raw}`).join(' AND ')} — double-submission risk, resolve by hand`,
          "apply through one channel and mark the other row SKIP with node set-status.mjs <report#|company> SKIP (a SKIP row is not counted as a channel)");
     viaIssues++;
   }
