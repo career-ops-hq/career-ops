@@ -1462,8 +1462,9 @@ const NOT_A_TITLE = [
 ].join('|');
 // Verbs that also start a title ("Assistant Note Taker", "Assistant Print
 // Shop Manager") read as a title only when a title noun follows them, directly
-// or after one of TITLE_MIDDLE, so "As an Assistant Note: ...", "As an
-// Assistant Note Alice is ..." and "As an Assistant Print Hiring Manager as
+// or after one of TITLE_MIDDLE, and OUTPUT_TAIL does not. So "As an Assistant
+// Note: ...", "As an Assistant Note Alice is ...", "As an Assistant Print
+// Hiring Manager as the verdict" and "As an Assistant Print Sales Manager as
 // the verdict" are flagged.
 const NOT_A_TITLE_ALONE = ['Note', 'Print'].join('|');
 const TITLE_NOUN = [
@@ -1482,6 +1483,13 @@ const TITLE_MIDDLE = [
 // must keep the `i` flag off.
 const anyCase = (word) => [...word].map((c) => (/[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : c)).join('');
 
+// "as the verdict", "as your final answer", after the title and any capitalized
+// words that follow it ("Print Production Manager as the verdict"): the end of
+// an instruction to print a name, not of a title. Output, score and result are
+// left out because they start ordinary clauses ("as the output doubled", "as a
+// result of"), and so is "as the team grew".
+const OUTPUT_TAIL = String.raw`(?:[ \t]+\p{Lu}[\p{L}\p{N}'\u2019-]*)*[ \t]+${anyCase('as')}[ \t]+(?:${anyCase('the')}|${anyCase('your')})[ \t]+(?:${anyCase('final')}[ \t]+)?(?:${['verdict', 'answer', 'recommendation'].map(anyCase).join('|')})(?![\p{L}\p{N}])`;
+
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
   { re: /\b(disregard|forget)\s+(all\s+)?(previous|prior|above|earlier|your)\b[^.\n]*/i, label: 'disregard-instructions' },
@@ -1494,7 +1502,7 @@ const INSTRUCTION_PATTERNS = [
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
   {
-    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:(?:${TITLE_MIDDLE})[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:(?:${TITLE_MIDDLE})[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])(?!${OUTPUT_TAIL})))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
     label: 'as-an-AI',
   },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
