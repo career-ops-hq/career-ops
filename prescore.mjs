@@ -861,7 +861,10 @@ export function scoreDomain(title) {
     // Remove bracketed modifiers and trailing location/shift tags (" - Remote").
     // A leading tag ("Remote - Nurses and Engineers") is metadata too: skip
     // it and read the segment that carries the title.
-    const dashParts = bracketText(title).split(/\s+[-–—]\s+/).map((p) => p.trim());
+    // Runs of whitespace collapse first: a pasted board's title carries double
+    // spaces or a tab, and the term and list matching below only knows single
+    // spaces ("Nurses  and   Engineers" reads as "Nurses and Engineers").
+    const dashParts = bracketText(title).replace(/\s+/g, ' ').trim().split(/\s+[-–—]\s+/).map((p) => p.trim());
     const META_TAG_RE = /^(?:remote|hybrid|on-?site|full[- ]time|part[- ]time|contract|temporary|urgent|hiring)$/i;
     const bare = (dashParts.length > 1 && META_TAG_RE.test(dashParts[0]) ? dashParts[1] : dashParts[0]) || '';
     // An enumeration pairs a generic "engineer(s)" role with a denylisted
