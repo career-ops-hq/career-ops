@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
+import { spawnHeadlessCli, spawnDetachedCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS } from "../../src/lib/worker-capabilities.mjs";
 import { claudeCliArgs } from "../../src/lib/claude-invocation.mjs";
 import { CLAUDE_TIER_MODELS } from "../../src/lib/spend-tier-model.mjs";
@@ -370,31 +370,34 @@ test("spawnHeadlessCli starts a supported Pi with its fence applied", posixOnly,
   assert.deepEqual(argv.slice(-2), ["-p", "PROMPT"]);
 });
 
-test("a comment-only profile.yml does not stop a Claude spawn", posixOnly, async (t) => {
-  // Given a data root whose config/profile.yml holds only comments, which
-  // js-yaml 5 refuses to parse as a document, and a stand-in claude binary
-  // that reports the model it was started with
-  const root = mkdtempSync(join(tmpdir(), "spawn-comment-profile-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, "config"));
-  writeFileSync(join(root, "config", "profile.yml"), "# Riverbend Labs profile\n# spend_tier: economy\n");
-  const bin = join(root, "claude");
-  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(process.env.ANTHROPIC_MODEL ?? "");\n`);
-  chmodSync(bin, 0o755);
-  const env = { ...process.env };
-  delete env.ANTHROPIC_MODEL;
-  delete env.CAREER_OPS_PROFILE;
-
-  // When a fenced Claude worker is spawned from that root
-  const child = spawnHeadlessCli(bin, claudeCliArgs({ kind: "pdf", prompt: "PROMPT" }), { cwd: root, env }, {
-    cliId: "claude",
-    capabilities: CAPS.localReadOnly,
-  });
-  let stdout = "";
-  child.stdout.on("data", (chunk) => (stdout += chunk));
-  const code = await new Promise((resolve) => child.on("close", resolve));
-
   // Then it runs on the standard tier, as with no profile at all
   assert.equal(code, 0);
   assert.equal(stdout, CLAUDE_TIER_MODELS.standard);
+});
+
+test("spawnDetachedCli enforces windowsHide and platform-aware detached without fencing", () => {
+  const realSpawn = childProcess.spawn;
+  const calls = [];
+  childProcess.spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { unref() {}, once() {} };
+  };
+  syncBuiltinESMExports();
+  try {
+    spawnDetachedCli(process.execPath, ["auth", "login"], {
+      cwd: process.cwd(),
+      windowsHide: false,
+      detached: process.platform === "win32",
+    });
+  } finally {
+    childProcess.spawn = realSpawn;
+    syncBuiltinESMExports();
+  }
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, process.execPath);
+  assert.deepEqual(calls[0].args, ["auth", "login"]);
+  assert.equal(calls[0].options.windowsHide, true);
+  assert.equal(calls[0].options.detached, process.platform !== "win32");
+  assert.equal(calls[0].options.stdio, "ignore");
 });

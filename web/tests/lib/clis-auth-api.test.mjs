@@ -7,34 +7,50 @@ import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const { POST: postAuth } = await import("../../src/app/api/clis/auth/route.ts");
+const { GET: getAuth, POST: postAuth } = await import("../../src/app/api/clis/auth/route.ts");
 const { atomicWrite0600 } = await import("../../src/lib/clis-auth.ts");
+
+const ENV_KEYS = [
+  "CAREER_OPS_ROOT",
+  "CAREER_OPS_CODE_ROOT",
+  "PATH",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "OPENROUTER_API_KEY",
+];
 
 async function withTempRoot(fn) {
   const root = mkdtempSync(path.join(tmpdir(), "career-ops-auth-test-"));
-  const prevRoot = process.env.CAREER_OPS_ROOT;
-  const prevCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
-  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
-  const prevOpenai = process.env.OPENAI_API_KEY;
+  const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = CODE_ROOT;
   try {
     await fn(root);
   } finally {
-    if (prevRoot === undefined) delete process.env.CAREER_OPS_ROOT;
-    else process.env.CAREER_OPS_ROOT = prevRoot;
-    if (prevCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
-    else process.env.CAREER_OPS_CODE_ROOT = prevCodeRoot;
-    if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = prevAnthropic;
-    if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = prevOpenai;
+    for (const k of ENV_KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
     try {
       chmodSync(root, 0o755);
     } catch {
       /* ignore */
     }
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function createFakeCli(binDir, name, scriptBody) {
+  const jsPath = path.join(binDir, `fake-${name}.mjs`);
+  writeFileSync(jsPath, scriptBody);
+  if (process.platform === "win32") {
+    writeFileSync(path.join(binDir, `${name}.cmd`), `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`);
+    writeFileSync(path.join(binDir, `${name}.ps1`), `& "$basedir/fake-${name}.mjs" $args\r\n`);
+  } else {
+    const binPath = path.join(binDir, name);
+    writeFileSync(binPath, `#!${process.execPath}\n${scriptBody}`);
+    chmodSync(binPath, 0o755);
   }
 }
 
@@ -48,7 +64,32 @@ function postJson(payload) {
   );
 }
 
-test("save-key rejects malformed JSON, unsupported providers, and keys with CR/LF", async () => {
+test("GET /api/clis/auth reads env status safely without exposing secrets or starting CLIs", async () => {
+  await withTempRoot(async (root) => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    writeFileSync(
+      path.join(root, ".career-ops.env"),
+      '# comment\nOPENAI_API_KEY="sk-test-secret"\nEMPTY_KEY=\n',
+      { mode: 0o600 },
+    );
+
+    const res = await getAuth();
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.authenticated, true);
+    assert.equal(data.providers.openai, true);
+    assert.equal(data.providers.anthropic, false);
+    assert.equal(JSON.stringify(data).includes("sk-test-secret"), false);
+    assert.equal(Array.isArray(data.clis), true);
+  });
+});
+
+test("save-key rejects malformed JSON, prototype keys, unsupported providers, and keys with CR/LF", async () => {
   await withTempRoot(async () => {
     for (const bad of ["null", "[]", '"str"', "{bad"]) {
       assert.equal((await postJson(bad)).status, 400);
@@ -57,8 +98,10 @@ test("save-key rejects malformed JSON, unsupported providers, and keys with CR/L
     assert.equal(nl.status, 400);
     const cr = await postJson({ action: "save-key", provider: "openai", apiKey: "sk-open\rFAKE=1" });
     assert.equal(cr.status, 400);
-    const badProv = await postJson({ action: "save-key", provider: "unknown", apiKey: "sk-123" });
-    assert.equal(badProv.status, 400);
+    for (const badProv of ["unknown", "__proto__", "constructor", "toString"]) {
+      const res = await postJson({ action: "save-key", provider: badProv, apiKey: "sk-123" });
+      assert.equal(res.status, 400, badProv);
+    }
   });
 });
 
@@ -114,5 +157,65 @@ test("save-key keeps existing .career-ops.env intact on a failed write", async (
 
     assert.equal(readFileSync(envPath, "utf8"), original);
     assert.deepEqual(readdirSync(root), [".career-ops.env"]);
+  });
+});
+
+test("POST cliId launches claude auth login via spawnDetachedCli, handles Codex URL-only, rejects Gemini, and fails on spawn error", async () => {
+  await withTempRoot(async (root) => {
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    process.env.PATH = `${binDir}${path.delimiter}${process.env.PATH || ""}`;
+
+    const argvLog = path.join(root, "claude-argv.json");
+    createFakeCli(
+      binDir,
+      "claude",
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));\n`,
+    );
+    createFakeCli(binDir, "codex", "process.exit(0);\n");
+    createFakeCli(binDir, "gemini", "process.exit(0);\n");
+
+    const claudeRes = await postJson({ cliId: "claude" });
+    assert.equal(claudeRes.status, 200);
+    const claudeBody = await claudeRes.json();
+    assert.equal(claudeBody.ok, true);
+    assert.equal(claudeBody.loginUrl, "https://claude.ai/login");
+
+    // Wait briefly for child process to write argv log after spawn event.
+    for (let i = 0; i < 40; i++) {
+      try {
+        const recorded = JSON.parse(readFileSync(argvLog, "utf8"));
+        assert.deepEqual(recorded, ["auth", "login"]);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    assert.deepEqual(JSON.parse(readFileSync(argvLog, "utf8")), ["auth", "login"]);
+
+    const codexRes = await postJson({ cliId: "codex" });
+    assert.equal(codexRes.status, 200);
+    const codexBody = await codexRes.json();
+    assert.equal(codexBody.ok, true);
+    assert.equal(codexBody.loginUrl, "https://platform.openai.com/api-keys");
+
+    const geminiRes = await postJson({ cliId: "gemini" });
+    assert.equal(geminiRes.status, 400);
+    const geminiBody = await geminiRes.json();
+    assert.equal(geminiBody.ok, false);
+    assert.equal(geminiBody.unsupported, true);
+
+    // Replace claude with an unspawnable binary / unresolved shim to verify startup failure surfaces as 500.
+    if (process.platform === "win32") {
+      rmSync(path.join(binDir, "claude.ps1"));
+    } else {
+      const binPath = path.join(binDir, "claude");
+      writeFileSync(binPath, "#!/nonexistent-career-ops-interpreter\n");
+      chmodSync(binPath, 0o755);
+    }
+    const failRes = await postJson({ cliId: "claude" });
+    assert.equal(failRes.status, 500);
+    const failBody = await failRes.json();
+    assert.ok(failBody.error);
   });
 });

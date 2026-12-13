@@ -128,6 +128,26 @@ function spawnFenced(binPath, args, options, fencing, gemini) {
   return child;
 }
 
+/**
+ * Spawn a non-prompt CLI command (such as an interactive `auth login` flow)
+ * through the shared Windows-shim and console-hiding boundary without agent
+ * fencing or closing stdin prematurely.
+ *
+ * @param {string} binPath
+ * @param {string[]} args
+ * @param {import("node:child_process").SpawnOptions} [options]
+ */
+export function spawnDetachedCli(binPath, args, options = {}) {
+  const launch = prepareCliLaunch(binPath, args);
+  const detached = process.platform !== "win32";
+  return spawn(launch.command, launch.args, {
+    ...options,
+    stdio: options.stdio ?? "ignore",
+    windowsHide: true,
+    detached,
+  });
+}
+
 // A CLI can trap SIGTERM and keep writing after Stop. The routes only call
 // kill("SIGTERM"). Follow it with SIGKILL. The child is detached on POSIX,
 // so it leads its own group and the group goes too.
