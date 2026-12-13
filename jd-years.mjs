@@ -298,6 +298,9 @@ const escapeRegex = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // reads its guard from that one list: a word added there cannot be forgotten
 // here. "Preferably Exp. 3 years in sales." detached the figure while
 // "Preferred Exp." stayed whole, and the figure then read as required.
+// A figure straight after "Exp." now holds the sentence together whatever word
+// leads it, so "Preferred Work Exp. 5 years" keeps its cue; the word list below
+// is still what keeps a cue-led "Exp." whole when no figure follows it.
 const CONNECTIVE_WORDS = new Set(['a', 'is', 'are', 'but', 'and', 'or', 'of', 'to', 'have', 'better']);
 const EXP_GUARD = [...BARE_FIGURE_WORDS]
   .filter((word) => !CONNECTIVE_WORDS.has(word))
@@ -306,7 +309,7 @@ const EXP_GUARD = [...BARE_FIGURE_WORDS]
 const SENTENCE_SPLIT = new RegExp(
   String.raw`(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])(?<!\b[Yy]rs?[.](?=\s*\d))\s+(?=[A-Z("0-9])`
   + String.raw`|;\s+`
-  + String.raw`|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:${EXP_GUARD})\s+[Ee]xp[.])\s+(?=[A-Z("0-9])`
+  + String.raw`|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:${EXP_GUARD})\s+[Ee]xp[.])(?<!\b[Ee]xp[.](?=\s*\d))\s+(?=[A-Z("0-9])`
   + String.raw`|\s+[•·]\s+`
   + String.raw`|(?<=[。！？；])`,
 );
@@ -315,7 +318,8 @@ const SENTENCE_SPLIT = new RegExp(
  * Sentence split that leaves abbreviations ("B.S.", "e.g.", "U.S.") whole:
  * a leading "Exp." abbreviation stays ("Exp. 3-5 years"), a trailing one ends
  * the sentence before a capital ("3 years of exp. Acme was founded"),
- * unless a cue or label word leads it ("Preferred Exp. 3 years" stays one).
+ * unless a cue or label word leads it ("Preferred Exp. 3 years" stays one) or a
+ * figure follows it ("Preferred Work Exp. 5 years" stays one).
  * a break needs two word characters before the stop. A Chinese full stop
  * (。！？；) always ends a sentence.
  * @param {string} line

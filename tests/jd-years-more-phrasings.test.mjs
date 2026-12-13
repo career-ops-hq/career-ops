@@ -104,6 +104,19 @@ test('"Yr." and "Yrs." before a figure keep the sentence whole', () => {
   assert.equal(r.mentions[0].quote, 'Preferred Yrs. 3 years in sales.');
 });
 
+test('"Exp." before a figure keeps the sentence whole whatever word precedes it', () => {
+  // The cue list only covered the words it named, so "Preferred Work Exp. 5
+  // years" split after "Exp." and read the 5 as a required minimum. A figure
+  // right after "Exp." now holds the sentence together, like "Yrs." does.
+  for (const lead of ['Preferred Work', 'Preferred Industry', 'Preferred Relevant']) {
+    const r = parseYearsRequirement(`${lead} Exp. 5 years in sales.`);
+    assert.equal(r.status, 'preferred-only', lead);
+    assert.equal(r.mentions[0].quote, `${lead} Exp. 5 years in sales.`, lead);
+  }
+  // No figure after "Exp." still ends the sentence before a new capital.
+  assert.equal(parseYearsRequirement('3 years of exp. Acme was founded in 2010.').status, 'stated');
+});
+
 test('"half of a decade" is five years', () => {
   const r = parseYearsRequirement('half of a decade of experience');
   assert.equal(r.min, 5);
