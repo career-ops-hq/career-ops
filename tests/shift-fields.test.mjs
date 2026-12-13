@@ -549,3 +549,13 @@ test('a choice between time ranges stores no hours, a single range keeps them', 
   assert.equal(single.shift_start, '07:00');
   assert.equal(single.shift_end, '15:00');
 });
+
+test('minutes after a dot ("8.30am", "4.30pm") are read as a time', () => {
+  assert.deepEqual(pick(parseShiftFields('Standard working hours - 8.30am to 5.00pm Monday to Friday')).slice(0, 3), ['day', '08:30', '17:00']);
+  assert.deepEqual(pick(parseShiftFields('Shift: 10.30pm - 7am')).slice(0, 3), ['night', '22:30', '07:00']);
+  // The weekday range comes first; the Saturday one is not the shift.
+  const r = parseShiftFields('Hours: Mon to Fri: 8am to 4.30pm - Sat: 8am to 12pm');
+  assert.deepEqual([r.shift_start, r.shift_end], ['08:00', '16:30']);
+  // A price in pence is not a time.
+  assert.equal(parseShiftFields('Pay: 9.50p-10.50p per hour, Monday to Friday').shift_start, null);
+});
