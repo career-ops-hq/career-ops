@@ -81,13 +81,11 @@ function workModel(text) {
 
 /**
  * The contract-type tag ("Fixed-term", "Internship | 6 months") as an employmentType. "Permanent
- * contract" says nothing about hours and the shared helper would read "contract" as a contractor,
- * so it leaves the field absent.
+ * contract" says nothing about hours, so the shared helper leaves the field absent.
  * @param {string} tag
  */
 function contractTypeField(tag) {
-  const label = tag.split('|')[0].trim();
-  return /^permanent(\s+contract)?$/i.test(label) ? {} : employmentTypeField(label);
+  return employmentTypeField(tag.split('|')[0].trim());
 }
 
 /**

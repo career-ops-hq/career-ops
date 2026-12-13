@@ -607,6 +607,29 @@ export function normalizeUrl(raw) {
   return u.toString();
 }
 
+// A site's root or its index file: a page that lists postings, not one posting.
+const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
+
+/**
+ * True when normalizeUrl(raw) is a key that may stand for more than one
+ * posting. Two cases: normalizeUrl dropped a fragment that is not a recognized
+ * posting route, which is how a hash-routed board (`/#/position/101`) names
+ * its postings; or the key is an index page with no query. Two different
+ * postings can share such a key, so an equal key alone does not prove one
+ * posting.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {boolean} false when normalizeUrl yields no key.
+ */
+export function isLossyPostingKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return false;
+  const { hash } = new URL(raw.trim());
+  if (hash.length > 1 && !fragmentPostingId(hash)) return true;
+  const keyed = new URL(key);
+  return !keyed.search && INDEX_PATH.test(keyed.pathname);
+}
+
 // Query params naming the language a posting page renders in. An ATS that
 // serves every language version of one posting at one URL tells the versions
 // apart by one of these (Personio `?language=`, Recruitee `?lang=`). scan.mjs
