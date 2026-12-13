@@ -143,6 +143,15 @@ if (!bash || !detect || !act) {
     } else {
       fail(`browser-extract sign_in_required: ${signIn.out}`);
     }
+    // A curl timeout before the browser attempt must not reopen it: the
+    // transport override below would otherwise make the wall retryable, and a
+    // retry is a second browser attempt on the same posting.
+    const signInAfterTimeout = run({ action: 'browser-extract', mode: 'signin', curl: 28 });
+    if (/^skip=1 retryable=0 .*sign-in wall/.test(signInAfterTimeout.out)) {
+      pass('browser-extract: sign_in_required stays terminal after a curl timeout');
+    } else {
+      fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
+    }
     const nopw = run({ action: 'browser-extract', mode: 'noplaywright' });
     if (/^skip=1 retryable=1 .*Playwright is not installed/.test(nopw.out)) pass('browser-extract: Playwright missing keeps the offer retryable');
     else fail(`browser-extract no playwright: ${nopw.out}`);
