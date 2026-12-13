@@ -8,10 +8,10 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_MODULE, rollbackDirtyFiles, targetRefForBackup } from '../update-system.mjs';
+import { MANIFEST_MODULE, rollbackDirtyFiles, saveRollbackBackups, targetRefForBackup } from '../update-system.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
 
 sealProcessGitEnv();
@@ -40,8 +40,10 @@ function putManifest(dir, paths) {
 
 function runRollback(dir, ...args) {
   const env = { ...process.env, CAREER_OPS_GIT_TIMEOUT_MS: '10000' };
+  // Drop repository-location overrides, but keep the GIT_CONFIG_* pins
+  // sealProcessGitEnv() set, so the child never reads the developer's config.
   for (const key of Object.keys(env)) {
-    if (key.startsWith('GIT_')) delete env[key];
+    if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG')) delete env[key];
   }
   const result = spawnSync(process.execPath, ['update-system.mjs', 'rollback', ...args], {
     cwd: dir,
@@ -67,18 +69,19 @@ const read = (dir, path) => readFileSync(join(dir, ...path.split('/')), 'utf8');
   const entries = [
     { code: ' M', path: 'system/edited.txt' },
     { code: '??', path: 'system/untracked-restore.txt' },
+    { code: '!!', path: 'system/ignored-restore.txt' },
     { code: ' M', path: 'target-only-edited.mjs' },
     { code: '??', path: 'target-only-untracked.mjs' },
     { code: ' M', path: 'cv.md' },
     { code: 'R ', path: 'system/renamed-to.txt' },
     { code: 'R ', path: 'system/renamed-from.txt', renameOrigin: true },
   ];
-  const restore = ['system/edited.txt', 'system/untracked-restore.txt', 'system/renamed-from.txt', 'system/clean.txt'];
+  const restore = ['system/edited.txt', 'system/untracked-restore.txt', 'system/ignored-restore.txt', 'system/renamed-from.txt', 'system/clean.txt'];
   const removable = ['target-only-edited.mjs', 'target-only-untracked.mjs'];
   const dirty = rollbackDirtyFiles(entries, restore, removable);
   check(
-    JSON.stringify(dirty) === JSON.stringify(['system/edited.txt', 'system/untracked-restore.txt', 'target-only-edited.mjs']),
-    'edited and untracked restore paths and edited target-only files are dirty; the rest are not',
+    JSON.stringify(dirty) === JSON.stringify(['system/edited.txt', 'system/ignored-restore.txt', 'system/untracked-restore.txt', 'target-only-edited.mjs']),
+    'edited, untracked and ignored restore paths and edited target-only files are dirty; the rest are not',
     `wrong dirty set: ${JSON.stringify(dirty)}`,
   );
 }
@@ -138,6 +141,106 @@ const read = (dir, path) => readFileSync(join(dir, ...path.split('/')), 'utf8');
       'two forced rollbacks keep both backups, each in its own printed directory',
       `backups were lost or merged: runs ${JSON.stringify(runs)}, saved ${JSON.stringify(saved)}, output ${JSON.stringify(second.output)}`,
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A two-commit fixture: `backup` holds the backup branch's tree, `target`
+// what the update wrote over it. Returns the repo with the target committed
+// and paired to the backup.
+function seed(prefix, backup, target) {
+  const fixture = makeUpdaterRepo({ prefix });
+  const { dir, g } = fixture;
+  const branch = 'backup-pre-update-1.2.3-20260907T120000Z';
+  putManifest(dir, ['update-system.mjs', 'system/']);
+  for (const [path, bytes] of Object.entries(backup)) put(dir, path, bytes);
+  g('add', '-A');
+  g('commit', '-qm', 'backup state');
+  g('branch', branch);
+  for (const [path, bytes] of Object.entries(target)) {
+    if (bytes === null) g('rm', '-rq', '--', path);
+    else put(dir, path, bytes);
+  }
+  g('add', '-A');
+  g('commit', '-qm', 'target state');
+  g('update-ref', targetRefForBackup(branch), 'HEAD');
+  return fixture;
+}
+
+// ── 3. Real CLI: an ignored file at a restore path is dirty too ──
+{
+  const { dir, g } = seed('co-rollback-ignored-', { 'system/a.txt': 'backup\n' }, { 'system/a.txt': null });
+  try {
+    put(dir, '.git/info/exclude', 'system/a.txt\n');
+    put(dir, 'system/a.txt', 'ignored local bytes\n');
+    const refused = runRollback(dir);
+    check(
+      refused.status === 1 && refused.output.includes('system/a.txt') && read(dir, 'system/a.txt') === 'ignored local bytes\n',
+      'an ignored file rollback would overwrite blocks it and stays as it was',
+      `ignored file was not protected: status ${refused.status}, output ${JSON.stringify(refused.output)}`,
+    );
+    const forced = runRollback(dir, '--force');
+    const [run] = rollbackRuns(dir);
+    check(
+      forced.status === 0 && read(dir, 'system/a.txt') === 'backup\n'
+        && read(dir, `.git/career-ops/rollback/${run}/system/a.txt`) === 'ignored local bytes\n',
+      'rollback --force saves the ignored file before restoring the backup',
+      `forced rollback over an ignored file: status ${forced.status}, output ${JSON.stringify(forced.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 4. Real CLI: a target file rollback keeps does not block it ──
+//    The backup has a directory where the target has a file. Rollback leaves
+//    that file alone (it conflicts with the backup tree), so an edit to it
+//    needs no --force.
+{
+  const { dir } = seed('co-rollback-shape-', { 'system/shape/inner.txt': 'backup\n' }, {
+    'system/shape': null,
+    'system/shape.txt': 'unrelated\n',
+  });
+  try {
+    put(dir, 'system/shape', 'target file\n');
+    const result = runRollback(dir);
+    check(
+      !/uncommitted changes/.test(result.output),
+      'an edit to a target file rollback leaves alone does not trigger the dirty refusal',
+      `rollback refused over a file it never touches: ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 5. saveRollbackBackups keeps a symlink as a symlink, dangling or not ──
+{
+  const { dir } = makeUpdaterRepo({ prefix: 'co-rollback-links-' });
+  try {
+    put(dir, 'system/real.txt', 'real\n');
+    let linked = true;
+    try {
+      symlinkSync('real.txt', join(dir, 'system', 'link.txt'));
+      symlinkSync('missing.txt', join(dir, 'system', 'dangling.txt'));
+    } catch {
+      linked = false;
+    }
+    if (!linked) {
+      pass('saveRollbackBackups symlink case skipped: cannot create symlinks here');
+    } else {
+      const { dir: run, saved } = saveRollbackBackups(['system/link.txt', 'system/dangling.txt', 'system/real.txt'], { root: dir });
+      const isLink = (path) => lstatSync(join(run, ...path.split('/'))).isSymbolicLink();
+      check(
+        saved.length === 3
+          && isLink('system/link.txt') && readlinkSync(join(run, 'system', 'link.txt')) === 'real.txt'
+          && isLink('system/dangling.txt') && readlinkSync(join(run, 'system', 'dangling.txt')) === 'missing.txt'
+          && !isLink('system/real.txt') && readFileSync(join(run, 'system', 'real.txt'), 'utf8') === 'real\n',
+        'saveRollbackBackups saves links with their targets and regular files by content',
+        `symlink backups wrong: saved ${JSON.stringify(saved)}`,
+      );
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

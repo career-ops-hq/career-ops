@@ -7847,6 +7847,17 @@ function nonDirectoryAncestor(path, root = ROOT) {
   return null;
 }
 
+/** Whether anything, a dangling symlink included, exists at `path`. */
+function lexists(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
 /**
  * Why rollback must leave `file` alone, or '' when it may write or remove it.
  * Through a symlinked parent a checkout or rm could reach outside the repo;
@@ -7872,11 +7883,12 @@ function rollbackSkipReason(file, root = ROOT) {
 /**
  * Files with uncommitted changes that rollback would overwrite or delete.
  * Rollback checks `restoreFiles` out of the backup branch, which replaces any
- * edit and any untracked file at those paths, and `git rm`s tracked
+ * edit and any untracked or ignored file at those paths, and `git rm`s tracked
  * target-only files. An untracked target-only file is left alone, so it is not
  * at risk. A rename's origin is gone from disk and holds nothing to lose.
  *
- * @param {{code: string, path: string, renameOrigin?: boolean}[]} statusEntries - gitStatusEntries().
+ * @param {{code: string, path: string, renameOrigin?: boolean}[]} statusEntries - gitStatusEntries(),
+ *   plus a `!!` entry for each ignored file on disk at a restore path.
  * @param {string[]} restoreFiles - Paths rollback checks out of the backup.
  * @param {string[]} removableFiles - Target-only paths rollback may remove.
  * @returns {string[]} Sorted repo-relative paths.
@@ -7897,7 +7909,8 @@ export function rollbackDirtyFiles(statusEntries, restoreFiles, removableFiles) 
  * directory of their own, at their repo-relative paths. Each run gets its own
  * directory, so a later rollback never replaces an earlier run's copies. The
  * directory sits inside the git directory, which holds no user-layer file.
- * A deleted file has no bytes to copy and is skipped.
+ * A symlink is saved as a symlink. A deleted file has nothing to copy and is
+ * skipped.
  *
  * @param {string[]} files - rollbackDirtyFiles().
  * @param {{root?: string, now?: Date}} [ctx] - test seams.
@@ -7912,10 +7925,12 @@ export function saveRollbackBackups(files, ctx = {}) {
   const saved = [];
   for (const file of files) {
     const source = join(root, ...file.split('/'));
-    if (!existsSync(source)) continue;
+    if (!lexists(source)) continue;
     const dest = join(dir, ...file.split('/'));
     mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(source, dest, fsConstants.COPYFILE_EXCL);
+    // A link is saved as the link, so a retargeted or dangling one survives.
+    if (lstatSync(source).isSymbolicLink()) symlinkSync(readlinkSync(source), dest);
+    else copyFileSync(source, dest, fsConstants.COPYFILE_EXCL);
     saved.push(file);
   }
   return { dir, saved };
@@ -8041,10 +8056,29 @@ function rollback() {
       ...targetFiles.filter((file) => backupTreeFileSet.has(file) && !backupFileSet.has(file)),
     ];
 
+    const removalCandidates = [];
+    if (targetPairAvailable) {
+      for (const file of targetFiles) {
+        const conflict = backupTreeConflict(file);
+        if (!conflict) {
+          removalCandidates.push(file);
+        } else if (conflict !== 'exact path') {
+          console.error(`Rollback warning: ${file} conflicts with the backup tree (${conflict}); leaving it untouched.`);
+        }
+      }
+    }
+    // Tree membership says the target ships the path, not that this update
+    // wrote it. The update's checkout stages what it writes, so an untracked
+    // file there may be the user's own, kept by apply or never reached by it.
+    // Rollback cannot tell, and removing it could lose bytes no backup holds.
+    // Restoring never changes which removal candidates are tracked: those
+    // paths are absent from the backup tree the checkout reads.
+    const trackedFileSet = new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean));
+
     // Why rollback leaves a path untouched, read before anything is written,
     // so the dirty check below counts only files rollback will change.
     const skipReasons = new Map();
-    for (const file of mergePathLists(restoreFiles, targetPairAvailable ? targetFiles : [])) {
+    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
       try {
         const reason = rollbackSkipReason(file);
         if (reason) skipReasons.set(file, reason);
@@ -8056,10 +8090,19 @@ function rollback() {
 
     // Checkout and `git rm` replace uncommitted edits without a word, so stop
     // before the first write unless the user said to go ahead.
+    // Status omits ignored files, and checkout replaces one at a restore path
+    // as readily as any other untracked file, so read the disk for those. On a
+    // case-insensitive disk a path can resolve to a tracked file spelled
+    // differently; status already reports that file's changes.
+    const restoreTargets = restoreFiles.filter(willTouch);
+    const trackedFolded = new Set([...trackedFileSet].map(foldedPath));
+    const untrackedOnDisk = restoreTargets
+      .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
+      .map((path) => ({ code: '!!', path }));
     const dirty = rollbackDirtyFiles(
-      gitStatusEntries(),
-      restoreFiles.filter(willTouch),
-      targetPairAvailable ? targetFiles.filter(willTouch) : [],
+      [...gitStatusEntries(), ...untrackedOnDisk],
+      restoreTargets,
+      removalCandidates.filter(willTouch),
     );
     if (dirty.length > 0) {
       if (!process.argv.includes('--force')) {
@@ -8094,24 +8137,6 @@ function rollback() {
       restored.push(...batch);
     }
 
-    const removalCandidates = [];
-    if (targetPairAvailable) {
-      for (const file of targetFiles) {
-        const conflict = backupTreeConflict(file);
-        if (!conflict) {
-          removalCandidates.push(file);
-        } else if (conflict !== 'exact path') {
-          console.error(`Rollback warning: ${file} conflicts with the backup tree (${conflict}); leaving it untouched.`);
-        }
-      }
-    }
-    // Tree membership says the target ships the path, not that this update
-    // wrote it. The update's checkout stages what it writes, so an untracked
-    // file there may be the user's own, kept by apply or never reached by it.
-    // Rollback cannot tell, and removing it could lose bytes no backup holds.
-    const trackedFileSet = removalCandidates.length > 0
-      ? new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean))
-      : new Set();
     const removed = [];
     for (const file of removalCandidates) {
       const absolute = join(ROOT, file);
