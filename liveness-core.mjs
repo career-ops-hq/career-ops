@@ -408,8 +408,11 @@ function firstMatch(patterns, text = '') {
 // are left out because they are also prepositions in both languages. So is
 // "etter" ("Søk etter stillinger"); see ETTER_BEFORE_MATCH for the one place a
 // bare "etter" opens the clause.
-const TIME_OR_CONDITION_CLAUSE =
-  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$/iu;
+const CONDITION_MARKER = /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)/iu;
+const TIME_OR_CONDITION_CLAUSE = new RegExp(
+  String.raw`${CONDITION_MARKER.source} (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+);
+const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the |this )?$`, 'iu');
 
 // A bare "etter" opens the clause only when the match itself starts at the
 // deadline noun right after it: "Søknader behandles etter søknadsfristen er
@@ -423,9 +426,12 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
   if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
-  // "Until the position has been filled" can wrap between any two words.
-  // Only join this specific condition, never an unrelated line above a notice.
-  if (/has been filled$/iu.test(match[0]) && /\buntil\s+(?:the\s+)?$/iu.test(lines.slice(0, match.index))) return true;
+  // A wrapped condition can introduce a filled role directly ("once the
+  // position has been filled"). Never join a completed clause to a banner.
+  if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
+    const prefix = lines.slice(0, match.index).replace(/\n/g, ' ');
+    if (DIRECT_CONDITION.test(prefix)) return true;
+  }
   return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
 }
 
