@@ -20,7 +20,7 @@ import { fxRate, readProfileTarget } from './lib/comp-fields.mjs';
 import { clearsFloor } from './lib/pay-record.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
-import { readScoringRules, readScoringWeights } from './lib/scoring-profile.mjs';
+import { companyTypeOf, readScoringRules, readScoringWeights } from './lib/scoring-profile.mjs';
 
 // features.json is USER-layer derived data (data/*): resolve at the DATA root
 // (== code root when CAREER_OPS_DATA_DIR is unset, so unchanged single-user).
@@ -168,11 +168,12 @@ export function scoreRow(row, WEIGHTS = loadWeights(), rules = loadRules()) {
   if (compDelta !== 0) reasons.push(`comp ${compBucket} ${fmt(compDelta)}`);
 
   // Company type.
-  const ctDelta = WEIGHTS.companyType[row.company_type] ?? 0;
+  const companyType = companyTypeOf(row.company, rules);
+  const ctDelta = WEIGHTS.companyType[companyType] ?? 0;
   score += ctDelta;
-  if (ctDelta !== 0) reasons.push(`${row.company_type} ${fmt(ctDelta)}`);
+  if (ctDelta !== 0) reasons.push(`${companyType} ${fmt(ctDelta)}`);
 
-  if (row.preferred_employer) {
+  if (rules.preferred_employer.test(row.company || '')) {
     score += WEIGHTS.preferred_employer;
     reasons.push(`preferred employer ${fmt(WEIGHTS.preferred_employer)}`);
   }

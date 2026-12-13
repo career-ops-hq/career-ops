@@ -86,6 +86,9 @@ const SCORING = `scoring:
     archetype_target: Platform
     senior_title: '\\bLead\\b'
     ic_technical_title: Engineer
+    preferred_employer: acme
+    company_type:
+      - { type: startup, match: acme }
 `;
 
 test('rescore: neutral without a scoring block, scored by the profile with one', () => {

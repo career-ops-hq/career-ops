@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRow } from '../build-features.mjs';
-import { resolveRules } from '../lib/scoring-profile.mjs';
+import { resolveRules, resolveWeights } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
-import { classifyComp, compTargetLine } from '../rescore.mjs';
+import { classifyComp, compTargetLine, scoreRow } from '../rescore.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -274,3 +274,13 @@ test('rescore --top rejects zero, negative, and non-numeric limits', () => {
     }
   });
 });
+
+test('scoreRow: company rules are applied to the company at rescore time, not read from stored features', () => {
+  const stale = buildRow('/x/reports/020.md', UNPOSTED, { profile: PROFILE, rules: resolveRules(undefined) });
+  const row = { ...stale, company: 'Acme Labs', company_type: 'other', preferred_employer: false };
+  const rules = resolveRules({ rules: { preferred_employer: 'acme', company_type: [{ type: 'startup', match: '\\blabs\\b' }] } });
+  const weights = resolveWeights({ company_type: { startup: 1.0 }, preferred_employer: 0.5 });
+  assert.equal(scoreRow(row, weights, rules).new_score, 4.0);
+  assert.equal(scoreRow(row, weights, resolveRules(undefined)).new_score, 2.5);
+});
+
