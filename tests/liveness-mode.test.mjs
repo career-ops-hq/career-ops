@@ -24,7 +24,8 @@ test('liveness mode sweeps the inbox through check-liveness.mjs --file and skips
   assert.match(MODE, /not checked \(LinkedIn\)/);
   assert.match(MODE, /not checked \(no URL\)/);
   assert.match(MODE, /not checked \(local entry\)/);
-  assert.ok(MODE.includes("grep -nE '^- \\[ \\][[:space:]]' {INBOX}"), 'inbox search must match a space or a tab');
+  assert.ok(MODE.includes("grep -nE '^- \\[ \\][[:space:]]' \"{INBOX}\""), 'inbox search must match a space or a tab, with the path quoted');
+  assert.match(MODE, /posting URL is its first `\|`-separated field/);
   assert.match(MODE, /Skip every `local:` entry, even one that holds a link/);
 });
 
