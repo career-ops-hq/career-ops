@@ -45,6 +45,30 @@ test('working hours per week are not the pay period', () => {
   assert.deepEqual(range('3.500 € brutto pro Monat, 38,5h pro Woche'), [42000, 42000, 'EUR', 'year']);
 });
 
+test('a work schedule is not the pay period', () => {
+  // A schedule with "a week" or "a day" names working time; the band stays yearly.
+  assert.deepEqual(range('$120,000 - $150,000, 3 days a week'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 - $150,000, one day a week in the office'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 - $150,000, work from home 2 days a week'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 - $150,000, hybrid (in the office twice a week)'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000, 40 hours a week'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000, 8 hours a day'), [120000, 120000, 'USD', 'year']);
+  // Day counts with a local period word.
+  assert.deepEqual(range('60.000 - 70.000 € brutto, 2 Tage pro Woche im Büro'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('60.000 - 70.000 € brutto, zwei Tage pro Woche im Büro'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('45.000 - 55.000 €, 3 jours par semaine sur site'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('45.000 - 55.000 €, 3 días a la semana en oficina'), [45000, 55000, 'EUR', 'year']);
+  assert.deepEqual(range('R$ 8.000 - R$ 10.000 por mês, 3 dias por semana presencial'), [96000, 120000, 'BRL', 'year']);
+});
+
+test('"a week" or "a day" right after the figure is still the pay period', () => {
+  assert.deepEqual(range('$1,000 a week'), [52000, 52000, 'USD', 'year']);
+  assert.deepEqual(range('$1,000 - $1,200 a week'), [52000, 62400, 'USD', 'year']);
+  assert.deepEqual(range('1.000 € a week'), [52000, 52000, 'EUR', 'year']);
+  assert.deepEqual(range('$400 a day'), [104000, 104000, 'USD', 'year']);
+  assert.deepEqual(range('$200+ a day').slice(0, 1), [52000]);
+});
+
 test('a "p/h" rate keeps the whole figure', () => {
   assert.deepEqual(range('$27 - $30p/h'), [27, 30, 'USD', 'hour']);
   assert.deepEqual(range('Salary: £9.97p/h'), [9.97, 9.97, 'GBP', 'hour']);
