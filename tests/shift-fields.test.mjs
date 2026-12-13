@@ -122,6 +122,18 @@ test('a negation covers every term in its list', () => {
   assert.equal(parseShiftFields('Days and nights').shift_class, 'rotating');
 });
 
+test('a negation through "want to", "late", or a trailing "are free" is a negation', () => {
+  const free = parseShiftFields('Monday - Friday (evenings and weekends are free)');
+  assert.deepEqual([free.shift_class, free.shift_weekend], ['not stated', 'none']);
+  assert.equal(parseShiftFields('This position is for someone who does not want to work weekends or evenings.').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Day shift. Benefits include no late night hours and most weekends off.').shift_class, 'day');
+  assert.equal(parseShiftFields('Rotating shifts are not required.').shift_class, 'not stated');
+  // A requirement stays a requirement.
+  const required = parseShiftFields('You will be required to work nights and weekends.');
+  assert.deepEqual([required.shift_class, required.shift_weekend], ['night', 'required']);
+  assert.equal(parseShiftFields('Schedule: evenings and weekends.').shift_class, 'evening');
+});
+
 test('a negated rotation is not a rotation', () => {
   assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
   assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
