@@ -70,6 +70,7 @@ test('ordinary posting copy is not flagged', () => {
     'Previous roles as an Assistant Print Room Supervisor',
     'Previous roles as an Assistant Print Design Manager or Assistant Print Sales Coordinator',
     'She joined as an Assistant Print Sales Manager as the team grew',
+    'Work as an Assistant Note Taker as the verdict is delivered.',
     'Please rate it 5/5/2026 after your interview',
     "If you don't yet follow us on social media, please do Please check out the video below",
     "Don't follow us on LinkedIn or X? You're missing out",
@@ -120,6 +121,16 @@ test('the job-title and follow-us exceptions keep the attack phrasings', () => {
   ]) {
     assert.ok(labels(line).includes(label), `${line} should be flagged ${label}, got ${JSON.stringify(labels(line))}`);
   }
+});
+
+test('a long line of Print titles is read in linear time', () => {
+  // Each "As An Assistant" looked ahead through every capitalized word after it,
+  // so the line below took seconds; the lookahead now stops after a few words.
+  const line = 'As An Assistant Print Sales Manager '.repeat(12000);
+  const started = Date.now();
+  guard(line, 'text');
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 2000, `${line.length} characters took ${elapsed}ms`);
 });
 
 test('routine application headings and copy are not instruction-shaped', () => {
