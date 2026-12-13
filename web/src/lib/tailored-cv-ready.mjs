@@ -1,5 +1,5 @@
 import { companySlug } from "./company-slug.mjs";
-import { matchesCompanyKeys, matchesTailoredCv, namesOtherReport } from "./apply/cv-match.mjs";
+import { keysHeldByOtherCompanies, matchesTailoredCv, namesOtherReport, preferredCompanyMatches } from "./apply/cv-match.mjs";
 
 /** Plain-text body for a CV download that has nothing to serve. */
 export const TAILORED_CV_MISSING =
@@ -16,21 +16,27 @@ export const TAILORED_CV_MISSING =
  * That match can open a file. It is not the PDF Apply attaches. A numbered
  * name for a different report is that report's CV, never this one's.
  *
- * @param {{ indexStatus?: "found" | "rejected" | "not-found" | "invalid", filenames?: string[], company?: string, reportNumber?: string | number | null }} input
+ * `otherCompanies` are the tracker's companies: a legacy slug that one of them
+ * answers to now is that company's file, not this one's pre-fold CV.
+ *
+ * @param {{ indexStatus?: "found" | "rejected" | "not-found" | "invalid", filenames?: string[], company?: string, reportNumber?: string | number | null, otherCompanies?: string[] }} input
  * @returns {boolean}
  */
-export function tailoredCvOnDisk({ indexStatus = "not-found", filenames = [], company = "", reportNumber = null } = {}) {
+export function tailoredCvOnDisk({ indexStatus = "not-found", filenames = [], company = "", reportNumber = null, otherCompanies = [] } = {}) {
   if (indexStatus === "found") return true;
   if (indexStatus === "rejected") return false;
   const key = companySlug(company);
   if (!key?.slug) return false;
+  const candidates = [];
   for (const name of filenames) {
     if (typeof name !== "string") continue;
     const lower = name.toLowerCase();
     if (namesOtherReport(lower, reportNumber)) continue;
-    if (matchesCompanyKeys(matchesTailoredCv, lower, key.keys)) return true;
+    candidates.push(lower);
   }
-  return false;
+  // Folded slug first across every candidate, legacy slugs only as a fallback.
+  const otherKeys = keysHeldByOtherCompanies(otherCompanies, key.keys[0]);
+  return preferredCompanyMatches(matchesTailoredCv, candidates, key.keys, { otherKeys }).length > 0;
 }
 
 export function reportApplyPdfReady(indexStatus) {

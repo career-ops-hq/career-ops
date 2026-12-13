@@ -92,7 +92,9 @@ const GENERIC_FAMILIES = new Set([
   '-apple-system', 'blinkmacsystemfont', 'inherit', 'initial', 'unset',
 ]);
 
-const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
+// The lookbehind starts a match only at the beginning of a run of address characters, so a
+// long run with no @ is scanned once. The result is the same: this is only ever tested for a match.
+const EMAIL_RE = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
 // A run of phone-shaped characters. The length is bounded ({7,24}), so the regex
 // itself is ReDoS-safe; the >= 9-digit rule that separates a real number from a
 // CV date range like "2019 - 2024" (8 digits) is enforced in hasPhoneNumber, not
