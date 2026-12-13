@@ -7,7 +7,8 @@ import {
   checkRoleMatchExact,
   getAppDomains,
   matchCandidates,
-  classifyReply
+  classifyReply,
+  splitSentences,
 } from '../reply-matcher.mjs';
 
 // getAppDomains returns an array of bare hostnames, so membership is already an
@@ -931,6 +932,7 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'We are not only pleased to extend you an offer; your offer letter is attached.',
     'We are pleased to offer you the role. Unfortunately our HR system is not working today.',
     'Please return your signed offer letter no later than Friday.',
+    'Your offer letter is attached. no action is required until Monday.',
   ]) {
     const offer = classifyReply({ from: 'careers@acme.com', subject: 'Your offer letter', body_snippet: body });
     assert.equal(offer.type, 'Offer', body);
@@ -965,3 +967,17 @@ test('classifyReply - need action vs scheduling', () => {
   assert.equal(scheduleRes.suggestedTrackerUpdate, 'Interview');
 });
 
+
+test('splitSentences keeps abbreviations and wrapped lines, and runs in linear time', () => {
+  assert.deepEqual(splitSentences('Your offer letter is attached. no action is needed.'),
+    ['Your offer letter is attached', ' no action is needed', '']);
+  assert.deepEqual(splitSentences('Not able to, per U.S. policy, e.g. now, send an offer letter'),
+    ['Not able to, per U.S. policy, e.g. now, send an offer letter']);
+  assert.deepEqual(splitSentences('We will not,\nbe sending it.\n\nThanks; bye'),
+    ['We will not,\nbe sending it', '', 'Thanks', ' bye']);
+
+  const startedAt = performance.now();
+  splitSentences(`${'.'.repeat(200000)} x`);
+  splitSentences(`\n${' '.repeat(50)}`.repeat(5000));
+  assert.ok(performance.now() - startedAt < 1000, 'long punctuation and whitespace runs stay linear');
+});

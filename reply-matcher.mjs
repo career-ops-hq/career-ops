@@ -718,6 +718,50 @@ export function matchCandidates(candidates, apps, followups = []) {
   return results;
 }
 
+// The word before a period that does not end a sentence: "U.S.", "e.g.", "Inc.".
+const ABBREVIATION = /(?:\b[a-z]\.[a-z]|\b(?:mr|mrs|ms|dr|jr|sr|inc|ltd|co|corp|etc|vs|approx))$/i;
+
+/**
+ * Split text into sentences in one pass. A sentence ends at a semicolon, a
+ * blank line, or a run of . ! ? followed by whitespace or the end of the text,
+ * unless the period closes an abbreviation. A single line break is a wrapped
+ * line inside one sentence.
+ */
+export function splitSentences(text) {
+  const sentences = [];
+  let start = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ';') {
+      sentences.push(text.slice(start, i));
+      start = ++i;
+    } else if (ch === '\n') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t' || text[j] === '\r')) j++;
+      if (text[j] === '\n') {
+        sentences.push(text.slice(start, i));
+        start = j + 1;
+      }
+      i = j;
+    } else if (ch === '.' || ch === '!' || ch === '?') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === '.' || text[j] === '!' || text[j] === '?')) j++;
+      const followedByBreak = j === text.length || /\s/.test(text[j]);
+      const abbreviation = ch === '.' && j === i + 1 && ABBREVIATION.test(text.slice(Math.max(0, i - 8), i));
+      if (followedByBreak && !abbreviation) {
+        sentences.push(text.slice(start, i));
+        start = j;
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  sentences.push(text.slice(start));
+  return sentences;
+}
+
 export function classifyReply(cand) {
   // Pasted mail keeps curly apostrophes ("won’t"); every check below expects '.
   const straightQuotes = value => String(value || '').replace(/[\u2018\u2019]/g, "'");
@@ -833,10 +877,7 @@ export function classifyReply(cand) {
   // not recognize ("we can't wait to send you an offer letter", "we will not,
   // at this stage, be sending an offer letter") could go either way. It goes to
   // review rather than proposing Offer or Rejected on a guess.
-  // A sentence ends at a semicolon, a blank line, or end punctuation before a
-  // capital letter or the end of the text, so "U.S. policy" and a line wrapped
-  // mid-sentence stay whole. Joining too much only sends more to review.
-  const offerSentences = [subject, ...body.split(/[.!?]+(?=\s+[A-Z]|\s*$)|;|\n\s*\n/)]
+  const offerSentences = [subject, ...splitSentences(body)]
     .map(sentence => sentence.toLowerCase())
     .filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
   if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/.test(sentence))) {
