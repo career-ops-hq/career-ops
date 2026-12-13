@@ -17,6 +17,11 @@ test('Go followed by a purpose clause counts only in a language-use context', ()
   assert.deepEqual(extractTechMentions('Strong Go and Python'), ['Go', 'Python']);
 });
 
+test('"Go above and beyond" is the verb, not the language', () => {
+  assert.deepEqual(extractTechMentions('Be a champion for our customers. Go above and beyond to support them'), []);
+  assert.deepEqual(extractTechMentions('Experience with Go and Python'), ['Go', 'Python']);
+});
+
 test('ordinary rest / swift prose is not a stack blocker', () => {
   assert.equal(blocker('Must spend the rest of the week on-site'), 'onsite-requirement');
   assert.equal(blocker('Requires swift turnaround on-site'), 'onsite-requirement');

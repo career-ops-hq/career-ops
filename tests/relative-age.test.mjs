@@ -11,3 +11,10 @@ test('an invalid article pair does not swallow the real one', () => {
   assert.equal(relativeAgeMs('il y a un jour'), 24 * 60 * 60 * 1000);
   assert.equal(relativeAgeMs('il y a 3 jours'), 3 * 24 * 60 * 60 * 1000);
 });
+
+test('French avant-hier means two days and hier means one', () => {
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(relativeAgeMs('avant-hier'), 2 * day);
+  assert.equal(relativeAgeMs('Publié avant-hier'), 2 * day);
+  assert.equal(relativeAgeMs('hier'), day);
+});
