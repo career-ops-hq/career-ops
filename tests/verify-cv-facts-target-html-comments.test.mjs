@@ -220,3 +220,46 @@ test('removing comments cannot manufacture markup, an entity or a LaTeX document
   }
   assert.equal(check('<p>Documented &<!-- note -->#55;7%.</p>').invented.includes('77%'), false);
 });
+
+test('a comment after a literal backslash cannot turn a visible metric into a TeX option', t => {
+  const check = factCheck(t);
+  for (const html of [
+    String.raw`<p>Cut latency \<!-- note -->x[77%] in prod</p>`,
+    String.raw`<p>Cut latency \x<!-- note -->[77%] in prod</p>`,
+    String.raw`<p>Cut latency \<!-- note -->x&#91;77%] in prod</p>`,
+    String.raw`<p>Cut latency \<!-- note -->&#120;[77%] in prod</p>`,
+    String.raw`<p>Cut latency \&#120;<!-- note -->[77%] in prod</p>`,
+    String.raw`<p>Cut latency \&#x78;*<!-- note -->[77%] in prod</p>`,
+  ]) {
+    const result = check(html);
+    assert.deepEqual(result.invented, ['77%'], html);
+    assert.equal(result.verdict, 'block');
+  }
+});
+
+test('a comment after a starred TeX command keeps the visible percentage', t => {
+  const result = factCheck(t)(String.raw`<p>Cut latency \x*<!-- note -->[77%] in prod</p>`);
+  assert.deepEqual(result.invented, ['77%']);
+  assert.equal(result.verdict, 'block');
+});
+
+test('escaped percentages survive comment removal and numeric entity decoding', async t => {
+  const check = factCheck(t);
+  for (const metric of [String.raw`77\<!-- note -->%`, '77&#92;%', '77&#x5c;%', String.raw`77\%`]) {
+    await t.test(metric, () => {
+      const result = check(`<p>Cut latency by ${metric} in prod</p>`);
+      assert.deepEqual(result.invented, ['77%']);
+      assert.equal(result.verdict, 'block');
+    });
+  }
+});
+
+test('a command split by a comment still leaves a following number detectable', t => {
+  const check = factCheck(t);
+  for (const html of [
+    String.raw`<p>Cut latency \foo<!-- note -->77% in prod</p>`,
+    String.raw`<p>Cut latency \<!-- note -->foo77% in prod</p>`,
+  ]) {
+    assert.deepEqual(check(html).invented, ['77%'], html);
+  }
+});

@@ -692,7 +692,13 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
     // chain), so the two sides now normalise the same way.
     .replace(/<\/?(?:li|p|div|tr|h[1-6]|section|article|ul|ol|table|br)\b[^>\n]*>/gi, '. ')
     .replace(/<\/?[a-zA-Z][^>\n]*>/g, ' ')
+    // A comment can split a literal command. Check for an option after
+    // decoding letters and brackets, so even &#91; is recognized. Keep its
+    // backslash encoded through TeX stripping to preserve the option text.
+    // Other commands still separate their name from a number (e.g. \foo77%).
+    .replace(/&bsol;(?![a-zA-Z]+\*?\[)/g, '\\')
     .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{([^}]*)\})?/g, ' $1 ')
+    .replace(/&bsol;/g, '\\')
     // An escaped special character is the character. LaTeX writes a percent
     // sign as `\%` (and markdown allows the same escape), and the backslash
     // broke the digit-percent adjacency the claim pattern needs, so every
@@ -4686,7 +4692,8 @@ function withoutRenderedHtmlComments(text) {
     const before = text.slice(copied, startOffset)
       .replace(/<$/, '&lt;')
       .replace(/&(#?[a-zA-Z0-9]*)$/, '&amp;$1')
-      .replace(/\\([a-zA-Z]*(?:\{[a-zA-Z]*)?)$/, '&#92;$1');
+      // A command letter before the comment can itself be a numeric entity.
+      .replace(/\\((?:[a-z]|&#(?:\d{1,7}|x[\da-f]{1,6});)*\*?(?:\{[a-z]*)?)$/i, '&bsol;$1');
     result += before;
     copied = endOffset;
   }
