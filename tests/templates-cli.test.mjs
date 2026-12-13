@@ -991,6 +991,43 @@ test('a backup does not run while an install holds templates.lock, and copies no
   assert.deepEqual(readdirSync(dest), [], 'no lock and no pack file reached the destination');
 });
 
+// With no templates.lock the backup takes no lock. A first install can then
+// create the file right after that check, so its appearance must fail the run.
+test('a backup fails when the first templates.lock appears right after it decided not to lock', () => {
+  const r = root(false);
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  const lockFile = join(r, 'templates.lock');
+  const real = fs.readFileSync;
+  let appeared = false;
+  fs.readFileSync = (file, ...rest) => {
+    if (appeared || String(file) !== lockFile) return real(file, ...rest);
+    appeared = true;
+    try { return real(file, ...rest); } finally { writeFileSync(lockFile, lockJson({})); }
+  };
+  syncBuiltinESMExports();
+  let result;
+  try {
+    result = runBackup({ dataRoot: r, dest: mk('tpl-bk-') });
+  } finally {
+    fs.readFileSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.ok(appeared, 'the lock was created during the run');
+  assert.match(JSON.stringify(result.failed), /templates\.lock[\s\S]*changed while the backup ran/);
+});
+
+test('a backup of a read-only data root with no templates.lock still copies', (t) => {
+  if (noChmod()) return t.skip('chmod does not stop writes here');
+  const r = root(false);
+  writeFileSync(join(r, 'cv.md'), '# cv\n');
+  const dest = mk('tpl-bk-');
+  chmodSync(r, 0o555);
+  let result;
+  try { result = runBackup({ dataRoot: r, dest }); } finally { chmodSync(r, 0o755); }
+  assert.deepEqual(result.failed, []);
+  assert.equal(result.copied, 1);
+});
+
 test('a backup also waits for a command changing a checkout outside the data root', () => {
   const checkout = root();
   const data = root(false);

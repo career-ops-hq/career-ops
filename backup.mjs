@@ -654,10 +654,12 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   // A reinstall deletes the old pack files before it writes the new lock, so the
   // lock is held from listing to the last copy: no install, replace or remove can
   // run meanwhile. A dry run writes nothing and takes none, and a data root with
-  // no templates.lock has no pack to protect (a lock file that appears during the
-  // run is still caught by the comparison below).
+  // no templates.lock takes none either, so a read-only one can still be copied.
+  // This one read decides both: with no file here the run expects none at the end,
+  // so a first install at any point after it fails the comparison below.
+  const hadLock = readLockText(dataRoot) !== null;
   let held = [];
-  if (!dryRun && readLockText(dataRoot) !== null) {
+  if (!dryRun && hadLock) {
     try {
       held = acquireTemplateLocks(dataRoot);
     } catch (error) {
@@ -667,7 +669,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   }
   let entries;
   try {
-    const lockBefore = readLockText(dataRoot);
+    const lockBefore = hadLock ? readLockText(dataRoot) : null;
     entries = backupPaths(dataRoot, result.warnings, result.failed);
     for (const entry of entries) {
       // Count what a synced destination leaves out, from the effective backup
