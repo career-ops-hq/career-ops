@@ -16,7 +16,7 @@ import provider, {
   parseSearchResponse,
 } from '../../providers/career-ops-index.mjs';
 import {
-  INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_EMPLOYER_COUNT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
+  INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_JOB_BOARD_COUNT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
   askIndexConsent, buildIndexSearches, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
@@ -413,13 +413,29 @@ test('the three lines are word for word and use the same name as the question', 
   }
 });
 
-test('modes/scan.md asks the same question, with no default, and names the commands', () => {
-  const mode = readFileSync(new URL('../../modes/scan.md', import.meta.url), 'utf-8');
-  assert.ok(mode.includes(`"${INDEX_CONSENT_QUESTION.replace(/ \[Y\/n\] $/, '')}"`), 'the chat question is the terminal one without [Y/n]');
+test('modes/scan.md and AGENTS.md ask the same question, with no default, before any yes', () => {
+  assert.equal(INDEX_CONSENT_QUESTION, `${INDEX_CHAT_QUESTION} [Y/n] `, 'the chat question is the terminal one without [Y/n]');
+  const doc = (name) => readFileSync(new URL(`../../${name}`, import.meta.url), 'utf-8');
+  for (const name of ['modes/scan.md', 'AGENTS.md']) {
+    const text = doc(name);
+    assert.ok(text.includes(`"${INDEX_CHAT_QUESTION}"`), `${name} asks the question`);
+    assert.match(text, /naming the Map is not a yes/i, name);
+    assert.ok(text.includes('Never call the career-ops Map server yourself (curl, fetch, any HTTP client). Only `scan.mjs` talks to it, after a yes.'), name);
+    assert.doesNotMatch(text, /[\d,]+ (more )?employers/, `${name} counts job boards, not employers`);
+  }
+  const mode = doc('modes/scan.md');
+  assert.ok(mode.includes(`word for word: "${INDEX_CHAT_QUESTION}"`));
+  assert.ok(mode.includes('never answer for the user'));
   assert.ok(mode.includes('"use the career-ops Map"'));
   assert.ok(mode.includes('`node scan.mjs --index-consent yes`'));
   assert.ok(mode.includes('`node scan.mjs --index-consent no`'));
-  assert.ok(mode.includes(`adds jobs from ${INDEX_EMPLOYER_COUNT} more employers`));
+  assert.ok(mode.includes(`it adds jobs from the ${INDEX_JOB_BOARD_COUNT} job boards on the career-ops Map`));
+});
+
+test('no text the Map prints or asks has an em dash', () => {
+  for (const line of [INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_ON_LINE, INDEX_OFF_LINE, INDEX_UNASKED_LINE]) {
+    assert.doesNotMatch(line, /\u2014/);
+  }
 });
 
 test('--index-consent takes yes or no only', () => {
@@ -429,8 +445,8 @@ test('--index-consent takes yes or no only', () => {
 });
 
 test('the question is word for word, and Enter is yes', () => {
-  assert.equal(INDEX_EMPLOYER_COUNT, '32,000');
-  assert.equal(INDEX_CONSENT_QUESTION, 'Search the career-ops Map too? (32,000 employers) Only your search filters are sent — never your CV. [Y/n] ');
+  assert.equal(INDEX_JOB_BOARD_COUNT, '32,000');
+  assert.equal(INDEX_CONSENT_QUESTION, 'Search the career-ops Map too? (32,000 job boards) Only your search filters are sent, never your CV. [Y/n] ');
   assert.equal(parseConsentAnswer(''), 'yes');
   assert.equal(parseConsentAnswer('  '), 'yes');
   assert.equal(parseConsentAnswer('Y'), 'yes');

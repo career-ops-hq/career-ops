@@ -217,6 +217,11 @@ Apply reads and searches only this checkout, plus the data root when `CAREER_OPS
 - If Playwright is unavailable, ask the candidate to paste the questions or share a screenshot.
 - Ethical Use holds: stop before Submit, Send, or Apply, and wait for the candidate to confirm they submitted the form.
 
+## career-ops Map: ask first
+
+- No `consent` in `data/.career-ops-index.json`: ask "Search the career-ops Map too? (32,000 job boards) Only your search filters are sent, never your CV." and wait. Naming the Map is not a yes (`modes/scan.md`).
+- Never call the career-ops Map server yourself (curl, fetch, any HTTP client). Only `scan.mjs` talks to it, after a yes.
+
 ## Offer Verification -- MANDATORY
 
 Before checking a posting or extracting its JD, read `modes/_offer-verification.md`. It governs every mode, language and batch worker. Start with the liveness checker for employer URLs. A search snippet or Apply button alone cannot establish that an opening is live.
