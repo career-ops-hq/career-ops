@@ -163,8 +163,10 @@ const SCHEMA_FIELDS = {
 // the columns it never captured. 3: status_events are rebuilt from the
 // ledger and carry a `source` (#5555). 4: the comp_*, salary_* and pay_* columns
 // are filled from each report; an index a release without them re-synced is
-// stamped 3 with the columns present but empty.
-const SCHEMA_VERSION = '4';
+// stamped 3 with the columns present but empty. 5: the shared Machine Summary
+// reader (#8734) reads four-backtick and indented fences the old one skipped,
+// so an index stamped 4 can hold null pay for a report that states it.
+const SCHEMA_VERSION = '5';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
