@@ -1019,8 +1019,7 @@ function isOpenRow(entry) {
   return !entry.finished && !entry.indented && !entry.expired;
 }
 
-function readPipeline() {
-  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+function readPipeline(pipelinePath) {
   const content = fs.existsSync(pipelinePath) ? fs.readFileSync(pipelinePath, 'utf-8') : '';
   return pipelineEntries(content).filter(isOpenRow).map(({ cells }) => ({
     url: cells[0],
@@ -1034,15 +1033,19 @@ function readPipeline() {
 // finishing jobs/1 ticked jobs/12. It also rewrote the file with an unlocked,
 // truncating writeFileSync, which erased any row a scanner appended through
 // appendToPipeline in between. The URL is read the way readPipeline reads it.
-export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath(DATA_ROOT) } = {}) {
-  await withPipelineLock(pipelinePath, async () => {
-    if (!fs.existsSync(pipelinePath)) return;
+// The caller passes the path it read from: resolving it again here could pick
+// data/pipeline.md created mid-run over the legacy root file the row came from
+// (#9202). Returns whether a row was ticked.
+export async function markPipelineDone(url, { pipelinePath }) {
+  return withPipelineLock(pipelinePath, async () => {
+    if (!fs.existsSync(pipelinePath)) return false;
     const content = fs.readFileSync(pipelinePath, 'utf-8');
     const row = pipelineEntries(content).find(entry => isOpenRow(entry) && entry.cells[0] === url);
-    if (!row) return;
+    if (!row) return false;
     const lines = content.split('\n');
     lines[row.index] = setEntryChecked(lines[row.index], true);
     atomicWriteFile(pipelinePath, lines.join('\n'));
+    return true;
   });
 }
 
@@ -1299,7 +1302,8 @@ async function cmdEvaluate(input, ctx) {
 
 // -- PIPELINE --
 async function cmdPipeline(ctx, options = {}) {
-  const pending = readPipeline();
+  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+  const pending = readPipeline(pipelinePath);
   if (pending.length === 0) {
     console.log('No pending listings in pipeline.md.');
     return;
@@ -1316,8 +1320,11 @@ async function cmdPipeline(ctx, options = {}) {
     try {
       const res = await cmdEvaluate(item.url, ctx);
       if (res && res.success === true) {
-        await markPipelineDone(item.url);
-        console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        if (await markPipelineDone(item.url, { pipelinePath })) {
+          console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        } else {
+          console.warn(`  Evaluated, but no pending row for ${item.url} remains in ${pipelinePath}; nothing marked complete.`);
+        }
       } else {
         console.warn(`  Evaluation incomplete or failed. Listing preserved as pending in pipeline.md for retry.`);
       }
