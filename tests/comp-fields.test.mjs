@@ -91,6 +91,19 @@ check(writeCompFields('# no summary here\n', reread) === null, 'writeCompFields 
   check(wrote !== null && !/[^\r]\n/.test(wrote) && loadMachineSummary(wrote).comp_min === 5000, 'a CRLF report round-trips');
 }
 
+// An empty Machine Summary fence takes the comp_* block and stays closed.
+{
+  const fields = { comp_min: 5000, comp_source: 'jd_stated' };
+  const empty = '# R\n\n## Machine Summary\n\n```yaml\n```\n\n## Notes\n';
+  const out = writeCompFields(empty, fields);
+  check(out !== null && out.endsWith('comp_source: "jd_stated"\n```\n\n## Notes\n') && loadMachineSummary(out)?.comp_min === 5000,
+    'writeCompFields fills an empty fence and leaves it closed');
+  const crlf = empty.replace(/\n/g, '\r\n');
+  const wrote = writeCompFields(crlf, fields);
+  check(wrote !== null && !/[^\r]\n/.test(wrote) && loadMachineSummary(wrote)?.comp_min === 5000,
+    'writeCompFields fills an empty CRLF fence with CRLF lines');
+}
+
 // ── 2. Backfill parser on real-shaped snippets ──────────────────────
 
 const cases = [
