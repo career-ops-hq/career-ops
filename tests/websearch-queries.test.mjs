@@ -61,6 +61,11 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
   check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
   check(targets[1].searchName === 'no name query', 'an unnamed query is named by its query text', targets[1]);
   check(m.searchQueryTargets({}).length === 0 && m.searchQueryTargets(null).length === 0, 'missing search_queries yields no targets');
+  {
+    const multi = m.searchQueryTargets({ search_queries: [{ query: 'site:jobs.lever.co\n"Platform"\tengineer' }, { name: 'two\nline\tname', query: 'q' }] });
+    check(multi.every((t) => !/[\r\n\t]/.test(t.name) && !/[\r\n\t]/.test(t.searchName)), 'a target label carries no newline or tab', multi);
+    check(multi[0].query === 'site:jobs.lever.co\n"Platform"\tengineer', 'the query text keeps its newline and tab', multi[0]);
+  }
 
   // argv: WebSearch only, the rest denied by name, no MCP
   const args = m.buildClaudeArgs('q', 'haiku');
