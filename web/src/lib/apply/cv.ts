@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, findApplication, isRegularContainedFile, pdfPathStatusForReport, readApplications, readReport } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
@@ -170,7 +170,7 @@ export function companyFromTitle(title?: string): string {
 export function uploadNameForCv(opts: { application?: string; title?: string }): string {
   let fullName = "";
   try {
-    const profile = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8")) as { candidate?: { full_name?: string } } | null;
+    const profile = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8")) as { candidate?: { full_name?: string } } | null;
     fullName = profile?.candidate?.full_name ?? "";
   } catch {
     // No or unreadable profile: upload without a name rather than fail the fill.

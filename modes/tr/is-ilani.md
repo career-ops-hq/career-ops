@@ -142,7 +142,7 @@ Ayrıca ekle:
 
 **Etik çerçeve:** Gözlemler sun, iddialarda bulunma. Her sinyalin meşru açıklaması olabilir. Kararı kullanıcı verir.
 
-**İlan bütünlüğü:** `posting-guard.mjs` çalıştırıldıysa sonucunu bu bloğun başına `**Integrity:** clean` ya da `**Integrity:** flagged` olarak, işaretlenen sınıflarla birlikte yaz. Yalnızca bilgi amaçlıdır; değerlendirmeyi asla durdurmaz (`docs/POSTING_GUARD.md`).
+**İlan bütünlüğü:** Her zaman `posting-guard.mjs` sonucunu (`modes/oferta.md` → **Integrity gate**) bu bloğun başına `**Integrity:** clean` ya da `**Integrity:** flagged` olarak, işaretlenen sınıflarla birlikte yaz. Yalnızca bilgi amaçlıdır; değerlendirmeyi asla durdurmaz (`docs/POSTING_GUARD.md`).
 
 ### Analiz Edilecek Sinyaller (önem sırasıyla):
 

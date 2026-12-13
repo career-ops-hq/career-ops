@@ -71,7 +71,7 @@ export function parseFlatchrResponse(json, slug, company) {
   for (const it of rows) {
     const v = it && typeof it === 'object' ? (it.vacancy && typeof it.vacancy === 'object' ? it.vacancy : it) : null;
     if (!v || it.published === false) continue;
-    const title = htmlToText(str(v.title), { cap: 300 });
+    const title = htmlToText(str(v.title));
     const id = coerceId(v.id);
     const seg = safeEncodeURIComponent(str(v.slug) || id || '');
     if (!title || !seg) continue;

@@ -734,7 +734,9 @@ const BULLET_RE = /^-\s+(\d{4}-\d{2}-\d{2})\s+·\s+#(\d+)\s+(.+?)(?:\s+—\s+(.*
 
 export function parseFollowups(content) {
   const entries = [];
-  for (const line of String(content ?? '').split('\n')) {
+  // Split on CRLF too: BULLET_RE's `.` stops at a trailing \r, so a CRLF
+  // follow-ups.md (which followup-seed.mjs preserves) lost every bullet.
+  for (const line of String(content ?? '').split(/\r?\n/)) {
     if (line.startsWith('|')) {
       const parts = line.split('|').map(s => s.trim());
       if (parts.length < 8) continue;

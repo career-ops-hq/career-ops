@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +37,8 @@ var (
 	reDiscardItem        = regexp.MustCompile(`^\s*-\s+(\S.*)$`)
 	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*[ \t]*([^\n]+)`)
 	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*[ \t]*([^\n]+)`)
+	// A status cell whose date is joined by a hyphen, `Contestada-2026-01-02`.
+	reJoinedStatusDate = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -420,7 +421,7 @@ func loadBatchInputURLs(inputPath string) map[string]string {
 	}
 	result := make(map[string]string)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -463,7 +464,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Parse batch-input: extract job URL, company, and role from notes
 	entries := make(map[string]batchEntry) // keyed by id
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -506,7 +507,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Strategy 1: map report_num -> URL only for COMPLETED jobs
 	reportToURL := make(map[string]string)
 	for _, line := range strings.Split(string(stateData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 6 || fields[0] == "id" {
 			continue
 		}
@@ -543,7 +544,7 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 	}
 	byCompany := make(map[string][]scanEntry)
 	for _, line := range strings.Split(string(scanData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 5 || fields[0] == "url" {
 			continue
 		}
@@ -590,11 +591,24 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 
 // normalizeCompany strips common suffixes and lowercases a company name.
 func normalizeCompany(name string) string {
-	s := strings.ToLower(strings.TrimSpace(name))
-	for _, suffix := range []string{" inc.", " inc", " llc", " ltd", " corp", " corporation", " technologies", " technology", " group", " co."} {
-		s = strings.TrimSuffix(s, suffix)
+	// Commas and trailing dots are punctuation around the legal suffix, so
+	// "Acme, Inc." and "Acme Inc" name the same company.
+	words := strings.Fields(strings.ToLower(strings.ReplaceAll(name, ",", " ")))
+	for len(words) > 1 {
+		last := strings.TrimRight(words[len(words)-1], ".")
+		if !companySuffixes[last] {
+			break
+		}
+		words = words[:len(words)-1]
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimRight(strings.Join(words, " "), ".")
+}
+
+// companySuffixes are legal-form and generic trailing words that differ
+// between a tracker row and a batch or scan entry for the same company.
+var companySuffixes = map[string]bool{
+	"inc": true, "llc": true, "ltd": true, "corp": true, "corporation": true,
+	"technologies": true, "technology": true, "group": true, "co": true,
 }
 
 // enrichAppURLsByCompany fills in JobURL for apps that didn't get one via report_num mapping.
@@ -612,7 +626,7 @@ func enrichAppURLsByCompany(inputPath string, apps []model.CareerApplication) {
 	}
 	byCompany := make(map[string][]entry)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -723,7 +737,16 @@ func NormalizeStatus(raw string) string {
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
+	// `Contestada-2026-01-02` joins the date with a hyphen, where the cut above
+	// finds no space, so the whole cell reached the alias match and came back
+	// unknown: the dashboard then dropped it from the responded and active
+	// counts (#8820).
+	if loc := reJoinedStatusDate.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		s = strings.TrimSpace(s[:loc[0]])
+	}
 
+	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
+	dashedBase := strings.TrimSpace(strings.TrimSuffix(s, "-"))
 	switch {
 	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
 	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":
@@ -736,7 +759,7 @@ func NormalizeStatus(raw string) string {
 		return "assessment"
 	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
 		return "offer"
-	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
+	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
 		return "responded"
 	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請":
 		return "applied"
@@ -747,7 +770,7 @@ func NormalizeStatus(raw string) string {
 		return "discarded"
 	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
 		return "speculative"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
 		return "evaluated"
 	default:
 		return s
@@ -1376,8 +1399,12 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 		{Label: "  <3.0", Count: buckets[4]},
 	}
 
-	// Weekly activity: group by ISO week from Date field, show last 8 weeks.
+	// Weekly activity: group by ISO week from the Date field and show the eight
+	// calendar weeks that end with the latest dated week. A week with no
+	// applications stays in the list with a zero count, so a quiet week reads as
+	// a gap instead of vanishing and joining its neighbours.
 	weekCounts := make(map[string]int)
+	var latest time.Time
 	for _, app := range apps {
 		if app.Date == "" {
 			continue
@@ -1387,25 +1414,20 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 			continue
 		}
 		year, week := t.ISOWeek()
-		key := fmt.Sprintf("%d-W%02d", year, week)
-		weekCounts[key]++
+		weekCounts[fmt.Sprintf("%d-W%02d", year, week)]++
+		if t.After(latest) {
+			latest = t
+		}
 	}
-
-	// Sort weeks and take last 8
-	var weeks []string
-	for w := range weekCounts {
-		weeks = append(weeks, w)
-	}
-	sort.Strings(weeks)
-	if len(weeks) > 8 {
-		weeks = weeks[len(weeks)-8:]
-	}
-
-	for _, w := range weeks {
-		pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
-			Week:  w,
-			Count: weekCounts[w],
-		})
+	if !latest.IsZero() {
+		for i := 7; i >= 0; i-- {
+			year, week := latest.AddDate(0, 0, -7*i).ISOWeek()
+			key := fmt.Sprintf("%d-W%02d", year, week)
+			pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
+				Week:  key,
+				Count: weekCounts[key],
+			})
+		}
 	}
 
 	return pm
