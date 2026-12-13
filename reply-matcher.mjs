@@ -827,6 +827,20 @@ export function classifyReply(cand) {
   }
 
   const hasOfferKeywords = check(offerKeywords);
+  // An offer phrase in a sentence with a negation the refusal pattern above did
+  // not recognize ("we can't wait to send you an offer letter", "we will not,
+  // at this stage, be sending an offer letter") could go either way. It goes to
+  // review rather than proposing Offer or Rejected on a guess.
+  const offerSentences = [subject, ...body.split(/[.!?;\n]+/)]
+    .map(sentence => sentence.toLowerCase())
+    .filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
+  if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|n't\b/.test(sentence))) {
+    return {
+      type: 'Unknown',
+      evidence: Array.from(new Set([...evidence, 'negated offer wording'])),
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   const isOffer = signal === 'offer' || hasOfferKeywords;
   if (isOffer) {
     if (signal === 'offer' && !evidence.includes('offer')) evidence.push('offer');

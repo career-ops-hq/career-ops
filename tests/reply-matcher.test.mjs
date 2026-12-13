@@ -924,15 +924,29 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     assert.equal(noOffer.suggestedTrackerUpdate, 'Rejected', body);
   }
 
-  // A negation that doesn't govern the offer leaves it an offer.
+  // A negation outside the offer's own sentence leaves it an offer.
   for (const body of [
     'We are pleased to extend you an offer; your offer letter is attached.',
-    "We can't wait to send you an offer letter.",
     'We are not only pleased to extend you an offer; your offer letter is attached.',
+    'We are pleased to offer you the role. Unfortunately our HR system is not working today.',
   ]) {
     const offer = classifyReply({ from: 'careers@acme.com', subject: 'Your offer letter', body_snippet: body });
     assert.equal(offer.type, 'Offer', body);
   }
+
+  // Any other negation in the offer's sentence is ambiguous: review, don't propose.
+  for (const body of [
+    "We can't wait to send you an offer letter.",
+    'We will not, at this stage, be sending an offer letter.',
+    'There is no job offer we would not reconsider.',
+  ]) {
+    const unclear = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
+    assert.equal(unclear.type, 'Unknown', body);
+    assert.equal(unclear.suggestedTrackerUpdate, 'Needs Review', body);
+  }
+
+  // An upstream offer signal is explicit and still wins.
+  assert.equal(classifyReply({ signal: 'offer', body_snippet: "We can't wait to send you an offer letter." }).type, 'Offer');
 });
 
 test('classifyReply - need action vs scheduling', () => {
