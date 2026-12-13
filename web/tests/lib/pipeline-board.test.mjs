@@ -1,0 +1,41 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { groupApplicationsByStatus, timelineApplications } from "../../src/lib/pipeline-board.mjs";
+
+const CANONICAL = ["Evaluated", "Applied", "Responded", "Interview", "Offer", "Rejected", "Discarded", "SKIP"];
+
+test("groupApplicationsByStatus keeps non-canonical statuses visible in an Other column", () => {
+  const apps = [
+    { n: "1", status: "Applied" },
+    { n: "2", status: "screening" },
+    { n: "3", status: "On Hold" },
+    { n: "4", status: "" },
+    { n: "5", status: "interview" },
+  ];
+  const columns = groupApplicationsByStatus(apps, CANONICAL);
+  const applied = columns.find((c) => c.stage === "Applied");
+  const interview = columns.find((c) => c.stage === "Interview");
+  const other = columns.find((c) => c.stage === "Other");
+  assert.deepEqual(applied?.apps.map((a) => a.n), ["1"]);
+  assert.deepEqual(interview?.apps.map((a) => a.n), ["5"]);
+  assert.ok(other && other.isOther);
+  assert.deepEqual(other.apps.map((a) => a.n), ["2", "3", "4"]);
+
+  const totalRendered = columns.reduce((sum, col) => sum + col.apps.length, 0);
+  assert.equal(totalRendered, apps.length);
+});
+
+test("groupApplicationsByStatus omits Other column when every row is canonical", () => {
+  const columns = groupApplicationsByStatus([{ n: "1", status: "Evaluated" }], CANONICAL);
+  assert.equal(columns.some((c) => c.stage === "Other"), false);
+});
+
+test("timelineApplications sorts newest first using appliedDate then evaluation date", () => {
+  const ordered = timelineApplications([
+    { n: "1", date: "2026-01-01" },
+    { n: "2", date: "2026-01-02", appliedDate: "2026-03-01" },
+    { n: "3", date: "2026-02-01" },
+    { n: "4" },
+  ]);
+  assert.deepEqual(ordered.map((a) => a.n), ["2", "3", "1", "4"]);
+});
