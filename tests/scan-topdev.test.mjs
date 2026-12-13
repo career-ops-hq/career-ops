@@ -12,6 +12,9 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_HOST,
@@ -20,6 +23,7 @@ import {
   regionIdFor,
   validateRegionId,
   normalizeSearchEntry,
+  resolveTopdevSearches,
   buildSearchUrl,
   assertTopDevUrl,
   resolvePostingUrl,
@@ -325,4 +329,57 @@ test('a challenge ends the whole scan; a render failure does not', () => {
   assert.strictEqual(isScanFatal(new Error('net::ERR_CONNECTION_CLOSED')), false);
   assert.strictEqual(isScanFatal(null), false);
   assert.strictEqual(isScanFatal(undefined), false);
+});
+
+test('a --keyword is one complete search: no configured block needed, no per-entry repeat', () => {
+  // Before this, `node scan-topdev.mjs --keyword backend` exited 1 with "No
+  // topdev_searches configured" when the block was absent, and with entries
+  // present it ran the CLI keyword once per entry under each entry's own
+  // region and max_pages.
+  assert.deepStrictEqual(resolveTopdevSearches({}, 'backend'), [
+    { keyword: 'backend', regionId: null, maxPages: 5 },
+  ]);
+  assert.deepStrictEqual(
+    resolveTopdevSearches(
+      { topdev_searches: [{ keyword: 'data engineer', location: 'Hanoi' }, { keyword: 'frontend' }] },
+      'backend',
+    ),
+    [{ keyword: 'backend', regionId: null, maxPages: 5 }],
+  );
+});
+
+test('without --keyword the configured list is normalized as before', () => {
+  assert.deepStrictEqual(resolveTopdevSearches({}, null), []);
+  assert.deepStrictEqual(resolveTopdevSearches({ topdev_searches: 'oops' }, null), []);
+  assert.deepStrictEqual(
+    resolveTopdevSearches({ topdev_searches: [{ keyword: 'x', location: 'Hanoi', max_pages: 12 }] }, null),
+    [{ keyword: 'x', regionId: '01', maxPages: 12 }],
+  );
+});
+
+test('a --keyword run does not trip over an invalid configured entry it replaces', () => {
+  // The CLI keyword makes the configured list irrelevant, so a stale entry
+  // with an unknown location must not fail the run.
+  assert.deepStrictEqual(
+    resolveTopdevSearches({ topdev_searches: [{ keyword: 'x', location: 'Hue' }] }, 'backend'),
+    [{ keyword: 'backend', regionId: null, maxPages: 5 }],
+  );
+});
+
+test('the CLI with an empty config and no --keyword exits 1 before the browser starts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'topdev-searches-'));
+  try {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (key.startsWith('CAREER_OPS_')) delete env[key];
+    env.CAREER_OPS_ROOT = dir;
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('../scan-topdev.mjs', import.meta.url))],
+      { cwd: dir, env, encoding: 'utf8', timeout: 30000 },
+    );
+    assert.strictEqual(result.status, 1, describeSpawn(result));
+    assert.match(String(result.stderr), /No `topdev_searches` configured/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
