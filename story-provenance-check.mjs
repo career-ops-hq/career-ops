@@ -411,7 +411,8 @@ function extractClaims(body) {
  * @param {string} cvText
  * @returns {Map<number, Array<{unit: string|null, sentence: number, words: string[]}>>}
  */
-function buildCvNumberContexts(cvText) {
+function buildCvNumberContexts(rawCvText) {
+  const cvText = joinWrappedLines(rawCvText);
   const map = new Map();
   const re = new RegExp(NUMBER_SCAN_RE);
   let m;
@@ -427,6 +428,24 @@ function buildCvNumberContexts(cvText) {
     map.get(value).push(occurrence);
   }
   return map;
+}
+
+/**
+ * cv.md with each soft-wrapped line joined to the line above it. Pandoc and
+ * many editors wrap a long bullet onto indented lines, and sentenceBounds()
+ * ends a sentence at every line break, so the words, unit or second endpoint
+ * on the continuation were read as a different sentence. A line break followed
+ * by an indented line that opens no list item or heading becomes a space; the
+ * text keeps its length, so every index into it still points at the same
+ * character.
+ * @param {string} text
+ * @returns {string}
+ */
+function joinWrappedLines(text) {
+  return String(text ?? '').replace(
+    /\r?\n(?=[ \t]+(?![-*+][ \t]|\d{1,9}[.)][ \t]|#)\S)/g,
+    (m) => ' '.repeat(m.length),
+  );
 }
 
 /**
