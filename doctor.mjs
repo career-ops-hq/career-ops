@@ -14,7 +14,6 @@ import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
 import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
-import { NEW_TRACKER_CONTENT } from './lib/new-tracker.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -2010,7 +2009,7 @@ function checkTitleFilterConflicts(root) {
   };
 }
 
-function onboardingState(root) {
+async function onboardingState(root) {
   const autoCopied = [];
   // Same rule as main(): never seed User Layer files inside a plugin copy.
   const pluginInstall = checkPluginInstall(root);
@@ -2044,6 +2043,9 @@ function onboardingState(root) {
   if (INIT_TEMPLATES && userLayerWritable && !existsSync(trackerPath)) {
     const writePath = explicitTarget ? join(root, 'data', 'applications.md') : resolveTrackerPathForWrite(root);
     try {
+      // Loaded here, not at the top: tracker-parse.mjs reads tracker-aliases.json
+      // on import, and a plain doctor run must not depend on it.
+      const { NEW_TRACKER_CONTENT } = await import('./tracker-parse.mjs');
       mkdirSync(dirname(writePath), { recursive: true });
       writeFileSync(writePath, NEW_TRACKER_CONTENT, { flag: 'wx' });
       const rel = relative(root, writePath);
@@ -2393,7 +2395,7 @@ if (CHECK_DATA) {
   // lets the process end after stdout drains.
   process.exitCode = result.ok ? 0 : 1;
 } else if (JSON_OUT) {
-  console.log(JSON.stringify(onboardingState(projectRoot)));
+  console.log(JSON.stringify(await onboardingState(projectRoot)));
   process.exit(0);
 } else {
   main().catch((err) => {

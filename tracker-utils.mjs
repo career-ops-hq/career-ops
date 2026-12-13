@@ -516,7 +516,6 @@ export function cell(v) {
  */
 export { resolveTrackerPath } from './path-resolver.mjs';
 
-export { NEW_TRACKER_CONTENT } from './lib/new-tracker.mjs';
 
 /**
  * Resolve the workspace root that owns a tracker, i.e. where `reports/` and

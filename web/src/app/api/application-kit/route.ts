@@ -210,7 +210,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const marker = kitMarker(String(kit.id));
   const appsPath = resolveTrackerPath(root);
 
-  // Same content as NEW_TRACKER_CONTENT in tracker-utils.mjs, URL column
+  // Same content as NEW_TRACKER_CONTENT in tracker-parse.mjs, URL column
   // included; tests/lib/application-kit-route.test.mjs fails if they drift.
   const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n";
   const rows = readTrackerRows(root);

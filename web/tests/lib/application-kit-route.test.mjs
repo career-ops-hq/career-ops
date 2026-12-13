@@ -95,7 +95,7 @@ test("missing application-kit source files produce actionable errors", () => {
 });
 
 test("a tracker the route creates has the core's header, URL column included", async () => {
-  const { NEW_TRACKER_CONTENT } = await import(pathToFileURL(join(repoRoot, "tracker-utils.mjs")).href);
+  const { NEW_TRACKER_CONTENT } = await import(pathToFileURL(join(repoRoot, "tracker-parse.mjs")).href);
   const literal = routeSource.match(/const defaultHeader = ("(?:[^"\\]|\\.)*");/)?.[1];
   assert.ok(literal, "route.ts has no defaultHeader string");
   assert.equal(JSON.parse(literal), NEW_TRACKER_CONTENT);

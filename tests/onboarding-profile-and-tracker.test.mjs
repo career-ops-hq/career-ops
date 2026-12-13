@@ -12,8 +12,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SECTIONS, scanHeadings } from '../lib/personalization.mjs';
-import { NEW_TRACKER_CONTENT } from '../tracker-utils.mjs';
-import { detectColumns } from '../tracker-parse.mjs';
+import { NEW_TRACKER_CONTENT, detectColumns } from '../tracker-parse.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const onboarding = readFileSync(join(ROOT, 'modes/_onboarding.md'), 'utf8');
