@@ -225,3 +225,38 @@ test('a location whose `|` the scanner stored as `/` is not dropped', (t) => {
   assert.ok(written.includes(row), r.stdout);
   assert.ok(!written.includes(reject), r.stdout);
 });
+
+test('a tracked company row is kept when a job_boards entry accepts its title', (t) => {
+  const row = '- [ ] https://jobs.example.test/19 | Example Labs | Product Designer | Remote';
+  const reject = '- [ ] https://jobs.example.test/20 | Example Labs | Sales Manager | Remote';
+  const { r, written } = refilterRows(t, [row, reject], `tracked_companies:
+  - name: Example Labs
+    careers_url: https://careers.example.test/labs
+    title_filter:
+      positive: ["Engineer"]
+job_boards:
+  - name: Example Board
+    careers_url: https://board.example.test/jobs
+    title_filter:
+      positive: ["Designer"]
+`);
+  assert.ok(written.includes(row), r.stdout);
+  assert.ok(!written.includes(reject), r.stdout);
+});
+
+test('a row a local parser may have named is judged by that entry too', (t) => {
+  const row = '- [ ] https://jobs.example.test/21 | Example Employer | Product Designer | Remote';
+  const reject = '- [ ] https://jobs.example.test/22 | Example Employer | Sales Manager | Remote';
+  const { r, written } = refilterRows(t, [row, reject], `title_filter:
+  positive: ["Engineer"]
+tracked_companies:
+  - name: Example Feed
+    careers_url: https://feed.example.test/jobs
+    parser:
+      command: node local/feed-parser.mjs
+    title_filter:
+      positive: ["Designer"]
+`);
+  assert.ok(written.includes(row), r.stdout);
+  assert.ok(!written.includes(reject), r.stdout);
+});
