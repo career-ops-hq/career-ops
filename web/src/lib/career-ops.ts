@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import * as yaml from "js-yaml";
+import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
@@ -617,14 +617,11 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
     }
     if (rel === "config/profile.yml" || rel === "portals.yml") {
       try {
-        // Mirror core's hasYamlContent. Malformed or unreadable files are
-        // diagnosed elsewhere and must not be offered for replacement.
+        // Malformed or unreadable files are diagnosed elsewhere and must not
+        // be offered for replacement.
         const source = fs.readFileSync(file, "utf8");
-        const hasContent = source.split("\n").some((line) => {
-          const trimmed = line.trim();
-          return trimmed !== "" && !trimmed.startsWith("#");
-        });
-        const value = hasContent ? yaml.load(source) : null;
+        const hasContent = hasYamlContent(source);
+        const value = loadYaml(source);
         emptyYaml ||= value == null || (Object.prototype.toString.call(value) === "[object Object]" && Object.keys(value as object).length === 0);
         // Mirror doctor's sample-profile check: still the example's email.
         if (rel === "config/profile.yml" && hasContent) {
@@ -945,7 +942,7 @@ export function readLanguageConfig(): LanguageConfig {
   let modesDir: unknown;
   let output = "en";
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(root), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(root), "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const language = (parsed as Record<string, unknown>).language;
       if (language && typeof language === "object" && !Array.isArray(language)) {
@@ -978,7 +975,7 @@ export type TriageProfile = {
  *  profile yields no warnings (inbox fit reports profile errors already). */
 export function readTriageProfile(): TriageProfile {
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return {
       authorizedRegions: profileAuthorizedRegions(parsed),
       targetSeniority: profileTargetSeniority(parsed),
