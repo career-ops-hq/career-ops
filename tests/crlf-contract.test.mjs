@@ -62,6 +62,13 @@ function runScript(dir, script, args = [], env = {}) {
 }
 
 /**
+ * A spawned writer that stamps the current date or minute, with the stamp
+ * masked: the LF and CRLF runs can straddle a minute or midnight. The mask
+ * leaves line endings alone.
+ */
+const undated = (edit) => async (t, text) => (await edit(t, text)).replace(/\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?/g, 'YYYY-MM-DD');
+
+/**
  * A writer that edits the file at `rel` inside a sandbox. `extra` files are
  * written as given, LF; only the edited file's endings vary.
  */
@@ -95,7 +102,7 @@ const ANSWERS = { date: '2026-01-01', state: 'filled', freeText: [{ question: 'W
 const CAPTURE_URL = 'https://example.test/jobs/engineer-1';
 const PIPELINE = lines('# Pipeline', '', '## Pending', '', '- [ ] https://example.test/jobs/old | Old | Role', '', '## Processed', '', '- [x] https://example.test/jobs/done | Done | Role', '');
 const FOLLOWUPS = lines('# Follow-up History', '', '| # | Date | Company | Role | Channel | Contact | Notes |', '|---|------|---------|------|---------|---------|-------|', '');
-const seedOpts = (path, date) => ({ followupsPath: path, lockDir: join(dirname(path), 'lock'), date });
+const seedOpts = (path, date) => ({ followupsPath: path, lockDir: join(dirname(path), 'lock'), date, now: new Date(2029, 11, 31) });
 const RANK_PIPELINE = lines('# Pipeline', '', '## Pending', '', '- [ ] https://e.test/1 | Acme | Eng', '- [ ] https://e.test/2 | Beta | Dev', '');
 const RANK_SEGMENT = formatRankSegment(4, 'good fit');
 const CUSTOM = lines('# Custom Instructions -- career-ops', '', '## House Rules', '', '- Write dates as YYYY-MM-DD.', '', '## Output Preferences', '', '- Keep the verdict first.', '');
@@ -113,13 +120,13 @@ const WRITERS = [
   ['add-entry: a cv.md project', async (_t, text) => applyAdd({ cv: { section: 'Projects', dedupKey: 'New', entry: '- **New** thing' } }, { cvText: text }).cv, CV],
   ['add-entry: an article-digest.md entry', async (_t, text) => applyAdd({ articleDigest: { dedupKey: 'NewOne', entry: '## NewOne -- x\n\nhello' } }, { articleText: text }).articleDigest, DIGEST],
   ['add-entry: an article-digest.md update bullet', async (_t, text) => applyAdd({ articleDigestUpdate: { dedupKey: 'Old', bullet: '- Update 2026-12-02: more' } }, { articleText: text }).articleDigest, DIGEST],
-  ['agent-inbox: add', fileWriter('data/agent-inbox.md', (dir) => runScript(dir, 'agent-inbox.mjs', ['add', 'third'])),
+  ['agent-inbox: add', undated(fileWriter('data/agent-inbox.md', (dir) => runScript(dir, 'agent-inbox.mjs', ['add', 'third']))),
     lines('# Agent Inbox', '', '- [ ] 2026-01-01 — first', '- [ ] 2026-01-02 — second', '')],
-  ['agent-inbox: resolve puts the result before the line break', fileWriter('data/agent-inbox.md', (dir) => runScript(dir, 'agent-inbox.mjs', ['resolve', '1', '--result', 'done it'])),
+  ['agent-inbox: resolve puts the result before the line break', undated(fileWriter('data/agent-inbox.md', (dir) => runScript(dir, 'agent-inbox.mjs', ['resolve', '1', '--result', 'done it']))),
     lines('# Agent Inbox', '', '- [ ] 2026-01-01 — first', '- [ ] 2026-01-02 — second', '')],
   ['application-answers: replaces an existing section', async (_t, text) => upsertApplicationAnswersSection(text, ANSWERS), REPORT],
   ['application-answers: appends a missing section', async (_t, text) => upsertApplicationAnswersSection(text, ANSWERS), lines('# Report', '', 'foo', '')],
-  ['assessment-log: add', fileWriter('data/assessments.tsv', (dir) => runScript(dir, 'assessment-log.mjs', ['add', '--company', 'ExampleCorp', '--platform', 'portal', '--subject', 'Demo'])),
+  ['assessment-log: add', undated(fileWriter('data/assessments.tsv', (dir) => runScript(dir, 'assessment-log.mjs', ['add', '--company', 'ExampleCorp', '--platform', 'portal', '--subject', 'Demo']))),
     '2026-07-01\tFakeCo\t-\teSkill\tExcel\t70\t90\t\n'],
   ['capture-jd: a row into an existing Pending section', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), PIPELINE],
   ['capture-jd: a row under an empty Pending heading', fileWriter('pipeline.md', (_dir, path) => appendPendingRow(path, `- [ ] ${CAPTURE_URL} | Example | Engineer`, CAPTURE_URL)), lines('# Pipeline', '', '## Pending', '')],
