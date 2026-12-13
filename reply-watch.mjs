@@ -119,7 +119,10 @@ function insideDataRoot(realPath) {
     root = path.resolve(DATA_ROOT);
   }
   const rel = path.relative(root, realPath);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // Only a real parent segment escapes the workspace. A sibling directory whose
+  // name merely starts with two dots (`..archive/linked.json`) is inside it, and
+  // refusing that name would reject a file the user can see in their own data root.
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 // Create a default set of mock candidates if the file doesn't exist
