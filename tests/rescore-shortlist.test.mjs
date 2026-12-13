@@ -284,3 +284,16 @@ test('scoreRow: company rules are applied to the company at rescore time, not re
   assert.equal(scoreRow(row, weights, resolveRules(undefined)).new_score, 2.5);
 });
 
+test('classifyComp: posted pay is converted under the active fx_rates even when the stored comp_* are null', () => {
+  const stored = report([
+    'company: Acme', 'role: Engineer', 'score: 3.8', 'advertised_comp: "USD 80,000 - 90,000 per year"',
+    'comp_min: 80000', 'comp_max: 90000', 'comp_currency: USD', 'comp_period: year', 'comp_type: base', 'comp_source: jd_stated',
+  ]);
+  const krwNoFx = { currency: 'KRW', fxRates: {}, floor: 140000000, targetMin: null, targetMax: null };
+  const row = buildRow('/x/reports/021.md', stored, { profile: krwNoFx, rules: resolveRules(undefined) });
+  assert.equal(row.comp_mid, null);
+  assert.equal(classifyComp(row, krwNoFx), 'unknown');
+  assert.equal(classifyComp(row, { ...krwNoFx, fxRates: { USD: 1400 } }), 'belowFloor');
+  assert.equal(classifyComp({ ...row, pay_source: '' }, { ...krwNoFx, fxRates: { USD: 1400 } }), 'unknown');
+});
+

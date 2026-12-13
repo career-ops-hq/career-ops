@@ -92,9 +92,11 @@ function payInProfileCurrency(row, profile) {
 // currency (build-features.mjs normalises it).
 export function classifyComp(row, profile = loadProfile()) {
   if (profile?.floor == null) return 'noTarget';
-  if (row.comp_mid == null || row.comp_high == null) return 'unknown';
   // Posted pay is judged on its top (pay_max), anything else on pay_mid (lib/pay-record.mjs).
+  // The stored comp_* may be null when the profile had no fx rate at build time, so the
+  // posted record is converted first and comp_* only serves the fallback.
   const posted = row.pay_source ? payInProfileCurrency(row, profile) : null;
+  if (!posted && (row.comp_mid == null || row.comp_high == null)) return 'unknown';
   const clears = posted ? clearsFloor(posted, profile.floor) : row.comp_high >= profile.floor;
   if (clears === null) return 'unknown';
   if (clears === false) return 'belowFloor';
