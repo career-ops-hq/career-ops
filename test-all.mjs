@@ -710,8 +710,8 @@ if (WANTS_HELP) {
   process.exit(0);
 }
 
-// Below the project's Node floor (lib/node-floor.mjs, #4801) the tracker's
-// node:sqlite cannot load, so every suite that runs tracker.mjs or doctor.mjs
+// Below the project's Node floor (lib/node-floor.mjs, #4801) undici or the
+// tracker's node:sqlite cannot load, so every suite that runs them
 // fails, each with the cause buried in its own output, and only after a full
 // run. Say so once, up front, the way doctor.mjs does, and run nothing. Called
 // where each kind of run starts, after its own flag checks, so a usage error
@@ -17681,7 +17681,7 @@ try {
   //
   // In the REQUIRED suite on purpose: web-ci.yml is informative-only, so asserting
   // this only there would gate nothing. Importing is safe — these are
-  // dependency-free ESM modules and the root suite runs on Node >= 22.13.
+  // dependency-free ESM modules and the root suite runs on Node >= 22.19.
   const webLib = join(ROOT, 'web', 'src', 'lib');
   const runRoutePath = join(ROOT, 'web', 'src', 'app', 'api', 'run', 'route.ts');
   if (!existsSync(webLib)) {
