@@ -706,6 +706,20 @@ eq('formatInviteNote: neither date nor interviewer present', formatInviteNote({}
 
 // --- #1960, #5016: extractDate ---
 
+eq('extractDate: normalizes a day-first date with a full month name',
+  extractDate('Your interview is on 7 DECEMBER 2026.'), '2026-12-07');
+eq('extractDate: skips an invalid day-first date before a valid date',
+  extractDate('31 April 2026 or 14 December 2026'), '2026-12-14');
+eq('extractDate: rejects a day-first date that does not exist',
+  extractDate('31 April 2026'), null);
+eq('extractDate: keeps named dates in text order across both formats',
+  extractDate('14 December 2026 or December 16, 2026'), '2026-12-14');
+eq('extractDate: keeps ISO dates ahead of named dates',
+  extractDate('14 December 2026 or 2026-12-16'), '2026-12-16');
+eq('extractInterviewDate: takes the day-first interview date from the body',
+  extractInterviewDate('Sent: 2026-12-09\n\nYour interview is on 14 December 2026.'),
+  '2026-12-14');
+
 eq('extractInterviewDate: ignores email Sent: header date and extracts scheduled interview date',
   extractInterviewDate('Sent: Monday, June 1, 2026 10:00 AM\nSubject: Interview\n\nYour interview with Acme is scheduled for 2026-06-20.'),
   '2026-06-20');
@@ -721,6 +735,58 @@ eq('extractInterviewDate: returns null when date refers to application submissio
 eq('extractInterviewDate: extracts named date tied to "see you on"',
   extractInterviewDate('See you on July 9, 2026 for the technical screen.'),
   '2026-07-09');
+
+for (const [placement, separator] of [['on the same line', ' '], ['on a later line', '\n']]) {
+  eq('extractInterviewDate: finds a confirmation ' + placement + ' after a vague cue',
+    extractInterviewDate(['We can hold an interview on a weekday.', 'Your interview on December 14, 2026 is confirmed.'].join(separator)),
+    '2026-12-14');
+}
+eq('extractInterviewDate: ignores the reply deadline after a vague scheduling cue',
+  extractInterviewDate('Interview on a weekday, reply by December 12, 2026.'),
+  null);
+eq('extractInterviewDate: a later cancelled date does not outrank an earlier confirmation',
+  extractInterviewDate([
+    'We can hold an interview on a weekday.',
+    'Confirmed for December 14, 2026.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: a cancelled date is not read after a vague cue',
+  extractInterviewDate([
+    'We would like to invite you to interview with Acme.',
+    'Your interview on a weekday is not yet scheduled.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  null);
+{
+  const vague = 'We would like to invite you to interview with Acme.\nYour interview on a weekday is not yet scheduled.\n';
+  for (const [label, line, expected] of [
+    ['keeps the new date when it was rescheduled from an earlier one', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026).', '2026-12-16'],
+    ['keeps a date that is "not cancelled"', 'Your interview on December 16, 2026 is not cancelled.', '2026-12-16'],
+    ['reads a cancellation written before the cue', 'We cancelled your interview on December 7, 2026.', null],
+    ['reads a cancellation after a.m.', 'Your interview on December 7, 2026 at 10 a.m. was cancelled.', null],
+    ['rejects the old date when "rescheduled from ... to" follows it', 'Your interview on December 7, 2026 was rescheduled from December 7 to December 16.', null],
+    ['does not apply an earlier clause\'s cancellation to this date', 'We cancelled the old appointment, but your interview on December 16, 2026 is confirmed.', '2026-12-16'],
+    ['does not apply a later clause\'s cancellation to this date', 'Your interview on December 16, 2026 is confirmed, but the old appointment was cancelled.', '2026-12-16'],
+    ['keeps the date when "to" after "rescheduled from" is not a date', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026 to accommodate the panel).', '2026-12-16'],
+    ['reads a cancellation in a later clause about the same interview', 'Your interview on December 7, 2026 was planned, but has been cancelled.', null],
+    ['rejects the old date when the new one has a weekday', 'Your interview on December 7, 2026 was rescheduled from December 7 to Wednesday, December 16.', null],
+    ['keeps the date when "we" cancelled another appointment', 'Your interview on December 16, 2026 is confirmed, but we cancelled the old appointment.', '2026-12-16'],
+    ['reads "but we cancelled it" as this interview', 'Your interview on December 7, 2026 was planned, but we cancelled it.', null],
+  ]) {
+    eq('extractInterviewDate: after a vague cue, ' + label, extractInterviewDate(vague + line), expected);
+  }
+}
+eq('extractInterviewDate: after vague cues, the earliest dated mention wins',
+  extractInterviewDate([
+    'We can hold an interview on a weekday or see you on a call.',
+    'See you on December 14, 2026 at 10am.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: keeps the interview date when the same sentence has an ISO reply deadline',
+  extractInterviewDate('Your interview on December 14, 2026, reply by 2026-12-10.'),
+  '2026-12-14');
 
 // --- #5016: classifyEmail phraseStrength on invite ---
 
@@ -817,11 +883,11 @@ eq('selectApplyTarget honors explicit --id for invite classification even with f
 
 // --- #1960: CLI --apply on invite text ---
 
-{
+for (const schedule of ['10 a.m. on June 20, 2026', '10 a.m. 20 June 2026']) {
   const sb = makeSandboxTracker([
     '| 1 | 2026-06-01 | Fabrikam | Engineer | 4.0/5 | Applied | ❌ | — | — |',
   ]);
-  const inviteEmail = 'Schedule your interview with Fabrikam\nInterview scheduled for 10 a.m. on June 20, 2026. Reply by 2026-06-10.\nInterviewer: Alex Rivera';
+  const inviteEmail = `Sent: 2026-06-01\n\nSchedule your interview with Fabrikam\nInterview scheduled for ${schedule}. Reply by 2026-06-10.\nInterviewer: Alex Rivera`;
   try {
     const stdout = execFileSync(process.execPath, [SCRIPT_PATH, '--apply'], {
       encoding: 'utf-8',
@@ -834,7 +900,7 @@ eq('selectApplyTarget honors explicit --id for invite classification even with f
     eq('CLI: --apply on invite text marks changed: true', parsed.applied.changed, true);
     const content = readFileSync(sb.tracker, 'utf-8');
     eq('CLI: --apply on invite text actually writes to tracker file', /\|\s*Interview\s*\|/.test(content), true);
-    eq('CLI: --apply on invite text writes date and interviewer note', content.includes('Interview: 2026-06-20 with Alex Rivera'), true);
+    eq(`CLI: --apply records the scheduled date and interviewer for ${schedule}`, content.includes('Interview: 2026-06-20 with Alex Rivera'), true);
   } finally {
     rmSync(sb.dir, { recursive: true, force: true });
   }
