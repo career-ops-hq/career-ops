@@ -284,6 +284,15 @@ test('terms keep accented and non-Latin letters inside the word', () => {
   assert.ok(tech.has('c++') && tech.has('c#') && tech.has('node.js'), 'symbol-bearing terms are unchanged');
 });
 
+test('a long run of combining marks is split in linear time', () => {
+  // 10,000 marks took about 6 s when each position scanned the run back.
+  const start = performance.now();
+  const terms = termsOf(`Q${'\u0323'.repeat(10000)}uran and Kotlin.`);
+  const ms = performance.now() - start;
+  assert.ok(terms.has('kotlin'));
+  assert.ok(ms < 1500, `splitting took ${Math.round(ms)} ms`);
+});
+
 test('Latin next to CJK text, full-width digits and decomposed accents', () => {
   const zh = termsOf('熟悉Phoenix和C++开发。');
   assert.ok(zh.has('phoenix') && zh.has('c++') && zh.has('开发'), 'Latin is split from the CJK run');
