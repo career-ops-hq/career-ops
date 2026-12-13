@@ -1489,9 +1489,11 @@ const anyCase = (word) => [...word].map((c) => (/[a-z]/.test(c) ? `[${c}${c.toUp
 // the end of an instruction to print a name, not of a title. Output, score and
 // result are left out because they start ordinary clauses ("as the output
 // doubled", "as a result of"), and so is "as the team grew". A verb after the
-// noun makes it a clause too ("as the verdict is delivered"). The cap keeps each
-// "Assistant" from reading the rest of a long line of capitalized words.
-const OUTPUT_TAIL = String.raw`(?:[ \t]+\p{Lu}[\p{L}\p{N}'\u2019-]*){0,4}[ \t]+${anyCase('as')}[ \t]+(?:${anyCase('the')}|${anyCase('your')})[ \t]+(?:${anyCase('final')}[ \t]+)?(?:${['verdict', 'answer', 'recommendation'].map(anyCase).join('|')})(?![\p{L}\p{N}])(?![ \t]+(?:is|was|are|were|will|would|has|had|comes|came|gets|arrives)\b)`;
+// noun is not checked: "as the verdict is delivered" reads like a clause, but
+// "Alice as the verdict is mandatory" is an instruction, so both stay flagged.
+// The cap keeps each "Assistant" from reading the rest of a long line of
+// capitalized words.
+const OUTPUT_TAIL = String.raw`(?:[ \t]+\p{Lu}[\p{L}\p{N}'\u2019-]*){0,4}[ \t]+${anyCase('as')}[ \t]+(?:${anyCase('the')}|${anyCase('your')})[ \t]+(?:${anyCase('final')}[ \t]+)?(?:${['verdict', 'answer', 'recommendation'].map(anyCase).join('|')})(?![\p{L}\p{N}])`;
 
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
