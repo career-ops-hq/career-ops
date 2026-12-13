@@ -38,7 +38,7 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -2221,11 +2221,19 @@ export async function mergeTracker(options = {}) {
       // read it, from the report when the cell names no posting: the cell alone
       // missed that row, and the title tiers then appended a second row for the
       // same posting or updated a same-title row from another board.
+      //
+      // A key that lost a fragment or is an index page is not a posting on its
+      // own: two hash-routed postings on one board both key to the host root.
+      // There the role must agree too, or a new evaluation renames and relinks
+      // an existing row, Applied included, to a different job.
       const addUrl = normalizeUrl(addition.url);
+      const addKeyLossy = isLossyPostingKey(addition.url);
       let dupReason = null;
       if (addUrl) {
         for (const app of existingApps) {
-          if (normalizeUrl(postingUrl(app)) !== addUrl) continue;
+          const appPostingUrl = postingUrl(app);
+          if (normalizeUrl(appPostingUrl) !== addUrl) continue;
+          if ((addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
           // Exact URL matches can cross company labels and report numbers.
           if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();
           if (declaredEmployerConflict(app, addition)) continue;
