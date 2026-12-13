@@ -61,6 +61,14 @@ test('a work schedule is not the pay period', () => {
   assert.deepEqual(range('R$ 8.000 - R$ 10.000 por mês, 3 dias por semana presencial'), [96000, 120000, 'BRL', 'year']);
 });
 
+test('a pay unit followed by another word is still the pay period', () => {
+  // Only a calendar period after the hours or days word makes a schedule.
+  assert.deepEqual(range('€1.000 - €1.200 par jour par personne'), [260000, 312000, 'EUR', 'year']);
+  const hourly = parseCompText('€25 par heure par personne');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period], [25, 25, 'hour']);
+  assert.deepEqual(range('800 € pro Tag pro Person'), [208000, 208000, 'EUR', 'year']);
+});
+
 test('"a week" or "a day" right after the figure is still the pay period', () => {
   assert.deepEqual(range('$1,000 a week'), [52000, 52000, 'USD', 'year']);
   assert.deepEqual(range('$1,000 - $1,200 a week'), [52000, 62400, 'USD', 'year']);
