@@ -1,6 +1,6 @@
 // tests/employers-pick.test.mjs: employers-pick.mjs picks boards from the
-// employer registry into portals.yml: filters (AND), retired and terms-excluded
-// rows left out, dedupe against portals.yml, preview by default, --write with a
+// employer registry into portals.yml: filters (AND), retired boards and
+// excluded systems left out, dedupe against portals.yml, preview by default, --write with a
 // backup, the --max cap, and a file whose comments survive.
 //
 // Every test works on a registry and a portals.yml in a temporary directory.
@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadYaml } from '../lib/yaml-document.mjs';
-import { run, nameMatches, parseArgs, backupStamp, TERMS_EXCLUDED_ATS } from '../employers-pick.mjs';
+import { run, nameMatches, parseArgs, backupStamp, EXCLUDED_ATS, USAGE } from '../employers-pick.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../employers-pick.mjs', import.meta.url));
 
@@ -91,21 +91,20 @@ test('each filter selects, and several filters must all match', async () => {
   try {
     assert.deepEqual(urls((await json(fx, '--name', 'acme')).new), ['https://job-boards.greenhouse.io/acmerobotics']);
     assert.deepEqual(urls((await json(fx, '--website', 'https://www.telefonica.com/es')).new), ['https://job-boards.greenhouse.io/telefonica']);
-    assert.deepEqual(urls((await json(fx, '--country', 'es')).new), ['https://job-boards.greenhouse.io/telefonica']);
     assert.deepEqual(urls((await json(fx, '--ats', 'lever')).new), ['https://jobs.lever.co/twinco']);
-    // AND: acme + US is only Acme Robotics; acme + lever is only Acme Labs, which portals.yml has.
-    assert.deepEqual(urls((await json(fx, '--name', 'acme', '--country', 'US')).new), ['https://job-boards.greenhouse.io/acmerobotics']);
+    // AND: acme + greenhouse is only Acme Robotics; acme + lever is only Acme Labs, which portals.yml has.
+    assert.deepEqual(urls((await json(fx, '--name', 'acme', '--ats', 'greenhouse')).new), ['https://job-boards.greenhouse.io/acmerobotics']);
     const acmeLever = await json(fx, '--name=acme', '--ats=lever');
     assert.deepEqual(urls(acmeLever.new), []);
     assert.deepEqual(urls(acmeLever.already_in_portals), ['https://jobs.lever.co/acmelabs']);
-    assert.deepEqual(urls((await json(fx, 'telefonica', '--country', 'US')).new), []);
+    assert.deepEqual(urls((await json(fx, 'telefonica', '--ats', 'lever')).new), []);
     // Positional names: any of them.
     assert.deepEqual(urls((await json(fx, 'telefonica', 'big corp')).new), ['https://careers.bigcorp.com', 'https://job-boards.greenhouse.io/telefonica']);
   } finally { fx.done(); }
 });
 
-test('retired rows and rows on a system whose terms prohibit extraction are left out, and the output says so', async () => {
-  assert.deepEqual(TERMS_EXCLUDED_ATS, ['rippling']);
+test('retired boards and boards on an excluded system are left out, and the output says so', async () => {
+  assert.deepEqual(Object.keys(EXCLUDED_ATS).sort(), ['bamboohr', 'icims', 'rippling', 'ukg', 'ultipro']);
   const fx = fixture();
   try {
     const j = await json(fx, '--name', 'acme');
@@ -116,11 +115,19 @@ test('retired rows and rows on a system whose terms prohibit extraction are left
     assert.ok(!all.includes('https://job-boards.greenhouse.io/acmegone'));
     assert.ok(!all.includes('https://ats.rippling.com/acmerip/jobs'));
     const text = await fx.go('--name', 'acme');
-    assert.match(text.stdout, /Left out 1 board on rippling: its terms of use prohibit automated extraction\./);
+    assert.match(text.stdout, /Left out 1 board on Rippling: its terms of use do not allow automated access\./);
     const ripOnly = await fx.go('--ats', 'rippling');
     assert.equal(ripOnly.code, 0);
     assert.match(ripOnly.stdout, /Nothing to add\./);
   } finally { fx.done(); }
+});
+
+test('--country is not an option: no text names it, and the command refuses it', () => {
+  assert.doesNotMatch(USAGE, /country|countries|[Pp]rohibit|Retired rows|on rippling/);
+  assert.match(USAGE, /Rippling, iCIMS, UKG\nor BambooHR/);
+  const r = spawnSync(process.execPath, [SCRIPT, '--country', 'es'], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--country/);
 });
 
 test('boards already in portals.yml are skipped by canonical board and by name; one board per name', async () => {
@@ -165,7 +172,7 @@ test('preview is the default and writes nothing', async () => {
     const r = await fx.go('acme', 'telefonica');
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /^4 boards match\. 1 is already in portals\.yml\. 2 would be added \(run again with --write\)\.$/m);
-    assert.match(r.stdout, /^Left out 1 board on rippling: its terms of use prohibit automated extraction\.$/m);
+    assert.match(r.stdout, /^Left out 1 board on Rippling: its terms of use do not allow automated access\.$/m);
     assert.match(r.stdout, /\+ Acme Robotics {2}greenhouse {2}https:\/\/job-boards\.greenhouse\.io\/acmerobotics/);
     assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
     assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml']);

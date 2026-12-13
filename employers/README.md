@@ -109,14 +109,14 @@ node employers-pick.mjs --name telefonica --write
 
 adds boards from the registry to your `portals.yml`, where the scanner reads
 them as any other `tracked_companies` entry. It uses no network and no AI.
-Choose with names, `--name`, `--website`, `--country` or `--ats`; at least one
-is needed, and several must all match. Without `--write` it only shows what it
+Choose with names, `--name`, `--website` or `--ats`; at least one is needed,
+and several must all match. Without `--write` it only shows what it
 would add. With `--write` it keeps a copy of the file next to it
 (`portals.yml.bak-<time>`) and adds the entries at the end of
 `tracked_companies`, leaving the rest of the file as it was.
 
-It never picks a retired row, nor a board on a system whose terms of use
-prohibit automated extraction (Rippling today). A board `portals.yml` already
+It never picks a retired board, nor a board on Rippling, whose terms of use do
+not allow automated access, or on iCIMS, UKG or BambooHR. A board `portals.yml` already
 has, by name or by board, is skipped. It adds at most 25 boards a run
 (`--max`, up to 100): when more would be added, `--write` adds none and asks
 for a narrower filter.

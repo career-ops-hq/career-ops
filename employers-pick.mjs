@@ -5,15 +5,15 @@
  * and add their boards to portals.yml, where the scanner reads them as always.
  *
  *   node employers-pick.mjs [<name>...] [--name <text>] [--website <domain>]
- *                           [--country <CC>] [--ats <id>] [--max <n>] [--write] [--json]
+ *                           [--ats <id>] [--max <n>] [--write] [--json]
  *
  * It reads the registry that ships with the code and your portals.yml, with no
  * network and no AI. By default it only shows what it would add; --write adds
  * it. The scanner (scan.mjs) does not change: the boards reach it as ordinary
  * tracked_companies entries.
  *
- * Retired rows are never picked, and neither are boards on a system whose terms
- * prohibit automated extraction (TERMS_EXCLUDED_ATS). The writing reuses
+ * Retired boards are never picked, and neither are boards on the systems in
+ * EXCLUDED_ATS. The writing reuses
  * discover-ats.mjs: the same entry renderer, the same dedupe against portals.yml,
  * the same splice that keeps every comment of the file, the same check of the
  * spliced YAML, and the same temp file + rename under the portals lock. Before
@@ -38,8 +38,16 @@ import { loadBlacklist } from './scan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Rippling's terms of use (2-jul-2026) prohibit automated extraction from its job boards.
-export const TERMS_EXCLUDED_ATS = Object.freeze(['rippling']);
+/**
+ * Systems this command never picks from: registry id to display name. Only
+ * Rippling has boards in the registry today; the others stay out if they come.
+ */
+export const EXCLUDED_ATS = Object.freeze({
+  rippling: 'Rippling', icims: 'iCIMS', ukg: 'UKG', ultipro: 'UKG', bamboohr: 'BambooHR',
+});
+// Rippling's terms of use (2-jul-2026) do not allow automated access to its job boards.
+const EXCLUDED_WHY = Object.freeze({ rippling: 'its terms of use do not allow automated access' });
+const EXCLUDED_NAMES = [...new Set(Object.values(EXCLUDED_ATS))];
 
 export const DEFAULT_MAX = 25;
 export const MAX_LIMIT = 100;
@@ -92,7 +100,7 @@ export function nameMatches(name, query) {
 
 /**
  * The filters as given on the command line, checked.
- * @typedef {{names: string[], website?: string, country?: string, ats?: string}} Filters
+ * @typedef {{names: string[], website?: string, ats?: string}} Filters
  */
 
 /**
@@ -103,7 +111,6 @@ export function nameMatches(name, query) {
 export function rowMatches(row, f) {
   if (f.names.length && !f.names.some((q) => nameMatches(row.name, q))) return false;
   if (f.website && normalizeWebsite(String(row.website ?? '')) !== f.website) return false;
-  if (f.country && !(Array.isArray(row.countries) && row.countries.some((c) => String(c).toUpperCase() === f.country))) return false;
   if (f.ats && row.ats !== f.ats) return false;
   return true;
 }
@@ -152,7 +159,7 @@ export function plan(rows, filters, { doc, blacklist = new Map(), providers, res
     if (!r || typeof r.name !== 'string' || typeof r.careers_url !== 'string') continue;
     if (!rowMatches(r, filters)) continue;
     if (r.retired === true) { retired++; continue; }
-    if (TERMS_EXCLUDED_ATS.includes(r.ats)) { termsByAts[r.ats] = (termsByAts[r.ats] ?? 0) + 1; continue; }
+    if (Object.hasOwn(EXCLUDED_ATS, r.ats)) { termsByAts[r.ats] = (termsByAts[r.ats] ?? 0) + 1; continue; }
     matched.push(r);
   }
   matched.sort(byNameThenUrl);
@@ -205,10 +212,10 @@ export function plan(rows, filters, { doc, blacklist = new Map(), providers, res
   };
 }
 
-const KNOWN_FLAGS = ['--name', '--website', '--country', '--ats', '--max', '--write', '--json', '--help', '-h'];
-const VALUE_FLAGS = ['--name', '--website', '--country', '--ats', '--max'];
+const KNOWN_FLAGS = ['--name', '--website', '--ats', '--max', '--write', '--json', '--help', '-h'];
+const VALUE_FLAGS = ['--name', '--website', '--ats', '--max'];
 export const USAGE = `Usage: node employers-pick.mjs [<name>...] [--name <text>] [--website <domain>]
-                               [--country <CC>] [--ats <id>] [--max <n>] [--write] [--json]
+                               [--ats <id>] [--max <n>] [--write] [--json]
 
 Pick employers from the registry (employers/boards) and add their boards to
 portals.yml. Without --write it only shows what it would add.
@@ -218,7 +225,6 @@ Give at least one filter. Several filters must all match.
   --name <text>       employer name, matched at the start of a word,
                       ignoring case and accents ("telefonica" finds "Telefónica")
   --website <domain>  the employer's website, exactly (example.com, without www)
-  --country <CC>      rows whose countries list this ISO code (US, ES, DE)
   --ats <id>          one system only (greenhouse, lever, ashby, workday...)
 
   --max <n>           most boards to add in one run: ${DEFAULT_MAX} by default, ${MAX_LIMIT} at most.
@@ -228,10 +234,9 @@ Give at least one filter. Several filters must all match.
   --json              print the result as JSON
   --help, -h          print this and exit
 
-Retired rows are never picked. Neither are boards on ${TERMS_EXCLUDED_ATS.join(', ')}: ${TERMS_EXCLUDED_ATS.length === 1 ? 'its' : 'their'} terms
-of use prohibit automated extraction. Boards already in portals.yml, by name or
-by board, are skipped. portals.yml is $CAREER_OPS_PORTALS if set, else the one
-in your data folder.`;
+Retired boards are never picked. Neither are boards on ${EXCLUDED_NAMES.slice(0, -1).join(', ')}
+or ${EXCLUDED_NAMES.at(-1)}. Boards already in portals.yml, by name or by board, are skipped.
+portals.yml is $CAREER_OPS_PORTALS if set, else the one in your data folder.`;
 
 /**
  * Read the command line into filters and options, or a usage error.
@@ -259,11 +264,6 @@ export function parseArgs(args) {
     if (!/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(w)) return { error: `--website needs a domain such as example.com, not "${website}".` };
     filters.website = w;
   }
-  const country = flagValue(args, '--country');
-  if (country !== undefined) {
-    if (!/^[A-Za-z]{2}$/.test(country.trim())) return { error: `--country needs a two-letter ISO code such as US or ES, not "${country}".` };
-    filters.country = country.trim().toUpperCase();
-  }
   const ats = flagValue(args, '--ats');
   if (ats !== undefined) {
     if (!/^[a-z0-9-]+$/i.test(ats.trim())) return { error: `--ats needs a system id such as greenhouse, not "${ats}".` };
@@ -277,8 +277,8 @@ export function parseArgs(args) {
     }
     max = Number(maxArg);
   }
-  if (!filters.names.length && !filters.website && !filters.country && !filters.ats) {
-    return { error: 'Give at least one filter: a name, --name, --website, --country or --ats.', usage: true };
+  if (!filters.names.length && !filters.website && !filters.ats) {
+    return { error: 'Give at least one filter: a name, --name, --website or --ats.', usage: true };
   }
   return { filters, max, write: hasFlag(args, '--write'), json: hasFlag(args, '--json') };
 }
@@ -384,10 +384,9 @@ export async function run(args, deps = {}) {
     else if (write) head.push(`${n} would be added.`);
     else head.push(`${n} would be added (run again with --write).`);
     out.push(head.filter(Boolean).join(' '));
-    if (termsCount) out.push(`Left out ${plural(termsCount, 'board', 'boards')} on ${termsAts.join(', ')}: ${termsAts.length === 1 ? 'its' : 'their'} terms of use prohibit automated extraction.`);
+    for (const ats of termsAts) out.push(`Left out ${plural(r.termsByAts[ats], 'board', 'boards')} on ${EXCLUDED_ATS[ats]}${EXCLUDED_WHY[ats] ? `: ${EXCLUDED_WHY[ats]}` : ''}.`);
     if (r.blacklisted.length) out.push(`Left out ${plural(r.blacklisted.length, 'board', 'boards')} on your blacklist (data/blacklist.md).`);
     if (r.sameName.length) out.push(`Left out ${plural(r.sameName.length, 'board', 'boards')} that share a name with another match: portals.yml keeps one board per name.`);
-    if (filters.country && !rows.some((row) => Array.isArray(row?.countries) && row.countries.length)) out.push('No row in the registry lists its countries yet, so --country matches nothing for now.');
     if (r.noReader.length) out.push(`Left out ${plural(r.noReader.length, 'board', 'boards')} on a system the scanner cannot read.`);
     if (r.already.length) { out.push('', 'Already in portals.yml:'); for (const e of r.already.slice(0, max)) out.push(line('=', e)); if (r.already.length > max) out.push(`  ...and ${r.already.length - max} more`); }
     if (n) { out.push('', res.written ? 'Added:' : 'Would be added:'); for (const e of r.fresh.slice(0, max)) out.push(line('+', e)); if (n > max) out.push(`  ...and ${n - max} more`); }
