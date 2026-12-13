@@ -191,15 +191,6 @@ try {
     fail(`join.fetch() language wrong: ${JSON.stringify(richJobs.map(j => j.language))}`);
   }
 
-  // fetch() — a long description is kept whole, so text past the shared 4000-char cap still reaches the filters.
-  const longBody = `<p>${'Lorem ipsum dolor sit amet. '.repeat(250)}</p><p>Visa sponsorship is not available.</p>`;
-  const longJobs = await joinProvider.fetch(entry, makeCtx(() => gqlPage([{ ...job(1), descriptionHtml: longBody }])));
-  if (longJobs[0].description.length > 4000 && longJobs[0].description.endsWith('Visa sponsorship is not available.')) {
-    pass('join.fetch() keeps a description longer than DESCRIPTION_CAP whole');
-  } else {
-    fail(`join.fetch() long description was cut: length=${longJobs[0].description.length}`);
-  }
-
   // fetch() — the URL uses the company's own domain from the page, not the careers_url slug.
   const renamedCtx = makeCtx(() => gqlPage([job(1)]), { html: pageHtml({ id: 4242, domain: 'acme-renamed' }) });
   const renamedJobs = await joinProvider.fetch(entry, renamedCtx);

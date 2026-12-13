@@ -127,7 +127,11 @@ function isNonUnicastAddress(host) {
     const firstOctet = Number(host.slice(0, host.indexOf(".")));
     return (firstOctet >= 224 && firstOctet <= 239) || host === "255.255.255.255";
   }
-  return version === 6 && host.startsWith("ff");
+  if (version !== 6) return false;
+  // Multicast is the whole first byte 0xff. The text prefix "ff" also starts
+  // 0fff::1 once leading zeros are dropped, which is not multicast.
+  const firstGroup = Number.parseInt(host.slice(0, host.indexOf(":")) || "0", 16);
+  return (firstGroup >> 8) === 0xff;
 }
 
 /**

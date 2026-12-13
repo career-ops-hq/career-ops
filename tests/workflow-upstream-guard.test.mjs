@@ -24,7 +24,7 @@ import { ROOT } from './helpers.mjs';
 const DIR = join(ROOT, '.github/workflows');
 const GUARD = "github.repository == 'career-ops-hq/career-ops'";
 const EXEMPT = new Set(['codeql.yml']);
-const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml']);
+const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml', 'tests-on-main.yml']);
 
 // The guard must be a top-level `&&` conjunct. A substring match would accept
 // `guard || github.event_name == 'push'`, which still lets fork pushes run.

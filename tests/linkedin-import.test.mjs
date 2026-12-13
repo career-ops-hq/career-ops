@@ -118,6 +118,141 @@ test('a title above the link is kept, and a slug fills in when the paste has no 
   assert.equal(offers[1].url, `https://www.linkedin.com/jobs/view/${B}`);
 });
 
+test('a badge line between the location and the link is skipped, not taken as the title', () => {
+  const text = [
+    'Your job alert',
+    '',
+    'Senior Widget Director',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    'This company is actively hiring',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000001/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+for (const badge of [
+  'Apply with resume & profile',
+  'This company is actively hiring',
+  'Fast growing',
+  '1 connection',
+  '2 connections',
+  '1 school alum',
+  '12 school alumni',
+  '1,234 connections',
+  '1,234 school alumni',
+  '$180K-$210K / year',
+  '$95,000 - $120,000 / year',
+]) {
+  test(`the badge "${badge}" above the link does not become the title`, () => {
+    const text = [
+      'Senior Widget Director',
+      'Example Corp',
+      'Dallas, TX',
+      '',
+      badge,
+      'View job: https://www.linkedin.com/comm/jobs/view/4000000002/?trk=x',
+    ].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Senior Widget Director');
+    assert.equal(offer.company, 'Example Corp');
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('several badge lines stacked above the link are all skipped', () => {
+  const text = [
+    'Senior Widget Director',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    '$180K-$210K / year',
+    '2 connections',
+    'Fast growing',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000003/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Example Corp');
+});
+
+test('a company whose name contains a badge phrase stays the company', () => {
+  const text = [
+    'Senior Widget Director',
+    'Fast Growing Health Systems',
+    'Dallas, TX',
+    '',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000004/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Fast Growing Health Systems');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+test('a title that contains a badge phrase stays the title', () => {
+  const text = [
+    'Fast Growing Markets Analyst',
+    'Example Corp',
+    'Dallas, TX',
+    '',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000005/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Fast Growing Markets Analyst');
+  assert.equal(offer.company, 'Example Corp');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+test('a standalone badge below a badge-phrase company is skipped and the company is kept', () => {
+  const text = [
+    'Senior Widget Director',
+    'Fast Growing Health Systems',
+    'Dallas, TX',
+    '',
+    'Fast growing',
+    '2 connections',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000006/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Senior Widget Director');
+  assert.equal(offer.company, 'Fast Growing Health Systems');
+  assert.equal(offer.location, 'Dallas, TX');
+});
+
+const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
+
+for (const [label, firstLink] of [
+  ['a currentJobId link', 'View job: https://www.linkedin.com/comm/search/?currentJobId=4000000001&trk=x'],
+  ['a comm/jobs/view link', 'View job: https://www.linkedin.com/comm/jobs/view/4000000001/?trk=x'],
+]) {
+  for (const [gap, between] of [
+    ['a blank line then a badge', ['', 'This company is actively hiring']],
+    ['a badge', ['This company is actively hiring']],
+  ]) {
+    test(`two alerts back to back: ${gap} above the second link does not reach the previous job (${label})`, () => {
+      const text = [
+        ...FIRST_ALERT_JOB,
+        firstLink,
+        ...between,
+        'View job: https://www.linkedin.com/jobs/view/staff-analyst-northwind-4000000002/?trk=x',
+      ].join('\n');
+      const offers = linkedInOffers(linkedInJobsFromText(text), text);
+      assert.equal(offers.length, 2);
+      assert.equal(offers[0].title, 'Senior Widget Director');
+      assert.equal(offers[0].company, 'Example Corp');
+      assert.equal(offers[0].location, 'Dallas, TX');
+      assert.equal(offers[1].title, 'Staff Analyst Northwind');
+      assert.equal(offers[1].company, 'LinkedIn');
+      assert.equal(offers[1].location, '');
+    });
+  }
+}
+
 test('a tracking number on the link line does not take that posting\'s title', () => {
   const own = '4400001234';
   const other = '4400005678';
