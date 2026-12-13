@@ -282,24 +282,31 @@ function salaryOf(job) {
   };
 }
 
+function trimStr(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 /** A job row from the search response, or null when it has no usable URL. */
 function toRow(job, origin, entry) {
-  const rawUrl = job.url || job.applyUrl || '';
+  const rawUrl = trimStr(job?.url) || trimStr(job?.applyUrl);
   if (!rawUrl) return null;
   // Normalize to an absolute URL so the dedup key matches what the
   // ashby/greenhouse providers emit (Consider returns absolute ATS links,
   // but resolve defensively in case a relative path ever appears).
+  // Restrict to http(s) so javascript:/data:/file: links cannot survive new URL(raw, origin).
   let url;
   try {
-    url = new URL(rawUrl, origin).toString();
+    const parsed = new URL(rawUrl, origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    url = parsed.toString();
   } catch {
     return null;
   }
   const salary = salaryOf(job);
   return {
-    title: job.title || '',
+    title: trimStr(job.title),
     url,
-    company: job.companyName || entry.name,
+    company: trimStr(job.companyName) || trimStr(entry?.name),
     location: locationString(job),
     postedAt: toEpochMs(job.timeStamp),
     ...workplaceOf(job),

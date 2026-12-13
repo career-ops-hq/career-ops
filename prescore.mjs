@@ -83,10 +83,13 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
+
+const LEGAL_FORM_WORDS = new Set(LEGAL_SUFFIXES);
 
 // ── Weights and threshold ────────────────────────────────────────────
 //
@@ -576,24 +579,37 @@ function titlesOverlapAsPhrase(jd, target) {
   // II" is the same title as "Site Reliability Engineer"): tokens already
   // drop them, and the phrase must too, or the ending fold cannot see the
   // real title ending.
-  const canon = (t) => ` ${t.trim().replace(/ (?:ii|iii|iv)$/, '')} `.replace(/ sre engineer $/, ' sre ');
+  const canon = (t) => ` ${t.trim().replace(/ (?:i|ii|iii|iv|v)$/, '')} `.replace(/ sre engineer /g, ' sre ');
   const jdText = canon(jd.text);
   const targetText = canon(target.text);
   if (jdText === targetText) return true;
-  // A folded bare "sre" is a title ENDING: it matches inside the other title
-  // only at the end, so "Senior SRE" matches "Site Reliability Engineer" while
-  // "SRE Manager" keeps its own role and does not.
-  // Leadership titles that merely END in the discipline ("Director of SRE")
-  // are not the engineer role: they stay at the token tier, like "SRE Manager".
-  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|chief)\b/;
+  // A folded bare "sre" is the discipline/engineer role: it matches another
+  // title containing "sre" (with optional trailing tags like "(Remote)" or
+  // team modifiers) when it is not a leadership or distinct occupation title.
+  const SRE_LEADERSHIP_RE = /\b(?:director|manager|head|vp|vice president|chief)\b/;
+  const SRE_OTHER_ROLE_RE = /\b(?:architect|analyst|consultant|designer|recruiter|specialist|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|advisor|auditor|controller|supervisor|operator)\b/;
+  const isBareSre = (text) => text === ' sre ';
+  const allowsBareSre = (outer) =>
+    outer.includes(' sre ') && !SRE_LEADERSHIP_RE.test(outer) && !SRE_OTHER_ROLE_RE.test(outer);
   const contained = (outer, inner) => {
-    if (inner !== ' sre ') return outer.includes(inner);
-    return outer.endsWith(inner) && !SRE_LEADERSHIP_RE.test(outer.slice(0, -inner.length));
+    if (isBareSre(inner)) return allowsBareSre(outer);
+    const hasSre = outer.includes(' sre ') || inner.includes(' sre ');
+    return outer.includes(inner)
+      && (SRE_LEADERSHIP_RE.test(inner) || !SRE_LEADERSHIP_RE.test(outer))
+      && (!hasSre || SRE_OTHER_ROLE_RE.test(inner) || !SRE_OTHER_ROLE_RE.test(outer));
   };
   if (contained(jdText, targetText)) return true;
   // A canonical bare "sre" (either spelling) is specific enough on its own:
   // the two-token guard exists for generic one-word titles, not for it.
-  return contained(targetText, jdText) && (jd.tokens.length >= 2 || jdText === ' sre ');
+  if (contained(targetText, jdText) && (jd.tokens.length >= 2 || isBareSre(jdText) || (allowsBareSre(jdText) && !SRE_LEADERSHIP_RE.test(targetText) && !SRE_OTHER_ROLE_RE.test(targetText)))) {
+    return true;
+  }
+  // Symmetric SRE variants such as "Site Reliability Engineer (Remote)" vs
+  // "Senior Site Reliability Engineer" both collapse to bare SRE once stopwords
+  // and location tags are excluded.
+  return allowsBareSre(jdText) && allowsBareSre(targetText)
+    && jd.tokens.every(w => w === 'sre' || w === 'engineer')
+    && target.tokens.every(w => w === 'sre' || w === 'engineer');
 }
 
 /**
@@ -857,14 +873,14 @@ const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*[kK]?`;
+const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*(?:[kK]|[万萬])?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
 // "bis" in German ("80.000 bis 100.000 EUR"). Each alternative is bounded by
 // the mandatory `\s*` on both sides, and if no number follows, the optional
 // group backtracks away cleanly ("50,000 et al." never partially matches).
-const RANGE_CONNECTOR = '(?:[-–—~〜]|to|et|à|bis)';
+const RANGE_CONNECTOR = '(?:[-–—~〜～]|to|et|à|bis|至|到)';
 
 // Leading currency: "$120,000 - $150,000", "EUR 80k-100k", "£95,000".
 const COMP_LEAD_RE = new RegExp(
@@ -1230,19 +1246,67 @@ function isNonSalaryFigure(text, index, length) {
 
 /**
  * India's de-facto annual-comp notation: "12 LPA", "22-28 LPA", "CTC 18 LPA"
- * (Lakhs Per Annum; 1 lakh = 100,000). Matched on its own because a posting or
- * a profile floor written this way virtually never also carries a currency
- * symbol or ISO code: "LPA" already implies INR and an annual cadence.
+ * (Lakhs Per Annum; 1 lakh = 100,000), and the same figures written out as
+ * lakh, lac, crore or Cr. Matched on its own because a posting or a profile
+ * floor written this way carries no ISO code: the unit already implies INR and
+ * an annual cadence.
+ *
+ * Both bounds may repeat the currency and the unit ("₹18 - ₹24 LPA",
+ * "₹1.2 Cr - ₹1.6 Cr"), which is how the notation is usually written when the
+ * currency symbol is present; reading only the last figure dropped the floor.
  *
  * Four digits is more lakhs than any posting states, and the second bound is
  * reached only through a connector, so a long digit run cannot make the two
  * number groups backtrack against each other.
  */
 const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
-const LPA_RE = new RegExp(`\\b(${LPA_NUM})(?:\\s*(?:[-–—]|to)\\s*(${LPA_NUM}))?\\s*lpa\\b`, 'gi');
-/** The same notation in a single profile value, where one match is all that is wanted. */
-const LPA_FLOOR_RE = new RegExp(LPA_RE.source, 'i');
+const LPA_UNIT = String.raw`(?:lpa|lakhs?|lacs?|crores?|cr)`;
+const LPA_CURRENCY = String.raw`(?:(?:₹|Rs\.?|INR)\s*)?`;
+const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
+const LPA_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_MULTIPLIER = 100_000;
+const CRORE_MULTIPLIER = 10_000_000;
+
+/** Rupee value of one lakh or one crore figure. */
+function lpaMultiplier(unit) {
+  return /^cr/i.test(String(unit ?? '')) ? CRORE_MULTIPLIER : LPA_MULTIPLIER;
+}
+
+/**
+ * Every lakh/crore figure in `text`, in document order, each with its own
+ * multiplier. A single figure inside a range ("₹24 LPA" in "₹18 - ₹24 LPA")
+ * is part of that range, not a second figure.
+ *
+ * @param {string} text
+ * @returns {Array<Array<string> & {index: number, lo: string, loUnit: string, hi: string|undefined, hiUnit: string}>}
+ */
+function indianUnitMatches(text) {
+  const out = [];
+  for (const m of text.matchAll(LPA_RANGE_RE)) {
+    const match = [m[0]];
+    match.index = m.index;
+    match.lo = m[1];
+    // "₹80 lakh - ₹1.2 crore": each bound carries its own unit, and a bound with
+    // none inherits the unit the range states ("18-24 LPA").
+    match.loUnit = m[2] ?? m[4];
+    match.hi = m[3];
+    match.hiUnit = m[4];
+    out.push(match);
+  }
+  for (const m of text.matchAll(LPA_RE)) {
+    const start = m.index;
+    const end = start + m[0].trimEnd().length;
+    if (out.some((range) => start < range.index + range[0].trimEnd().length && range.index < end)) continue;
+    const match = [m[0]];
+    match.index = start;
+    match.lo = m[1];
+    match.loUnit = m[2];
+    match.hi = undefined;
+    match.hiUnit = m[2];
+    out.push(match);
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
 
 /**
  * A stated annual figure smaller than this fraction of the user's own floor is
@@ -1281,7 +1345,30 @@ function parseCapturedRange(lo, hi) {
   const loText = clean(lo);
   if (!loText) return null;
   const hiText = clean(hi);
-  return parseAmount(hiText ? `${loText}-${hiText}` : loText);
+  return parseWithWan(hiText ? `${loText}-${hiText}` : loText);
+}
+
+/**
+ * parseAmount() for text that may carry a 万/萬 (×10,000) magnitude.
+ *
+ * parseAmount reads 万/萬 itself, with the Chinese separator rules (a period is
+ * a decimal point there: "120.500萬" is 1,205,000), and a 万/萬 on either bound
+ * of a range scales both. So the text goes in whole, unit included, and nothing
+ * is rescaled here. Stripping the unit first sent the figure through the generic
+ * rules, where "120.500" is a thousands group, and the rescale then read it as
+ * 1,205,000,000. Only a figure parseAmount cannot read with the unit on, such as
+ * the comma-grouped "1,200萬", falls back to strip-and-scale.
+ *
+ * @param {string} text
+ * @returns {{min: number, max: number, mid: number}|null}
+ */
+function parseWithWan(text) {
+  const whole = parseAmount(text);
+  if (whole || !/[万萬]/.test(text)) return whole;
+  const stripped = parseAmount(text.replace(/[万萬]/g, ''));
+  return stripped
+    ? { min: stripped.min * 10000, max: stripped.max * 10000, mid: stripped.mid * 10000 }
+    : null;
 }
 
 /**
@@ -1303,7 +1390,7 @@ export function extractJdComp(jdText) {
   const text = String(jdText ?? '');
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
-  const lpa = [...text.matchAll(LPA_RE)];
+  const lpa = indianUnitMatches(text);
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
@@ -1377,22 +1464,38 @@ export function extractJdComp(jdText) {
     });
   };
 
-  for (const item of leadingItems) consider(item.match, item.token, item.lo, item.hi);
-  for (const m of trailing) consider(m, m[4], m[1], m[3]);
+  // "₹18-24 LPA" carries a currency symbol, so the generic reader also sees the
+  // digits on their own ("₹18-24", i.e. eighteen rupees a year). The unit owns
+  // those figures, so a generic match that overlaps a lakh/crore figure is the
+  // same number read twice and is dropped.
+  const overlapsIndian = (m) => lpa.some((indian) => m.index < indian.index + indian[0].trimEnd().length
+    && indian.index < m.index + m[0].trim().length);
+
+  for (const item of leadingItems) {
+    if (!overlapsIndian(item.match)) consider(item.match, item.token, item.lo, item.hi);
+  }
+  for (const m of trailing) {
+    if (!overlapsIndian(m)) consider(m, m[4], m[1], m[3]);
+  }
   for (const m of lpa) {
-    if (hasNonAnnualCadence(m)) {
+    // LPA is per annum by definition, so "18-24 LPA, paid monthly" describes
+    // the payroll and stays annual. A bare lakh or crore states a magnitude,
+    // not a cadence: "₹6 lakh per month" is monthly pay, and reading it as
+    // 600000 a year would compare it with an annual floor it never stated.
+    const unit = m.hiUnit ?? m.loUnit;
+    if (!/^lpa$/i.test(String(unit)) && hasNonAnnualCadence(m)) {
       nonAnnual ??= { raw: m[0].trim() };
       continue;
     }
-    const lo = Number(m[1]);
-    const hi = m[2] !== undefined ? Number(m[2]) : lo;
+    const lo = Number(m.lo) * lpaMultiplier(m.loUnit);
+    const hi = (m.hi !== undefined ? Number(m.hi) : Number(m.lo)) * lpaMultiplier(m.hiUnit);
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
     annual.push({
       index: m.index,
-      min: Math.min(lo, hi) * LPA_MULTIPLIER,
-      max: Math.max(lo, hi) * LPA_MULTIPLIER,
-      open: isOpenLowerBound(before, after, m[2]),
+      min: Math.min(lo, hi),
+      max: Math.max(lo, hi),
+      open: isOpenLowerBound(before, after, m.hi),
       currency: 'INR',
       raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
@@ -1424,26 +1527,45 @@ export function profileFloor(profile) {
   const rawText = String(raw).trim();
   const declared = comp?.currency ? String(comp.currency).trim().toUpperCase() : null;
 
-  // "18 LPA": `parseAmount` would strip "LPA" as a generic trailing 3-letter
-  // code and read the floor as a bare 18, a number no posting fails to clear.
-  const lpa = LPA_FLOOR_RE.exec(rawText);
-  if (lpa) {
-    const lo = Number(lpa[1]);
-    if (Number.isFinite(lo)) {
-      return { value: lo * LPA_MULTIPLIER, currency: declared ?? 'INR', raw: rawText };
-    }
+  // "6 lakh per month" and "6lakh per month" state a magnitude on a monthly
+  // cadence, so neither can be compared with an annual posting: report the
+  // floor as one that could not be read, rather than letting the lakh reader
+  // turn it into 600000 a year. The unit is written with and without a space,
+  // so the check cannot require a word boundary in front of it. LPA is per
+  // annum by definition, and a figure that says it is annual keeps its value
+  // however its payroll is described ("6 lakh per annum (paid monthly)").
+  const indianUnit = /(?<![A-Za-z])(?:lakhs?|lacs?|crores?|crs?)\b/i.test(rawText);
+  if (indianUnit && compensationPeriod(rawText) !== 'annual' && NON_ANNUAL_RE.test(rawText)) {
+    return { value: null, currency: declared ?? 'INR', raw: rawText };
   }
+
+  // "18 LPA": the LPA figure is read on its own by `parseAmount`, which strips
+  // the unit and knows it means lakhs per annum, so a floor written as a band
+  // ("18-24 LPA") takes its lower bound from the same parser as a posting
+  // figure instead of a second one. Read apart from the rest of the string
+  // because an LPA figure stays annual even when a note describes the payroll
+  // ("18-24 LPA, paid monthly").
+  // The currency can be written on both bounds ("₹18 - ₹24 LPA"), so it is
+  // allowed in front of each figure: reading only the upper one turned the
+  // floor into 2,400,000 and failed a band that clears it.
+  const lpaFigure = new RegExp(`${LPA_CURRENCY}\\d[\\d.,]*(?:\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}\\d[\\d.,]*)?\\s*lpa\\b`, 'i').exec(rawText);
+  const lpaParsed = lpaFigure ? parseAmount(lpaFigure[0]) : null;
+  if (lpaParsed) return { value: lpaParsed.min, currency: declared ?? 'INR', raw: rawText };
 
   // "NT$240,000", "A$150,000": the country letters glued to the dollar sign name
   // the currency and are not part of the figure `parseAmount` reads.
   const glued = /(?<![A-Za-z])(A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$/i.exec(rawText);
   const amountText = glued ? rawText.replace(glued[0], '$') : rawText;
-  const parsed = parseAmount(amountText);
+  // 万/萬 goes to parseAmount with the figure (see parseWithWan above).
+  const parsed = parseWithWan(amountText);
   const symbol = amountText.match(/[$€£¥₹]/)?.[0];
   const gluedCurrency = glued ? DOLLAR_PREFIX_CURRENCY[glued[1].toUpperCase()] : null;
   // A named currency ("C$100k", "EUR 90k", "90k €") outranks the bare-symbol guess.
   const named = compensationCurrency(rawText);
-  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? (named || toCurrencyCode(symbol)), raw: rawText };
+  // A lakh, crore or LPA floor states rupees by construction, so it keeps the
+  // currency the text names even with no symbol and no declared currency.
+  const indianCurrency = indianUnit || /\blpa\b/i.test(rawText) ? 'INR' : null;
+  return { value: parsed ? parsed.min : null, currency: declared ?? gluedCurrency ?? (named || indianCurrency || toCurrencyCode(symbol)), raw: rawText };
 }
 
 /**
@@ -1596,14 +1718,90 @@ export function parsePriorityOverrides(briefText) {
     if (PRIORITY_HEADING_RE.test(line)) { inSection = true; continue; }
     if (inSection && /^\s*#{1,6}\s/.test(line)) break;
     if (!inSection) continue;
-    const bullet = /^\s*[-*•]\s*(.+?)\s*$/.exec(line);
+    // "-", "+", "•" accept optional whitespace ("-Acme" and "- Acme"), whereas
+    // "*" requires whitespace so "*Note:...*" / "**Bold:**" prose is ignored.
+    const bullet = /^\s*(?:[-+•]\s*|\*\s+|\d{1,3}[.)]\s+)(.+?)\s*$/.exec(line);
     if (!bullet) continue;
     // A placeholder the user never filled in.
     if (bullet[1].includes('{')) continue;
-    const company = bullet[1].split(/\s+[—–-]\s+/)[0].trim();
-    if (company) out.push(company);
+    // The reason follows a spaced dash, an em dash or a colon ("Acme: warm
+    // intro"). A separator inside a Markdown link label ("[Acme: Labs](...)")
+    // belongs to the company name, so unwrap a leading link before splitting.
+    const trimmedBullet = bullet[1].trim();
+    const mdLink = /^\[([^\]]+)\]\([^)]+\)(?:\s+[—–-]\s+|\s*—\s*|:\s+|$)/.exec(trimmedBullet);
+    const rawName = mdLink
+      ? mdLink[1]
+      : trimmedBullet.split(/\s+[—–-]\s+|\s*—\s*|:\s+/)[0].trim();
+    const company = rawName
+      .replace(/^(\*\*|__|\*|_)(.+)\1$/, '$2')
+      .trim();
+    // A company name has at least one letter ("3M" yes, "42" or a rule "---" no).
+    if (company && /\p{L}/u.test(company)) out.push(company);
   }
   return out;
+}
+
+/**
+ * Drop trailing legal-form words ("inc", "gmbh", "ltd", "B.V.") from a company
+ * name, folded for comparison. Works on the raw text so punctuation can tell a
+ * dotted form ("B.V.", "P.L.C.", "B. V.") from plain letters ("Team A B" keeps
+ * its "A B"), removes forms until none is left ("Acme Inc B.V." becomes
+ * "acme"), and always keeps at least one word ("X B.V." stays "x").
+ */
+const AMBIGUOUS_STACKED_LEGAL_WORDS = new Set([
+  'spa', 'as', 'sa', 'se', 'sl', 'nv', 'cv', 'ab', 'oy', 'ag', 'ug', 'company',
+]);
+
+function stripLegalForm(value) {
+  const tokens = String(value ?? '').split(/[\s,()[\]{};]+/u).filter(Boolean);
+  const letters = (t) => foldForCompare(t).replace(/ /g, '');
+  const DOTTED = /^\p{L}(?:\.\p{L})+\.?$/u;
+  let strippedAny = false;
+  for (;;) {
+    while (tokens.length >= 2 && /^[.;:]+$/.test(tokens[tokens.length - 1])) tokens.pop();
+    const last = tokens[tokens.length - 1];
+    if (!last) break;
+    // Punctuation-joined legal suffix ("Acme-Inc", "Acme/Inc") even as a single token,
+    // without splitting genuine one-token legal forms like "A/S".
+    const sepMatch = /^(.+?)[-/]([^-/]+)$/.exec(last);
+    if (sepMatch && /\p{L}|\p{N}/u.test(sepMatch[1]) && !LEGAL_FORM_WORDS.has(letters(last)) && LEGAL_FORM_WORDS.has(foldForCompare(sepMatch[2]))) {
+      tokens[tokens.length - 1] = sepMatch[1];
+      strippedAny = true;
+      continue;
+    }
+    if (tokens.length < 2) break;
+    // "B.V." / "P.L.C." / "A/S" as one token.
+    if ((DOTTED.test(last) || /\//.test(last)) && LEGAL_FORM_WORDS.has(letters(last))) {
+      tokens.pop();
+      strippedAny = true;
+      continue;
+    }
+    // "B. V." / "S. A." / "S. A. B. V." as separate one-letter dotted tokens:
+    // pop the trailing legal-form suffix without breaking multi-letter initialisms
+    // such as "U. S. A." (so either consume the whole dotted run or leave >=2 tokens).
+    let start = tokens.length;
+    while (start > 0 && /^\p{L}\.$/u.test(tokens[start - 1])) start--;
+    let poppedDotted = false;
+    for (let k = tokens.length - 2; k >= Math.max(1, start); k--) {
+      if ((k === start || k - start >= 2) && LEGAL_FORM_WORDS.has(tokens.slice(k).map(letters).join(''))) {
+        tokens.length = k;
+        poppedDotted = true;
+        strippedAny = true;
+        break;
+      }
+    }
+    if (poppedDotted) continue;
+    // "Inc", "GmbH", "Ltd." as a plain word; skip ambiguous ordinary nouns
+    // ("Spa", "As", "Company") once a terminal legal form was already stripped.
+    const folded = foldForCompare(last);
+    if (LEGAL_FORM_WORDS.has(folded) && !(strippedAny && AMBIGUOUS_STACKED_LEGAL_WORDS.has(folded))) {
+      tokens.pop();
+      strippedAny = true;
+      continue;
+    }
+    break;
+  }
+  return foldForCompare(tokens.join(' '));
 }
 
 /**
@@ -1622,10 +1820,17 @@ export function matchPriorityOverride(company, overrides) {
   const folded = foldForCompare(company);
   if (!folded) return null;
   const padded = ` ${folded} `;
+  // The same names without a trailing legal form: "Acme" on the list and
+  // "Acme Inc" on the posting (or the reverse) are one employer.
+  const bare = stripLegalForm(company);
   for (const entry of overrides ?? []) {
     const entryFolded = foldForCompare(entry);
     if (!entryFolded) continue;
     if (entryFolded === folded || padded.includes(` ${entryFolded} `)) return entry;
+    // Once legal forms are stripped the names compare for equality only:
+    // "Acme Labs" must not match an "Acme Inc" entry it merely contains.
+    const entryBare = stripLegalForm(entry);
+    if (entryBare === bare || entryBare === folded || bare === entryFolded) return entry;
   }
   return null;
 }

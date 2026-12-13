@@ -478,6 +478,7 @@ if (isMainModule(import.meta.url)) {
   if (existsSync(trackerPath)) {
     trackerMd = readFileSync(trackerPath, 'utf-8');
   } else {
+    if (trackerArg) fail(`--tracker not found: ${trackerPath}`);
     warnings.push(`No tracker found at ${trackerPath}; nothing to check.`);
   }
 

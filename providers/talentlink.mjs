@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
-import { htmlToText, DESCRIPTION_CAP } from './_html-to-text.mjs';
+import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
@@ -262,11 +262,11 @@ function descriptionOf(customFields) {
   for (const c of customFields) {
     if (!c || typeof c !== 'object') continue;
     const title = clean(c.title);
-    const body = htmlToText(c.content, { cap: Infinity });
+    const body = htmlToText(c.content);
     if (!body) continue;
     parts.push(title ? `${title}: ${body}` : body);
   }
-  const text = parts.join(' ').slice(0, DESCRIPTION_CAP).trim();
+  const text = parts.join(' ').trim();
   return text || undefined;
 }
 

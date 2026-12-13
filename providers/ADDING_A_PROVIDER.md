@@ -160,6 +160,11 @@ export default {
   per-posting detail on every scan, with no config switch, defeats the
   opt-in and puts the per-posting request fan-out back on the default path;
   `detailLimit` is the cap on that loop, never the thing that turns it on.
+- Keep the `description` whole: do not cut it to a fixed length. The
+  description filters read the end of a JD too, where visa and location
+  wording usually sits. A cut saves no memory: the response is already
+  downloaded and parsed, and the HTTP body cap (`DEFAULT_MAX_BODY_BYTES` in
+  `providers/_http.mjs`) is what bounds its size.
 - A teaser, summary or excerpt is not a `description`: `content_filter`
   reads any description as the full JD, so a short blurb that lacks a
   required keyword drops the posting. When such a blurb states where the
@@ -322,6 +327,15 @@ yet, say in the header comment that the hook is inert until it is.
   the instant a hop points off-origin, and bound the chain with a small hop
   cap. That is stricter than a single up-front check — it also catches a
   later hop in the chain redirecting away — not a relaxation of the guard.
+  A second, narrower exception exists, and it is deliberately cross-host:
+  `providers/icims.mjs` follows a **moved tenant** — one hop, first page only,
+  and only to an https `*.icims.com` host at `/jobs`. Every other redirect is
+  refused. On the first page, a redirect that is not that hop (another host or
+  path, a login page) is reported as a 404 so dead-board retirement applies.
+  A further move past the one-hop cap is an error with no status, and a
+  redirect on a later page stays `redirect: 'error'`; neither counts toward
+  retiring the board. Copy that shape, not a looser one, and do not cite it
+  for a provider whose target is not a vendor host you can pin.
 
 ### Defensive parsing
 
