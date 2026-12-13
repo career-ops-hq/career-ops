@@ -315,3 +315,25 @@ test('shortlist --top rejects a fractional limit', () => {
     assert.equal(run(dataRoot, 'shortlist.mjs', ['--json', '--top', '1']).status, 0);
   });
 });
+
+test('compVerdict: structured pay names its period in all three forms', () => {
+  const base = { advertised_comp: null, comp_source: 'jd_stated', comp_currency: 'USD', comp_period: 'hour' };
+  assert.match(compVerdict({ ...base, comp_min: 80, comp_max: 100 }, PROFILE).label, /USD 80 - 100 per hour/);
+  assert.match(compVerdict({ ...base, comp_min: 80 }, PROFILE).label, /USD from 80 per hour/);
+  assert.match(compVerdict({ ...base, comp_max: 100 }, PROFILE).label, /USD up to 100 per hour/);
+  // No period on the record: nothing is invented.
+  const none = compVerdict({ ...base, comp_period: null, comp_min: 80, comp_max: 100 }, PROFILE).label;
+  assert.match(none, /USD 80 - 100 \(/);
+});
+
+test('scoreRow: returns the company flags it scored with, not the stored ones', () => {
+  const stale = buildRow('/x/reports/022.md', UNPOSTED, { profile: PROFILE, rules: resolveRules(undefined) });
+  const row = { ...stale, company: 'Acme Labs', company_type: 'other', preferred_employer: false };
+  const rules = resolveRules({ rules: { preferred_employer: 'acme', company_type: [{ type: 'startup', match: '\\blabs\\b' }] } });
+  const scored = scoreRow(row, resolveWeights({ company_type: { startup: 1.0 }, preferred_employer: 0.5 }), rules);
+  assert.equal(scored.company_type, 'startup');
+  assert.equal(scored.preferred_employer, true);
+  const plain = scoreRow(row, resolveWeights(undefined), resolveRules(undefined));
+  assert.equal(plain.company_type, 'other');
+  assert.equal(plain.preferred_employer, false);
+});

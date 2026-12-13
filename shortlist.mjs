@@ -55,9 +55,10 @@ function structuredPayText(feat) {
   const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('en-US') : null);
   const [lo, hi] = [n(feat?.comp_min), n(feat?.comp_max)];
   const cur = feat?.comp_currency ? `${feat.comp_currency} ` : '';
-  if (lo && hi) return `${cur}${lo} - ${hi}`;
-  if (lo) return `${cur}from ${lo}`;
-  if (hi) return `${cur}up to ${hi}`;
+  const per = typeof feat?.comp_period === 'string' && feat.comp_period ? ` per ${feat.comp_period}` : '';
+  if (lo && hi) return `${cur}${lo} - ${hi}${per}`;
+  if (lo) return `${cur}from ${lo}${per}`;
+  if (hi) return `${cur}up to ${hi}${per}`;
   return '';
 }
 
