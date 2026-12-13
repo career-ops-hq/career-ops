@@ -1,11 +1,12 @@
-// tests/liveness-requisition-scope.test.mjs — #9028: an open requisition is
-// not an open candidacy. check-liveness.mjs says whether the employer still
-// lists a posting; it never reads whether an application to it is alive. A
-// rejected candidate can still find the posting open, so a tracker sweep that
-// printed `✅ active … (Rejected)` with nothing else read as a live candidacy.
+// tests/liveness-requisition-scope.test.mjs — #9028: an open posting is not
+// an open candidacy. check-liveness.mjs checks posting availability (is the
+// posting still listed?), never application outcomes. A rejected candidate
+// can still find the posting open, so a tracker sweep that printed
+// `✅ active … (Rejected)` with nothing else read as a live candidacy.
 //
-// The run now ends with a scope line, and a tracker row's status is labelled
-// as the tracker's record. The verdict classes, the per-verdict line format,
+// The Results line is now followed by a scope line, and a tracker row's
+// status is labelled as a value recorded in the tracker, not a verified
+// outcome. The verdict classes, the per-verdict line format,
 // the Results line, the exit code, the recorded verdict logs and the tracker
 // are all unchanged.
 //
@@ -128,18 +129,19 @@ test('the scope helpers state posting scope and draw no candidacy conclusion', (
   );
 });
 
-test('tracker sweep: open requisition with rejected, active and uncertain rows', (t) => {
+test('tracker sweep: verdicts beside recorded Rejected, Applied and Evaluated statuses', (t) => {
   const fx = fixtureRoot(t);
   const before = readFileSync(fx.tracker, 'utf-8');
   const { status, out, err } = runChecker(fx, ['--tracker', '--status=Evaluated,Applied,Rejected', '--no-record']);
   assert.equal(status, 1, `expired + uncertain still exit 1\n${out}\n${err}`);
 
-  // Open requisition, rejected candidacy: the verdict stays `active`, and
-  // the status is labelled as the tracker's record, not a liveness finding.
+  // Open posting, tracker records Rejected: the verdict stays `active`, and
+  // the status is labelled as recorded data, not a liveness finding.
   assert.equal(lineFor(out, URL.rejectedOpen), `✅ active     (api) #1 Vandelay Industries · Staff Engineer (tracker: Rejected)  ${URL.rejectedOpen}`);
-  // Open requisition, active candidacy.
+  // Open posting, tracker records Applied. The open posting does not show
+  // that the candidacy is active; the checker reads no application outcome.
   assert.equal(lineFor(out, URL.appliedOpen), `✅ active     (api) #2 Initrode · Platform Engineer (tracker: Applied)  ${URL.appliedOpen}`);
-  // Expired requisition: classification and the reason line under it.
+  // Expired posting: classification and the reason line under it.
   const expiredLine = lineFor(out, URL.expired);
   assert.equal(expiredLine, `❌ expired    (api) #3 Globex · Backend Engineer (tracker: Evaluated)  ${URL.expired}`);
   assert.equal(nextLine(out, expiredLine), '           ATS API 404 — posting removed');
@@ -163,7 +165,7 @@ test('URLs with no candidacy information: same verdict lines, plus the scope lin
   const fx = fixtureRoot(t);
   const { status, out } = runChecker(fx, ['--no-record', URL.noCandidacy, URL.expired, URL.uncertain]);
   assert.equal(status, 1);
-  // An open requisition with unknown candidacy prints the line it always
+  // An open posting with no tracker row prints the line it always
   // printed: no label, no inferred status, no "(tracker: …)".
   assert.equal(lineFor(out, URL.noCandidacy), `✅ active     (api) ${URL.noCandidacy}`);
   assert.equal(lineFor(out, URL.expired), `❌ expired    (api) ${URL.expired}`);
@@ -239,14 +241,14 @@ test('--discard-expired --apply moves only the Evaluated expired row', (t) => {
       assert.match(after[i], /\| Discarded \|/, out);
       assert.match(after[i], /posting closed \d{4}-\d{2}-\d{2}/);
     } else {
-      // The Rejected row whose posting is open, and both Applied rows, are
-      // never rewritten by a liveness verdict.
+      // The row recorded as Rejected whose posting is open, and both rows
+      // recorded as Applied, are never rewritten by a liveness verdict.
       assert.equal(after[i], before[i], `line ${i + 1} changed:\n${out}`);
     }
   }
 });
 
-test('the web reads the same evidence, and only for rows with no candidacy', WEB, async (t) => {
+test('the web reads the same evidence, and only for rows with no recorded application', WEB, async (t) => {
   const { awaitingAge, ageLabels } = await import('../web/src/lib/home/awaiting-age.mjs');
   const { rowHiddenReason } = await import('../web/src/lib/pipeline-freshness.mjs');
   // The web's Today and inbox cards read data/liveness-checks.tsv, the log
@@ -264,8 +266,9 @@ test('the web reads the same evidence, and only for rows with no candidacy', WEB
   assert.equal(state(URL.noCandidacy), 'unchecked', 'a --no-record run leaves no trace');
   assert.match(ageLabels(awaitingAge(postingFactsForUrl(index, URL.rejectedOpen), today)).open, /^Open, checked /);
 
-  // A closed posting hides an undecided row, never an application: Applied and
-  // Rejected rows are a record of what happened, whatever the posting says.
+  // A closed posting hides an undecided row, never one whose tracker status
+  // records an application (Applied, Rejected, Interview), whatever the
+  // posting says.
   const closed = { open: { state: 'closed' } };
   assert.equal(rowHiddenReason({ status: 'Evaluated', notes: '' }, closed), 'closed');
   for (const status of ['Applied', 'Rejected', 'Interview']) {
