@@ -130,10 +130,15 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
     /(?:https?:\/\/)?(?<!@)\b([a-zA-Z0-9-]+\.(?:dev|io|me|ai|tech))\b|(?:https?:\/\/)([a-zA-Z0-9-]+\.[a-zA-Z]{2,})/i,
   );
 
+  const stopsHeaderScan = (line: string): boolean => {
+    const isH1 = /^#\s+/.test(line);
+    const bare = line.replace(/^#+\s*/, "").trim();
+    return isKnownSectionHeading(isH1 ? bare : line);
+  };
+
   const headerContactLines: string[] = [];
   for (const l of lines.slice(0, 12)) {
-    const bare = l.replace(/^#+\s*/, "").trim();
-    if (isKnownSectionHeading(l) || (/^#\s+/.test(l) && isKnownSectionHeading(bare))) break;
+    if (stopsHeaderScan(l)) break;
     if (/^(?:[-*•]\s+|(?:\*\*|__)?(?:skills|tech\s*stack|core\s*stack|languages|technologies|stack)(?:\*\*|__)?\s*:)/i.test(l)) {
       continue;
     }
@@ -141,7 +146,7 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
   }
   const headerBlock = headerContactLines.join("\n");
   const locMatch = headerBlock.match(
-    /\b([A-Z][A-Za-z.'-]{0,23}(?: [A-Z][A-Za-z.'-]{0,23}){0,3},[ \t]{1,4}(?:[A-Z]{2}|[A-Z][A-Za-z.'-]{1,23}(?: [A-Za-z.'-]{1,23}){0,2}))(?![ \t]*,|\w)/,
+    /\b([A-Z][A-Za-z.'-]{0,23}(?: (?:(?:de|da|do|dos|das|del|della|di|du|des|la|le|les|el|los|las|van|von|am|an|im|of|on|upon|sur|au|aux)|[A-Z][A-Za-z.'-]{0,23})){0,4},[ \t]{1,4}(?:[A-Z]{2}|[A-Z][A-Za-z.'-]{1,23}(?: [A-Za-z.'-]{1,23}){0,2}))(?![ \t]*,|\w)/,
   );
   const location = locMatch ? locMatch[1].trim() : undefined;
 
@@ -149,9 +154,7 @@ export function parseCvTextToMarkdown(rawText: string): ParsedCV {
   let name: string | undefined;
   const preHeadingLines: string[] = [];
   for (const l of lines.slice(0, 5)) {
-    const isH1 = /^#\s+/.test(l);
-    const bare = l.replace(/^#+\s*/, "").trim();
-    if (isKnownSectionHeading(isH1 ? bare : l)) break;
+    if (stopsHeaderScan(l)) break;
     preHeadingLines.push(l);
   }
   const firstNonContact = preHeadingLines.find((l) => {

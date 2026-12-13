@@ -101,6 +101,16 @@ test("parseCvTextToMarkdown extracts uppercase names, ignores role/heading names
   const dublin = parseCvTextToMarkdown("Jane Doe\njane@doe.dev | Dublin, Ireland");
   assert.equal(dublin.candidate.location, "Dublin, Ireland");
 
+  const h1NameWithLoc = parseCvTextToMarkdown("# Jane Doe\nMadrid, Spain\n\n## Experience\n- Built APIs");
+  assert.equal(h1NameWithLoc.candidate.fullName, "Jane Doe");
+  assert.equal(h1NameWithLoc.candidate.location, "Madrid, Spain");
+
+  const rio = parseCvTextToMarkdown("Jane Doe\nRio de Janeiro, Brazil\njane@doe.dev");
+  assert.equal(rio.candidate.location, "Rio de Janeiro, Brazil");
+
+  const santiago = parseCvTextToMarkdown("Jane Doe\nSantiago de los Caballeros, Dominican Republic");
+  assert.equal(santiago.candidate.location, "Santiago de los Caballeros, Dominican Republic");
+
   const headingFirst = parseCvTextToMarkdown("# Summary\nExperienced distributed systems engineer.");
   assert.equal(headingFirst.candidate.fullName, undefined);
   assert.ok(headingFirst.markdown.startsWith("# CV\n"));
