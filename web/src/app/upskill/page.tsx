@@ -17,7 +17,7 @@ export default function UpskillPage() {
         </p>
       </div>
 
-      <SkillGaps />
+      <SkillGaps showUnavailableError />
     </div>
   );
 }
