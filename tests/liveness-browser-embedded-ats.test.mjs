@@ -117,6 +117,21 @@ try {
       fail(`query-admitted frame with a full-segment Apply link: ${JSON.stringify(seg)}`);
     }
 
+    // A frame admitted by a query value under a page whose segment is the
+    // bare id (/job-detail/{id}) matches its own links against its own id
+    // segment, so /org/job-{id}/application counts there too.
+    const bareSegPage = `https://careers.example.com/job-detail/${GH_ID}`;
+    const ownSegFrame = `https://boards.example.net/org/job-${GH_ID}?token=${GH_ID}`;
+    const ownSeg = await check(bareSegPage, {
+      [bareSegPage]: html(`<main>${POSTING}<iframe src="${ownSegFrame}" width="600" height="300"></iframe></main>`),
+      [ownSegFrame]: html(`<header><a href="/org/job-${GH_ID}/application">Apply for this job</a></header><p>Role</p>`),
+    });
+    if (ownSeg.result === 'active' && ownSeg.code === 'apply_control_visible') {
+      pass("a frame's own Apply link is matched against the frame's own id segment");
+    } else {
+      fail(`frame Apply link with its own id segment: ${JSON.stringify(ownSeg)}`);
+    }
+
     // A cross-origin frame that does not name the posting is somebody else's
     // widget: its Apply button is not this posting's.
     const otherFrame = 'https://widgets.example.net/jobs-widget';
@@ -288,6 +303,24 @@ try {
         fail(`shadow host ${label}: ${JSON.stringify(skipped)}`);
       }
     }
+    // A closed <details> hides everything but its <summary>, through a
+    // pseudo-element no ancestor style shows: a shadow host in the hidden part
+    // is unread, one in the summary or in an open <details> is read.
+    for (const [label, markup, expected] of [
+      ['a display: contents host in a closed <details>', '<details><summary>More</summary><x-bare style="display:contents" notice="This job has expired"></x-bare></details>', 'active'],
+      ['a block host in a closed <details>', '<details><summary>More</summary><x-bare style="display:block" notice="This job has expired"></x-bare></details>', 'active'],
+      ['a host in the <summary> of a closed <details>', '<details><summary><x-bare style="display:contents" notice="This job has expired"></x-bare></summary><p>More</p></details>', 'expired'],
+      ['a host in an open <details>', '<details open><summary>More</summary><x-bare style="display:contents" notice="This job has expired"></x-bare></details>', 'expired'],
+    ]) {
+      const result = await check(shadowUrl, {
+        [shadowUrl]: html(`<main>${POSTING}${markup}<button type="button">Apply</button></main>`, BARE),
+      });
+      if (result.result === expected) {
+        pass(`${label} reads ${expected}`);
+      } else {
+        fail(`${label}: ${JSON.stringify(result)}`);
+      }
+    }
     const contentsShown = await check(shadowUrl, {
       [shadowUrl]: html(`<main>${POSTING}<div><x-bare style="display:contents" notice="This job has expired"></x-bare></div></main>`, BARE),
     });
@@ -334,6 +367,9 @@ try {
     for (const [label, markup, expected] of [
       ['a visible notice under a visibility: hidden host', `<x-veil style="display:block;visibility:hidden" shadow="${SHOWN}"></x-veil>`, 'expired'],
       ['a visible notice under a visibility: hidden wrapper', `<x-veil shadow="<div style=&quot;visibility:hidden&quot;>${SHOWN}</div>"></x-veil>`, 'expired'],
+      ['a visible notice under a display: contents, visibility: hidden wrapper', `<x-veil shadow="<div style=&quot;display:contents;visibility:hidden&quot;>${SHOWN}</div>"></x-veil>`, 'expired'],
+      ['a notice that inherits from a display: contents, visibility: hidden wrapper', `<x-veil shadow="<div style=&quot;display:contents;visibility:hidden&quot;>${HIDDEN}</div>"></x-veil>`, 'active'],
+      ['a display: none notice in a display: contents wrapper', `<x-veil shadow="<div style=&quot;display:contents&quot;><p style=&quot;display:none&quot;>This job has expired</p></div>"></x-veil>`, 'active'],
       ['a notice that inherits visibility: hidden', `<x-veil style="display:block;visibility:hidden" shadow="${HIDDEN}"></x-veil>`, 'active'],
       ['bare text under a visibility: hidden host', '<x-veil style="display:block;visibility:hidden" shadow="This job has expired"></x-veil>', 'active'],
     ]) {

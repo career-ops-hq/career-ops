@@ -606,14 +606,19 @@ export const readVisibleText = () => {
   // ancestors (through slots and enclosing shadow hosts) decide: under a
   // display: none one the whole subtree is hidden, contents or not, and so it
   // is under a content-visibility: hidden one, which skips rendering its
-  // contents.
+  // contents. A closed <details> hides everything but its <summary> through
+  // a pseudo-element whose style no ancestor shows, so it counts the same way
+  // for what is not in its summary; boxes inside it still report client
+  // rects, so the climb has to catch it.
   const skipsContents = (style) => style.display === 'none' || style.contentVisibility === 'hidden';
+  const closedAround = (up, below) => up.localName === 'details' && !up.open
+    && !(below.localName === 'summary' && below.parentElement === up);
   const laidOut = (element) => {
     const style = window.getComputedStyle(element);
     if (style.display === 'none') return false;
     const above = (node) => node.assignedSlot ?? node.parentElement ?? node.getRootNode()?.host;
-    for (let up = above(element); up; up = above(up)) {
-      if (skipsContents(window.getComputedStyle(up))) return false;
+    for (let below = element, up = above(element); up; below = up, up = above(up)) {
+      if (skipsContents(window.getComputedStyle(up)) || closedAround(up, below)) return false;
     }
     return style.display === 'contents' || element.getClientRects().length > 0;
   };
@@ -621,6 +626,29 @@ export const readVisibleText = () => {
   // hidden host or wrapper does not rule out what is inside it.
   const invisible = (element) => window.getComputedStyle(element).visibility === 'hidden';
   const parts = [document.body?.innerText ?? ''];
+  // Direct children, text nodes included: a root can hold the notice as bare
+  // text ("This job has expired<button>Apply</button>"). innerText leaves out
+  // invisible text and keeps visible descendants, but only for an element
+  // with a box; a display: contents one has none, so its children are read
+  // the same way in its place, and a descendant that turns visibility back on
+  // under a hidden wrapper is still read. A slot with nodes assigned shows
+  // them, not its fallback, and they are read where they live.
+  const readChildren = (parent, styled) => {
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.textContent.trim() && !invisible(styled)) parts.push(child.textContent);
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (/^(?:style|script|template|link)$/i.test(child.localName) || !laidOut(child)) continue;
+      if (window.getComputedStyle(child).display === 'contents') {
+        if (!(child.localName === 'slot' && child.assignedNodes().length)) readChildren(child, child);
+        continue;
+      }
+      const text = child.innerText;
+      if (text && text.trim()) parts.push(text);
+    }
+  };
   const roots = [document];
   for (let i = 0; i < roots.length; i += 1) {
     const walker = document.createTreeWalker(roots[i], NodeFilter.SHOW_ELEMENT);
@@ -631,21 +659,7 @@ export const readVisibleText = () => {
     // rendering its contents, its shadow root included.
     const host = roots[i].host;
     if (i === 0 || !laidOut(host) || window.getComputedStyle(host).contentVisibility === 'hidden') continue;
-    // Direct children, text nodes included: a root can hold the notice as bare
-    // text ("This job has expired<button>Apply</button>").
-    for (const child of roots[i].childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        if (child.textContent.trim() && !invisible(host)) parts.push(child.textContent);
-        continue;
-      }
-      if (child.nodeType !== Node.ELEMENT_NODE) continue;
-      if (/^(?:style|script|template|link)$/i.test(child.localName) || !laidOut(child)) continue;
-      // innerText leaves out invisible text and keeps visible descendants, but
-      // only for an element with a box; a display: contents one has none.
-      if (invisible(child) && window.getComputedStyle(child).display === 'contents') continue;
-      const text = child.innerText;
-      if (text && text.trim()) parts.push(text);
-    }
+    readChildren(roots[i], host);
   }
   return parts.join('\n');
 };
@@ -763,10 +777,18 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
             const admitting = [requested, anotherPosting ? null : landed]
               .find((identity) => identity && framesPosting(frame.url(), identity.postingId));
             const admittingId = admitting?.postingId ?? null;
+            // The frame's own segment for that id comes first: a frame at
+            // /org/job-6275633004?token=6275633004 under /job-detail/6275633004
+            // owns /org/job-6275633004/application, whatever the page's spelling.
+            // A bare id segment adds nothing: the id itself already matches it.
+            const frameSegment = admittingId
+              ? new URL(frame.url()).pathname.toLowerCase().split('/')
+                .filter((segment) => segment !== admittingId && jobIdToken(segment) === admittingId).pop()
+              : undefined;
             frameArgs = {
               ...walkArgs,
               postingId: admittingId,
-              postingSegment: admitting?.postingSegment ?? (admittingId ? `job-${admittingId}` : null),
+              postingSegment: frameSegment ?? admitting?.postingSegment ?? (admittingId ? `job-${admittingId}` : null),
               pageUrl: frame.url(),
             };
           }
