@@ -719,8 +719,10 @@ export function matchCandidates(candidates, apps, followups = []) {
 }
 
 export function classifyReply(cand) {
-  const subject = cand.subject || '';
-  const body = cand.body_snippet || '';
+  // Pasted mail keeps curly apostrophes ("won’t"); every check below expects '.
+  const straightQuotes = value => String(value || '').replace(/[\u2018\u2019]/g, "'");
+  const subject = straightQuotes(cand.subject);
+  const body = straightQuotes(cand.body_snippet);
   const text = `${cand.from || ''} ${subject} ${body}`;
   const textLower = text.toLowerCase();
   const signal = cand.signal || '';
@@ -831,12 +833,13 @@ export function classifyReply(cand) {
   // not recognize ("we can't wait to send you an offer letter", "we will not,
   // at this stage, be sending an offer letter") could go either way. It goes to
   // review rather than proposing Offer or Rejected on a guess.
-  // Sentences end at punctuation or a blank line; a single line break is a
-  // wrapped line inside one sentence.
-  const offerSentences = [subject, ...body.split(/[.!?;]+|\n\s*\n/)]
+  // A sentence ends at a semicolon, a blank line, or end punctuation before a
+  // capital letter or the end of the text, so "U.S. policy" and a line wrapped
+  // mid-sentence stay whole. Joining too much only sends more to review.
+  const offerSentences = [subject, ...body.split(/[.!?]+(?=\s+[A-Z]|\s*$)|;|\n\s*\n/)]
     .map(sentence => sentence.toLowerCase())
     .filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
-  if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\b)|n't\b/.test(sentence))) {
+  if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/.test(sentence))) {
     return {
       type: 'Unknown',
       evidence: Array.from(new Set([...evidence, 'negated offer wording'])),
