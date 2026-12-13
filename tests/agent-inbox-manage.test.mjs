@@ -2,7 +2,7 @@
 // subcommands on agent-inbox.mjs (locked, atomic, --expect-guarded).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -104,5 +104,36 @@ test('reopen, delete, and clear-resolved reject unknown flags', () => {
     assert.equal(run('reopen', '1', '--bogus').status, 1);
     assert.equal(run('delete', '1', '--bogus').status, 1);
     assert.equal(run('clear-resolved', '--bogus').status, 1);
+  });
+});
+
+test('add preserves internal tabs with --supersede and --expect-stamp guards identical requests by timestamp', () => {
+  withQueue(({ run, inbox, readLines }) => {
+    assert.equal(run('add', 'digest:\t5 overdue', '--supersede', 'digest:\t').status, 0);
+    assert.equal(run('add', 'digest:\t3 overdue', '--supersede', 'digest:\t').status, 0);
+    const lines = readLines();
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /^- \[x\] .*digest:\t5 overdue → result: superseded/);
+    assert.match(lines[1], /^- \[ \] .*digest:\t3 overdue$/);
+
+    writeFileSync(inbox, [
+      '# Agent Inbox',
+      '',
+      '- [ ] 2026-12-05 06:00 — duplicate task',
+      '- [ ] 2026-12-05 06:05 — duplicate task',
+      '- [ ] unstamped task',
+    ].join('\n') + '\n');
+
+    const firstDelete = run('delete', '1', '--expect-exact', 'duplicate task', '--expect-stamp', '2026-12-05 06:00');
+    assert.equal(firstDelete.status, 0, describeSpawn(firstDelete));
+
+    const staleSecondDelete = run('delete', '1', '--expect-exact', 'duplicate task', '--expect-stamp', '2026-12-05 06:00');
+    assert.equal(staleSecondDelete.status, 1);
+    assert.match(staleSecondDelete.stderr, /does not match --expect-stamp/);
+    assert.equal(readLines().length, 2);
+
+    const unstampedDelete = run('delete', '2', '--expect-exact', 'unstamped task', '--expect-stamp', 'none');
+    assert.equal(unstampedDelete.status, 0, describeSpawn(unstampedDelete));
+    assert.equal(readLines().length, 1);
   });
 });

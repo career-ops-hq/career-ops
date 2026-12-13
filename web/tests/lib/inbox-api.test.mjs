@@ -219,3 +219,53 @@ test("inbox POST exact guards preserve internal tabs on hand-edited items", asyn
     assert.equal((await deleteOk.json()).items.length, 0);
   });
 });
+
+test("inbox POST rejects stale delete or toggle when identical request text shifts from another timestamp", async () => {
+  await withTempRoot(async ({ inboxPath }) => {
+    writeFileSync(
+      inboxPath,
+      [
+        "# Agent Inbox",
+        "",
+        "- [ ] 2026-12-05 06:00 — evaluate Acme",
+        "- [ ] 2026-12-05 06:05 — evaluate Acme",
+      ].join("\n") + "\n",
+    );
+
+    const delFirst = await postJson({
+      action: "delete",
+      id: 1,
+      expectExact: "evaluate Acme",
+      expectTimestamp: "2026-12-05 06:00",
+    });
+    assert.equal(delFirst.status, 200);
+    assert.equal((await delFirst.json()).items.length, 1);
+
+    const staleTabB = await postJson({
+      action: "delete",
+      id: 1,
+      expectExact: "evaluate Acme",
+      expectTimestamp: "2026-12-05 06:00",
+    });
+    assert.equal(staleTabB.status, 409);
+
+    const staleToggle = await postJson({
+      action: "toggle",
+      id: 1,
+      done: true,
+      expectExact: "evaluate Acme",
+      expectTimestamp: "2026-12-05 06:00",
+    });
+    assert.equal(staleToggle.status, 409);
+
+    const validToggle = await postJson({
+      action: "toggle",
+      id: 1,
+      done: true,
+      expectExact: "evaluate Acme",
+      expectTimestamp: "2026-12-05 06:05",
+    });
+    assert.equal(validToggle.status, 200);
+    assert.equal((await validToggle.json()).items[0].done, true);
+  });
+});

@@ -21,10 +21,10 @@
  * protocol an agent follows is documented in modes/agent-inbox.md.
  *
  * Item numbers are *file positions*, not positions in the pending list: `add`
- * only ever appends, so a number never changes meaning once printed. `list`
- * therefore shows gaps as items get resolved (2, 4, 5) — the gaps are the
- * receipt that something was already handled, and a whole batch of resolves can
- * be read off a single `list` without drifting.
+ * only ever appends, and `resolve` leaves gaps (2, 4, 5) — the gaps are the
+ * receipt that something was already handled, so a whole batch of resolves can
+ * be read off a single `list` without drifting. Note that `delete` and
+ * `clear-resolved` remove lines and renumber later items.
  *
  * Usage:
  *   node agent-inbox.mjs add "evaluate https://acme.com/jobs/42"
@@ -98,8 +98,8 @@ function ensureGitignored() {
 }
 
 function oneLine(s) {
-  // markdown-checklist-safe: collapse newlines and tabs to a single bullet line
-  return String(s ?? '').replace(/\s*[\r\n\t]+\s*/g, ' ').trim();
+  // markdown-checklist-safe: collapse newlines to a single bullet line while preserving tabs
+  return String(s ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 }
 
 // MUST be called with the queue lock held — see add(). Creating the file is
@@ -322,25 +322,26 @@ function list() {
 }
 
 /**
- * Extract the displayed request text from a parsed checklist item by stripping
- * any completion result suffix and local timestamp prefix.
+ * Extract the displayed timestamp and request text from a parsed checklist item
+ * by stripping any completion result suffix and splitting the local timestamp.
  */
-function extractItemRequest(target) {
+function extractItemIdentity(target) {
   let req = target.text;
   if (target.done) {
     const resultSplit = req.split(/\s*→\s*result:\s*/i);
     if (resultSplit.length > 1) req = resultSplit[0];
   }
   const stampMatch = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s*—\s*(.*)$/.exec(req);
-  if (stampMatch) req = stampMatch[2];
-  return req;
+  return stampMatch
+    ? { timestamp: stampMatch[1], request: stampMatch[2] }
+    : { timestamp: '', request: req };
 }
 
 /**
  * Shared locked transaction for item-number mutations (`resolve`, `reopen`, `delete`).
  * Validates the 1-based item number, CLI flags, existence, and `--expect` /
- * `--expect-exact` guards inside `withPipelineLock`, then atomically rewrites
- * the queue file.
+ * `--expect-exact` / `--expect-stamp` guards inside `withPipelineLock`, then
+ * atomically rewrites the queue file.
  */
 async function mutateItem(cmdName, handler) {
   const n = Number(process.argv[3]);
@@ -361,10 +362,19 @@ async function mutateItem(cmdName, handler) {
     }
     const exactExpects = optAll('expect-exact');
     if (exactExpects.includes('')) return { error: '--expect-exact needs the exact expected request text' };
-    const actualRequest = extractItemRequest(target);
-    const mismatch = exactExpects.find((expected) => actualRequest !== expected);
+    const actualIdentity = extractItemIdentity(target);
+    const mismatch = exactExpects.find((expected) => actualIdentity.request !== expected);
     if (mismatch !== undefined) {
       return { error: `item #${n} does not match --expect-exact ${JSON.stringify(mismatch)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
+    }
+    const stampExpects = optAll('expect-stamp');
+    if (stampExpects.includes('')) return { error: '--expect-stamp needs a timestamp or "none"' };
+    const stampMismatch = stampExpects.find((expected) => {
+      const targetStamp = expected === 'none' ? '' : expected;
+      return actualIdentity.timestamp !== targetStamp;
+    });
+    if (stampMismatch !== undefined) {
+      return { error: `item #${n} does not match --expect-stamp ${JSON.stringify(stampMismatch)} — refusing to ${cmdName}:\n  #${n}: ${target.text}` };
     }
 
     const lines = readFileSync(PATH, 'utf8').split('\n');
@@ -386,16 +396,16 @@ async function mutateItem(cmdName, handler) {
 
 async function resolve() {
   if (process.argv[3] === '--help' || process.argv[3] === '-h') {
-    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--result', '--help', '-h'], USAGE, {
-      valueFlags: ['--expect', '--expect-exact', '--result'],
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--expect-stamp', '--result', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact', '--expect-stamp', '--result'],
       requireOperand: true,
     });
     return;
   }
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('resolve needs a 1-based item number (see `list`)');
-  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--result', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect', '--expect-exact', '--result'],
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--expect-stamp', '--result', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact', '--expect-stamp', '--result'],
     requireOperand: true,
   });
   const outcome = await mutateItem('resolve', ({ n: num, target, lines }) => {
@@ -413,16 +423,16 @@ async function resolve() {
 
 async function reopen() {
   if (process.argv[3] === '--help' || process.argv[3] === '-h') {
-    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
-      valueFlags: ['--expect', '--expect-exact'],
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--expect-stamp', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact', '--expect-stamp'],
       requireOperand: true,
     });
     return;
   }
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('reopen needs a 1-based item number (see `list`)');
-  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect', '--expect-exact'],
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--expect-stamp', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact', '--expect-stamp'],
     requireOperand: true,
   });
   const outcome = await mutateItem('reopen', ({ n: num, target, lines }) => {
@@ -440,16 +450,16 @@ async function reopen() {
 
 async function remove() {
   if (process.argv[3] === '--help' || process.argv[3] === '-h') {
-    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
-      valueFlags: ['--expect', '--expect-exact'],
+    validateFlags(process.argv.slice(3), ['--expect', '--expect-exact', '--expect-stamp', '--help', '-h'], USAGE, {
+      valueFlags: ['--expect', '--expect-exact', '--expect-stamp'],
       requireOperand: true,
     });
     return;
   }
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('delete needs a 1-based item number (see `list`)');
-  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--help', '-h'], USAGE, {
-    valueFlags: ['--expect', '--expect-exact'],
+  validateFlags(process.argv.slice(4), ['--expect', '--expect-exact', '--expect-stamp', '--help', '-h'], USAGE, {
+    valueFlags: ['--expect', '--expect-exact', '--expect-stamp'],
     requireOperand: true,
   });
   const outcome = await mutateItem('delete', ({ target, lines }) => {
@@ -488,15 +498,17 @@ const USAGE =
   'Usage:\n' +
   '  node agent-inbox.mjs add "evaluate https://acme.com/jobs/42" [--supersede "prefix"]\n' +
   '  node agent-inbox.mjs list [--all]\n' +
-  '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--expect-exact "exact request"] [--result "..."]\n' +
-  '  node agent-inbox.mjs reopen <n> [--expect "substring"] [--expect-exact "exact request"]\n' +
-  '  node agent-inbox.mjs delete <n> [--expect "substring"] [--expect-exact "exact request"]\n' +
+  '  node agent-inbox.mjs resolve <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"] [--result "..."]\n' +
+  '  node agent-inbox.mjs reopen <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"]\n' +
+  '  node agent-inbox.mjs delete <n> [--expect "substring"] [--expect-exact "exact request"] [--expect-stamp "<stamp|none>"]\n' +
   '  node agent-inbox.mjs clear-resolved\n' +
   '\n' +
-  'Numbers are stable file positions: `list` shows gaps once items are\n' +
-  'resolved, and a batch of resolves read off one `list` stays correct.\n' +
+  'Numbers are 1-based file positions: `list` shows gaps when items are resolved\n' +
+  'so a batch of resolves off one `list` stays aligned; `delete` and\n' +
+  '`clear-resolved` remove lines and renumber later items.\n' +
   '--expect aborts unless the target item contains that substring.\n' +
   '--expect-exact aborts unless the target item request matches exactly.\n' +
+  '--expect-stamp aborts unless the target item timestamp matches (or "none").\n' +
   '--supersede resolves pending items whose request starts with the prefix,\n' +
   'then queues the new one (for a job that re-queues the same alert).\n';
 

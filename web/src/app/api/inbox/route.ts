@@ -57,7 +57,7 @@ function runInboxCli(root: string, args: string[]): Promise<{ ok: boolean; stder
 
 function cliErrorStatus(message: string): number {
   if (/no item #\d+/i.test(message)) return 404;
-  if (/does not (contain --expect|match --expect-exact)|already (resolved|pending)/i.test(message)) return 409;
+  if (/does not (contain --expect|match --expect-exact|match --expect-stamp)|already (resolved|pending)/i.test(message)) return 409;
   if (/needs (a|the)|unrecognized flag/i.test(message)) return 400;
   return 500;
 }
@@ -99,12 +99,13 @@ export async function POST(req: Request) {
       result?: unknown;
       expect?: unknown;
       expectExact?: unknown;
+      expectTimestamp?: unknown;
     }>(req);
     if (!body) {
       return Response.json({ error: "Invalid JSON body" }, { status: 400 });
     }
 
-    const { action, request, id, done, result, expect, expectExact } = body;
+    const { action, request, id, done, result, expect, expectExact, expectTimestamp } = body;
     const root = careerOpsRoot();
     const inboxPath = getInboxPath(root);
     const expectText = typeof expect === "string" ? expect.replace(/[\r\n\t]+/g, " ").trim() : "";
@@ -114,6 +115,9 @@ export async function POST(req: Request) {
     const hasExactArg =
       (typeof expectExact === "string" && expectExact.length > 0) ||
       (action === "delete" && typeof expect === "string" && expect.length > 0);
+    const hasStampArg = typeof expectTimestamp === "string";
+    const stampGuard = hasStampArg ? expectTimestamp.trim() : "";
+    const stampCliArg = stampGuard || "none";
 
     let cliArgs: string[] | null = null;
 
@@ -130,14 +134,14 @@ export async function POST(req: Request) {
 
       const needRead = action === "toggle" && done === undefined;
       let current;
-      if (needRead || hasExactArg) {
+      if (needRead || hasExactArg || hasStampArg) {
         const read = readInboxFile(inboxPath);
         current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
       }
 
-      if (hasExactArg && current && current.request !== exactGuard) {
+      if (current && ((hasExactArg && current.request !== exactGuard) || (hasStampArg && current.timestamp !== stampGuard))) {
         return Response.json(
-          { error: `Item #${id} text does not match expected request` },
+          { error: `Item #${id} does not match expected item` },
           { status: 409 },
         );
       }
@@ -158,6 +162,7 @@ export async function POST(req: Request) {
         cliArgs = ["resolve", String(id)];
         if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
         else if (expectText) cliArgs.push("--expect", expectText);
+        if (hasStampArg) cliArgs.push("--expect-stamp", stampCliArg);
         if (typeof result === "string" && result.trim()) {
           const cleanResult = result.replace(/[\r\n\t]+/g, " ").trim();
           if (cleanResult) cliArgs.push("--result", cleanResult);
@@ -166,23 +171,25 @@ export async function POST(req: Request) {
         cliArgs = ["reopen", String(id)];
         if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
         else if (expectText) cliArgs.push("--expect", expectText);
+        if (hasStampArg) cliArgs.push("--expect-stamp", stampCliArg);
       }
     } else if (action === "delete") {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
         return Response.json({ error: "A valid integer id is required" }, { status: 400 });
       }
-      if (hasExactArg) {
+      if (hasExactArg || hasStampArg) {
         const read = readInboxFile(inboxPath);
         const current = read.exists ? parseInbox(read.content).find((item) => item.id === id) : undefined;
-        if (current && current.request !== exactGuard) {
+        if (current && ((hasExactArg && current.request !== exactGuard) || (hasStampArg && current.timestamp !== stampGuard))) {
           return Response.json(
-            { error: `Item #${id} text does not match expected request` },
+            { error: `Item #${id} does not match expected item` },
             { status: 409 },
           );
         }
       }
       cliArgs = ["delete", String(id)];
       if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
+      if (hasStampArg) cliArgs.push("--expect-stamp", stampCliArg);
     } else if (action === "clear-resolved") {
       cliArgs = ["clear-resolved"];
     } else {

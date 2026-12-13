@@ -179,6 +179,7 @@ export default function InboxPage() {
             id: liveItem.id,
             done: !liveItem.done,
             expectExact: liveItem.request,
+            expectTimestamp: liveItem.timestamp,
           }),
         });
         const data = await res.json();
@@ -211,6 +212,7 @@ export default function InboxPage() {
             done: true,
             result: note,
             expectExact: liveItem.request,
+            expectTimestamp: liveItem.timestamp,
           }),
         });
         const data = await res.json();
@@ -240,6 +242,7 @@ export default function InboxPage() {
             action: "delete",
             id: liveItem.id,
             expectExact: liveItem.request,
+            expectTimestamp: liveItem.timestamp,
           }),
         });
         const data = await res.json();

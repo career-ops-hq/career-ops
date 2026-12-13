@@ -201,7 +201,7 @@ const CALL_SITES = [
   {
     source: 'web/src/app/api/inbox/route.ts',
     script: 'agent-inbox.mjs',
-    args: ['delete', '1', '--expect-exact', 'item'],
+    args: ['delete', '1', '--expect-exact', 'item', '--expect-stamp', 'none'],
     probe: 'flags-only',
   },
   {
