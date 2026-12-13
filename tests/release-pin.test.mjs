@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { ROOT } from './helpers.mjs';
+import { getBash, ROOT } from './helpers.mjs';
 
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf-8');
 const version = JSON.parse(read('.release-please-manifest.json'))['.'];
@@ -58,7 +58,7 @@ test('publish-npm checks a dispatch ref before any other step', () => {
   assert.equal(versionCheck.env.TAG, "${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}");
 });
 
-const guard = (ref) => spawnSync('bash', ['-c', publish.steps[guardIndex].run], { env: { ...process.env, REF: ref }, encoding: 'utf-8' });
+const guard = (ref) => spawnSync(getBash(), ['-c', publish.steps[guardIndex].run], { env: { ...process.env, REF: ref }, encoding: 'utf-8' });
 
 for (const ref of ['refs/heads/main', 'refs/heads/career-ops-v1.41.0', 'refs/tags/web-v0.19.0', 'refs/tags/career-ops-v1.41', 'refs/tags/career-ops-v1.41.0-rc.1', 'refs/tags/x-career-ops-v1.41.0', '']) {
   test(`a dispatch from ${JSON.stringify(ref)} fails`, () => {

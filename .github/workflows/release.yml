@@ -9,6 +9,9 @@ on:
   # merge commit and publishes the release. Publishing a career-ops release is
   # what publishes the npm scaffolder below. A release published with a
   # person's token triggers this event; one created with GITHUB_TOKEN would not.
+  # The release PR also moves .claude-plugin/marketplace.json to the new tag:
+  # create the tag right after merging, since a marketplace install fails on
+  # the missing ref until it exists.
   release:
     types: [published]
   # Manual re-publish: when a release was published but the npm publish failed,
