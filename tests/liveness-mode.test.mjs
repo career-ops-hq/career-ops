@@ -23,6 +23,7 @@ test('liveness mode sweeps the inbox through check-liveness.mjs --file and skips
   assert.match(MODE, /LinkedIn JD loading guard \(#4121\)/);
   assert.match(MODE, /not checked \(LinkedIn\)/);
   assert.match(MODE, /not checked \(no URL\)/);
+  assert.match(MODE, /Skip every `local:` entry, even one that holds a link/);
 });
 
 test('liveness mode dry-runs the tracker sweep before applying it', () => {
