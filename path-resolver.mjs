@@ -415,6 +415,26 @@ export function contactsPath(rootDir) {
 }
 
 /**
+ * Ledgers an older layout wrote that followupsPath and contactsPath no longer
+ * read: root/data/ once CAREER_OPS_TRACKER moves the ledger folder, and root/
+ * beside a legacy root-level applications.md. Nothing merges them, since a
+ * stray file may belong to another tracker; doctor and verify-pipeline name
+ * each one next to the file now read. An explicit CAREER_OPS_FOLLOWUPS is a
+ * lane's own choice, so it reports no stray follow-up log.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {{stray: string, resolved: string}[]} Absolute paths
+ */
+export function strayLedgers(rootDir) {
+  const ledgers = [['contacts.tsv', contactsPath(rootDir)]];
+  if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followupsPath(rootDir)]);
+  return ledgers.flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
+    .map((candidate) => resolve(candidate))
+    .filter((candidate) => candidate !== resolved && existsSync(candidate))
+    .map((stray) => ({ stray, resolved })));
+}
+
+/**
  * Returns the resolved path to the tracker applications.md file for writing.
  * Priority: process.env.CAREER_OPS_TRACKER > root/data/applications.md.
  * Does not check for file existence, providing a deterministic write target.

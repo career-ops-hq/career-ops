@@ -1,0 +1,106 @@
+// tests/stray-ledgers.test.mjs — follow-ups and contacts now follow the
+// tracker's folder (#9088), so a ledger an older layout wrote goes unread.
+// strayLedgers() names each one, and doctor and verify-pipeline warn about it
+// without moving anything.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ROOT, NODE } from './helpers.mjs';
+import { strayLedgers } from '../path-resolver.mjs';
+
+const TRACKER = '# Applications Tracker\n\n'
+  + '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n'
+  + '|---|---|---|---|---|---|---|---|---|\n'
+  + '| 1 | 2026-10-01 | Acme Inc | Platform Engineer | 4.2/5 | Evaluated | ❌ | — | |\n';
+const LANES = ['CAREER_OPS_TRACKER', 'CAREER_OPS_FOLLOWUPS', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_SCAN_HISTORY'];
+
+/** A data root with a tracker in elsewhere/ and the old ledgers left in data/. */
+function movedTracker() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'stray-ledgers-')));
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'elsewhere'));
+  writeFileSync(join(root, 'elsewhere', 'applications.md'), TRACKER);
+  writeFileSync(join(root, 'data', 'follow-ups.md'), '- next #1 2026-10-20 (set 2026-10-13)\n');
+  writeFileSync(join(root, 'data', 'contacts.tsv'), 'name\tapp\nAda\t1\n');
+  return root;
+}
+
+/** Runs fn with only the named lane variables set. */
+function withLanes(lanes, fn) {
+  const saved = Object.fromEntries(LANES.map((k) => [k, process.env[k]]));
+  for (const k of LANES) delete process.env[k];
+  Object.assign(process.env, lanes);
+  try { return fn(); } finally {
+    for (const k of LANES) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+function run(script, args, root, lanes) {
+  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', ...lanes };
+  for (const k of LANES) if (!(k in lanes)) env[k] = '';
+  return spawnSync(NODE, [join(ROOT, script), ...args], { cwd: ROOT, env, encoding: 'utf8' });
+}
+
+test('a moved tracker reports the data/ ledgers it no longer reads', () => {
+  const root = movedTracker();
+  try {
+    const found = withLanes({ CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') }, () => strayLedgers(root));
+    assert.deepEqual(found, [
+      { stray: join(root, 'data', 'contacts.tsv'), resolved: join(root, 'elsewhere', 'contacts.tsv') },
+      { stray: join(root, 'data', 'follow-ups.md'), resolved: join(root, 'elsewhere', 'follow-ups.md') },
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the default layout reports nothing', () => {
+  const root = movedTracker();
+  try {
+    assert.deepEqual(withLanes({}, () => strayLedgers(root)), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a legacy root-level follow-up log is reported', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'stray-ledgers-')));
+  try {
+    writeFileSync(join(root, 'follow-ups.md'), '- next #1 2026-10-20 (set 2026-10-13)\n');
+    assert.deepEqual(withLanes({}, () => strayLedgers(root)),
+      [{ stray: join(root, 'follow-ups.md'), resolved: join(root, 'data', 'follow-ups.md') }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an explicit CAREER_OPS_FOLLOWUPS reports no stray follow-up log', () => {
+  const root = movedTracker();
+  try {
+    const found = withLanes({
+      CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md'),
+      CAREER_OPS_FOLLOWUPS: join(root, 'elsewhere', 'lane-follow-ups.md'),
+    }, () => strayLedgers(root));
+    assert.deepEqual(found.map((f) => f.stray), [join(root, 'data', 'contacts.tsv')]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('doctor --json and verify-pipeline warn about each stray ledger', () => {
+  const root = movedTracker();
+  const lanes = { CAREER_OPS_TRACKER: join(root, 'elsewhere', 'applications.md') };
+  try {
+    const doctor = run('doctor.mjs', ['--json'], root, lanes);
+    const warning = JSON.parse(doctor.stdout).warnings.find((w) => w.includes('no longer read'));
+    assert.ok(warning, `doctor --json carried no stray-ledger warning: ${doctor.stdout.slice(0, 400)}`);
+    for (const name of ['contacts.tsv', 'follow-ups.md']) {
+      assert.ok(warning.includes(join(root, 'data', name)), `doctor did not name data/${name}: ${warning}`);
+    }
+
+    const verify = run('verify-pipeline.mjs', [], root, lanes);
+    for (const name of ['contacts.tsv', 'follow-ups.md']) {
+      assert.ok(verify.stdout.includes(`${join(root, 'data', name)} is no longer read: this tracker's ledger is ${join(root, 'elsewhere', name)}`),
+        `verify-pipeline did not warn about data/${name}: ${verify.stdout.slice(-1500)}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

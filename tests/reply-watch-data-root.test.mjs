@@ -87,6 +87,7 @@ function env(root, extra = {}) {
     CAREER_OPS_ROOT: root,
     CAREER_OPS_DATA_DIR: '',
     CAREER_OPS_TRACKER: '',
+    CAREER_OPS_FOLLOWUPS: '',
     CAREER_OPS_REPLY_CANDIDATES: '',
     ...extra,
   };
@@ -164,6 +165,7 @@ function runScript(script, args, environment) {
     CAREER_OPS_ROOT: '',
     CAREER_OPS_DATA_DIR: dir,
     CAREER_OPS_TRACKER: '',
+    CAREER_OPS_FOLLOWUPS: '',
     CAREER_OPS_REPLY_CANDIDATES: '',
   });
   if (r.stdout.includes('Acme Corp — Senior Backend Engineer')) {

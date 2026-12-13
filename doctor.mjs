@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, pipelineOverride, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, pipelineOverride, resolvePipelinePath, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -1688,6 +1688,19 @@ function checkUserTemplates(root) {
   };
 }
 
+// A follow-up or contacts ledger left where an older layout wrote it goes
+// unread once the ledgers follow the tracker's folder (#9088). Nothing merges
+// it, since it may belong to another tracker.
+function checkStrayLedgers(root) {
+  const stray = strayLedgers(root);
+  if (stray.length === 0) return null;
+  return {
+    warn: true,
+    label: `${stray.length} follow-up/contacts ledger${stray.length === 1 ? ' is' : 's are'} no longer read`,
+    fix: stray.map(({ stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; merge the rows there if they belong to it, then delete ${file}`),
+  };
+}
+
 function checkProfileShape(root) {
   const profilePath = profilePathFor(root);
   if (!existsSync(profilePath)) return null;   // the prereq check owns "absent"
@@ -1763,6 +1776,7 @@ async function main() {
     checkTitleFilterConflicts(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
+    checkStrayLedgers(projectRoot),
     ...(userLayerWritable
       ? [checkAutoDir('data'), checkPipelineFile(), checkAutoDir('output'), checkAutoDir('reports')]
       : []),
@@ -2064,6 +2078,7 @@ function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
+  const strayLedgerCheck = checkStrayLedgers(root);
   const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
@@ -2074,6 +2089,7 @@ function onboardingState(root) {
     ...(cvShape?.warn ? [`${cvShape.label}\n→ ${[].concat(cvShape.fix || []).join('\n  ')}`] : []),
     ...(userTemplates?.warn ? [`${userTemplates.label}\n→ ${[].concat(userTemplates.fix || []).join('\n  ')}`] : []),
     ...(envFileProfile ? [`${envFileProfile.label}\n→ ${envFileProfile.fix.join('\n  ')}`] : []),
+    ...(strayLedgerCheck ? [`${strayLedgerCheck.label}\n→ ${strayLedgerCheck.fix.join('\n  ')}`] : []),
     ...invalidYaml.map((check) => check.label),
     ...unpersonalized.map((u) => `${u.path} ${u.reason} — ${u.impact}\n→ Personalize it from cv.md before running evaluations.`),
   ];
