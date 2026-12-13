@@ -15921,9 +15921,10 @@ try {
   // inline template, or a named turn (#5571 hands the same turn to the PII guard
   // first in the same block). The named form is built either from the literal or
   // from untrustedInput(), the shared data-not-instructions envelope every
-  // evaluator now spreads in, optionally behind the posting guard's Block G
-  // input in a template (#46).
-  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\)|`[^`]*\\$\\{untrustedInput\\([^)]*\\)\\}`)';
+  // evaluator now spreads in, or exactly `${posting.blockG}${untrustedInput(...)}`
+  // with the posting guard's Block G input ahead of it (#46). Any other template
+  // prefix fails, so a turn that repeats the system prompt cannot pass.
+  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\)|`\\$\\{posting\\.blockG\\}\\$\\{untrustedInput\\([^)]*\\)\\}`)';
   const carriesJdTurn =
     /generateContent\(`JOB DESCRIPTION TO EVALUATE/.test(src) ||
     new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
