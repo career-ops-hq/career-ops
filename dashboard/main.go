@@ -67,18 +67,29 @@ func (m *appModel) reloadPipelineData() {
 	m.pipeline = m.pipeline.WithReloadedData(apps, metrics)
 	m.reloadPendingRows()
 	enrichArchetypes(m.careerOpsPath, apps, &m.pipeline)
-	m.statsMetrics = data.ComputeStatsMetrics(apps)
-	// Count only apps with a score so the header reflects evaluated offers.
-	m.evaluatedCount = 0
-	for _, a := range apps {
-		if a.Score > 0 {
-			m.evaluatedCount++
+	archetypes, profileErr := data.LoadProfileArchetypes(m.careerOpsPath)
+	if profileErr == nil {
+		m.statsMetrics = data.ComputeStatsMetrics(apps, archetypes)
+		// Count only apps with a score so the header reflects evaluated
+		// offers. It sits beside statsMetrics, so it stays with them.
+		m.evaluatedCount = 0
+		for _, a := range apps {
+			if a.Score > 0 {
+				m.evaluatedCount++
+			}
 		}
 	}
-	if historyErr != nil {
-		// Refresh current statuses, but retain historical metrics and surface
-		// the failed history read in the TUI after rebuilding the pipeline.
-		m.pipeline, _ = m.pipeline.Update(screens.PipelineHistoryFailedMsg{Err: historyErr.Error()})
+	// Refresh current statuses, but retain what a failed read feeds and say
+	// so in the TUI after rebuilding the pipeline.
+	if historyErr != nil || profileErr != nil {
+		var degraded screens.PipelineReloadDegradedMsg
+		if historyErr != nil {
+			degraded.HistoryErr = historyErr.Error()
+		}
+		if profileErr != nil {
+			degraded.ProfileErr = profileErr.Error()
+		}
+		m.pipeline, _ = m.pipeline.Update(degraded)
 	}
 }
 
@@ -739,28 +750,26 @@ func resolveEnvPath(envVal string) string {
 	return filepath.Clean(filepath.Join(root, trimmed))
 }
 
-func main() {
-	defaultPath := getRepoRoot()
-	if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_ROOT")); envPath != "" {
-		defaultPath = envPath
-	} else if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_DATA_DIR")); envPath != "" {
-		defaultPath = envPath
-	} else {
-		markerFile := filepath.Join(getRepoRoot(), ".career-ops-data")
-		if content, err := os.ReadFile(markerFile); err == nil {
-			trimmed := strings.TrimSpace(string(content))
-			if trimmed != "" {
-				if filepath.IsAbs(trimmed) {
-					defaultPath = filepath.Clean(trimmed)
-				} else {
-					defaultPath = filepath.Clean(filepath.Join(getRepoRoot(), trimmed))
-				}
-			}
+// flagWasSet reports whether name was given on the command line.
+func flagWasSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
 		}
-	}
+	})
+	return set
+}
+
+func main() {
+	defaultPath, defaultErr := defaultDataRoot()
 	pathFlag := flag.String("path", defaultPath, "Path to career-ops directory")
 	langFlag := flag.String("lang", "", "Language for UI (en, tr). Defaults to auto-detect/en.")
 	flag.Parse()
+	if defaultErr != nil && !flagWasSet("path") {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", defaultErr)
+		os.Exit(1)
+	}
 
 	if *langFlag != "" {
 		i18n.SetLang(*langFlag)
@@ -799,7 +808,12 @@ func main() {
 	pm := screens.NewPipelineModel(t, apps, metrics, careerOpsPath, 120, 40)
 
 	enrichArchetypes(careerOpsPath, apps, &pm)
-	statsMetrics := data.ComputeStatsMetrics(apps)
+	archetypes, err := data.LoadProfileArchetypes(careerOpsPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	statsMetrics := data.ComputeStatsMetrics(apps, archetypes)
 
 	m := appModel{
 		pipeline:        pm,

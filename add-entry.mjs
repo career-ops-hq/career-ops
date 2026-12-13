@@ -56,6 +56,7 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { normalizeTextKey } from './tracker-parse.mjs';
 import { replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
+import { boldLineText, headingText, normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -92,15 +93,21 @@ export function normalizeKey(s) {
 
 // Split a markdown doc into the block belonging to a `## <section>` heading:
 // { before, heading, body, after }. `body` runs up to the next `## ` heading
-// (or EOF). Returns null when the section is absent.
+// (or EOF). Returns null when the section is absent. Headings are read the
+// way lib/cv-markdown.mjs reads cv.md, so a Pandoc-converted
+// `## **[Projects]{.smallcaps}**` or `## Projects {#projects}` is the
+// Projects section rather than a reason to append a second one, and a heading
+// indented up to three spaces both starts and ends a section.
+const levelTwoHeading = (line) => headingText(normalizePandocLine(line), 2);
+
 export function locateSection(md, section) {
   const target = normalizeKey(section);
   const lines = md.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^##\s+(.*\S)\s*$/);
-    if (m && normalizeKey(m[1]) === target) {
+    const heading = levelTwoHeading(lines[i]);
+    if (heading !== null && normalizeKey(heading) === target) {
       let end = i + 1;
-      while (end < lines.length && !/^##\s+/.test(lines[end])) end++;
+      while (end < lines.length && levelTwoHeading(lines[end]) === null) end++;
       return {
         before: lines.slice(0, i).join('\n'),
         heading: lines[i],
@@ -123,14 +130,62 @@ export function extractIdentifiers(body) {
   return ids;
 }
 
+// A role's title line: `**Senior Engineer**`, or the bold run that opens
+// `**Senior Engineer** · 2020 - 2022`. Null for any other line.
+function roleTitleText(line) {
+  const whole = boldLineText(line);
+  if (whole !== null) return whole;
+  const m = line.match(/^(\*\*|__)(.+?)\1/);
+  return m ? toPlainText(m[2]) : null;
+}
+
+const isHeadingUpToLevel3 = (line) => [1, 2, 3].some(level => headingText(line, level) !== null);
+
+// The roles in a block of cv.md lines: each `### Company — Location` heading
+// with the titles under it, up to the next heading of level 3 or above. One
+// employer block can hold several titles (a promotion), so `titles` is a list.
+export function extractRoles(text) {
+  const lines = text.split('\n').map(normalizePandocLine);
+  const roles = [];
+  let current = null;
+  for (const line of lines) {
+    const parsed = parseCompanyHeading(line);
+    if (parsed) {
+      current = { company: parsed.company, titles: [] };
+      roles.push(current);
+      continue;
+    }
+    if (isHeadingUpToLevel3(line)) { current = null; continue; }
+    if (!current) continue;
+    const title = roleTitleText(line.trim());
+    if (title !== null) current.titles.push(title);
+  }
+  return roles;
+}
+
 // Does the named CV section already contain an entry matching dedupKey?
 // Compares the key against each entry's identifier (normalized equality), not a
 // substring of the whole section body.
-export function cvHasEntry(md, section, dedupKey) {
+//
+// A role entry (`### Company — Location` then `**Title**`) is matched on the
+// company and the title together instead. The whole heading never equals a
+// dedupKey of "Globex" when the CV says `### Globex — Remote`, so the role was
+// added twice; and a title alone matches another employer's role with the
+// same title, so a new role was dropped as a duplicate. With no title in the
+// entry, the company alone decides.
+export function cvHasEntry(md, section, dedupKey, entry) {
   const key = normalizeKey(dedupKey);
   if (!key) return false;
   const loc = locateSection(md, section);
   if (!loc) return false;
+  const [role] = typeof entry === 'string' ? extractRoles(entry) : [];
+  if (role) {
+    const company = normalizeKey(role.company);
+    const title = role.titles.length ? normalizeKey(role.titles[0]) : null;
+    return extractRoles(loc.body).some(existing =>
+      normalizeKey(existing.company) === company
+      && (title === null || existing.titles.some(t => normalizeKey(t) === title)));
+  }
   return extractIdentifiers(loc.body).some(id => normalizeKey(id) === key);
 }
 
@@ -272,7 +327,7 @@ function applyAddLf(payload, { cvText = null, articleText = null } = {}) {
     // rather than silently allowing duplicate re-runs.
     if (typeof dedupKey !== 'string' || !normalizeKey(dedupKey)) throw new Error('payload.cv requires a non-empty dedupKey (used for dedup/idempotency)');
     if (cvText === null) throw new Error(`cv.md not found — cannot add to a CV that does not exist`);
-    if (cvHasEntry(cvText, section, dedupKey)) {
+    if (cvHasEntry(cvText, section, dedupKey, entry)) {
       result.cv = { status: 'duplicate', section };
     } else {
       cv = insertIntoCvSection(cvText, section, entry);

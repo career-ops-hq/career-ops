@@ -60,7 +60,29 @@ const HARD_EXPIRED_PATTERNS = [
   // allows (d->- is word->non-word, so \b matches; the lookahead is what
   // catches closed-loop / closed-form / closed-source). "closedown" is
   // rejected by \b alone (d->o is word->word).
-  /this (?:job|role|position)(?: listing)? is closed\b(?!-)/i,
+  //
+  // "now" is optional for NHS Jobs (jobs.nhs.uk), which keeps a closed advert's
+  // whole page, attachments included, under "This job is now closed". An
+  // attachment named "HOW TO APPLY.pdf" reads as an Apply control, so a closed
+  // advert read active when it had one and uncertain when it did not.
+  //
+  // "Closed to" takes the same guard as "no longer open to" above. "This role
+  // is now closed to external applicants; internal candidates can still apply"
+  // closes the posting to one group of applicants and leaves it open to the
+  // other, so it is not a closure. "Closed to new applicants" is.
+  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))/i,
+  // Apply for a public appointment (apply-for-public-appointment.service.gov.uk)
+  // keeps a closed role's whole page under a banner: "You can't apply for this
+  // appointment" over "The application deadline has passed or the appointment
+  // has been closed for applications." Every role page, open or closed, links
+  // the service's name, "Apply for a public appointment", outside its <nav>
+  // and has a "How to apply" accordion button. Both read as Apply controls, so
+  // a closed role read active. Either pattern decides it, so a reworded clause
+  // leaves the other. The heading counts only with the deadline clause after
+  // it: a department's eligibility copy can say "you can't apply for this
+  // appointment if you are a serving civil servant".
+  /\byou (?:can't|cannot) apply for this appointment\W+the application deadline has passed\b/i,
+  /\bthe appointment has been closed for applications\b/i,
   /job (listing )?not found/i,
   // Built In keeps a removed posting's full JD and its APPLY control, and says
   // it is gone only in a banner under the title: "Sorry, this job was removed
@@ -590,7 +612,9 @@ const EXPIRED_HISTORY_STATUS = /expired/i;
  * string. Detection only: it does not change what classifyLiveness returns.
  */
 export function isUnreadableVerdict(verdict) {
-  return verdict?.code === 'insufficient_content';
+  return verdict?.code === 'insufficient_content'
+    || verdict?.code === 'workday_render_unconfirmed'
+    || verdict?.code === 'workday_api_unavailable';
 }
 
 /**
@@ -754,6 +778,40 @@ export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER
     targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
   }
   return { targets, noUrl };
+}
+
+/**
+ * The label a tracker sweep prints beside a verdict. The status is marked as
+ * the tracker's record so that `✅ active` beside it is not read as "this
+ * application is active" (#9028).
+ *
+ * @param {{num: number, company: string, role: string, status: string}} target
+ * @returns {string}
+ */
+export function trackerTargetLabel({ num, company, role, status }) {
+  return `#${num} ${company} · ${role} (tracker: ${status})`;
+}
+
+/**
+ * What every liveness verdict is about, printed right after a check-liveness
+ * run's Results line (#9028). The checker reads whether a posting is still
+ * listed: its ATS entry, or the page the URL opens. It never reads whether an
+ * application to that posting is still under consideration. A rejected
+ * candidate can still find the posting open, and interviews can go on after
+ * a posting is pulled. So the run states its scope and draws no conclusion
+ * about any candidacy.
+ *
+ * @param {{fromTracker?: boolean}} [options] true when the run checked tracker rows
+ * @returns {string[]}
+ */
+export function livenessScopeLines({ fromTracker = false } = {}) {
+  const lines = [
+    'Scope: posting availability only (is the posting still listed?); candidacy not evaluated. Whether a posting is open or closed says nothing about whether an application to it is still under consideration.',
+  ];
+  if (fromTracker) {
+    lines.push('The (tracker: …) status is copied from the tracker; this check did not verify it or look up any application outcome.');
+  }
+  return lines;
 }
 
 export const DEFAULT_DISCARD_STATUSES = ['evaluated'];

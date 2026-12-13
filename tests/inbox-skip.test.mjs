@@ -7,6 +7,7 @@
 // the CLI's exit statuses the dashboard reads:
 // 0 changed, 3 nothing to change, 4 no Pending row with that URL first, 1 other.
 import { pass, fail, ROOT, SANDBOX_DATA_ROOT } from './helpers.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync } from 'child_process';
@@ -57,6 +58,21 @@ try {
   check('skipping a skipped row matches it and changes nothing', again.ok && again.matched === 1 && again.changed === 0 && again.text === SKIPPED);
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));
   check('a URL only under Processed is unmatched', applyInboxSkip(FIXTURE, DONE, true).error === 'unmatched');
+
+  // #8959: the file is rebuilt byte for byte. Choosing one terminator for the
+  // whole file rewrote every LF line of a CRLF file on a one-character change.
+  const MIXED = `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] ${ACME} | Acme | Staff\r\n- [ ] ${BETA} | Beta | Platform\n`;
+  const mixed = applyInboxSkip(MIXED, BETA, true);
+  check('a mixed-ending file keeps every line ending it had, and only the checkbox changes',
+    mixed.ok && mixed.changed === 1
+      && mixed.text.replace(`- [x] ${BETA}`, `- [ ] ${BETA}`) === MIXED
+      && (mixed.text.match(/\r\n/g) || []).length === (MIXED.match(/\r\n/g) || []).length);
+  const LF_ONLY = ['## Pending', '', `- [ ] ${ACME} | Acme | Staff`, `- [ ] ${BETA} | Beta | Platform`, ''].join('\n');
+  const lf = applyInboxSkip(LF_ONLY, BETA, true);
+  check('an LF-only file stays LF-only', lf.ok && !lf.text.includes('\r'));
+  const NO_TRAILING = ['## Pending', '', `- [ ] ${ACME} | Acme | Staff`].join('\n');
+  const noTrailing = applyInboxSkip(NO_TRAILING, ACME, true);
+  check('a file with no trailing newline does not gain one', noTrailing.ok && !noTrailing.text.endsWith('\n'));
   check('an unknown URL is unmatched', applyInboxSkip(FIXTURE, 'https://nobody.example/jobs/9', true).error === 'unmatched');
 
   // The dashboard's Inbox lists a row whose URL is a later cell; this rule does not.
@@ -175,7 +191,8 @@ try {
         });
         return { exitCode: 0, stdout, stderr: '' };
       } catch (e) {
-        return { exitCode: e.status ?? 1, stdout: (e.stdout || '').toString(), stderr: (e.stderr || '').toString() };
+        // status is null for a killed child; keep it null so a timeout never reads as exit 1.
+        return { exitCode: e.status, signal: e.signal, stdout: (e.stdout || '').toString(), stderr: (e.stderr || '').toString() };
       }
     };
     const reset = () => writeFileSync(file, FIXTURE);
@@ -216,9 +233,12 @@ try {
     check('a URL that is not http(s) exits 1 and writes nothing',
       invalid.exitCode === 1 && /must be an http\(s\) posting URL/.test(invalid.stderr) && read() === FIXTURE);
     check('a missing --url exits 1', runCli([`--pipeline=${file}`]).exitCode === 1 && read() === FIXTURE);
-    check('--url with no value exits non-zero', runCli(['--url', '--undo', `--pipeline=${file}`]).exitCode !== 0 && read() === FIXTURE);
-    check('a mistyped --undo exits non-zero and does not skip',
-      runCli([`--url=${BETA}`, '--undoo', `--pipeline=${file}`]).exitCode !== 0 && read() === FIXTURE);
+    const noValue = runCli(['--url', '--undo', `--pipeline=${file}`]);
+    check('--url with no value exits 1 saying it requires a value',
+      refused({ status: noValue.exitCode, signal: noValue.signal, stderr: noValue.stderr }, { stderr: '--url requires a value' }) && read() === FIXTURE);
+    const typo = runCli([`--url=${BETA}`, '--undoo', `--pipeline=${file}`]);
+    check('a mistyped --undo exits 1 naming the flag and does not skip',
+      refused({ status: typo.exitCode, signal: typo.signal, stderr: typo.stderr }, { stderr: 'unrecognized flag(s): --undoo' }) && read() === FIXTURE);
 
     const held = await lockMod.acquirePipelineLock(file);
     try {

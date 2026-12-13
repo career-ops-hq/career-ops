@@ -1,4 +1,4 @@
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 import { machineSummaryFence } from "./machine-summary-section.mjs";
 
 /**
@@ -39,7 +39,7 @@ export function loadMachineSummary(markdown) {
   if (!fence) return null;
   let data;
   try {
-    data = yaml.load(fence.body);
+    data = loadYaml(fence.body);
   } catch {
     return null;
   }

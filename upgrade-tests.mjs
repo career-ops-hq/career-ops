@@ -21,6 +21,7 @@
  *                                        # the update completes, rollback leaves it alone
  *   node upgrade-tests.mjs --failed-install # npm install fails: apply says so and exits 1,
  *                                        # rollback reinstalls the restored package.json
+ *                                        # and leaves the user's staged work staged (#3504)
  *   node upgrade-tests.mjs --local-edit  # a system file this install changed is kept by
  *                                        # apply and replaced only by apply --force (#2337)
  *   node upgrade-tests.mjs --local-edit-canary # the same leg on an inverted --force
@@ -731,11 +732,28 @@ function failedInstallLeg() {
       ok(existsSync(p) && sha256(p) === hash, `user file byte-identical: ${f}`);
     }
 
+    // Work the user staged between the update and the rollback stays staged
+    // and stays out of the rollback commit (#3504).
+    const staged = 'my-notes/staged-before-rollback.md';
+    mkdirSync(join(install, 'my-notes'), { recursive: true });
+    writeFileSync(join(install, staged), 'staged by the user\n');
+    git(install, 'add', '--', staged);
+    if (git(install, 'diff', '--cached', '--name-only') !== staged) throw new Error(`could not stage ${staged} on its own (ignored path?) — pick another path`);
+    const updateCommit = git(install, 'rev-parse', 'HEAD');
+
     const working = join(work, 'stubs-working');
     const { saw } = writeNpmStubs(working, { npmFails: false });
     rolledBack = run(install, withStubs(hermeticEnv(cfg), working), 'rollback');
     ok(rolledBack.exitCode === 0, `rollback succeeds (exit ${rolledBack.exitCode})`);
     ok(rolledBack.output.includes('Rollback complete'), 'rollback reports completion');
+    // The oracle is whatever the update commit changed, since which managed
+    // files differ between the newest release and HEAD varies by PR.
+    const updateFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', updateCommit).split('\n').filter(Boolean);
+    const rollbackFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').filter(Boolean);
+    ok(git(install, 'rev-parse', 'HEAD^') === updateCommit && updateFiles.length > 0 && updateFiles.every((f) => rollbackFiles.includes(f)),
+      'rollback commits its restore of every file the update changed, on top of the update commit');
+    ok(!rollbackFiles.includes(staged), `the rollback commit leaves out ${staged}, which the user staged (#3504)`);
+    ok(git(install, 'diff', '--cached', '--name-only').split('\n').includes(staged), `${staged} is still staged after rollback (#3504)`);
     ok(readFileSync(join(install, 'package.json'), 'utf-8') === packageBefore, 'rollback restored package.json');
     ok(existsSync(saw) && readFileSync(saw, 'utf-8') === packageBefore,
       'rollback ran npm install against the restored package.json');

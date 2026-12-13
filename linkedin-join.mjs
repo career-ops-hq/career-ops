@@ -145,9 +145,10 @@ const LEGAL_FORMS = new Set([
   'co', 'company', 'gmbh', 'mbh', 'ag', 'kg', 'sa', 'sas', 'sarl', 'bv', 'nv',
   'ab', 'oy', 'as', 'aps', 'plc', 'pty', 'srl', 'spa', 'kk', 'pte', 'pvt',
 ]);
+const ARTICLES = new Set(['the', 'a', 'an', 'and', 'of', 'for']);
 const GENERIC = new Set([
   // articles / conjunctions
-  'the', 'a', 'an', 'and', 'of', 'for',
+  ...ARTICLES,
   // legal forms
   ...LEGAL_FORMS,
   // corporate filler
@@ -259,6 +260,19 @@ export function companyTokens(name) {
     key: all.join(''),
     parenthetical: parens.length ? parens.join(' ') : null,
   };
+}
+
+/**
+ * The corporate and sector filler in a tokenized name ("group", "consulting",
+ * "capital"): GENERIC words that are neither an article nor a legal form.
+ * They carry no identity alone, but a name that has one is not the same name
+ * as one without it ("The One Group" vs "Capital One plc").
+ *
+ * @param {{all: string[]}} tokens - companyTokens() output.
+ * @returns {string[]}
+ */
+export function fillerTokens(tokens) {
+  return tokens.all.filter((t) => GENERIC.has(t) && !ARTICLES.has(t) && !LEGAL_FORMS.has(t));
 }
 
 /**

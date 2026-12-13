@@ -1,0 +1,337 @@
+/*
+ * updater-rollback-dirty-guard.test.mjs — rollback over uncommitted edits.
+ *
+ * Rollback checks the backup's system files out over the ones on disk. It
+ * refuses when one of those files has uncommitted changes, unless `--force` is
+ * given; then it copies each such file into a directory of its own first, so
+ * a second forced rollback never replaces the first one's copies.
+ */
+
+import { spawnSync } from 'node:child_process';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MANIFEST_MODULE, STAGED_UPDATE_REF, rollbackDirtyFiles, saveRollbackBackups, targetRefForBackup } from '../update-system.mjs';
+import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+
+sealProcessGitEnv();
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const updaterSource = readFileSync(join(ROOT, 'update-system.mjs'), 'utf8');
+
+console.log('\n🧪 Testing updater rollback over uncommitted edits...');
+
+function check(condition, ok, bad) {
+  if (condition) pass(ok);
+  else fail(bad);
+}
+
+function put(dir, path, bytes) {
+  const destination = join(dir, ...path.split('/'));
+  mkdirSync(dirname(destination), { recursive: true });
+  writeFileSync(destination, bytes);
+}
+
+function putManifest(dir, paths) {
+  const body = `[\n${[...paths, MANIFEST_MODULE].map((path) => `  ${JSON.stringify(path)},`).join('\n')}\n];`;
+  put(dir, 'update-system.mjs', updaterSource);
+  put(dir, MANIFEST_MODULE, `export const SYSTEM_PATHS = ${body}\nObject.freeze(SYSTEM_PATHS);\n`);
+}
+
+function runRollback(dir, ...args) {
+  const env = { ...process.env, CAREER_OPS_GIT_TIMEOUT_MS: '10000' };
+  // Drop repository-location overrides, but keep the GIT_CONFIG_* pins
+  // sealProcessGitEnv() set, so the child never reads the developer's config.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG')) delete env[key];
+  }
+  const result = spawnSync(process.execPath, ['update-system.mjs', 'rollback', ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env,
+  });
+  return { ...result, output: `${result.stdout || ''}\n${result.stderr || ''}` };
+}
+
+function rollbackRuns(dir) {
+  try {
+    return readdirSync(join(dir, '.git', 'career-ops', 'rollback')).sort();
+  } catch {
+    return [];
+  }
+}
+
+const read = (dir, path) => readFileSync(join(dir, ...path.split('/')), 'utf8');
+
+// ── 1. Which files count as dirty ──
+{
+  const entries = [
+    { code: ' M', path: 'system/edited.txt' },
+    { code: '??', path: 'system/untracked-restore.txt' },
+    { code: '!!', path: 'system/ignored-restore.txt' },
+    { code: ' M', path: 'target-only-edited.mjs' },
+    { code: '??', path: 'target-only-untracked.mjs' },
+    { code: ' M', path: 'cv.md' },
+    { code: 'R ', path: 'system/renamed-to.txt' },
+    { code: 'R ', path: 'system/renamed-from.txt', renameOrigin: true },
+  ];
+  const restore = ['system/edited.txt', 'system/untracked-restore.txt', 'system/ignored-restore.txt', 'system/renamed-from.txt', 'system/clean.txt'];
+  const removable = ['target-only-edited.mjs', 'target-only-untracked.mjs'];
+  const dirty = rollbackDirtyFiles(entries, restore, removable);
+  check(
+    JSON.stringify(dirty) === JSON.stringify(['system/edited.txt', 'system/ignored-restore.txt', 'system/untracked-restore.txt', 'target-only-edited.mjs']),
+    'edited, untracked and ignored restore paths and edited target-only files are dirty; the rest are not',
+    `wrong dirty set: ${JSON.stringify(dirty)}`,
+  );
+}
+
+// ── 2. Real CLI: refuse without --force, save per-run copies with it ──
+{
+  const fixture = makeUpdaterRepo({ prefix: 'co-rollback-dirty-' });
+  const { dir, g } = fixture;
+  const backup = 'backup-pre-update-1.2.3-20260907T120000Z';
+  try {
+    putManifest(dir, ['update-system.mjs', 'system/']);
+    put(dir, 'system/a.txt', 'backup\n');
+    put(dir, 'cv.md', 'user cv\n');
+    g('add', '-A');
+    g('commit', '-qm', 'backup state');
+    g('branch', backup);
+    put(dir, 'system/a.txt', 'target\n');
+    g('add', '-A');
+    g('commit', '-qm', 'target state');
+    g('update-ref', targetRefForBackup(backup), 'HEAD');
+    const targetHead = g('rev-parse', 'HEAD');
+
+    // A user-layer edit is not rollback's to touch, so it never blocks it.
+    put(dir, 'cv.md', 'user cv edited\n');
+    put(dir, 'system/a.txt', 'local edit 1\n');
+    const refused = runRollback(dir);
+    check(
+      refused.status === 1
+        && refused.output.includes('system/a.txt')
+        && refused.output.includes('--force')
+        && !refused.output.includes('cv.md'),
+      'rollback over a dirty system file refuses and names the file',
+      `dirty rollback was not refused: status ${refused.status}, output ${JSON.stringify(refused.output)}`,
+    );
+    check(
+      read(dir, 'system/a.txt') === 'local edit 1\n' && g('rev-parse', 'HEAD') === targetHead && rollbackRuns(dir).length === 0,
+      'the refused rollback changed nothing',
+      'the refused rollback changed the file, HEAD or wrote a backup',
+    );
+
+    const first = runRollback(dir, '--force');
+    check(
+      first.status === 0 && read(dir, 'system/a.txt') === 'backup\n' && read(dir, 'cv.md') === 'user cv edited\n',
+      'rollback --force restores the backup and leaves the user layer alone',
+      `forced rollback failed: status ${first.status}, output ${JSON.stringify(first.output)}`,
+    );
+
+    put(dir, 'system/a.txt', 'local edit 2\n');
+    const second = runRollback(dir, '--force');
+    const runs = rollbackRuns(dir);
+    const saved = runs.map((run) => read(dir, `.git/career-ops/rollback/${run}/system/a.txt`)).sort();
+    check(
+      second.status === 0
+        && runs.length === 2
+        && JSON.stringify(saved) === JSON.stringify(['local edit 1\n', 'local edit 2\n'])
+        && runs.every((run) => first.output.includes(run) || second.output.includes(run)),
+      'two forced rollbacks keep both backups, each in its own printed directory',
+      `backups were lost or merged: runs ${JSON.stringify(runs)}, saved ${JSON.stringify(saved)}, output ${JSON.stringify(second.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A two-commit fixture: `backup` holds the backup branch's tree, `target`
+// what the update wrote over it. Returns the repo with the target committed
+// and paired to the backup.
+function seed(prefix, backup, target) {
+  const fixture = makeUpdaterRepo({ prefix });
+  const { dir, g } = fixture;
+  const branch = 'backup-pre-update-1.2.3-20260907T120000Z';
+  putManifest(dir, ['update-system.mjs', 'system/']);
+  for (const [path, bytes] of Object.entries(backup)) put(dir, path, bytes);
+  g('add', '-A');
+  g('commit', '-qm', 'backup state');
+  g('branch', branch);
+  for (const [path, bytes] of Object.entries(target)) {
+    if (bytes === null) g('rm', '-rq', '--', path);
+    else put(dir, path, bytes);
+  }
+  g('add', '-A');
+  g('commit', '-qm', 'target state');
+  g('update-ref', targetRefForBackup(branch), 'HEAD');
+  return fixture;
+}
+
+// ── 3. Real CLI: an ignored file at a restore path is dirty too ──
+{
+  const { dir, g } = seed('co-rollback-ignored-', { 'system/a.txt': 'backup\n' }, { 'system/a.txt': null });
+  try {
+    put(dir, '.git/info/exclude', 'system/a.txt\n');
+    put(dir, 'system/a.txt', 'ignored local bytes\n');
+    const refused = runRollback(dir);
+    check(
+      refused.status === 1 && refused.output.includes('system/a.txt') && read(dir, 'system/a.txt') === 'ignored local bytes\n',
+      'an ignored file rollback would overwrite blocks it and stays as it was',
+      `ignored file was not protected: status ${refused.status}, output ${JSON.stringify(refused.output)}`,
+    );
+    const forced = runRollback(dir, '--force');
+    const [run] = rollbackRuns(dir);
+    check(
+      forced.status === 0 && read(dir, 'system/a.txt') === 'backup\n'
+        && read(dir, `.git/career-ops/rollback/${run}/system/a.txt`) === 'ignored local bytes\n',
+      'rollback --force saves the ignored file before restoring the backup',
+      `forced rollback over an ignored file: status ${forced.status}, output ${JSON.stringify(forced.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 4. Real CLI: a target file rollback keeps does not block it ──
+//    The backup has a directory where the target has a file. Rollback leaves
+//    that file alone (it conflicts with the backup tree), so an edit to it
+//    needs no --force.
+{
+  const { dir, g } = seed('co-rollback-shape-', { 'system/shape/inner.txt': 'backup\n' }, {
+    'system/shape/inner.txt': null,
+    'system/shape': 'target file\n',
+  });
+  try {
+    put(dir, 'system/shape', 'local edit\n');
+    const tracked = g('ls-files', '--', 'system/shape') === 'system/shape';
+    const result = runRollback(dir);
+    check(
+      tracked && result.status === 0 && !/uncommitted changes/.test(result.output)
+        && read(dir, 'system/shape') === 'local edit\n',
+      'an edit to a tracked target file rollback leaves alone does not trigger the dirty refusal',
+      `rollback refused or touched a file it keeps: tracked ${tracked}, status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 5. saveRollbackBackups keeps a symlink as a symlink, dangling or not ──
+{
+  const { dir } = makeUpdaterRepo({ prefix: 'co-rollback-links-' });
+  try {
+    put(dir, 'system/real.txt', 'real\n');
+    let linked = true;
+    try {
+      symlinkSync('real.txt', join(dir, 'system', 'link.txt'));
+      symlinkSync('missing.txt', join(dir, 'system', 'dangling.txt'));
+    } catch {
+      linked = false;
+    }
+    if (!linked) {
+      pass('saveRollbackBackups symlink case skipped: cannot create symlinks here');
+    } else {
+      const { dir: run, saved } = saveRollbackBackups(['system/link.txt', 'system/dangling.txt', 'system/real.txt'], { root: dir });
+      const isLink = (path) => lstatSync(join(run, ...path.split('/'))).isSymbolicLink();
+      check(
+        saved.length === 3
+          && isLink('system/link.txt') && readlinkSync(join(run, 'system', 'link.txt')) === 'real.txt'
+          && isLink('system/dangling.txt') && readlinkSync(join(run, 'system', 'dangling.txt')) === 'missing.txt'
+          && !isLink('system/real.txt') && readFileSync(join(run, 'system', 'real.txt'), 'utf8') === 'real\n',
+        'saveRollbackBackups saves links with their targets and regular files by content',
+        `symlink backups wrong: saved ${JSON.stringify(saved)}`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 6. Real CLI: an update apply left staged rolls back without --force ──
+//    Off the default branch apply stages the update without committing it
+//    and records the index at STAGED_UPDATE_REF. Its message offers a plain
+//    `rollback` to undo it, so those staged files must not block. An edit on
+//    top of the staged update, or a local edit apply preserved, still does.
+function seedStaged(prefix, preserved = []) {
+  const fixture = makeUpdaterRepo({ prefix });
+  const { dir, g } = fixture;
+  const branch = 'backup-pre-update-1.2.3-20260907T120000Z';
+  putManifest(dir, ['update-system.mjs', 'system/']);
+  put(dir, 'system/a.txt', 'backup a\n');
+  put(dir, 'system/b.txt', 'backup b\n');
+  put(dir, 'system/gone.txt', 'backup gone\n');
+  g('add', '-A');
+  g('commit', '-qm', 'backup state');
+  g('branch', branch);
+  put(dir, 'system/a.txt', 'target a\n');
+  put(dir, 'system/b.txt', 'local b kept by apply\n');
+  g('rm', '-q', '--', 'system/gone.txt');
+  put(dir, 'system/new.txt', 'target new\n');
+  g('add', '-A');
+  const snapshot = g(
+    '-c', 'user.name=career-ops updater', '-c', 'user.email=updater@career-ops.invalid',
+    'commit-tree', g('write-tree'), '-p', g('rev-parse', 'HEAD'),
+    '-m', 'career-ops staged update to v1.2.4 (uncommitted)',
+    '-m', `Career-Ops-Preserved: ${JSON.stringify(preserved)}`,
+  );
+  g('update-ref', STAGED_UPDATE_REF, snapshot);
+  g('update-ref', targetRefForBackup(branch), snapshot);
+  return fixture;
+}
+
+{
+  const { dir, g } = seedStaged('co-rollback-staged-');
+  try {
+    const result = runRollback(dir);
+    const exists = (path) => g('ls-files', '--', path) !== '';
+    check(
+      result.status === 0
+        && read(dir, 'system/a.txt') === 'backup a\n'
+        && read(dir, 'system/gone.txt') === 'backup gone\n'
+        && !exists('system/new.txt')
+        && g('status', '--porcelain', '--untracked-files=no') === ''
+        && g('for-each-ref', STAGED_UPDATE_REF) === ''
+        && rollbackRuns(dir).length === 0,
+      'a plain rollback undoes an update apply left staged',
+      `staged update was not rolled back: status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const { dir } = seedStaged('co-rollback-staged-edited-');
+  try {
+    put(dir, 'system/a.txt', 'edited after apply\n');
+    const result = runRollback(dir);
+    check(
+      result.status === 1
+        && /uncommitted changes to 1 system file/.test(result.output)
+        && result.output.includes('system/a.txt')
+        && read(dir, 'system/a.txt') === 'edited after apply\n',
+      'an edit made on top of a staged update still blocks rollback, and only that file',
+      `edit on a staged update did not block alone: status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const { dir } = seedStaged('co-rollback-staged-preserved-', ['system/b.txt']);
+  try {
+    const result = runRollback(dir);
+    check(
+      result.status === 1
+        && result.output.includes('system/b.txt')
+        && !result.output.includes('system/a.txt')
+        && read(dir, 'system/b.txt') === 'local b kept by apply\n',
+      'a local edit apply preserved in the staged snapshot still blocks rollback',
+      `preserved edit did not block: status ${result.status}, output ${JSON.stringify(result.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

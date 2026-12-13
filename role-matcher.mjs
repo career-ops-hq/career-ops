@@ -255,7 +255,12 @@ export function extractShortAcronyms(title) {
   const letters = text.replace(/[^\p{L}]/gu, '');
   if (letters === '' || letters.replace(/\p{Lu}/gu, '') === '') return new Set();
   const found = text.match(/(?<![A-Za-z0-9])[A-Z]{2,3}(?![A-Za-z0-9])/g) ?? [];
-  return new Set(found.filter(w => !SHORT_ACRONYM_NOISE.has(w)));
+  // A code that mixes capitals and digits splits a title the same way: the
+  // finance process codes (P2P, R2R, O2C), network generations (4G, 5G) and
+  // support tiers (L2, L3).
+  const mixed = (text.match(/(?<![A-Za-z0-9])[A-Z0-9]{2,4}(?![A-Za-z0-9])/g) ?? [])
+    .filter(w => /[A-Z]/.test(w) && /\d/.test(w));
+  return new Set([...found, ...mixed].filter(w => !SHORT_ACRONYM_NOISE.has(w)));
 }
 
 /**
