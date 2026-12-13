@@ -79,6 +79,12 @@ test('the period written first wins over a later payment schedule', () => {
   assert.deepEqual(range('R$ 800 por semana'), [41600, 41600, 'BRL', 'year']);
 });
 
+test('a review phrase is not the first period, wherever it starts', () => {
+  // "annuale" alone names a year, but "annuale revisione" is review timing.
+  assert.deepEqual(range('Retribuzione con annuale revisione: €4.000/mese'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('€4.000/mese, revisione annuale'), [48000, 48000, 'EUR', 'year']);
+});
+
 test('"a week" or "a day" right after the figure is still the pay period', () => {
   assert.deepEqual(range('$1,000 a week'), [52000, 52000, 'USD', 'year']);
   assert.deepEqual(range('$1,000 - $1,200 a week'), [52000, 62400, 'USD', 'year']);
