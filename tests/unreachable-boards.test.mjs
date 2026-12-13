@@ -56,6 +56,25 @@ test('failureCause gives one stable label per kind of failure', () => {
   for (const [err, want] of cases) assert.equal(failureCause(err), want, String(err?.message ?? err));
 });
 
+test('a malformed page in Lever\'s paged fallback is a parse failure', async () => {
+  // A board too large for one response is read page by page; a page that is
+  // not a list must be labeled like the single-response case, not `other`.
+  const { default: lever } = await import(pathToFileURL(join(ROOT, 'providers/lever.mjs')).href);
+  const pagedUrls = [];
+  const ctx = {
+    sleep: async () => {},
+    fetchJson: async (url) => {
+      if (!new URL(url).searchParams.has('limit')) throw Object.assign(new Error('HTTP body exceeded maxBytes'), { code: 'response_too_large' });
+      pagedUrls.push(url);
+      return { error: 'nope' };
+    },
+  };
+  const err = await lever.fetch({ name: 'acme', careers_url: 'https://jobs.lever.co/acme' }, ctx).then(() => null, (e) => e);
+  assert.ok(err, 'the malformed page must throw');
+  assert.equal(pagedUrls.length, 1, 'the paged fallback ran');
+  assert.equal(failureCause(err), 'parse', err.message);
+});
+
 test('a watchdog timeout is a timeout whatever the board is called', async () => {
   // Loading the scanner reads .env from the data root, so give it an empty one.
   const root = mkdtempSync(join(tmpdir(), 'career-ops-unreachable-import-'));
