@@ -262,6 +262,100 @@ test('a bot-challenge page phrased "CAPTCHA verification required to continue" i
   assert.equal(pdfCalled(), false, 'a CAPTCHA-challenge page must never reach page.pdf()');
 });
 
+test('a PerimeterX/HUMAN denial page is refused, not archived', async () => {
+  // A blocked fetch of a retail or ATS page comes back with this page, which
+  // clears the length gate on chrome alone (#8755 is the same shape for
+  // Akamai). The automation clause is what makes it the page and not prose.
+  const bodyText = 'Access to this page has been denied because we believe you are using automation tools to browse this website. '
+    + 'This may happen as a result of javascript being disabled or blocked by an extension. Please make sure cookies are enabled. Reference ID: 6f2c1a30-9d2b-11ee-8c90-0242ac120002';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Access to this page has been denied', h1: null });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/px', {}),
+    /refusing to archive.*PerimeterX/i,
+  );
+  assert.equal(pdfCalled(), false, 'a denial page must never reach page.pdf()');
+});
+
+test('an Imperva/Incapsula denial is refused, not archived', async () => {
+  const bodyText = 'Request unsuccessful. Incapsula incident ID: 1234-5678901234567890-987654321. '
+    + 'The request could not be satisfied because the site owner has restricted access from your location or network.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Request unsuccessful', h1: null });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/imperva', {}),
+    /refusing to archive.*Imperva/i,
+  );
+  assert.equal(pdfCalled(), false);
+});
+
+test('a Sucuri firewall denial is refused, not archived', async () => {
+  const bodyText = 'Sucuri WebSite Firewall - Access Denied. You are not allowed to access the requested page. '
+    + 'If you are the site owner, log in to the dashboard for more information about this request.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Sucuri WebSite Firewall - Access Denied', h1: null });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/sucuri', {}),
+    /refusing to archive.*Sucuri/i,
+  );
+  assert.equal(pdfCalled(), false);
+});
+
+test('a DataDome interstitial is refused, not archived', async () => {
+  const bodyText = 'Please enable JS and disable any ad blocker. This page is protected by DataDome. '
+    + 'Solve the captcha to continue to the site.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'acme.com', h1: null });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/datadome', {}),
+    /refusing to archive.*bot-verification\/challenge/i,
+  );
+  assert.equal(pdfCalled(), false);
+});
+
+test('an anti-automation "unusual traffic" page is refused, not archived', async () => {
+  const bodyText = "Our systems have detected unusual traffic from your computer network. "
+    + "This page checks to see if it's really you sending the requests, and not a robot.";
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'Sorry...', h1: null });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://careers.acme.example/jobs/unusual', {}),
+    /refusing to archive.*bot-verification\/challenge/i,
+  );
+  assert.equal(pdfCalled(), false);
+});
+
+test('Cloudflare\'s "Enable JavaScript and cookies to continue" shell is refused, not archived', async () => {
+  // The same sentence the liveness phrase list matches; the archive gate only
+  // knew "please enable javascript", so this shell cleared the length gate.
+  const bodyText = 'Enable JavaScript and cookies to continue. This process is automatic. '
+    + 'Your browser will redirect to your requested content shortly.';
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText, title: 'acme.com', h1: null });
+  await assert.rejects(
+    () => archiveUrl(browser, 'https://boards.greenhouse.io/acme/jobs/10', {}),
+    /refusing to archive.*JavaScript/i,
+  );
+  assert.equal(pdfCalled(), false);
+});
+
+test('a PerimeterX denial whose two clauses are on separate lines is refused at audit time', async () => {
+  // The real page puts the automation clause on the line after the denial, and
+  // the audit path keeps line breaks, so the pattern has to span them; a
+  // single-line fixture would pass without ever proving that.
+  const { detectJdSectionMarker } = await import('../check-jd-archive.mjs');
+  const report = '# Acme - Backend Engineer\n\n## Job Description\n\n'
+    + 'Access to this page has been denied\nWe believe you are using automation tools to browse this website.\n'
+    + 'Reference ID: 6f2c1a30-9d2b-11ee-8c90-0242ac120002\n\n## Notes\n\nNone.\n';
+  assert.equal(detectJdSectionMarker(report)?.category, 'access-denied');
+});
+
+test('a real posting that names the bot-wall vendors is still archived (false-positive guard)', async () => {
+  // Short on purpose, so this exercises the marker regexes rather than the
+  // length gate: naming a vendor must not be enough to refuse a posting.
+  const bodyText = 'Backend Engineer at Acme. Our edge stack runs behind Cloudflare, DataDome, Imperva and the Sucuri Website Firewall; '
+    + 'you will tune bot mitigation rules and review Access Denied errors. Requirements: production operations and software delivery.';
+  assert.ok(bodyText.length <= 600, 'fixture must stay short enough to exercise the marker regex, not the length gate');
+  const { browser, pdfCalled } = makeFakeBrowser({ bodyText });
+  const result = await archiveUrl(browser, 'https://careers.acme.example/jobs/vendors', { role: 'Backend Engineer' });
+  assert.equal(pdfCalled(), true, 'a posting that names a bot-wall vendor must not be refused');
+  assert.ok(jdsFiles().includes(result.filename));
+});
+
 test('a real posting mentioning CAPTCHA as a technology is NOT mistaken for a challenge page (false-positive guard)', async () => {
   // Deliberately kept SHORT (<= NON_CONTENT_PAGE_MAX_CHARS) so this actually
   // exercises detectNonContentMarker()'s own regex specificity — a longer

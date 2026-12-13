@@ -42,7 +42,7 @@
  * `clashes` group. Without the flag the output is unchanged.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -55,6 +55,7 @@ import { parseDate } from './lib/parse-date.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
@@ -191,9 +192,9 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
+      unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
     } else if (strictMarkers && marker !== 'closing') {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
+      unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }
   return { dates, unparsed };
@@ -573,9 +574,13 @@ if (isMainModule(import.meta.url)) {
 
   const warnings = [];
   let trackerMd = '';
-  if (existsSync(trackerPath)) {
+  try {
+    if (!statSync(trackerPath).isFile()) {
+      fail(`Cannot read tracker at ${trackerPath}: expected a file.`);
+    }
     trackerMd = readFileSync(trackerPath, 'utf-8');
-  } else {
+  } catch (err) {
+    if (err.code !== 'ENOENT') fail(`Cannot read tracker at ${trackerPath} (${err.code || err.message}).`);
     warnings.push(`No tracker found at ${trackerPath}; nothing to check.`);
   }
 

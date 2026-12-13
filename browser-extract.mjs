@@ -536,9 +536,12 @@ async function fetchGreenhouseJd(apiUrl, postingUrl, textCap, timeoutMs) {
  *
  * `descriptionPlain` is already plain text but is only the first slice of the
  * JD. `lists` carries the labeled sections ("Requirements", "Nice to have")
- * as separate HTML blocks, and `additionalPlain` the trailing "Life at …" /
- * benefits / comp copy — both appended in the order the rendered page shows
- * them, or the JD loses its requirements and its comp entirely. The share is
+ * as separate HTML blocks, `salaryDescriptionPlain` the pay section, and
+ * `additionalPlain` the trailing "Life at …" / benefits / comp copy — all
+ * appended in the order the rendered page shows them, or the JD loses its
+ * requirements and its comp entirely. The pay section is free text: usually a
+ * pay range or a pay-transparency note, but some boards put the whole
+ * responsibilities and requirements block in it. The share is
  * not marginal: on a sampled gopuff posting `descriptionPlain` is 760 chars
  * against 938 in `additionalPlain`, and `additionalPlain` is never contained
  * in `descriptionPlain` (checked over 10 postings on two boards). Do NOT also
@@ -573,8 +576,9 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
     : '';
   // Lever can leave the plain-text fields empty while still serving the HTML.
   const intro = str(json.descriptionPlain) || jdHtmlToText(json.description);
+  const pay = str(json.salaryDescriptionPlain) || jdHtmlToText(json.salaryDescription);
   const closing = str(json.additionalPlain) || jdHtmlToText(json.additional);
-  const body = [intro, lists, closing].filter(Boolean).join('\n\n');
+  const body = [intro, lists, pay, closing].filter(Boolean).join('\n\n');
   if (!body) return null;
 
   const meta = [];

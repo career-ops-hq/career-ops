@@ -5,6 +5,7 @@ import { scoreTone } from "@/lib/format";
 import { resolveCliId } from "@/lib/saved-cli";
 import { createWorkerFeedback } from "@/lib/worker-feedback.mjs";
 import { readJobStream } from "@/lib/job-stream.mjs";
+import { recordWorkerStreamFailure } from "@/lib/report/logbuf";
 import { isClearableJob } from "@/lib/job-gate.mjs";
 import { createJobsPersister, restoreStoredJobs, saveJobsAfterOpen } from "@/lib/jobs-persist.mjs";
 import type { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
@@ -266,7 +267,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 text = full.slice(-8000);
                 patch(id, (j) => ({ ...j, text }));
               }
-            });
+            }, recordWorkerStreamFailure);
             if (completion.status === "error") {
               finish("error", completion.message);
               return;

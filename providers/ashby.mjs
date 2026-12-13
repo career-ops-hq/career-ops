@@ -11,7 +11,7 @@
 // Ashby a longer timeout plus a backoff+jitter retry (the backoff spaces
 // requests out to dodge rate-limiting).
 // Diagnosis: https://github.com/career-ops-hq/career-ops/pull/755
-import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry, providerInfo } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
@@ -609,7 +609,7 @@ export default {
       );
     } catch (err) {
       if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
-      console.error(`ℹ️  ashby: ${entry.name} posting API body over ${Math.round((/** @type {any} */ (err).maxBytes || ASHBY_MAX_BYTES) / 1048576)} MB — read the embed listing instead (no descriptions or dates)`);
+      providerInfo(ctx, `ℹ️  ashby: ${entry.name} posting API body over ${Math.round((/** @type {any} */ (err).maxBytes || ASHBY_MAX_BYTES) / 1048576)} MB — read the embed listing instead (no descriptions or dates)`);
       // The fallback must read the SAME board the posting API was asked for.
       // That board is named in the validated apiUrl (from `api:` or derived
       // from careers_url), which may differ from careers_url when `api:` pins
