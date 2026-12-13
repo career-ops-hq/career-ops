@@ -19,6 +19,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as yaml from 'js-yaml';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { applyAdd } from '../add-entry.mjs';
 import { upsertApplicationAnswersSection } from '../application-answers.mjs';
@@ -96,6 +97,7 @@ const seedOpts = (path, date) => ({ followupsPath: path, lockDir: join(dirname(p
 const RANK_PIPELINE = lines('# Pipeline', '', '## Pending', '', '- [ ] https://e.test/1 | Acme | Eng', '- [ ] https://e.test/2 | Beta | Dev', '');
 const RANK_SEGMENT = formatRankSegment(4, 'good fit');
 const CUSTOM = lines('# Custom Instructions -- career-ops', '', '## House Rules', '', '- Write dates as YYYY-MM-DD.', '', '## Output Preferences', '', '- Keep the verdict first.', '');
+const moveFooToLever = text => computeFixes(text, [{ name: 'Foo', status: 'missing', ats: 'greenhouse', suggested: { ats: 'lever', slug: 'foo' } }], { dateStr: '2026-10-12' }).text;
 const PORTALS = lines('tracked_companies:', '  - name: Foo', '    careers_url: https://job-boards.greenhouse.io/old', '    api: https://boards-api.greenhouse.io/v1/boards/old/jobs', '    enabled: true', '');
 const RECONCILE_URL = 'https://jobs.example.test/4521';
 
@@ -117,7 +119,7 @@ const WRITERS = [
   ['dedup-tracker: promotes and merges a duplicate row', fileWriter('data/applications.md', (dir, path) => runScript(dir, 'dedup-tracker.mjs', [], { CAREER_OPS_TRACKER: path })), tracker(
     '| 1 | 2026-01-01 | Acme | ML Engineer | 4.5/5 | Evaluated | ❌ | [1](reports/1-acme.md) | a |',
     '| 2 | 2026-01-02 | Acme | ML Engineer | 4.0/5 | Interview | ❌ | [1](reports/1-acme.md) | b |')],
-  ['fix-slugs: moves a board in portals.yml', async (_t, text) => computeFixes(text, [{ name: 'Foo', status: 'missing', ats: 'greenhouse', suggested: { ats: 'lever', slug: 'foo' } }], { dateStr: '2026-10-12' }).text, PORTALS],
+  ['fix-slugs: moves a board in portals.yml', async (_t, text) => moveFooToLever(text), PORTALS],
   ['followup-seed: adds and then replaces a pin', fileWriter('follow-ups.md', async (_dir, path) => {
     await replaceNextPin(3, seedOpts(path, '2030-01-15'));
     await replaceNextPin(3, seedOpts(path, '2030-02-01'));
@@ -288,6 +290,14 @@ test('add-entry: a CRLF entry in the payload is not doubled to CR CR LF', () => 
   assert.equal(cv.replace(/\r\n/g, '').includes('\n'), false);
   const digest = applyAdd({ articleDigest: { dedupKey: 'NewOne', entry: '## NewOne -- x\r\n\r\nhello' } }, { articleText: crlf(DIGEST) }).articleDigest;
   assert.ok(!digest.includes('\r\r'));
+});
+
+test('fix-slugs: the moved board has the new careers_url and no leftover api key', () => {
+  for (const text of [PORTALS, crlf(PORTALS)]) {
+    const entry = yaml.load(moveFooToLever(text)).tracked_companies[0];
+    assert.equal(entry.careers_url, 'https://jobs.lever.co/foo');
+    assert.ok(!('api' in entry), `the old api line survived: ${JSON.stringify(entry)}`);
+  }
 });
 
 test('followup-seed: clearing the pin restores a CRLF file byte for byte', async (t) => {
