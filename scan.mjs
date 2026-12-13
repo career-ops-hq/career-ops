@@ -91,6 +91,7 @@ import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
+import { isUnreadableVerdict } from './liveness-core.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -123,6 +124,7 @@ const parseYaml = loadYaml;
 import { resolveTrackerPath } from './path-resolver.mjs';
 import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
 import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
+import { locationNameVariants, localizedTitleSignalsRemote } from './providers/_location-names.mjs';
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
@@ -579,6 +581,31 @@ const hintWithoutDcCity = (hint, display) => (typeof display === 'string' && DC_
   ? hint.replace(LEADING_WASHINGTON_RE, 'district of columbia')
   : hint);
 
+// `exact:` matches the WHOLE location string, not a word inside it. A plain
+// keyword cannot tell a bare country apart from a city in that country:
+// `allow: ["United States"]` admits "United States" and also
+// "San Francisco, CA, United States", so a config that wants remote and home
+// metro roles only has no way to accept an employer that writes just the
+// country. `allow: ["exact:United States"]` accepts the bare country and
+// nothing more. Case, surrounding whitespace and trailing punctuation are
+// ignored. Only the posting's own location is compared: the URL hint is a
+// fragment of a path, so it is never an exact location.
+const EXACT_LOCATION_PREFIX = /^exact:\s*(.*)$/i;
+const exactLocationValue = (s) => foldLocationWhitespace(s).toLowerCase().trim().replace(/[\s.,;:!-]+$/u, '');
+
+function compileExactLocation(value) {
+  const target = exactLocationValue(value);
+  // A bare `exact:` names nothing. Matching '' would admit every posting whose
+  // location trims to nothing, so it matches nothing instead.
+  if (!target) return () => false;
+  const matcher = (_lower, original) => typeof original === 'string' && exactLocationValue(original) === target;
+  // Metro expansion hands a matcher the metro's name ("Austin, TX") in place of
+  // the posting's location ("Round Rock, TX"). That is a widening, so it skips
+  // exact matchers: see the `isExact` filter where matchesMetro is called.
+  matcher.isExact = true;
+  return matcher;
+}
+
 function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
   // An entry written as two uppercase letters ("IN", "DE") is an ISO country
   // code. Lowercased like every other keyword it would match the plain word
@@ -593,13 +620,20 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
     .filter(k => typeof k === 'string' && k.trim())
     .map((entry) => {
       const trimmed = foldLocationWhitespace(entry).trim();
+      const exact = EXACT_LOCATION_PREFIX.exec(trimmed);
+      if (exact) return compileExactLocation(exact[1]);
       if (DC_ENTRY_RE.test(trimmed)) return (lower) => DC_LOCATION_RE.test(lower);
       if (stateNameSkipsDc && trimmed.toLowerCase() === 'washington') {
         const state = compileLocationKeyword('washington');
         // `display` is passed only when `lower` is the URL hint.
         return (lower, _original, display) => state(withoutDcCity(hintWithoutDcCity(lower, display)));
       }
-      if (!/^[A-Z]{2}$/.test(trimmed)) return compileLocationKeyword(trimmed.toLowerCase());
+      if (!/^[A-Z]{2}$/.test(trimmed)) {
+        // "Germany" also names "Deutschland", "remote" also names "Homeoffice":
+        // one matcher per spelling, any of them counts (providers/_location-names.mjs).
+        const matchers = locationNameVariants(trimmed.toLowerCase()).map(compileLocationKeyword);
+        return matchers.length === 1 ? matchers[0] : (...args) => matchers.some(m => m(...args));
+      }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
       return (lower, original) => typeof original === 'string' && re.test(original);
     });
@@ -739,14 +773,14 @@ export const REMOTE_TITLE_RE = /(?<![a-z])remote(?=$|\s*[^a-z\s]|\s+in\b)/;
 // A negation anywhere in the title disqualifies it. Over-rejecting here is the
 // safe direction: this tier only ever *rescues* a posting, so a false negative
 // restores the previous behavior while a false positive admits an on-site role.
-export const REMOTE_NEGATED_RE = /\b(?:non|not|no)[^a-z]*remote/;
+export const REMOTE_NEGATED_RE = /\b(?:non|not|no|nicht|kein|keine|ohne|sin|sans|senza|niet|geen|zonder|inte|utan|nie|bez)[^a-z]*remote/;
 
 /** @param {unknown} title @returns {boolean} whether the title marks the role remote. */
 export function titleSignalsRemote(title) {
   if (typeof title !== 'string' || title.trim() === '') return false;
   const lower = title.toLowerCase();
   if (REMOTE_NEGATED_RE.test(lower)) return false;
-  return REMOTE_TITLE_RE.test(lower);
+  return REMOTE_TITLE_RE.test(lower) || localizedTitleSignalsRemote(title);
 }
 
 // Whole labels only: a substring must not promote qualified or negated
@@ -757,7 +791,7 @@ const WORLDWIDE_LOCATION_LABELS = new Set([
   'remote (worldwide)',
 ]);
 
-const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed']);
+const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
 
@@ -809,7 +843,19 @@ export function buildLocationFilter(locationFilter) {
   // only other places ("Remote (Hong Kong)" for a US list). With no home
   // country to read, matching is unchanged.
   const genericRemoteAllow = new Set(allow.filter((_, i) => GENERIC_REMOTE_ALLOW.has(allowKeywords[i])));
-  const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes([...alwaysAllowKeywords, ...allowKeywords], US_STATE_NAMES) : new Set();
+  // `exact:United States` still names the home country, so read through the
+  // prefix here. usExpansion above does not: adding the state matchers would
+  // admit the "City, ST" locations `exact:` is there to leave out.
+  // Both spellings are read: trimming trailing punctuation turns "U.S." into
+  // "u.s", which the country vocabulary does not know, while "United States."
+  // needs the trim to be recognized.
+  const homeKeywords = [...alwaysAllowKeywords, ...allowKeywords].flatMap((k) => {
+    const exact = EXACT_LOCATION_PREFIX.exec(k);
+    if (!exact) return [k];
+    const value = foldLocationWhitespace(exact[1]).trim().toLowerCase();
+    return [...new Set([value, exactLocationValue(value)])].filter(Boolean);
+  });
+  const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
@@ -854,7 +900,7 @@ export function buildLocationFilter(locationFilter) {
     if (allow.length === 0) return true;
     const allowHits = allow.filter(matches);
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
-    if (matchesMetro(original, [...alwaysAllow, ...allow])) return true;
+    if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
@@ -3481,10 +3527,11 @@ function recordLanguages(languagesByKey, key, requisitions, languages) {
  *
  * - Only `added` rows seed a key. `skipped_expired` / `skipped_invalid_url` /
  *   `skipped_blocked_host` are URL-level failures, not evidence the role was
- *   surfaced; seeding from them would let a dead SF URL bury a live NY req. Because
- *   an expired posting is recorded as `skipped_expired` rather than `added`, this
- *   self-heals: when the canonical posting dies, its city variants become eligible
- *   again on the next scan.
+ *   surfaced; seeding from them would let a dead SF URL bury a live NY req. An
+ *   `added` row stops seeding once a later `skipped_expired` row records its URL,
+ *   so when the canonical posting dies, its city variants and a new requisition
+ *   with the same title become eligible again on the next scan (#9084). A tracker
+ *   or pending pipeline row for the same role still seeds the key.
  * - Seeding honours `scan_history.recheck_after_days` via the existing
  *   `shouldDedupScanHistoryRow` predicate, so the role key cannot outlive the URL
  *   key it mirrors.
@@ -3583,10 +3630,20 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // and (trailing) requisition_id + language. This is the source that carries a
   // location for every scanned posting, and so the one that makes the opt-in key
   // discriminate between two cities of one role.
-  for (const row of scanHistoryRows(scanHistoryText, historyRows)) {
+  //
+  // scan-history is append-only, so row order is time order. An `added` row
+  // whose URL a later `skipped_expired` row records is a posting that has since
+  // closed, and it seeds nothing.
+  const rows = scanHistoryRows(scanHistoryText, historyRows);
+  const lastExpiredAt = new Map();
+  rows.forEach((row, i) => {
+    if (row.url && row.status === 'skipped_expired') lastExpiredAt.set(seenJobKey(row.url.trim()), i);
+  });
+  for (const [i, row] of rows.entries()) {
     const status = row.status || 'added';
     if (!row.url) continue;
     if (status !== 'added') continue;
+    if ((lastExpiredAt.get(seenJobKey(row.url.trim())) ?? -1) > i) continue;
     if (!shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
     add(row.company, row.title, row.location,
       requisitionIdsForDedup({ url: row.url, requisitionId: row.requisition_id }),
@@ -5133,7 +5190,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         // with a precise status, dedup-blocking them on subsequent scans.
         invalid.push({ ...offer, code, reason });
         console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
-      } else if (result === 'uncertain' && (code === 'no_apply_control' || code === 'insufficient_content')) {
+      } else if (result === 'uncertain' && (code === 'no_apply_control' || isUnreadableVerdict({ code }))) {
         // Page loaded but classifier could not find an Apply control (or too
         // little text to hold one: insufficient_content). Drop from
         // pipeline and record in scan-history for visibility only: the row does

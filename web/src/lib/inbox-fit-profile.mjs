@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { fitTargetsFromProfile } from "@/lib/core/inbox-rank.mjs";
@@ -13,7 +13,7 @@ export function loadFitTargets() {
     if (err && err.code === "ENOENT") return fitTargetsFromProfile(null);
     throw err;
   }
-  return fitTargetsFromProfile(yaml.load(text));
+  return fitTargetsFromProfile(loadYaml(text));
 }
 
 /**

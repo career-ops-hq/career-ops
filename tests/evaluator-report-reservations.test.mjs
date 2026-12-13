@@ -43,6 +43,8 @@ function prepareCode(codeRoot, engine) {
     `${engine}-eval.mjs`, 'path-resolver.mjs', 'profile-language.mjs',
     'reserve-report-num.mjs', 'tracker-parse.mjs', 'tracker-aliases.json',
     'tracker-utils.mjs', 'pipeline-lock.mjs', 'utils/token-tracker.mjs',
+    // The evaluators guard the posting before the model reads it (#46).
+    'posting-guard.mjs',
     'modes/_shared.md', 'modes/oferta.md',
   ];
   for (const file of files) {
