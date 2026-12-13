@@ -11,7 +11,7 @@ import {
   withResourceLock,
   withScheduledStore,
 } from "../src/lib/scheduled-jobs-store.mjs";
-import { nextScheduledRun } from "../src/lib/scheduled-cadence.mjs";
+import { nextScheduledRun, onAllowedWeekday } from "../src/lib/scheduled-cadence.mjs";
 import { isMainModule } from "../../lib/is-main-module.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
 import { getCareerOpsRoot } from "../../path-resolver.mjs";
@@ -23,6 +23,8 @@ const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 export const MAX_RUNS = 100;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
+const MIN_SCAN_TIMEOUT_MINUTES = 5;
+const MAX_SCAN_TIMEOUT_MINUTES = 600;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 
@@ -38,12 +40,18 @@ export function enqueueDueJobs(store, nowMs = Date.now()) {
     const dueMs = Date.parse(dueAt);
     if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
 
-    if (!store.queue.some((item) => item.jobId === job.id)) {
+    const timezone = job.timezone || "UTC";
+    // A run due on a day the job skips (its first run, or one saved before the
+    // days changed) is passed over, and the schedule moves on. An allowed run
+    // that came due after it and before this tick still queues once.
+    const allowedDue = onAllowedWeekday(dueMs, timezone, job.weekdays)
+      || Date.parse(nextScheduledRun(job.startAt, job.every, job.unit, dueMs, timezone, job.weekdays) ?? "") <= nowMs;
+    if (allowedDue && !store.queue.some((item) => item.jobId === job.id)) {
       store.queue.push({ id: randomUUID(), jobId: job.id, queuedAt: new Date(nowMs).toISOString() });
       queued += 1;
     }
 
-    const nextRunAt = nextScheduledRun(job.startAt, job.every, job.unit, nowMs, job.timezone || "UTC");
+    const nextRunAt = nextScheduledRun(job.startAt, job.every, job.unit, nowMs, timezone, job.weekdays);
     if (nextRunAt) job.nextRunAt = nextRunAt;
     job.updatedAt = new Date(nowMs).toISOString();
   }
@@ -143,7 +151,13 @@ export function extractRolesFound(engine, stdout) {
   return match ? Number(match[1]) : 0;
 }
 
-function writeJobPortals(root, job) {
+// An empty job list keeps the user's own portals.yml list instead of clearing it.
+function listOrFallback(jobList, portalsList) {
+  if (Array.isArray(jobList) && jobList.length) return jobList;
+  return Array.isArray(portalsList) ? portalsList : [];
+}
+
+export function writeJobPortals(root, job) {
   if (!isSafeScheduledId(job.id)) throw new Error("Invalid scheduled job identifier.");
   const portalsPath = path.join(root, "portals.yml");
   const base = yaml.load(fs.readFileSync(portalsPath, "utf8"));
@@ -162,21 +176,30 @@ function writeJobPortals(root, job) {
   base.title_filter = {
     ...(base.title_filter || {}),
     positive: positive.length ? positive : fallbackPositive,
-    negative: Array.isArray(filters.negative) ? filters.negative : [],
+    negative: listOrFallback(filters.negative, base.title_filter?.negative),
   };
-  if (base.title_filter_full) base.title_filter_full = { ...base.title_filter_full, ...base.title_filter };
+  if (base.title_filter_full) {
+    base.title_filter_full = {
+      ...base.title_filter_full,
+      ...base.title_filter,
+      negative: listOrFallback(filters.negative, base.title_filter_full.negative),
+    };
+  }
   base.location_filter = {
     ...(base.location_filter || {}),
-    allow: Array.isArray(filters.allow) ? filters.allow : [],
-    block: Array.isArray(filters.block) ? filters.block : [],
-    block_hard: Array.isArray(filters.blockHard) ? filters.blockHard : [],
-    always_allow: Array.isArray(filters.alwaysAllow) ? filters.alwaysAllow : [],
+    allow: listOrFallback(filters.allow, base.location_filter?.allow),
+    block: listOrFallback(filters.block, base.location_filter?.block),
+    block_hard: listOrFallback(filters.blockHard, base.location_filter?.block_hard),
+    always_allow: listOrFallback(filters.alwaysAllow, base.location_filter?.always_allow),
   };
 
   const tempDir = path.join(root, "data", "tmp");
-  fs.mkdirSync(tempDir, { recursive: true });
+  // The overlay carries the user's own title and location filters. Owner-only
+  // permissions while it lives under data/tmp, the same rule the PII token map
+  // follows: another account on a shared machine has no business reading it.
+  fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
   const tempPath = path.join(tempDir, `scheduled-${job.id}-${randomUUID()}.yml`);
-  fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), "utf8");
+  fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), { encoding: "utf8", mode: 0o600 });
   return tempPath;
 }
 
@@ -275,8 +298,23 @@ function outageStoppedResult(startedAt, attempt, parsed) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
+/**
+ * The scan's time limit: the job's own `scanTimeoutMinutes`, then
+ * CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES, then 25 minutes.
+ */
+export function scanTimeoutMs(job, env = process.env) {
+  for (const value of [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES]) {
+    if (value === undefined || value === null || String(value).trim() === "") continue;
+    const minutes = Number(value);
+    if (!Number.isFinite(minutes) || minutes <= 0) continue;
+    return Math.min(MAX_SCAN_TIMEOUT_MINUTES, Math.max(MIN_SCAN_TIMEOUT_MINUTES, Math.round(minutes))) * 60_000;
+  }
+  return SCAN_TIMEOUT_MS;
+}
+
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
+  const timeoutMs = scanTimeoutMs(job, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
@@ -307,7 +345,7 @@ export function executeJob(root, job, options = {}) {
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
           },
           encoding: "utf8",
-          timeout: SCAN_TIMEOUT_MS,
+          timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
         },
@@ -366,7 +404,7 @@ export function executeJob(root, job, options = {}) {
           message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
         };
       }
-      lastError = scanFailureMessage(result, { timeoutMs: SCAN_TIMEOUT_MS });
+      lastError = scanFailureMessage(result, { timeoutMs });
       if (result.error?.code === "ETIMEDOUT") {
         finalAttempt = attempt;
         break;
@@ -432,11 +470,31 @@ function requestedJobId(args) {
   return index >= 0 ? args[index + 1] || null : null;
 }
 
+/**
+ * Stamp `<store>.tick`, the last-check time the Scheduled scans page shows.
+ * The install scripts' cron and launchd lines touch it too; a scheduler that
+ * calls the runner directly gets it from here.
+ */
+export function touchTick(storePath, now = new Date()) {
+  const tick = `${storePath}.tick`;
+  try {
+    fs.mkdirSync(path.dirname(tick), { recursive: true });
+    fs.closeSync(fs.openSync(tick, "a"));
+    fs.utimesSync(tick, now, now);
+  } catch (error) {
+    process.stderr.write(`scheduler tick: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 async function main() {
   const root = getCareerOpsRoot();
-  const manualJobId = requestedJobId(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const manualJobId = requestedJobId(args);
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
+  // A start from the page's "Check due jobs now" is not the outside scheduler
+  // checking in, so it must not refresh the heartbeat the page reports.
+  if (!manualJobId && !args.includes("--interactive")) touchTick(storePath);
 
   return withResourceLock(
     runnerResource,

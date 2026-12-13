@@ -24,7 +24,8 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
 import {
@@ -32,6 +33,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { anonymizeContext } from './utils/privacy-filter.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
@@ -53,6 +55,7 @@ import { APPLY_MIN } from './lib/score-action.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { fetchResponse } from './providers/_http.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 // Ambient privacy guard over global fetch. Installed explicitly here (rather
 // than relying on NODE_OPTIONS) so the OpenRouter path is guarded in a plain
@@ -629,6 +632,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
 // against the real rotation and blacklist logic without a network or a CLI run.
 export {
   callOpenRouter,
+  loadContext,
   rateLimitCounts,
   blacklistedModels,
   getModelTimeoutMs,
@@ -640,13 +644,32 @@ export {
 // ---------------------------------------------------------------------------
 // Context loading
 // ---------------------------------------------------------------------------
+function readRequiredSystemFile(relPath) {
+  const text = readSystemFile(relPath);
+  if (text === null) throw new Error(`${relPath} is missing from the career-ops checkout`);
+  return text;
+}
+
 function loadContext() {
+  const profile = readProfile() ?? '';
+  // language.modes_dir picks the market layers read on top of the English canon.
+  const modeFiles = resolveEvalModeFiles(CODE_ROOT, parseModesDir(profile));
+  for (const warning of modeFiles.warnings) console.warn(`⚠️  ${warning}`);
+  // Strip each file before layering: a tool section at the end of the canon
+  // would otherwise run on through the market layer appended after it, and a
+  // heading an English market file repeats would survive the one strip.
+  const { sharedContent, evaluationContent } = assembleEvalModeText(
+    modeFiles,
+    (rel) => stripToolInstructions(readRequiredSystemFile(rel)),
+  );
+  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
   // Opt-in (privacy.redact_contact_info in config/profile.yml): keep name and
   // contact details out of the prompt sent to the model.
   return anonymizeContext({
     cv:          readFile('cv.md')               ?? 'CV not found.',
-    profile:     readProfile()                   ?? '',
-    shared:      readSystemFile('modes/_shared.md') ?? '',
+    profile,
+    shared:      sharedContent,
+    evaluation:  evaluationContent,
     profileMode: readFile('modes/_profile.md')   ?? '',
   });
 }
@@ -783,7 +806,7 @@ const MAX_JOB_PAGE_REDIRECTS = 5;
 // a page too short to read (isUnreadableVerdict: nav/footer only, or not
 // rendered yet, which classifyLiveness reports as `uncertain`), a bot wall or
 // a redirect away from the posting.
-const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting']);
+const UNREADABLE_PAGE_CODES = new Set(['bot_challenge', 'redirected_off_posting', 'sign_in_required']);
 
 // Why a fetched page holds no job description to evaluate, or null when it
 // does. The runner used to send any page to the model, so a 404, a bot wall or
@@ -876,7 +899,7 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     // The title leads the content, as fetch-jd.mjs prints it: the normalizers
     // keep it apart from the text and a description need not repeat it.
     const unreadable = unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text });
-    if (!unreadable) return (title ? `${title}\n\n${text}` : text).slice(0, JD_TEXT_CAP);
+    if (!unreadable) return cutText(title ? `${title}\n\n${text}` : text, JD_TEXT_CAP);
     // The ATS says the posting is closed (Workday canApply, SmartRecruiters
     // active): a browser read would only lose that. Any other unreadable
     // reason (too short ...) still falls through to the page.
@@ -911,7 +934,7 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
         return (document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim();
       }, NON_CONTENT_SELECTOR);
       unreadable = unreadableJobPage({ status: response?.status() ?? 0, requestedUrl: url, finalUrl: page.url(), text });
-      if (!unreadable) return text.slice(0, JD_TEXT_CAP);
+      if (!unreadable) return cutText(text, JD_TEXT_CAP);
     } catch (e) {
       console.warn(`[fetch] Playwright error: ${e.message} — falling back to plain fetch.`);
     } finally {
@@ -945,7 +968,7 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     const text = html.replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)).replace(/\s+/g, ' ').trim();
     const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text });
     if (unreadable) throw new Error(`no job description (${unreadable})`);
-    return text.slice(0, JD_TEXT_CAP);
+    return cutText(text, JD_TEXT_CAP);
   } catch (e) {
     throw new Error(`Could not fetch job page: ${e.message}`);
   }
@@ -1137,7 +1160,7 @@ async function cmdScan() {
 async function cmdEvaluate(input, ctx) {
   tracker.recordZeroToken('scan');
   tracker.recordZeroToken('pdf payload');
-  const modeContent = readSystemFile('modes/oferta.md') ?? readSystemFile('modes/auto-pipeline.md') ?? '';
+  const modeContent = ctx.evaluation;
 
   let jdText = input;
   // The posting text alone, for the report's verbatim archive: jdText gains a
@@ -1177,7 +1200,7 @@ async function cmdEvaluate(input, ctx) {
 
   let resultObj;
   try {
-    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:\n\n${jdText}`);
+    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:${untrustedInput(jdText)}`);
   } catch (e) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;

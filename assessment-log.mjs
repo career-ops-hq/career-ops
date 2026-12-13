@@ -290,24 +290,29 @@ export function foldTakeHomes(rows) {
   return [...byKey.values()];
 }
 
-// Open (unsubmitted) take-homes, soonest deadline first (no deadline last).
+// Open (unsubmitted) take-homes, soonest deadline first. Rows without a
+// readable deadline follow the dated rows in their original order.
 // warn = due within WARN_HOURS and not submitted; overdue = deadline passed.
 export function openTakeHomes(rows, { tz, now = new Date() }) {
-  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(r => {
-    const t = r.deadline ? Date.parse(r.deadline) : NaN;
-    const hoursLeft = Number.isNaN(t) ? null : (t - now.getTime()) / 3600000;
+  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(row => {
+    const time = row.deadline ? Date.parse(row.deadline) : NaN;
+    return { row, deadlineAt: Number.isNaN(time) ? Infinity : time };
+  });
+  open.sort((a, b) => a.deadlineAt === b.deadlineAt ? 0 : a.deadlineAt - b.deadlineAt);
+
+  return open.map(({ row: r, deadlineAt }) => {
+    const hasDeadline = Number.isFinite(deadlineAt);
+    const hoursLeft = hasDeadline ? (deadlineAt - now.getTime()) / 3600000 : null;
     return {
       company: r.company, reportNum: r.reportNum, subject: r.subject, platform: r.platform,
       deliverable: r.deliverable, requirementsUrl: r.requirementsUrl,
       deadline: r.deadline,
-      deadlineLocal: Number.isNaN(t) ? null : formatInZone(r.deadline, tz),
+      deadlineLocal: hasDeadline ? formatInZone(deadlineAt, tz) : null,
       hoursLeft: hoursLeft === null ? null : Math.round(hoursLeft * 10) / 10,
       overdue: hoursLeft !== null && hoursLeft < 0,
       warn: hoursLeft !== null && hoursLeft >= 0 && hoursLeft <= WARN_HOURS,
     };
   });
-  open.sort((a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity));
-  return open;
 }
 
 function printOpen(open, tz, source) {
@@ -361,13 +366,16 @@ function addEntry(args, mode = 'add') {
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
   mkdirSync(dirname(LOG_PATH), { recursive: true });
   let prefix;
+  let eol = '\n';
   if (existsSync(LOG_PATH)) {
     const existing = readFileSync(LOG_PATH, 'utf-8');
-    prefix = existing.endsWith('\n') || existing === '' ? '' : '\n';
+    // A CRLF log gets CRLF rows, so an added row does not leave a bare LF among them.
+    if (existing.includes('\r\n')) eol = '\r\n';
+    prefix = existing.endsWith('\n') || existing === '' ? '' : eol;
   } else {
     prefix = HEADER_COMMENT + '\n';
   }
-  appendFileSync(LOG_PATH, prefix + row + '\n');
+  appendFileSync(LOG_PATH, prefix + row + eol);
   console.log(JSON.stringify({ added: true, row: row.split('\t') }, null, 2));
 }
 

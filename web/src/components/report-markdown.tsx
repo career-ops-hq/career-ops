@@ -100,9 +100,15 @@ function StarCards({ header, rows, t }: { header: string[]; rows: string[][]; t:
   );
 }
 
+/** Opens a link in a new tab, for a report shown beside work that must not be navigated away from. */
+function NewTabLink({ node: _node, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
+  return <a {...props} target="_blank" rel="noopener noreferrer" />;
+}
+
 /** GFM report body: STAR+R grids become cards; Fit cells become tone badges. */
-export async function ReportMarkdown({ children }: { children: string }) {
+export async function ReportMarkdown({ children, linksInNewTab = false }: { children: string; linksInNewTab?: boolean }) {
   const t = await getT();
+  const links = linksInNewTab ? { a: NewTabLink } : {};
   const chunks = splitPipeTables(children);
   return (
     <>
@@ -114,13 +120,13 @@ export async function ReportMarkdown({ children }: { children: string }) {
           }
           const fitCol = parsed ? fitColumnIndex(parsed.header) : -1;
           return (
-            <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} components={markdownComponents(fitCol)} {...noMarkdownImages}>
+            <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} components={{ ...markdownComponents(fitCol), ...links }} {...noMarkdownImages}>
               {c.text}
             </ReactMarkdown>
           );
         }
         return (
-          <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} {...noMarkdownImages}>
+          <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} components={links} {...noMarkdownImages}>
             {c.text}
           </ReactMarkdown>
         );

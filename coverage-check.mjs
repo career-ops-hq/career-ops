@@ -15,17 +15,19 @@ import { appendFileSync, existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { buildLocationFilter, extractPipelineCompanyRole, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
+import { buildLocationFilter, seenJobKey, APPLICATIONS_PATH, PORTALS_PATH, SCAN_HISTORY_PATH, PIPELINE_PATH } from './scan.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { REGIONAL_BOARD_URL_BUILDERS } from './lib/ats-board-url.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -113,14 +115,16 @@ export function atsFromUrl(url) {
   return { ats: null, host };
 }
 
-export function careersUrlFor({ ats, slug, workdayHost }) {
+export function careersUrlFor({ ats, slug, workdayHost, host }) {
   if (!slug) return null;
   switch (ats) {
     case 'greenhouse': return `https://job-boards.greenhouse.io/${slug}`;
-    case 'lever': return `https://jobs.lever.co/${slug}`;
+    // An EU board (jobs.eu.lever.co, api.eu.lever.co) is not the US board of the same slug.
+    case 'lever': return REGIONAL_BOARD_URL_BUILDERS.lever[host?.endsWith('.eu.lever.co') ? 'eu' : 'us'](slug);
     case 'ashby': return `https://jobs.ashbyhq.com/${slug}`;
     case 'workable': return `https://apply.workable.com/${slug}`;
-    case 'icims': return `https://careers-${slug}.icims.com/jobs`;
+    // A portal keeps its own host: jobs-acme.icims.com is not careers-jobs-acme.icims.com.
+    case 'icims': return host ? `https://${host}/jobs` : `https://careers-${slug}.icims.com/jobs`;
     case 'workday': {
       const [tenant, wd, site] = slug.split('|');
       if (workdayHost === 'site') return `https://${wd}.myworkdaysite.com/recruiting/${tenant}/${site}`;
@@ -154,9 +158,9 @@ const hostOf = (url) => {
 // Every posting on disk that names a URL: scan history, pipeline and tracker.
 function knownPostings(ctx) {
   const rows = [...ctx.history.values()].map(row => ({ url: row[0], company: row[4], source: 'scan history' }));
-  for (const line of ctx.pipelineText.split('\n')) {
-    const entry = extractPipelineCompanyRole(line);
-    if (entry) rows.push({ url: entry.url, company: entry.company, source: 'pipeline' });
+  for (const entry of pipelineEntries(ctx.pipelineText)) {
+    const posting = entryPosting(entry);
+    if (posting) rows.push({ url: posting.url, company: posting.company, source: 'pipeline' });
   }
   const trackerLines = (ctx.trackerText || '').split('\n');
   const colmap = resolveColumns(trackerLines);

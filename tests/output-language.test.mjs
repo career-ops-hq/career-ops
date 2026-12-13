@@ -4,7 +4,6 @@
 // the shared pass/fail counters from helpers.mjs and must never terminate the
 // process themselves — a stray exit call here would kill the whole suite
 // mid-run and forge its exit code (see the guard in test-all's runDiscovered).
-import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -93,15 +92,11 @@ check(jdLanguageRules.length === 0, `no mode tells the agent to write in the JD'
 //
 // A candidate running parallel campaigns in more than one market at once
 // (e.g. an immigrant applying in both Canada and China simultaneously)
-// declares language.modes_dir as an array instead of a single string.
-// gemini-eval.mjs is the one .mjs engine that reads modes_dir at all (the
-// others only read language.output); the primary (first) declared market
+// declares language.modes_dir as an array instead of a single string. Every
+// engine resolves it through lib/eval-mode-files.mjs (tests/eval-mode-files.test.mjs
+// covers the rules and engine parity); the primary (first) declared market
 // still drives the evaluation-mode file, and every declared market's
 // _shared.md is folded into context.
-check(
-  gemini.includes('Array.isArray(rawModesDir)'),
-  'gemini-eval.mjs accepts modes_dir as either a single string or an array',
-);
 
 // gemini-eval.mjs resolves modes_dir (a market vocabulary directory) against
 // CODE_ROOT — the script's OWN directory, i.e. this checkout — never against
@@ -137,13 +132,13 @@ function runGeminiEval(modesDirYaml) {
     check(childSucceeded, 'gemini-eval.mjs context-only child exits successfully');
     if (!childSucceeded) {
       console.error(stderr || result.error?.message || `child exited ${result.status}`);
-      return { stdout, stderr, tokenBudget: NaN, evalModeFile: null, evalStack: null };
+      return { stdout, stderr, tokenBudget: NaN, evalModeFile: null, modeFiles: null };
     }
 
     const tokenBudget = Number(stdout.match(/Token budget: (\d+) tokens/)?.[1] ?? NaN);
     const evalModeFile = stdout.match(/Evaluation mode: ([^\r\n]+)/)?.[1]?.trim() ?? null;
-    const evalStack = stdout.match(/Evaluation stack: ([^\r\n]+)/)?.[1]?.trim() ?? null;
-    return { stdout, stderr, tokenBudget, evalModeFile, evalStack };
+    const modeFiles = stdout.match(/Mode files: ([^\r\n]+)/)?.[1]?.trim() ?? null;
+    return { stdout, stderr, tokenBudget, evalModeFile, modeFiles };
   } finally {
     if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });
   }
@@ -202,20 +197,6 @@ check(
   'gemini-eval.mjs resolves the Arabic fursah evaluation mode',
 );
 
-// Same bytes gemini-eval.mjs hashes: BOM stripped, then trim, which is what
-// readFile() puts into the prompt. The stack line is those fingerprints in
-// prompt order, so a swapped or duplicated file fails without the test
-// having to print the mode text (it names _custom.md).
-function readModeText(path) {
-  const text = readFileSync(path, 'utf8');
-  return (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text).trim();
-}
-function evaluationFingerprint(text) {
-  return createHash('sha256').update(text).digest('hex').slice(0, 16);
-}
-const canonicalOfertaText = readModeText(join(ROOT, 'modes', 'oferta.md'));
-const canonicalOfertaFingerprint = evaluationFingerprint(canonicalOfertaText);
-
 // Absent modes_dir keeps the historical default (modes/, oferta.md) — a
 // different token budget than the modes/de config above proves the default
 // files, not modes/de's, were actually read.
@@ -225,8 +206,8 @@ check(
   'gemini-eval.mjs falls back to modes/ (oferta.md) when modes_dir is absent, unchanged from before #3793',
 );
 check(
-  noMarket.evalStack === `modes/oferta.md ${canonicalOfertaFingerprint}`,
-  'the English default sends modes/oferta.md once, with no market override appended',
+  noMarket.modeFiles === 'modes/_shared.md | modes/oferta.md',
+  'the English default sends modes/_shared.md and modes/oferta.md once, with no market layer appended',
 );
 
 // Regression (CodeRabbit, PR #3798): the FIRST declared market is primary.
@@ -257,7 +238,7 @@ check(
   'the second declared market (modes/de) is NOT silently promoted to primary when the first cannot be resolved',
 );
 check(
-  missingPrimary.evalStack === `modes/oferta.md ${canonicalOfertaFingerprint}`,
+  missingPrimary.modeFiles === 'modes/_shared.md, modes/de/_shared.md | modes/oferta.md',
   'an unresolvable primary keeps a single modes/oferta.md, with no market file prepended to itself',
 );
 
@@ -307,15 +288,13 @@ check(
 for (const [market, file] of Object.entries(MARKET_EVAL_FILES)) {
   const resolved = runGeminiEval(`  modes_dir: modes/${market}`);
   const marketRel = `modes/${market}/${file}`;
-  const marketFingerprint = evaluationFingerprint(readModeText(join(ROOT, 'modes', market, file)));
   check(
-    resolved.evalModeFile === marketRel
-      && !resolved.stderr.includes('No matching evaluation file found'),
+    resolved.evalModeFile === marketRel && !resolved.stderr.includes('skipping'),
     `gemini-eval.mjs resolves modes/${market} to ${file}`,
   );
   check(
-    resolved.evalStack === `modes/oferta.md ${canonicalOfertaFingerprint} -> ${marketRel} ${marketFingerprint}`
+    resolved.modeFiles === `modes/_shared.md, modes/${market}/_shared.md | modes/oferta.md, ${marketRel}`
       && resolved.stdout.includes('within'),
-    `gemini-eval.mjs places modes/oferta.md before ${marketRel} inside the budget`,
+    `gemini-eval.mjs layers modes/${market} on the English canon inside the budget`,
   );
 }

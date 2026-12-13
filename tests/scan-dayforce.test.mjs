@@ -12,6 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   validateTenant,
   validateBoardCode,
@@ -56,6 +57,50 @@ test('parseArgs reads CLI options only when explicitly called', () => {
   );
   assert.throws(() => parseArgs(['--tenant']), /--tenant requires a value/);
   assert.throws(() => parseArgs(['--tenant', '--debug']), /--tenant requires a value/);
+});
+
+test('parseArgs honors --tenant=value instead of scanning every board', () => {
+  // indexOf('--tenant') cannot see the `=` form: the value was silently
+  // dropped, singleTenant came back null, and the run scanned every board.
+  assert.deepStrictEqual(parseArgs(['--tenant=gnghcm']), { dryRun: false, debug: false, singleTenant: 'gnghcm' });
+  assert.deepStrictEqual(
+    parseArgs(['--dry-run', '--tenant=roots', '--debug']),
+    { dryRun: true, debug: true, singleTenant: 'roots' },
+  );
+  assert.throws(() => parseArgs(['--tenant=']), /--tenant requires a value/);
+  assert.throws(() => parseArgs(['--tenant=--debug']), /--tenant requires a value/);
+});
+
+test('every --tenant is checked, so a bad later one is not hidden by the first', () => {
+  for (const argv of [
+    ['--tenant', 'a', '--tenant'],
+    ['--tenant=a', '--tenant'],
+    ['--tenant', 'a', '--tenant', '--debug'],
+    ['--tenant=a', '--tenant='],
+    ['--tenant=a', '--tenant=--debug'],
+  ]) {
+    assert.throws(() => parseArgs(argv), /--tenant requires a value/, argv.join(' '));
+  }
+  assert.throws(() => parseArgs(['--tenant', 'a', '--tenant=b']), /more than once with different values/);
+  // The same tenant twice is harmless, and one flag still works in either form.
+  assert.strictEqual(parseArgs(['--tenant', 'a', '--tenant=a']).singleTenant, 'a');
+  assert.strictEqual(parseArgs(['--tenant', 'a', '--debug']).singleTenant, 'a');
+});
+
+test('the CLI accepts --tenant=value past flag validation', () => {
+  // End to end: validateFlags runs before main(), and rejected every `=` form of a
+  // flag it was not told takes a value. An empty value never reaches a scan, and
+  // must be reported by parseArgs(), not as an unrecognized flag.
+  const script = fileURLToPath(new URL('../scan-dayforce.mjs', import.meta.url));
+  for (const arg of ['--tenant=', '--tenant=--debug']) {
+    const result = spawnSync(process.execPath, [script, arg], { encoding: 'utf8' });
+    assert.strictEqual(result.status, 1, describeSpawn(result));
+    assert.doesNotMatch(result.stderr, /unrecognized flag/, describeSpawn(result));
+    assert.match(result.stderr, /--tenant requires a value/, describeSpawn(result));
+  }
+  const unknown = spawnSync(process.execPath, [script, '--tenant=x', '--bogus'], { encoding: 'utf8' });
+  assert.strictEqual(unknown.status, 1, describeSpawn(unknown));
+  assert.match(unknown.stderr, /unrecognized flag\(s\): --bogus/, describeSpawn(unknown));
 });
 
 test('validateTenant/validateBoardCode — alphanumeric + _/- only', () => {

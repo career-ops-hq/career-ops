@@ -41,7 +41,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkedInCanonicalKey, linkedInPathJobId } from './lib/linkedin-url.mjs';
-import { resolveHimalayasPosting } from './himalayas-posting.mjs';
+import { resolveHimalayasPosting } from './lib/himalayas-url.mjs';
 
 // Query params that identify a click/campaign, never the posting itself. Keep
 // this list literal and board-specific; see the RFC note above on why generic
@@ -51,6 +51,69 @@ const TRACKING_PARAMS = [
   /^mc_cid$/i, /^mc_eid$/i, /^igshid$/i, /^_hsenc$/i, /^_hsmi$/i, /^trk$/i, /^trackingid$/i,
   /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
+
+// The generic names `source`, `src` and `ref` stay out of TRACKING_PARAMS (see
+// the RFC note above), but their VALUE can settle it: `source=LinkedIn` or
+// `src=Job Boards: LinkedIn` names the board a click came from, never a
+// posting. Only these channel values are dropped; any other value, such as an
+// Ashby `source=rLVNdemx1O` or a board's own `src=board`, is kept.
+const CHANNEL_PARAM_NAMES = /^(?:source|src|ref)$/i;
+const CHANNEL_PARAM_VALUE = /^(?:job\s*boards?\s*:\s*)?(?:linkedin\d*|linkedinjp|indeed|glassdoor|ziprecruiter|wellfound|dice|trueup)$/i;
+
+function decodeQueryPart(part) {
+  try {
+    return decodeURIComponent(part.replace(/\+/g, ' '));
+  } catch {
+    return part;
+  }
+}
+
+/**
+ * Removes click and campaign tracking from a posting URL and changes nothing
+ * else. It is meant for the URL a person reads and opens (a pipeline.md row),
+ * not for comparing URLs: normalizeUrl and canonicalJobKey are the keys.
+ *
+ * Drops every TRACKING_PARAMS name, plus `source`/`src`/`ref` when the value
+ * names a referral channel (CHANNEL_PARAM_VALUE). Kept params keep their order
+ * and their original encoding. The scheme, host and path are left as written,
+ * and so is everything after the first `#`, even a `?` inside it. A URL with a
+ * second `?` in its query is returned unchanged, because where its query ends
+ * is ambiguous; so is anything that does not parse as an http(s) URL.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function stripTrackingParams(raw) {
+  if (typeof raw !== 'string') return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return raw;
+  // A `?` inside the fragment is not a query: the URL's query ends at the
+  // first `#`, so a fragment that starts first leaves nothing to strip.
+  const queryStart = raw.indexOf('?');
+  const hashStart = raw.indexOf('#');
+  if (queryStart < 0 || (hashStart >= 0 && hashStart < queryStart)) return raw;
+  const query = raw.slice(queryStart + 1, hashStart < 0 ? undefined : hashStart);
+  if (query.includes('?')) return raw;
+  const kept = query.split('&').filter((pair) => {
+    if (!pair) return false;
+    const eq = pair.indexOf('=');
+    const key = decodeQueryPart(eq < 0 ? pair : pair.slice(0, eq));
+    const value = eq < 0 ? '' : decodeQueryPart(pair.slice(eq + 1)).trim();
+    if (TRACKING_PARAMS.some((re) => re.test(key))) return false;
+    if (CHANNEL_PARAM_NAMES.test(key) && CHANNEL_PARAM_VALUE.test(value)) return false;
+    return true;
+  });
+  const rebuilt = kept.join('&');
+  if (rebuilt === query) return raw;
+  return raw.slice(0, queryStart)
+    + (rebuilt ? `?${rebuilt}` : '')
+    + (hashStart < 0 ? '' : raw.slice(hashStart));
+}
 
 // Multi-employer job boards that re-list requisitions hosted elsewhere. One
 // opening routinely carries a LinkedIn URL, an Indeed URL and the employer's
@@ -101,6 +164,8 @@ const AGGREGATOR_SUPPLEMENT = [
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
+  'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
+  'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
@@ -123,7 +188,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'simplyhired.ie',       // board (regional SimplyHired)
   'resumegeni.com',       // board
   'findroles.com',        // board
-  'app.welcometothejungle.com', // board
   'aijobs.net',           // board
   'aijobs.app',           // board
   'voiceaispace.com',     // board
@@ -279,7 +343,7 @@ const AGGREGATOR_POSTING_ID = {
     return jk && /^[\w-]+$/.test(jk) ? jk : null;
   },
   // himalayas.app/companies/{companySlug}/jobs/{jobSlug}, parsed by the resolver
-  // the liveness check already uses (himalayas-posting.mjs). A job slug is unique
+  // the liveness check already uses (lib/himalayas-url.mjs, re-exported by himalayas-posting.mjs). A job slug is unique
   // within its company: a second posting with the same title gets a numeric suffix
   // (`senior-security-engineer-6458775437`), so the pair is the posting identity.
   // Anything that resolver refuses (another host label, a non-tracking query
@@ -384,8 +448,8 @@ export function aggregatorPostingId(raw) {
 }
 
 // A hash-routed board names its posting in the fragment: `#/job/{id}`,
-// `#/jobs/{id}`, with an optional trailing slash, `#!` prefix and query.
-const FRAGMENT_POSTING_ROUTE = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+// `#/jobs/{id}`, `#detail/job/{id}` (RippleHire), with an optional trailing slash, `#!` prefix and query.
+const FRAGMENT_POSTING_ROUTE = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
 
 /**
  * The posting id a recognized `#/job/{id}` or `#/jobs/{id}` fragment route
@@ -557,7 +621,7 @@ export const LANGUAGE_PARAMS = ['language', 'lang', 'locale'];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: '', script: '' };
   const frag = new URLSearchParams(match[3]);
   let language = '';

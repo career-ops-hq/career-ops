@@ -1,0 +1,181 @@
+// The pay columns tracker.mjs derives from each report on sync, and when they are rebuilt.
+// Run: node --test tests/tracker-pay-sync.test.mjs
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
+import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+
+const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
+const saved = {};
+let tmp;
+
+before(() => {
+  for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+  tmp = mkdtempSync(join(tmpdir(), 'pay-sync-'));
+});
+
+after(() => {
+  for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function workspace(name, { reports = {}, profile = 'compensation:\n  currency: USD\n', rows } = {}) {
+  const root = join(tmp, name);
+  for (const d of ['data', 'reports', 'config']) mkdirSync(join(root, d), { recursive: true });
+  writeFileSync(join(root, 'config', 'profile.yml'), profile);
+  for (const [file, text] of Object.entries(reports)) writeFileSync(join(root, 'reports', file), text);
+  const lines = rows ?? Object.keys(reports).map((f, i) => `| ${i + 1} | 2026-07-01 | Acme${i} | Analyst | 4.0/5 | Evaluated | ✅ | [00${i + 1}](../reports/${f}) | |`);
+  writeFileSync(join(root, 'data', 'applications.md'),
+    `# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n${lines.join('\n')}\n`);
+  return { root, mdPath: join(root, 'data', 'applications.md'), dbPath: join(root, 'data', 'applications.db') };
+}
+
+function summary(adv, extra = '') {
+  return `# Eval\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: "Acme"\nrole: "Analyst"\nscore: 4.0\nadvertised_comp: ${adv}\n${extra}\`\`\`\n\n## D) Comp\n\nNothing posted beyond the summary.\n\n## E) Next\n`;
+}
+
+async function run(ws, command, args = []) {
+  const out = []; const err = [];
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const code = await runTracker(command, args, {
+    mdPath: ws.mdPath, dbPath: ws.dbPath,
+    stdout: { write: (s) => out.push(s) }, stderr: { write: (s) => err.push(s) },
+  });
+  return { code, out: out.join(''), err: err.join('') };
+}
+
+async function rows(ws) {
+  const r = await run(ws, 'query', ['--json']);
+  assert.equal(r.code, 0, r.err);
+  return { rows: JSON.parse(r.out), err: r.err };
+}
+
+test('an index stamped by the previous release is rebuilt on the next query', async () => {
+  const ws = workspace('schema', { reports: { '001-acme.md': summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n') } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '3') ON CONFLICT(key) DO UPDATE SET value = '3'").run();
+  db.exec('UPDATE applications SET pay_min = NULL, pay_max = NULL, salary_min = NULL');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.equal(r[0].pay_min, 150000);
+});
+
+const payOf = (cells, ws) => Object.fromEntries([...COMP_FIELDS, ...SALARY_COLUMNS].map((k, i) => [k, cells[i]]));
+
+test('report links with angle brackets or parentheses resolve to the report', () => {
+  const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
+  const ws = workspace('links', { reports: { '023-acme role-(eu)-2026-07-15.md': body, '001-acme-(berlin)-2026-07-15.md': body, '002-plain.md': body } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  for (const cell of [
+    "[23](<../reports/023-acme role-(eu)-2026-07-15.md> 'EU role')",
+    '[1](../reports/001-acme-(berlin)-2026-07-15.md)',
+    '[2](../reports/002-plain.md)',
+    '[2](reports/002-plain.md)',
+  ]) {
+    const p = payOf(payForReport(cell, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+    assert.equal(p.comp_min, 150000, cell);
+  }
+  assert.equal(payOf(payForReport('[2](../reports/missing.md)', { mdPath: ws.mdPath })).comp_min, null);
+});
+
+test('a report link that leaves the workspace is not read', () => {
+  const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
+  const ws = workspace('escape', { reports: { '001-inside.md': body } });
+  writeFileSync(join(tmp, 'outside.md'), body);
+  symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const comp = (cell) => payOf(payForReport(cell, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } })).comp_min;
+  assert.equal(comp('[1](../reports/001-inside.md)'), 150000);
+  assert.equal(comp('[1](reports/001-inside.md)'), 150000);
+  assert.equal(comp('[9](../../outside.md)'), null);
+  assert.equal(comp('[2](../reports/002-link.md)'), null);
+});
+
+test('a report with only advertised_comp is read by the report parser', () => {
+  const ws = workspace('backfill', { reports: {
+    '001-adv.md': summary('"$150K-$200K"'),
+    '002-market.md': summary('null').replace('Nothing posted beyond the summary.', 'Glassdoor estimates $95K-$110K for the title.'),
+    '003-block-d.md': summary('null').replace('Nothing posted beyond the summary.', 'The JD lists a posted range of $130K-$160K.'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const pay = (f) => payOf(payForReport(`[1](../reports/${f})`, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  const adv = pay('001-adv.md');
+  assert.deepEqual([adv.comp_min, adv.comp_max, adv.comp_source, adv.salary_min, adv.pay_source, adv.pay_raw], [150000, 200000, 'jd_stated', 150000, 'posted range in the JD', '$150K-$200K']);
+  const market = pay('002-market.md');
+  assert.deepEqual([market.comp_min, market.salary_min, market.pay_source], [null, null, 'none']);
+  const blockD = pay('003-block-d.md');
+  assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
+});
+
+test('sync honours the CAREER_OPS_PROFILE override', async () => {
+  const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
+  const ws = workspace('override', { reports: { '001-acme.md': body }, profile: 'compensation:\n  currency: USD\n' });
+  const other = join(tmp, 'other-profile.yml');
+  writeFileSync(other, 'compensation:\n  currency: CAD\n  fx_rates:\n    USD: 1.25\n');
+  process.env.CAREER_OPS_PROFILE = other;
+  try {
+    assert.equal((await run(ws, 'sync')).code, 0);
+    const { rows: r } = await rows(ws);
+    assert.equal(r[0].salary_currency, 'CAD');
+    assert.equal(r[0].salary_min, 187500);
+  } finally {
+    delete process.env.CAREER_OPS_PROFILE;
+  }
+  assert.equal((await run(workspace('override2', { reports: { '001-acme.md': body } }), 'sync')).code, 0);
+});
+
+const posted = (min, max) => summary(`"$${min / 1000}K-$${max / 1000}K"`, `comp_source: "jd_stated"\ncomp_min: ${min}\ncomp_max: ${max}\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n`);
+
+test('derived pay is rebuilt when a linked report or the profile rates change', async () => {
+  const ws = workspace('fresh', { reports: { '001-acme.md': posted(150000, 200000) }, profile: 'compensation:\n  currency: CAD\n  fx_rates:\n    USD: 1.25\n' });
+  assert.equal((await run(ws, 'sync')).code, 0);
+
+  let q = await rows(ws);
+  assert.doesNotMatch(q.err, /index stale/, 'nothing changed: the fast path serves the index');
+  assert.equal(q.rows[0].salary_min, 187500);
+
+  writeFileSync(join(ws.root, 'reports', '001-acme.md'), posted(160000, 210000));
+  q = await rows(ws);
+  assert.match(q.err, /index stale/);
+  assert.deepEqual([q.rows[0].comp_min, q.rows[0].comp_max], [160000, 210000]);
+
+  writeFileSync(join(ws.root, 'config', 'profile.yml'), 'compensation:\n  currency: CAD\n  fx_rates:\n    USD: 1.5\n');
+  q = await rows(ws);
+  assert.match(q.err, /index stale/);
+  assert.equal(q.rows[0].salary_min, 240000);
+
+  q = await rows(ws);
+  assert.doesNotMatch(q.err, /index stale/);
+});
+
+test('a report that could not be read is retried once it can be', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('chmod 000 does not block reads here');
+  const ws = workspace('unreadable', { reports: { '001-acme.md': posted(150000, 200000) } });
+  const file = join(ws.root, 'reports', '001-acme.md');
+  chmodSync(file, 0o000);
+  try {
+    assert.equal((await run(ws, 'sync')).code, 0);
+    assert.equal((await rows(ws)).rows[0].comp_min, null);
+  } finally {
+    chmodSync(file, 0o644);
+  }
+  const q = await rows(ws);
+  assert.match(q.err, /index stale/);
+  assert.equal(q.rows[0].comp_min, 150000);
+});
+
+test('sync reads the profile once, so the fingerprint and the salary rows share one snapshot', () => {
+  const src = readFileSync(new URL('../tracker.mjs', import.meta.url), 'utf8');
+  const sync = src.slice(src.indexOf('const payProfile = readProfileTarget();'));
+  assert.match(sync, /payInputsHash\(apps\.map\(\(a\) => a\.report\), ctx\.mdPath, payProfile\)/);
+  assert.match(sync, /const payCtx = \{ profile: payProfile,/);
+  assert.equal(sync.slice(0, sync.indexOf('payCtx')).split('readProfileTarget()').length, 2);
+});

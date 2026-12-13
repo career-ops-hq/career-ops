@@ -16,13 +16,15 @@ const isControlsRead = (fn) => String(fn).includes('querySelectorAll');
 
 // `render(n)` returns what the n-th read (0-based) of the top-level document
 // sees: { text, controls }, or throws to model a DOM being rebuilt mid-read.
-const scriptedPage = ({ status = 200, render, frames }) => {
+const scriptedPage = ({ status = 200, render, frames, documentText }) => {
   let reads = 0;
   let current = null;
   const page = {
     waits: [],
     get reads() { return reads; },
-    async goto() { return { status: () => status }; },
+    async goto() {
+      return { status: () => status, ...(documentText === undefined ? {} : { text: async () => documentText }) };
+    },
     async waitForTimeout(ms) { page.waits.push(ms); },
     url() { return POSTING_URL; },
     async evaluate(fn) {
@@ -81,6 +83,19 @@ const live = { text: POSTING, controls: ['Apply for this job'] };
   }
 }
 
+// A 2xx whose document body is itself empty has nothing to read or render:
+// uncertain/empty_document. A 404 with the same empty body stays empty_page.
+{
+  const page = scriptedPage({ documentText: '', render: () => ({ text: '', controls: [] }) });
+  const verdict = await checkUrlLiveness(page, POSTING_URL);
+  const missing = await checkUrlLiveness(scriptedPage({ status: 404, documentText: '', render: () => ({ text: '', controls: [] }) }), POSTING_URL);
+  if (verdict.result === 'uncertain' && verdict.code === 'empty_document' && missing.code !== 'empty_document') {
+    pass('a 2xx page with an empty document is uncertain (empty_document)');
+  } else {
+    fail(`empty document: ${JSON.stringify(verdict)}, 404: ${JSON.stringify(missing)}`);
+  }
+}
+
 // Any text at all keeps the insufficient_content code, which is uncertain: a
 // short page with no closure notice has not said the posting is closed.
 {
@@ -90,6 +105,35 @@ const live = { text: POSTING, controls: ['Apply for this job'] };
     pass('a short page that is not empty reads uncertain/insufficient_content when the poll ends');
   } else {
     fail(`short page: ${JSON.stringify(verdict)}, waits=${page.waits.length}`);
+  }
+}
+
+// Workday: a thin shell that never hydrates is uncertain, never expired (the
+// per-job API is the authority; the browser only runs when it was inconclusive).
+{
+  const wdUrl = 'https://acme.wd3.myworkdayjobs.com/Search/job/Springfield/Manager_R1';
+  const page = scriptedPage({ render: () => ({ text: 'Careers', controls: [] }) });
+  page.url = () => wdUrl;
+  const verdict = await checkUrlLiveness(page, wdUrl);
+  if (verdict.result === 'uncertain' && verdict.code === 'workday_render_unconfirmed') {
+    pass('a Workday page that stays thin is uncertain (workday_render_unconfirmed), not expired');
+  } else {
+    fail(`workday thin page: ${JSON.stringify(verdict)}`);
+  }
+}
+
+// Both Workday host families, any case, are recognised the same way.
+for (const wdUrl of [
+  'https://wd5.myworkdaysite.com/en-US/recruiting/acme/Search/job/Springfield/Manager_R2',
+  'https://ACME.WD3.MyWorkdayJobs.com/Search/job/Springfield/Manager_R3',
+]) {
+  const page = scriptedPage({ render: () => ({ text: 'Careers', controls: [] }) });
+  page.url = () => wdUrl;
+  const verdict = await checkUrlLiveness(page, wdUrl);
+  if (verdict.result === 'uncertain' && verdict.code === 'workday_render_unconfirmed') {
+    pass(`a thin page on ${new URL(wdUrl).hostname} is workday_render_unconfirmed`);
+  } else {
+    fail(`workday host ${wdUrl}: ${JSON.stringify(verdict)}`);
   }
 }
 

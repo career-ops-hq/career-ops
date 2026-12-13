@@ -60,6 +60,7 @@ import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { relativeAgeMs } from './lib/relative-age.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -208,6 +209,27 @@ export function normalizeSearchEntry(raw, index = 0) {
 }
 
 /**
+ * The searches one run executes. A --keyword on the CLI is one complete
+ * search on its own, the way scan-interamt's --keyword is: it needs no
+ * topdev_searches block, and it replaces the configured list. Read off the
+ * configured entries instead, a --keyword run used to exit 1 with "No
+ * topdev_searches configured" when none existed, and with entries present it
+ * ran the CLI keyword once per entry, under each entry's own region and
+ * max_pages.
+ *
+ * @param {object} config - Parsed portals.yml.
+ * @param {string|null} singleKeyword - The --keyword value, or null.
+ * @returns {Array<{keyword: string, regionId: (string|null), maxPages: number}>}
+ */
+export function resolveTopdevSearches(config, singleKeyword) {
+  if (singleKeyword) {
+    return [{ keyword: singleKeyword, regionId: null, maxPages: DEFAULT_MAX_PAGES }];
+  }
+  const rawSearches = Array.isArray(config?.topdev_searches) ? config.topdev_searches : [];
+  return rawSearches.map((raw, i) => normalizeSearchEntry(raw, i));
+}
+
+/**
  * Build the search URL for one page.
  *
  * @param {string} keyword
@@ -279,9 +301,6 @@ export function resolvePostingUrl(href) {
   }
 }
 
-const MINUTE_MS = 60 * 1000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
 
 /**
  * Parse TopDev's relative publication label ("3 ngày trước", "2 hours ago")
@@ -297,24 +316,8 @@ const DAY_MS = 24 * HOUR_MS;
  * @returns {number|undefined}
  */
 export function parseRelativeAge(text, nowMs = Date.now()) {
-  if (typeof text !== 'string') return undefined;
-  const t = text.trim().toLowerCase();
-  if (!t) return undefined;
-
-  if (/^(vừa xong|just now|vừa đăng)$/.test(t)) return nowMs;
-
-  const m = t.match(/^(\d+)\s*(minutes|minute|min|hours|hour|days|day|weeks|week|months|month|phút|giờ|ngày|tuần|tháng)(?:\s|$)/);
-  if (!m) return undefined;
-  const n = Number(m[1]);
-  if (!Number.isFinite(n)) return undefined;
-  switch (m[2]) {
-    case 'phút': case 'minute': case 'minutes': case 'min': return nowMs - n * MINUTE_MS;
-    case 'giờ': case 'hour': case 'hours': return nowMs - n * HOUR_MS;
-    case 'ngày': case 'day': case 'days': return nowMs - n * DAY_MS;
-    case 'tuần': case 'week': case 'weeks': return nowMs - n * 7 * DAY_MS;
-    case 'tháng': case 'month': case 'months': return nowMs - n * 30 * DAY_MS;
-    default: return undefined;
-  }
+  const ageMs = relativeAgeMs(text);
+  return ageMs === undefined ? undefined : nowMs - ageMs;
 }
 
 /**
@@ -520,8 +523,8 @@ export async function main({ argv = [] } = {}) {
     config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
   }
 
-  const rawSearches = Array.isArray(config.topdev_searches) ? config.topdev_searches : [];
-  if (rawSearches.length === 0) {
+  const searches = resolveTopdevSearches(config, singleKeyword);
+  if (searches.length === 0) {
     console.error(
       'No `topdev_searches` configured in portals.yml.\n' +
       'Add at least one entry, for example:\n\n' +
@@ -531,9 +534,6 @@ export async function main({ argv = [] } = {}) {
     );
     return 1;
   }
-
-  /** @type {Array<{keyword: string, regionId: (string|null), maxPages: number}>} */
-  const searches = rawSearches.map((raw, i) => normalizeSearchEntry(raw, i));
 
   const gate = createAdmissionGate({ config });
   const date = localToday();
@@ -571,69 +571,66 @@ export async function main({ argv = [] } = {}) {
     const page = await context.newPage();
 
     searches: for (const search of searches) {
-      const keywords = singleKeyword ? [singleKeyword] : [search.keyword];
+      const keyword = search.keyword;
+      const seenUrls = new Set();
+      searchesAttempted++;
+      let readThisSearch = false;
 
-      for (const keyword of keywords) {
-        const seenUrls = new Set();
-        searchesAttempted++;
-        let readThisSearch = false;
+      for (let pageNum = 1; pageNum <= search.maxPages; pageNum++) {
+        if (pageNum > 1) await sleep(INTER_PAGE_DELAY_MS);
+        const url = buildSearchUrl(keyword, search.regionId, pageNum);
+        process.stdout.write(`  "${keyword}" page ${pageNum}... `);
 
-        for (let pageNum = 1; pageNum <= search.maxPages; pageNum++) {
-          if (pageNum > 1) await sleep(INTER_PAGE_DELAY_MS);
-          const url = buildSearchUrl(keyword, search.regionId, pageNum);
-          process.stdout.write(`  "${keyword}" page ${pageNum}... `);
-
-          let pageJobs;
-          try {
-            pageJobs = await scanSearchPage(page, url, { debug: debug && pageNum === 1 });
-          } catch (err) {
-            process.stdout.write(`ERROR\n`);
-            errors.push({ keyword, page: pageNum, error: /** @type {Error} */ (err).message });
-            // A challenge stands in front of every remaining search too, so
-            // continuing would re-request a board that already said no — the
-            // opposite of "not solved, not retried". A never-rendered page can
-            // be a local markup change, so it stays scoped to its keyword.
-            if (isScanFatal(err)) {
-              console.log('  challenge encountered — stopping the scan; the board is not retried');
-              break searches;
-            }
-            break;
+        let pageJobs;
+        try {
+          pageJobs = await scanSearchPage(page, url, { debug: debug && pageNum === 1 });
+        } catch (err) {
+          process.stdout.write(`ERROR\n`);
+          errors.push({ keyword, page: pageNum, error: /** @type {Error} */ (err).message });
+          // A challenge stands in front of every remaining search too, so
+          // continuing would re-request a board that already said no — the
+          // opposite of "not solved, not retried". A never-rendered page can
+          // be a local markup change, so it stays scoped to its keyword.
+          if (isScanFatal(err)) {
+            console.log('  challenge encountered — stopping the scan; the board is not retried');
+            break searches;
           }
-
-          if (!readThisSearch) { readThisSearch = true; searchesRead++; }
-
-          totalFound += pageJobs.jobs.length;
-          process.stdout.write(`${pageJobs.jobs.length} found\n`);
-
-          let added = 0;
-          for (const job of pageJobs.jobs) {
-            if (seenUrls.has(job.url)) continue;
-            seenUrls.add(job.url);
-            added++;
-
-            const canonical = {
-              url: job.url,
-              company: job.company || 'TopDev',
-              title: job.title,
-              location: job.location,
-              source: 'topdev',
-              ...(job.postedAt !== undefined ? { postedAt: job.postedAt } : {}),
-            };
-
-            if (handledThisRun.has(canonical.url)) continue;
-            handledThisRun.add(canonical.url);
-
-            const reason = gate.check(canonical);
-            if (reason === 'seen') { dupeSkipped.push(canonical); continue; }
-            if (reason === 'blacklisted') continue;
-            if (reason === 'title') { titleSkipped.push(canonical); continue; }
-            if (reason === 'location') { locationSkipped.push(canonical); continue; }
-            newOffers.push(canonical);
-          }
-
-          // A page that adds nothing new means the board stopped paginating.
-          if (added === 0) break;
+          break;
         }
+
+        if (!readThisSearch) { readThisSearch = true; searchesRead++; }
+
+        totalFound += pageJobs.jobs.length;
+        process.stdout.write(`${pageJobs.jobs.length} found\n`);
+
+        let added = 0;
+        for (const job of pageJobs.jobs) {
+          if (seenUrls.has(job.url)) continue;
+          seenUrls.add(job.url);
+          added++;
+
+          const canonical = {
+            url: job.url,
+            company: job.company || 'TopDev',
+            title: job.title,
+            location: job.location,
+            source: 'topdev',
+            ...(job.postedAt !== undefined ? { postedAt: job.postedAt } : {}),
+          };
+
+          if (handledThisRun.has(canonical.url)) continue;
+          handledThisRun.add(canonical.url);
+
+          const reason = gate.check(canonical);
+          if (reason === 'seen') { dupeSkipped.push(canonical); continue; }
+          if (reason === 'blacklisted') continue;
+          if (reason === 'title') { titleSkipped.push(canonical); continue; }
+          if (reason === 'location') { locationSkipped.push(canonical); continue; }
+          newOffers.push(canonical);
+        }
+
+        // A page that adds nothing new means the board stopped paginating.
+        if (added === 0) break;
       }
     }
   } finally {

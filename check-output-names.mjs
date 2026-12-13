@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 import { parseOutputName, slugFromReport } from './lib/output-names.mjs';
 
 // Agent working files that are not deliverables live in this one subdirectory.
@@ -234,10 +235,9 @@ const USAGE = `Usage:
   --help, -h    print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // Before any work: an unhandled --help would run the audit instead.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // Before any work: an unhandled --help would run the audit instead, and an
+  // unrecognized flag (a mistyped --jsn) would silently run it in text mode.
+  // validateFlags rejects the unknown flag first and then owns --help/-h.
+  validateFlags(process.argv.slice(2), ['--json', '--summary', '--self-test', '--help', '-h'], USAGE);
   await main();
 }

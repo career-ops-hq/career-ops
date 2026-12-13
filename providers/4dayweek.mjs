@@ -2,22 +2,26 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 // 4 Day Week provider — board-wide aggregator of 4-day-week / reduced-hours
-// roles. Public, zero-auth JSON API: https://4dayweek.io/api/jobs
-// Response shape: { jobs: [ { id, title, slug, company_name, company: { name,
-//   slug, ... }, work_arrangement, locations: [{ city, country, ... }],
-//   posted (epoch SECONDS), is_expired, ... } ], total, page, has_more }
+// roles. Public, zero-auth JSON API: https://4dayweek.io/api/v2/jobs
+// Response shape: { data: [ { id, title, slug, url, company: { name, slug,
+//   ... }, work_arrangement, locations: [{ city, country, ... }],
+//   posted_at (ISO 8601), ... } ], total, page, limit, has_more }
 //
-// The feed carries no per-job URL — the canonical posting page is
-// https://4dayweek.io/job/<slug> (verified via the page's rel=canonical; the
-// /jobs and /remote-jobs paths soft-404 to the listing). The slug is the only
-// variable part of the built URL and is constrained to a safe token.
+// This is the endpoint robots.txt allows (`Allow: /api/v2`, with `Disallow:
+// /api/` for everything else). The older /api/jobs feed sits under that
+// Disallow and now serves its newest rows locked: empty slug and company, so a
+// scan silently lost the freshest postings.
+//
+// The canonical posting page is https://4dayweek.io/job/<slug> (the rel=canonical
+// page; the /jobs and /remote-jobs paths soft-404 to the listing). The URL is
+// built from the slug, the only variable part, constrained to a safe token.
 //
 // Paginated 25/page via ?page=N; bounded by max_pages (default 3, cap 50) and
 // the has_more flag. Expired postings (is_expired) are dropped.
 //
 // Wire in via a `job_boards:` entry with `provider: 4dayweek`.
 
-const FEED_BASE = 'https://4dayweek.io/api/jobs';
+const FEED_BASE = 'https://4dayweek.io/api/v2/jobs';
 const TRUSTED_HOST = '4dayweek.io';
 const JOB_BASE = `https://${TRUSTED_HOST}/job`;
 const PER_PAGE = 25;
@@ -66,9 +70,14 @@ function resolveMaxPages(entry) {
   return DEFAULT_MAX_PAGES;
 }
 
-// NaN-safe: posted is epoch SECONDS → ms; anything non-finite yields undefined.
-function toEpochMs(seconds) {
-  return Number.isFinite(seconds) ? seconds * 1000 : undefined;
+// NaN-safe: `posted_at` is an ISO string, a legacy `posted` is epoch SECONDS;
+// anything that does not parse yields undefined.
+function toEpochMs(j) {
+  if (typeof j.posted_at === 'string') {
+    const ms = Date.parse(j.posted_at);
+    if (!Number.isNaN(ms)) return ms;
+  }
+  return Number.isFinite(j.posted) ? j.posted * 1000 : undefined;
 }
 
 /**
@@ -76,14 +85,15 @@ function toEpochMs(seconds) {
  *
  * Field mapping → the normalized Job shape:
  *   - title:    `title`, trimmed (postings without one are dropped).
- *   - url:      built as `https://4dayweek.io/job/<slug>` — the feed has no URL
- *               field. The slug must match a safe token (no slashes/spaces) or
- *               the posting is dropped; the URL is the dedup key and display-only.
- *   - company:  `company_name` (else `company.name`), falling back to the portal
+ *   - url:      built as `https://4dayweek.io/job/<slug>`. The slug must match
+ *               a safe token (no slashes/spaces) or the posting is dropped; the
+ *               URL is the dedup key and display-only.
+ *   - company:  `company.name` (else `company_name`), falling back to the portal
  *               entry name, then "4 Day Week".
  *   - location: first `locations[]` as "city, country"; "Remote" is appended when
  *               the job's (or location's) work_arrangement is "remote".
- *   - postedAt: `posted` (epoch SECONDS) → epoch ms (omitted when absent).
+ *   - postedAt: `posted_at` (ISO 8601) → epoch ms; a legacy `posted` (epoch
+ *               SECONDS) is still read. Omitted when neither parses.
  *
  * Expired postings (`is_expired === true`) are dropped.
  *
@@ -103,10 +113,10 @@ export function normalize4dwJob(j, fallbackCompany) {
   const url = `${JOB_BASE}/${encodeURIComponent(slug)}`;
 
   const company =
-    typeof j.company_name === 'string' && j.company_name.trim()
-      ? j.company_name.trim()
-      : j.company && typeof j.company === 'object' && typeof j.company.name === 'string' && j.company.name.trim()
-        ? j.company.name.trim()
+    j.company && typeof j.company === 'object' && typeof j.company.name === 'string' && j.company.name.trim()
+      ? j.company.name.trim()
+      : typeof j.company_name === 'string' && j.company_name.trim()
+        ? j.company_name.trim()
         : typeof fallbackCompany === 'string' && fallbackCompany.trim()
           ? fallbackCompany.trim()
           : '4 Day Week';
@@ -120,7 +130,7 @@ export function normalize4dwJob(j, fallbackCompany) {
 
   /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number }} */
   const job = { title, url, company, location };
-  const postedAt = toEpochMs(j.posted);
+  const postedAt = toEpochMs(j);
   if (postedAt !== undefined) job.postedAt = postedAt;
   return job;
 }
@@ -141,17 +151,17 @@ export default {
       const url = `${FEED_BASE}?page=${page}`;
       // redirect:'error' prevents SSRF via server-side redirects
       const json = await ctx.fetchJson(url, { redirect: 'error' });
-      if (!json || !Array.isArray(json.jobs)) {
+      if (!json || !Array.isArray(json.data)) {
         throw new Error(
-          `4dayweek: unexpected API response on page ${page} — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
+          `4dayweek: unexpected API response on page ${page} — expected { data: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
-      for (const j of json.jobs) {
+      for (const j of json.data) {
         const normalized = normalize4dwJob(j, fallbackCompany);
         if (normalized) out.push(normalized);
       }
       if (json.has_more === false) break; // last page per the API flag
-      if (json.jobs.length < PER_PAGE) break; // short page → last page
+      if (json.data.length < PER_PAGE) break; // short page → last page
     }
     return out;
   },

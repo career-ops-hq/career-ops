@@ -118,7 +118,9 @@ test('a TTL-released finished row is queued again under an alias URL', async () 
     const lines = checkboxLines(readFileSync(pipeline, 'utf8'));
     assert.equal(lines.length, 4, lines.join('\n'));
     assert.equal(lines.filter((line) => line.includes('careers.example')).length, 1, lines.join('\n'));
-    assert.equal(lines.filter((line) => line.includes('posting/9?utm_source=li')).length, 1, lines.join('\n'));
+    // The queued copy is written without its utm_source, so it reads like the finished row.
+    assert.equal(lines.filter((line) => line.startsWith(`- [ ] ${PROCESSED} |`)).length, 2, lines.join('\n'));
+    assert.equal(lines.some((line) => line.includes('utm_source')), false, lines.join('\n'));
     assert.equal(lines.filter((line) => line.startsWith('- [x]')).length, 1, lines.join('\n'));
   } finally {
     rmSync(root, { recursive: true, force: true });

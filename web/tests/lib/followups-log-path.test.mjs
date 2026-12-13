@@ -22,6 +22,10 @@ for (const mode of ["absolute", "relative"]) {
     mkdirSync(join(dataRoot, "data"));
     writeFileSync(defaultLog, original);
     writeFileSync(selectedLog, header + "| 1 | 3 | 2026-11-20 | Selected fixture | | Other | | |\n");
+    // The route takes the follow-ups lock from the code root and refuses to
+    // write without it. This test is about which file is written, so the
+    // stand-in checkout's seeder runs the write directly.
+    writeFileSync(join(codeRoot, "followup-seed.mjs"), "export async function withFollowupsLock(_path, fn) { return await fn(); }\n");
 
     const env = {
       CAREER_OPS_CODE_ROOT: codeRoot,
