@@ -231,6 +231,23 @@ test('lookupSponsor: a filler word the register name lacks is a different organi
   assert.equal(sage.organisations[0].name, 'The Sage Group plc');
 });
 
+test('lookupSponsor: bracketed filler words count, and a ruled-out row stays a candidate', () => {
+  const own = buildRegisterIndex(parseRegister([
+    'Organisation Name,Town/City,County,Type & Rating,Route',
+    'Acme (Consulting) Limited,London,,Worker (A rating),Skilled Worker',
+    'Borel GB Limited,Leeds,,Worker (A rating),Skilled Worker',
+  ].join('\n')).organisations);
+  const acme = lookupSponsor(own, 'Acme Consulting');
+  assert.equal(acme.verdict, 'licensed', 'the register name keeps "consulting" in brackets');
+  assert.equal(acme.organisations[0].name, 'Acme (Consulting) Limited');
+  // Jurisdiction-equal but missing "consulting": not a match, and the two
+  // names contain neither the other, so only this rule keeps it in view.
+  const borel = lookupSponsor(own, 'Borel UK Consulting');
+  assert.equal(borel.verdict, 'ambiguous');
+  assert.deepEqual(borel.candidates.map((c) => [c.name, c.relation]),
+    [['Borel GB Limited', 'register-name-lacks-a-filler-word']]);
+});
+
 test('lookupSponsor jurisdiction tier: "UK" cannot discriminate inside a UK register', () => {
   const r = lookupSponsor(index, 'Zephyr Analytics');
   assert.equal(r.verdict, 'licensed');
