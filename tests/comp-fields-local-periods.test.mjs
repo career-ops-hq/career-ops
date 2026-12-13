@@ -69,6 +69,16 @@ test('a pay unit followed by another word is still the pay period', () => {
   assert.deepEqual(range('800 € pro Tag pro Person'), [208000, 208000, 'EUR', 'year']);
 });
 
+test('the period written first wins over a later payment schedule', () => {
+  // "wöchentlich ausgezahlt" says when the pay arrives, not what the figure is per.
+  const hourly = parseCompText('€80 - €100 pro Stunde, wöchentlich ausgezahlt');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period], [80, 100, 'hour']);
+  const porHora = parseCompText('R$ 50 por hora, pago semanalmente');
+  assert.deepEqual([porHora.min, porHora.max, porHora.period], [50, 50, 'hour']);
+  assert.deepEqual(range('€4.000 pro Monat, wöchentlich ausgezahlt'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('R$ 800 por semana'), [41600, 41600, 'BRL', 'year']);
+});
+
 test('"a week" or "a day" right after the figure is still the pay period', () => {
   assert.deepEqual(range('$1,000 a week'), [52000, 52000, 'USD', 'year']);
   assert.deepEqual(range('$1,000 - $1,200 a week'), [52000, 62400, 'USD', 'year']);
