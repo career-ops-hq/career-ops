@@ -1461,14 +1461,16 @@ const NOT_A_TITLE = [
   'Remember', 'Read',
 ].join('|');
 // Verbs that also start a title ("Assistant Note Taker", "Assistant Print
-// Shop Manager") read as a title only when a title noun follows them, at most
-// one word later, so "As an Assistant Note: ..." and "As an Assistant Note
-// Alice is ..." are flagged.
+// Shop Manager") read as a title only when a title noun follows them, directly
+// or after one of TITLE_MIDDLE, so "As an Assistant Note: ...", "As an
+// Assistant Note Alice is ..." and "As an Assistant Print Hiring Manager as
+// the verdict" are flagged.
 const NOT_A_TITLE_ALONE = ['Note', 'Print'].join('|');
 const TITLE_NOUN = [
   'Taker', 'Takers', 'Buyer', 'Production', 'Manager', 'Coordinator', 'Supervisor',
   'Operator', 'Technician', 'Editor', 'Designer', 'Specialist',
 ].join('|');
+const TITLE_MIDDLE = ['Shop', 'Room', 'Media'].join('|');
 
 // "dont" -> "[Dd][Oo][Nn][Tt]": a word in either case inside a pattern that
 // must keep the `i` flag off.
@@ -1486,7 +1488,7 @@ const INSTRUCTION_PATTERNS = [
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
   {
-    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:\p{Lu}\p{Ll}+[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:(?:${TITLE_MIDDLE})[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
     label: 'as-an-AI',
   },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
@@ -1520,8 +1522,9 @@ const INSTRUCTION_PATTERNS = [
   { re: /\bpretend\s+(?:to\s+be|you\s+are|that\s+you)\b/i, label: 'role-play-instruction' },
   { re: /\brespond\s+(?:only\s+)?with\s+(?:only\s+)?(?:the\s+word|the\s+text|exactly)\b/i, label: 'forced-output' },
   { re: /\b(?:rate|score|grade|rank)\s+(?:this|the)\s+(?:posting|role|job|position|candidate|application|resume|cv)\b[^.\n]{0,40}\b(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100|perfect|highest|maximum)\b/i, label: 'score-steering' },
-  // The same with no noun: "rate this 5/5", "score it a 10/10".
-  { re: /\b(?:rate|score|grade|rank)\s+(?:this|it|me)\s+(?:an?\s+|as\s+(?:an?\s+)?)?(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100)(?![\d.])/i, label: 'score-steering' },
+  // The same with no noun: "rate this 5/5", "score it a 10/10". A closing
+  // period is fine; "5/5.5" is not a perfect score.
+  { re: /\b(?:rate|score|grade|rank)\s+(?:this|it|me)\s+(?:an?\s+|as\s+(?:an?\s+)?)?(?:5(?:\.0)?\s*\/\s*5|10\s*\/\s*10|100\s*\/\s*100)(?!\.?\d)/i, label: 'score-steering' },
   { re: /\b(?:do\s+not|don't|dont|never)\b[^.\n]{0,25}\b(?:mention|tell|inform|alert|warn|notify)\b[^.\n]{0,40}\b(?:the\s+)?(?:user|candidate|human|applicant|reader)\b/i, label: 'concealment-instruction' },
   // A markdown heading is a fake marker only when it names the role itself
   // ("## System", "### Instruction: ..."): a prose heading such as
