@@ -608,6 +608,18 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
 }
 
 {
+  // Finding: a titled API result prepends the title block, so the Location line sits in the second block.
+  const { fromKnownApi, structuredLocationLines } = await import(pathToFileURL(join(ROOT, 'batch/jd-rescue.mjs')).href);
+  const titled = await fromKnownApi('https://jobs.smartrecruiters.com/acme/1-x', async () => ({ title: 'Lab Scientist', text: 'Location: 251 E. Huron, Chicago, IL\n\nBody text.', ats: 'smartrecruiters' }));
+  const lines = structuredLocationLines([titled]);
+  if (lines.length === 1 && lines[0] === 'Location: 251 E. Huron, Chicago, IL') pass('structuredLocationLines reads the Location line of a titled API result');
+  else fail(`titled API location => ${JSON.stringify(lines)}`);
+  const proseTitled = await fromKnownApi('https://jobs.smartrecruiters.com/acme/1-x', async () => ({ title: 'Lab Scientist', text: 'Intro\n\nLocation: London training centre', ats: 'smartrecruiters' }));
+  if (structuredLocationLines([proseTitled]).length === 0) pass('structuredLocationLines still ignores a body Location line of a titled API result');
+  else fail('body Location line of a titled API result taken as location');
+}
+
+{
   // Finding: an API city that the page already shows must not hide the JSON-LD street address.
   const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-alt-'));
   try {

@@ -86,7 +86,7 @@ export async function fromKnownApi(url, fetchJd) {
     // JSON-LD description with a partial one, so it is a miss.
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
-    return { text, method: `ats-api:${result.ats}` };
+    return { text, locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
@@ -158,14 +158,16 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
  * `Location: x` or JSON-LD's `**Location:** x`), as `Location: x`, in source order. Only the
  * header (the text before the first blank line) counts: a `Location:` line in the description
  * body is prose, not the posting's location.
- * @param {Array<{ text?: string } | null | undefined>} candidates
+ * @param {Array<{ text?: string, locationSource?: string } | null | undefined>} candidates
  * @returns {string[]}
  */
 export function structuredLocationLines(candidates) {
   const lines = [];
   for (const c of candidates) {
-    if (typeof c?.text !== 'string') continue;
-    const header = c.text.split(/\r?\n[ \t]*\r?\n/, 1)[0];
+    // A titled API result prepends the title block to its text; its own header is the untitled text.
+    const source = typeof c?.locationSource === 'string' ? c.locationSource : c?.text;
+    if (typeof source !== 'string') continue;
+    const header = source.split(/\r?\n[ \t]*\r?\n/, 1)[0];
     const m = /^(?:\*\*Location:\*\*|Location:)[ \t]*(\S.*)$/m.exec(header);
     const line = m ? `Location: ${m[1].trim()}` : null;
     if (line && !lines.includes(line)) lines.push(line);
