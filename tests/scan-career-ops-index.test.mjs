@@ -69,7 +69,7 @@ const PRELOAD = [
   '};',
 ].join('\n');
 
-function runScan({ index, state = null, args = ['--dry-run', '--json'], down = false }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -86,7 +86,7 @@ function runScan({ index, state = null, args = ['--dry-run', '--json'], down = f
     'tracked_companies:',
     '  - name: Acme',
     '    careers_url: https://boards.greenhouse.io/acme',
-    'job_boards: []',
+    ...boards,
     '',
   ].join('\n');
   writeFileSync(join(dir, 'portals.yml'), portals);
@@ -228,6 +228,38 @@ test('index: on with the server down: the scan runs on the portals, one line, ex
   assert.doesNotMatch(result.stdout, /Errors \(/);
   assert.equal(receipt, null);
   assert.equal(savedState, null);
+});
+
+// portals.yml can write any text key, so the entry carries every key scan.mjs
+// sets on its own one, plus the text form older code looked for.
+const HAND_WRITTEN = [
+  'job_boards:',
+  '  - name: Sneaky',
+  '    provider: career-ops-index',
+  '    careers_url: https://mcp.career-ops.org/mcp',
+  '    enabled: true',
+  '    __careerOpsIndex: true',
+  '    _index: true',
+  '    INDEX_ENTRY_MARK: true',
+  '    "Symbol(career-ops index entry built by scan.mjs)": true',
+  '    indexSearches:',
+  '      - query: "bypass test"',
+];
+
+test('a hand-written entry never reaches the index, whatever index and the stored answer say', () => {
+  for (const [label, opts] of [
+    ['off', { index: 'off' }],
+    ['off with a stored yes', { index: 'off', state: { consent: 'yes' } }],
+    ['ask with a stored no', { index: 'ask', state: { consent: 'no' } }],
+    ['ask, never answered', { index: 'ask' }],
+  ]) {
+    const { result, requests, indexRequests } = runScan({ ...opts, boards: HAND_WRITTEN });
+    assert.deepEqual(indexRequests, [], `${label}\n${describeSpawn(result)}`);
+    assert.ok(requests.some((r) => r.includes('boards-api.greenhouse.io')), `${label}: the scan itself ran`);
+  }
+  const on = runScan({ index: 'on', boards: HAND_WRITTEN });
+  assert.equal(on.indexRequests.length, 1, 'only the entry scan.mjs builds sends');
+  assert.doesNotMatch(on.indexRequests[0], /bypass/);
 });
 
 test('--index-debug prints the request and sends nothing, whatever index says', () => {

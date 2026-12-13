@@ -11,13 +11,13 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import provider, {
-  INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
-  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, indexStartDelayMs,
+  INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_ENTRY_MARK, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
+  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexStartDelayMs,
   parseSearchResponse,
 } from '../../providers/career-ops-index.mjs';
 import {
   INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_JOB_BOARD_COUNT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
-  askIndexConsent, buildIndexSearches, indexAnswerLine, parseConsentFlag,
+  askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
 } from '../../lib/career-ops-index.mjs';
@@ -67,7 +67,7 @@ function stubCtx(respond) {
 }
 
 const entry = (searches = [{ query: 'engineer*', first_seen_since: SINCE, limit: 50 }]) => ({
-  name: 'career-ops index', __careerOpsIndex: true, indexSearches: searches,
+  name: 'career-ops index', [INDEX_ENTRY_MARK]: true, indexSearches: searches,
 });
 
 const httpError = (status, retryAfter = null) => Object.assign(new Error(`HTTP ${status}`), { status, retryAfter });
@@ -521,6 +521,24 @@ test('settleIndexUse with Enter (the prompt default) is a yes', async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('canAskOnTerminal: stdin, stdout and stderr all on a terminal, no --json, no CI', () => {
+  const tty = { isTTY: true };
+  const all = { stdin: tty, stdout: tty, stderr: tty, env: {} };
+  assert.equal(canAskOnTerminal(all), true);
+  // The question goes to stderr: sent to a file, nobody reads it.
+  assert.equal(canAskOnTerminal({ ...all, stderr: {} }), false);
+  assert.equal(canAskOnTerminal({ ...all, stdout: {} }), false);
+  assert.equal(canAskOnTerminal({ ...all, stdin: {} }), false);
+  assert.equal(canAskOnTerminal({ ...all, json: true }), false);
+  assert.equal(canAskOnTerminal({ ...all, env: { CI: 'true' } }), false);
+});
+
+test('describeIndexFailure never passes control characters on to the terminal', () => {
+  const line = describeIndexFailure(new Error('career-ops index: bad\u001b[2J\u0007 news\r\nover\u009b1m here'));
+  assert.equal(line, 'bad [2J news over 1m here');
+  assert.equal(describeIndexFailure(new Error('\u001b\u0007')), 'unknown error');
 });
 
 test('settleIndexUse without a terminal neither asks, sends nor stores', async () => {

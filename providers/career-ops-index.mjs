@@ -23,6 +23,12 @@ import { employmentTypeField } from './_employment-type.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 
 export const INDEX_PROVIDER_ID = 'career-ops-index';
+/**
+ * Marks the one entry scan.mjs builds after the switch and the consent said
+ * yes. A Symbol, because portals.yml can write any text key but never this
+ * one: a hand-written entry cannot pass for it.
+ */
+export const INDEX_ENTRY_MARK = Symbol('career-ops index entry built by scan.mjs');
 export const INDEX_HOST = 'mcp.career-ops.org';
 export const INDEX_ENDPOINT = `https://${INDEX_HOST}/mcp`;
 export const INDEX_STATUS_URL = `https://${INDEX_HOST}/status`;
@@ -113,6 +119,8 @@ export function buildIndexRequest(args, id = 1) {
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const CONTROL = /[\u0000-\u001f\u007f]/;
+/** C0, DEL and C1 controls, for text that is printed. */
+const CONTROL_ALL = /[\u0000-\u001f\u007f-\u009f]+/g;
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
 /** An ISO instant string, or null. */
@@ -232,6 +240,12 @@ export function cardToJob(card) {
  * @param {any} err
  */
 export function describeIndexFailure(err) {
+  // The text can come from the server and is printed on a terminal.
+  return indexFailureText(err).replace(CONTROL_ALL, ' ').replace(/ {2,}/g, ' ').trim() || 'unknown error';
+}
+
+/** @param {any} err */
+function indexFailureText(err) {
   if (err?.indexReason) return err.indexReason;
   if (typeof err?.status === 'number') return `HTTP ${err.status}`;
   if (err?.timedOut === true || err?.name === 'AbortError' || /abort|timed? ?out/i.test(String(err?.message))) return 'timed out';
@@ -296,7 +310,7 @@ export default {
   detect() { return null; },
   async fetch(entry, ctx) {
     const searches = entry?.indexSearches;
-    if (entry?.__careerOpsIndex !== true || !Array.isArray(searches)) {
+    if (entry?.[INDEX_ENTRY_MARK] !== true || !Array.isArray(searches)) {
       throw new Error('career-ops index is not a job_boards entry: turn it on with `index: on` in portals.yml');
     }
     const ctxMaxPages = Number(ctx?.maxPages);

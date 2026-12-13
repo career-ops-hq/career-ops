@@ -97,10 +97,10 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
 } from './lib/career-ops-index.mjs';
-import { INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
+import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_ROOT = getCareerOpsRoot();
@@ -5540,7 +5540,7 @@ async function main() {
     }
     return;
   }
-  const indexInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !jsonMode && !process.env.CI;
+  const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
   const indexPlan = buildIndexSearches(config, { firstSeenSince: resolveFirstSeenSince(indexState.lastBuiltAt) });
   if (args.includes('--index-debug')) {
@@ -5733,7 +5733,7 @@ async function main() {
   if (filterCompanyRaw == null && indexDecision.use && providers.has(INDEX_PROVIDER_ID)) {
     indexTarget = {
       name: INDEX_TARGET_NAME,
-      __careerOpsIndex: true,
+      [INDEX_ENTRY_MARK]: true,
       indexSearches: indexPlan.searches,
       // Counted from now, so the spread of a scheduled scan runs while the
       // user's own portals are read; 0 (no wait) for any other scan.
