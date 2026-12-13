@@ -201,6 +201,23 @@ test("inbox POST exact guards preserve internal tabs on hand-edited items", asyn
     assert.equal(resolveOk.status, 200);
     assert.equal((await resolveOk.json()).items[0].done, true);
 
+    const reopenSubOk = await postJson({
+      action: "toggle",
+      id: 1,
+      done: false,
+      expect: "compare\tAcme",
+    });
+    assert.equal(reopenSubOk.status, 200);
+    assert.equal((await reopenSubOk.json()).items[0].done, false);
+
+    const resolveSubOk = await postJson({
+      action: "resolve",
+      id: 1,
+      expect: "compare\tAcme",
+      result: "done",
+    });
+    assert.equal(resolveSubOk.status, 200);
+
     const reopenOk = await postJson({
       action: "toggle",
       id: 1,

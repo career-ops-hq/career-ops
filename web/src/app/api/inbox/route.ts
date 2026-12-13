@@ -108,10 +108,9 @@ export async function POST(req: Request) {
     const { action, request, id, done, result, expect, expectExact, expectTimestamp } = body;
     const root = careerOpsRoot();
     const inboxPath = getInboxPath(root);
-    const expectText = typeof expect === "string" ? expect.replace(/[\r\n\t]+/g, " ").trim() : "";
+    const expectText = typeof expect === "string" ? expect.trim() : "";
     const exactText = typeof expectExact === "string" ? expectExact.trim() : "";
-    const deleteExpectExact = action === "delete" && typeof expect === "string" ? expect.trim() : "";
-    const exactGuard = exactText || deleteExpectExact;
+    const exactGuard = exactText || (action === "delete" ? expectText : "");
     const hasExactArg =
       (typeof expectExact === "string" && expectExact.length > 0) ||
       (action === "delete" && typeof expect === "string" && expect.length > 0);
