@@ -14,6 +14,7 @@ These files contain your personal data, customizations, and work product. Update
 | `cv.md` | Your CV in markdown. An entry whose first non-blank line under its heading is `<!-- visibility: hidden -->` never reaches a generated CV; `<!-- visibility: ask -->` only with your OK per application (`verify-cv-facts.mjs --allow-ask=<id>`, the heading as a slug). The same marker works in `article-digest.md`. Renaming a heading changes its id, so an approval for the old id stops the check with an error |
 | `config/profile.yml` | Your identity, targets, comp range |
 | `config/cv-facts.json` | Your CV fact-check allowlist and forbidden phrases |
+| `config/privacy.yml` | Your privacy-guard values: the email, phone, address and other personal details the guard blocks from outbound LLM requests (gitignored; copy `config/privacy.example.yml` here and edit, see `docs/PRIVACY.md`). `CAREER_OPS_PRIVACY` points the guard at another path |
 | `config/benchmarks.yml` | Your market calibration benchmark overrides (optional; copy `templates/benchmarks.yml` here and edit — read by `funnel-velocity.mjs`) |
 | `config/local-paths.txt` | Files *this clone* owns that upstream does not ship — one repo-relative path per line (optional; copy `config/local-paths.example.txt` here and edit). See [Fork-local paths](#fork-local-paths) below |
 | `config/system-overlay.txt` | System files this install edits and wants three-way merged with upstream on every update — one repo-relative file per line (optional). See [System file overlays](#system-file-overlays) below |
