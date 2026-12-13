@@ -859,8 +859,10 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * (#9101). A duplicate or malformed # gets an id past the highest number in the
  * file, and that id changes whenever the highest number does.
  *
- * 1. Same # cell, company and role: the same row. Rows that share all three
- *    pair in file order.
+ * 1. Same number, company and role: the same row. The number is the parsed
+ *    one, so `01` and `1` are equal, and `export --out` rewriting `01` as `1`
+ *    cannot make it look like a later `1` row. A malformed # cell compares as
+ *    written. Rows that share all three pair in file order.
  * 2. Otherwise a row whose number no other row carries pairs with the previous
  *    row of that id, if no other row carried that number there either (the
  *    ledger names a row by its number, so a corrected company or role keeps its
@@ -880,7 +882,7 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * @returns {Map<number, number>} This sync's id → the previous id of that row.
  */
 function pairPreviousRows(previous, apps) {
-  const identity = (numCell, company, role) => JSON.stringify([numCell, company, role]);
+  const identity = (numCell, company, role) => JSON.stringify([parseApplicationId(numCell) ?? numCell, company, role]);
   const byIdentity = new Map();
   for (const p of previous) {
     if (p.num_cell === null) continue;

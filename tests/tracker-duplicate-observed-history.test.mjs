@@ -141,6 +141,27 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  test('export --out over #01 and #1 for one company and role keeps each row\'s history apart', () => {
+    // Export writes them as 1 and 2, so the first row's new cell is the second
+    // row's old one. Compared as written, the histories crossed.
+    const padded = '| 01 | 2026-09-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | — | first |';
+    const plain = '| 1 | 2026-09-05 | Acme | Backend Engineer | 4.2/5 | Applied | ❌ | — | second |';
+    const sb = sandbox([padded, plain]);
+    try {
+      sync(sb);
+      edit(sb, padded, padded.replace('| Evaluated |', '| Discarded |'));
+      edit(sb, plain, plain.replace('| Applied |', '| Interview |'));
+      sync(sb);
+      run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
+      assert.match(readFileSync(sb.tracker, 'utf-8'), /\| 2 \| 2026-09-05 \| Acme \|/);
+      sync(sb);
+      assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+      assert.deepEqual(history(sb, 2), { company: 'Acme', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   test('a row whose events cannot be matched loses them rather than passing them on', () => {
     // Beta leaves and Delta arrives with Beta's old id in one edit.
     const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
