@@ -39,6 +39,11 @@
         },
         {
           "type": "json",
+          "path": ".claude-plugin/marketplace.json",
+          "jsonpath": "$.plugins[0].source.ref"
+        },
+        {
+          "type": "json",
           "path": ".github/plugin/plugin.json",
           "jsonpath": "$.version"
         },
