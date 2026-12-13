@@ -831,10 +831,12 @@ export function classifyReply(cand) {
   // not recognize ("we can't wait to send you an offer letter", "we will not,
   // at this stage, be sending an offer letter") could go either way. It goes to
   // review rather than proposing Offer or Rejected on a guess.
-  const offerSentences = [subject, ...body.split(/[.!?;\n]+/)]
+  // Sentences end at punctuation or a blank line; a single line break is a
+  // wrapped line inside one sentence.
+  const offerSentences = [subject, ...body.split(/[.!?;]+|\n\s*\n/)]
     .map(sentence => sentence.toLowerCase())
     .filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
-  if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|n't\b/.test(sentence))) {
+  if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\b)|n't\b/.test(sentence))) {
     return {
       type: 'Unknown',
       evidence: Array.from(new Set([...evidence, 'negated offer wording'])),
