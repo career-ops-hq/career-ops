@@ -370,6 +370,10 @@ try {
       ['a visible notice under a display: contents, visibility: hidden wrapper', `<x-veil shadow="<div style=&quot;display:contents;visibility:hidden&quot;>${SHOWN}</div>"></x-veil>`, 'expired'],
       ['a notice that inherits from a display: contents, visibility: hidden wrapper', `<x-veil shadow="<div style=&quot;display:contents;visibility:hidden&quot;>${HIDDEN}</div>"></x-veil>`, 'active'],
       ['a display: none notice in a display: contents wrapper', `<x-veil shadow="<div style=&quot;display:contents&quot;><p style=&quot;display:none&quot;>This job has expired</p></div>"></x-veil>`, 'active'],
+      ['a conditional sentence split by an inline element', '<x-veil shadow="Applications will be accepted until <span>the position</span> has been filled"></x-veil>', 'active'],
+      ['a conditional sentence split inside a display: contents wrapper', `<x-veil shadow="<div style=&quot;display:contents&quot;>Applications will be accepted until <span>the position</span> has been filled</div>"></x-veil>`, 'active'],
+      ['a closed display: contents <details> holding bare text', `<x-veil shadow="<details style=&quot;display:contents&quot;><summary>More</summary>This job has expired</details>"></x-veil>`, 'active'],
+      ['bare text in the summary of a closed display: contents <details>', `<x-veil shadow="<details style=&quot;display:contents&quot;><summary>This job has expired</summary>More</details>"></x-veil>`, 'expired'],
       ['a notice that inherits visibility: hidden', `<x-veil style="display:block;visibility:hidden" shadow="${HIDDEN}"></x-veil>`, 'active'],
       ['bare text under a visibility: hidden host', '<x-veil style="display:block;visibility:hidden" shadow="This job has expired"></x-veil>', 'active'],
     ]) {

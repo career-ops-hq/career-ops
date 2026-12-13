@@ -632,22 +632,30 @@ export const readVisibleText = () => {
   // with a box; a display: contents one has none, so its children are read
   // the same way in its place, and a descendant that turns visibility back on
   // under a hidden wrapper is still read. A slot with nodes assigned shows
-  // them, not its fallback, and they are read where they live.
+  // them, not its fallback, and they are read where they live. Bare text in
+  // a closed <details> is hidden like its elements. The pieces are joined as
+  // the page lays them out: an inline element continues the sentence, so
+  // "accepted until <span>the position</span> has been filled" stays one
+  // conditional sentence, and only a block starts a new line.
+  const closedDetails = (node) => node.localName === 'details' && !node.open;
   const readChildren = (parent, styled) => {
+    let text = '';
     for (const child of parent.childNodes) {
       if (child.nodeType === Node.TEXT_NODE) {
-        if (child.textContent.trim() && !invisible(styled)) parts.push(child.textContent);
+        if (!invisible(styled) && !closedDetails(parent)) text += child.textContent;
         continue;
       }
       if (child.nodeType !== Node.ELEMENT_NODE) continue;
       if (/^(?:style|script|template|link)$/i.test(child.localName) || !laidOut(child)) continue;
-      if (window.getComputedStyle(child).display === 'contents') {
-        if (!(child.localName === 'slot' && child.assignedNodes().length)) readChildren(child, child);
+      const display = window.getComputedStyle(child).display;
+      if (display === 'contents') {
+        if (!(child.localName === 'slot' && child.assignedNodes().length)) text += readChildren(child, child);
         continue;
       }
-      const text = child.innerText;
-      if (text && text.trim()) parts.push(text);
+      const inner = child.innerText;
+      if (inner && inner.trim()) text += display.startsWith('inline') ? inner : `\n${inner}\n`;
     }
+    return text;
   };
   const roots = [document];
   for (let i = 0; i < roots.length; i += 1) {
@@ -659,7 +667,8 @@ export const readVisibleText = () => {
     // rendering its contents, its shadow root included.
     const host = roots[i].host;
     if (i === 0 || !laidOut(host) || window.getComputedStyle(host).contentVisibility === 'hidden') continue;
-    readChildren(roots[i], host);
+    const text = readChildren(roots[i], host);
+    if (text.trim()) parts.push(text);
   }
   return parts.join('\n');
 };
