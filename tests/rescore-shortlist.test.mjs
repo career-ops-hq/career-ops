@@ -306,3 +306,12 @@ test('compVerdict: structured ATS pay with no advertised_comp text is still post
   assert.equal(compVerdict({ ...ats, comp_source: 'none', comp_mid: null, comp_high: null }, PROFILE).label, 'pay not posted');
 });
 
+test('shortlist --top rejects a fractional limit', () => {
+  withDataRoot((dataRoot) => {
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    const r = run(dataRoot, 'shortlist.mjs', ['--json', '--top', '0.5']);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /--top/);
+    assert.equal(run(dataRoot, 'shortlist.mjs', ['--json', '--top', '1']).status, 0);
+  });
+});

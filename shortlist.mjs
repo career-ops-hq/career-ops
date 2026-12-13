@@ -178,7 +178,7 @@ function main() {
   let topN = null;
   if (topRaw !== undefined) {
     topN = Number(topRaw);
-    if (!Number.isFinite(topN) || topN <= 0) fail(`--top value "${topRaw}" is not a valid positive number`);
+    if (!Number.isInteger(topN) || topN <= 0) fail(`--top value "${topRaw}" is not a positive whole number`);
   }
 
   const result = buildShortlist({ minFit, topN, includeSkipped: hasFlag(args, '--include-skipped') });
