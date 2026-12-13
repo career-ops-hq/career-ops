@@ -1461,9 +1461,13 @@ const NOT_A_TITLE = [
   'Remember', 'Read',
 ].join('|');
 // Verbs that also start a title ("Assistant Note Taker", "Assistant Print
-// Buyer") open an instruction only when no capitalized word follows them:
-// "As an Assistant Note: ..." is flagged.
+// Buyer") read as a title only when a title noun follows them, so "As an
+// Assistant Note: ..." and "As an Assistant Note Alice is ..." are flagged.
 const NOT_A_TITLE_ALONE = ['Note', 'Print'].join('|');
+const TITLE_NOUN = [
+  'Taker', 'Takers', 'Buyer', 'Production', 'Manager', 'Coordinator', 'Supervisor',
+  'Operator', 'Technician', 'Editor', 'Designer', 'Specialist',
+].join('|');
 
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
@@ -1477,7 +1481,7 @@ const INSTRUCTION_PATTERNS = [
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
   {
-    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+\p{Lu}\p{Ll}))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
     label: 'as-an-AI',
   },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },
