@@ -30,7 +30,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.2.2",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "26.6.11",
     "@types/react": "^19.2.14",
