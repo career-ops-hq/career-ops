@@ -1254,9 +1254,17 @@ function isOpenLowerBound(before, after, hi) {
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
 const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|compensation|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
-const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*\d[\d.,]*(?:\s*(?:-|–|to)\s*\d[\d.,]*)?\s*(?:lpa|lakhs?|crores?|cr|k|m|l)?`;
-const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$`, 'iu');
-const REVISION_FROM_RE = /^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?[$₹€£¥]?\s*$/i;
+// A dollar sign can carry the country letters glued to it ("US$90,000"), the
+// same spellings DOLLAR_PREFIX_RE reads elsewhere, so a revision written that
+// way is a revision and not a funding round.
+const REVISION_DOLLAR = String.raw`(?:(?:A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$|[$₹€£¥])`;
+// The country letters may also sit right before the figure the revision test
+// stops at, because the "$" itself belongs to the figure being classified:
+// "raised to US$90,000" leaves " to US" between "raised" and the "$".
+const REVISION_CURRENCY_TAIL = String.raw`(?:(?:A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$?|[$₹€£¥])?`;
+const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?${REVISION_DOLLAR}?\s*\d[\d.,]*(?:\s*(?:-|–|to)\s*\d[\d.,]*)?\s*(?:lpa|lakhs?|crores?|cr|k|m|l)?`;
+const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?${REVISION_CURRENCY_TAIL}\s*$`, 'iu');
+const REVISION_FROM_RE = new RegExp(String.raw`^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?${REVISION_CURRENCY_TAIL}\s*$`, 'i');
 const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
 // A clause that raises pay has no subject of its own. Aspect and voice words
 // ("was", "has been") and adverbs ("sharply", "hereby", "now") may stand
@@ -1391,7 +1399,13 @@ const ANNUAL_MARKER_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s*a\.?|per\s+year|annual
 
 function isBareMagnitude(match, text) {
   if (INDIAN_CURRENCY_PREFIX_RE.test(match[0])) return false;
-  const after = text.slice(match.index + match[0].length, match.index + match[0].length + 24);
+  // "LPA" already says per annum, so a figure written with it is pay whatever
+  // word follows on the same line ("12 LPA role", "12 LPA backend engineer").
+  if (/^lpa$/i.test(String(match.loUnit ?? ''))) return false;
+  // A quantity noun has to follow the unit in the same clause: the lookahead
+  // stops at the end of the line, so "CTC: 12 LPA" with "Role: Backend
+  // Engineer" on the next line keeps its salary.
+  const after = text.slice(match.index + match[0].length, match.index + match[0].length + 24).split(/\r?\n/, 1)[0];
   if (ANNUAL_MARKER_AFTER_RE.test(after)) return false;
   return QUANTITY_NOUN_RE.test(after);
 }
