@@ -1753,6 +1753,12 @@ process_offer() {
             jd_thin_retryable=1
             jd_thin_note="browser-extract failed ($be_code) — retryable"
             ;;
+          sign_in_required)
+            # Terminal: a sign-in wall (LinkedIn's, logged out) came back in
+            # place of the posting, and the LinkedIn JD loading guard (#4121)
+            # allows one browser attempt per posting.
+            jd_thin_note="browser-extract: a sign-in wall was served instead of the posting — paste the JD text or use the employer's posting URL"
+            ;;
         esac
       fi
       rm -f "$be_out" "$be_err"
