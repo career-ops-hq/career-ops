@@ -19,7 +19,7 @@ import {
   fetchJdText,
 } from '../jd-years.mjs';
 import { formatPipelineOffer, loadCandidateYears } from '../scan.mjs';
-import { extractLabels } from '../sync-batch-input.mjs';
+import { entryLabels, parsePipelineEntry } from '../lib/pipeline-md.mjs';
 
 const ok = async (name, fn) => {
   try { await fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); }
@@ -536,7 +536,7 @@ await ok('a hostile label cannot add a column or a checkbox', () => {
 
 await ok('pipeline readers treat `yrs:` as a label, not a location', async () => {
   const line = '- [ ] https://x/3 | Acme | Analyst | yrs: 3-5 | note: keep';
-  assert.deepStrictEqual(extractLabels(line.slice(6)), { yrs: '3-5', note: 'keep' });
+  assert.deepStrictEqual(entryLabels(parsePipelineEntry(line)), { yrs: '3-5', note: 'keep' });
   // web/ is optional in a checkout (#3269), so its reader is loaded only when present.
   const webReader = join(ROOT, 'web', 'src', 'lib', 'pipeline-table.mjs');
   if (!existsSync(join(ROOT, 'web', 'src'))) {

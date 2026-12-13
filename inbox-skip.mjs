@@ -24,12 +24,12 @@
  * web inbox and the dashboard's Inbox read.
  */
 
-import { join, resolve } from 'path';
+import { resolve } from 'path';
 import { applyInboxSkip, jobUrlFromRest, postingUrl, setInboxSkip as setInboxSkipWithLock } from './lib/inbox-skip.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 
 export { applyInboxSkip, jobUrlFromRest, postingUrl };
 
@@ -72,7 +72,7 @@ if (isMainModule(import.meta.url)) {
   const undo = hasFlag(args, '--undo');
   const pipeline = hasFlag(args, '--pipeline')
     ? resolve(flagValue(args, '--pipeline'))
-    : join(getCareerOpsRoot(), 'data', 'pipeline.md');
+    : resolvePipelinePath(getCareerOpsRoot());
 
   let result;
   try {
