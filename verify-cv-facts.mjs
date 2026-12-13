@@ -505,10 +505,7 @@ const CURRENCY_SYMBOLS = new Map([
   ['₹', '₹'], ['inr', '₹'],
   ['¥', '¥'],
 ]);
-const CURRENCY_KEY_ALT = [...CURRENCY_SYMBOLS.keys()]
-  .sort((a, b) => b.length - a.length)
-  .map((key) => key.replace(/[$]/g, '\\$&'))
-  .join('|');
+const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b.length - a.length)).join('|');
 
 /**
  * Fold one SIMPLE_CLAIM_PATTERNS match onto the key its other spellings share.
