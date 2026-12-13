@@ -612,7 +612,9 @@ const EXPIRED_HISTORY_STATUS = /expired/i;
  * string. Detection only: it does not change what classifyLiveness returns.
  */
 export function isUnreadableVerdict(verdict) {
-  return verdict?.code === 'insufficient_content';
+  return verdict?.code === 'insufficient_content'
+    || verdict?.code === 'workday_render_unconfirmed'
+    || verdict?.code === 'workday_api_unavailable';
 }
 
 /**
@@ -776,6 +778,40 @@ export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER
     targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
   }
   return { targets, noUrl };
+}
+
+/**
+ * The label a tracker sweep prints beside a verdict. The status is marked as
+ * the tracker's record so that `✅ active` beside it is not read as "this
+ * application is active" (#9028).
+ *
+ * @param {{num: number, company: string, role: string, status: string}} target
+ * @returns {string}
+ */
+export function trackerTargetLabel({ num, company, role, status }) {
+  return `#${num} ${company} · ${role} (tracker: ${status})`;
+}
+
+/**
+ * What every liveness verdict is about, printed right after a check-liveness
+ * run's Results line (#9028). The checker reads whether a posting is still
+ * listed: its ATS entry, or the page the URL opens. It never reads whether an
+ * application to that posting is still under consideration. A rejected
+ * candidate can still find the posting open, and interviews can go on after
+ * a posting is pulled. So the run states its scope and draws no conclusion
+ * about any candidacy.
+ *
+ * @param {{fromTracker?: boolean}} [options] true when the run checked tracker rows
+ * @returns {string[]}
+ */
+export function livenessScopeLines({ fromTracker = false } = {}) {
+  const lines = [
+    'Scope: posting availability only (is the posting still listed?); candidacy not evaluated. Whether a posting is open or closed says nothing about whether an application to it is still under consideration.',
+  ];
+  if (fromTracker) {
+    lines.push('The (tracker: …) status is copied from the tracker; this check did not verify it or look up any application outcome.');
+  }
+  return lines;
 }
 
 export const DEFAULT_DISCARD_STATUSES = ['evaluated'];

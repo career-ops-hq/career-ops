@@ -612,6 +612,8 @@ Got hired using career-ops? [Share your story!](https://github.com/career-ops-hq
 
 ## License & Trademark
 
+**career-ops is free and open source (MIT).** The license lets anyone use, change and even sell copies, but the project does not charge for career-ops, and nobody sells it on its behalf. The official sources are github.com/career-ops-hq/career-ops and career-ops.org. The job-search numbers in this README are those of the author, Santiago Fernández de Valderrama Aparicio. He has not agreed to their use to promote any other product.
+
 The code is licensed under [MIT](LICENSE). The "career-ops" name and
 brand are governed by the [Trademark Policy](TRADEMARK.md), permissive
 for community use, reserved for commercial product naming and

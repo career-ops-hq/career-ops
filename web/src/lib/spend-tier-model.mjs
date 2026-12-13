@@ -28,7 +28,7 @@
  * error.
  */
 import fs from "node:fs";
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 import { getProfilePath } from "./core/profile-path.mjs";
 
 /** Tier → model. Keep in sync with modes/_shared.md and batch/batch-runner.sh (spend_tier_to_model). */
@@ -45,7 +45,7 @@ export const CLAUDE_TIER_MODELS = Object.freeze({
  */
 export function spendTierFrom(profileText) {
   if (!profileText) return "standard";
-  const parsed = yaml.load(profileText);
+  const parsed = loadYaml(profileText);
   const raw = parsed && typeof parsed === "object" ? /** @type {Record<string, unknown>} */ (parsed).spend_tier : undefined;
   const tier = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   return tier === "economy" || tier === "premium" ? tier : "standard";

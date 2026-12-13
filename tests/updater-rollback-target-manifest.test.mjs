@@ -431,8 +431,8 @@ function rollbackChildEnv() {
   return env;
 }
 
-function runRollback(dir, timeout = 30_000, extraEnv = {}) {
-  return spawnSync(process.execPath, ['update-system.mjs', 'rollback'], {
+function runRollback(dir, timeout = 30_000, extraEnv = {}, args = []) {
+  return spawnSync(process.execPath, ['update-system.mjs', 'rollback', ...args], {
     cwd: dir,
     encoding: 'utf8',
     timeout,
@@ -592,12 +592,14 @@ function readMaybe(path) {
     paired: true,
     fetchTarget: false,
   });
-  const { dir, commonManifest } = fixture;
+  const { dir, g, commonManifest } = fixture;
   try {
     // Simulate local/current manifest drift after apply. The file is covered by
     // the paired target, but not by either updater consulted for restoration;
     // its presence in the backup tree is the only proof that it is not new.
+    // Committed, so rollback does not refuse over an edited manifest.
     putManifest(dir, commonManifest);
+    g('commit', '-qm', 'manifest drift', '--', MANIFEST_MODULE);
 
     const result = runRollback(dir);
     check(
@@ -628,11 +630,12 @@ function readMaybe(path) {
     fetchTarget: false,
     targetChangesPreExisting: true,
   });
-  const { dir, commonManifest } = fixture;
+  const { dir, g, commonManifest } = fixture;
   try {
     // Same manifest drift as section 7, but here the target changed the file.
     // Neither restore manifest lists it; only the paired target claims it.
     putManifest(dir, commonManifest);
+    g('commit', '-qm', 'manifest drift', '--', MANIFEST_MODULE);
 
     const result = runRollback(dir);
     check(
@@ -1130,7 +1133,8 @@ function readMaybe(path) {
     writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\necho "post-checkout failure after writes" >&2\nexit 1\n', { mode: 0o755 });
     g('config', 'core.hooksPath', hooks);
 
-    const result = runRollback(dir);
+    // --force: the local edit is the write this case needs to observe.
+    const result = runRollback(dir, 30_000, {}, ['--force']);
     const output = outputOf(result);
     check(
       result.status !== 0 && /post-checkout failure after writes/.test(output)

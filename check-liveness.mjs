@@ -4,6 +4,10 @@
  * check-liveness.mjs — Playwright job link liveness checker
  *
  * Tests whether job posting URLs are still active or have expired.
+ * A verdict says whether the posting is still listed, never whether an
+ * application to it is alive: an `active` posting can belong to a role that
+ * already rejected the candidate. The Results line is followed by a scope
+ * line that says so, and the run reads no candidacy evidence (#9028).
  * Uses the same detection logic as scan.md step 7.5.
  * Zero Claude API tokens. Two rungs: a free public-API check first
  * (liveness-api.mjs, no browser), then Playwright for everything else.
@@ -30,7 +34,7 @@ import {
 } from './liveness-browser.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
-import { planExpiredHistoryRows, pendingPipelineUrls, planPendingExpiry, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls } from './liveness-core.mjs';
+import { planExpiredHistoryRows, pendingPipelineUrls, planPendingExpiry, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls, trackerTargetLabel, livenessScopeLines } from './liveness-core.mjs';
 import { appendToScanHistory, seenJobKey, atomicWriteFile, DATA_ROOT, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -349,7 +353,7 @@ async function main() {
     const statuses = statusGiven ? statusValue.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRACKER_STATUSES;
     const { targets, noUrl } = trackerLivenessTargets(trackerText, { statuses, reportsRoot });
     console.log(`Tracker rows with status ${statuses.join(' or ')}: ${targets.length} with a posting URL${noUrl.length ? `, ${noUrl.length} without (${noUrl.map((n) => `#${n}`).join(' ')})` : ''}`);
-    for (const t of targets) labels.set(t.url, `#${t.num} ${t.company} · ${t.role} (${t.status})`);
+    for (const t of targets) labels.set(t.url, trackerTargetLabel(t));
     urls = targets.map((t) => t.url);
   }
   if (fromPipeline) {
@@ -453,6 +457,9 @@ async function main() {
   if (browser) await browser.close();
 
   console.log(`\nResults: ${active} active  ${expired} expired  ${uncertain} uncertain  (${viaApi} via API, no browser)`);
+  // After the Results line, never between a verdict and its reason:
+  // batch-runner.sh reads `^Results: ` and the line after `❌ expired`.
+  for (const line of livenessScopeLines({ fromTracker })) console.log(line);
   const quietBlocks = takeSuppressedBlockCount();
   if (quietBlocks) console.log(`(${quietBlocks} tracker/analytics requests skipped: their host had no usable address, e.g. a DNS ad-blocker; not counted against any posting)`);
 
