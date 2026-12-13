@@ -1415,7 +1415,8 @@ function trackerRowNums(content) {
   return nums;
 }
 
-// Follow-ups and contacts logged for a row stay in their files under its number
+// Follow-ups, contacts, status-log lines, salary observations and
+// active-interviews references for a row stay in their files under its number
 // after the row is gone. Say so, so the user knows they now belong to no
 // application.
 async function followupNote(ctx, rawNum, liveNums) {
@@ -1448,6 +1449,36 @@ async function followupNote(ctx, rawNum, liveNums) {
     } catch (err) {
       failures.push(`contacts (${err.message})`);
     }
+  }
+  const statusLog = join(dirname(ctx.mdPath), 'status-log.tsv');
+  if (existsSync(statusLog)) {
+    try {
+      const count = readFileSync(statusLog, 'utf-8').split(/\r?\n/)
+        .filter(l => (l.split('\t')[0] ?? '').trim() === num).length;
+      if (count > 0) parts.push(`${count} status-log line${count === 1 ? '' : 's'} for #${num} in ${statusLog}`);
+    } catch (err) {
+      failures.push(`status log (${err.message})`);
+    }
+  }
+  try {
+    const { OBS_PATH, normalizeId } = await import('./salary-gap.mjs');
+    if (existsSync(OBS_PATH)) {
+      const count = readFileSync(OBS_PATH, 'utf-8').split(/\r?\n/)
+        .filter(l => l.trim() && !l.trim().startsWith('#') && normalizeId(l.split('\t')[0]) === normalizeId(num)).length;
+      if (count > 0) parts.push(`${count} salary observation${count === 1 ? '' : 's'} for #${num} in ${OBS_PATH}`);
+    }
+  } catch (err) {
+    failures.push(`salary observations (${err.message})`);
+  }
+  try {
+    const { DEFAULT_INTERVIEWS_FILE, extractTrackerRef } = await import('./tracker-sync-check.mjs');
+    if (existsSync(DEFAULT_INTERVIEWS_FILE)) {
+      const count = readFileSync(DEFAULT_INTERVIEWS_FILE, 'utf-8').split(/\r?\n/)
+        .filter(l => extractTrackerRef(l) === target).length;
+      if (count > 0) parts.push(`${count} active-interviews reference${count === 1 ? '' : 's'} to #${num} in ${DEFAULT_INTERVIEWS_FILE}`);
+    }
+  } catch (err) {
+    failures.push(`active interviews (${err.message})`);
   }
   return {
     note: parts.length ? `${parts.join(' and ')} will belong to no application` : '',
