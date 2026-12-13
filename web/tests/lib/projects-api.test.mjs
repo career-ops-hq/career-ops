@@ -17,10 +17,12 @@ async function withTempRoot(fn) {
   const prevCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
   const prevTracker = process.env.CAREER_OPS_TRACKER;
   const prevProfile = process.env.CAREER_OPS_PROFILE;
+  const prevDigest = process.env.CAREER_OPS_ARTICLE_DIGEST;
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = CODE_ROOT;
   delete process.env.CAREER_OPS_TRACKER;
   delete process.env.CAREER_OPS_PROFILE;
+  delete process.env.CAREER_OPS_ARTICLE_DIGEST;
   try {
     await fn(root);
   } finally {
@@ -32,6 +34,8 @@ async function withTempRoot(fn) {
     else process.env.CAREER_OPS_TRACKER = prevTracker;
     if (prevProfile === undefined) delete process.env.CAREER_OPS_PROFILE;
     else process.env.CAREER_OPS_PROFILE = prevProfile;
+    if (prevDigest === undefined) delete process.env.CAREER_OPS_ARTICLE_DIGEST;
+    else process.env.CAREER_OPS_ARTICLE_DIGEST = prevDigest;
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -65,8 +69,25 @@ test("projects GET returns [] when missing (no fabricated seeds) and POST valida
       }),
     );
     assert.equal(okRes.status, 200);
-    const stored = JSON.parse(readFileSync(path.join(root, "data", "projects.json"), "utf8"));
-    assert.equal(stored.length, 1);
-    assert.deepEqual(stored[0].skills, ["Go", "Redis"]);
+    const digest = readFileSync(path.join(root, "article-digest.md"), "utf8");
+    assert.match(digest, /^## Rate Limiter — Token bucket middleware/m);
+    assert.match(digest, /\*\*Skills:\*\* Go, Redis/);
+    assert.match(digest, /\*\*Hero metrics:\*\* Handled 20k RPS/);
+
+    const listRes = await getProjects();
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.projects.length, 1);
+    assert.equal(listData.projects[0].name, "Rate Limiter");
+    assert.deepEqual(listData.projects[0].skills, ["Go", "Redis"]);
+
+    const dupRes = await postProjects(
+      new Request("http://fixture.invalid/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Rate Limiter", description: "Duplicate" }),
+      }),
+    );
+    assert.equal(dupRes.status, 409);
   });
 });

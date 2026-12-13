@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
+import { runCoreCli } from "@/lib/core-cli";
 import { readJsonObject } from "@/lib/json-body";
+import {
+  formatProjectDigestEntry,
+  parseArticleDigestProjects,
+  validateProjectRecords,
+} from "@/lib/projects-digest.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,33 +21,30 @@ export type ProjectItem = {
   link?: string;
 };
 
-function readProjects(projectsPath: string): { ok: true; projects: ProjectItem[] } | { ok: false; error: string } {
-  if (!fs.existsSync(projectsPath)) return { ok: true, projects: [] };
-  let raw: string;
-  try {
-    raw = fs.readFileSync(projectsPath, "utf8");
-  } catch {
-    return { ok: false, error: "Failed to read projects.json" };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "Failed to parse projects.json" };
-  }
-  if (!Array.isArray(parsed)) {
-    return { ok: false, error: "projects.json format is invalid (not an array)" };
-  }
-  return { ok: true, projects: parsed as ProjectItem[] };
+function getDigestPath(root: string): string {
+  const override = process.env.CAREER_OPS_ARTICLE_DIGEST?.trim();
+  return override ? path.resolve(override) : path.join(root, "article-digest.md");
 }
 
 export async function GET() {
-  const projectsPath = path.join(careerOpsRoot(), "data", "projects.json");
-  const read = readProjects(projectsPath);
-  if (!read.ok) {
-    return Response.json({ error: read.error }, { status: 500 });
+  const digestPath = getDigestPath(careerOpsRoot());
+  let raw: string;
+  try {
+    raw = fs.readFileSync(digestPath, "utf8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return Response.json({ projects: [] });
+    }
+    console.error("GET /api/projects read failed", err);
+    return Response.json({ error: "Failed to read article-digest.md" }, { status: 500 });
   }
-  return Response.json({ projects: read.projects });
+
+  const parsed = parseArticleDigestProjects(raw);
+  const checked = validateProjectRecords(parsed);
+  if (!checked.ok) {
+    return Response.json({ error: checked.error }, { status: 500 });
+  }
+  return Response.json({ projects: checked.projects });
 }
 
 export async function POST(req: Request) {
@@ -58,8 +60,8 @@ export async function POST(req: Request) {
   }
 
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (!name) {
-    return Response.json({ error: "Project name is required" }, { status: 400 });
+  if (!name || /[\r\n]/.test(name)) {
+    return Response.json({ error: "Project name is required and must be a single line" }, { status: 400 });
   }
 
   let validatedLink = "";
@@ -77,34 +79,59 @@ export async function POST(req: Request) {
     return Response.json({ error: "Invalid link value" }, { status: 400 });
   }
 
+  if (
+    body.skills !== undefined &&
+    typeof body.skills !== "string" &&
+    (!Array.isArray(body.skills) || body.skills.some((s) => typeof s !== "string"))
+  ) {
+    return Response.json({ error: "Skills must be a comma-separated string or array of strings" }, { status: 400 });
+  }
+
   const description = typeof body.description === "string" ? body.description.trim() : "";
   const metrics = typeof body.metrics === "string" ? body.metrics.trim() : "";
   const skills = Array.isArray(body.skills)
-    ? body.skills.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter(Boolean)
+    ? body.skills.map((s) => (s as string).trim()).filter(Boolean)
     : typeof body.skills === "string"
       ? body.skills.split(",").map((s) => s.trim()).filter(Boolean)
       : [];
 
+  const entry = formatProjectDigestEntry({
+    name,
+    description,
+    skills,
+    metrics,
+    link: validatedLink,
+  });
+
   try {
-    const targetPath = resolveUserFileWriteTarget(path.join(careerOpsRoot(), "data", "projects.json"));
-    const read = readProjects(targetPath);
-    if (!read.ok) {
-      return Response.json({ error: read.error }, { status: 500 });
+    const cliResult = await runCoreCli("add-entry", ["--stdin"], {
+      input: JSON.stringify({
+        articleDigest: {
+          dedupKey: name,
+          entry,
+        },
+      }),
+    });
+
+    if (cliResult.timedOut) {
+      return Response.json({ error: "Timed out saving project to article-digest.md" }, { status: 504 });
+    }
+    if (cliResult.code !== 0) {
+      console.error("add-entry CLI failed:", cliResult.stderr || `exit ${cliResult.code}`);
+      return Response.json({ error: cliResult.stderr.trim() || "Failed to save project" }, { status: 500 });
     }
 
-    const newProject: ProjectItem = {
-      id: `proj-${Date.now()}`,
-      name,
-      description,
-      skills,
-      metrics,
-      link: validatedLink || undefined,
-    };
+    const cliJson = JSON.parse(cliResult.stdout) as { articleDigest?: { status?: string } };
+    if (cliJson.articleDigest?.status === "duplicate") {
+      return Response.json(
+        { error: `A project named "${name}" already exists in article-digest.md` },
+        { status: 409 },
+      );
+    }
 
-    const next = [newProject, ...read.projects];
-    atomicWrite(targetPath, JSON.stringify(next, null, 2));
-
-    return Response.json({ success: true, project: newProject });
+    const projects = parseArticleDigestProjects(fs.readFileSync(getDigestPath(careerOpsRoot()), "utf8"));
+    const created = projects[0];
+    return Response.json({ success: true, project: created });
   } catch (err) {
     console.error("POST /api/projects failed", err);
     return Response.json({ error: "Failed to save project" }, { status: 500 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { FolderGit2, Plus, ExternalLink, TrendingUp } from "lucide-react";
 
 type Project = {
@@ -24,22 +24,48 @@ export default function ProjectsPage() {
   const [newSkills, setNewSkills] = useState("");
   const [newMetrics, setNewMetrics] = useState("");
   const [newLink, setNewLink] = useState("");
+  const latestFetchId = useRef(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const addTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setAddError(null);
+    requestAnimationFrame(() => addTriggerRef.current?.focus());
+  };
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (modalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!modalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [modalOpen]);
 
   const fetchProjects = async () => {
+    const requestId = ++latestFetchId.current;
+    const isLatest = () => requestId === latestFetchId.current;
     setLoading(true);
     setLoadError(null);
     try {
       const res = await fetch("/api/projects");
       const data = await res.json().catch(() => ({}));
+      if (!isLatest()) return;
       if (!res.ok) {
         setLoadError(typeof data.error === "string" ? data.error : `Failed to load projects (${res.status})`);
         return;
       }
       setProjects(Array.isArray(data.projects) ? data.projects : []);
     } catch (err: unknown) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load projects");
+      if (isLatest()) {
+        setLoadError(err instanceof Error ? err.message : "Failed to load projects");
+      }
     } finally {
-      setLoading(false);
+      if (isLatest()) {
+        setLoading(false);
+      }
     }
   };
 
@@ -72,13 +98,12 @@ export default function ProjectsPage() {
         return;
       }
 
-      setModalOpen(false);
+      closeModal();
       setNewName("");
       setNewDesc("");
       setNewSkills("");
       setNewMetrics("");
       setNewLink("");
-      setAddError(null);
       await fetchProjects();
     } catch (err: unknown) {
       setAddError(err instanceof Error ? err.message : "Failed to save project");
@@ -97,10 +122,11 @@ export default function ProjectsPage() {
           </h1>
           <p className="text-xs text-muted mt-1">
             Verified projects and quantifiable impact points stored in{" "}
-            <code className="text-[11px] font-mono bg-surface-hover px-1 py-0.5 rounded">data/projects.json</code>.
+            <code className="text-[11px] font-mono bg-surface-hover px-1 py-0.5 rounded">article-digest.md</code>.
           </p>
         </div>
         <button
+          ref={addTriggerRef}
           type="button"
           onClick={() => setModalOpen(true)}
           className="flex items-center gap-2 rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-brand-foreground shadow-sm hover:opacity-90"
@@ -168,91 +194,104 @@ export default function ProjectsPage() {
         </div>
       )}
 
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" aria-labelledby="add-project-title" className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-2xl">
-            <h3 id="add-project-title" className="text-base font-bold text-foreground">Add Portfolio Project</h3>
-            <form onSubmit={handleAdd} className="mt-4 space-y-3">
-              {addError && (
-                <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-400">
-                  {addError}
-                </div>
-              )}
-              <div>
-                <label htmlFor="proj-name" className="block text-xs font-medium text-muted mb-1">Project Name *</label>
-                <input
-                  id="proj-name"
-                  type="text"
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="proj-desc" className="block text-xs font-medium text-muted mb-1">Description</label>
-                <textarea
-                  id="proj-desc"
-                  rows={3}
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Architectural overview, problem solved..."
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="proj-metrics" className="block text-xs font-medium text-muted mb-1">Quantifiable Metric / Outcome</label>
-                <input
-                  id="proj-metrics"
-                  type="text"
-                  value={newMetrics}
-                  onChange={(e) => setNewMetrics(e.target.value)}
-                  placeholder="e.g. Reduced p99 latency from 450ms to 45ms"
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="proj-skills" className="block text-xs font-medium text-muted mb-1">Skills / Tech Stack (comma separated)</label>
-                <input
-                  id="proj-skills"
-                  type="text"
-                  value={newSkills}
-                  onChange={(e) => setNewSkills(e.target.value)}
-                  placeholder="TypeScript, Docker, Kafka"
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="proj-link" className="block text-xs font-medium text-muted mb-1">Repository / Live Link</label>
-                <input
-                  id="proj-link"
-                  type="url"
-                  value={newLink}
-                  onChange={(e) => setNewLink(e.target.value)}
-                  placeholder="https://github.com/..."
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:bg-surface-hover"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-brand px-4 py-1.5 text-xs font-semibold text-brand-foreground hover:opacity-90 disabled:opacity-50"
-                >
-                  {submitting ? "Saving..." : "Save Project"}
-                </button>
-              </div>
-            </form>
+      <dialog
+        ref={dialogRef}
+        aria-labelledby="add-project-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!submitting) closeModal();
+        }}
+        onClick={(e) => {
+          if (e.target === dialogRef.current && !submitting) closeModal();
+        }}
+        className="m-auto w-full max-w-md rounded-xl border border-border bg-surface p-6 text-foreground shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      >
+        <h3 id="add-project-title" className="text-base font-bold text-foreground">Add Portfolio Project</h3>
+        <form onSubmit={handleAdd} className="mt-4 space-y-3">
+          {addError && (
+            <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-400">
+              {addError}
+            </div>
+          )}
+          <div>
+            <label htmlFor="proj-name" className="block text-xs font-medium text-muted mb-1">Project Name *</label>
+            <input
+              id="proj-name"
+              type="text"
+              required
+              disabled={submitting}
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
           </div>
-        </div>
-      )}
+          <div>
+            <label htmlFor="proj-desc" className="block text-xs font-medium text-muted mb-1">Description</label>
+            <textarea
+              id="proj-desc"
+              rows={3}
+              disabled={submitting}
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              placeholder="Architectural overview, problem solved..."
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label htmlFor="proj-metrics" className="block text-xs font-medium text-muted mb-1">Quantifiable Metric / Outcome</label>
+            <input
+              id="proj-metrics"
+              type="text"
+              disabled={submitting}
+              value={newMetrics}
+              onChange={(e) => setNewMetrics(e.target.value)}
+              placeholder="e.g. Reduced p99 latency from 450ms to 45ms"
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label htmlFor="proj-skills" className="block text-xs font-medium text-muted mb-1">Skills / Tech Stack (comma separated)</label>
+            <input
+              id="proj-skills"
+              type="text"
+              disabled={submitting}
+              value={newSkills}
+              onChange={(e) => setNewSkills(e.target.value)}
+              placeholder="TypeScript, Docker, Kafka"
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div>
+            <label htmlFor="proj-link" className="block text-xs font-medium text-muted mb-1">Repository / Live Link</label>
+            <input
+              id="proj-link"
+              type="url"
+              disabled={submitting}
+              value={newLink}
+              onChange={(e) => setNewLink(e.target.value)}
+              placeholder="https://github.com/..."
+              className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground focus:border-brand focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={closeModal}
+              className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:bg-surface-hover disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-lg bg-brand px-4 py-1.5 text-xs font-semibold text-brand-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {submitting ? "Saving..." : "Save Project"}
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }
