@@ -2291,6 +2291,26 @@ function isEmployerFigure(clean, match) {
 }
 
 /**
+ * Whether `match` is an employer figure whose second-person word is the
+ * clause's subject: "Your team cut latency to 80 ms", "You grew ARR to 30M".
+ * The unit and bare-number claims use this stricter form, because in "Reduced
+ * your costs by 40%" the "your" is the object of the candidate's own verb and
+ * the figure is theirs to back.
+ *
+ * @param {string} clean
+ * @param {{index: number}} match
+ * @returns {boolean}
+ */
+function isEmployerSubjectFigure(clean, match) {
+  if (!isEmployerFigure(clean, match)) return false;
+  const { start } = clauseBounds(clean, match.index, { extendCoordinated: false });
+  const before = clean.slice(start, match.index);
+  const second = [...before.matchAll(SECOND_PERSON_RE)].at(-1);
+  const lead = before.slice(0, second.index);
+  return /^[\s•‣◦⁃∙*+-]*(?:(?:and|but|so|then)\s+)?$/iu.test(lead) || COMPLEMENTIZER_RE.test(lead);
+}
+
+/**
  * Count-claim matches in `clean`, minus the ones that assert nothing.
  *
  * Shared by metricClaims and diagnoseCoverage so the two cannot disagree about
@@ -3943,7 +3963,7 @@ function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
     for (const match of clean.matchAll(pattern)) {
       // A figure about the addressed employer asserts nothing about the
       // candidate, the same exemption countMatches gives a count.
-      if (isEmployerFigure(clean, match)) continue;
+      if (isEmployerSubjectFigure(clean, match)) continue;
       found.push({ index: match.index, claim: canonicalMetric(match[0]) });
     }
   }
@@ -3977,7 +3997,7 @@ function bareClaims(clean, options) {
   for (const match of clean.matchAll(COUNT_CLAIM_RE)) spans.push([match.index, match.index + match[0].length]);
   const covered = (index) => spans.some(([from, to]) => index >= from && index < to);
   const assertsNothing = (index) => NEGATION_LEAD_RE.test(clean.slice(Math.max(0, index - 40), index))
-    || isEmployerFigure(clean, { index });
+    || isEmployerSubjectFigure(clean, { index });
   const claims = new Set();
   const addBare = (raw, index) => {
     const key = bareNumberKey(raw);

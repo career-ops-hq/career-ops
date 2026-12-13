@@ -376,7 +376,7 @@ Run the fact gate on every drafted answer before showing any of them, here and i
 3. Run the gate with every primary source that exists:
 
    ```bash
-   node verify-cv-facts.mjs {data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md --source {data_root}/cv.md --source {profile} --source {data_root}/article-digest.md --source {data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md
+   node verify-cv-facts.mjs "{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md" --source "{data_root}/cv.md" --source "{profile}" --source "{data_root}/article-digest.md" --source "{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md"
    ```
 
    `{profile}` is the file `CAREER_OPS_PROFILE` names when that variable is set, and `{data_root}/config/profile.yml` otherwise. Leave out a `--source` whose file does not exist: the gate refuses a missing one. Pass `--allow-ask=<id>` only for an ask-first `cv.md` entry the candidate agreed to use for this application.

@@ -318,7 +318,7 @@ process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1
 3. 用所有存在的主要来源运行关卡：
 
    ```bash
-   node verify-cv-facts.mjs {data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md --source {data_root}/cv.md --source {profile} --source {data_root}/article-digest.md --source {data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md
+   node verify-cv-facts.mjs "{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md" --source "{data_root}/cv.md" --source "{profile}" --source "{data_root}/article-digest.md" --source "{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md"
    ```
 
    设置了 `CAREER_OPS_PROFILE` 时，`{profile}` 是它指向的文件，否则是 `{data_root}/config/profile.yml`。文件不存在的 `--source` 不要传：关卡会拒绝不存在的来源。只有当候选人同意在这次投递中使用 `cv.md` 里某个 ask-first 条目时，才传 `--allow-ask=<id>`。

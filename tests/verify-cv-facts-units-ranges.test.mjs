@@ -62,6 +62,11 @@ test('a range end borrows the unit of the other end', () => {
 test('a unit figure about the addressed employer is not the candidate\'s claim', () => {
   assert.deepEqual(claims('You shipped 2 PB of data last quarter.'), []);
   assert.deepEqual(claims('I managed your 2 PB data lake.'), ['2 pb']);
+  // "your" as the object of the candidate's verb leaves the figure theirs.
+  assert.deepEqual(claims('Your team reduced costs by 40%.'), []);
+  assert.deepEqual(auditClaims('Reduced your infrastructure costs by 40%.', 'Reduced infrastructure costs by 20%.').invented, ['40%']);
+  assert.deepEqual(auditClaims('My team reduced your infrastructure costs by 40%.', 'Reduced infrastructure costs by 20%.').invented, ['40%']);
+  assert.deepEqual(claims('Grew your ARR to 30M.'), ['30m']);
 });
 
 test('a magnitude with no noun is a bare claim', () => {

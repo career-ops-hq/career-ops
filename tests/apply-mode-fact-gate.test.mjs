@@ -37,9 +37,9 @@ for (const mode of MODES) {
     const output = text.search(/^\*\*(?:Output format:|输出格式：|輸出格式：)\*\*/m);
     assert.ok(output > step, 'the gate must come before the answers are shown');
     const body = text.slice(step, output);
-    assert.ok(body.includes(`node verify-cv-facts.mjs ${ANSWERS}`), 'the gate no longer reads the answers file');
+    assert.ok(body.includes(`node verify-cv-facts.mjs "${ANSWERS}"`), 'the gate no longer reads the answers file');
     for (const source of ['{data_root}/cv.md', '{profile}', '{data_root}/article-digest.md']) {
-      assert.ok(body.includes(`--source ${source}`), `the gate no longer reads ${source}`);
+      assert.ok(body.includes(`--source "${source}"`), `the gate no longer reads ${source}`);
     }
     assert.ok(body.includes('CAREER_OPS_PROFILE'), 'the profile source no longer follows CAREER_OPS_PROFILE');
   });
