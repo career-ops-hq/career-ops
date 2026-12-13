@@ -1767,10 +1767,10 @@ try {
   const asUnlisted = classifyAshbyBoard({ jobs: [{ id: AS_UUID, isListed: false }] }, AS_UUID);
   const asBadShape = classifyAshbyBoard({ notJobs: [] }, AS_UUID);
   if (asListed?.result === 'active'
-      && asAbsent?.result === 'expired'
-      && asUnlisted?.result === 'expired'
+      && asAbsent?.result === 'uncertain' && asAbsent?.code === 'ashby_api_unlisted'
+      && asUnlisted?.result === 'uncertain' && asUnlisted?.code === 'ashby_api_unlisted'
       && asBadShape === null) {
-    pass('classifyAshbyBoard: listed→active, absent/unlisted→expired, bad shape→null');
+    pass('classifyAshbyBoard: listed→active, absent/unlisted→uncertain (an unlisted posting can be live), bad shape→null');
   } else {
     fail(`classifyAshbyBoard wrong: listed=${JSON.stringify(asListed)} absent=${JSON.stringify(asAbsent)} unlisted=${JSON.stringify(asUnlisted)} badShape=${JSON.stringify(asBadShape)}`);
   }
@@ -1817,7 +1817,7 @@ try {
     globalThis.fetch = async () => ({ status: 410 });
     const cvLvGone410 = await checkLivenessViaApi(lvUrl);
     if (cvAshbyLive?.result === 'active' && cvAshbyLive?.code === 'ashby_api_ok'
-        && cvAshbyGone?.result === 'expired' && cvAshbyGone?.code === 'ashby_api_unlisted'
+        && cvAshbyGone?.result === 'uncertain' && cvAshbyGone?.code === 'ashby_api_unlisted'
         && cvAshbyMalformed === null
         && cvGhLive?.result === 'active'
         && cvGone?.result === 'expired'

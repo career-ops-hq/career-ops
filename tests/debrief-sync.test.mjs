@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as yaml from 'js-yaml';
 import { replaceNextPin } from '../followup-seed.mjs';
 import { ROOT, pass, fail, warn } from './helpers.mjs';
@@ -604,3 +605,55 @@ check('every Step 10 that passes --dealbreaker checks the delimiters before the 
     }
   }
 });
+
+{
+  const root = freshRoot();
+  try {
+    writeFixture(root);
+    const preload = join(root, 'advance-status.mjs');
+    writeFileSync(preload, `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const execFileSync = childProcess.execFileSync;
+      childProcess.execFileSync = (file, args, options) => {
+        if (args[0].endsWith('set-status.mjs') && args.includes('--note') && !args.includes('--dry-run')) {
+          execFileSync(file, [args[0], '--row', '7', 'Rejected'], options);
+        }
+        return execFileSync(file, args, options);
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = spawnSync(process.execPath, [
+      '--import', pathToFileURL(preload).href, SCRIPT, '--app', '7', '--dealbreaker', SENTENCE,
+    ], { env: childEnv(root), encoding: 'utf8' });
+    check('a dealbreaker note preserves a concurrent status change', () => {
+      assert.equal(result.status, 0, describeSpawn(result));
+      const tracker = readRoot(root, 'data/applications.md');
+      assert.match(tracker, /\| Rejected \|/);
+      assert.ok(tracker.includes(`Dealbreaker: ${SENTENCE}`));
+      assert.match(readRoot(root, REPORT_REL), /final_decision: "Skip"/);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+{
+  const root = freshRoot();
+  try {
+    writeFixture(root);
+    const trackerPath = join(root, 'data', 'applications.md');
+    const tracker = readFileSync(trackerPath, 'utf8')
+      .replace('| # | Date | Company | Role |', '  | # | Date | Role | Company |')
+      .replace('| Northwind | Platform Engineer |', '| Platform Engineer | Northwind |');
+    writeFileSync(trackerPath, tracker);
+    const result = run(root, ['--app', '7', '--dealbreaker', SENTENCE]);
+    check('an indented reordered header agrees with the tracker writer', () => {
+      assert.equal(result.status, 0, describeSpawn(result));
+      assert.ok(readFileSync(trackerPath, 'utf8').includes(`Dealbreaker: ${SENTENCE}`));
+      assert.match(readRoot(root, REPORT_REL), /final_decision: "Skip"/);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}

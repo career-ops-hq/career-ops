@@ -7,6 +7,10 @@
 // from everyday spelling (CZ → "Czechia", TR → "Türkiye") and can shift between
 // Node versions — tests should not pin those exact strings.
 
+// location-normalize.mjs imports this module too. Its table is read only
+// inside functions (usStateName below), so either module can load first.
+import { USPS_STATES } from '../lib/location-normalize.mjs';
+
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
 
 /**
@@ -352,9 +356,31 @@ const stateAlternativeForRemote = (text, allowed) => {
     });
   });
 };
+// A full US state name, read lazily (see the import). Georgia is left out: it
+// is also a country, and "Tbilisi, Georgia" has the same shape as a US place.
+let usStateNames;
+const usStateName = (name) => (usStateNames ??= new Set(USPS_STATES.map(([state]) => state).filter(state => state !== 'georgia'))).has(name);
+// A US town can share a country's name: "Lebanon, PA", "Peru, IN", "Jersey
+// City, New Jersey". In a "Town, ST" or "Town, State" place the state after the
+// comma puts it in the US, so the country word is the town's, not a country
+// (#8986). "Germany, DE" stays Germany: there DE is Germany's own code.
+//
+// A full state name is read first: its own words can name a country ("New
+// Jersey", "New Mexico"), so "Newark, New Jersey" and "Lebanon, New Jersey"
+// are US places even though Jersey is not in the town.
+const usTownPlace = (segment, found) => {
+  const parts = withoutTrailingHybrid(segment).split(',').map(part => part.trim()).filter(Boolean);
+  if (parts.length !== 2 || !found.size) return false;
+  const [town, state] = parts;
+  if (usStateName(state)) return true;
+  if (![...found].every(code => countries(town).has(code))) return false;
+  if (!recognizedStateCodes(segment).has(state)) return false;
+  return !found.has(isoCountryCode(state));
+};
 const segmentOnsiteAllowed = (segment, onsite, allowed) => {
   if (!has(segment, onsite)) return false;
-  const found = countries(segment, true);
+  let found = countries(segment, true);
+  if (usTownPlace(segment, found)) found = new Set(['US']);
   if (found.size && ![...found].some(code => allowed.has(code))) return false;
   return !stateOutsideAllowedCountries(segment, allowed, found);
 };

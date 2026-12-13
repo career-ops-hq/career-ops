@@ -58,6 +58,7 @@ import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExte
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { postingUrlRelation } from './url-key.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
 
@@ -102,12 +103,14 @@ export function today(now = new Date()) {
 
 /** Collapse a capture field onto one line so it cannot break the pipeline table. */
 function oneLine(text, max = 120) {
-  return String(text ?? '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/\|/g, '/')
-    .trim()
-    .slice(0, max);
+  return cutText(
+    String(text ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\|/g, '/')
+      .trim(),
+    max,
+  );
 }
 
 const GENERIC_HOST_LABELS = new Set(['boards', 'jobs', 'job-boards', 'careers', 'career', 'apply', 'recruiting', 'hire', 'talent', 'www']);

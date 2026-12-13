@@ -3487,10 +3487,11 @@ function recordLanguages(languagesByKey, key, requisitions, languages) {
  *
  * - Only `added` rows seed a key. `skipped_expired` / `skipped_invalid_url` /
  *   `skipped_blocked_host` are URL-level failures, not evidence the role was
- *   surfaced; seeding from them would let a dead SF URL bury a live NY req. Because
- *   an expired posting is recorded as `skipped_expired` rather than `added`, this
- *   self-heals: when the canonical posting dies, its city variants become eligible
- *   again on the next scan.
+ *   surfaced; seeding from them would let a dead SF URL bury a live NY req. An
+ *   `added` row stops seeding once a later `skipped_expired` row records its URL,
+ *   so when the canonical posting dies, its city variants and a new requisition
+ *   with the same title become eligible again on the next scan (#9084). A tracker
+ *   or pending pipeline row for the same role still seeds the key.
  * - Seeding honours `scan_history.recheck_after_days` via the existing
  *   `shouldDedupScanHistoryRow` predicate, so the role key cannot outlive the URL
  *   key it mirrors.
@@ -3589,10 +3590,20 @@ export function collectSeenCompanyRoles(sources = {}, policy = {}, canonicalize 
   // and (trailing) requisition_id + language. This is the source that carries a
   // location for every scanned posting, and so the one that makes the opt-in key
   // discriminate between two cities of one role.
-  for (const row of scanHistoryRows(scanHistoryText, historyRows)) {
+  //
+  // scan-history is append-only, so row order is time order. An `added` row
+  // whose URL a later `skipped_expired` row records is a posting that has since
+  // closed, and it seeds nothing.
+  const rows = scanHistoryRows(scanHistoryText, historyRows);
+  const lastExpiredAt = new Map();
+  rows.forEach((row, i) => {
+    if (row.url && row.status === 'skipped_expired') lastExpiredAt.set(seenJobKey(row.url.trim()), i);
+  });
+  for (const [i, row] of rows.entries()) {
     const status = row.status || 'added';
     if (!row.url) continue;
     if (status !== 'added') continue;
+    if ((lastExpiredAt.get(seenJobKey(row.url.trim())) ?? -1) > i) continue;
     if (!shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
     add(row.company, row.title, row.location,
       requisitionIdsForDedup({ url: row.url, requisitionId: row.requisition_id }),
