@@ -401,6 +401,22 @@ release_lock() {
 
 trap release_lock EXIT
 
+# The prompt, JD and task files an offer writes hold the scoring manual, the
+# profile and the posting. Ctrl+C and SIGTERM leave process_offer through
+# `exit 130` inside run_worker, past the rm at the end of process_offer, so the
+# files are registered here and run_worker removes them on that path.
+OFFER_TEMP_FILES=()
+track_offer_file() {
+  OFFER_TEMP_FILES+=("$@")
+}
+remove_offer_files() {
+  if (( ${#OFFER_TEMP_FILES[@]} > 0 )); then
+    rm -f "${OFFER_TEMP_FILES[@]}"
+  fi
+  OFFER_TEMP_FILES=()
+  return 0
+}
+
 # Validate prerequisites
 check_prerequisites() {
   if [[ ! -f "$INPUT_FILE" ]]; then
@@ -462,6 +478,23 @@ check_status_prerequisites() {
 init_state() {
   if [[ ! -f "$STATE_FILE" ]]; then
     printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+  fi
+}
+
+# Without its header, the rewrite in update_state_unlocked copies the first
+# data row as the header and writes that row again on every update. The caller
+# holds the state lock (run_with_state_lock), so the copy and rename cannot
+# drop a worker's concurrent update.
+repair_state_header_unlocked() {
+  [[ -s "$STATE_FILE" && "$(head -c 3 "$STATE_FILE")" != $'id\t' ]] || return 0
+  local heal
+  heal=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+  if { printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' && cat "$STATE_FILE"; } > "$heal"; then
+    chmod "${STATE_FILE_MODE:-644}" "$heal" 2>/dev/null || true
+    mv -f "$heal" "$STATE_FILE"
+  else
+    rm -f "$heal"
+    return 1
   fi
 }
 
@@ -774,7 +807,7 @@ run_worker() {
     ) &
     watchdog=$!
   fi
-  trap 'kill -TERM "$pid" 2>/dev/null; exit 130' INT TERM
+  trap 'kill -TERM "$pid" 2>/dev/null; if declare -F remove_offer_files >/dev/null; then remove_offer_files; fi; exit 130' INT TERM
   local rc=0
   wait "$pid" || rc=$?
   trap - INT TERM
@@ -1459,6 +1492,8 @@ process_offer() {
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
+  # The worker guards a WebFetch fallback into the two files beside it (#46).
+  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
 
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
@@ -1797,6 +1832,7 @@ process_offer() {
 
   # Prepare system prompt with placeholders resolved
   local resolved_prompt="$BATCH_DIR/.resolved-prompt-${id}.md"
+  track_offer_file "$resolved_prompt"
   # Resolve placeholders to STABLE labels, not per-offer values: the concrete
   # URL / JD file / report number / date / batch ID travel in the per-job user
   # prompt built above. Keeping the system prompt byte-identical across offers
@@ -1921,6 +1957,8 @@ process_offer() {
     else
       grok_task="$(mktemp "$BATCH_DIR/.task-${id}.XXXXXX")"
     fi
+    # The dispatch tests run this block without the helper defined.
+    if declare -F track_offer_file >/dev/null; then track_offer_file "$grok_task"; fi
     {
       cat "$resolved_prompt"
       printf '\n\n%s\n' "$prompt"
@@ -2080,6 +2118,7 @@ process_offer() {
     echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
   fi
   rm -f "$resolved_prompt" ${grok_task:+"$grok_task"}
+  OFFER_TEMP_FILES=()
 
   local completed_at
   completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -2619,6 +2658,7 @@ main() {
   init_state
 
   if [[ "$DRY_RUN" == "false" ]]; then
+    run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
   fi
 

@@ -24,6 +24,38 @@ test('a hyphenated or spaced spelling of Hugging Face and MLOps is one skill', (
   assert.equal(canonicalize('hugging-face'), 'Hugging Face');
 });
 
+test('a token does not match across a line break', () => {
+  assert.deepEqual([...extractSkills('Product\nMarketing')], []);
+  assert.deepEqual([...extractSkills('Next\nJS')], []);
+  assert.deepEqual([...extractSkills('Next  JS')], ['Next.js']);
+});
+
+test('Scikit Learn with a space is the same skill as scikit-learn', () => {
+  assert.deepEqual([...extractSkills('Scikit Learn')], ['scikit-learn']);
+  assert.deepEqual([...extractSkills('scikit-learn')], ['scikit-learn']);
+  assert.equal(canonicalize('Scikit Learn'), 'scikit-learn');
+  assert.equal(canonicalize('scikit learn'), 'scikit-learn');
+});
+
+test('the fused PowerBI spelling is the same skill as Power BI', () => {
+  assert.deepEqual([...extractSkills('PowerBI')], ['Power BI']);
+  assert.deepEqual([...extractSkills('Power BI')], ['Power BI']);
+  assert.equal(canonicalize('PowerBI'), 'Power BI');
+  assert.equal(canonicalize('powerbi'), 'Power BI');
+});
+
+test('doubled whitespace in a spelling variant still canonicalizes', () => {
+  assert.equal(canonicalize('Next  JS'), 'Next.js');
+  assert.equal(canonicalize('Hugging  Face'), 'Hugging Face');
+});
+
+test('a doubled space inside a posting still reads the skill', () => {
+  assert.deepEqual([...extractSkills('Next  JS')], ['Next.js']);
+  assert.deepEqual([...extractSkills('5 years of Hugging  Face and Power  BI')], ['Hugging Face', 'Power BI']);
+  assert.deepEqual([...extractSkills('Next\tJS')], ['Next.js']);
+  assert.deepEqual(extractJdSkills(jd('Experience with Next  JS and ML  Ops')), ['Next  JS', 'ML  Ops']);
+});
+
 test('ASP.NET is its own skill and does not become .NET', () => {
   assert.deepEqual([...extractSkills('ASP.NET Core')], ['ASP.NET']);
   assert.deepEqual([...extractSkills('.NET 8')], ['.NET']);

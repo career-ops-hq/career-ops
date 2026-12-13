@@ -141,12 +141,17 @@ function parseCv(text, source) {
     }
   };
 
+  // Indentation in columns, with a tab advancing to the next 4-column stop
+  // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
+  const columns = (raw) => [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+  const BULLET = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/;
+
   lines.forEach((raw, index) => {
     const lineNo = index + 1;
     // Pandoc's hard break (a trailing `\`) and `[text]{.class}` spans come off,
     // so `**Title**\` reads as a title. Its `--` stays as written: a plain cv.md
     // uses it too, and the ids built from that text must not change.
-    const line = unwrapPandocLine(raw).trim();
+    let line = unwrapPandocLine(raw).trim();
     if (!line) return;
     // The `#` prefix is read from the line as written, so a body span that
     // wraps it (`[## Honors]{.smallcaps}`) stays text.
@@ -168,6 +173,20 @@ function parseCv(text, source) {
       return;
     }
     if (!section) return;
+    if (['experiences', 'projects', 'education'].includes(section) && BULLET.test(raw)) {
+      // A bullet soft-wrapped onto indented lines is one item: each line under
+      // it that sits deeper and opens no bullet or heading joins it with a
+      // space, and is then skipped as a line of its own.
+      const bulletIndent = columns(raw);
+      for (let next = index + 1; next < lines.length; next++) {
+        const cont = lines[next];
+        if (!cont.trim() || columns(cont) <= bulletIndent || BULLET.test(cont) || /^#{1,6}\s/.test(cont.trim())) break;
+        line = `${line} ${unwrapPandocLine(cont).trim()}`.trim();
+        raw = `${lines[index].trimEnd()} ${cont.trim()}`;
+        lines[index] = raw;
+        lines[next] = '';
+      }
+    }
     const unbulleted = line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '');
     // A line that is one bold span from end to end (`**Senior ML Engineer**`) is
     // a title, not a `**Label:** value` pair, so it gets no trailing colon. A
@@ -188,10 +207,8 @@ function parseCv(text, source) {
       else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
-      const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
-      // Indentation in columns, with a tab advancing to the next 4-column stop
-      // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
-      const indent = [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+      const isBullet = BULLET.test(raw);
+      const indent = columns(raw);
       // An entry opened by a heading owns every line under it: the title and
       // dates lines become its facts, not entries of their own (#6782). A
       // bullet never adopts the bullets after it, so a section with no entry
