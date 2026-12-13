@@ -260,3 +260,39 @@ tracked_companies:
   assert.ok(written.includes(row), r.stdout);
   assert.ok(!written.includes(reject), r.stdout);
 });
+
+test('a live --refilter logs each removed row to data/discard.log', (t) => {
+  const f = fixture(t);
+  const log = join(f.root, 'data', 'discard.log');
+  assert.equal(f.run('--refilter', '--dry-run').status, 0);
+  assert.equal(existsSync(log), false, 'a dry run logs nothing');
+
+  const r = f.run('--refilter');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const rows = readFileSync(log, 'utf-8').trimEnd().split('\n').map(line => line.split('\t'));
+  // modes/pipeline.md: `{ISO8601 timestamp}\t{url}\t{reason}`.
+  assert.deepEqual(rows.map(([, url, reason]) => [url, reason]), [
+    ['https://jobs.example.test/2', 'refilter: blacklist: not a fit'],
+    ['https://jobs.example.test/3', 'refilter: title_filter'],
+    ['https://jobs.example.test/4', 'refilter: location_filter'],
+    ['https://jobs.example.test/6', 'refilter: location_filter'],
+  ]);
+  for (const [at, ...rest] of rows) {
+    assert.equal(rest.length, 2);
+    assert.ok(!Number.isNaN(Date.parse(at)) && at === new Date(at).toISOString(), at);
+  }
+
+  const before = readFileSync(log, 'utf-8');
+  assert.equal(f.run('--refilter').status, 0);
+  assert.equal(readFileSync(log, 'utf-8'), before, 'a second run logs nothing new');
+});
+
+test('a live --refilter that cannot write data/discard.log changes nothing', (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.root, 'data', 'discard.log'));
+  const r = f.run('--refilter');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /could not write .*discard\.log.*Nothing was changed/);
+  assert.equal(readFileSync(f.pipeline, 'utf-8'), PIPELINE);
+  assert.equal(existsSync(`${f.pipeline}.pre-reconcile.bak`), false);
+});

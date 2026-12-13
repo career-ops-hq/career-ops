@@ -21,13 +21,15 @@
  * --refilter (#9103) also replays the current portals.yml filters (and
  * data/blacklist.md) over every row still in Pendientes and drops the rows
  * they now reject. Opt-in, since a pending row can be one the user added by
- * hand; pair it with --dry-run to see the list first. A second run with the
- * same rules changes nothing.
+ * hand; pair it with --dry-run to see the list first. A live run logs each
+ * dropped row to data/discard.log (`{ISO8601}\t{url}\trefilter: {reason}`,
+ * the format modes/pipeline.md describes) before it writes pipeline.md. A
+ * second run with the same rules changes nothing.
  *
  * Run: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
  */
 
-import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
@@ -47,7 +49,8 @@ const VALUE_FLAGS = ['--pipeline', '--state'];
 const USAGE = `Usage: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
   Moves batch-processed offers out of pipeline.md "Pendientes" into "Procesadas".
   --refilter also drops pending offers that the current portals.yml filters
-  (title_filter, location_filter, data/blacklist.md) now reject.`;
+  (title_filter, location_filter, data/blacklist.md) now reject, and logs
+  each one to data/discard.log.`;
 
 // An unrecognized flag (typo'd --dry-run, say) used to be silently ignored
 // and fall through to a LIVE run that writes pipeline.md — the caller
@@ -118,6 +121,9 @@ if (REFILTER) {
   }
   refilter = loadPendingRefilter(PORTALS_PATH);
 }
+// A live --refilter logs what it drops, as every other discard does.
+const DISCARD_LOG = join(CAREER_OPS, 'data', 'discard.log');
+const discardLogLine = REFILTER && !DRY_RUN ? (await import('./prescore.mjs')).discardLogLine : null;
 
 // ---- parse batch-state.tsv ----
 // columns: id  url  status  started_at  completed_at  report_num  score  error  retries
@@ -280,7 +286,7 @@ function reconcile() {
       const reason = posting && refilter(posting);
       if (!reason) return false;
       removeIdx.add(i);
-      refiltered.push({ company: posting.company, role: posting.role, reason });
+      refiltered.push({ url: posting.url, company: posting.company, role: posting.role, reason });
       return true;
     };
     if (!done) {
@@ -389,9 +395,22 @@ function reconcile() {
     return;
   }
 
+  // The audit line comes first: a row is never dropped without it.
+  if (refiltered.length) {
+    const at = new Date().toISOString();
+    try {
+      mkdirSync(dirname(DISCARD_LOG), { recursive: true });
+      appendFileSync(DISCARD_LOG, refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''), 'utf-8');
+    } catch (err) {
+      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). Nothing was changed.`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
   writeFileAtomic(PIPELINE_FILE, newContent);
   console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
+  if (refiltered.length) console.log(`🗒️  ${refiltered.length} removal${refiltered.length === 1 ? '' : 's'} logged to ${DISCARD_LOG}`);
 }
 
 // A dry run writes nothing, so it neither waits on nor blocks a writer.

@@ -1743,13 +1743,21 @@ it replays the scanner's own filters over every row still in "Pendientes" and
 removes the rows they now reject, so those offers cannot reach scoring. It
 replays `data/blacklist.md`, `title_filter` (a `tracked_companies` entry's own
 `title_filter` replaces the global one, as in a scan) and the `location_filter`
-tiers (`block_hard`, `always_allow`, `block`, `allow`). A row without a
-location cell is kept, and filters that need the job description or provider
-fields (`content_filter`, `salary_filter`, `workplace_policy`, `skip_tiers`
-and the like) are not replayed. With `--dry-run` it lists each row and the
-filter that rejects it and writes nothing. A live run takes the pipeline lock
-and saves the old file as `pipeline.md.pre-reconcile.bak`. A second run with
-the same rules changes nothing.
+tiers (`block_hard`, `always_allow`, `block`, `allow`). A row is dropped only
+when every entry that may have found it rejects it: the `tracked_companies`
+entries with that name, every `job_boards` entry, and every local-parser entry
+(which can name another employer). The scanner writes a `|` in a cell as `/`,
+so a title or location with `/` is tried with each `/` as `/` and as `|`, and
+dropped only when every reading is rejected. A row without a location cell is
+kept, and filters that need the job description or provider fields
+(`content_filter`, `salary_filter`, `workplace_policy`, `skip_tiers` and the
+like) are not replayed. With `--dry-run` it lists each row and the filter that
+rejects it and writes nothing. A live run takes the pipeline lock, logs each
+removed row to `data/discard.log` (`{ISO8601}\t{url}\trefilter: {reason}`,
+the format `modes/pipeline.md` describes; `node discard-analytics.mjs` reads
+it) and saves the old file as `pipeline.md.pre-reconcile.bak`. If the log
+cannot be written, nothing is changed. A second run with the same rules
+changes nothing.
 
 ---
 
