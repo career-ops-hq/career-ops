@@ -547,3 +547,48 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
   if (!none.found && none.pageUnusable && api.found?.method === 'ats-api:ashby') pass('an oversized page is unusable but the ATS API can still supply the JD');
   else fail(`oversize handling wrong: ${JSON.stringify({ none, api: api.found?.method })}`);
 }
+
+{
+  // JSON-LD jobLocation: the street address is part of the posting's location, not dropped.
+  const { fromLdJson } = await import(pathToFileURL(join(ROOT, 'batch/jd-rescue.mjs')).href);
+  const street = fromLdJson(ldJson(jobPosting({ jobLocation: { '@type': 'Place', address: { streetAddress: '251 E. Huron', addressLocality: 'Chicago', addressRegion: 'IL' } } })));
+  if (street?.text.includes('**Location:** 251 E. Huron, Chicago, IL')) pass('fromLdJson keeps jobLocation.address.streetAddress in the Location line');
+  else fail(`fromLdJson street => ${JSON.stringify(street?.text.split('\n').slice(0, 4))}`);
+  const { jobLocation: _drop, ...noLoc } = jobPosting();
+  const none = fromLdJson(ldJson(noLoc));
+  if (none && !/Location/.test(none.text)) pass('fromLdJson writes no Location line when the posting has no jobLocation');
+  else fail(`fromLdJson no-location => ${JSON.stringify(none?.text.split('\n').slice(0, 4))}`);
+}
+
+{
+  // A server-rendered page keeps its own text, but its address sits only in structured data
+  // (the ATS API location, JSON-LD). The CLI puts that Location line on top of the kept text.
+  const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-loc-'));
+  try {
+    const hooks = join(dir, 'hooks.mjs');
+    const apiText = 'Location: 251 E. Huron, Chicago, IL\n\nA Medical Laboratory Scientist performs test procedures.';
+    writeFileSync(hooks, `export async function resolve(spec, ctx, next) {
+  if (spec.endsWith('browser-extract.mjs')) return { url: 'data:text/javascript,' + encodeURIComponent("export async function fetchJdViaKnownApi(){ return process.env.STUB_ATS === 'loc' ? { text: " + JSON.stringify(${JSON.stringify(apiText)}) + ", ats: 'smartrecruiters' } : null; }"), shortCircuit: true };
+  return next(spec, ctx);
+}`);
+    const reg = join(dir, 'register.mjs');
+    writeFileSync(reg, `import { register } from 'node:module'; import { pathToFileURL } from 'node:url'; register(pathToFileURL(${JSON.stringify(hooks)}));`);
+    const pageText = Array.from({ length: 300 }, (_, n) => `w${n}`).join(' ') + ' Job Location Google Maps requires functional cookies to be enabled';
+    const raw = join(dir, 'p.html');
+    writeFileSync(raw, `<html><body><p>${pageText}</p></body></html>`);
+    const go = (mode) => {
+      const out = join(dir, `o-${mode}.txt`);
+      writeFileSync(out, pageText);
+      let code = 0;
+      try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000, env: { ...process.env, STUB_ATS: mode } }); }
+      catch (e) { code = e.status; }
+      return { code, text: readFileSync(out, 'utf8') };
+    };
+    const loc = go('loc');
+    if (loc.code === 0 && loc.text.startsWith('Location: 251 E. Huron, Chicago, IL\n\n') && loc.text.endsWith(pageText)) pass('CLI: a kept page text gets the structured Location line from the ATS API on top');
+    else fail(`CLI location line missing: ${JSON.stringify({ code: loc.code, head: loc.text.slice(0, 60) })}`);
+    const bare = go('none');
+    if (bare.code !== 0 && bare.text === pageText) pass('CLI: with no structured location the page text is left untouched and no place is invented');
+    else fail(`CLI changed a page with no structured location: ${JSON.stringify({ code: bare.code, head: bare.text.slice(0, 60) })}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}

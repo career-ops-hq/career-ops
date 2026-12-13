@@ -141,11 +141,29 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   const pageUsable = !offDocument && !ambiguous;
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
+  let ld = null;
+  const fromPage = () => {
+    ld = pageUsable ? fromLdJson(html) : null;
+    return ld;
+  };
   const chain = await runRescueChain(
-    [() => (pageUsable ? fromLdJson(html) : null), () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
+    [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  return { ...chain, pageUnusable: !pageUsable };
+  return { ...chain, pageUnusable: !pageUsable, locationLine: structuredLocationLine([api, ld]) };
+}
+
+/**
+ * The first `Location:` line a structured source carries (the ATS API's
+ * `Location: x` or JSON-LD's `**Location:** x`), as `Location: x`, or null.
+ * @param {Array<{ text?: string } | null | undefined>} candidates
+ */
+export function structuredLocationLine(candidates) {
+  for (const c of candidates) {
+    const m = typeof c?.text === 'string' ? /^(?:\*\*Location:\*\*|Location:)[ \t]*(\S.*)$/m.exec(c.text) : null;
+    if (m) return `Location: ${m[1].trim()}`;
+  }
+  return null;
 }
 
 async function main() {
@@ -189,6 +207,28 @@ Options:
     // Off-document or ambiguous page and no JD from the API: the runner must not keep the page's text.
     process.stdout.write('0\tpage-unusable\n');
     process.exit(4);
+  }
+
+  if (!found && !thin && chain.locationLine) {
+    // The page's own text is kept, but a server-rendered page can hold its address only in
+    // attributes or structured data the strip drops (SmartRecruiters' header). Put the
+    // structured Location line on top so the worker can check the commute.
+    let kept = '';
+    try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
+    const place = chain.locationLine.slice('Location: '.length);
+    if (kept.trim() && !kept.includes(place)) {
+      const text = `${chain.locationLine}\n\n${kept}`;
+      const tmp = `${outFile}.rescue-${process.pid}`;
+      try {
+        fs.writeFileSync(tmp, text);
+        renameSyncWithRetry(tmp, outFile);
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+        throw err;
+      }
+      process.stdout.write(`${wordCount(text)}\tlocation\n`);
+      return;
+    }
   }
 
   if (!found) {
