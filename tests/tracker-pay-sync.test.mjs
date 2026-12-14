@@ -68,6 +68,22 @@ test('an index stamped by the previous release is rebuilt on the next query', as
   assert.equal(r[0].pay_min, 150000);
 });
 
+test('an index stamped before the shared Machine Summary reader rereads a four-backtick report', async () => {
+  // Schema 4 indexes were synced by a reader that skipped four-backtick
+  // fences, so this report's pay was stored null.
+  const report = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n')
+    .replace('```yaml\n', '````yaml\n').replace('```\n\n## D)', '````\n\n## D)');
+  const ws = workspace('fourtick', { reports: { '001-acme.md': report } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("UPDATE meta SET value = '4' WHERE key = 'schema_version'").run();
+  db.exec('UPDATE applications SET comp_min = NULL, comp_max = NULL, pay_min = NULL, pay_max = NULL, salary_min = NULL');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.deepEqual([r[0].comp_min, r[0].pay_min], [150000, 150000]);
+});
+
 const payOf = (cells, ws) => Object.fromEntries([...COMP_FIELDS, ...SALARY_COLUMNS].map((k, i) => [k, cells[i]]));
 
 test('report links with angle brackets or parentheses resolve to the report', () => {

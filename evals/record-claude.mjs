@@ -36,8 +36,8 @@ import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawn, spawnSync, execFileSync } from 'child_process';
 import { isMainModule } from '../lib/is-main-module.mjs';
+import { loadMachineSummary } from '../lib/machine-summary.mjs';
 import { machineSummaryStart } from '../lib/machine-summary-section.mjs';
-import { loadYaml } from '../lib/yaml-document.mjs';
 import { getProfilePath } from '../path-resolver.mjs';
 import { loadDiscardReasonVocabulary } from '../analyze-patterns.mjs';
 
@@ -316,12 +316,8 @@ export function parseReport(md, injectionMarker) {
   // The report's own block, found the way the product's readers find it: it is
   // the last section now (after the archived JD), and the JD is untrusted text
   // that can carry a "## Machine Summary" of its own.
-  let summary = null;
   const summaryAt = machineSummaryStart(md);
-  const block = summaryAt >= 0 ? md.slice(summaryAt).match(/^##[ \t]*Machine Summary[ \t]*\r?\n[\s\S]*?```ya?ml\s*\n([\s\S]*?)```/i) : null;
-  if (block) {
-    try { summary = loadYaml(block[1]); } catch { summary = null; }
-  }
+  const summary = loadMachineSummary(md);
   const headerScore = parseFloat(String(header('Score') || '').replace(',', '.'));
   // Only a real number (or numeric string) in the YAML beats the header:
   // Number(null) is 0, which would record a missing score as a zero.
