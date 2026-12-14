@@ -4,6 +4,11 @@
 // tracker-utils.mjs does (#9264).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { ROOT, describeSpawn } from './helpers.mjs';
 import { canonicalStatus } from '../plugins/notion/_notion.mjs';
 
 test('the Notion export reads a dated status cell as its state', () => {
@@ -19,4 +24,73 @@ test('the Notion export still sends no status for a cell that names no state', (
   assert.equal(canonicalStatus('Maybe 2026-08-03'), null);
   assert.equal(canonicalStatus(''), null);
   assert.equal(canonicalStatus(undefined), null);
+});
+
+const ROWS = [
+  ['1', 'Applied', 'plain'],
+  ['3', 'Applied 2026-08-03', 'dated'],
+  ['5', 'Applied - 2026-08-03', 'dash'],
+  ['6', 'Applied on 2026-08-03', 'on'],
+  ['7', 'Applied: 2026-08-03', 'colon'],
+  ['8', 'Applied 2026-08-03 via referral', 'trailing'],
+  ['9', 'Rejected, 2026-09-01', 'comma'],
+  ['10', '2026-10-01 Rejected', 'leading'],
+  ['11', 'Maybe 2026-08-03', 'unknown'],
+];
+
+function trackerRoot(t) {
+  const root = mkdtempSync(join(tmpdir(), 'status-readers-dated-cell-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'));
+  writeFileSync(join(root, 'data', 'applications.md'), [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    ...ROWS.map(([id, status, notes]) => `| ${id} | 2026-08-01 | Company ${id} | Engineer | 4.0/5 | ${status} | ❌ | — | ${notes} |`),
+    '',
+  ].join('\n'));
+  return root;
+}
+
+function run(root, args) {
+  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root };
+  // A developer shell can point these at a real tracker; sync would then
+  // rewrite that index with these synthetic rows.
+  delete env.CAREER_OPS_TRACKER;
+  delete env.CAREER_OPS_TRACKER_DB;
+  return spawnSync(process.execPath, [join(ROOT, 'tracker.mjs'), ...args], {
+    env,
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+}
+
+function indexedRows(t) {
+  const root = trackerRoot(t);
+  const sync = run(root, ['sync']);
+  assert.equal(sync.status, 0, describeSpawn(sync));
+  const query = run(root, ['query', '--json']);
+  assert.equal(query.status, 0, describeSpawn(query));
+  const byId = new Map(JSON.parse(query.stdout).map(row => [String(row.id), row]));
+  return { root, sync, byId };
+}
+
+test('tracker sync indexes every dated shape as the state it names', (t) => {
+  const { sync, byId } = indexedRows(t);
+  for (const id of ['1', '3', '5', '6', '7', '8']) assert.equal(byId.get(id).status, 'Applied', `row ${id}`);
+  for (const id of ['9', '10']) assert.equal(byId.get(id).status, 'Rejected', `row ${id}`);
+  assert.match(sync.stderr, /1 non-canonical status/);
+});
+
+test('tracker sync still indexes a cell that names no state as Evaluated', (t) => {
+  const { byId } = indexedRows(t);
+  assert.equal(byId.get('11').status, 'Evaluated');
+  assert.match(byId.get('11').notes, /\[sync: original status "Maybe 2026-08-03"\]/);
+});
+
+test('tracker sync keeps the text after a date, so export does not lose it', (t) => {
+  const { root, byId } = indexedRows(t);
+  assert.match(byId.get('8').notes, /via referral/);
+  const exported = run(root, ['export']);
+  assert.equal(exported.status, 0, describeSpawn(exported));
+  assert.match(exported.stdout, /\| 8 \|.*via referral/);
 });
