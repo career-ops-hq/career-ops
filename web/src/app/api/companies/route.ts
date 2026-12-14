@@ -8,6 +8,7 @@ import {
   parseBlacklistMarkdown,
   removeBlacklistTableRows,
 } from "@/lib/companies-domain.mjs";
+import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -54,16 +55,28 @@ export async function GET() {
     const inbox = readInbox(apps);
 
     let fundingMap: Record<string, FundingEntry> = {};
-    const fundingRaw = readOptionalUtf8(path.join(root, "funding.json"));
+    let fundingRaw: string | null;
+    try {
+      fundingRaw = readOptionalUtf8(path.join(root, "funding.json"));
+    } catch (err) {
+      console.error("Failed to read funding.json", err);
+      return Response.json({ error: "Failed to read funding.json" }, { status: 500 });
+    }
     if (fundingRaw !== null) {
       const parsed: unknown = JSON.parse(fundingRaw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("funding.json must contain a JSON object");
+        return Response.json({ error: "funding.json must contain a JSON object" }, { status: 500 });
       }
       fundingMap = parsed as Record<string, FundingEntry>;
     }
 
-    const blacklistRaw = readOptionalUtf8(path.join(root, "data", "blacklist.md"));
+    let blacklistRaw: string | null;
+    try {
+      blacklistRaw = readOptionalUtf8(path.join(root, "data", "blacklist.md"));
+    } catch (err) {
+      console.error("Failed to read data/blacklist.md", err);
+      return Response.json({ error: "Failed to read data/blacklist.md" }, { status: 500 });
+    }
     const blacklistMap = blacklistRaw !== null ? parseBlacklistMarkdown(blacklistRaw) : new Map();
 
     const companies = aggregateCompanies({ apps, inbox, fundingMap, blacklistMap });
@@ -83,6 +96,9 @@ export async function POST(req: Request) {
   const company = typeof body.company === "string" ? body.company.trim() : "";
   if (!company || /[\r\n]/.test(body.company as string)) {
     return Response.json({ error: "Company must be a non-empty single-line string" }, { status: 400 });
+  }
+  if (!normalizeTextKey(company) || company.toLowerCase() === "company") {
+    return Response.json({ error: "Company name is invalid or reserved" }, { status: 400 });
   }
 
   const action = body.action;

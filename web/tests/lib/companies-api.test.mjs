@@ -95,6 +95,25 @@ test("companies GET aggregates tracker + funding and POST manages blacklist atom
     const afterRemoveText = readFileSync(path.join(root, "data", "blacklist.md"), "utf8");
     assert.doesNotMatch(afterRemoveText, /Acme AI/);
     assert.match(afterRemoveText, /^\| Company \| Since \| Scope \| Reason \|/m);
+
+    const reservedRes = await postCompanies(
+      new Request("http://fixture.invalid/api/companies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ company: "Company", action: "blacklist" }),
+      }),
+    );
+    assert.equal(reservedRes.status, 400);
+  });
+});
+
+test("companies GET surfaces file-specific error when data/blacklist.md is unreadable", async () => {
+  await withTempRoot(async (root) => {
+    mkdirSync(path.join(root, "data", "blacklist.md"));
+    const res = await getCompanies();
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.match(body.error, /data\/blacklist\.md/);
   });
 });
 

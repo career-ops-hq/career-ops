@@ -58,3 +58,32 @@ test("aggregateCompanies combines tracker, inbox, funding, and parsed blacklist 
   assert.equal(acme?.openRolesCount, 1);
   assert.equal(acme?.stage, "Series B");
 });
+
+test("parseBlacklistMarkdown matches scan.mjs on dot-prefixed and multi-dot domains and rejects reserved header", () => {
+  const doc = [
+    "| Company | Since | Scope | Reason |",
+    "|---------|-------|-------|--------|",
+    "| .ibm.com | 2026-03-01 | domain | subdomain pattern |",
+    "| ibm.com.. | 2026-03-02 | domain | double trailing dot |",
+    "| acme.com. | 2026-03-03 | domain | single trailing dot |",
+  ].join("\n");
+  assert.deepEqual(Array.from(parseBlacklistMarkdown(doc).entries()), Array.from(parseBlacklist(doc).entries()));
+  assert.throws(() => addBlacklistTableRow(DOC_FIXTURE, "Company"), /reserved/);
+});
+
+test("aggregateCompanies merges canonical company variants and counts only pending unique inbox roles", () => {
+  const list = aggregateCompanies({
+    apps: [{ company: "Acme Inc." }],
+    inbox: [
+      { company: "ACME Inc", url: "https://acme.example/jobs/1", done: false },
+      { company: "ACME Inc", url: "https://acme.example/jobs/1", done: false },
+      { company: "ACME Inc", url: "https://acme.example/jobs/2", done: true },
+      { company: "ACME Inc", url: "https://acme.example/jobs/3", done: false },
+    ],
+    fundingMap: { "acme inc.": { stage: "Series A" } },
+  });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].applicationCount, 1);
+  assert.equal(list[0].openRolesCount, 2);
+  assert.equal(list[0].stage, "Series A");
+});

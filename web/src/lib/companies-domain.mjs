@@ -1,5 +1,6 @@
 import { companySlug } from "./company-slug.mjs";
 import { normalizeTextKey } from "./core/normalize-text-key.mjs";
+import { pendingInbox } from "./inbox-pending.mjs";
 
 const TABLE_HEADER = "| Company | Since | Scope | Reason |";
 const TABLE_SEPARATOR = "|---------|-------|-------|--------|";
@@ -8,7 +9,7 @@ function normalizeDomain(host) {
   return String(host || "")
     .trim()
     .toLowerCase()
-    .replace(/^\.+|\.+$/g, "");
+    .replace(/\.$/, "");
 }
 
 function sanitizeCell(value) {
@@ -77,6 +78,9 @@ export function addBlacklistTableRow(currentMarkdown, company, opts = {}) {
   const safeCompany = sanitizeCell(company);
   if (!safeCompany || !normalizeTextKey(safeCompany)) {
     throw new Error("Company name must include letters or digits");
+  }
+  if (safeCompany.toLowerCase() === "company") {
+    throw new Error("Company name 'Company' is reserved by the blacklist table header");
   }
   const existing = parseBlacklistMarkdown(currentMarkdown);
   if (isCompanyBlacklisted(existing, safeCompany)) {
@@ -181,7 +185,7 @@ export function removeBlacklistTableRows(currentMarkdown, company) {
  * Aggregate applications, inbox leads, optional `funding.json`, and parsed blacklist
  * entries into per-company intelligence records.
  *
- * @param {{ apps: Array<{ company?: string }>; inbox: Array<{ company?: string }>; fundingMap?: Record<string, any>; blacklistMap?: Map<string, any> }} input
+ * @param {{ apps: Array<{ company?: string }>; inbox: Array<{ company?: string; url?: string; done?: boolean }>; fundingMap?: Record<string, any>; blacklistMap?: Map<string, any> }} input
  */
 export function aggregateCompanies({ apps, inbox, fundingMap = {}, blacklistMap = new Map() }) {
   const companiesMap = new Map();
@@ -190,7 +194,7 @@ export function aggregateCompanies({ apps, inbox, fundingMap = {}, blacklistMap 
     if (!app?.company) continue;
     const name = app.company.trim();
     if (!name) continue;
-    const key = name.toLowerCase();
+    const key = normalizeTextKey(name) || name.toLowerCase();
     const existing = companiesMap.get(key);
     if (!existing) {
       companiesMap.set(key, {
@@ -205,11 +209,20 @@ export function aggregateCompanies({ apps, inbox, fundingMap = {}, blacklistMap 
     }
   }
 
-  for (const item of Array.isArray(inbox) ? inbox : []) {
+  const normalizedInbox = Array.isArray(inbox)
+    ? inbox.map((item, idx) => ({
+        ...item,
+        url: typeof item?.url === "string" && item.url ? item.url : `__unkeyed_${idx}`,
+        done: Boolean(item?.done),
+      }))
+    : [];
+  const activeInbox = pendingInbox(normalizedInbox);
+
+  for (const item of activeInbox) {
     if (!item?.company) continue;
     const name = item.company.trim();
     if (!name) continue;
-    const key = name.toLowerCase();
+    const key = normalizeTextKey(name) || name.toLowerCase();
     const existing = companiesMap.get(key);
     if (!existing) {
       companiesMap.set(key, {
@@ -225,7 +238,7 @@ export function aggregateCompanies({ apps, inbox, fundingMap = {}, blacklistMap 
   }
 
   for (const [key, comp] of companiesMap.entries()) {
-    const f = fundingMap[key] ?? fundingMap[comp.name];
+    const f = fundingMap[comp.name.toLowerCase()] ?? fundingMap[comp.name] ?? fundingMap[key];
     if (f && typeof f === "object" && !Array.isArray(f)) {
       if (typeof f.stage === "string") comp.stage = f.stage;
       const total = f.total_funding || f.funding;
