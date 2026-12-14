@@ -59,7 +59,7 @@ function linesOf(text) {
     // "Name — CV" separator, which the candidate never wrote.
     .replace(/<head[\s>][\s\S]*?<\/head>/gi, '\n')
     .replace(/<!--[\s\S]*?-->/g, '\n')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<li\b[^>]*>\s*/gi, '\n- ')
     .replace(/<\/(?:p|li|h\d|div|tr|section|article)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n');
   return stripMarkup(broken, { keepLineBreaks: true })
@@ -69,7 +69,7 @@ function linesOf(text) {
     // and in the letter were two different lines, and the answer's own dash
     // was still reported.
     .map((line) => line.replace(/^(?:\.\s+)+/, '').replace(/\s+/g, ' ').trim())
-    .filter((line) => line && line !== '.');
+    .filter((line) => line && line !== '.' && line !== '-');
 }
 
 // The PDF path prints a long dash as "-", a curly quote as a straight one, and
@@ -158,8 +158,10 @@ export function candidateOwnWords(root) {
  */
 export function voiceIssues(generated, source) {
   const sourceText = String(source ?? '');
+  const cleanBullet = (s) => s.replace(BULLET_PREFIX_REGEX, '');
   const sourceLineNorms = linesOf(sourceText).map(norm);
   const sourceLines = new Set(sourceLineNorms);
+  const sourceCleanLines = new Set(sourceLineNorms.map(cleanBullet));
   // Emphasis is still the candidate's phrase: "best **practices**" matches
   // "best practices". Line breaks stay, so two neighboring lines do not join.
   const sourcePhrases = wordingOf(stripMarkup(sourceText, { keepLineBreaks: true }));
@@ -183,8 +185,10 @@ export function voiceIssues(generated, source) {
     // A fragment has to be long enough, and it has to sit inside one source
     // line. Searching the collapsed CV would join "best" and "practices".
     const lineNorm = norm(line);
+    const cleanLine = cleanBullet(lineNorm);
     const alreadyInSource = sourceLines.has(lineNorm)
-      || (lineNorm.length >= 12 && sourceLineNorms.some((sourceLine) => sourceLine.includes(lineNorm)));
+      || sourceCleanLines.has(cleanLine)
+      || (cleanLine.length >= 12 && sourceLineNorms.some((sourceLine) => cleanBullet(sourceLine).includes(cleanLine)));
     if (alreadyInSource) continue;
     const prose = line.replace(DATE_RANGE_DASH, '$1 ');
     if (prose.includes(EM_DASH)) push('em-dash', 'em dash');
@@ -212,7 +216,7 @@ export function voiceIssues(generated, source) {
         push('bullet-verb-ed', '4+ consecutive bullets start with "<Verb>ed ..."; vary bullet structure');
         break;
       }
-    } else if (BULLET_PREFIX_REGEX.test(line)) {
+    } else {
       edStreak = 0;
     }
   }
@@ -247,9 +251,17 @@ export function voiceTellMessage(issues, label) {
  * @returns {string|null}
  */
 export function voiceDashWarning(issues, label) {
+  const warnings = [];
   const dashes = issues.filter((issue) => issue.kind === 'em-dash');
-  if (!dashes.length) return null;
-  const where = label ? ` for ${label}` : '';
-  const bits = [...new Set(dashes.map((issue) => issue.value))];
-  return `Voice check warning${where}: ${bits.map((value) => `an ${value}`).join(', ')}. The build continues. PDF generation normalizes long dashes for ATS. LaTeX and CV Studio leave the dash in the text.`;
+  if (dashes.length) {
+    const where = label ? ` for ${label}` : '';
+    const bits = [...new Set(dashes.map((issue) => issue.value))];
+    warnings.push(`Voice check warning${where}: ${bits.map((value) => `an ${value}`).join(', ')}. The build continues. PDF generation normalizes long dashes for ATS. LaTeX and CV Studio leave the dash in the text.`);
+  }
+  const toneIssues = issues.filter((issue) => issue.kind === 'connector' || issue.kind === 'bullet-verb-ed');
+  for (const issue of toneIssues) {
+    const where = label ? ` for ${label}` : '';
+    warnings.push(`Voice check warning${where}: ${issue.value}.`);
+  }
+  return warnings.length ? warnings.join('\n') : null;
 }
