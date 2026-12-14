@@ -11,16 +11,20 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 /**
  * @param {unknown} raw the request's `pipeline` value
  * @param {object | undefined} base the stored value, kept when the request omits it
+ * @param {{ create?: boolean }} [options] `create` gives a new job the default steps when the request omits them
  */
-export function cleanPipeline(raw, base) {
-  if (raw === undefined) return base;
+export function cleanPipeline(raw, base, options = {}) {
+  if (raw === undefined) {
+    if (base === undefined && options.create) return cleanPipeline({});
+    return base;
+  }
   if (raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid pipeline steps.");
   const flag = (key) => raw[key] === true;
   const result = {
     verify: flag("verify"),
     searchQueries: flag("searchQueries"),
-    detectReposts: flag("detectReposts"),
+    detectReposts: raw.detectReposts === undefined ? true : flag("detectReposts"),
     liveness: flag("liveness"),
     archivePostings: flag("archivePostings"),
     refresh: flag("refresh"),
@@ -65,7 +69,7 @@ export function postScanSteps(job, codeRoot) {
   if (!pipeline) return [];
   const node = process.execPath;
   const steps = [];
-  if (pipeline.detectReposts) {
+  if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
   if (pipeline.liveness) {
