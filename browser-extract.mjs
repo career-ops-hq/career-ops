@@ -682,7 +682,7 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   // The page header's street address comes from location.address; fullLocation
   // stops at the city, which is too coarse for a commute check.
   const where = str(loc.address)
-    ? [str(loc.address), str(loc.city), str(loc.region)].filter(Boolean).join(', ')
+    ? [str(loc.address), str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(', ')
     : str(loc.fullLocation) || [str(loc.city), str(loc.country)].filter(Boolean).join(', ');
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');

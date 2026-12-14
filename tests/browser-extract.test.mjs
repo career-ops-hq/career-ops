@@ -443,7 +443,7 @@ try {
     JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'smartrecruiters-posting-address.json'), 'utf8')),
     'https://jobs.smartrecruiters.com/ExampleHealth/744000160919709-medical-laboratory-scientist-blood-bank-full-time-days',
   );
-  if (srAddr?.text.split('\n')[0] === 'Location: 251 E. Huron, Chicago, IL') pass('normalizeSmartRecruitersJob puts the street address from location.address in the Location line');
+  if (srAddr?.text.split('\n')[0] === 'Location: 251 E. Huron, Chicago, IL, us') pass('normalizeSmartRecruitersJob puts the street address and country from location in the Location line');
   else fail(`normalizeSmartRecruitersJob address => ${JSON.stringify(srAddr?.text.split('\n').slice(0, 2))}`);
   const srNoLoc = normalizeSmartRecruitersJob({ name: 'X', location: { remote: false, hybrid: false }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
   if (srNoLoc && !/Location:/.test(srNoLoc.text) && !/Chicago/.test(srNoLoc.text)) pass('normalizeSmartRecruitersJob writes no Location line and invents no city when the posting has none');
