@@ -112,6 +112,13 @@ test('a pay unit followed by another word is still the pay period', () => {
   assert.deepEqual(range('800 € pro Tag pro Person'), [208000, 208000, 'EUR', 'year']);
 });
 
+test('the upper end of a monetary band stays separate from the hours after it', () => {
+  assert.deepEqual(range('$6,000 - 7,000 - 1800 hours per year'), [6000, 7000, 'USD', 'year']);
+  assert.deepEqual(range('USD 6000 to 7000 - 1,800 hours per year'), [6000, 7000, 'USD', 'year']);
+  assert.deepEqual(range('$500 - 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
+  assert.deepEqual(range('USD 30 per hour, 1500 - 1800 hours per year'), [30, 30, 'USD', 'hour']);
+});
+
 test('the period written first wins over a later payment schedule', () => {
   // "wöchentlich ausgezahlt" says when the pay arrives, not what the figure is per.
   const hourly = parseCompText('€80 - €100 pro Stunde, wöchentlich ausgezahlt');
