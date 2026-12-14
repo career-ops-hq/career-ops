@@ -1,0 +1,48 @@
+// A figure a bonus word names ("$1,500 sign-on bonus", "Treuebonus von 5.000 EUR") is not the
+// posting's pay. The lines come from postings in the Kaggle techmap set (September 2021).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+
+const range = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.period];
+};
+
+test('a bonus figure alone is no pay', () => {
+  for (const text of [
+    "WE'RE OFFERING $1,500 SIGN ON BONUS THIS MONTH!!!",
+    '!! $2,500 POTENTIAL RETENTION BONUS !!',
+    'TO APPLY $6,000 Signing Bonus! NO MORE FLAT RATE! GUARANTEED HOURLY RATE',
+    'Up to $20,000 SIGN ON BONUS for RNs with minimum of 2 years ED experience.',
+    'SIGN ON BONUS $1,000 The position of Certified Nursing Assistant',
+    '$50 sign-on bonus for vaccinated employees Weekly pay with direct deposit',
+    'receive a £1000 sign on bonus (PRO RATA)',
+    '$5,000 - $10,000 relocation bonus',
+    'einen zusätzlichen Treuebonus von 5.000 EUR anzubieten',
+    'Einen Willkommensbonus von bis zu 2.500 € • übertarifliche Bezahlung',
+    '1000€ Starterprämie nach 3 Monaten Betriebszugehörigkeit',
+  ]) {
+    assert.equal(parseCompText(text), null, text);
+  }
+});
+
+test('the pay beside a bonus figure is read', () => {
+  assert.deepEqual(range('receive a £1000 sign on bonus *** Pay: £11.10 per hour for day time shifts'), [11.1, 11.1, 'GBP', 'hour']);
+  assert.deepEqual(range('$25/hr + $3,000 sign on bonus'), [25, 25, 'USD', 'hour']);
+  assert.deepEqual(range('Pay Range $25 - $31 per hour, $5,000 retention bonus paid in quarterly installments'), [25, 31, 'USD', 'hour']);
+  assert.deepEqual(range('$80,000 - $90,000 plus $5,000 signing bonus'), [80000, 90000, 'USD', 'year']);
+  // "Up to" goes with the bonus, so the pay is not read as a maximum.
+  const hourly = parseCompText('Up to $20,000 sign-on bonus. Pay: $30/hr');
+  assert.deepEqual([hourly.min, hourly.max, hourly.upTo], [30, 30, false]);
+});
+
+test('a plain "bonus" leaves the figure as pay', () => {
+  assert.deepEqual(range('Competitive salary of £28,000 bonus scheme'), [28000, 28000, 'GBP', 'year']);
+  assert.deepEqual(range('Salary + bonus: £40,000 - £50,000'), [40000, 50000, 'GBP', 'year']);
+  assert.deepEqual(range('$100k - $130k + Bonus & Benefits'), [100000, 130000, 'USD', 'year']);
+  assert.deepEqual(range('£35k base salary + bonus, car / van, pension'), [35000, 35000, 'GBP', 'year']);
+  assert.deepEqual(range('Sign-on bonus available. Salary $70,000 - $80,000'), [70000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000 per year, joining bonus'), [60000, 70000, 'EUR', 'year']);
+});
