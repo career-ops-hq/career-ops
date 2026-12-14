@@ -26,3 +26,113 @@ export function profilePatchError(value) {
   }
   return null;
 }
+
+export const KNOWN_STRUCTURED_PROFILE_KEYS = Object.freeze([
+  "candidate",
+  "target_roles",
+  "compensation",
+]);
+
+const CANDIDATE_STRING_FIELDS = [
+  "full_name",
+  "title",
+  "email",
+  "phone",
+  "location",
+  "linkedin",
+  "github",
+  "portfolio_url",
+  "twitter",
+  "wechat",
+  "photo",
+  "photo_style",
+];
+
+const COMPENSATION_STRING_FIELDS = [
+  "currency",
+  "target_range",
+  "minimum",
+  "location_flexibility",
+];
+
+function isPlainObject(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Validate a single known structured top-level profile section.
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {{ valid: boolean, error?: string }}
+ */
+export function validateStructuredField(key, value) {
+  if (value === undefined || value === null) {
+    return { valid: false, error: `Invalid '${key}': must not be null or empty` };
+  }
+
+  switch (key) {
+    case "candidate": {
+      if (!isPlainObject(value)) {
+        return { valid: false, error: `Invalid 'candidate': expected a mapping/object` };
+      }
+      for (const field of CANDIDATE_STRING_FIELDS) {
+        if (field in value && typeof value[field] !== "string") {
+          return { valid: false, error: `Invalid 'candidate.${field}': expected a string` };
+        }
+      }
+      return { valid: true };
+    }
+    case "compensation": {
+      if (!isPlainObject(value)) {
+        return { valid: false, error: `Invalid 'compensation': expected a mapping/object` };
+      }
+      for (const field of COMPENSATION_STRING_FIELDS) {
+        if (field in value && typeof value[field] !== "string") {
+          return { valid: false, error: `Invalid 'compensation.${field}': expected a string` };
+        }
+      }
+      return { valid: true };
+    }
+    case "target_roles": {
+      if (!isPlainObject(value) && !Array.isArray(value)) {
+        return { valid: false, error: `Invalid 'target_roles': expected a list or mapping` };
+      }
+      if (Array.isArray(value)) {
+        if (value.some((role) => typeof role !== "string")) {
+          return { valid: false, error: `Invalid 'target_roles': expected an array of strings` };
+        }
+      } else if ("primary" in value && (!Array.isArray(value.primary) || value.primary.some((role) => typeof role !== "string"))) {
+        return { valid: false, error: `Invalid 'target_roles.primary': expected an array of strings` };
+      }
+      return { valid: true };
+    }
+    default:
+      return { valid: true };
+  }
+}
+
+/**
+ * Validate and extract a structured `/api/profile` update payload.
+ * @param {Record<string, unknown>} payloadObj
+ * @returns {{ error?: string, proposed?: Record<string, unknown> }}
+ */
+export function parseStructuredProfilePayload(payloadObj) {
+  for (const key of Object.keys(payloadObj)) {
+    if (!KNOWN_STRUCTURED_PROFILE_KEYS.includes(key)) {
+      return { error: `Unsupported profile key '${key}'` };
+    }
+  }
+  /** @type {Record<string, unknown>} */
+  const proposed = {};
+  for (const key of KNOWN_STRUCTURED_PROFILE_KEYS) {
+    if (key in payloadObj) {
+      const val = payloadObj[key];
+      const check = validateStructuredField(key, val);
+      if (!check.valid) {
+        return { error: check.error };
+      }
+      proposed[key] = val;
+    }
+  }
+  return { proposed };
+}

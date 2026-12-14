@@ -19,40 +19,12 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/cn";
-
-function asText(value: unknown, fallback = ""): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return fallback;
-}
-
-type ProfileBaseline = {
-  fullName: string;
-  title: string;
-  email: string;
-  phone: string;
-  location: string;
-  linkedin: string;
-  github: string;
-  targetRoles: string[];
-  currency: string;
-  targetRange: string;
-  locationFlexibility: string;
-};
-
-const EMPTY_BASELINE: ProfileBaseline = {
-  fullName: "",
-  title: "",
-  email: "",
-  phone: "",
-  location: "",
-  linkedin: "",
-  github: "",
-  targetRoles: [],
-  currency: "USD",
-  targetRange: "",
-  locationFlexibility: "remote",
-};
+import {
+  buildProfileSavePayload,
+  emptyProfileBaseline,
+  hydrateProfileForm,
+  type ProfileFormState as ProfileBaseline,
+} from "@/lib/profile-form.mjs";
 
 export default function ProfilePage() {
   const [loading, setLoading] = useState(true);
@@ -60,7 +32,7 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [baseline, setBaseline] = useState<ProfileBaseline>(EMPTY_BASELINE);
+  const [baseline, setBaseline] = useState<ProfileBaseline>(emptyProfileBaseline);
 
   // Form State
   const [fullName, setFullName] = useState("");
@@ -91,34 +63,8 @@ export default function ProfilePage() {
         setError(data.error || "Failed to load profile");
         return;
       }
-      let loaded: ProfileBaseline = { ...EMPTY_BASELINE, targetRoles: [] };
-      if (data.exists && data.profile) {
-        const p = data.profile;
-        const c = p.candidate || {};
-        const rawRoles = Array.isArray(p.target_roles?.primary)
-          ? p.target_roles.primary
-          : Array.isArray(p.target_roles)
-            ? p.target_roles
-            : [];
-        const roles = rawRoles
-          .map((r: unknown) => asText(r).trim())
-          .filter((r: string) => r.length > 0);
-        const comp = p.compensation || {};
-
-        loaded = {
-          fullName: asText(c.full_name),
-          title: asText(c.title),
-          email: asText(c.email),
-          phone: asText(c.phone),
-          location: asText(c.location),
-          linkedin: asText(c.linkedin),
-          github: asText(c.github),
-          targetRoles: roles,
-          currency: asText(comp.currency, "USD"),
-          targetRange: asText(comp.target_range),
-          locationFlexibility: asText(comp.location_flexibility, "remote"),
-        };
-      }
+      const hydrated = hydrateProfileForm(data);
+      const loaded = hydrated.display;
       setFullName(loaded.fullName);
       setTitle(loaded.title);
       setEmail(loaded.email);
@@ -130,7 +76,7 @@ export default function ProfilePage() {
       setCurrency(loaded.currency);
       setTargetRange(loaded.targetRange);
       setLocationFlexibility(loaded.locationFlexibility);
-      setBaseline(loaded);
+      setBaseline(hydrated.baseline);
       setLoadedOk(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load profile");
@@ -163,45 +109,22 @@ export default function ProfilePage() {
     setSaved(false);
 
     try {
-      const current: ProfileBaseline = {
-        fullName: asText(fullName).trim(),
-        title: asText(title).trim(),
-        email: asText(email).trim(),
-        phone: asText(phone).trim(),
-        location: asText(location).trim(),
-        linkedin: asText(linkedin).trim(),
-        github: asText(github).trim(),
-        targetRoles: [...targetRoles],
-        currency: asText(currency).trim(),
-        targetRange: asText(targetRange).trim(),
-        locationFlexibility: asText(locationFlexibility),
-      };
-
-      const candidatePatch: Record<string, string> = {};
-      if (current.fullName !== baseline.fullName.trim()) candidatePatch.full_name = current.fullName;
-      if (current.title !== baseline.title.trim()) candidatePatch.title = current.title;
-      if (current.email !== baseline.email.trim()) candidatePatch.email = current.email;
-      if (current.phone !== baseline.phone.trim()) candidatePatch.phone = current.phone;
-      if (current.location !== baseline.location.trim()) candidatePatch.location = current.location;
-      if (current.linkedin !== baseline.linkedin.trim()) candidatePatch.linkedin = current.linkedin;
-      if (current.github !== baseline.github.trim()) candidatePatch.github = current.github;
-
-      const rolesChanged =
-        current.targetRoles.length !== baseline.targetRoles.length ||
-        current.targetRoles.some((r, idx) => r !== baseline.targetRoles[idx]);
-
-      const compensationPatch: Record<string, string> = {};
-      if (current.currency !== baseline.currency.trim()) compensationPatch.currency = current.currency;
-      if (current.targetRange !== baseline.targetRange.trim()) compensationPatch.target_range = current.targetRange;
-      if (current.locationFlexibility !== baseline.locationFlexibility) {
-        compensationPatch.location_flexibility = current.locationFlexibility;
-      }
-
-      // Send only fields edited since load so concurrent edits in other views are preserved.
-      const payload: Record<string, unknown> = {};
-      if (Object.keys(candidatePatch).length > 0) payload.candidate = candidatePatch;
-      if (rolesChanged) payload.target_roles = { primary: current.targetRoles };
-      if (Object.keys(compensationPatch).length > 0) payload.compensation = compensationPatch;
+      const { normalized: current, payload } = buildProfileSavePayload(
+        {
+          fullName,
+          title,
+          email,
+          phone,
+          location,
+          linkedin,
+          github,
+          targetRoles,
+          currency,
+          targetRange,
+          locationFlexibility,
+        },
+        baseline,
+      );
 
       if (Object.keys(payload).length === 0) {
         setSaved(true);

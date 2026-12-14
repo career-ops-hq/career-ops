@@ -1,12 +1,12 @@
 import fs from "node:fs";
-import { profilePatchError } from "@/lib/profile-patch.mjs";
+import { KNOWN_STRUCTURED_PROFILE_KEYS, parseStructuredProfilePayload, profilePatchError } from "@/lib/profile-patch.mjs";
 import path from "node:path";
 import * as yaml from "js-yaml";
-import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { isMapping } from "@/lib/portals-config.mjs";
 import { firstProfileText, patchProfileText } from "@/lib/profile-yaml-edit.mjs";
 
@@ -62,80 +62,6 @@ function patchToProfile(p: ProfilePatch): Record<string, unknown> {
   return out;
 }
 
-const KNOWN_STRUCTURED_PROFILE_KEYS = [
-  "candidate",
-  "target_roles",
-  "compensation",
-] as const;
-
-const CANDIDATE_STRING_FIELDS = [
-  "full_name",
-  "title",
-  "email",
-  "phone",
-  "location",
-  "linkedin",
-  "github",
-  "portfolio_url",
-  "twitter",
-  "wechat",
-  "photo",
-  "photo_style",
-] as const;
-
-const COMPENSATION_STRING_FIELDS = [
-  "currency",
-  "target_range",
-  "minimum",
-  "location_flexibility",
-] as const;
-
-function validateStructuredField(key: string, value: unknown): { valid: boolean; error?: string } {
-  if (value === undefined || value === null) {
-    return { valid: false, error: `Invalid '${key}': must not be null or empty` };
-  }
-
-  switch (key) {
-    case "candidate": {
-      if (!isObj(value)) {
-        return { valid: false, error: `Invalid 'candidate': expected a mapping/object` };
-      }
-      for (const field of CANDIDATE_STRING_FIELDS) {
-        if (field in value && typeof value[field] !== "string") {
-          return { valid: false, error: `Invalid 'candidate.${field}': expected a string` };
-        }
-      }
-      return { valid: true };
-    }
-    case "compensation": {
-      if (!isObj(value)) {
-        return { valid: false, error: `Invalid 'compensation': expected a mapping/object` };
-      }
-      for (const field of COMPENSATION_STRING_FIELDS) {
-        if (field in value && typeof value[field] !== "string") {
-          return { valid: false, error: `Invalid 'compensation.${field}': expected a string` };
-        }
-      }
-      return { valid: true };
-    }
-    case "target_roles": {
-      if (!isObj(value) && !Array.isArray(value)) {
-        return { valid: false, error: `Invalid 'target_roles': expected a list or mapping` };
-      }
-      if (Array.isArray(value)) {
-        if (value.some((role) => typeof role !== "string")) {
-          return { valid: false, error: `Invalid 'target_roles': expected an array of strings` };
-        }
-      } else if ("primary" in value && (!Array.isArray(value.primary) || value.primary.some((role) => typeof role !== "string"))) {
-        return { valid: false, error: `Invalid 'target_roles.primary': expected an array of strings` };
-      }
-      return { valid: true };
-    }
-    default:
-      return { valid: true };
-  }
-}
-
 export async function GET() {
   const file = getProfilePath(careerOpsRoot());
   let raw: string;
@@ -149,7 +75,7 @@ export async function GET() {
   }
 
   try {
-    const parsed = yaml.load(raw);
+    const parsed = loadYaml(raw);
     if (!isMapping(parsed)) {
       return Response.json(
         { exists: true, error: "config/profile.yml must contain named settings, not a list or single value." },
@@ -178,21 +104,11 @@ export async function POST(req: Request) {
   const hasStructuredProfileKey = KNOWN_STRUCTURED_PROFILE_KEYS.some((k) => k in payloadObj);
 
   if (hasStructuredProfileKey) {
-    for (const key of Object.keys(payloadObj)) {
-      if (!(KNOWN_STRUCTURED_PROFILE_KEYS as readonly string[]).includes(key)) {
-        return Response.json({ error: `Unsupported profile key '${key}'` }, { status: 400 });
-      }
+    const structured = parseStructuredProfilePayload(payloadObj);
+    if (structured.error || !structured.proposed) {
+      return Response.json({ error: structured.error }, { status: 400 });
     }
-    for (const key of KNOWN_STRUCTURED_PROFILE_KEYS) {
-      if (key in payloadObj) {
-        const val = payloadObj[key];
-        const check = validateStructuredField(key, val);
-        if (!check.valid) {
-          return Response.json({ error: check.error }, { status: 400 });
-        }
-        proposed[key] = val;
-      }
-    }
+    proposed = structured.proposed;
   } else {
     const error = profilePatchError(payload);
     if (error) return Response.json({ error }, { status: 400 });
