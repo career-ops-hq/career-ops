@@ -59,6 +59,9 @@ test('detect() rejects other hosts, http, spoofing, credentials, the bare vendor
   ];
   for (const e of none) assert.equal(easycruit.detect(e), null, JSON.stringify(e));
   assert.equal(tenantFromUrl(undefined), null);
+  // A DNS label holds up to 63 characters; the employer registry admits that many.
+  assert.equal(tenantFromUrl(`https://${'a'.repeat(63)}.easycruit.com/`), 'a'.repeat(63));
+  assert.equal(tenantFromUrl(`https://${'a'.repeat(64)}.easycruit.com/`), null);
 });
 
 test('fetch() reads the export once with redirect: error and maps the vacancies', async () => {
