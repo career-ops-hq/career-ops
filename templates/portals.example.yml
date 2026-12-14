@@ -2485,6 +2485,9 @@ search_queries:
 # - name: Example Jobindex                # Danish general board, many employers
 #   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters
 #   max_pages: 25                         # optional page cap (20 jobs/page, default 25, max 250)
+#   jobindex:                             # optional: link the employer's own posting where the ad has one
+#     fetchDetails: true                  # one request per title-matched posting
+#     detailLimit: 25                     # default 25, max 100
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: The Hub                         # Nordic/EU startup board
