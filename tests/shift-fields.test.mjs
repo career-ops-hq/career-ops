@@ -151,6 +151,9 @@ test('a trailing "are free" needs a whole word and an unqualified list', () => {
   assert.equal(parseShiftFields(`Most\n${' '.repeat(37)}evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
   assert.equal(parseShiftFields(`Most of\n${' '.repeat(37)}our evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
   assert.equal(parseShiftFields(`Most\n${' '.repeat(40)}of\n${' '.repeat(40)}our weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  // A quantifier right after punctuation still counts.
+  assert.equal(parseShiftFields('Availability:Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Availability:Most of our weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
   // A word that only ends in a quantifier is not one.
   assert.equal(parseShiftFields('Utmost weekends are free.').shift_weekend, 'none');
   // A named shift before the list is still worked.
