@@ -24,7 +24,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -254,6 +254,8 @@ const repoSources = () =>
 const EXEMPT = new Map([
   // The helper is the one place allowed to read the entry path.
   ['lib/is-main-module.mjs', 'is the comparison'],
+  // Byte copy for web/src/lib/core/headless-launch.mjs (tests/headless-launch.test.mjs).
+  ['web/src/lib/core/is-main-module.mjs', 'byte copy of the helper for the web'],
   // #1706 requires update-system.mjs to be self-loading (a pre-#1245 client
   // checks out this single file and re-execs it), so it inlines the guard
   // instead of importing it. The exemption covers the source scan ONLY; the
@@ -326,6 +328,8 @@ test('no file outside the helper reads the process entry path', () => {
 test('the exemption list carries no dead entries', () => {
   // An exemption that outlives its reference is a hole waiting for a new one.
   for (const [rel] of EXEMPT) {
+    // web/ is its own release component and can be absent from a checkout.
+    if (rel.startsWith('web/') && !existsSync(join(ROOT, 'web'))) continue;
     const src = readFileSync(join(ROOT, rel), 'utf-8');
     assert.ok(ENTRY_REF.test(src), `${rel} no longer references the entry path — remove its exemption`);
   }

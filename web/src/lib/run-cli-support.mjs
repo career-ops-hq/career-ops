@@ -5,6 +5,7 @@
 // without an extension, ESM specifiers for plain JS modules must be fully
 // specified.
 import { isReservedReportFile } from "./report-files.mjs";
+import { headlessCommand } from "./core/headless-launch.mjs";
 import { claudeUsageTokens } from "./claude-usage.mjs";
 import {
   AUTH_FAILURE_RE,
@@ -158,11 +159,11 @@ const GENERIC_FATAL_STDERR_RE =
   /\berror\b|\bdenied\b|\bfatal\b|not found|\bunauthorized\b|\bforbidden\b|not authenticated|authentication failed|\blogin\b|log in|\bcredentials?\b|api[ -]?key|\bquota\b|rate limit|too many requests|(?<![\w-])429(?![\w-])/i;
 
 /**
- * The argv that makes `codex exec` emit the JSONL `parseCodexEvent` reads.
+ * The argv that makes `codex exec` emit the JSONL `parseCodexEvent` reads: the
+ * `stream` worker in core/headless-launch.mjs, which owns every CLI's argv.
  *
- * Lives beside that parser rather than inline in clis.ts because the two are one
- * contract: `--json` is what produces the events, and `--color never` keeps ANSI
- * escapes out of the JSON strings. A caller that wants plain text must use
+ * Exported beside that parser because the two are one contract: the stream
+ * argv is what produces the events. A caller that wants plain text must use
  * `CliSpec.args` instead — every non-dashboard surface reads codex's stdout
  * directly (`<<offer:>>`/`<<cv:>>` envelopes, the apply planners' JSON array).
  *
@@ -170,7 +171,7 @@ const GENERIC_FATAL_STDERR_RE =
  * @returns {string[]}
  */
 export function codexStreamArgs(prompt) {
-  return ["exec", "--json", "--color", "never", prompt];
+  return headlessCommand({ worker: "stream", cli: "codex", prompt }).args;
 }
 
 /**
@@ -383,8 +384,24 @@ export function parseGrokEvent(line) {
   return null;
 }
 
+/**
+ * The argv for the stream-json `parseKimiEvent` reads (core/headless-launch.mjs).
+ *
+ * @param {string} prompt
+ * @returns {string[]}
+ */
 export function kimiStreamArgs(prompt) {
-  return ["--output-format", "stream-json", "-p", prompt];
+  return headlessCommand({ worker: "stream", cli: "kimi", prompt }).args;
+}
+
+/**
+ * The argv for the streaming-json `parseGrokEvent` reads (core/headless-launch.mjs).
+ *
+ * @param {string} prompt
+ * @returns {string[]}
+ */
+export function grokStreamArgs(prompt) {
+  return headlessCommand({ worker: "stream", cli: "grok", prompt }).args;
 }
 
 const KIMI_FATAL_STDERR_RE =

@@ -35,6 +35,10 @@
  */
 
 import { verifyClaudeArgs } from "./claude-invocation.mjs";
+import { cliSubcommand } from "./core/headless-launch.mjs";
+
+/** The subcommand Codex's sandbox flags anchor on (core/headless-launch.mjs). */
+const CODEX_EXEC = cliSubcommand("codex");
 
 /** Codex sandbox policies, in the spelling `sandbox_mode` accepts. */
 const CODEX_READ_ONLY = "read-only";
@@ -285,17 +289,17 @@ function assertCodexArgvUnfenced(args) {
  */
 function fenceCodexArgs(args, capabilities) {
   assertCodexArgvUnfenced(args);
-  const exec = args.indexOf("exec");
+  const exec = args.indexOf(CODEX_EXEC);
   if (exec === -1 || exec === args.length - 1) {
     throw new Error(
-      `cli-fencing: codex argv must contain an "exec" subcommand followed by a prompt, got ${JSON.stringify(args)}. ` +
+      `cli-fencing: codex argv must contain an "${CODEX_EXEC}" subcommand followed by a prompt, got ${JSON.stringify(args)}. ` +
         "Sandbox flags have no known-safe insertion point in this argv shape.",
     );
   }
   return [
     ...args.slice(0, exec),
     ...codexGlobalFencingFlags(capabilities),
-    "exec",
+    CODEX_EXEC,
     ...codexExecFencingFlags(capabilities),
     ...args.slice(exec + 1),
   ];

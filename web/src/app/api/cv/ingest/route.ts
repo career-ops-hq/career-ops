@@ -6,7 +6,8 @@ import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback, type 
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { cvUploadError, MAX_CV_SOURCE_CHARS, MAX_CV_UPLOAD_BYTES } from "@/lib/cv/upload.mjs";
@@ -154,24 +155,12 @@ export async function POST(req: Request) {
   const substitution = cliSubstitutionNotice(resolved);
   const prompt = ingestPrompt(promptSource);
   const isClaude = cliId === "claude";
-  const buildArgs = (p: string) => isClaude
-    ? [
-        "-p",
-        p,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--permission-mode",
-        "acceptEdits",
-        // Required for a non-writing worker — see cli-fencing.mjs (#2507).
-        "--strict-mcp-config",
-        "--allowedTools",
-        ADVISOR_SCOPE.allowed,
-        "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
-      ]
-    : spec.args(p);
+  // core/headless-launch.mjs's `chat` worker, with Claude's tool scope appended.
+  // A non-writing worker needs --strict-mcp-config: see cli-fencing.mjs (#2507).
+  const buildArgs = (p: string) => [
+    ...headlessCommand({ worker: "chat", cli: cliId, prompt: p }).args,
+    ...(isClaude ? claudeScopeFlags(ADVISOR_SCOPE) : []),
+  ];
 
   let child;
   let spill: ReturnType<typeof spillOversizedPrompt> | undefined;

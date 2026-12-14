@@ -1,6 +1,7 @@
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import type { CliSpec } from "@/lib/clis";
@@ -101,7 +102,10 @@ export function runPlanner(opts: {
   // the planner doesn't need; it only reads local files).
   const buildArgs = (p: string) =>
     isClaude
-      ? ["-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", scope.allowed, "--disallowedTools", `${scope.disallowed},${SECRET_READ_DENY}`]
+      ? [
+          ...headlessCommand({ worker: "text", cli: "claude", prompt: p }).args,
+          ...claudeScopeFlags({ allowed: scope.allowed, disallowed: `${scope.disallowed},${SECRET_READ_DENY}` }),
+        ]
       : spec.args(p);
   // A runtime with no verified fencing mechanism plans with its default access.
   // log() is the caller's non-fatal channel; it surfaces in the collapsed
