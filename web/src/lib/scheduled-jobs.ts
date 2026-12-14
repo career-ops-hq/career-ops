@@ -140,7 +140,7 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
   }
   let pipeline: ScheduledPipeline | undefined;
   try {
-    pipeline = cleanPipeline(input.pipeline, base?.pipeline) as ScheduledPipeline | undefined;
+    pipeline = cleanPipeline(input.pipeline, base?.pipeline, { create: !base }) as ScheduledPipeline | undefined;
   } catch (error) {
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid pipeline steps.");
   }

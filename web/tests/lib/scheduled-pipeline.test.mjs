@@ -31,7 +31,7 @@ test("pipeline input keeps the stored steps when omitted and clears them on null
   assert.deepEqual(cleanPipeline({ verify: true, verifyx: true, score: { model: "claude-haiku-5-5", limit: 9999, livenessGate: true } }), {
     verify: true,
     searchQueries: false,
-    detectReposts: false,
+    detectReposts: true,
     liveness: false,
     archivePostings: false,
     refresh: false,
@@ -160,4 +160,28 @@ test("the shared scan lock admits one holder at a time and frees on release", { 
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("repost detection is on unless a job turns it off", () => {
+  const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-repost-default-"));
+  try {
+    assert.equal(cleanPipeline({}).detectReposts, true);
+    assert.equal(cleanPipeline({ verify: true }).detectReposts, true);
+    assert.equal(cleanPipeline({ detectReposts: false }).detectReposts, false);
+    assert.equal(cleanPipeline({ detectReposts: true }).detectReposts, true);
+    const names = (pipeline) => postScanSteps({ pipeline }, codeRoot).map((step) => step.name);
+    assert.deepEqual(names({ verify: true }), ["reposts"]);
+    assert.deepEqual(names({ detectReposts: false }), []);
+    assert.deepEqual(postScanSteps({}, codeRoot), []);
+  } finally {
+    fs.rmSync(codeRoot, { recursive: true, force: true });
+  }
+});
+
+test("a new job with no pipeline gets repost detection and an explicit false stays off", () => {
+  assert.equal(cleanPipeline(undefined, undefined, { create: true }).detectReposts, true);
+  assert.equal(cleanPipeline(undefined, undefined, { create: true }).liveness, false);
+  assert.equal(cleanPipeline({ detectReposts: false }, undefined, { create: true }).detectReposts, false);
+  assert.equal(cleanPipeline(null, undefined, { create: true }), undefined);
+  assert.equal(cleanPipeline(undefined, undefined), undefined);
 });
