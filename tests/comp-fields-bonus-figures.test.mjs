@@ -113,3 +113,13 @@ test('a salary label without its own amount still keeps its figure out of the bo
   assert.deepEqual(range('Signing bonus: $5k - $80k base salary: competitive'), [80000, 80000, 'USD', 'year']);
   assert.deepEqual(range('Signing bonus: $5k-$10k base salary is $80k'), [80000, 80000, 'USD', 'year']);
 });
+
+test('a salary label reads its figure through a floor word, a cap word or a coded colon', () => {
+  assert.deepEqual(range('USD: 80000 base salary $5k-10k signing bonus'), [80000, 80000, 'USD', 'year']);
+  for (const text of ['Signing bonus: $5k-$10k base salary: from $80k', 'Signing bonus: $5k-$10k base salary starting at $80k', 'Signing bonus: $5k-$10k base salary of at least $80k']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.floorOnly], [80000, null, true], text);
+  }
+  // A currency code alone is not a figure.
+  assert.deepEqual(range('Signing bonus: $5k - $80k base salary: USD, paid annually'), [80000, 80000, 'USD', 'year']);
+});
