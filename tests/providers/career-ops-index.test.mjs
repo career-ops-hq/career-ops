@@ -420,10 +420,12 @@ test('modes/scan.md and AGENTS.md ask the same question, with no default, before
     const text = doc(name);
     assert.ok(text.includes(`"${INDEX_CHAT_QUESTION}"`), `${name} asks the question`);
     assert.match(text, /naming the Map is not a yes/i, name);
-    assert.ok(text.includes('Never call the career-ops Map server yourself (curl, fetch, any HTTP client). In career-ops, only `scan.mjs` searches it and `doctor.mjs` checks its status, both only after the user\'s yes.'), name);
+    assert.ok(text.includes('Never call the career-ops Map server yourself (curl, fetch, any HTTP client).'), name);
     assert.doesNotMatch(text, /\d[\d,]* (more )?(employers|job boards)/, `${name} gives no figure: an installed copy would keep a stale one`);
   }
   const mode = doc('modes/scan.md');
+  // AGENTS.md shares a 32 KiB budget with web/AGENTS.md, so who calls the server is said here only.
+  assert.ok(mode.includes('In career-ops, only `scan.mjs` searches it and `doctor.mjs` checks its status, both only after the user\'s yes.'));
   assert.ok(mode.includes(`word for word: "${INDEX_CHAT_QUESTION}"`));
   assert.ok(mode.includes('never answer for the user'));
   assert.ok(mode.includes('"use the career-ops Map"'));
