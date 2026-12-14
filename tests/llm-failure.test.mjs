@@ -121,22 +121,28 @@ test('withLlmRetry: gives up after the attempt budget', async () => {
   assert.equal(calls, 3);
 });
 
-test('batch stops starting offers once the quota is reported', async () => {
+test('batch stops starting offers once the quota is reported, and keeps in-flight results', async () => {
+  // Concurrency 2: offers 10 and 11 start together. 11 reports the quota
+  // after 5 ms; 10 is still running and finishes at 25 ms. Fixed delays, so
+  // the order does not depend on timer luck.
+  const delayMs = { 10: 25, 11: 5 };
   const started = [];
   const results = await processPipelineBatch([10, 11, 12, 13, 14, 15], 2, async (lineIdx) => {
     started.push(lineIdx);
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, delayMs[lineIdx] ?? 5));
     if (lineIdx === 11) return { line: 'x', processed: false, outcome: 'quota-exhausted' };
     return { line: 'x', processed: true };
   });
-  // 10 and 11 run together; 12 starts when 10 finishes, before 11 reports.
-  // Nothing starts after 11 reports the quota.
-  assert.ok(started.length <= 3, `started ${started.join(',')}`);
-  assert.ok(!started.includes(14) && !started.includes(15));
+  // Nothing new starts after the quota report...
+  assert.deepEqual(started, [10, 11]);
+  // ...and the offer that was already running keeps its result.
+  assert.deepEqual([...results.keys()].sort((a, b) => a - b), [10, 11]);
+  assert.equal(results.get(10).processed, true);
   const summary = summarizeBatch(results, 6);
   assert.equal(summary.quotaHit, true);
+  assert.equal(summary.evaluated, 1);
   assert.equal(summary.exitCode, EXIT_QUOTA);
-  assert.equal(summary.notStarted, 6 - results.size);
+  assert.equal(summary.notStarted, 6 - started.length);
 });
 
 test('summary exit codes: clean run 0, any failure 1, failure beats quota', () => {
