@@ -676,11 +676,13 @@ try {
   else fail('assertParsedSomething should throw on unparsed FolderDetail links');
 
   // A FolderDetail board: 10 rows a page, 21 postings, only folderOffset advances.
-  const folderWalk = async (extra, api = 'https://careers.acme.example.com/jobs/SearchJobs') => {
+  const folderWalk = async (extra, api = 'https://careers.acme.example.com/jobs/SearchJobs', inertPage = '') => {
     const offsets = [];
     const ctx = { sleep: async () => {}, fetchText: async (url) => {
       const at = Number(new URL(url).searchParams.get('folderOffset') ?? 0);
       offsets.push(at);
+      // With inertPage set, any other offset key gets that page instead of page 0.
+      if (inertPage && /[?&](jobOffset|offset)=[1-9]/.test(url)) return inertPage;
       return Array.from({ length: Math.max(0, Math.min(10, 21 - at)) }, (_, i) =>
         `<article class="article article--result"><h3 class="article__header__text__title"><a href="/jobs/FolderDetail/Role/${at + i + 1}">Role</a></h3></article>`).join('');
     } };
@@ -690,6 +692,9 @@ try {
   const autoWalk = await folderWalk({});
   if (autoWalk.count === 21) pass('avature.fetch() switches to folderOffset on a FolderDetail board without offset_param');
   else fail(`avature.fetch() FolderDetail walk = ${JSON.stringify(autoWalk)}`);
+  const emptyWalk = await folderWalk({}, undefined, '<div class="list-controls"></div>');
+  if (emptyWalk.count === 21) pass('avature.fetch() still tries folderOffset when jobOffset returns an empty page');
+  else fail(`avature.fetch() empty-page FolderDetail walk = ${JSON.stringify(emptyWalk)}`);
   const pinnedWalk = await folderWalk({ offset_param: 'folderOffset' });
   if (pinnedWalk.count === 21 && pinnedWalk.offsets.join() === '0,10,20') pass('avature.fetch() steps a FolderDetail board by its first page\'s row count');
   else fail(`avature.fetch() pinned FolderDetail walk = ${JSON.stringify(pinnedWalk)}`);

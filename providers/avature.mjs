@@ -377,6 +377,8 @@ export default {
 
     // Rows per page: 6, or what a FolderDetail board's first page holds.
     let pageSize = PAGE_SIZE;
+    // Read from the first page: a later page fetched with an inert key can be empty.
+    let folderBoard = false;
 
     const getPage = async (param, page) => {
       const usp = new URLSearchParams(cfg.extraParams);
@@ -450,7 +452,10 @@ export default {
       }
       let fresh = absorb(result.articles);
       absorbRejected(result);
-      if (page === 0 && FOLDER_LINK.test(result.html)) pageSize = Math.max(PAGE_SIZE, result.cards);
+      if (page === 0 && FOLDER_LINK.test(result.html)) {
+        folderBoard = true;
+        pageSize = Math.max(PAGE_SIZE, result.cards);
+      }
 
       // Self-heal: the first paginated page didn't advance — either it repeated
       // page 0 (all-dup) or came back empty because the primary key is inert
@@ -462,7 +467,7 @@ export default {
       // or an inert key that returns an empty page 1 would exit without healing.
       if (stalled(result, fresh) && canHeal && page === 1) {
         canHeal = false;
-        const fallbacks = FOLDER_LINK.test(result.html)
+        const fallbacks = folderBoard
           ? [FOLDER_OFFSET_PARAM, FALLBACK_OFFSET_PARAM]
           : [FALLBACK_OFFSET_PARAM];
         for (const fallback of fallbacks) {
