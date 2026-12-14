@@ -50,11 +50,29 @@ test("hydrateProfileForm + buildProfileSavePayload omits unchanged fields on exi
   assert.deepEqual(payload, {
     candidate: { location: "Berlin, DE" },
   });
+
+  // Reloading a profile with an explicitly cleared currency preserves "" instead of restoring USD.
+  const reloadedCleared = hydrateProfileForm({
+    exists: true,
+    profile: {
+      candidate: { full_name: "Dana Okafor" },
+      compensation: { currency: "", location_flexibility: "remote" },
+    },
+  });
+  assert.equal(reloadedCleared.display.currency, "");
+  assert.deepEqual(
+    buildProfileSavePayload({ ...reloadedCleared.display, location: "Madrid, ES" }, reloadedCleared.baseline).payload,
+    { candidate: { location: "Madrid, ES" } },
+  );
 });
 
 test("parseStructuredProfilePayload validates keys and normalizes list-shaped target_roles cleanly", () => {
   assert.equal(parseStructuredProfilePayload({ narrative: {} }).error, "Unsupported profile key 'narrative'");
   assert.equal(parseStructuredProfilePayload({ candidate: { full_name: 42 } }).error, "Invalid 'candidate.full_name': expected a string");
+  assert.match(
+    parseStructuredProfilePayload({ target_roles: { primary: ["ML Engineer"], archetypes: null } }).error || "",
+    /Unsupported 'target_roles\.archetypes'/,
+  );
   assert.deepEqual(
     parseStructuredProfilePayload({
       candidate: { full_name: "Dana" },

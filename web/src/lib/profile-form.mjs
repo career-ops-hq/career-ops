@@ -104,8 +104,6 @@ export function hydrateProfileForm(data) {
   const display = {
     ...baseline,
     targetRoles: [...roles],
-    currency: savedCurrency.trim() ? savedCurrency : "USD",
-    locationFlexibility: savedFlex.trim() ? savedFlex : "remote",
   };
 
   return { profileExists: true, display, baseline };

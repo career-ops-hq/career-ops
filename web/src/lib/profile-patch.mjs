@@ -101,8 +101,15 @@ export function validateStructuredField(key, value) {
         if (value.some((role) => typeof role !== "string")) {
           return { valid: false, error: `Invalid 'target_roles': expected an array of strings` };
         }
-      } else if ("primary" in value && (!Array.isArray(value.primary) || value.primary.some((role) => typeof role !== "string"))) {
-        return { valid: false, error: `Invalid 'target_roles.primary': expected an array of strings` };
+      } else {
+        for (const subKey of Object.keys(value)) {
+          if (subKey !== "primary") {
+            return { valid: false, error: `Unsupported 'target_roles.${subKey}': only 'primary' is writable here` };
+          }
+        }
+        if ("primary" in value && (!Array.isArray(value.primary) || value.primary.some((role) => typeof role !== "string"))) {
+          return { valid: false, error: `Invalid 'target_roles.primary': expected an array of strings` };
+        }
       }
       return { valid: true };
     }
