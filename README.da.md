@@ -154,7 +154,7 @@ Indsæt et job. Den fortæller dig, om aftenen er det værd.
 - **Ikke dig?** Den scorer rollen op mod dit rigtige CV og siger, at du skal springe et svagt match over. Du kan tilsidesætte den.
 - **Værd at søge?** Den skriver udkast til CV, ansøgning og svar. Du læser dem. Du sender dem.
 - **Hvem skal jeg tale med?** Den finder personen og skriver udkast til beskeden. Den sender den aldrig.
-- **Hvor ender det hele?** Hver ansøgning bliver på din maskine. Intet bliver uploadet til os.
+- **Hvor ender det hele?** Hver ansøgning bliver på din maskine.
 - **Hvad bør jeg lære?** Efter en stribe afslag sætter den navn på hullet.
 
 De første kørsler er ujævne. Den kender dig ikke endnu. Tal med den: dit CV, hvad du vil, hvad du afviser. Tænk på det som en rekrutterers første uge.

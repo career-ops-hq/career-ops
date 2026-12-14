@@ -156,7 +156,7 @@ Cole uma vaga. Ele diz se aquela noite vale a pena.
 - **Não é você?** Ele pontua a vaga contra o seu currículo real e manda pular se o encaixe for fraco. Você pode ignorar.
 - **Vale a pena?** Ele redige o currículo, a carta de apresentação e as respostas. Você lê. Você envia.
 - **Com quem eu falo?** Ele encontra a pessoa e redige a mensagem. Nunca a envia.
-- **Para onde vai tudo isso?** Cada candidatura fica na sua máquina. Nada é enviado para nós.
+- **Para onde vai tudo isso?** Cada candidatura fica na sua máquina.
 - **O que eu deveria aprender?** Depois de uma sequência de nãos, ele nomeia a lacuna.
 
 As primeiras rodadas são toscas. Ele ainda não conhece você. Converse com ele: seu currículo, o que você quer, o que você recusa. Pense nisso como a primeira semana de um recrutador.

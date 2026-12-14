@@ -156,7 +156,7 @@ Füge eine Stelle ein. Es sagt dir, ob sich der Abend lohnt.
 - **Nichts für dich?** Es bewertet die Stelle gegen deinen echten Lebenslauf und rät dir bei schwacher Passung ab. Du kannst es überstimmen.
 - **Lohnt es sich?** Es entwirft Lebenslauf, Anschreiben und Antworten. Du liest sie. Du schickst sie ab.
 - **Mit wem rede ich?** Es findet die Person und entwirft die Nachricht. Abschicken tut es sie nie.
-- **Wo landet das alles?** Jede Bewerbung bleibt auf deinem Rechner. Zu uns wird nichts hochgeladen.
+- **Wo landet das alles?** Jede Bewerbung bleibt auf deinem Rechner.
 - **Was sollte ich lernen?** Nach einer Serie von Absagen benennt es die Lücke.
 
 Die ersten Durchläufe sind holprig. Es kennt dich noch nicht. Sprich mit ihm: dein Lebenslauf, was du willst, was du ablehnst. Stell es dir wie die erste Woche eines Recruiters vor.

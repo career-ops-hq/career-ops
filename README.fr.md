@@ -156,7 +156,7 @@ Colle une offre. Il te dit si la soirée en vaut la peine.
 - **Pas pour toi ?** Il note le poste face à ton vrai CV et te dit de passer si ça colle mal. Tu peux passer outre.
 - **Ça vaut le coup ?** Il rédige le CV, la lettre de motivation et les réponses. Tu les lis. Tu les envoies.
 - **À qui je parle ?** Il trouve la personne et rédige le message. Il ne l'envoie jamais.
-- **Où va tout ça ?** Chaque candidature reste sur ta machine. Rien n'est envoyé chez nous.
+- **Où va tout ça ?** Chaque candidature reste sur ta machine.
 - **Qu'est-ce que je devrais apprendre ?** Après une série de non, il nomme la lacune.
 
 Les premiers passages sont bruts. Il ne te connaît pas encore. Parle-lui : ton CV, ce que tu veux, ce que tu refuses. Vois ça comme la première semaine d'un recruteur.

@@ -154,7 +154,7 @@ Lim inn en stilling. Den forteller deg om kvelden er verdt det.
 - **Ikke deg?** Den vurderer stillingen opp mot den faktiske CV-en din og ber deg hoppe over en svak match. Du kan overstyre den.
 - **Verdt det?** Den skriver utkast til CV, søknadsbrev og svar. Du leser dem. Du sender dem.
 - **Hvem bør jeg snakke med?** Den finner personen og skriver utkast til meldingen. Den sender den aldri.
-- **Hvor havner alt?** Hver søknad blir liggende på maskinen din. Ingenting lastes opp til oss.
+- **Hvor havner alt?** Hver søknad blir liggende på maskinen din.
 - **Hva bør jeg lære?** Etter en rekke avslag setter den navn på hullet.
 
 De første kjøringene er ujevne. Den kjenner deg ikke ennå. Snakk med den: CV-en din, hva du vil, hva du sier nei til. Tenk på det som en rekrutterers første uke.
