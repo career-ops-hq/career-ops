@@ -451,17 +451,12 @@ function loadStates(ctx) {
     throw new TrackerExit(1);
   }
   const doc = loadYaml(readFileSync(STATES_PATH, 'utf-8'));
-  const byKey = new Map(); // lowercased label/alias → canonical label
   const labels = [];
   for (const s of doc?.states || []) {
-    if (!s?.label) continue;
-    labels.push(s.label);
-    byKey.set(s.label.toLowerCase(), s.label);
-    if (s.id) byKey.set(String(s.id).toLowerCase(), s.label);
-    for (const alias of s.aliases || []) byKey.set(String(alias).toLowerCase(), s.label);
+    if (s?.label) labels.push(s.label);
   }
-  // The shape parseStatusLog() resolves ledger states against.
-  return { byKey, labels, canonical: loadCanonicalStates(STATES_PATH) };
+  // The shape parseStatusLog() and normalizeStatus() resolve states against.
+  return { labels, canonical: loadCanonicalStates(STATES_PATH) };
 }
 
 // Resolve a Status cell to its canonical label, or null. Through the shared
