@@ -103,6 +103,17 @@ test('a multiplier written with the multiplication sign is the same claim as Nx'
   assert.deepEqual(claims('Shipped a 1920 × 1080 display.'), [], 'nor is one written with spaces');
   assert.deepEqual(invented('Shipped a 1920 × 1080 display.', 'Shipped a 1920×1080 display.'), []);
   assert.deepEqual(claims('Grew revenue 10× year over year.'), ['10x']);
+  // Only a number on the same line makes a dimension.
+  assert.deepEqual(claims('Grew revenue 10×\n5 new markets opened.'), ['10x']);
+  assert.deepEqual(claims('Grew revenue 10× \r\n5 new markets opened.'), ['10x']);
+});
+
+test('a grouped multiplier is read whole', () => {
+  for (const text of ['3,000x', '3,000×']) {
+    assert.deepEqual(claims(`Scaled ingestion ${text}.`), ['3000x'], text);
+    assert.deepEqual(invented(`Scaled ingestion ${text}.`, 'Scaled ingestion 3000x.'), [], text);
+  }
+  assert.deepEqual(invented('Scaled ingestion 3,000x.', 'Scaled ingestion 1000x.'), ['3000x']);
 });
 
 test('people a candidate mentored or hired are counted', () => {

@@ -495,9 +495,10 @@ const SIMPLE_CLAIM_PATTERNS = [
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
   // so the x branch's \b cannot end it; a letter after it, or a number after
-  // it with or without spaces ("1920×1080", "1920 × 1080"), makes it a
-  // dimension, not a multiplier.
-  /\b\d+(?:\.\d+)?\s?(?:x\b|×(?!\p{L})(?!\s*\p{N}))/giu,
+  // it on the same line ("1920×1080", "1920 × 1080"), makes it a dimension,
+  // not a multiplier. A grouped figure ("3,000x") is read whole, or the claim
+  // starts after the comma.
+  /(?:(?<![\p{L}\p{N}_,.])\d{1,3}(?:,\d{3})+|\b\d+)(?:\.\d+)?\s?(?:x\b|×(?!\p{L})(?![^\S\r\n]*\p{N}))/giu,
   /\b\d+(?:\.\d+)?\s?-?\s?fold\b/gi,
 ];
 
