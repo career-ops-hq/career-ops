@@ -3,15 +3,16 @@
  * /pipeline Kanban and Timeline display modes.
  */
 
-import { canonStatus } from "./status-alias.mjs";
+import { statusToken } from "./pipeline-sankey.mjs";
 
 export const PIPELINE_DISPLAY_MODES = ["table", "kanban", "timeline"];
 
 /**
  * Group filtered applications by canonical tracker status columns.
- * Uses the shared status alias normalizer (`canonStatus`) so aliases such as
- * `"screening"` map to `"Assessment"`, while genuinely custom or blank values
- * remain visible and editable in an `"Other"` group on the Kanban board.
+ * Uses `statusToken` from `pipeline-sankey.mjs` so aliases such as
+ * `"screening"` and dated cells like `"Aplicado 2026-08-20"` map into their
+ * canonical stages, matching the pipeline tabs, while genuinely custom or blank
+ * values remain visible and editable in an `"Other"` group on the Kanban board.
  *
  * @template {{ status?: string }} T
  * @param {readonly T[]} apps
@@ -21,7 +22,7 @@ export const PIPELINE_DISPLAY_MODES = ["table", "kanban", "timeline"];
 export function groupApplicationsByStatus(apps, canonicalStates) {
   const columns = canonicalStates.map((stage) => ({
     stage,
-    key: canonStatus(stage),
+    key: statusToken(stage),
     isOther: false,
     apps: /** @type {T[]} */ ([]),
   }));
@@ -30,7 +31,7 @@ export function groupApplicationsByStatus(apps, canonicalStates) {
 
   for (const app of Array.isArray(apps) ? apps : []) {
     const raw = String(app?.status || "").trim();
-    const normalized = raw ? canonStatus(raw) : "";
+    const normalized = raw ? statusToken(raw) : "";
     const target = normalized ? byKey.get(normalized) : undefined;
     if (target) {
       target.apps.push(app);
