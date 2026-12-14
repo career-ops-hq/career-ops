@@ -1,15 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
+import { runCoreCli } from "@/lib/core-cli";
 import { readJsonObject } from "@/lib/json-body";
-import {
-  formatTrainingTsvRow,
-  normalizeTrainingStatus,
-  parseTrainingTsv,
-  sanitizeCell,
-  TRAINING_TSV_HEADER,
-} from "@/lib/training-tsv.mjs";
+import { parseTrainingTsv, sanitizeCell, validateOptionalPct } from "@/lib/training-tsv.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,11 +11,20 @@ export const dynamic = "force-dynamic";
 export type AssessmentItem = {
   id: string;
   date: string;
+  company: string;
+  reportNum: string | null;
   platform: string;
   subject: string;
-  score: string;
-  status: "Passed" | "Completed" | "In Progress";
-  notes?: string;
+  threshold: number | null;
+  score: number | null;
+  status: "Passed" | "Failed" | "Recorded" | "Submitted" | "Take-Home";
+  staleNote: string;
+  kind: "skills-test" | "take-home";
+  deadline: string | null;
+  deliverable: string | null;
+  requirementsUrl: string | null;
+  submittedAt: string | null;
+  proof: string | null;
 };
 
 export async function GET() {
@@ -43,50 +46,81 @@ export async function GET() {
 
 export async function POST(req: Request) {
   const body = await readJsonObject<{
+    company?: unknown;
+    reportNum?: unknown;
+    report?: unknown;
     platform?: unknown;
     subject?: unknown;
+    threshold?: unknown;
     score?: unknown;
-    status?: unknown;
+    staleNote?: unknown;
     notes?: unknown;
   }>(req);
   if (!body) {
     return Response.json({ error: "Expected a JSON object" }, { status: 400 });
   }
 
-  const sPlatform = sanitizeCell(body.platform);
-  const sSubject = sanitizeCell(body.subject);
-  const sScore = sanitizeCell(body.score, "N/A");
-  const sStatus = normalizeTrainingStatus(body.status);
-  const sNotes = sanitizeCell(body.notes);
+  const company = sanitizeCell(body.company);
+  const platform = sanitizeCell(body.platform);
+  const subject = sanitizeCell(body.subject);
+  const report = sanitizeCell(body.reportNum ?? body.report);
+  const staleNote = sanitizeCell(body.staleNote ?? body.notes);
 
-  if (!sPlatform || !sSubject) {
-    return Response.json({ error: "Platform and Subject are required" }, { status: 400 });
+  if (!company || !platform || !subject) {
+    return Response.json({ error: "Company, Platform, and Subject are required" }, { status: 400 });
+  }
+  for (const [label, value] of [
+    ["Company", company],
+    ["Platform", platform],
+    ["Subject", subject],
+    ["Report #", report],
+    ["Notes", staleNote],
+  ] as const) {
+    if (value.startsWith("--")) {
+      return Response.json({ error: `${label} cannot begin with "--"` }, { status: 400 });
+    }
   }
 
-  try {
-    const targetPath = resolveUserFileWriteTarget(path.join(careerOpsRoot(), "data", "assessments.tsv"));
-    let current = `${TRAINING_TSV_HEADER}\n`;
-    try {
-      current = fs.readFileSync(targetPath, "utf8");
-      if (current.length > 0 && !current.endsWith("\n")) {
-        current += "\n";
-      }
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        throw err;
-      }
-    }
+  const thresholdCheck = validateOptionalPct(body.threshold, "Threshold");
+  if (!thresholdCheck.ok) {
+    return Response.json({ error: thresholdCheck.error }, { status: 400 });
+  }
+  const scoreCheck = validateOptionalPct(body.score, "Score");
+  if (!scoreCheck.ok) {
+    return Response.json({ error: scoreCheck.error }, { status: 400 });
+  }
 
-    const today = new Date().toISOString().slice(0, 10);
-    const row = formatTrainingTsvRow({
-      date: today,
-      platform: sPlatform,
-      subject: sSubject,
-      score: sScore,
-      status: sStatus,
-      notes: sNotes,
+  const args = [
+    "add",
+    "--company",
+    company,
+    "--platform",
+    platform,
+    "--subject",
+    subject,
+  ];
+  if (report) args.push("--report", report);
+  if (thresholdCheck.value) args.push("--threshold", thresholdCheck.value);
+  if (scoreCheck.value) args.push("--score", scoreCheck.value);
+  if (staleNote) args.push("--stale", staleNote);
+
+  const dataRoot = careerOpsRoot();
+
+  try {
+    const cliResult = await runCoreCli("assessment-log", args, {
+      env: { CAREER_OPS_ROOT: dataRoot },
     });
-    atomicWrite(targetPath, current + row);
+
+    if (cliResult.timedOut) {
+      return Response.json({ error: "Timed out saving assessment to data/assessments.tsv" }, { status: 504 });
+    }
+    if (cliResult.code !== 0) {
+      console.error("assessment-log CLI failed:", cliResult.stderr || `exit ${cliResult.code}`);
+      return Response.json(
+        { error: cliResult.stderr.trim() || "Failed to save assessment" },
+        { status: 500 },
+      );
+    }
 
     return Response.json({ success: true });
   } catch (err) {
