@@ -494,9 +494,10 @@ const SIMPLE_CLAIM_PATTERNS = [
   new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
-  // so the x branch's \b cannot end it; a letter or digit after it
-  // ("1920×1080") makes it a dimension, not a multiplier.
-  /\b\d+(?:\.\d+)?\s?(?:x\b|×(?![\p{L}\p{N}]))/giu,
+  // so the x branch's \b cannot end it; a letter after it, or a number after
+  // it with or without spaces ("1920×1080", "1920 × 1080"), makes it a
+  // dimension, not a multiplier.
+  /\b\d+(?:\.\d+)?\s?(?:x\b|×(?!\p{L})(?!\s*\p{N}))/giu,
   /\b\d+(?:\.\d+)?\s?-?\s?fold\b/gi,
 ];
 

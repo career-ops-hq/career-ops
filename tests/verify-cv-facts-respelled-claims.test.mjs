@@ -100,6 +100,9 @@ test('a multiplier written with the multiplication sign is the same claim as Nx'
   assert.deepEqual(invented('Improved throughput 10×.'), ['10x']);
   assert.deepEqual(invented('Improved throughput 3×.'), [], 'the source says 3x');
   assert.deepEqual(claims('Shipped a 1920×1080 display and a 2×2 matrix.'), [], 'a dimension is not a multiplier');
+  assert.deepEqual(claims('Shipped a 1920 × 1080 display.'), [], 'nor is one written with spaces');
+  assert.deepEqual(invented('Shipped a 1920 × 1080 display.', 'Shipped a 1920×1080 display.'), []);
+  assert.deepEqual(claims('Grew revenue 10× year over year.'), ['10x']);
 });
 
 test('people a candidate mentored or hired are counted', () => {
