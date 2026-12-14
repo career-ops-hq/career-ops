@@ -104,6 +104,23 @@ test("companies GET aggregates tracker + funding and POST manages blacklist atom
       }),
     );
     assert.equal(reservedRes.status, 400);
+
+    writeFileSync(
+      path.join(root, "data", "blacklist.md"),
+      "| Company | Since | Scope | Reason |\n|---|---|---|---|\n| Company. | 2026-03-01 | company | existing row |\n",
+      "utf8",
+    );
+    const unblacklistReservedRes = await postCompanies(
+      new Request("http://fixture.invalid/api/companies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ company: "Company", action: "unblacklist" }),
+      }),
+    );
+    assert.equal(unblacklistReservedRes.status, 200);
+    const cleanedBlacklist = readFileSync(path.join(root, "data", "blacklist.md"), "utf8");
+    assert.doesNotMatch(cleanedBlacklist, /\| Company\. \|/);
+    assert.match(cleanedBlacklist, /^\| Company \| Since \| Scope \| Reason \|/m);
   });
 });
 

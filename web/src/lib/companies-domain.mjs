@@ -210,11 +210,13 @@ export function aggregateCompanies({ apps, inbox, fundingMap = {}, blacklistMap 
   }
 
   const normalizedInbox = Array.isArray(inbox)
-    ? inbox.map((item, idx) => ({
-        ...item,
-        url: typeof item?.url === "string" && item.url ? item.url : `__unkeyed_${idx}`,
-        done: Boolean(item?.done),
-      }))
+    ? inbox
+        .filter((item) => typeof item?.company === "string" && item.company.trim().length > 0)
+        .map((item, idx) => ({
+          ...item,
+          url: typeof item?.url === "string" && item.url ? item.url : `__unkeyed_${idx}`,
+          done: Boolean(item?.done),
+        }))
     : [];
   const activeInbox = pendingInbox(normalizedInbox);
 
@@ -237,8 +239,20 @@ export function aggregateCompanies({ apps, inbox, fundingMap = {}, blacklistMap 
     }
   }
 
+  const normalizedFunding = new Map();
+  for (const [k, v] of Object.entries(fundingMap && typeof fundingMap === "object" ? fundingMap : {})) {
+    const fKey = normalizeTextKey(k) || k.toLowerCase();
+    if (fKey && !normalizedFunding.has(fKey)) {
+      normalizedFunding.set(fKey, v);
+    }
+  }
+
   for (const [key, comp] of companiesMap.entries()) {
-    const f = fundingMap[comp.name.toLowerCase()] ?? fundingMap[comp.name] ?? fundingMap[key];
+    const f =
+      fundingMap[comp.name.toLowerCase()] ??
+      fundingMap[comp.name] ??
+      fundingMap[key] ??
+      normalizedFunding.get(key);
     if (f && typeof f === "object" && !Array.isArray(f)) {
       if (typeof f.stage === "string") comp.stage = f.stage;
       const total = f.total_funding || f.funding;

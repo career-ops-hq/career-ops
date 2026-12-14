@@ -75,12 +75,13 @@ test("aggregateCompanies merges canonical company variants and counts only pendi
   const list = aggregateCompanies({
     apps: [{ company: "Acme Inc." }],
     inbox: [
+      { company: "", url: "https://acme.example/jobs/1", done: false },
       { company: "ACME Inc", url: "https://acme.example/jobs/1", done: false },
       { company: "ACME Inc", url: "https://acme.example/jobs/1", done: false },
       { company: "ACME Inc", url: "https://acme.example/jobs/2", done: true },
       { company: "ACME Inc", url: "https://acme.example/jobs/3", done: false },
     ],
-    fundingMap: { "acme inc.": { stage: "Series A" } },
+    fundingMap: { "acme inc": { stage: "Series A" } },
   });
   assert.equal(list.length, 1);
   assert.equal(list[0].applicationCount, 1);

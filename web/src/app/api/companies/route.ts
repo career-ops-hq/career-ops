@@ -97,13 +97,13 @@ export async function POST(req: Request) {
   if (!company || /[\r\n]/.test(body.company as string)) {
     return Response.json({ error: "Company must be a non-empty single-line string" }, { status: 400 });
   }
-  if (!normalizeTextKey(company) || company.toLowerCase() === "company") {
-    return Response.json({ error: "Company name is invalid or reserved" }, { status: 400 });
-  }
 
   const action = body.action;
   if (action !== "blacklist" && action !== "unblacklist") {
     return Response.json({ error: "Action must be 'blacklist' or 'unblacklist'" }, { status: 400 });
+  }
+  if (!normalizeTextKey(company) || (action === "blacklist" && company.toLowerCase() === "company")) {
+    return Response.json({ error: "Company name is invalid or reserved" }, { status: 400 });
   }
   const reason = typeof body.reason === "string" ? body.reason : undefined;
 
