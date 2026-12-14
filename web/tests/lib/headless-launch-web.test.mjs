@@ -121,3 +121,32 @@ test("the web launches only its own worker kinds", () => {
   assert.ok(named.size >= 4, `found only ${[...named].join(", ")}: has the call shape changed?`);
   assert.deepEqual([...named].filter((w) => !WEB_WORKERS.includes(w)), []);
 });
+
+test("no client component imports the launch module", () => {
+  // The module imports node:fs, node:path and node:url, which a browser bundle
+  // cannot hold, and the root layout renders client components on every route.
+  // Follows static imports (relative and "@/") from every "use client" file.
+  const src = fileURLToPath(new URL("../../src", import.meta.url));
+  const target = path.join(src, "lib", "core", "headless-launch.mjs");
+  const files = listTree(src, { match: /\.(mjs|ts|tsx)$/ });
+  const resolveImport = (from, spec) => {
+    const base = spec.startsWith("@/") ? path.join(src, spec.slice(2)) : spec.startsWith(".") ? path.resolve(path.dirname(from), spec) : null;
+    if (!base) return null;
+    return ["", ".ts", ".tsx", ".mjs", "/index.ts", "/index.tsx"].map((ext) => base + ext).find((p) => files.includes(p)) ?? null;
+  };
+  const importsOf = new Map(files.map((file) => [file, [...readFileSync(file, "utf8").matchAll(/^\s*(?:import|export)\s+(?!type\b)[^'"]*?from\s+["']([^"']+)["']|^\s*import\s+["']([^"']+)["']/gm)]
+    .map((m) => resolveImport(file, m[1] ?? m[2])).filter(Boolean)]));
+  const clients = files.filter((file) => /^\s*["']use client["']/.test(readFileSync(file, "utf8")));
+  assert.ok(clients.length >= 10, `found only ${clients.length} client modules: has the directive check stopped matching?`);
+  const reaching = clients.filter((start) => {
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length) {
+      const file = queue.shift();
+      if (file === target) return true;
+      for (const next of importsOf.get(file) ?? []) if (!seen.has(next)) { seen.add(next); queue.push(next); }
+    }
+    return false;
+  });
+  assert.deepEqual(reaching.map((f) => path.relative(src, f)), []);
+});

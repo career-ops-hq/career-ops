@@ -44,3 +44,16 @@ test('an unsupported CLI exits 2 and names the supported ones', () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /Supported: claude, opencode, gemini, qwen, grok/);
 });
+
+test('a help flag prints usage, but a value that reads "--help" is launched', () => {
+  for (const argv of [['--help'], ['-h'], ['argv', '--help'], ['argv', '--worker', 'batch', '-h']]) {
+    const r = spawnSync(process.execPath, [MODULE, ...argv], { encoding: 'utf8' });
+    assert.equal(r.status, 0, argv.join(' '));
+    assert.match(r.stdout, /^Usage:/, argv.join(' '));
+  }
+  for (const prompt of ['--help', '-h']) {
+    const r = spawnSync(process.execPath, [MODULE, 'argv', '--worker', 'batch', '--cli', 'claude', '--system-prompt-file', 'F', '--prompt', prompt], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.split('\0').at(-2), prompt);
+  }
+});
