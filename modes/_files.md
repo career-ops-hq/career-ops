@@ -101,6 +101,8 @@ The main scripts and data files career-ops uses, with what each does. AGENTS.md 
 | `capture-jd.mjs` (pasted JD, web Add job → Paste text) | `{YYYY-MM-DD}_{company}_{role}_{sha256(text)[0:16]}.md`, keyed on the normalized text so the same paste resolves to the same file |
 | `scan` mode (manual save) | `{company}-{role-slug}.md` |
 
+With `--report=N`, `archive-posting.mjs` also writes `jds/.{filename}.receipt.json` (URL, byte count, SHA-256) when the page is that exact posting. A saved evaluation can point at the PDF only with that receipt, and only when `--company` was the company slug in the report's filename; otherwise the report needs the full JD text.
+
 **Prefer `--report=N` when archiving for a tracked row.** A capture named only from the date and the scraped company and role can be found again only by rebuilding that exact string, so it stops resolving the day after it is written — precisely when the posting has gone dead and the capture is the only remaining record. `jd-capture.mjs` looks captures up by report number instead, matching padded and unpadded prefixes (`064-`, `64-`, `01-`), and `outcome.mjs` uses it before falling back to re-archiving a live URL.
 
 A capture is copied into `data/outcomes/` under its own extension (`posting.pdf`, `posting.txt`, `posting.md`), never renamed to `.pdf`.
