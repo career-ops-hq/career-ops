@@ -166,6 +166,8 @@ const AGGREGATOR_SUPPLEMENT = [
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
+  'landing.jobs',       // multi-employer board, board-controlled URLs; providers/landingjobs.mjs
+  'news.ycombinator.com', // "Who is hiring?" comments: a comment's own item URL when it links no job page; providers/hackernews.mjs
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
