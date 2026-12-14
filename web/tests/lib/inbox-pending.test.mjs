@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pendingInbox, reconcileInbox } from "../../src/lib/inbox-pending.mjs";
+import { pendingInbox, reconcileInbox, reportPostingUrls } from "../../src/lib/inbox-pending.mjs";
 import { parseInbox } from "../../src/lib/pipeline-table.mjs";
 import { parseApplications } from "../../src/lib/tracker-table.mjs";
 import { fileURLToPath } from "node:url";
@@ -57,4 +57,24 @@ test("pendingInbox drops done postings and repeated URLs", () => {
     { url: "https://jobs.example.test/c", done: false, role: "Third" },
   ];
   assert.deepEqual(pendingInbox(inbox).map((j) => j.role), ["First", "Third"]);
+});
+
+test("a report's header URLs complete an inbox posting the tracker links elsewhere", () => {
+  const urls = reportPostingUrls([
+    "# Evaluation: Acme — Engineer",
+    "**URL:** https://board.example.test/view/1",
+    "**Official employer posting:** <https://careers.acme.example/jobs/1>",
+    "",
+    "## A) Summary",
+    "**URL:** https://careers.acme.example/jobs/2",
+  ].join("\r\n"));
+  assert.deepEqual(urls, ["https://board.example.test/view/1", "https://careers.acme.example/jobs/1"]);
+  assert.deepEqual(reportPostingUrls("**URL:**\n**URL:** N/A\n```\n**URL:** https://x.example.test"), []);
+
+  const inbox = [
+    { url: "https://careers.acme.example/jobs/1", done: false },
+    { url: "https://careers.acme.example/jobs/2", done: false },
+  ];
+  const applications = [{ url: "https://other.example.test/view/9", reportUrls: urls }];
+  assert.deepEqual(pendingInbox(reconcileInbox(inbox, applications)).map((j) => j.url), [inbox[1].url]);
 });
