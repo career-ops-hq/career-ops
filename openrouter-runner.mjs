@@ -891,6 +891,27 @@ export async function waitForJobText(page, { status = 0, url = '' } = {}) {
   }
 }
 
+// A <pre> block is rendered with its line breaks, so they are page structure
+// even though the rest of the source's wrapping is not. One pass over the tag
+// stream: a body full of unclosed <pre> openers costs the same as one with
+// none, where a lazy /<pre...>[\s\S]*?<\/pre>/ rescans the rest of the body
+// from every opener (CodeRabbit on #8956).
+function keepPreformattedLines(html) {
+  const tags = /<pre\b[^>]*>|<\/pre>/gi;
+  let out = '';
+  let last = 0;
+  let inPre = false;
+  for (const tag of html.matchAll(tags)) {
+    const chunk = html.slice(last, tag.index);
+    out += inPre ? chunk.replace(/\r\n?|\n/g, '<br>') : chunk;
+    out += tag[0];
+    inPre = /^<pre\b/i.test(tag[0]);
+    last = tag.index + tag[0].length;
+  }
+  const tail = html.slice(last);
+  return out + (inPre ? tail.replace(/\r\n?|\n/g, '<br>') : tail);
+}
+
 // `fetchApi` is a test seam for the ATS API fetch; the default is the real one.
 export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) {
   await assertSafeRemoteUrl(url);
@@ -930,11 +951,16 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
       const page = await browser.newPage();
       const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await waitForJobText(page, { status: response?.status() ?? 0, url }); // wait for SPA render
-      const text = await page.evaluate((selector) => {
+      // The page text reaches the liveness check with its line breaks: the vendor
+      // patterns are line-scoped, and collapsing them here put a vendor name and a
+      // denial word from different blocks on one line (CodeRabbit on #8956). Only
+      // the text handed back is flattened.
+      const pageText = await page.evaluate((selector) => {
         document.querySelectorAll(selector).forEach(el => el.remove());
-        return (document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim();
+        return document.body?.innerText || document.body?.textContent || '';
       }, NON_CONTENT_SELECTOR);
-      unreadable = unreadableJobPage({ status: response?.status() ?? 0, requestedUrl: url, finalUrl: page.url(), text });
+      const text = pageText.replace(/\s+/g, ' ').trim();
+      unreadable = unreadableJobPage({ status: response?.status() ?? 0, requestedUrl: url, finalUrl: page.url(), text: pageText.trim() });
       if (!unreadable) return cutText(text, JD_TEXT_CAP);
     } catch (e) {
       console.warn(`[fetch] Playwright error: ${e.message} — falling back to plain fetch.`);
@@ -966,8 +992,27 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     }
     if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
     const html = await r.text();
-    const text = html.replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)).replace(/\s+/g, ' ').trim();
-    const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text });
+    // Same reason as the browser path: the liveness check reads the page with its
+    // line structure, so a block end or a <br> becomes a line break instead of
+    // being flattened into the same line as the block before it. The text handed
+    // back is still flattened.
+    // <pre> keeps its line breaks (see keepPreformattedLines); the rest of the
+    // source's own wrapping is not page structure, so it is collapsed first and
+    // a denial and its vendor name inside one paragraph cannot be split by where
+    // the HTML happened to wrap. Each step is a single quantifier over one class,
+    // so a long run of spaces costs one pass.
+    const pageText = keepPreformattedLines(html)
+      .replace(/\s+/g, ' ')
+      // A <br> may carry attributes ("<br class=...>"); it is still a rendered
+      // line break, and missing it put two rendered lines on one line.
+      .replace(/<\s*br\b[^>]*>/gi, '\n')
+      .replace(/<\s*\/\s*(?:p|div|li|tr|h[1-6]|section|article|header|footer|ul|ol|table)\s*>/gi, '\n')
+      .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
+      .replace(/ ?\n ?/g, '\n')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+    const text = pageText.replace(/\s+/g, ' ').trim();
+    const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text: pageText });
     if (unreadable) throw new Error(`no job description (${unreadable})`);
     return cutText(text, JD_TEXT_CAP);
   } catch (e) {

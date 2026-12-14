@@ -619,6 +619,13 @@ for (const { text, label } of [
     text: 'The advert is to be closed on 15 December 2026.',
     label: '"is to be closed on 15 December"',
   },
+  {
+    // CodeRabbit on #8956: the runner keeps rendered line breaks, so a <br>
+    // inside a sentence must not turn the clause above the banner into a
+    // boundary.
+    text: 'Applications are accepted until\nthe position has been filled.',
+    label: 'a clause broken by a line break inside the sentence',
+  },
 ]) {
   const verdict = classifyLiveness({
     status: 200,
@@ -652,6 +659,19 @@ for (const { text, label } of [
   {
     text: 'This posting has been closed on 15 September 2026.',
     label: '"has been closed on 15 September" (a past date)',
+  },
+  {
+    // A line break that starts a new sentence is still a boundary: the chrome's
+    // "if" must not open the banner's clause.
+    text: 'You can apply if you already have an account\nThe position has been filled.',
+    label: 'a banner after a line break that starts a new sentence',
+  },
+  {
+    // CodeRabbit on #8956: a break only joins the clause when it sits right
+    // after the opener. A banner on the next line is its own sentence even when
+    // it starts in lower case.
+    text: 'You can apply if you already have an account\nthe position has been filled.',
+    label: 'a lowercase banner on the line after a clause',
   },
 ]) {
   const verdict = classifyLiveness({

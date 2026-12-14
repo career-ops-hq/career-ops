@@ -202,6 +202,51 @@ export const BOT_CHALLENGE_PATTERNS = [
   /\bray id\b/i,
   /\bcf-ray\b/i,
   /please complete the security check/i,
+  // The walls that are not Cloudflare. Without these, a vendor denial page falls
+  // through to the content heuristics below, and which one it lands on depends
+  // only on how much boilerplate the vendor prints around the denial: a short one
+  // reads as insufficient_content, a long one as no_apply_control. Neither is a
+  // challenge code, so liveness-browser.isChallengeResult() never offers the
+  // headed-browser retry that clears a Cloudflare wall, and openrouter-runner's
+  // UNREADABLE_PAGE_CODES lets the long shape through to be judged as if it were
+  // the posting. Match the interstitial's own wording, not the vendor name: a
+  // posting hosted by a bot-protection company names these vendors on purpose.
+  /access to this page has been denied/i, // PerimeterX / HUMAN
+  /incapsula incident id/i, // Imperva / Incapsula
+  // Sucuri's block page is 'Sucuri WebSite Firewall - Access Denied', but the product name
+  // alone is also a skill a posting lists ('Experience with Sucuri Website Firewall'), and
+  // the challenge check runs before the apply control, so a live posting that names it
+  // would read as a wall and never get the apply-control verdict (CodeRabbit on #8956).
+  // The denial wording has to sit on the same line as the product name, which is why this
+  // one is matched against the line-preserved body below: the list above runs on a body
+  // whose line breaks are already gone, so "[^\n]" there could never see them
+  // (CodeRabbit follow-up on #8956).
+  /unusual traffic from your computer network/i, // generic anti-automation access denied
+];
+
+const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
+  /sucuri website firewall[^\n]{0,40}\baccess denied\b/i,
+  // DataDome names itself on its interstitial ("This page is protected by
+  // DataDome"), but a posting can also say it builds sites protected by
+  // DataDome, and that sentence is not a wall. The attribution needs denial or
+  // challenge wording on the same line to count, which is why these two are
+  // here and not above: the list above runs on a body whose line breaks are
+  // already gone, so "[^\n]" there could never see them (CodeRabbit on #8956).
+  // "human" is deliberately not one of the alternatives: on a line-preserved
+  // body "DataDome ... Human Resources" is a posting, and the interstitial's own
+  // "verify you are human" is already matched above. Nor is a bare "blocked":
+  // "triage requests blocked by DataDome" is incident-response prose on a live
+  // posting, so the denial has to be of the visitor's own access (CodeRabbit on
+  // #8956).
+  /\bdatadome\b[^\n]{0,80}\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b/i,
+  /\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b[^\n]{0,80}\bdatadome\b/i,
+  // The interstitial can put its two sentences on separate lines - a <br> or a
+  // block end between them - and the runner keeps rendered line breaks so a
+  // posting's own lines stay apart. The attribution line is distinctive enough
+  // to pair with a denial on the line above it: a posting that names DataDome,
+  // even beside the word "denied", does not carry "this page is protected by
+  // DataDome" as a line of its own (CodeRabbit on #8956).
+  /^[^\n]*\b(?:denied|forbidden|blocked)\b[^\n]*\nthis page is protected by datadome\b/im,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
@@ -376,10 +421,26 @@ const TIME_OR_CONDITION_CLAUSE =
 const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
 const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
-function opensTimeOrConditionClause(lines, match) {
+// A line break right after a time or condition opener is that opener's own
+// sentence continuing: "applications are accepted until <br> the position has
+// been filled". Any other break still ends the clause, so a closure banner on a
+// line of its own is not swallowed by the line above it, whatever case that
+// line ends in (CodeRabbit on #8956).
+const CLAUSE_OPENER_AT_BREAK =
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)\n/giu;
+
+// The clause reaches back at most ten words from the match end, so a bounded
+// window before it is all the test can see. Testing the whole prefix for every
+// match made a page carrying many banners quadratic - 5,000 of them in 170 KB
+// took 12 s (CodeRabbit on #8956).
+const CLAUSE_LOOKBACK = 600;
+
+function opensTimeOrConditionClause(clauseText, match) {
   const end = match.index + match[0].length;
-  if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
-  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
+  const window = clauseText.slice(Math.max(0, end - CLAUSE_LOOKBACK), end);
+  if (TIME_OR_CONDITION_CLAUSE.test(window)) return true;
+  return DEADLINE_NOUN_START.test(match[0])
+    && ETTER_BEFORE_MATCH.test(clauseText.slice(Math.max(0, match.index - 40), match.index));
 }
 
 // `lines` keeps its line breaks (normalizeForMatch with keepLineBreaks). The
@@ -388,9 +449,13 @@ function opensTimeOrConditionClause(lines, match) {
 // breaks.
 function firstStatedMatch(patterns, lines = '') {
   const text = lines.replace(/\n/g, ' ');
+  // The clause test's copy joins a break only after an opener. Both copies keep
+  // one character per line break, so a match's index in `text` is its index in
+  // `clauseText`, and the replacement runs once for the whole page.
+  const clauseText = lines.replace(CLAUSE_OPENER_AT_BREAK, (opener) => `${opener.slice(0, -1)} `);
   return patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
-      if (!opensTimeOrConditionClause(lines, match)) return true;
+      if (!opensTimeOrConditionClause(clauseText, match)) return true;
     }
     return false;
   });
@@ -480,7 +545,8 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // listing-page heuristics, which would otherwise misread the short challenge
   // body as a dead posting. 403/503 are access-blocked signals, not "gone"
   // (a genuinely removed posting returns 404/410 or a hard-expired banner).
-  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText);
+  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText)
+    ?? firstMatch(LINE_SCOPED_BOT_CHALLENGE_PATTERNS, bodyLines);
   if (botChallenge) {
     return { result: 'uncertain', code: 'bot_challenge', reason: `anti-bot challenge: ${botChallenge.source}` };
   }
