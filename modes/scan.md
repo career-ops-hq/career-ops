@@ -131,14 +131,14 @@ During the agent's scan, keep the **`local_parser_ok`** set in memory. This set 
 
 Before you run `node scan.mjs --index-consent yes`, read `consent` in `data/.career-ops-index.json` under the data root:
 
-- **No file, or no `consent` in it: not asked yet.** Ask the user in the chat, word for word: "Search the career-ops Map too? (32,000 job boards) Only your search filters are sent, never your CV." Then stop and wait for their reply. There is no default answer: never answer for the user. Do this when the scan prints `career-ops Map: not asked (no terminal)`, and also when the user asks you to search or use the Map: naming the Map is not a yes, because they have not seen what is sent. Only after they reply to the question, run `node scan.mjs --index-consent yes` or `node scan.mjs --index-consent no` with their answer. It saves the answer and exits without scanning; scan again if they want the Map now.
+- **No file, or no `consent` in it: not asked yet.** Ask the user in the chat, word for word: "Search the career-ops Map too? Only your search filters are sent, never your CV." Then stop and wait for their reply. There is no default answer: never answer for the user. Do this when the scan prints `career-ops Map: not asked (no terminal)`, and also when the user asks you to search or use the Map: naming the Map is not a yes, because they have not seen what is sent. Only after they reply to the question, run `node scan.mjs --index-consent yes` or `node scan.mjs --index-consent no` with their answer. It saves the answer and exits without scanning; scan again if they want the Map now.
 - **`no`, and the user says "use the career-ops Map"** or asks to turn it on: that is a yes, since they have already answered the question. Run `node scan.mjs --index-consent yes`.
-- **`no`, and later in the conversation the user complains** that the scan is slow, costly or brings few results: offer the Map **once**. Say what it does ("it adds jobs from the 32,000 job boards on the career-ops Map") and that only the search filters are sent, never the CV. Do not say or imply that it is faster or cheaper. Run `node scan.mjs --index-consent yes` only if they say yes. If they say no, do not offer it again in this conversation.
+- **`no`, and later in the conversation the user complains** that the scan is slow, costly or brings few results: offer the Map **once**. Say what it does ("it adds jobs from the job boards on the career-ops Map") and that only the search filters are sent, never the CV. Do not say or imply that it is faster or cheaper. Run `node scan.mjs --index-consent yes` only if they say yes. If they say no, do not offer it again in this conversation.
 - **`yes`:** the scan already searches it. To turn it off, run `node scan.mjs --index-consent no`.
 
 If the command says `index: off` (or `on`) in `portals.yml` wins, tell the user; do not edit `portals.yml` without asking.
 
-**Never call the career-ops Map server yourself (curl, fetch, any HTTP client). Only `scan.mjs` talks to it, after a yes.**
+**Never call the career-ops Map server yourself (curl, fetch, any HTTP client). In career-ops, only `scan.mjs` searches it and `doctor.mjs` checks its status, both only after the user's yes.**
 
 ### Level 1 — Direct Playwright (PRIMARY)
 

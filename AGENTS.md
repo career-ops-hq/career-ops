@@ -219,8 +219,8 @@ Apply reads and searches only this checkout, plus the data root when `CAREER_OPS
 
 ## career-ops Map: ask first
 
-- No `consent` in `data/.career-ops-index.json`: ask "Search the career-ops Map too? (32,000 job boards) Only your search filters are sent, never your CV." and wait. Naming the Map is not a yes (`modes/scan.md`).
-- Never call the career-ops Map server yourself (curl, fetch, any HTTP client). Only `scan.mjs` talks to it, after a yes.
+- No `consent` in `data/.career-ops-index.json`: ask "Search the career-ops Map too? Only your search filters are sent, never your CV." and wait. Naming the Map is not a yes (`modes/scan.md`).
+- Never call the career-ops Map server yourself (curl, fetch, any HTTP client). In career-ops, only `scan.mjs` searches it and `doctor.mjs` checks its status, both only after the user's yes.
 
 ## Offer Verification -- MANDATORY
 
