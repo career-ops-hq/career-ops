@@ -15,10 +15,10 @@ function row(fields) {
     status: 'Evaluated', report: '—', notes: '', url: '', ...fields };
 }
 
-function withIdentity(fn) {
+async function withIdentity(fn) {
   const root = mkdtempSync(join(tmpdir(), 'tracker-identity-'));
   try {
-    return fn(createTrackerIdentity({ reportsRoot: root }));
+    return await fn(createTrackerIdentity({ reportsRoot: root }));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -42,8 +42,8 @@ test('merge reads a cross-board URL pair as unknown and matches on company and t
   });
 });
 
-test('dedup and verify read the same cross-board pair as two openings', () => {
-  withIdentity((identity) => {
+test('dedup and verify read the same cross-board pair as two openings', async () => {
+  await withIdentity((identity) => {
     const ids = identity.snapshot({ viaColumn: true });
     const indeed = row({ num: 1, url: 'https://www.indeed.com/viewjob?jk=a1b2c3d4e5f6a7b8' });
     const linkedin = row({ num: 2, url: 'https://www.linkedin.com/jobs/view/4001' });
@@ -52,8 +52,8 @@ test('dedup and verify read the same cross-board pair as two openings', () => {
   });
 });
 
-test('dedup compares titles exactly: a seniority word keeps two rows apart', () => {
-  withIdentity((identity) => {
+test('dedup compares titles exactly: a seniority word keeps two rows apart', async () => {
+  await withIdentity((identity) => {
     const ids = identity.snapshot({ viaColumn: true });
     const a = row({ num: 1 });
     assert.equal(ids.sameOpening(a, row({ num: 2 })), 'title');
@@ -63,8 +63,8 @@ test('dedup compares titles exactly: a seniority word keeps two rows apart', () 
   });
 });
 
-test('two blind rows are one employer only through one channel inside the re-post window', () => {
-  withIdentity((identity) => {
+test('two blind rows are one employer only through one channel inside the re-post window', async () => {
+  await withIdentity((identity) => {
     const ids = identity.snapshot({ viaColumn: true });
     const blind = (fields) => row({ company: '?', via: 'Hays', ...fields });
     assert.equal(ids.sameEmployer(blind({}), blind({ date: '2026-11-15' })), true);
@@ -75,6 +75,16 @@ test('two blind rows are one employer only through one channel inside the re-pos
     assert.equal(ids.sameEmployer(blind({ via: '' }), blind({ via: '', date: '2026-11-15' })), false);
     const legacy = identity.snapshot({ viaColumn: false });
     assert.equal(legacy.sameEmployer(blind({ via: '' }), blind({ via: '', date: '2026-11-15' })), true);
+  });
+});
+
+test('two Notes links that reuse one report number are not the same report', async () => {
+  await withIdentity((identity) => {
+    const ids = identity.snapshot({ viaColumn: true });
+    const notes = (file) => `Applied. Report: [42](../reports/${file}).`;
+    const data = row({ num: 1, status: 'Applied', notes: notes('042-acme-data.md') });
+    assert.equal(ids.sameOpening(data, row({ num: 2, status: 'Applied', notes: notes('042-acme-platform.md') })), 'title');
+    assert.equal(ids.sameOpening(data, row({ num: 2, status: 'Applied', notes: notes('042-acme-data.md') })), 'report');
   });
 });
 

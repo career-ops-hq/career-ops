@@ -576,21 +576,30 @@ for (const e of entries) {
 // it never got told about (geo_blocker, uygun değil) and drift from Check 1.
 const isNeverSubmitted = (status) => normalizeStatus(String(status || '')) === 'skip';
 const normalizeChannel = (v) => normalizeVia(v ?? '') || 'direct';
-// Company and role group through the same opening key Check 2 uses.
-const channelsByRole = new Map();
+// Company and role group through the same opening key Check 2 uses. Within a
+// group, only rows that could be the same opening as a row reached through
+// another channel count: two job IDs at one company are two submissions, not
+// a double one.
+const rowsByRole = new Map();
 for (const e of entries) {
   const company = String(e.company || '').trim();
   if (!company || isBlindRow(e)) continue;
   if (isNeverSubmitted(e.status)) continue;
   const key = identity.openingKey(e, 'folded');
-  if (!channelsByRole.has(key)) channelsByRole.set(key, new Map());
-  const channels = channelsByRole.get(key);
-  const norm = normalizeChannel(e.via);
-  if (!channels.has(norm)) channels.set(norm, { raw: String(e.via || '').trim() || '—', num: e.num, label: `${company} / ${String(e.role || '').trim()}` });
+  if (!rowsByRole.has(key)) rowsByRole.set(key, []);
+  rowsByRole.get(key).push(e);
 }
-for (const vias of channelsByRole.values()) {
-  if (vias.size > 1) {
-    const list = [...vias.values()];
+for (const rows of rowsByRole.values()) {
+  const channels = new Map();
+  for (const a of rows) {
+    const norm = normalizeChannel(a.via);
+    const doubled = rows.some(b => normalizeChannel(b.via) !== norm && !identity.distinctOpenings(a, b));
+    if (doubled && !channels.has(norm)) {
+      channels.set(norm, { raw: String(a.via || '').trim() || '—', num: a.num, label: `${String(a.company).trim()} / ${String(a.role || '').trim()}` });
+    }
+  }
+  if (channels.size > 1) {
+    const list = [...channels.values()];
     warn(`Cross-channel duplicate — ${list.map(v => `#${v.num} ${v.label} via ${v.raw}`).join(' AND ')} — double-submission risk, resolve by hand`,
          "apply through one channel and mark the other row SKIP with node set-status.mjs <report#|company> SKIP (a SKIP row is not counted as a channel)");
     viaIssues++;
