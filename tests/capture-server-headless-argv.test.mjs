@@ -34,12 +34,13 @@ const promptFor = (args) => args[args.length - 1];
 // The URL must reach the CLI as one whole token of the prompt.
 const carriesUrl = (prompt) => prompt.split(/\s+/).some((token) => token === JOB_URL);
 
-test('codex is launched as `codex exec <prompt>`', () => {
+test('codex is launched as `codex exec <prompt>`, also outside a Git repository', () => {
   const { result, calls } = launch('codex');
   assert.equal(result.started, true, JSON.stringify(result));
   assert.equal(calls.length, 1);
   assert.equal(calls[0].bin, 'codex');
-  assert.deepEqual(calls[0].args, ['exec', promptFor(calls[0].args)]);
+  // A data root need not be a Git repository; codex exec refuses one without this.
+  assert.deepEqual(calls[0].args, ['exec', '--skip-git-repo-check', promptFor(calls[0].args)]);
   assert.ok(carriesUrl(promptFor(calls[0].args)));
   assert.equal(result.command, 'codex exec');
 });
@@ -62,11 +63,14 @@ test('claude and opencode keep their commands', () => {
   }
 });
 
-test('every evaluation CLI gets its command word and the prompt, and no permission flag', () => {
+test('no evaluation CLI gets a permission or sandbox flag', () => {
+  // The web's evaluate worker is read-only (#2876), so capture-server's
+  // evaluation may not gain write power headless.
   for (const cli of ['claude', 'codex', 'opencode', 'antigravity', 'copilot', 'gemini', 'grok', 'qwen']) {
     const { calls } = launch(cli);
     assert.equal(calls.length, 1, cli);
-    assert.equal(calls[0].args.length, 2, `${cli}: ${JSON.stringify(calls[0].args)}`);
+    const flags = calls[0].args.slice(0, -1).filter((a) => a !== '--skip-git-repo-check');
+    assert.equal(flags.length, 1, `${cli}: ${JSON.stringify(calls[0].args)}`);
   }
 });
 
