@@ -93,9 +93,7 @@ export function upsertEnvVar(existingContent, keyName, value) {
   return nextLines.join("\n") + "\n";
 }
 
-function resolveSavedEnvRoot(options, env) {
-  const cwdRoot = typeof options?.cwd === "string" ? options.cwd.trim() : "";
-  if (cwdRoot) return cwdRoot;
+function resolveSavedEnvRoot(env) {
   const coreRoot = resolveCodeRoot(process.cwd(), env);
   return resolveDataRoot(
     coreRoot,
@@ -123,7 +121,7 @@ function resolveSavedEnvRoot(options, env) {
  */
 export function withSavedProviderEnv(options) {
   const env = options?.env ?? process.env;
-  const root = resolveSavedEnvRoot(options, env);
+  const root = resolveSavedEnvRoot(env);
   if (!root) return options;
 
   const envPath = path.join(root, ".career-ops.env");

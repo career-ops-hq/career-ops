@@ -303,18 +303,22 @@ test("save-key replaces whitespace-padded and duplicate assignments cleanly", as
   });
 });
 
-test("withSavedProviderEnv resolves relative CAREER_OPS_ROOT through data-root helper", async () => {
+test("withSavedProviderEnv resolves data root rather than child cwd workspace", async () => {
   const { withSavedProviderEnv } = await import("../../src/lib/saved-provider-env.mjs");
   const codeRoot = mkdtempSync(path.join(tmpdir(), "co-code-rel-"));
+  const tempCwd = mkdtempSync(path.join(tmpdir(), "co-explore-cwd-"));
   try {
     const relRoot = path.join(codeRoot, "rel-data");
     mkdirSync(relRoot, { recursive: true });
     writeFileSync(path.join(relRoot, ".career-ops.env"), "OPENAI_API_KEY=sk-rel-123\n");
     const resolved = withSavedProviderEnv({
+      cwd: tempCwd,
       env: { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_ROOT: "rel-data" },
     });
+    assert.equal(resolved.cwd, tempCwd);
     assert.equal(resolved.env.OPENAI_API_KEY, "sk-rel-123");
   } finally {
     rmSync(codeRoot, { recursive: true, force: true });
+    rmSync(tempCwd, { recursive: true, force: true });
   }
 });
