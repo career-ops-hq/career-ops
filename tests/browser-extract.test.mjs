@@ -451,6 +451,9 @@ try {
   const srAddrNoFull = normalizeSmartRecruitersJob({ name: 'X', location: { address: '1 Main St', city: 'Bengaluru', country: 'in' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
   if (srAddrNoFull?.text.split('\n')[0] === 'Location: 1 Main St, Bengaluru, in') pass('normalizeSmartRecruitersJob builds the line from fields when fullLocation is missing');
   else fail(`normalizeSmartRecruitersJob address without fullLocation => ${JSON.stringify(srAddrNoFull?.text.split('\n')[0])}`);
+  const srAddrMulti = normalizeSmartRecruitersJob({ name: 'X', location: { address: '251 E. Huron\n  Suite 100', city: 'Chicago', fullLocation: 'Chicago, IL, United States' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrMulti?.text.split('\n')[0] === 'Location: 251 E. Huron Suite 100, Chicago, IL, United States') pass('normalizeSmartRecruitersJob folds a multi-line address onto one Location line');
+  else fail(`normalizeSmartRecruitersJob multi-line address => ${JSON.stringify(srAddrMulti?.text.split('\n').slice(0, 2))}`);
   const srNoLoc = normalizeSmartRecruitersJob({ name: 'X', location: { remote: false, hybrid: false }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
   if (srNoLoc && !/Location:/.test(srNoLoc.text) && !/Chicago/.test(srNoLoc.text)) pass('normalizeSmartRecruitersJob writes no Location line and invents no city when the posting has none');
   else fail(`normalizeSmartRecruitersJob no-location => ${JSON.stringify(srNoLoc)}`);
