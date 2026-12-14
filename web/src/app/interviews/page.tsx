@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { studyPlanDayTopic } from "@/lib/interview-prep.mjs";
+import { studyPlanDayTopic } from "@/lib/interview-study.mjs";
 import {
   CalendarCheck2,
   BookOpen,
@@ -75,7 +75,6 @@ export default function InterviewCenterPage() {
     notes: "",
   };
   const debriefDraftsRef = useRef<Record<string, DebriefDraft>>({});
-  const selectedDebriefKeyRef = useRef<string>("");
   const [debriefCompany, setDebriefCompany] = useState("");
   const [debriefRole, setDebriefRole] = useState("");
   const [debriefRound, setDebriefRound] = useState(EMPTY_DEBRIEF_DRAFT.round);
@@ -89,8 +88,8 @@ export default function InterviewCenterPage() {
 
   const selectDebriefApplication = (company: string, role: string) => {
     const nextKey = `${company.trim()}::${role.trim()}`;
-    const prevKey = selectedDebriefKeyRef.current;
-    if (prevKey && prevKey !== nextKey) {
+    const prevKey = `${debriefCompany.trim()}::${debriefRole.trim()}`;
+    if (prevKey !== "::" && prevKey !== nextKey) {
       debriefDraftsRef.current[prevKey] = {
         round: debriefRound,
         question: debriefQuestion,
@@ -108,7 +107,6 @@ export default function InterviewCenterPage() {
       setDebriefNotes(nextDraft.notes);
       setDebriefSaved(null);
       setDebriefError(null);
-      selectedDebriefKeyRef.current = nextKey;
     }
     setDebriefCompany(company);
     setDebriefRole(role);
@@ -136,9 +134,6 @@ export default function InterviewCenterPage() {
       setPrepFiles(Array.isArray(data.prepFiles) ? data.prepFiles : []);
       setLatencyAlerts(Array.isArray(data.latencyAlerts) ? data.latencyAlerts : []);
       if (list[0]?.company) {
-        if (!selectedDebriefKeyRef.current) {
-          selectedDebriefKeyRef.current = `${list[0].company.trim()}::${(list[0].role || "").trim()}`;
-        }
         setDebriefCompany((prev) => prev || list[0].company);
         setDebriefRole((prev) => prev || list[0].role || "");
         setPlanCompany((prev) => prev || list[0].company);

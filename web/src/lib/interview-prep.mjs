@@ -1,16 +1,27 @@
 import { createHash } from "node:crypto";
 import { companySlug } from "./company-slug.mjs";
+import { studyPlanDayTopic } from "./interview-study.mjs";
+
+export { studyPlanDayTopic };
 
 function hasWordMaterial(value) {
   return /[\p{L}\p{N}]/u.test(value);
 }
 
+function hasNonLatinLetters(value) {
+  for (const ch of value) {
+    if (/\p{L}/u.test(ch) && !/\p{Script=Latin}/u.test(ch)) return true;
+  }
+  return false;
+}
+
 /**
  * Derive a filesystem-safe, distinct slug component for an interview company or role.
- * Preserves `companySlug()` for ASCII / accented Latin names and uses a deterministic
- * short hash key for non-Latin names (e.g. `東京` vs `大阪`) so different companies
- * never collide on a shared placeholder filename. Returns `null` if the string
- * carries no letters or digits at all.
+ * Preserves `companySlug()` for Latin/ASCII names, while appending a deterministic
+ * short hash whenever non-Latin characters are present (both pure non-Latin like
+ * `東京` vs `大阪` and mixed-script like `Acme 東京` vs `Acme 大阪`) so distinct names
+ * never collide on a shared filename. Returns `null` if the string carries no
+ * letters or digits at all.
  *
  * @param {string} value
  * @returns {string | null}
@@ -19,9 +30,9 @@ export function stablePrepSlugPart(value) {
   const trimmed = String(value || "").trim();
   if (!trimmed || !hasWordMaterial(trimmed)) return null;
   const ascii = companySlug(trimmed)?.slug;
-  if (ascii) return ascii;
+  if (ascii && !hasNonLatinLetters(trimmed)) return ascii;
   const digest = createHash("sha256").update(trimmed).digest("hex").slice(0, 8);
-  return `id-${digest}`;
+  return ascii ? `${ascii}-${digest}` : `id-${digest}`;
 }
 
 /**
@@ -114,33 +125,4 @@ export function parseDebriefConfidence(raw) {
     return { ok: false, error: "Confidence must be a finite number" };
   }
   return { ok: true, value: Math.min(5, Math.max(1, Math.round(num))) };
-}
-
-/**
- * Topic label for a zero-based day index in a `totalDays`-day study plan.
- * Ensures short plans (1-3 days) still surface final-day preparation rather than
- * shadowing `dayIndex === totalDays - 1` behind fixed early-day checks.
- *
- * @param {number} dayIndex
- * @param {number} totalDays
- * @returns {string}
- */
-export function studyPlanDayTopic(dayIndex, totalDays) {
-  const days = Math.max(1, Math.floor(totalDays || 1));
-  if (days === 1) {
-    return "System Architecture, Core Stories & Final Mock Run";
-  }
-  if (dayIndex === 0) {
-    return "Deep Dive: System Architecture & Core Requirements";
-  }
-  if (dayIndex === days - 1) {
-    return "Final Mock Run, Questions for Interviewers, Rest";
-  }
-  if (dayIndex === 1) {
-    return "STAR+R Stories Alignment (Scale, Conflict, Delivery)";
-  }
-  if (dayIndex === 2) {
-    return "Live Coding & API Design Practice";
-  }
-  return "Technical Deep-dive & Edge Case Exploration";
 }

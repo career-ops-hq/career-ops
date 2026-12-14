@@ -15,6 +15,10 @@ test("resolveDebriefFileName matches {company-slug}-{role-slug}.md and keeps non
   const osaka = resolveDebriefFileName("大阪", "Backend Engineer");
   assert.ok(tokyo && osaka);
   assert.notEqual(tokyo, osaka);
+  const mixedTokyo = resolveDebriefFileName("Acme 東京", "Engineer");
+  const mixedOsaka = resolveDebriefFileName("Acme 大阪", "Engineer");
+  assert.ok(mixedTokyo && mixedOsaka);
+  assert.notEqual(mixedTokyo, mixedOsaka);
   assert.equal(resolveDebriefFileName("..."), null);
 });
 
