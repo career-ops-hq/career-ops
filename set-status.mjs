@@ -794,7 +794,7 @@ const newStatus = flags.keepStatus ? oldStatus : undone ? undone.from : requeste
 if (flags.keepStatus && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
-if (flags.reportLink !== null && !resolveCanonicalState(oldStatus, states)) {
+if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
 // A caller that asked a human first (reply-watch) holds a snapshot of the row
