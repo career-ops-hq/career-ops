@@ -585,6 +585,28 @@ function scanMarkdownLinks(value) {
   return links;
 }
 
+// Spans of merge-tracker's "Report: <link>." fields inside free-form Notes.
+// Keep the original Markdown, including escaped or balanced parentheses.
+export function markedNotesReportLinks(notes) {
+  const fields = [];
+  const markers = [...notes.matchAll(/(?:^|\s)(Report:\s*)(?=\[)/gi)];
+  for (const [i, marker] of markers.entries()) {
+    const from = marker.index + marker[0].length;
+    const link = scanMarkdownLinks(notes.slice(from, markers[i + 1]?.index))[0];
+    if (link?.start !== 0) continue;
+    const end = from + link.end;
+    // Only the last field in the cell can omit the writer's period.
+    if (end !== notes.length && !/^\.(?=;?(?:\s|$))/.test(notes.slice(end))) continue;
+    fields.push({
+      start: from - marker[1].length,
+      end: end < notes.length ? end + 1 : end,
+      link: notes.slice(from, end),
+      reportNumber: reportNumberFromTarget(link.target),
+    });
+  }
+  return fields;
+}
+
 /**
  * The posting URL a tracker `URL` cell points at, in either written form.
  *

@@ -33,7 +33,10 @@ import {
   stripStatusDecoration, appendLedgerRows, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
 } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber, extractTrackerReportLinks, parseScore, normalizeTextKey } from './tracker-parse.mjs';
+import {
+  resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
+  extractTrackerReportLinks, markedNotesReportLinks, parseScore, normalizeTextKey,
+} from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -247,6 +250,22 @@ function isRejectedStatus(status) {
 function extractReportNum(reportStr) {
   const m = String(reportStr ?? '').match(/\[(\d+)\]/);
   return m ? parseInt(m[1]) : null;
+}
+
+// The last Report: marker wins on read. Keep every link from the removed
+// row as history without letting it override the keeper's report (#9206).
+function asReportHistory(note, seenReports) {
+  let cursor = 0;
+  let prose = '';
+  const history = [];
+  for (const { start, end, link, reportNumber } of markedNotesReportLinks(note)) {
+    if (reportNumber == null) continue;
+    prose += note.slice(cursor, start);
+    if (!seenReports.has(link)) history.push(`also evaluated in ${link}`);
+    seenReports.add(link);
+    cursor = end;
+  }
+  return [(prose + note.slice(cursor)).trim(), ...history];
 }
 
 /**
@@ -755,6 +774,9 @@ for (const [company, companyEntries] of groups) {
       String(notes).split('; ').some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
+    const reports = COLMAP.report == null ? markedNotesReportLinks(mergedNotes) : [];
+    const seenReports = new Set(reports.filter(field => field.reportNumber != null).map(field => field.link));
+    const lastLink = reports.at(-1)?.link;
     for (let k = 1; k < cluster.length; k++) {
       const dupReport = String(cluster[k].report || '').trim();
       const dupReportNum = extractReportNum(dupReport);
@@ -769,12 +791,24 @@ for (const [company, companyEntries] of groups) {
         // The removed row's notes may hold several `; `-separated entries, so
         // compare each one: when both rows say "a; b", neither entry is missing
         // and nothing is appended.
-        const additions = dupNotes
+        let additions = dupNotes
           .split('; ')
           .map((part) => part.trim())
           .filter(Boolean)
           .filter((segment) => !hasNoteSegment(mergedNotes, segment));
+        if (seenReports.size) {
+          additions = additions.flatMap(note => asReportHistory(note, seenReports))
+            .filter(note => note && !hasNoteSegment(mergedNotes, note));
+          // Even an unrelated "Expense report: [receipt](...)." matches
+          // the reader. Preserve that prose before the active report.
+          if (additions.some(note => markedNotesReportLinks(note).length)) {
+            mergedNotes = `${additions.join('; ')}; ${mergedNotes}`;
+            continue;
+          }
+        }
         if (additions.length > 0) {
+          // A bare final link needs its terminator once it is no longer last.
+          if (lastLink && mergedNotes.endsWith(lastLink)) mergedNotes += '.';
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-'
             ? `${mergedNotes}; ${additions.join('; ')}`
             : additions.join('; ');
