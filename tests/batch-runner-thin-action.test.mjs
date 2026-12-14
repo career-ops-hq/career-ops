@@ -61,6 +61,7 @@ if (!bash || !detect || !act) {
       "else if (m === 'noplaywright') { console.error(JSON.stringify({ error: 'playwright not installed', code: 'no_playwright' })); process.exitCode = 1; }",
       "else if (m === 'unavailable') { console.error(JSON.stringify({ error: 'gone', code: 'unavailable' })); process.exitCode = 1; }",
       "else if (m === 'empty') { console.error(JSON.stringify({ error: 'empty', code: 'empty_text' })); process.exitCode = 1; }",
+      "else if (m === 'signin') { console.error(JSON.stringify({ error: 'sign-in wall', code: 'sign_in_required' })); process.exitCode = 1; }",
       "else { console.error(JSON.stringify({ error: 'navigation error', code: 'navigation_error' })); process.exitCode = 1; }",
       '',
     ].join('\n'));
@@ -133,6 +134,24 @@ if (!bash || !detect || !act) {
     const gone = run({ action: 'browser-extract', mode: 'unavailable' });
     if (/^skip=1 retryable=0 .*needs-playwright/.test(gone.out) && gone.jd === '') pass('browser-extract: any code off the allowlist (unavailable) stays terminal');
     else fail(`browser-extract unavailable: ${gone.out}`);
+    // A sign-in wall (LinkedIn's, logged out) is terminal: the LinkedIn JD
+    // loading guard (#4121) allows one browser attempt per posting. The note
+    // says what to do instead of claiming Playwright is needed.
+    const signIn = run({ action: 'browser-extract', mode: 'signin' });
+    if (/^skip=1 retryable=0 .*sign-in wall.*paste the JD/.test(signIn.out) && !/needs-playwright/.test(signIn.out) && signIn.jd === '') {
+      pass('browser-extract: sign_in_required stays terminal and the note asks for the JD text or the employer posting');
+    } else {
+      fail(`browser-extract sign_in_required: ${signIn.out}`);
+    }
+    // A curl timeout before the browser attempt must not reopen it: the
+    // transport override below would otherwise make the wall retryable, and a
+    // retry is a second browser attempt on the same posting.
+    const signInAfterTimeout = run({ action: 'browser-extract', mode: 'signin', curl: 28 });
+    if (/^skip=1 retryable=0 .*sign-in wall/.test(signInAfterTimeout.out)) {
+      pass('browser-extract: sign_in_required stays terminal after a curl timeout');
+    } else {
+      fail(`browser-extract sign_in_required + curl 28: ${signInAfterTimeout.out}`);
+    }
     const nopw = run({ action: 'browser-extract', mode: 'noplaywright' });
     if (/^skip=1 retryable=1 .*Playwright is not installed/.test(nopw.out)) pass('browser-extract: Playwright missing keeps the offer retryable');
     else fail(`browser-extract no playwright: ${nopw.out}`);
