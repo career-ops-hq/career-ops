@@ -561,19 +561,38 @@ test('minutes after a dot ("8.30am", "4.30pm") are read as a time', () => {
 });
 
 test('many time ranges or bare shift words are read in linear time', () => {
-  // A posting is untrusted text. Each of these took one to eight seconds when every match
-  // rescanned the text for its sentence; a linear pass takes milliseconds.
+  // A posting is untrusted text. Growth, not a wall-clock limit, as tests/himalayas-posting
+  // measures it: ten times the input may take about ten times as long, while rescanning the text
+  // for every match's sentence took about a hundred, and one to eight seconds at 8,000 repeats.
+  // A slow runner alone does not fail it.
   const shapes = {
-    'one sentence of ranges': '9am-5pm, '.repeat(8000),
-    'many short sentences': 'Shift 9am-5pm. '.repeat(8000),
-    'bare nights': 'nights '.repeat(8000),
-    'a long list': 'evenings and nights '.repeat(8000) + 'shift.',
+    'one sentence of ranges': (n) => '9am-5pm, '.repeat(n),
+    'many short sentences': (n) => 'Shift 9am-5pm. '.repeat(n),
+    'bare nights': (n) => 'nights '.repeat(n),
+    'a long list': (n) => 'evenings and nights '.repeat(n) + 'shift.',
   };
-  for (const [name, text] of Object.entries(shapes)) {
+  const timeRun = (text) => {
     const started = performance.now();
     parseShiftFields(text);
-    const ms = performance.now() - started;
-    assert.ok(ms < 500, `${name}: ${Math.round(ms)} ms`);
+    return performance.now() - started;
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    timeRun(shape(80));
+    const small = Math.max(timeRun(shape(800)), 1);
+    const large = timeRun(shape(8000));
+    assert.ok(large < 1000 || large / small < 40,
+      `${name} scaled superlinearly: ${Math.round(small)} ms for 800, ${Math.round(large)} ms for 8,000`);
   }
   assert.equal(parseShiftFields('Shift 9am-5pm. '.repeat(50)).shift_start, '09:00');
+});
+
+test('a sentence cut to its reach keeps its contact wording and whole words', () => {
+  // Contact wording far back in the sentence still marks a range as a contact window.
+  const contact = parseShiftFields('Contact the recruiter ' + 'about this role '.repeat(25) + ', hours: 3pm-11pm');
+  assert.deepEqual([contact.shift_start, contact.shift_class], [null, 'not stated']);
+  assert.equal(parseShiftFields('Call ' + 'x'.repeat(400) + ' Shift: 7am-3pm').shift_start, null);
+  // The cut falls between words, so the end of "holidays" is not the word "days".
+  assert.equal(parseShiftFields('holidays' + ' '.repeat(296) + '9am-5pm').shift_start, null);
+  // Without contact wording the range is still read.
+  assert.equal(parseShiftFields('Shift: 7am-3pm. ' + 'Contact the recruiter about this role.').shift_start, '07:00');
 });
