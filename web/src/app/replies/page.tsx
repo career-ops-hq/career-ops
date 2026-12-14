@@ -12,6 +12,8 @@ type Candidate = {
   classification: "interview" | "rejection" | "questionnaire" | "offer" | "other";
   matchedCompany?: string;
   matchedAppNumber?: string;
+  matchedAppReport?: string;
+  matchedAppStatus?: string;
   suggestedStatus?: string;
   confidence: number;
 };
@@ -37,7 +39,12 @@ export default function RepliesPage() {
         setError(data.error || "Failed to load replies");
         return;
       }
-      setCandidates(data.candidates || []);
+      const serverCandidates: Candidate[] = Array.isArray(data.candidates) ? data.candidates : [];
+      setCandidates((prev) => {
+        const seen = new Set(serverCandidates.map((c) => c.id));
+        const pendingLocal = prev.filter((c) => !seen.has(c.id));
+        return [...pendingLocal, ...serverCandidates];
+      });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load replies");
     } finally {
@@ -95,6 +102,8 @@ export default function RepliesPage() {
         body: JSON.stringify({
           n: candidate.matchedAppNumber,
           status: candidate.suggestedStatus,
+          ...(candidate.matchedAppReport ? { expectReport: candidate.matchedAppReport } : {}),
+          ...(candidate.matchedAppStatus ? { expectStatus: candidate.matchedAppStatus } : {}),
           note: `Auto-classified from inbound email (${candidate.classification})`,
         }),
       });

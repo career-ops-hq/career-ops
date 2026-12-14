@@ -180,3 +180,29 @@ test("replies POST and GET resolve relative CAREER_OPS_REPLY_CANDIDATES against 
     assert.equal(listData.candidates[0].id, disk[0].message_id);
   });
 });
+
+test("replies POST attaches matchedAppReport and matchedAppStatus when tracker row matches sender domain", async () => {
+  await withTempRoot(async ({ root }) => {
+    writeFileSync(
+      path.join(root, "data", "applications.md"),
+      [
+        "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+        "|---|---|---|---|---|---|---|---|---|",
+        "| 7 | 2026-12-01 | Northwind | ML Engineer | 4.5/5 | Applied | ✅ | [7](reports/007-northwind.md) | |",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const postRes = await postJson({
+      sender: "talent@northwind.io",
+      subject: "Next steps",
+      message: "Please schedule an interview call with the hiring manager.",
+    });
+    assert.equal(postRes.status, 200);
+    const payload = await postRes.json();
+    assert.equal(payload.candidate.matchedCompany, "Northwind");
+    assert.equal(payload.candidate.matchedAppNumber, "7");
+    assert.equal(payload.candidate.matchedAppReport, "[7](reports/007-northwind.md)");
+    assert.equal(payload.candidate.matchedAppStatus, "Applied");
+  });
+});

@@ -19,6 +19,8 @@ export type ReplyCandidate = {
   classification: "interview" | "rejection" | "questionnaire" | "offer" | "other";
   matchedCompany?: string;
   matchedAppNumber?: string;
+  matchedAppReport?: string;
+  matchedAppStatus?: string;
   suggestedStatus?: string;
   confidence: number;
 };
@@ -103,7 +105,11 @@ export async function POST(req: Request) {
         env: { CAREER_OPS_REPLY_CANDIDATES: repliesPath },
       });
     } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch (cleanupErr) {
+        console.warn("Failed to remove temporary reply directory:", cleanupErr);
+      }
     }
 
     if (cliResult.timedOut) {

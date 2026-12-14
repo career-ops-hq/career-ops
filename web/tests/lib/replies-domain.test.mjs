@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { classifyReply, matchCandidates } from "../../../reply-matcher.mjs";
 import {
   classifyReplyMessage,
   hasCalendlyHost,
@@ -96,6 +97,59 @@ test("readCandidateInfoFromFile falls back only on ENOENT and throws on broken Y
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("classifyReplyMessage filters job-alert noise ahead of interview keywords (parity with reply-matcher)", () => {
+  const alertSubject = "Job alert: new interview roles at Acme";
+  const alertBody = "Check out these open positions.";
+  const coreVerdict = classifyReply({ subject: alertSubject, body_snippet: alertBody });
+  assert.equal(coreVerdict.type, "Noise");
+  assert.equal(coreVerdict.suggestedTrackerUpdate, "none");
+
+  const webVerdict = classifyReplyMessage({ message: alertBody, subject: alertSubject });
+  assert.equal(webVerdict.classification, "other");
+  assert.equal(webVerdict.suggestedStatus, undefined);
+
+  const realInvite = classifyReplyMessage({
+    message: "Can we schedule an interview tomorrow?",
+    subject: "Interview Invitation - Acme",
+  });
+  assert.equal(realInvite.classification, "interview");
+  assert.equal(realInvite.suggestedStatus, "Interview");
+});
+
+test("toReplyCandidateDto resolves sole application via sender domain when body omits company name (parity with reply-matcher)", () => {
+  const apps = [
+    {
+      n: "12",
+      num: 12,
+      company: "Acme",
+      role: "Backend Engineer",
+      report: "[12](reports/012-acme.md)",
+      status: "Applied",
+      notes: "",
+    },
+  ];
+  const entry = {
+    message_id: "msg-domain-1",
+    from: "recruiter@acme.com",
+    subject: "Next steps",
+    body_snippet: "Please book a time for an interview",
+    signal: null,
+  };
+
+  const coreMatched = matchCandidates([entry], apps);
+  assert.equal(coreMatched.length, 1);
+  assert.equal(coreMatched[0].application_num, 12);
+
+  const dto = toReplyCandidateDto(entry, apps);
+  assert.equal(dto.matchedCompany, "Acme");
+  assert.equal(dto.matchedAppNumber, "12");
+  assert.equal(dto.matchedAppReport, "[12](reports/012-acme.md)");
+  assert.equal(dto.matchedAppStatus, "Applied");
+
+  const gmailDto = toReplyCandidateDto({ ...entry, from: "recruiter@gmail.com" }, apps);
+  assert.equal(gmailDto.matchedAppNumber, undefined);
 });
 
 test("toReplyCandidateDto preserves stored date and omits synthetic date when absent", () => {

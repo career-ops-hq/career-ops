@@ -1,4 +1,5 @@
 import { readCandidateInfo } from "@/lib/candidate-info";
+import { composeCoverLetterDraft } from "@/lib/cover-letter-draft.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -28,33 +29,15 @@ export async function POST(req: Request) {
     }
 
     const { name: candidateName, email: candidateEmail } = readCandidateInfo();
-    const today = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-
-    const opening = motivation
-      ? `I am writing to express my interest in the ${role} position at ${company}. ${motivation}`
-      : `I am writing to express my interest in the ${role} position at ${company}.`;
-
-    const bullets = [impactPoints, approach].filter(Boolean).map((point) => `- ${point}`);
-    const bodySection = bullets.length > 0 ? `\n\nKey highlights from my background:\n${bullets.join("\n")}` : "";
-
-    const draft = `${candidateName}
-${candidateEmail}
-${today}
-
-Hiring Team
-${company}
-
-Re: Application for ${role}
-
-Dear ${company} Hiring Team,
-
-${opening}${bodySection}
-
-Thank you for your time and consideration. I welcome the opportunity to discuss how my background aligns with ${company}'s goals.
-
-Sincerely,
-
-${candidateName}`;
+    const draft = composeCoverLetterDraft({
+      candidateName,
+      candidateEmail,
+      company,
+      role,
+      motivation,
+      impactPoints,
+      approach,
+    });
 
     return Response.json({ draft });
   } catch (err) {

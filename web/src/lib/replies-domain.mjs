@@ -3,7 +3,77 @@
  * for /api/replies and reply-candidates.json (`reply-watch.mjs` schema).
  */
 
+import { soleMarkdownLinkTarget } from "./posting-url.mjs";
+
 const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+// Mirrors reply-matcher.mjs SHARED_DOMAINS + FILE_EXTENSIONS + DOMAIN_SHAPE so
+// consumer mailboxes and shared ATS hosts never falsely attribute a message.
+const SHARED_DOMAINS = [
+  "greenhouse.io",
+  "lever.co",
+  "icims.com",
+  "myworkday.com",
+  "ashbyhq.com",
+  "smartrecruiters.com",
+  "taleo.net",
+  "successfactors.com",
+  "gmail.com",
+  "outlook.com",
+  "yahoo.com",
+  "hotmail.com",
+];
+const DOMAIN_SHAPE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
+const FILE_EXTENSIONS = [
+  "pdf", "md", "doc", "docx", "txt", "html", "htm",
+  "png", "jpg", "jpeg", "csv", "tsv", "json", "yaml", "yml", "mjs",
+];
+
+function extractSenderDomain(emailStr) {
+  if (typeof emailStr !== "string" || !emailStr) return null;
+  const match = emailStr.match(/@([\w.-]+)/);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function isUsableDomain(domain) {
+  if (!DOMAIN_SHAPE.test(domain)) return false;
+  if (FILE_EXTENSIONS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return false;
+  return !SHARED_DOMAINS.some((shared) => domain === shared || domain.endsWith(`.${shared}`));
+}
+
+function addDomain(domains, value) {
+  const domain = String(value || "").toLowerCase();
+  if (isUsableDomain(domain)) domains.add(domain);
+}
+
+/**
+ * Derive candidate employer domains for an application (notes emails/hosts +
+ * guessed `<normalized-company>.{com,co,io}`), mirroring `reply-matcher.mjs:getAppDomains`.
+ *
+ * @param {{ company?: string; notes?: string }} app
+ * @returns {string[]}
+ */
+export function getApplicationDomains(app) {
+  const domains = new Set();
+  if (typeof app?.notes === "string" && app.notes) {
+    const emails = app.notes.match(/[\w.-]+@[\w.-]+\.\w+/g) || [];
+    for (const email of emails) {
+      addDomain(domains, extractSenderDomain(email));
+    }
+    for (const w of app.notes.split(/\s+/)) {
+      if (w.includes(".") && !w.includes("@")) {
+        addDomain(domains, w.replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9]+$/, ""));
+      }
+    }
+  }
+  const cNorm = String(app?.company || "").toLowerCase().replace(/\s+/g, "");
+  if (cNorm && cNorm !== "?") {
+    addDomain(domains, `${cNorm}.com`);
+    addDomain(domains, `${cNorm}.co`);
+    addDomain(domains, `${cNorm}.io`);
+  }
+  return Array.from(domains);
+}
 
 function hasWordMaterial(value) {
   return /[\p{L}\p{N}]/u.test(value);
@@ -57,23 +127,60 @@ export function matchWholeCompany(text, company) {
 }
 
 /**
- * Match reply text against tracker rows. Ambiguous matches (more than one row)
- * are left unresolved rather than picking an arbitrary first row.
+ * Match reply text and optional sender email against tracker rows using whole-company
+ * matching and sender-domain evidence (mirrors `reply-matcher.mjs`). Ties at the top
+ * score are left unresolved rather than picking an arbitrary row.
  *
- * @param {Array<{ company?: string; n?: string }>} apps
+ * @param {Array<{ company?: string; n?: string; notes?: string; report?: string; status?: string }>} apps
  * @param {string} text
- * @returns {{ matchedCompany?: string; matchedAppNumber?: string }}
+ * @param {{ from?: string }} [opts]
+ * @returns {{ matchedCompany?: string; matchedAppNumber?: string; matchedAppReport?: string; matchedAppStatus?: string }}
  */
-export function matchReplyApplication(apps, text) {
-  if (!Array.isArray(apps) || !text) return {};
-  const matches = [];
+export function matchReplyApplication(apps, text, { from = "" } = {}) {
+  if (!Array.isArray(apps)) return {};
+  const haystack = String(text || "");
+  const fromDomain = extractSenderDomain(from);
+  if (!haystack && !fromDomain) return {};
+
+  let highestScore = 0;
+  let bestMatches = [];
+
   for (const app of apps) {
-    if (app && typeof app.company === "string" && matchWholeCompany(text, app.company)) {
-      matches.push({ matchedCompany: app.company, matchedAppNumber: app.n });
+    if (!app || typeof app.company !== "string") continue;
+    let score = 0;
+    if (haystack && matchWholeCompany(haystack, app.company)) {
+      score += 2;
+    }
+    if (fromDomain) {
+      const appDomains = getApplicationDomains(app);
+      if (appDomains.some((d) => fromDomain === d || fromDomain.endsWith(`.${d}`))) {
+        score += 2;
+      }
+    }
+    if (score <= 0) continue;
+
+    const validReport = typeof app.report === "string" && soleMarkdownLinkTarget(app.report) ? app.report : undefined;
+    const validStatus = typeof app.status === "string" && app.status.trim() ? app.status.trim() : undefined;
+    const candidate = {
+      matchedCompany: app.company,
+      matchedAppNumber: app.n,
+      ...(validReport ? { matchedAppReport: validReport } : {}),
+      ...(validStatus ? { matchedAppStatus: validStatus } : {}),
+    };
+    if (score > highestScore) {
+      highestScore = score;
+      bestMatches = [candidate];
+    } else if (score === highestScore) {
+      bestMatches.push(candidate);
     }
   }
-  return matches.length === 1 ? matches[0] : {};
+  return bestMatches.length === 1 ? bestMatches[0] : {};
 }
+
+const NOISE_PHRASES = [
+  "邀请投递", "抢面试先机", "近期热招", "立即投递", "热招职位", "订阅职位", "职位推荐", "推荐职位",
+  "job alert", "invitation to apply", "recommended jobs", "newsletter", "marketing digest", "job recommendation", "suggested jobs",
+];
 
 const REJECTION_PHRASES = [
   "pursuing other candidates",
@@ -140,6 +247,9 @@ export function classifyReplyMessage({ message, subject = "", signal = null }) {
   const combined = `${message || ""} ${subject || ""}`;
   const lower = combined.toLowerCase();
 
+  if (NOISE_PHRASES.some((p) => lower.includes(p))) {
+    return { classification: "other", suggestedStatus: undefined, confidence: 0.7 };
+  }
   if (signal === "rejection" || REJECTION_PHRASES.some((p) => lower.includes(p))) {
     return { classification: "rejection", suggestedStatus: "Rejected", confidence: 0.92 };
   }
@@ -224,7 +334,7 @@ export function toReplyCandidateDto(entry, apps) {
     subject: entry.subject,
     signal: entry.signal ?? null,
   });
-  const match = matchReplyApplication(apps, text);
+  const match = matchReplyApplication(apps, text, { from: entry.from });
   const snippet =
     entry.body_snippet.slice(0, 300) + (entry.body_snippet.length > 300 ? "..." : "");
 
@@ -237,6 +347,8 @@ export function toReplyCandidateDto(entry, apps) {
     classification: classified.classification,
     ...(match.matchedCompany ? { matchedCompany: match.matchedCompany } : {}),
     ...(match.matchedAppNumber ? { matchedAppNumber: match.matchedAppNumber } : {}),
+    ...(match.matchedAppReport ? { matchedAppReport: match.matchedAppReport } : {}),
+    ...(match.matchedAppStatus ? { matchedAppStatus: match.matchedAppStatus } : {}),
     ...(classified.suggestedStatus ? { suggestedStatus: classified.suggestedStatus } : {}),
     confidence: classified.confidence,
   };
