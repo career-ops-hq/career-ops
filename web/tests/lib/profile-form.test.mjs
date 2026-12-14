@@ -17,6 +17,21 @@ test("hydrateProfileForm + buildProfileSavePayload persists displayed defaults w
     candidate: { full_name: "Dana Okafor" },
     compensation: { currency: "USD", location_flexibility: "remote" },
   });
+
+  // User clears currency explicitly and edits fullName on first save.
+  const clearedSave = buildProfileSavePayload({ ...display, fullName: "Dana Okafor", currency: "" }, baseline);
+  assert.deepEqual(clearedSave.payload, {
+    candidate: { full_name: "Dana Okafor" },
+    compensation: { currency: "", location_flexibility: "remote" },
+  });
+  // After updating baseline to normalized, unchanged fields are omitted on subsequent saves.
+  const secondSave = buildProfileSavePayload(
+    { ...clearedSave.normalized, location: "Madrid, ES" },
+    clearedSave.normalized,
+  );
+  assert.deepEqual(secondSave.payload, {
+    candidate: { location: "Madrid, ES" },
+  });
 });
 
 test("hydrateProfileForm + buildProfileSavePayload omits unchanged fields on existing profile", () => {
@@ -37,19 +52,27 @@ test("hydrateProfileForm + buildProfileSavePayload omits unchanged fields on exi
   });
 });
 
-test("parseStructuredProfilePayload validates keys and field types cleanly", () => {
+test("parseStructuredProfilePayload validates keys and normalizes list-shaped target_roles cleanly", () => {
   assert.equal(parseStructuredProfilePayload({ narrative: {} }).error, "Unsupported profile key 'narrative'");
   assert.equal(parseStructuredProfilePayload({ candidate: { full_name: 42 } }).error, "Invalid 'candidate.full_name': expected a string");
   assert.deepEqual(
     parseStructuredProfilePayload({
       candidate: { full_name: "Dana" },
-      target_roles: { primary: ["ML Engineer"] },
+      target_roles: ["ML Engineer"],
       compensation: { location_flexibility: "remote" },
     }).proposed,
     {
       candidate: { full_name: "Dana" },
       target_roles: { primary: ["ML Engineer"] },
       compensation: { location_flexibility: "remote" },
+    },
+  );
+  assert.deepEqual(
+    parseStructuredProfilePayload({
+      target_roles: { primary: ["ML Engineer"] },
+    }).proposed,
+    {
+      target_roles: { primary: ["ML Engineer"] },
     },
   );
 });

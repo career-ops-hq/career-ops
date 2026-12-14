@@ -16,6 +16,7 @@
  *   currency: string,
  *   targetRange: string,
  *   locationFlexibility: string,
+ *   isNew?: boolean,
  * }} ProfileFormState */
 
 /** @param {unknown} value @param {string} [fallback] */
@@ -65,7 +66,7 @@ export function hydrateProfileForm(data) {
     return {
       profileExists: false,
       display: defaultDisplayedProfile(),
-      baseline: emptyProfileBaseline(),
+      baseline: { ...emptyProfileBaseline(), isNew: true },
     };
   }
 
@@ -157,11 +158,15 @@ export function buildProfileSavePayload(rawCurrent, baseline) {
     current.targetRoles.length !== baseRoles.length ||
     current.targetRoles.some((r, idx) => r !== baseRoles[idx]);
 
+  const isFirstProfileSave = baseline?.isNew === true;
+
   /** @type {Record<string, string>} */
   const compensationPatch = {};
-  if (current.currency !== asText(baseline.currency).trim()) compensationPatch.currency = current.currency;
+  if (isFirstProfileSave || current.currency !== asText(baseline.currency).trim()) {
+    compensationPatch.currency = current.currency;
+  }
   if (current.targetRange !== asText(baseline.targetRange).trim()) compensationPatch.target_range = current.targetRange;
-  if (current.locationFlexibility !== asText(baseline.locationFlexibility)) {
+  if (isFirstProfileSave || current.locationFlexibility !== asText(baseline.locationFlexibility)) {
     compensationPatch.location_flexibility = current.locationFlexibility;
   }
 

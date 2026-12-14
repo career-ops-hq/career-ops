@@ -131,7 +131,7 @@ export function parseStructuredProfilePayload(payloadObj) {
       if (!check.valid) {
         return { error: check.error };
       }
-      proposed[key] = val;
+      proposed[key] = key === "target_roles" && Array.isArray(val) ? { primary: val } : val;
     }
   }
   return { proposed };
