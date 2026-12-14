@@ -31,7 +31,7 @@ import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -41,8 +41,7 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
@@ -651,16 +650,9 @@ export async function mergeTracker(options = {}) {
   function reportPostingLocation(reportField) {
     const reportPath = resolveReportPath(reportField);
     if (!reportPath) return '';
-    const fence = machineSummarySection(readFileSync(reportPath, 'utf-8'))
-      .match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i);
-    if (!fence) return '';
-    try {
-      const location = loadYaml(fence[1])?.posting_location;
-      return typeof location === 'string' ? location.trim() : '';
-    } catch {
-      // A malformed optional summary should not prevent the tracker merge.
-      return '';
-    }
+    // A missing or malformed optional summary does not stop the tracker merge.
+    const location = loadMachineSummary(readFileSync(reportPath, 'utf-8'))?.posting_location;
+    return typeof location === 'string' ? location.trim() : '';
   }
 
   // A row's posting URL for the URL guards: its URL cell, else the URL its
@@ -1619,8 +1611,8 @@ export async function mergeTracker(options = {}) {
   // ---- Main ----
 
   /**
-   * First-run tracker: the header from AGENTS.md onboarding step 4, plus the URL
-   * column so posting-URL dedup is active from the first merge. Returns the new
+   * First-run tracker: onboarding leaves its creation to the first merge, so
+   * this writes NEW_TRACKER_CONTENT (URL column included). Returns the new
    * content (written unless --dry-run), or null when nothing is pending.
    */
   function createMissingTracker() {
@@ -1631,13 +1623,7 @@ export async function mergeTracker(options = {}) {
       console.log('No applications.md found and no pending additions. Nothing to merge.');
       return null;
     }
-    const content = [
-      '# Applications Tracker',
-      '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
-      '',
-    ].join('\n');
+    const content = NEW_TRACKER_CONTENT;
     if (DRY_RUN) {
       console.log(`🔎 Dry-run: no tracker yet; would create ${APPS_FILE} for ${pending} pending addition(s).`);
       return content;

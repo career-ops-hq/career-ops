@@ -251,7 +251,11 @@
 #
 # Example below targets US-based remote + a couple of US metros, blocking
 # common foreign hubs. Customize to your geography. Keywords match whole words
-# and take no `word:`/`stem:` prefix. A Chinese or Japanese keyword matches
+# and take no `word:`/`stem:` prefix. One prefix exists: `exact:` matches the
+# WHOLE location and nothing inside it, so `allow: ["exact:United States"]`
+# accepts an employer that writes only the country while "San Francisco, CA,
+# United States" still has to pass on its own (case and trailing punctuation
+# are ignored; the URL hint is never compared). A Chinese or Japanese keyword matches
 # anywhere in the location (北京 matches "北京市海淀区"), because those scripts
 # put no space between words. Some providers mark remote roles in their
 # own words: arbeitsagentur writes "Deutschlandweit (Homeoffice)", so a German

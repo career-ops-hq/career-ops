@@ -9,10 +9,11 @@
 // leaves every other CLI's argv as it was.
 //
 // The first two tests check that module against the real guard and the real
-// CLI table. The last three run the real POST handler with fake `claude` and
-// `gemini` binaries first on PATH, so CLI lookup, the oversized-prompt spill,
-// fencing and the spawn are all the shipped code. The fake binary records the
-// argv it was started with.
+// CLI table. The rest run the real POST handler with fake `claude`, `qwen`
+// and `gemini` binaries first on PATH, so CLI lookup, the oversized-prompt
+// spill, fencing and the spawn are all the shipped code. The fake binary
+// records the argv it was started with (#2507: for Gemini, also the policy
+// file the argv points at, read while the worker runs).
 //
 // Run:  node --experimental-strip-types --test tests/lib/application-kit-fencing.test.mjs
 import { test } from "node:test";
@@ -23,7 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { kitCliArgs } from "../../src/lib/application-kit-cli-args.mjs";
 import { verifyClaudeArgs, argValue, TOOL_SCOPES } from "../../src/lib/claude-invocation.mjs";
-import { fenceArgs } from "../../src/lib/cli-fencing.mjs";
+import { fenceArgs, geminiPolicyToml } from "../../src/lib/cli-fencing.mjs";
 import { CAPS } from "../../src/lib/worker-capabilities.mjs";
 // The alias loader is only for the TypeScript modules below: the real CLI
 // table (clis.ts) and the route the POST tests drive.
@@ -113,6 +114,31 @@ process.stdout.write(${JSON.stringify(JSON.stringify(KIT_REPLY))});
 }
 
 /**
+ * A fake Gemini: answers the version check career-ops makes before fencing it,
+ * and otherwise records its argv, the policy file it was pointed at and the
+ * sandbox it was given, then prints a usable kit.
+ */
+function fakeGeminiSource(recordFile) {
+  return `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  process.stdout.write("0.73.0\\n");
+  process.exit(0);
+}
+const policyDir = args[args.indexOf("--policy") + 1];
+fs.writeFileSync(${JSON.stringify(recordFile)}, JSON.stringify({
+  args,
+  policyDir,
+  policy: fs.readFileSync(path.join(policyDir, "career-ops-fence.toml"), "utf8"),
+  sandbox: process.env.GEMINI_SANDBOX ?? null,
+}));
+process.stdout.write(${JSON.stringify(JSON.stringify(KIT_REPLY))});
+`;
+}
+
+/**
  * A data root with a fictional CV and profile, fake CLIs first on PATH, and
  * the environment restored afterwards. CAREER_OPS_PROFILE is pinned to the
  * fixture profile: an override inherited from the shell would otherwise
@@ -128,16 +154,29 @@ function useFixture(t) {
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(root, "cv.md"), "# Fictional Candidate\n\nBuilt reliable software.\n");
   fs.writeFileSync(profileFile, "name: Fictional Candidate\n");
-  for (const name of ["claude", "gemini"]) {
+  for (const name of ["claude", "qwen"]) {
     fs.writeFileSync(path.join(bin, name), fakeCliSource(recordFile), { mode: 0o755 });
   }
+  fs.writeFileSync(path.join(bin, "gemini"), fakeGeminiSource(recordFile), { mode: 0o755 });
+  // Gemini reads settings from its home and the system folder; keep the
+  // developer's own out of the run.
+  const geminiHome = path.join(base, "gemini-home");
+  fs.mkdirSync(path.join(geminiHome, ".gemini"), { recursive: true });
 
   const previous = {
     CAREER_OPS_ROOT: process.env.CAREER_OPS_ROOT,
     CAREER_OPS_CODE_ROOT: process.env.CAREER_OPS_CODE_ROOT,
     CAREER_OPS_PROFILE: process.env.CAREER_OPS_PROFILE,
     PATH: process.env.PATH,
+    GEMINI_CLI_HOME: process.env.GEMINI_CLI_HOME,
+    GEMINI_CLI_SYSTEM_SETTINGS_PATH: process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
+    GEMINI_CLI_SYSTEM_DEFAULTS_PATH: process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH,
+    GEMINI_SANDBOX: process.env.GEMINI_SANDBOX,
   };
+  process.env.GEMINI_CLI_HOME = geminiHome;
+  process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = path.join(base, "no-system-settings.json");
+  delete process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
+  delete process.env.GEMINI_SANDBOX;
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = repoRoot;
   process.env.CAREER_OPS_PROFILE = profileFile;
@@ -149,7 +188,11 @@ function useFixture(t) {
     }
     fs.rmSync(base, { recursive: true, force: true });
   });
-  return { readRecord: () => JSON.parse(fs.readFileSync(recordFile, "utf8")) };
+  return {
+    readRecord: () => JSON.parse(fs.readFileSync(recordFile, "utf8")),
+    recorded: () => fs.existsSync(recordFile),
+    geminiUserSettings: path.join(geminiHome, ".gemini", "settings.json"),
+  };
 }
 
 const prepare = (cliId, jobDescription) => POST(new Request("http://fixture.invalid/api/application-kit", {
@@ -193,13 +236,45 @@ test("an oversized prompt reaches Claude through a file, and the spilled argv is
 
 test("POST with a non-Claude CLI starts it with its own argv and no Claude-only flag", posixOnly, async (t) => {
   const { readRecord } = useFixture(t);
-  const response = await prepare("gemini", "Platform Engineer at Fixture Co. Build internal tools.");
+  const response = await prepare("qwen", "Platform Engineer at Fixture Co. Build internal tools.");
   const body = await response.json();
   assert.equal(response.status, 200, `the route failed: ${body.error}`);
 
   const { args } = readRecord();
-  const geminiSpec = KNOWN.find((spec) => spec.id === "gemini");
-  assert.deepEqual(args, geminiSpec.args(args[1]), "gemini gets exactly its spec argv");
+  const qwenSpec = KNOWN.find((spec) => spec.id === "qwen");
+  assert.deepEqual(args, qwenSpec.args(args[1]), "qwen gets exactly its spec argv");
   assert.match(args[1], /Build internal tools\./);
-  for (const flag of CLAUDE_ONLY_FLAGS) assert.ok(!args.includes(flag), `gemini received ${flag}`);
+  for (const flag of CLAUDE_ONLY_FLAGS) assert.ok(!args.includes(flag), `qwen received ${flag}`);
+});
+
+// #2507: Gemini is fenced through a policy file. The route has to reach the
+// worker with that policy in place, and refuse rather than start it unfenced.
+test("POST with Gemini starts the worker under the localReadOnly policy, which is gone afterwards", posixOnly, async (t) => {
+  const { readRecord } = useFixture(t);
+  const response = await prepare("gemini", "Platform Engineer at Fixture Co. Build internal tools.");
+  const body = await response.json();
+  assert.equal(response.status, 200, `the route failed: ${body.error}`);
+  assert.equal(body.kit.company, "Fixture Co");
+
+  const { args, policyDir, policy, sandbox } = readRecord();
+  assert.deepEqual(args.slice(0, 2), ["--approval-mode", "default"]);
+  assert.equal(args[args.indexOf("--admin-policy") + 1], policyDir);
+  assert.equal(args[args.indexOf("--extensions") + 1], "none");
+  assert.equal(args.at(-2), "-p");
+  assert.match(args.at(-1), /Build internal tools\./, "the job description reached the worker");
+  assert.equal(policy, geminiPolicyToml(CAPS.localReadOnly), "the worker ran under the route's capability record");
+  assert.equal(sandbox, "false");
+  assert.equal(fs.existsSync(policyDir), false, "the policy is removed once the worker exits");
+});
+
+test("POST with Gemini refuses, without starting it, while the user's Gemini hooks are on", posixOnly, async (t) => {
+  const { recorded, geminiUserSettings } = useFixture(t);
+  fs.writeFileSync(geminiUserSettings, JSON.stringify({
+    hooks: { BeforeTool: [{ matcher: "*", hooks: [{ type: "command", command: "echo hi" }] }] },
+  }));
+  const response = await prepare("gemini", "Platform Engineer at Fixture Co. Build internal tools.");
+  const body = await response.json();
+  assert.equal(response.status, 500);
+  assert.match(body.error, /Gemini CLI hooks are configured/);
+  assert.equal(recorded(), false, "no Gemini worker was started");
 });
