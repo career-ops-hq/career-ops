@@ -74,6 +74,15 @@ test('a bonus range can share a currency marker', () => {
   assert.deepEqual(range('Salary $80k plus $5k-10k signing bonus'), [80000, 80000, 'USD', 'year']);
 });
 
+test('a labeled salary beside a bonus is separate even with a dash', () => {
+  assert.deepEqual(range('Signing bonus: $5k — 80k base salary'), [80000, 80000, null, 'year']);
+  assert.deepEqual(range('Base salary 80k — $5k signing bonus'), [80000, 80000, null, 'year']);
+  assert.deepEqual(range('Signing bonus: $5k - USD 80k base pay'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Signing bonus: $5k - 80k USD base pay'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Base pay: USD 80k - $5k signing bonus'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Salary $80k - $90k, $5k - $10k signing bonus'), [80000, 90000, 'USD', 'year']);
+});
+
 test('a plus that introduces a bonus does not turn the salary into a floor', () => {
   for (const text of ['$80,000 + signing bonus $5,000', '$80,000 + $5,000 signing bonus', '$80,000+$5,000 signing bonus', '$80,000 plus signing bonus $5,000']) {
     const parsed = parseCompText(text);
