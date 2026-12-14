@@ -149,6 +149,10 @@ test('a trailing "are free" needs a whole word and an unqualified list', () => {
   const indent = ' '.repeat(32);
   assert.equal(parseShiftFields(`Most evenings,\n${indent}nights and\n${indent}weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
   assert.equal(parseShiftFields(`Most\n${' '.repeat(37)}evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most of\n${' '.repeat(37)}our evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most\n${' '.repeat(40)}of\n${' '.repeat(40)}our weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  // A word that only ends in a quantifier is not one.
+  assert.equal(parseShiftFields('Utmost weekends are free.').shift_weekend, 'none');
   // A named shift before the list is still worked.
   const day = parseShiftFields('Schedule: day shift, evenings and weekends are free.');
   assert.deepEqual([day.shift_class, day.shift_weekend], ['day', 'none']);
@@ -156,13 +160,20 @@ test('a trailing "are free" needs a whole word and an unqualified list', () => {
 });
 
 test('a long list before "weekends are free" is read in linear time', () => {
-  // About 166 KB. A look-behind over the list took seconds here; a linear pass takes milliseconds.
-  for (const tail of ['weekends are free.', 'weekends.']) {
-    const text = 'weekends and '.repeat(12800) + tail;
+  // Growth, not a wall-clock limit, as tests/himalayas-posting measures it: ten times the list
+  // may take about ten times as long, while a look-behind over the list took about a hundred
+  // and seconds at 12,800 members. A slow runner alone does not fail it.
+  const timeRun = (text) => {
     const started = performance.now();
     parseShiftFields(text);
-    const ms = performance.now() - started;
-    assert.ok(ms < 500, `${tail}: ${Math.round(ms)} ms`);
+    return performance.now() - started;
+  };
+  for (const tail of ['weekends are free.', 'weekends.']) {
+    timeRun('weekends and '.repeat(128) + tail);
+    const small = Math.max(timeRun('weekends and '.repeat(1280) + tail), 1);
+    const large = timeRun('weekends and '.repeat(12800) + tail);
+    assert.ok(large < 1000 || large / small < 40,
+      `"${tail}" scaled superlinearly: ${Math.round(small)} ms for 1,280 members, ${Math.round(large)} ms for 12,800`);
   }
   assert.equal(parseShiftFields('weekends and '.repeat(50) + 'weekends are free.').shift_weekend, 'none');
 });
