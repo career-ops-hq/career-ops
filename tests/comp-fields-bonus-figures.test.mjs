@@ -120,6 +120,7 @@ test('a salary label reads its figure through a floor word, a cap word or a code
     const parsed = parseCompText(text);
     assert.deepEqual([parsed.min, parsed.max, parsed.floorOnly], [80000, null, true], text);
   }
-  // A currency code alone is not a figure.
+  // A code may stand before a sign, but a currency code alone is not a figure.
+  assert.deepEqual(range('Signing bonus: $5k-$10k base salary: USD $80k'), [80000, 80000, 'USD', 'year']);
   assert.deepEqual(range('Signing bonus: $5k - $80k base salary: USD, paid annually'), [80000, 80000, 'USD', 'year']);
 });
