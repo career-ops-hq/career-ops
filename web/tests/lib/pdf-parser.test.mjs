@@ -160,4 +160,16 @@ test("parseCvTextToMarkdown skips uppercase headings like CORE COMPETENCIES and 
   assert.equal(hyphens.candidate.email, undefined);
   assert.equal(hyphens.candidate.portfolio, undefined);
   assert.ok(dt < 300, `expected linear regex scans, took ${dt}ms`);
+
+  const spacedRole = parseCvTextToMarkdown("Software    Engineer\njane@example.com");
+  assert.equal(spacedRole.candidate.fullName, undefined);
+  assert.equal(spacedRole.candidate.title, "Software Engineer");
+
+  const longDomainEmail = `jane@${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(55)}.abc-def.com`;
+  const longParsed = parseCvTextToMarkdown(`Jane Doe\n${longDomainEmail}`);
+  assert.equal(longParsed.candidate.email, longDomainEmail);
+
+  const overLimitEmail = `jane@a.b.c.d.e.f.abc-def.com`;
+  const overParsed = parseCvTextToMarkdown(`Jane Doe\n${overLimitEmail}`);
+  assert.equal(overParsed.candidate.email, undefined);
 });

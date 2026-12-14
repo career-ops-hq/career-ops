@@ -101,7 +101,9 @@ export function parseCvTextToMarkdown(rawText) {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  const emailMatch = rawText.match(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}\b/);
+  const emailMatch = rawText.match(
+    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,6}[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/,
+  );
   const phoneMatch = rawText.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/);
   const linkedinMatch = rawText.match(/linkedin\.com\/in\/([a-zA-Z0-9_-]{1,100})/i);
   const githubMatch = rawText.match(/github\.com\/([a-zA-Z0-9_-]{1,64})/i);
@@ -142,7 +144,8 @@ export function parseCvTextToMarkdown(rawText) {
   }
   const firstNonContact = preHeadingLines.find((l) => {
     const cleaned = l.replace(/^#+\s*/, "").replace(/^CV\s*--\s*/i, "").trim();
-    const withoutTitle = cleaned.replace(new RegExp(TITLE_REGEX.source, "gi"), "").replace(/[|•/\-,\s]+/g, "");
+    const cleanedSingleSpaced = cleaned.replace(/[ \t]+/g, " ");
+    const withoutTitle = cleanedSingleSpaced.replace(new RegExp(TITLE_REGEX.source, "gi"), "").replace(/[|•/\-,\s]+/g, "");
     return (
       Boolean(cleaned) &&
       !l.includes("@") &&
@@ -166,7 +169,8 @@ export function parseCvTextToMarkdown(rawText) {
   const potentialTitles = [];
   let match;
   const titleScanner = new RegExp(TITLE_REGEX.source, TITLE_REGEX.flags);
-  while ((match = titleScanner.exec(rawText)) !== null) {
+  const normalizedTitleText = rawText.replace(/[ \t]+/g, " ");
+  while ((match = titleScanner.exec(normalizedTitleText)) !== null) {
     const t = match[0].trim();
     if (!potentialTitles.some((p) => p.toLowerCase() === t.toLowerCase()) && potentialTitles.length < 5) {
       potentialTitles.push(t);
