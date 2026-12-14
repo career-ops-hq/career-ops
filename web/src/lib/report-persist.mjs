@@ -347,15 +347,16 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     try {
       // Resolved inside the try: an unresolvable inbox is a warning too.
       const pipelinePath = resolvePipelinePath(root);
-      if (!fs.existsSync(pipelinePath)) throw Object.assign(new Error("no inbox"), { skip: true });
-      const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
-        lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
-      });
-      if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {
-        warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
+      if (fs.existsSync(pipelinePath)) {
+        const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
+          lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
+        });
+        if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {
+          warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
+        }
       }
-    } catch (error) {
-      if (!error?.skip) warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
+    } catch {
+      warnings.push("Evaluation saved, but the inbox checkbox could not be updated.");
     }
   }
   return { ok: true, num, reportFile, warnings };
