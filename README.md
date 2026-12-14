@@ -2,6 +2,8 @@
 
 <p align="center">The open-source AI job search agent.</p>
 
+<p align="center"><a href="https://github.com/career-ops-hq/career-ops-map"><strong>career-ops Map</strong></a>: the shared map of who's hiring, built by the people&nbsp;looking. <a href="#the-career-ops-map">How to use it&nbsp;↓</a></p>
+
 <p align="center">
   <a href="README.md">English</a> |
   <a href="README.es.md">Español</a> |
@@ -95,6 +97,21 @@ It tailors your CV and drafts your&nbsp;answers. <strong>You&nbsp;press&nbsp;Sub
   <a href="https://www.producthunt.com/products/santifer-io?utm_source=badge-featured&utm_medium=badge" rel="noopener noreferrer"><img src="docs/press/producthunt.svg" alt="Featured on Product Hunt" width="206" height="54"></a>
 </p>
 
+## The career-ops Map
+
+The shared map of who's hiring, built by the people looking. Read from employers' job boards. Every job links to the original posting. Free to query, no account.
+
+- **Search the shared map.** The first time you scan, career-ops asks: "Search the career-ops Map too? Only your search filters are sent, never your CV." With the map, your scan looks beyond the companies on your list. See [What leaves your computer](#what-leaves-your-computer).
+- **In your AI agent, through MCP.** Tested with Claude Code and Codex. In Claude Code:
+
+  ```bash
+  claude mcp add --transport http career-ops-map https://mcp.career-ops.org/mcp
+  ```
+
+- **Pick companies for your own list.** `node employers-pick.mjs --name telefonica` shows the matching job boards in the registry that comes with career-ops. Add `--write` to put them in your `portals.yml`. It uses no network and no AI.
+
+Anyone can [add a company by pull request](employers/README.md).
+
 ## Your turn
 
 Paste one job you were about to apply to tonight. If it comes back <em>do not apply</em>, you just got the night back. If it comes back with a plan, you know what to do next.
@@ -154,7 +171,7 @@ Paste a job. It tells you whether that night is worth it.
 - **Not you?** It scores the role against your real CV and tells you to skip a weak fit. You can override it.
 - **Worth it?** It drafts the CV, the cover letter and the answers. You read them. You send them.
 - **Who do I talk to?** It finds the person and drafts the note. It never sends it.
-- **Where does it all go?** Every application stays on your machine. Nothing is uploaded to us.
+- **Where does it all go?** Your CV never leaves your machine, except to the AI provider you chose and the employers you apply to. Nothing about you is shared without your yes. Details in [What leaves your computer](#what-leaves-your-computer).
 - **What should I learn?** After a run of noes, it names the gap.
 
 The first runs are rough. It does not know you yet. Talk to it: your CV, what you want, what you refuse. Think of it as a recruiter's first week.
@@ -165,10 +182,20 @@ On first launch it asks for all that in chat. Nothing to configure by hand.
 
 - **Auto-submit an application.** It drafts the answer to every field; you review and click Submit. The script never POSTs (`prepare-application.mjs`).
 - **Send an email.** Drafts only. There is no mail transport anywhere in this codebase.
-- **Phone home.** No telemetry, no backend of ours. Your CV goes from your machine to the AI provider you chose, and nowhere else. The only public ledger is this repo: `HIRED.md` and its issues.
+- **Share anything about you without your yes.** Your CV and profile go from your machine to the AI provider you chose and to the employers you apply to, and nowhere else. Searching the shared map is your choice: it asks first, sends only your search filters, and you can turn it off with `index: off`. The only public ledger is this repo: `HIRED.md` and its issues.
 - **Push you to apply below 4.0/5.** It will tell you not to. You can override it, and it will say so.
 
 It reformulates your CV; it must never fabricate it. A check in code stops a PDF whose numbers or facts appear in neither your CV nor your article digest, but it cannot judge every rewording yet. Read every CV before you send it. Details in the [FAQ](#faq).
+
+## What leaves your computer
+
+- **To the AI provider you chose:** whatever you ask it to read, including your CV. Their privacy policy applies.
+- **To the shared map, only if you say yes:** career-ops asks before it first searches the map (or you set `index: on`). Then each scan sends your search filters: the words in your title filter and, where you set them, workplace type, job type and country, plus the date to search from. Never your CV, your profile or your applications. The server does not store the text of your search. To enforce usage limits it counts requests per address under a random fingerprint that changes every day; the counts are deleted every day. If you use the map, `doctor` also checks that the server is up. Set `index: off` to stop; run `node scan.mjs --index-debug` to print the exact requests without sending them.
+- **When you apply:** what you put in the employer's form goes to that employer. You press Submit.
+- **To job boards and other services:** the requests needed for what you ask for, sent directly from your machine, including any plugin you turn on. The web app gets company logos from Google: Google receives the domain career-ops has or guesses for that company (it may try more than one) and, as with any request, your IP address. It also asks GitHub whether there is a new version, and installing it downloads packages from npm and a browser for Playwright.
+- **To us, nothing else.** No analytics in the tool, no account. If you open a career-ops.org link, that is a normal web visit, and the site has its own analytics.
+
+Who runs the server and how long it keeps what: [privacy notice](https://career-ops.org/privacy#index-server).
 
 ## Features
 

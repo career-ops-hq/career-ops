@@ -127,7 +127,7 @@ During the agent's scan, keep the **`local_parser_ok`** set in memory. This set 
 
 ### The career-ops Map: one question, asked in the chat
 
-`node scan.mjs` can also search the career-ops Map, a public, read-only catalog of postings read from employers' own job boards. Only the scan's search filters are sent, never the CV or the profile. `index:` in `portals.yml` decides (`on`, `off` or `ask`; absent means `ask`). With `ask`, the user's one answer is saved in `data/.career-ops-index.json` (`consent`: `yes` or `no`).
+`node scan.mjs` can also search the career-ops Map, a public, read-only catalog of postings read from employers' job boards. Only the scan's search filters are sent, never the CV or the profile. `index:` in `portals.yml` decides (`on`, `off` or `ask`; absent means `ask`). With `ask`, the user's one answer is saved in `data/.career-ops-index.json` (`consent`: `yes` or `no`).
 
 Before you run `node scan.mjs --index-consent yes`, read `consent` in `data/.career-ops-index.json` under the data root:
 

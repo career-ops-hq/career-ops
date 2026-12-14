@@ -2,6 +2,8 @@
 
 <p align="center">El agente de IA open source para buscar empleo.</p>
 
+<p align="center"><a href="https://github.com/career-ops-hq/career-ops-map"><strong>career-ops Map</strong></a>: el mapa compartido de quién contrata, hecho por quienes&nbsp;buscan. <a href="#el-career-ops-map">Cómo usarlo&nbsp;↓</a></p>
+
 <p align="center">
   <a href="README.md">English</a> |
   <a href="README.es.md">Español</a> |
@@ -97,6 +99,21 @@ Adapta tu CV y redacta tus&nbsp;respuestas. <strong>Tú&nbsp;pulsas&nbsp;Enviar.
   <a href="https://www.producthunt.com/products/santifer-io?utm_source=badge-featured&utm_medium=badge" rel="noopener noreferrer"><img src="docs/press/producthunt.svg" alt="Featured on Product Hunt" width="206" height="54"></a>
 </p>
 
+## El career-ops Map
+
+El mapa compartido de quién contrata, hecho por quienes buscan. Leído de los portales de empleo de las empresas. Cada oferta enlaza a la publicación original. Consulta gratis, sin cuenta.
+
+- **Busca en el mapa compartido.** La primera vez que escaneas, career-ops te pregunta si quieres buscar también en el Map. Solo se envían tus filtros de búsqueda, nunca tu CV. Con el mapa, tu escaneo mira más allá de las empresas de tu lista. Más en [Qué sale de tu ordenador](#qué-sale-de-tu-ordenador).
+- **En tu agente de IA, por MCP.** Probado con Claude Code y Codex. En Claude Code:
+
+  ```bash
+  claude mcp add --transport http career-ops-map https://mcp.career-ops.org/mcp
+  ```
+
+- **Elige empresas para tu propia lista.** `node employers-pick.mjs --name telefonica` enseña los portales de empleo que coinciden en el registro que viene con career-ops. Añade `--write` para ponerlos en tu `portals.yml`. No usa la red ni IA.
+
+Cualquiera puede [añadir una empresa con una pull request](employers/README.md).
+
 ## Te toca
 
 Pega una oferta a la que ibas a aplicar esta noche. Si vuelve como <em>no aplicar</em>, acabas de recuperar la noche. Si vuelve con un plan, ya sabes qué hacer.
@@ -156,7 +173,7 @@ Pega una oferta. Te dice si esa noche merece la pena.
 - **¿No eres tú?** Puntúa el puesto contra tu CV real y te dice que pases si el encaje es flojo. Puedes ignorarlo.
 - **¿Merece la pena?** Redacta el CV, la carta de presentación y las respuestas. Tú las lees. Tú las envías.
 - **¿Con quién hablo?** Encuentra a la persona y redacta la nota. Nunca la envía.
-- **¿Adónde va todo esto?** Cada candidatura se queda en tu máquina. No se nos sube nada.
+- **¿Adónde va todo esto?** Tu CV no sale de tu máquina, salvo hacia el proveedor de IA que elijas y las empresas a las que te presentas. Nada sobre ti se comparte sin tu sí. Detalles en [Qué sale de tu ordenador](#qué-sale-de-tu-ordenador).
 - **¿Qué debería aprender?** Tras una racha de noes, te dice cuál es el hueco.
 
 Las primeras pasadas son toscas. Todavía no te conoce. Háblale: tu CV, lo que quieres, lo que rechazas. Piensa en ello como en la primera semana de un recruiter.
@@ -167,10 +184,20 @@ En el primer arranque te lo pregunta todo en el chat. Nada que configurar a mano
 
 - **Enviar una candidatura automáticamente.** Redacta la respuesta de cada campo; tú revisas y pulsas Enviar. El script nunca hace POST (`prepare-application.mjs`).
 - **Mandar un correo.** Solo borradores. No hay ningún transporte de correo en todo el código.
-- **Llamar a casa.** Sin telemetría, sin backend nuestro. Tu CV va de tu máquina al proveedor de IA que tú elijas, y a ningún otro sitio. El único registro público es este repositorio: `HIRED.md` y sus issues.
+- **Compartir algo sobre ti sin tu sí.** Tu CV y tu perfil van de tu máquina al proveedor de IA que elijas y a las empresas a las que te presentas, y a ningún otro sitio. Buscar en el mapa compartido lo decides tú: pregunta antes, solo envía tus filtros de búsqueda y lo apagas con `index: off`. El único registro público es este repositorio: `HIRED.md` y sus issues.
 - **Empujarte a aplicar por debajo de 4.0/5.** Te dirá que no lo hagas. Puedes ignorarlo, y te lo dirá.
 
 Reformula tu CV; nunca debe inventarlo. Un control en el código bloquea el PDF si tiene cifras o datos que no están ni en tu CV ni en tu `article-digest.md`, pero todavía no puede juzgar cada reformulación. Lee cada CV antes de enviarlo. Detalles en las [preguntas frecuentes](#preguntas-frecuentes-faq).
+
+## Qué sale de tu ordenador
+
+- **Al proveedor de IA que elijas:** lo que le pidas leer, incluido tu CV. Se aplica su política de privacidad.
+- **Al mapa compartido, solo si dices que sí:** career-ops pregunta antes de buscar en el mapa por primera vez (o pones `index: on`). Después, cada escaneo envía tus filtros de búsqueda: las palabras de tu filtro de títulos y, si los has puesto, modalidad, tipo de empleo y país, además de la fecha desde la que buscar. Nunca tu CV, tu perfil ni tus candidaturas. El servidor no guarda el texto de tu búsqueda. Para aplicar los límites de uso, cuenta las peticiones por dirección bajo una huella aleatoria que cambia cada día; esos recuentos se borran cada día. Si usas el mapa, `doctor` también comprueba que el servidor funciona. Pon `index: off` para dejar de usarlo; ejecuta `node scan.mjs --index-debug` para ver las peticiones exactas sin enviarlas.
+- **Cuando te presentas:** lo que pones en el formulario de la empresa va a esa empresa. Tú pulsas Enviar.
+- **A portales de empleo y otros servicios:** las peticiones necesarias para lo que pides, enviadas directamente desde tu máquina, incluido cualquier plugin que actives. La aplicación web obtiene de Google los logos de las empresas: Google recibe el dominio que career-ops tiene o supone para esa empresa (puede probar más de uno) y, como en cualquier petición, tu dirección IP. También pregunta a GitHub si hay una versión nueva, e instalarla descarga paquetes de npm y un navegador para Playwright.
+- **A nosotros, nada más.** Sin analítica en la herramienta y sin cuenta. Si abres un enlace a career-ops.org, es una visita web normal, y el sitio tiene su propia analítica.
+
+Quién gestiona el servidor y cuánto tiempo guarda cada cosa: [aviso de privacidad](https://career-ops.org/privacy#index-server).
 
 ## Funcionalidades
 

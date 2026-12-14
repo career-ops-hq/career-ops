@@ -669,7 +669,7 @@
 
 # -- Title filter --
 # career-ops index (optional). A public, read-only catalog of job postings
-# read from employers' own job boards. When it is on, `node scan.mjs` also asks
+# read from employers' job boards. When it is on, `node scan.mjs` also asks
 # it for postings and puts them through the same filters and the same dedup as
 # your portals; a posting one of your portals already brings is kept from the
 # portal. Absent means ask.
