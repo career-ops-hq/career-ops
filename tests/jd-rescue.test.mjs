@@ -680,3 +680,33 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
     else fail(`API city lost: ${JSON.stringify(cityOnly.slice(0, 60))}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+{
+  // Finding: a place that only appears inside a longer word is not a place the page shows.
+  const dir = mkdtempSync(join(tmpdir(), 'co-jdrescue-word-'));
+  try {
+    const hooks = join(dir, 'hooks.mjs');
+    const apiText = 'Location: Berlin\n\nA Medical Laboratory Scientist performs test procedures.';
+    writeFileSync(hooks, `export async function resolve(spec, ctx, next) {
+  if (spec.endsWith('browser-extract.mjs')) return { url: 'data:text/javascript,' + encodeURIComponent("export async function fetchJdViaKnownApi(){ return { text: " + JSON.stringify(${JSON.stringify(apiText)}) + ", ats: 'smartrecruiters' }; }"), shortCircuit: true };
+  return next(spec, ctx);
+}`);
+    const reg = join(dir, 'register.mjs');
+    writeFileSync(reg, `import { register } from 'node:module'; import { pathToFileURL } from 'node:url'; register(pathToFileURL(${JSON.stringify(hooks)}));`);
+    const run = (tail) => {
+      const pageText = Array.from({ length: 300 }, (_, n) => `w${n}`).join(' ') + ` ${tail}`;
+      const raw = join(dir, 'p.html');
+      writeFileSync(raw, `<html><head><script type="application/ld+json">${JSON.stringify(jobPosting({ description: '<p>short</p>' }))}</script></head><body><p>${pageText}</p></body></html>`);
+      const out = join(dir, 'o.txt');
+      writeFileSync(out, pageText);
+      try { execFileSync(NODE, ['--import', pathToFileURL(reg).href, SCRIPT, 'https://jobs.smartrecruiters.com/acme/744000160919709-x', raw, out, '300'], { encoding: 'utf-8', timeout: 20000 }); } catch { /* exit 1 when nothing is rescued */ }
+      return readFileSync(out, 'utf8');
+    };
+    const longer = run('the Berlinale film office');
+    if (longer.startsWith('Location: Berlin\n\n')) pass('CLI: a place inside a longer word does not count as shown on the page');
+    else fail(`Berlin hidden by Berlinale: ${JSON.stringify(longer.slice(-40))}`);
+    const whole = run('office in Berlin, Germany');
+    if (!whole.includes('Location: Berlin')) pass('CLI: a whole-word place already on the page adds no line');
+    else fail(`duplicate location line: ${JSON.stringify(whole.slice(0, 40))}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
