@@ -595,4 +595,12 @@ test('a sentence cut to its reach keeps its contact wording and whole words', ()
   assert.equal(parseShiftFields('holidays' + ' '.repeat(296) + '9am-5pm').shift_start, null);
   // Without contact wording the range is still read.
   assert.equal(parseShiftFields('Shift: 7am-3pm. ' + 'Contact the recruiter about this role.').shift_start, '07:00');
+  // A clause the cut leaves whole, after its comma or dash, is still a shift statement.
+  assert.equal(parseShiftFields('Contact us, ' + ' '.repeat(310) + 'Shift: 7am-3pm').shift_start, '07:00');
+  assert.equal(parseShiftFields('Contact us - ' + ' '.repeat(310) + 'Shift: 7am-3pm').shift_start, '07:00');
+  // A cue whole inside the reach stays, even after punctuation with no blank.
+  assert.equal(parseShiftFields('x'.repeat(305) + ',hours:9am-5pm').shift_start, '09:00');
+  // Contact wording counts for a range whose sentence runs past a line break.
+  const split = parseShiftFields('Start 9am-5pm, 3pm-\n11pm contact recruiter, hours:');
+  assert.deepEqual([split.shift_class, split.shift_start], ['not stated', null]);
 });
