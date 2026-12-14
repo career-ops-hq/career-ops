@@ -120,7 +120,7 @@ test("spawnHeadlessCli refuses to spawn without a fencing declaration", () => {
   assert.throws(() => spawnHeadlessCli(...spawnArgs, { capabilities: CAPS.localReadOnly }), /without \{cliId, capabilities\}/);
 });
 
-test("spawnHeadlessCli never lets a child inherit the server's console (windowsHide)", () => {
+test("spawnHeadlessCli never lets a child inherit the server's console (windowsHide)", (t) => {
   // Given: on Windows a child attaches to the parent's console, and a long-lived
   // dev server whose console has gone stale makes EVERY such child die at DLL
   // init with 0xC0000142, in ~20 ms and with no output at all (#3809). The flag
@@ -128,6 +128,8 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   // handed: record them instead of starting a process. spawn-cli.mjs holds a
   // live ESM binding to node:child_process, which syncBuiltinESMExports()
   // repoints at the recorder.
+  const isolatedCwd = mkdtempSync(join(tmpdir(), "spawn-cli-cwd-"));
+  t.after(() => rmSync(isolatedCwd, { recursive: true, force: true }));
   const realSpawn = childProcess.spawn;
   const calls = [];
   childProcess.spawn = (command, args, options) => {
@@ -138,7 +140,7 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   try {
     // When: a caller spawns through the shared spawner, once with no opinion
     // and once explicitly asking for the console back.
-    const base = { cwd: process.cwd(), env: process.env };
+    const base = { cwd: isolatedCwd, env: process.env };
     spawnHeadlessCli(process.execPath, ["-e", ""], base, PASSTHROUGH);
     spawnHeadlessCli(process.execPath, ["-e", ""], { ...base, windowsHide: false }, PASSTHROUGH);
   } finally {
@@ -152,7 +154,7 @@ test("spawnHeadlessCli never lets a child inherit the server's console (windowsH
   for (const { options } of calls) {
     assert.equal(options.windowsHide, true);
     assert.equal(options.detached, process.platform !== "win32");
-    assert.equal(options.cwd, process.cwd());
+    assert.equal(options.cwd, isolatedCwd);
     assert.equal(options.env, process.env);
   }
 });
@@ -369,6 +371,30 @@ test("spawnHeadlessCli starts a supported Pi with its fence applied", posixOnly,
   assert.ok(argv.includes("--no-approve"));
   assert.deepEqual(argv.slice(-2), ["-p", "PROMPT"]);
 });
+
+test("a comment-only profile.yml does not stop a Claude spawn", posixOnly, async (t) => {
+  // Given a data root whose config/profile.yml holds only comments, which
+  // js-yaml 5 refuses to parse as a document, and a stand-in claude binary
+  // that reports the model it was started with
+  const root = mkdtempSync(join(tmpdir(), "spawn-comment-profile-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "config"));
+  writeFileSync(join(root, "config", "profile.yml"), "# Riverbend Labs profile\n# spend_tier: economy\n");
+  const bin = join(root, "claude");
+  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(process.env.ANTHROPIC_MODEL ?? "");\n`);
+  chmodSync(bin, 0o755);
+  const env = { ...process.env };
+  delete env.ANTHROPIC_MODEL;
+  delete env.CAREER_OPS_PROFILE;
+
+  // When a fenced Claude worker is spawned from that root
+  const child = spawnHeadlessCli(bin, claudeCliArgs({ kind: "pdf", prompt: "PROMPT" }), { cwd: root, env }, {
+    cliId: "claude",
+    capabilities: CAPS.localReadOnly,
+  });
+  let stdout = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  const code = await new Promise((resolve) => child.on("close", resolve));
 
   // Then it runs on the standard tier, as with no profile at all
   assert.equal(code, 0);

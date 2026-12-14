@@ -5,18 +5,11 @@ import { atomicWrite0600 } from "@/lib/clis-auth";
 import { detectClis, resolveCli } from "@/lib/clis";
 import { resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
+import { ALLOWED_PROVIDERS, parseEnvFile } from "@/lib/saved-provider-env.mjs";
 import { spawnDetachedCli } from "@/lib/spawn-cli.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const ALLOWED_PROVIDERS: Record<string, string> = {
-  anthropic: "ANTHROPIC_API_KEY",
-  openai: "OPENAI_API_KEY",
-  google: "GEMINI_API_KEY",
-  gemini: "GEMINI_API_KEY",
-  openrouter: "OPENROUTER_API_KEY",
-};
 
 const LOGIN_FLOWS: Record<string, { url: string; args: string[] }> = {
   claude: { url: "https://claude.ai/login", args: ["auth", "login"] },
@@ -24,26 +17,6 @@ const LOGIN_FLOWS: Record<string, { url: string; args: string[] }> = {
   antigravity: { url: "https://antigravity.google", args: ["auth", "login"] },
   codex: { url: "https://platform.openai.com/api-keys", args: [] },
 };
-
-function parseEnvFile(content: string): Record<string, string> {
-  const vars: Record<string, string> = Object.create(null);
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (key) vars[key] = value;
-  }
-  return vars;
-}
 
 function launchDetachedLogin(binPath: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -94,12 +67,13 @@ export async function GET() {
     supportsLogin: Object.hasOwn(LOGIN_FLOWS, c.id),
   }));
 
-  const authenticated =
-    Object.values(providers).some(Boolean) || clis.some((c) => c.installed);
+  const hasInstalledCli = clis.some((c) => c.installed);
+  const authenticated = Object.values(providers).some(Boolean);
 
   return Response.json({
     ok: true,
     authenticated,
+    hasInstalledCli,
     providers,
     clis,
   });

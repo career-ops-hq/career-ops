@@ -3,6 +3,7 @@ import { fenceArgs } from "./cli-fencing.mjs";
 import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
 import { prepareGeminiFence, watchGeminiPolicyLoad } from "./gemini-fence.mjs";
+import { withSavedProviderEnv } from "./saved-provider-env.mjs";
 import { withSpendTierModel } from "./spend-tier-model.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
@@ -69,17 +70,18 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
     );
   }
   if (fencing.cliId === "pi") assertPiVersionSupported(binPath);
+  const envOptions = withSavedProviderEnv(options);
   const gemini =
     fencing.cliId === "gemini"
       ? prepareGeminiFence({
           binPath,
           capabilities: fencing.capabilities,
-          env: options?.env ?? process.env,
-          cwd: options?.cwd ? String(options.cwd) : process.cwd(),
+          env: envOptions?.env ?? process.env,
+          cwd: envOptions?.cwd ? String(envOptions.cwd) : process.cwd(),
         })
       : null;
   try {
-    return spawnFenced(binPath, args, gemini ? { ...options, env: gemini.env } : options, fencing, gemini);
+    return spawnFenced(binPath, args, gemini ? { ...envOptions, env: gemini.env } : envOptions, fencing, gemini);
   } catch (error) {
     gemini?.cleanup();
     throw error;

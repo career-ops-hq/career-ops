@@ -9,6 +9,9 @@ import "../helpers/web-ts-alias-loader.mjs";
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { GET: getAuth, POST: postAuth } = await import("../../src/app/api/clis/auth/route.ts");
 const { atomicWrite0600 } = await import("../../src/lib/clis-auth.ts");
+const { spawnHeadlessCli } = await import("../../src/lib/spawn-cli.mjs");
+const { claudeCliArgs } = await import("../../src/lib/claude-invocation.mjs");
+const { CAPS } = await import("../../src/lib/worker-capabilities.mjs");
 
 const ENV_KEYS = [
   "CAREER_OPS_ROOT",
@@ -217,5 +220,62 @@ test("POST cliId launches claude auth login via spawnDetachedCli, handles Codex 
     assert.equal(failRes.status, 500);
     const failBody = await failRes.json();
     assert.ok(failBody.error);
+  });
+});
+
+test("GET /api/clis/auth keeps installed CLI separate from authenticated status when no provider key exists", async () => {
+  await withTempRoot(async (root) => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    process.env.PATH = binDir;
+    createFakeCli(binDir, "claude", "process.exit(0);\n");
+
+    const res = await getAuth();
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.authenticated, false);
+    assert.equal(data.hasInstalledCli, true);
+    const claudeEntry = data.clis.find((c) => c.id === "claude");
+    assert.equal(claudeEntry?.installed, true);
+  });
+});
+
+test("spawnHeadlessCli loads saved provider keys from .career-ops.env when process.env lacks them", async () => {
+  await withTempRoot(async (root) => {
+    delete process.env.ANTHROPIC_API_KEY;
+
+    const saveRes = await postJson({
+      action: "save-key",
+      provider: "anthropic",
+      apiKey: "sk-ant-persisted-123",
+    });
+    assert.equal(saveRes.status, 200);
+
+    // Simulate dashboard restart by clearing the in-memory env var.
+    delete process.env.ANTHROPIC_API_KEY;
+
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    createFakeCli(binDir, "claude", "process.stdout.write(process.env.ANTHROPIC_API_KEY || '');\n");
+    const claudeBin = process.platform === "win32" ? path.join(binDir, "claude.cmd") : path.join(binDir, "claude");
+
+    let stdout = "";
+    const child = spawnHeadlessCli(
+      claudeBin,
+      claudeCliArgs({ kind: "pdf", prompt: "PROMPT" }),
+      { cwd: root, env: { ...process.env } },
+      { cliId: "claude", capabilities: CAPS.localReadOnly },
+    );
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 0);
+    assert.equal(stdout, "sk-ant-persisted-123");
   });
 });
