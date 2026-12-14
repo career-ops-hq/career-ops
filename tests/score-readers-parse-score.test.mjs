@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { ROOT, describeSpawn } from './helpers.mjs';
 import { resolveColumns, parseTrackerRow } from '../tracker-parse.mjs';
 import { computeTrackerStats } from '../stats.mjs';
 import { loadTrackerRows } from '../calibrate.mjs';
@@ -56,4 +58,30 @@ test('analyze-patterns compares a decimal-comma, fullwidth or bold score as the 
   assert.equal(negative.count, 6);
   assert.equal(negative.min, 2);
   assert.equal(negative.max, 4.5);
+});
+
+test('upskill weights a gap by a decimal-comma or fullwidth tracker score', (t) => {
+  const root = scratch(t);
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'reports'));
+  const scores = ['4,5/5', '４.５/5', '4.5/5', '4.5/5', '4.5/5'];
+  for (let n = 1; n <= scores.length; n++) {
+    // No Global score in the report, so the tracker cell is the only score.
+    writeFileSync(join(root, 'reports', `00${n}-company-${n}.md`), [
+      `# Company ${n}`, '', '| Gap | Severity |', '|-----|----------|', '| Kubernetes | high |', '',
+    ].join('\n'));
+  }
+  writeFileSync(join(root, 'data', 'applications.md'),
+    tracker(scores, 'Rejected', n => `[${n}](../reports/00${n}-company-${n}.md)`));
+  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root };
+  delete env.CAREER_OPS_TRACKER;
+  const result = spawnSync(process.execPath, [join(ROOT, 'upskill.mjs')], { env, encoding: 'utf8', timeout: 20_000 });
+  assert.equal(result.status, 0, describeSpawn(result));
+  const output = JSON.parse(result.stdout);
+  // A score read as NaN leaves its report unscored: 4/5 scored reports, no gap map.
+  assert.equal(output.metadata?.reportsScored, 5, result.stdout);
+  const gap = output.gaps.find(g => g.skill.toLowerCase() === 'kubernetes');
+  assert.ok(gap, describeSpawn(result));
+  // Five reports at 4.5 weigh 5 x (5.0 - 4.5).
+  assert.equal(gap.weightedScore, 2.5);
 });
