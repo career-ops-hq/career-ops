@@ -119,6 +119,13 @@ test('the upper end of a monetary band stays separate from the hours after it', 
   assert.deepEqual(range('USD 30 per hour, 1500 - 1800 hours per year'), [30, 30, 'USD', 'hour']);
 });
 
+test('an hours range after a larger single salary goes with the schedule', () => {
+  assert.deepEqual(range('USD 100000 - 1500 - 1800 hours per year'), [100000, 100000, 'USD', 'year']);
+  assert.deepEqual(range('USD 100,000 - 1,500 to 1,800 hours per year'), [100000, 100000, 'USD', 'year']);
+  assert.deepEqual(range('EUR 60000 — 35 - 40 Std. wöchentlich'), [60000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('USD 25 - 15 - 20 hours weekly, paid per hour'), [25, 25, 'USD', 'hour']);
+});
+
 test('the period written first wins over a later payment schedule', () => {
   // "wöchentlich ausgezahlt" says when the pay arrives, not what the figure is per.
   const hourly = parseCompText('€80 - €100 pro Stunde, wöchentlich ausgezahlt');
