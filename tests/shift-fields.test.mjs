@@ -141,6 +141,10 @@ test('a trailing "are free" needs a whole word and an unqualified list', () => {
   // "Most weekends are free" leaves some weekends worked.
   assert.equal(parseShiftFields('Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
   assert.equal(parseShiftFields('Schedule: most evenings are free; occasional evening shift.').shift_class, 'evening');
+  // The quantifier covers the whole list, and "most of our" is one too.
+  assert.equal(parseShiftFields('Most evenings and weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Schedule: most evenings and nights are free.').shift_class, 'rotating');
+  assert.equal(parseShiftFields('Most of our weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
   // A named shift before the list is still worked.
   const day = parseShiftFields('Schedule: day shift, evenings and weekends are free.');
   assert.deepEqual([day.shift_class, day.shift_weekend], ['day', 'none']);
