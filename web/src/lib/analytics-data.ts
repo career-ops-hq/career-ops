@@ -110,6 +110,6 @@ export function enrichAnalyticsApplication(app: Application, reportContent = "")
 
 /** Read-only enrichment of tracker rows for Analytics. */
 export function analyticsApplications(applications: Application[]): AnalyticsApplication[] {
-  const readReport = requestReportReader();
+  const readReport = requestReportReader(applications);
   return applications.map((app) => enrichAnalyticsApplication(app, readReport(app)?.content ?? ""));
 }
