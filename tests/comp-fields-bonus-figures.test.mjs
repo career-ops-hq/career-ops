@@ -65,3 +65,22 @@ test('a bonus in złoty is a bonus too', () => {
   assert.equal(parseCompText('5.000 zł sign-on bonus'), null);
   assert.deepEqual(range('Wynagrodzenie 8000 - 10000 zł miesięcznie, 5.000 zł sign-on bonus'), [96000, 120000, 'PLN', 'year']);
 });
+
+test('a bonus range can share a currency marker', () => {
+  assert.equal(parseCompText('signing bonus $5k-10k'), null);
+  assert.equal(parseCompText('5k to 10k USD signing bonus'), null);
+  assert.deepEqual(range('Salary $80k plus signing bonus $5k-10k'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Salary $80k plus signing bonus 5k-10k USD'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Salary $80k plus $5k-10k signing bonus'), [80000, 80000, 'USD', 'year']);
+});
+
+test('a plus that introduces a bonus does not turn the salary into a floor', () => {
+  for (const text of ['$80,000 + signing bonus $5,000', '$80,000 + $5,000 signing bonus', '$80,000+$5,000 signing bonus', '$80,000 plus signing bonus $5,000']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.floorOnly], [80000, 80000, false], text);
+  }
+  for (const text of ['$80,000+', '$80,000+ signing bonus $5,000', '$80,000+ + signing bonus $5,000']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.floorOnly], [80000, null, true], text);
+  }
+});
