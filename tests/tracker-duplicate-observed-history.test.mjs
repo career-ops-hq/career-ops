@@ -184,6 +184,19 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  test('correcting a duplicate\'s date keeps its history', () => {
+    // The date is part of a row's identity, but no other row carries Beta's
+    // number, company and role, so a new date alone still names Beta.
+    const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+    try {
+      edit(sb, '| 2026-09-02 | Beta |', '| 2026-09-06 | Beta |');
+      sync(sb);
+      assert.deepEqual(history(sb, 45), { company: 'Beta', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   test('a row whose events cannot be matched loses them rather than passing them on', () => {
     // Beta leaves and Delta arrives with Beta's old id in one edit.
     const sb = betaInterviewByHand([ACME, BETA, GAMMA]);

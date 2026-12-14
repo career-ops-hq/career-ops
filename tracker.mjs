@@ -864,7 +864,10 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  *    malformed # cell compares as written. The date keeps `01` and a later
  *    `1` for one company and role apart, whichever of them a deletion or an
  *    export changes. Rows that share all four pair in file order.
- * 2. Otherwise a row whose number no other row carries pairs with the previous
+ * 2. Then number, company and role, where exactly one unpaired row on each
+ *    side carries them: a corrected date keeps its history, and rows the date
+ *    was needed to tell apart stay apart.
+ * 3. Otherwise a row whose number no other row carries pairs with the previous
  *    row of that id, if no other row carried that number there either (the
  *    ledger names a row by its number, so a corrected company or role keeps its
  *    history), or if that row had the same company and role (`export --out`
@@ -883,21 +886,34 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * @returns {Map<number, number>} This sync's id → the previous id of that row.
  */
 function pairPreviousRows(previous, apps) {
-  const identity = (numCell, date, company, role) => JSON.stringify([parseApplicationId(numCell) ?? numCell, date, company, role]);
-  const byIdentity = new Map();
-  for (const p of previous) {
-    if (p.num_cell === null) continue;
-    const key = identity(p.num_cell, p.date, p.company, p.role);
-    if (!byIdentity.has(key)) byIdentity.set(key, []);
-    byIdentity.get(key).push(p.id);
-  }
+  const identity = (numCell, ...fields) => JSON.stringify([parseApplicationId(numCell) ?? numCell, ...fields]);
+  const groupBy = (rows, keyOf) => {
+    const groups = new Map();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return groups;
+  };
   const previousOf = new Map();
   const paired = new Set();
+  const pair = (a, p) => {
+    previousOf.set(a.id, p.id);
+    paired.add(p.id);
+  };
+
+  const byIdentity = groupBy(previous.filter(p => p.num_cell !== null), p => identity(p.num_cell, p.date, p.company, p.role));
   for (const a of apps) {
-    const id = byIdentity.get(identity(a.numCell, a.date, a.company, a.role))?.shift();
-    if (id === undefined) continue;
-    previousOf.set(a.id, id);
-    paired.add(id);
+    const p = byIdentity.get(identity(a.numCell, a.date, a.company, a.role))?.shift();
+    if (p) pair(a, p);
+  }
+
+  const withoutDate = (numCell, row) => identity(numCell, row.company, row.role);
+  const previousLeft = groupBy(previous.filter(p => p.num_cell !== null && !paired.has(p.id)), p => withoutDate(p.num_cell, p));
+  for (const [key, appsLeft] of groupBy(apps.filter(a => !previousOf.has(a.id)), a => withoutDate(a.numCell, a))) {
+    const candidates = previousLeft.get(key) ?? [];
+    if (appsLeft.length === 1 && candidates.length === 1) pair(appsLeft[0], candidates[0]);
   }
 
   const countNumbers = (cells) => {
@@ -916,9 +932,7 @@ function pairPreviousRows(previous, apps) {
     const sameRow = p.num_cell === null
       || (ownsUniqueNumber(a.numCell, a.id, counts)
         && (ownsUniqueNumber(p.num_cell, p.id, previousCounts) || (p.company === a.company && p.role === a.role)));
-    if (!sameRow) continue;
-    previousOf.set(a.id, p.id);
-    paired.add(p.id);
+    if (sameRow) pair(a, p);
   }
   return previousOf;
 }
