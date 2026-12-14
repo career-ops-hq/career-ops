@@ -78,3 +78,24 @@ test("a report's header URLs complete an inbox posting the tracker links elsewhe
   const applications = [{ url: "https://other.example.test/view/9", reportUrls: urls }];
   assert.deepEqual(pendingInbox(reconcileInbox(inbox, applications)).map((j) => j.url), [inbox[1].url]);
 });
+
+test("report URL lines: inline and wrapped URLs count, links in prose do not", () => {
+  const job = "https://careers.acme.example/jobs/1";
+  for (const line of [
+    `**Score:** 4.1/5 | **URL:** ${job} | **Legitimacy:** High`,
+    `**URL:** ${job}.`,
+    `**URL:** <${job}>`,
+    `**URL:** [posting](${job})`,
+    `**Official employer posting:** ${job},`,
+  ]) {
+    assert.deepEqual(reportPostingUrls(line), [job], line);
+  }
+  for (const line of [
+    `**URL:** N/A, closest match [Senior Engineer](${job})`,
+    `**URL:** N/A (see ${job})`,
+    `**Official employer posting:** not confirmed; closest match [Senior Engineer](${job})`,
+    `<!-- template -->\n**URL:** ${job}`,
+  ]) {
+    assert.deepEqual(reportPostingUrls(line), [], line);
+  }
+});

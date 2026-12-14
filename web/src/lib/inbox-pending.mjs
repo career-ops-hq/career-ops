@@ -1,11 +1,21 @@
+import { unwrapReportUrlToken } from "./core/report-url-token.mjs";
 import { canonicalJobKey } from "./core/url-key.mjs";
 import { postingHref, readTrackerUrl } from "./posting-url.mjs";
 
+// Only the token right after a label: a link further along the line is prose,
+// and can name a different opening. `**URL:**` may sit inline in the header
+// (the core's resolveReportUrl rule); the official posting is its own line, as
+// merge-tracker.mjs reads it.
+const URL_FIELDS = [
+  /\*\*URL:\*\*[ \t]*(\S+)/,
+  /^ {0,3}\*\*Official employer posting:\*\*[ \t]*(\S+)/i,
+];
+
 /**
- * The posting URLs a report's header records: `**URL:**` and
- * `**Official employer posting:**`. The tracker row may hold a job-board link
- * while the inbox holds the employer's, or the other way round. Body sections,
- * fences and comments are not metadata (same stop as merge-tracker.mjs).
+ * The posting URLs a report's header records. The tracker row may hold a
+ * job-board link while the inbox holds the employer's, or the other way round.
+ * Body sections, fences and comments are not metadata (same stop as
+ * merge-tracker.mjs).
  *
  * @param {string} report
  * @returns {string[]}
@@ -14,9 +24,11 @@ export function reportPostingUrls(report) {
   const urls = [];
   for (const line of report.split(/\r\n?|\n/)) {
     if (/^[ \t]*(?:#{2,}(?:\s|$)|`{3,}|~{3,}|<!--)/.test(line)) break;
-    const value = line.match(/^ {0,3}\*\*(?:URL|Official employer posting):\*\*(.*)$/i)?.[1].trim();
-    const url = postingHref(value?.replace(/^<([^<>]*)>/, "$1"));
-    if (url) urls.push(url);
+    for (const field of URL_FIELDS) {
+      const token = line.match(field)?.[1];
+      const url = token && postingHref(unwrapReportUrlToken(token));
+      if (url) urls.push(url);
+    }
   }
   return urls;
 }

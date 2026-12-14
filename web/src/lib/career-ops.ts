@@ -134,24 +134,41 @@ export function readInbox(
   // Copy each cached row before reconcile. reconcileInbox passes unmatched
   // jobs through as-is, so a caller editing one would edit the cache.
   const root = careerOpsRoot();
+  const reportUrls = linkedReportUrlReader(root);
   return reconcileInbox(
     jobs.map((job) => ({ ...job })),
-    applications.map((app) => ({ url: app.url, reportUrls: linkedReportUrls(app, root) })),
+    applications.map((app) => ({ url: app.url, reportUrls: reportUrls(app) })),
   );
 }
 
-/** The posting URLs in the report a tracker row links to, cached per report.
- *  Sole link only, as readLinkedReport: with two, which was evaluated is a
- *  guess. A report that cannot be read adds no URL, so its posting stays in
- *  the inbox and one bad file does not take the list down. */
-function linkedReportUrls(app: { report?: string }, root: string): string[] {
-  const file = linkedReportPaths(app, root, soleMarkdownLinkTarget).find((p) => containedRealpath(p, root));
-  if (!file) return [];
-  try {
-    return cachedFileValue(file, "report-posting-urls", reportPostingUrls) ?? [];
-  } catch {
+const warnedReports = new Set<string>();
+
+/** Reads the posting URLs in the report a tracker row links to. Sole link
+ *  only, as readLinkedReport: with two, which was evaluated is a guess.
+ *  readInbox runs on several pages over every tracker row, so the link folders
+ *  are resolved once and each report is cached: an unchanged one costs a stat.
+ *  Containment is checked when the file is read. A missing report adds no URL.
+ *  So does one that cannot be read, with a warning: its posting stays in the
+ *  inbox, and one bad file does not take the list down. */
+function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
+  const dirs = [...trackerLinkDirs(root), root];
+  return (app) => {
+    for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
+      try {
+        const urls = cachedFileValue(file, "report-posting-urls", (text) =>
+          containedRealpath(file, root) ? reportPostingUrls(text) : null,
+        );
+        if (urls) return urls;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        // Keyed by the row's link: a symlinked folder gives one report two paths.
+        if (code === "ENOTDIR" || warnedReports.has(`${root}\0${app.report}`)) continue;
+        warnedReports.add(`${root}\0${app.report}`);
+        console.warn(`readInbox: report ${path.relative(root, file)} could not be read (${code})`);
+      }
+    }
     return [];
-  }
+  };
 }
 
 /**
@@ -763,10 +780,11 @@ function linkedReportPaths(
   app: { report?: string } | undefined,
   root: string,
   readTarget: (cell: string | undefined) => string | null = firstMarkdownLinkTarget,
+  dirs: string[] = [...trackerLinkDirs(root), root],
 ): string[] {
   const linked = readTarget(app?.report);
   if (!linked) return [];
-  const paths = [...trackerLinkDirs(root), root].map((dir) => path.resolve(dir, linked));
+  const paths = dirs.map((dir) => path.resolve(dir, linked));
   return [...new Set(paths)].filter((p) => p.endsWith(".md") && !isReservedReportFile(p));
 }
 

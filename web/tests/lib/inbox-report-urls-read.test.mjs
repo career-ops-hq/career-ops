@@ -10,7 +10,8 @@ process.env.CAREER_OPS_CODE_ROOT = fileURLToPath(new URL("../../..", import.meta
 
 const { readInbox } = await import("../../src/lib/career-ops.ts");
 
-test("readInbox reads the URLs of each tracked row's linked report", () => {
+test("readInbox reads the URLs of each tracked row's linked report", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
   const root = mkdtempSync(join(tmpdir(), "co-inbox-report-"));
   const saved = process.env.CAREER_OPS_ROOT;
   process.env.CAREER_OPS_ROOT = root;
@@ -29,6 +30,8 @@ test("readInbox reads the URLs of each tracked row's linked report", () => {
     const pending = () => readInbox(rows).filter((j) => !j.done).map((j) => j.url.slice(-1));
 
     assert.deepEqual(pending(), ["1", "2"], "a missing report hides nothing");
+    assert.equal(warn.mock.callCount(), 1, "an unreadable report warns once, a missing one not at all");
+    assert.match(warn.mock.calls[0].arguments[0], /002-broken\.md could not be read/);
     writeFileSync(report, "**URL:** https://careers.acme.example/jobs/1\n");
     assert.deepEqual(pending(), ["2"]);
     writeFileSync(report, "**URL:** https://careers.acme.example/jobs/200\n");
