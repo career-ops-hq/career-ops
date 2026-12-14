@@ -72,3 +72,39 @@ test('surfaces connector and bullet-streak issues in voiceDashWarning without bl
   assert.match(warning, /template connector/);
   assert.match(warning, /4\+ consecutive bullets/);
 });
+
+test('keeps bullet identity for <li><p> items, and a heading still resets the streak', () => {
+  const items = ['Designed A.', 'Deployed B.', 'Configured C.', 'Updated D.'];
+  const html = `<ul>${items.map((t) => `<li><p>${t}</p></li>`).join('')}</ul>`;
+  assert.ok(voiceIssues(html).some((i) => i.kind === 'bullet-verb-ed'));
+
+  const split = `<ul>${items.slice(0, 2).map((t) => `<li><p>${t}</p></li>`).join('')}</ul>`
+    + '<h3>Platform</h3>'
+    + `<ul>${items.slice(2).map((t) => `<li><p>${t}</p></li>`).join('')}</ul>`;
+  assert.equal(voiceIssues(split).some((i) => i.kind === 'bullet-verb-ed'), false);
+});
+
+test('LaTeX \\resumeItem and \\item bullets count toward the -ed streak, without blocking', () => {
+  const tex = [
+    '\\resumeItemListStart',
+    '  \\resumeItem{Designed service A.}',
+    '  \\resumeItem{Deployed service B.}',
+    '  \\resumeItem{Configured alerts.}',
+    '  \\resumeItem{Updated pipelines.}',
+    '\\resumeItemListEnd',
+  ].join('\n');
+  const issues = voiceIssues(tex);
+  assert.ok(issues.some((i) => i.kind === 'bullet-verb-ed'));
+  assert.equal(voiceTellMessage(issues), null);
+  assert.match(voiceDashWarning(issues, 'cv.tex'), /4\+ consecutive bullets/);
+
+  const items = [
+    '\\begin{itemize}\\itemsep0pt',
+    '\\item Designed service A.',
+    '\\item Deployed service B.',
+    '\\item Configured alerts.',
+    '\\item Updated pipelines.',
+    '\\end{itemize}',
+  ].join('\n');
+  assert.ok(voiceIssues(items).some((i) => i.kind === 'bullet-verb-ed'));
+});

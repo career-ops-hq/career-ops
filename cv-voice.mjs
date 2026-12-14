@@ -61,14 +61,22 @@ function linesOf(text) {
     .replace(/<!--[\s\S]*?-->/g, '\n')
     .replace(/<li\b[^>]*>\s*/gi, '\n- ')
     .replace(/<\/(?:p|li|h\d|div|tr|section|article)>/gi, '\n')
-    .replace(/<br\s*\/?>/gi, '\n');
+    .replace(/<br\s*\/?>/gi, '\n')
+    // A LaTeX bullet is a bullet too. stripMarkup drops the command, so the
+    // marker goes in first. \resumeItemListStart and \itemsep are not bullets.
+    .replace(/\\(resumeItem|item)(?![A-Za-z])/g, '\n- \\$1');
   return stripMarkup(broken, { keepLineBreaks: true })
     .split(/\n+/)
     // stripMarkup turns each block tag into ". ", so a printed line starts with
     // a period its source line never had. Left in, "I built it." in an answer
     // and in the letter were two different lines, and the answer's own dash
-    // was still reported.
-    .map((line) => line.replace(/^(?:\.\s+)+/, '').replace(/\s+/g, ' ').trim())
+    // was still reported. Inside a bullet (<li><p>…) the period sits after
+    // the marker, and left there the bullet no longer read as one.
+    .map((line) => line
+      .replace(/^(?:\.\s+)+/, '')
+      .replace(/^([-*+]\s+)(?:\.\s+)+/, '$1')
+      .replace(/\s+/g, ' ')
+      .trim())
     .filter((line) => line && line !== '.' && line !== '-');
 }
 
