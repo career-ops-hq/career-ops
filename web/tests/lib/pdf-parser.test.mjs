@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCvTextToMarkdown } from "../../src/lib/cv/pdf-parser.ts";
+import { parseCvTextToMarkdown } from "../../src/lib/cv/pdf-parser.mjs";
 
 test("parseCvTextToMarkdown handles empty and whitespace-only text without inventing facts", () => {
   const empty = parseCvTextToMarkdown("");
