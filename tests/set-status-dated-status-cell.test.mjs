@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const HEADER = [
@@ -56,7 +56,7 @@ test('--report-link accepts a dated Status cell, as --row does', t => {
 test('--report-link still refuses a Status cell that names no state', t => {
   const f = fixture(t, 'Maybe 2026-08-03');
   const r = setStatus(f, ['--report-link', '7', 'Interview', '--json']);
-  assert.notEqual(r.status, 0, describeSpawn(r));
+  assert.ok(exitedNonZero(r), describeSpawn(r));
   assert.match(r.stdout, /invalid-current-state/);
   assert.equal(statusCell(f), 'Maybe 2026-08-03');
 });
@@ -89,7 +89,7 @@ test('--expect-status compares states, not the spelling of a dated cell', t => {
 test('--expect-status still refuses a dated cell in another state', t => {
   const f = fixture(t, 'Applied 2026-08-03');
   const r = setStatus(f, ['--row', '42', 'Interview', '--expect-status', 'Evaluated']);
-  assert.notEqual(r.status, 0, describeSpawn(r));
+  assert.ok(exitedNonZero(r), describeSpawn(r));
   assert.match(r.stderr, /is now Applied 2026-08-03, not Evaluated/);
   assert.equal(statusCell(f), 'Applied 2026-08-03');
 });
