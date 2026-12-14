@@ -1,5 +1,8 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { resolveCodeRoot } from "./core/code-root.mjs";
+import { resolveDataRoot } from "./core/data-root.mjs";
 
 /** @type {Record<string, string>} */
 export const ALLOWED_PROVIDERS = Object.freeze({
@@ -15,6 +18,22 @@ export const ALLOWED_PROVIDER_ENV_KEYS = Object.freeze(
 );
 
 /**
+ * Extract the key name from an env line using the exact whitespace/comment
+ * rules of `parseEnvFile`, or `null` for blanks/comments/invalid lines.
+ *
+ * @param {string} rawLine
+ * @returns {string | null}
+ */
+function parsedAssignmentKey(rawLine) {
+  const line = rawLine.trim();
+  if (!line || line.startsWith("#")) return null;
+  const eq = line.indexOf("=");
+  if (eq <= 0) return null;
+  const key = line.slice(0, eq).trim();
+  return key || null;
+}
+
+/**
  * Parse simple KEY=VALUE lines from `.career-ops.env`.
  *
  * @param {string} content
@@ -25,10 +44,9 @@ export function parseEnvFile(content) {
   const vars = Object.create(null);
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
+    const key = parsedAssignmentKey(rawLine);
+    if (!key) continue;
     const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
     let value = line.slice(eq + 1).trim();
     if (
       (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
@@ -36,9 +54,63 @@ export function parseEnvFile(content) {
     ) {
       value = value.slice(1, -1);
     }
-    if (key) vars[key] = value;
+    vars[key] = value;
   }
   return vars;
+}
+
+/**
+ * Replace every assignment that `parseEnvFile` recognizes for `keyName` with a
+ * single canonical `${keyName}=${value}` line (removing duplicate assignments),
+ * or append one when absent.
+ *
+ * @param {string} existingContent
+ * @param {string} keyName
+ * @param {string} value
+ * @returns {string}
+ */
+export function upsertEnvVar(existingContent, keyName, value) {
+  const lines = existingContent
+    .split(/\r?\n/)
+    .filter((l, idx, arr) => idx < arr.length - 1 || l.length > 0);
+  const replacement = `${keyName}=${value}`;
+  let replaced = false;
+  /** @type {string[]} */
+  const nextLines = [];
+  for (const line of lines) {
+    if (parsedAssignmentKey(line) === keyName) {
+      if (!replaced) {
+        nextLines.push(replacement);
+        replaced = true;
+      }
+      continue;
+    }
+    nextLines.push(line);
+  }
+  if (!replaced) {
+    nextLines.push(replacement);
+  }
+  return nextLines.join("\n") + "\n";
+}
+
+function resolveSavedEnvRoot(options, env) {
+  const cwdRoot = typeof options?.cwd === "string" ? options.cwd.trim() : "";
+  if (cwdRoot) return cwdRoot;
+  const coreRoot = resolveCodeRoot(process.cwd(), env);
+  return resolveDataRoot(
+    coreRoot,
+    (p) => {
+      try {
+        return fs.readFileSync(p, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    env,
+    path.resolve,
+    path.join,
+    { homedir: os.homedir, realpath: fs.realpathSync, platform: process.platform },
+  );
 }
 
 /**
@@ -51,9 +123,7 @@ export function parseEnvFile(content) {
  */
 export function withSavedProviderEnv(options) {
   const env = options?.env ?? process.env;
-  const envRoot = typeof env.CAREER_OPS_ROOT === "string" ? env.CAREER_OPS_ROOT.trim() : "";
-  const cwdRoot = typeof options?.cwd === "string" ? options.cwd : "";
-  const root = envRoot || cwdRoot;
+  const root = resolveSavedEnvRoot(options, env);
   if (!root) return options;
 
   const envPath = path.join(root, ".career-ops.env");

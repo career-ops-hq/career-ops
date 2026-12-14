@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { atomicWrite0600 } from "@/lib/clis-auth";
+import { atomicWrite0600 } from "@/lib/clis-auth.mjs";
 import { detectClis, resolveCli } from "@/lib/clis";
 import { resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
-import { ALLOWED_PROVIDERS, parseEnvFile } from "@/lib/saved-provider-env.mjs";
+import { ALLOWED_PROVIDERS, parseEnvFile, upsertEnvVar } from "@/lib/saved-provider-env.mjs";
 import { spawnDetachedCli } from "@/lib/spawn-cli.mjs";
 
 export const runtime = "nodejs";
@@ -117,10 +117,9 @@ export async function POST(req: Request) {
       return Response.json({ error: "Failed to resolve .career-ops.env path" }, { status: 500 });
     }
 
-    let lines: string[] = [];
+    let existingContent = "";
     try {
-      const existing = fs.readFileSync(target, "utf8");
-      lines = existing.split(/\r?\n/).filter((l, idx, arr) => idx < arr.length - 1 || l.length > 0);
+      existingContent = fs.readFileSync(target, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
         console.error("Failed to read .career-ops.env:", err);
@@ -128,19 +127,7 @@ export async function POST(req: Request) {
       }
     }
 
-    const prefix = `${keyName}=`;
-    let replaced = false;
-    const nextLines = lines.map((line) => {
-      if (line.startsWith(prefix)) {
-        replaced = true;
-        return `${prefix}${trimmedKey}`;
-      }
-      return line;
-    });
-    if (!replaced) {
-      nextLines.push(`${prefix}${trimmedKey}`);
-    }
-    const nextContent = nextLines.join("\n") + "\n";
+    const nextContent = upsertEnvVar(existingContent, keyName, trimmedKey);
 
     try {
       atomicWrite0600(target, nextContent);

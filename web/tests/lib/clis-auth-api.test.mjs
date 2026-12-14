@@ -8,7 +8,8 @@ import "../helpers/web-ts-alias-loader.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { GET: getAuth, POST: postAuth } = await import("../../src/app/api/clis/auth/route.ts");
-const { atomicWrite0600 } = await import("../../src/lib/clis-auth.ts");
+const { atomicWrite0600 } = await import("../../src/lib/clis-auth.mjs");
+const { parseEnvFile } = await import("../../src/lib/saved-provider-env.mjs");
 const { spawnHeadlessCli } = await import("../../src/lib/spawn-cli.mjs");
 const { claudeCliArgs } = await import("../../src/lib/claude-invocation.mjs");
 const { CAPS } = await import("../../src/lib/worker-capabilities.mjs");
@@ -278,4 +279,42 @@ test("spawnHeadlessCli loads saved provider keys from .career-ops.env when proce
     assert.equal(code, 0);
     assert.equal(stdout, "sk-ant-persisted-123");
   });
+});
+
+test("save-key replaces whitespace-padded and duplicate assignments cleanly", async () => {
+  await withTempRoot(async (root) => {
+    const envPath = path.join(root, ".career-ops.env");
+    writeFileSync(
+      envPath,
+      "OPENAI_API_KEY=old\n OPENAI_API_KEY =stale-spaced\nOTHER_VAR=1\nOPENAI_API_KEY=tail-dup\n",
+      { mode: 0o600 },
+    );
+
+    const res = await postJson({
+      action: "save-key",
+      provider: "openai",
+      apiKey: "sk-clean-final",
+    });
+    assert.equal(res.status, 200);
+    const updated = readFileSync(envPath, "utf8");
+    assert.equal(parseEnvFile(updated).OPENAI_API_KEY, "sk-clean-final");
+    assert.equal(updated.match(/OPENAI_API_KEY/g)?.length, 1);
+    assert.match(updated, /^OTHER_VAR=1$/m);
+  });
+});
+
+test("withSavedProviderEnv resolves relative CAREER_OPS_ROOT through data-root helper", async () => {
+  const { withSavedProviderEnv } = await import("../../src/lib/saved-provider-env.mjs");
+  const codeRoot = mkdtempSync(path.join(tmpdir(), "co-code-rel-"));
+  try {
+    const relRoot = path.join(codeRoot, "rel-data");
+    mkdirSync(relRoot, { recursive: true });
+    writeFileSync(path.join(relRoot, ".career-ops.env"), "OPENAI_API_KEY=sk-rel-123\n");
+    const resolved = withSavedProviderEnv({
+      env: { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_ROOT: "rel-data" },
+    });
+    assert.equal(resolved.env.OPENAI_API_KEY, "sk-rel-123");
+  } finally {
+    rmSync(codeRoot, { recursive: true, force: true });
+  }
 });
