@@ -230,7 +230,7 @@ export function toReplyCandidateDto(entry, apps) {
 
   return {
     id: entry.message_id,
-    date: entry.date || new Date().toISOString().slice(0, 10),
+    ...(entry.date ? { date: entry.date } : {}),
     ...(entry.from ? { sender: entry.from } : {}),
     ...(entry.subject ? { subject: entry.subject } : {}),
     snippet,

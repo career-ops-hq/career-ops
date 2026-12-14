@@ -3,17 +3,21 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
+const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { GET: getReplies, POST: postReplies } = await import("../../src/app/api/replies/route.ts");
 
 async function withTempRoot(fn) {
   const root = mkdtempSync(path.join(tmpdir(), "career-ops-replies-test-"));
   mkdirSync(path.join(root, "data"), { recursive: true });
   const prevRoot = process.env.CAREER_OPS_ROOT;
+  const prevCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
   const prevCand = process.env.CAREER_OPS_REPLY_CANDIDATES;
   const prevTracker = process.env.CAREER_OPS_TRACKER;
   process.env.CAREER_OPS_ROOT = root;
+  process.env.CAREER_OPS_CODE_ROOT = CODE_ROOT;
   process.env.CAREER_OPS_REPLY_CANDIDATES = path.join(root, "data", "reply-candidates.json");
   delete process.env.CAREER_OPS_TRACKER;
   try {
@@ -21,6 +25,8 @@ async function withTempRoot(fn) {
   } finally {
     if (prevRoot === undefined) delete process.env.CAREER_OPS_ROOT;
     else process.env.CAREER_OPS_ROOT = prevRoot;
+    if (prevCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+    else process.env.CAREER_OPS_CODE_ROOT = prevCodeRoot;
     if (prevCand === undefined) delete process.env.CAREER_OPS_REPLY_CANDIDATES;
     else process.env.CAREER_OPS_REPLY_CANDIDATES = prevCand;
     if (prevTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
@@ -150,5 +156,27 @@ test("replies POST persists reply-watch schema via paste-reply CLI, avoids Meta/
     assert.equal(listData.candidates.length, 2);
     assert.equal(listData.candidates[0].classification, "other");
     assert.equal(listData.candidates[1].matchedCompany, "Stripe");
+    assert.equal(listData.candidates[0].date, undefined);
+  });
+});
+
+test("replies POST and GET resolve relative CAREER_OPS_REPLY_CANDIDATES against the same root", async () => {
+  await withTempRoot(async ({ root }) => {
+    process.env.CAREER_OPS_REPLY_CANDIDATES = path.join("data", "custom-replies.json");
+    const postRes = await postJson({
+      sender: "hr@acme.test",
+      subject: "Interview invite",
+      message: "Would love to schedule an interview with you.",
+    });
+    assert.equal(postRes.status, 200);
+    const savedFile = path.join(root, "data", "custom-replies.json");
+    const disk = JSON.parse(readFileSync(savedFile, "utf8"));
+    assert.equal(disk.length, 1);
+
+    const listRes = await getReplies();
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.candidates.length, 1);
+    assert.equal(listData.candidates[0].id, disk[0].message_id);
   });
 });

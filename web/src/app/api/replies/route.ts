@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export type ReplyCandidate = {
   id: string;
-  date: string;
+  date?: string;
   sender?: string;
   subject?: string;
   snippet: string;
@@ -25,7 +25,7 @@ export type ReplyCandidate = {
 
 function getRepliesPath(root: string): string {
   const override = process.env.CAREER_OPS_REPLY_CANDIDATES?.trim();
-  return override ? path.resolve(override) : path.join(root, "data", "reply-candidates.json");
+  return override ? path.resolve(root, override) : path.join(root, "data", "reply-candidates.json");
 }
 
 function readStoredCandidates(repliesPath: string) {
@@ -89,13 +89,19 @@ export async function POST(req: Request) {
       return Response.json({ error: "Message content is required" }, { status: 400 });
     }
 
+    const root = careerOpsRoot();
+    const repliesPath = getRepliesPath(root);
+    const apps = readApplications();
+
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-reply-"));
     const tempEmailFile = path.join(tempDir, "reply.txt");
     let cliResult;
     try {
       const payloadText = `Subject: ${subject ?? ""}\nFrom: ${sender ?? ""}\n\n${message}`;
       fs.writeFileSync(tempEmailFile, payloadText, "utf8");
-      cliResult = await runCoreCli("paste-reply", ["--file", tempEmailFile]);
+      cliResult = await runCoreCli("paste-reply", ["--file", tempEmailFile], {
+        env: { CAREER_OPS_REPLY_CANDIDATES: repliesPath },
+      });
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -116,7 +122,6 @@ export async function POST(req: Request) {
 
     const idMatch = /^\s*message_id:\s*(\S+)/m.exec(cliResult.stdout);
     const id = idMatch ? idMatch[1] : `pasted-${randomUUID()}`;
-    const apps = readApplications();
     const newCandidate = toReplyCandidateDto(
       {
         message_id: id,
@@ -124,7 +129,6 @@ export async function POST(req: Request) {
         subject,
         body_snippet: message.trim(),
         signal: null,
-        date: new Date().toISOString().slice(0, 10),
       },
       apps,
     ) as ReplyCandidate;

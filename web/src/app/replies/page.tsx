@@ -5,7 +5,7 @@ import { MessageSquareReply, Send, CheckCircle2, AlertTriangle, ArrowRight } fro
 
 type Candidate = {
   id: string;
-  date: string;
+  date?: string;
   sender?: string;
   subject?: string;
   snippet: string;
@@ -248,7 +248,7 @@ export default function RepliesPage() {
                         Matched: {c.matchedCompany} {c.matchedAppNumber && `(App #${c.matchedAppNumber})`}
                       </span>
                     )}
-                    <span className="text-[11px] text-faint">{c.date}</span>
+                    {c.date && <span className="text-[11px] text-faint">{c.date}</span>}
                   </div>
                   {c.subject && <div className="text-xs font-semibold text-foreground">{c.subject}</div>}
                   <div className="text-xs text-muted leading-relaxed line-clamp-2">{c.snippet}</div>

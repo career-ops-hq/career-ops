@@ -9,6 +9,7 @@ import {
   matchReplyApplication,
   matchWholeCompany,
   parseStoredReplyCandidate,
+  toReplyCandidateDto,
 } from "../../src/lib/replies-domain.mjs";
 import { readCandidateInfoFromFile } from "../../src/lib/candidate-info.mjs";
 
@@ -95,4 +96,11 @@ test("readCandidateInfoFromFile falls back only on ENOENT and throws on broken Y
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("toReplyCandidateDto preserves stored date and omits synthetic date when absent", () => {
+  const dated = toReplyCandidateDto({ message_id: "m1", body_snippet: "Hello", date: "2026-11-01" }, []);
+  assert.equal(dated.date, "2026-11-01");
+  const undated = toReplyCandidateDto({ message_id: "m2", body_snippet: "Hello" }, []);
+  assert.equal(undated.date, undefined);
 });

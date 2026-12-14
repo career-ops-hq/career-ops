@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 const DEFAULT_CANDIDATE_INFO = Object.freeze({
   name: "Candidate",
@@ -25,7 +25,7 @@ export function readCandidateInfoFromFile(profileFile) {
     throw err;
   }
 
-  const parsed = yaml.load(raw);
+  const parsed = loadYaml(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("config/profile.yml must contain named settings, not a list or single value.");
   }
