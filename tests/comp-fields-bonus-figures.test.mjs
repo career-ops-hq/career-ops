@@ -93,3 +93,13 @@ test('a plus that introduces a bonus does not turn the salary into a floor', () 
     assert.deepEqual([parsed.min, parsed.max, parsed.floorOnly], [80000, null, true], text);
   }
 });
+
+test('a salary label with its own figure does not hold back the bonus range', () => {
+  assert.deepEqual(range('Signing bonus: $5k-$10k base salary: $80k'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Signing bonus $5k-10k base salary of $80k'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Signing bonus: $5k-$10k base salary USD 80k'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('$80k base salary $5k-10k signing bonus'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('80k USD base salary $5k-10k signing bonus'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Signing bonus: $5k - 80k base salary'), [80000, 80000, null, 'year']);
+  assert.deepEqual(range('Base salary 80k - $5k signing bonus'), [80000, 80000, null, 'year']);
+});
