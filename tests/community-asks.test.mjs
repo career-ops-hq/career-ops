@@ -238,12 +238,15 @@ test('the texts keep their promises', () => {
   assert.ok(manifesto.includes(MANIFESTO_URL));
   assert.ok(manifesto.endsWith("I won't ask about the manifesto again."));
   assert.doesNotMatch(manifesto, /\d/, 'the manifesto ask carries no count');
-  // "collects nothing about you" is only true while the disclaimer says so.
-  if ([first, veteran].some((star) => star.includes('collects nothing'))) {
-    const legal = readFileSync(join(ROOT, 'LEGAL_DISCLAIMER.md'), 'utf8');
-    assert.match(legal, /We do not collect analytics, telemetry, or usage data of any kind/,
-      'LEGAL_DISCLAIMER.md changed: revisit the star line in community-asks.mjs in the same PR');
+  // "has no telemetry" is only true while the disclaimer says so. "Collects
+  // nothing" is not true: with the career-ops Map on, its server gets filters.
+  const legal = readFileSync(join(ROOT, 'LEGAL_DISCLAIMER.md'), 'utf8');
+  for (const star of [first, veteran]) {
+    assert.ok(star.includes('has no telemetry'));
+    assert.ok(!star.includes('collects nothing'));
   }
+  assert.match(legal, /We do not collect analytics or usage data from the tool/,
+    'LEGAL_DISCLAIMER.md changed: revisit the star line in community-asks.mjs in the same PR');
 });
 
 test('the star drawing is printed whole, in its own block, and only with the star', () => {
