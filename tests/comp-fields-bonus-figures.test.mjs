@@ -103,3 +103,13 @@ test('a salary label with its own figure does not hold back the bonus range', ()
   assert.deepEqual(range('Signing bonus: $5k - 80k base salary'), [80000, 80000, null, 'year']);
   assert.deepEqual(range('Base salary 80k - $5k signing bonus'), [80000, 80000, null, 'year']);
 });
+
+test('a salary label without its own amount still keeps its figure out of the bonus range', () => {
+  // A grade or level number in front is not the label's amount.
+  assert.deepEqual(range('Grade 7 base salary $80k - $5k signing bonus'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Level 3 base pay $80k - $5k signing bonus'), [80000, 80000, 'USD', 'year']);
+  // A colon, "of" or "is" after the label must lead to a figure.
+  assert.deepEqual(range('Signing bonus: $5k - $80k base salary is paid annually'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Signing bonus: $5k - $80k base salary: competitive'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Signing bonus: $5k-$10k base salary is $80k'), [80000, 80000, 'USD', 'year']);
+});
