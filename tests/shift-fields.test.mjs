@@ -151,6 +151,18 @@ test('a trailing "are free" needs a whole word and an unqualified list', () => {
   assert.equal(parseShiftFields('Schedule: evening shift, weekends are free.').shift_class, 'evening');
 });
 
+test('a long list before "weekends are free" is read in linear time', () => {
+  // About 166 KB. A look-behind over the list took seconds here; a linear pass takes milliseconds.
+  for (const tail of ['weekends are free.', 'weekends.']) {
+    const text = 'weekends and '.repeat(12800) + tail;
+    const started = performance.now();
+    parseShiftFields(text);
+    const ms = performance.now() - started;
+    assert.ok(ms < 500, `${tail}: ${Math.round(ms)} ms`);
+  }
+  assert.equal(parseShiftFields('weekends and '.repeat(50) + 'weekends are free.').shift_weekend, 'none');
+});
+
 test('a negated rotation is not a rotation', () => {
   assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
   assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
