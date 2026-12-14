@@ -1170,7 +1170,7 @@ const result = {
   tracker: APPS_FILE,
 };
 
-const oldLabel = resolveCanonicalState(oldStatus, states);
+const oldLabel = resolveCanonicalState(stripStatusDecoration(oldStatus), states);
 if (!undone && statusChanged && !flags.dryRun && states.find(s => s.label === oldLabel)?.terminal) {
   console.warn(`⚠ #${target.num} was ${oldLabel}, a terminal state. Reopened as ${newStatus}.`);
 }

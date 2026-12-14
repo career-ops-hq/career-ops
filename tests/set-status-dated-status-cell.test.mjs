@@ -60,3 +60,10 @@ test('--report-link still refuses a Status cell that names no state', t => {
   assert.match(r.stdout, /invalid-current-state/);
   assert.equal(statusCell(f), 'Maybe 2026-08-03');
 });
+
+test('leaving a dated terminal state warns, as the undated one does', t => {
+  const f = fixture(t, 'Rejected 2026-09-01');
+  const r = setStatus(f, ['--row', '42', 'Interview']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.match(r.stderr, /#42 was Rejected, a terminal state\. Reopened as Interview\./);
+});
