@@ -8,16 +8,20 @@ import { getBash, ROOT } from './helpers.mjs';
 
 const MODULE = join(ROOT, 'lib', 'headless-launch.mjs').replace(/\\/g, '/');
 
-test('a prompt longer than a pipe buffer reaches a slow reader whole', { skip: !getBash() && 'bash is required' }, () => {
+// Off Windows: its 32,767-character command-line cap stops the 90 KB prompt
+// before node.exe starts, and the drain this checks does not depend on the OS.
+test('a prompt longer than a pipe buffer reaches a slow reader whole', {
+  skip: (process.platform === 'win32' && 'the prompt exceeds the Windows command-line cap') || (!getBash() && 'bash is required'),
+}, () => {
   // The batch manual and the job run to about 90 KB. A process.exit() right
   // after the write cut the output at the 64 KB pipe buffer when the reader
   // had not drained it yet, and the worker launched without its prompt.
   const prompt = 'P'.repeat(90_000);
   const script = [
-    `node "${MODULE}" argv --worker batch --cli claude --system-prompt-file F --prompt "$PROMPT"`,
+    'node "$MODULE" argv --worker batch --cli claude --system-prompt-file F --prompt "$PROMPT"',
     '| { sleep 1; args=(); while IFS= read -r -d \'\' a; do args+=("$a"); done; printf \'%s %s\\n\' "${#args[@]}" "${#args[${#args[@]}-1]}"; }',
   ].join(' ');
-  const r = spawnSync(getBash(), ['-c', script], { encoding: 'utf8', env: { ...process.env, PROMPT: prompt }, timeout: 30_000 });
+  const r = spawnSync(getBash(), ['-c', script], { encoding: 'utf8', env: { ...process.env, MODULE, PROMPT: prompt }, timeout: 30_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), `7 ${prompt.length}`);
 });
