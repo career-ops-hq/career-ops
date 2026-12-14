@@ -4,7 +4,8 @@
 // Get on Board provider — board-wide category feeds
 // (https://www.getonbrd.com/api/v0/categories/{category}/jobs). Public,
 // zero-auth JSON:API. `expand[]=company` embeds the company so its name is
-// available at the list level. The broad category feed is fetched (not the
+// available at the list level; `expand[]=location_tenants` embeds the
+// countries a `remote_local` posting is restricted to. The broad category feed is fetched (not the
 // server-side ?query= search, which requires a query and narrows results) so
 // scan.mjs's title_filter can gate on the configured titles instead. Pages are
 // fetched until one comes back short/empty or the page cap is reached (default
@@ -104,7 +105,10 @@ function resolveMaxPages(entry) {
  *               the dedup key and is display-only (never server-fetched here).
  *   - company:  `attributes.company.data.attributes.name` (from `expand[]=company`),
  *               falling back to the portal entry name, then "Get on Board".
- *   - location: "Remote" when `attributes.remote` is true, else the joined
+ *   - location: "Remote" when `attributes.remote` is true; a `remote_local`
+ *               posting (remote for residents only) becomes
+ *               "Remote (local: <countries>)" from `attributes.location_tenants`,
+ *               or "Remote (local)" when none is embedded. Otherwise the joined
  *               `attributes.countries` (an array of country names in the live
  *               API; a plain string is tolerated for older payloads).
  *   - postedAt: `attributes.published_at` (epoch SECONDS) → epoch ms (omitted when absent).
@@ -141,7 +145,15 @@ export function normalizeGetonbrdJob(j, fallbackCompany) {
   // ["Chile"]); older/edge payloads may send a plain string. Handle both.
   let location = '';
   if (attr.remote === true) {
-    location = 'Remote';
+    const tenants = Array.isArray(attr.location_tenants?.data) ? attr.location_tenants.data : [];
+    const localCountries = tenants
+      .map((t) => t?.attributes?.name)
+      .filter((n) => typeof n === 'string' && n.trim())
+      .map((n) => n.trim())
+      .join(', ');
+    location = attr.remote_modality === 'remote_local'
+      ? (localCountries ? `Remote (local: ${localCountries})` : 'Remote (local)')
+      : 'Remote';
   } else if (Array.isArray(attr.countries)) {
     location = attr.countries
       .filter((c) => typeof c === 'string' && c.trim())
@@ -175,7 +187,7 @@ export default {
       const base = assertGetonbrdUrl(feedBase(category));
 
       for (let page = 1; page <= maxPages; page++) {
-        const url = `${base}?per_page=${PER_PAGE}&expand[]=company&page=${page}`;
+        const url = `${base}?per_page=${PER_PAGE}&expand[]=company&expand[]=location_tenants&page=${page}`;
         // redirect:'error' prevents SSRF via server-side redirects
         const json = await ctx.fetchJson(url, { redirect: 'error' });
         if (!json || !Array.isArray(json.data)) {

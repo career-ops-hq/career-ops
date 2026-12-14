@@ -54,7 +54,7 @@ try {
     { fetchJson: async (url, opts) => { capturedUrl = url; capturedOpts = opts; return sample; } },
   );
 
-  if (capturedUrl === 'https://www.getonbrd.com/api/v0/categories/programming/jobs?per_page=100&expand[]=company&page=1')
+  if (capturedUrl === 'https://www.getonbrd.com/api/v0/categories/programming/jobs?per_page=100&expand[]=company&expand[]=location_tenants&page=1')
     pass('getonbrd.fetch() requests the board-wide category feed URL (page 1)');
   else fail(`getonbrd.fetch() requested ${JSON.stringify(capturedUrl)}`);
 
@@ -215,6 +215,35 @@ try {
   if (multi.length === 3 && multi.filter((j) => j.url.endsWith('/shared')).length === 1)
     pass('getonbrd.fetch() dedups a posting listed under two categories');
   else fail(`getonbrd.fetch() multi-category rows = ${JSON.stringify(multi.map((j) => j.url))}`);
+
+  // remote_local postings are remote only for residents of the countries in
+  // `location_tenants` (from expand[]=location_tenants); `countries` is just ["Remote"].
+  const { normalizeGetonbrdJob } = getonbrdModule;
+  const remoteJob = (attrs) => normalizeGetonbrdJob({
+    attributes: { title: 'Role', remote: true, countries: ['Remote'], ...attrs },
+    links: { public_url: 'https://www.getonbrd.com/jobs/role' },
+  });
+  const tenants = (...names) => ({ data: names.map((name) => ({ type: 'country', attributes: { name } })) });
+
+  const localOne = remoteJob({ remote_modality: 'remote_local', location_tenants: tenants('Chile') })?.location;
+  if (localOne === 'Remote (local: Chile)')
+    pass('normalizeGetonbrdJob() labels a remote_local job with its allowed country');
+  else fail(`normalizeGetonbrdJob() remote_local single country = ${JSON.stringify(localOne)}`);
+
+  const localMany = remoteJob({ remote_modality: 'remote_local', location_tenants: tenants('Colombia', 'Perú') })?.location;
+  if (localMany === 'Remote (local: Colombia, Perú)')
+    pass('normalizeGetonbrdJob() joins several allowed countries for a remote_local job');
+  else fail(`normalizeGetonbrdJob() remote_local several countries = ${JSON.stringify(localMany)}`);
+
+  const localNone = remoteJob({ remote_modality: 'remote_local' })?.location;
+  if (localNone === 'Remote (local)')
+    pass('normalizeGetonbrdJob() falls back to "Remote (local)" when no country is embedded');
+  else fail(`normalizeGetonbrdJob() remote_local without tenants = ${JSON.stringify(localNone)}`);
+
+  const fully = remoteJob({ remote_modality: 'fully_remote', location_tenants: tenants('Chile') })?.location;
+  if (fully === 'Remote')
+    pass('normalizeGetonbrdJob() keeps "Remote" for fully_remote jobs');
+  else fail(`normalizeGetonbrdJob() fully_remote = ${JSON.stringify(fully)}`);
 
   let badCategoryThrew = false;
   try {
