@@ -87,6 +87,11 @@ test('a schedule is not the pay period on the English path, or with an adverb', 
   assert.deepEqual(range('$60 - $70 - 40 hours/week'), [60, 70, 'USD', 'hour']);
   assert.deepEqual(range('$500 - $ 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
   assert.deepEqual(range('USD 500 - USD 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
+  // A yearly count of hours is a schedule too, however it is grouped.
+  for (const text of ['USD 30 per hour, 1500 - 1800 hours per year', 'USD 30 per hour, 1,500 - 1,800 hours per year', 'USD 30 per hour, 1500 to 1800 hours a year']) {
+    assert.deepEqual(range(text), [30, 30, 'USD', 'hour'], text);
+  }
+  assert.deepEqual(range('$6,000 - $7,000 per month - 1500 - 1800 hours per year'), [72000, 84000, 'USD', 'year']);
   assert.deepEqual(range('€60.000 - €70.000 - 40 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
   assert.deepEqual(range('€3,000 - €4,500 per month - 38,5 - 40 Std. wöchentlich'), [36000, 54000, 'EUR', 'year']);
   // A small band with only a schedule is an hourly rate, as with no period at all.
