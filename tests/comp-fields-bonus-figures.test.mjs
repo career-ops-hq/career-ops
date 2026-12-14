@@ -46,3 +46,22 @@ test('a plain "bonus" leaves the figure as pay', () => {
   assert.deepEqual(range('Sign-on bonus available. Salary $70,000 - $80,000'), [70000, 80000, 'USD', 'year']);
   assert.deepEqual(range('€60.000 - €70.000 per year, joining bonus'), [60000, 70000, 'EUR', 'year']);
 });
+
+test('a bonus word on the next line or in the next sentence leaves the pay alone', () => {
+  assert.deepEqual(range('Salary: £50,000\nSigning bonus available'), [50000, 50000, 'GBP', 'year']);
+  assert.deepEqual(range('Salary: £50,000. Signing bonus available'), [50000, 50000, 'GBP', 'year']);
+  assert.deepEqual(range('Salary: $80,000 - $90,000\nSigning bonus: $5,000'), [80000, 90000, 'USD', 'year']);
+});
+
+test('the period and currency said of a bonus go with it', () => {
+  assert.deepEqual(range('$80,000 salary, $5,000 signing bonus paid monthly'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('$5,000 retention bonus paid monthly. Salary $80,000 per year'), [80000, 80000, 'USD', 'year']);
+  assert.deepEqual(range('Salary $80,000 per year + signing bonus $5,000 NZD'), [80000, 80000, 'USD', 'year']);
+  // A period after a comma belongs to what follows it.
+  assert.deepEqual(range('$5,000 signing bonus, monthly salary $4,000'), [48000, 48000, 'USD', 'year']);
+});
+
+test('a bonus in złoty is a bonus too', () => {
+  assert.equal(parseCompText('5.000 zł sign-on bonus'), null);
+  assert.deepEqual(range('Wynagrodzenie 8000 - 10000 zł miesięcznie, 5.000 zł sign-on bonus'), [96000, 120000, 'PLN', 'year']);
+});
