@@ -76,20 +76,24 @@ try {
   }
 
   // ── A funding round or a revenue figure is the company's money ──────────
+  // main keeps the figure and flags it (isNonSalaryFigure), and scoreComp skips
+  // a flagged figure; this branch used to drop it, so the assertions read the
+  // pay figures only.
   {
-    const got = extractJdComp('Salary: INR 1200000 per year\nWe raised 50 crore in funding.').annual;
+    const pay = (text) => extractJdComp(text).annual.filter((f) => !f.nonSalary);
+    const got = pay('Salary: INR 1200000 per year\nWe raised 50 crore in funding.');
     if (got.length === 1 && got[0].min === 1_200_000) pass('a funding round in crore adds no salary figure');
     else fail(`funding round → ${JSON.stringify(got)}`);
-    const revenue = extractJdComp('Salary: ₹18 lakh\nAnnual revenue: 500 crore').annual;
+    const revenue = pay('Salary: ₹18 lakh\nAnnual revenue: 500 crore');
     if (revenue.length === 1 && revenue[0].min === 1_800_000) pass('a revenue figure in crore adds no salary figure');
     else fail(`revenue → ${JSON.stringify(revenue)}`);
     // The same sentence with a currency marker of its own takes the other
     // pass, so it needs the check as well.
-    const marked = extractJdComp('Salary: INR 1200000 per year\nWe raised ₹50 crore in funding.').annual;
+    const marked = pay('Salary: INR 1200000 per year\nWe raised ₹50 crore in funding.');
     if (marked.length === 1 && marked[0].min === 1_200_000) pass('a funding round with a currency marker adds no salary figure');
     else fail(`currency-marked funding → ${JSON.stringify(marked)}`);
     const markedOnly = extractJdComp('We raised Rs. 50 crore in funding.').annual;
-    if (markedOnly.length === 0) pass('a funding line on its own states no pay');
+    if (markedOnly.length === 1 && markedOnly[0].nonSalary === true) pass('a funding line on its own states no pay');
     else fail(`funding line → ${JSON.stringify(markedOnly)}`);
     const below = scoreComp(extractJdComp('Salary: INR 1200000 per year\nWe raised 50 crore in funding.'), profileFloor({ compensation: { minimum: '18 lakh', currency: 'INR' } }));
     if (below.score === 1 && !below.unknown) pass('funding does not lift a below-floor posting');
@@ -115,7 +119,8 @@ try {
   // ── Revenue on a monthly cadence adds neither output ─────────────────────
   {
     const got = extractJdComp('Salary: INR 1200000 per year\nRevenue: 1 crore per month');
-    if (got.annual.length === 1 && got.annual[0].min === 1_200_000 && got.nonAnnual === null) pass('a monthly revenue line is not read as pay');
+    const pay = got.annual.filter((f) => !f.nonSalary);
+    if (pay.length === 1 && pay[0].min === 1_200_000 && got.nonAnnual === null) pass('a monthly revenue line is not read as pay');
     else fail(`monthly revenue → ${JSON.stringify(got)}`);
   }
 

@@ -1795,7 +1795,11 @@ export function extractJdComp(jdText) {
     // not a cadence: "₹6 lakh per month" is monthly pay, and reading it as
     // 600000 a year would compare it with an annual floor it never stated.
     const unit = m.hiUnit ?? m.loUnit;
-    if (!/^lpa$/i.test(String(unit)) && hasNonAnnualCadence(m)) {
+    // The company's money is never the posting's rate: "Revenue: 1 crore per
+    // month" is a flagged figure, not a monthly salary, so the cadence read
+    // does not claim it (#8922).
+    const flagged = isNonSalaryFigure(text, m.index, m[0].length);
+    if (!flagged && !/^lpa$/i.test(String(unit)) && hasNonAnnualCadence(m)) {
       nonAnnual ??= { raw: rawOf(m) };
       continue;
     }
@@ -1808,8 +1812,8 @@ export function extractJdComp(jdText) {
       max: Math.max(lo, hi),
       open: isOpenLowerBound(before, after, m.hi),
       currency: statedIndianCurrency(before, after) ?? 'INR',
-      raw: m[0].trim() + (/^\s*\+/.test(after) ? '+' : ''),
-      nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
+      raw: rawOf(m) + (/^\s*\+/.test(after) ? '+' : ''),
+      nonSalary: flagged,
     });
   }
 
