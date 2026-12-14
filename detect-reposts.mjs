@@ -89,7 +89,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { normalizeCompanyName } from './invite-match.mjs';
+import { normalizeCompanyName, extractCjkLegalForms, stripCjkEdgeForms, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { flagValue, validateFlags, safeIntFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseDate } from './lib/parse-date.mjs';
@@ -202,8 +202,10 @@ export function parseScanHistory(content) {
 // all-Cyrillic company names), so those never over-cluster under one '' key.
 export function companyKey(row) {
   const stored = typeof row.normCompany === 'string' ? row.normCompany.trim() : '';
+  if (stored) return stripCjkEdgeForms(stored) || stored;
   const raw = typeof row.company === 'string' ? row.company.trim() : '';
-  return stored || normalizeCompanyName(raw) || raw.toLowerCase();
+  const normalized = normalizeCompanyName(raw);
+  return (normalized ? stripCjkEdgeForms(normalized) : '') || normalized || raw.toLowerCase();
 }
 
 // Companies the user has marked `aggregator: true` in portals.yml, as a Set of
@@ -223,9 +225,11 @@ export function companyKey(row) {
 // sandboxed test, CI). Absent, unreadable or malformed all degrade to "no
 // aggregators", which is exactly the behaviour before this existed — the
 // detector must never fail because an optional config is missing.
-// Returns a Map of key -> the raw name as written in portals.yml, not a bare
-// Set. The key is what the detector matches on; the raw name is what a reader
-// has to see. company-history.mjs renders a card for a flagged company even
+// Returns a Map of key -> ALL the raw names as written in portals.yml, not a
+// bare Set. The key is what the detector matches on; the raw names are what a
+// reader has to see, and what the explicit-form conflict check compares
+// against — two flagged companies can share one stripped key and each keeps
+// its own flag. company-history.mjs renders a card for a flagged company even
 // when it has no tracker rows and no clusters, and without the original name
 // that card would be titled with the normalized key — "joinupch" rather than
 // "joinup.ch". Map.has() is identical to Set.has() on the matching path.
@@ -244,8 +248,11 @@ export function loadAggregatorCompanies(portalsPath = PORTALS_PATH) {
         if (!entry || entry.aggregator !== true) continue;
         const raw = typeof entry.name === 'string' ? entry.name.trim() : '';
         if (!raw) continue;
-        const key = normalizeCompanyName(raw) || raw.toLowerCase();
-        if (key && !found.has(key)) found.set(key, raw);
+        const key = companyKey({ company: raw });
+        if (!key) continue;
+        const names = found.get(key);
+        if (names) names.push(raw);
+        else found.set(key, [raw]);
       }
     }
   } catch {
@@ -300,8 +307,27 @@ export function isKeyLookup(value) {
 export function titleIdentityKey(title) {
   const raw = String(title ?? '').trim();
   const words = raw
+    // Fold accents first: the boundary lookbehind below reads the preceding
+    // character, and NFC/NFD forms of the same title must agree on it.
     .normalize('NFD')
     .replace(/\p{Mn}/gu, '')
+    // "#" before a (possibly spaced) digit is a version marker when the C/F
+    // starts a token or a camel-case hump: "C#7", "C# 7" and "SeniorC#7" are
+    // the language. Otherwise the letter sits inside one letter run and "#"
+    // is a number marker, so "SOC#2", "SOC# 2" and "SOC#7" are the audit
+    // standard and fold like "SOC 2" — case-insensitively: "soc#7" has no
+    // hump either, so it folds the same as "SOC#7".
+    // The language symbols are spelled out wherever they appear: no real
+    // title carries c++/c#/f# word-internally, and rewriting unconditionally
+    // keeps every boundary variant on one key by construction — underscores
+    // ("Senior_C++_Developer"), camel-case prefixes ("SeniorC++ Developer"),
+    // unspaced script text ("シニアC++"), and attached suffixes
+    // ("C++Developer"). The surrounding spaces keep the boundaries the
+    // symbols carried, so spaced and unspaced forms share a key.
+    .replace(/([cf])\+\+/giu, ' $1pp ')
+    .replace(/(?<![\p{L}])([cf])#(?=\s*\d)/giu, ' $1sharp ')
+    .replace(/(?<=[\p{Ll}])([CF])#(?=\s*\d)/gu, ' $1sharp ')
+    .replace(/([cf])#(?!\s*\d)/giu, ' $1sharp ')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
@@ -543,9 +569,19 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
 
   const clusters = [];
   for (const [key, groupRows] of byCompany) {
-    if (groupRows.length < 2) continue;
-    if (skip && skip.has(key)) continue;
-    clusters.push(...detectRepostsInGroup(groupRows, windowDays, minSpan));
+    let rows = groupRows;
+    if (skip && skip.has(key)) {
+      // The key merges a KK with a GK, so a flag on one must not silence the
+      // other: exclude only the rows compatible with a flagged name (a bare
+      // row or the same explicit form) and keep conflicting entities in the
+      // analysis. A hand-built Set carries no names to compare — keep the
+      // whole-key skip it always meant.
+      const flagged = skip instanceof Map ? skip.get(key) : null;
+      if (!Array.isArray(flagged)) continue;
+      rows = groupRows.filter((row) => flagged.every((n) => hasConflictingCjkLegalForm(row.company, n)));
+    }
+    if (rows.length < 2) continue;
+    clusters.push(...detectRepostsInGroup(rows, windowDays, minSpan));
   }
   return clusters.sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : -1));
 }
@@ -555,41 +591,59 @@ export function detectReposts(rows, windowDays = DEFAULT_WINDOW_DAYS, minSpan = 
 // sub-clusters within the windowDays span. This two-phase approach prevents
 // non-matching roles (e.g. a Product Manager between two Backend Engineer
 // postings) from breaking a valid repost cluster.
+function partitionByCjkForm(group) {
+  const forms = new Set();
+  for (const row of group) {
+    const form = extractCjkLegalForms(row.company);
+    if (form) forms.add(form);
+  }
+  if (forms.size <= 1) return [group];
+  const buckets = new Map();
+  for (const row of group) {
+    const bucketKey = extractCjkLegalForms(row.company) || '';
+    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+    buckets.get(bucketKey).push(row);
+  }
+  return [...buckets.values()];
+}
+
 function detectRepostsInGroup(rows, windowDays, minSpan = MIN_REPOST_SPAN_DAYS) {
   const titleGroups = groupRowsByTitle(rows);
 
   const results = [];
-  for (const group of titleGroups) {
-    if (group.length < 2) continue;
-    const sorted = [...group].sort((a, b) => (a.date < b.date ? -1 : 1));
-    let cluster = [];
+  for (const titleGroup of titleGroups) {
+    for (const group of partitionByCjkForm(titleGroup)) {
+      if (group.length < 2) continue;
+      const sorted = [...group].sort((a, b) => (a.date < b.date ? -1 : 1));
+      let cluster = [];
 
-    for (const row of sorted) {
-      if (cluster.length === 0) {
-        cluster = [row];
-        continue;
-      }
-      const first = cluster[0];
-      const span = daysBetween(first.date, row.date);
-      if (span <= windowDays) {
-        cluster.push(row);
-      } else {
-        // Span exceeds window. Seal the current cluster if it has 2+ rows,
-        // then slide the window: drop the oldest row(s) until the new row
-        // fits within windowDays of the new cluster start. This preserves
-        // valid overlapping repost pairs that would otherwise be dropped
-        // (e.g. Jan 1 + Mar 15 sealed, but Mar 15 + Jun 10 also valid).
-        if (cluster.length >= 2) {
-          const result = buildRepostCluster(cluster, windowDays, minSpan);
-          if (result) results.push(result);
+      for (const row of sorted) {
+        if (cluster.length === 0) {
+          cluster = [row];
+          continue;
         }
-        cluster = cluster.filter(c => daysBetween(c.date, row.date) <= windowDays);
-        cluster.push(row);
+        const first = cluster[0];
+        const span = daysBetween(first.date, row.date);
+        if (span <= windowDays) {
+          cluster.push(row);
+        } else {
+          // Span exceeds window. Seal the current cluster if it has 2+ rows,
+          // then slide the window: drop the oldest row(s) until the new row
+          // fits within windowDays of the new cluster start. This preserves
+          // valid overlapping repost pairs that would otherwise be dropped
+          // (e.g. Jan 1 + Mar 15 sealed, but Mar 15 + Jun 10 also valid).
+          if (cluster.length >= 2) {
+            const result = buildRepostCluster(cluster, windowDays, minSpan);
+            if (result) results.push(result);
+          }
+          cluster = cluster.filter(c => daysBetween(c.date, row.date) <= windowDays);
+          cluster.push(row);
+        }
       }
-    }
-    if (cluster.length >= 2) {
-      const result = buildRepostCluster(cluster, windowDays, minSpan);
-      if (result) results.push(result);
+      if (cluster.length >= 2) {
+        const result = buildRepostCluster(cluster, windowDays, minSpan);
+        if (result) results.push(result);
+      }
     }
   }
   return results;

@@ -22,6 +22,22 @@ export const LEGACY_COLMAP = {
 };
 
 /**
+ * The content of a tracker created from nothing, the one skeleton every
+ * creator writes (doctor --init-templates, merge-tracker.mjs,
+ * import-tracker.mjs, and the web's application-kit route by copy). It carries
+ * the URL column so posting-URL dedup works from the first merge; a tracker
+ * created without it fell back to fuzzy company+role matching until someone
+ * ran `merge-tracker.mjs --backfill-urls`.
+ */
+export const NEW_TRACKER_CONTENT = [
+  '# Applications Tracker',
+  '',
+  '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+  '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
+  '',
+].join('\n');
+
+/**
  * Header text (lowercased) → canonical field name. Includes ES aliases.
  * Loaded from tracker-aliases.json — the ONE shared alias table, which the web
  * read path (web/src/lib/tracker-table.mjs) also loads at runtime, so the two
@@ -400,7 +416,15 @@ export function trackerRowIdentity(row) {
 // and the row lost its req id. Only named id parameters are skipped, never any
 // snake_case word: `job posted_at 2026-10-01` must not read the date as an id,
 // since two rows with different dates would then block a legitimate merge.
-export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
+//
+// The label may also be spelled out with "ID", "Number" or "No." (`Req ID: 1311`,
+// `Requisition Number 1311`, `Req No. 1311`). Two limits keep other text as it was:
+// - "no" is also a word, so it counts only with a `.`, `:` or `#` after it, and
+//   nothing but whitespace may sit between it and the label. Otherwise
+//   `Posting: no H1B sponsorship` would read H1B as an id.
+// - An id that starts with a label of its own is left to that label:
+//   `Req ID: JR25919` reads 25919, the same as a bare `JR25919`.
+export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:(?:id|number)(?=[\s:#])|no(?:\.|(?=\s*[:#])))(?![\s:#_-]*(?:req|jr|job|posting|ref|r_))|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
 
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.

@@ -58,6 +58,7 @@ import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExte
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { postingUrlRelation } from './url-key.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
 
@@ -102,12 +103,14 @@ export function today(now = new Date()) {
 
 /** Collapse a capture field onto one line so it cannot break the pipeline table. */
 function oneLine(text, max = 120) {
-  return String(text ?? '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/\|/g, '/')
-    .trim()
-    .slice(0, max);
+  return cutText(
+    String(text ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\|/g, '/')
+      .trim(),
+    max,
+  );
 }
 
 const GENERIC_HOST_LABELS = new Set(['boards', 'jobs', 'job-boards', 'careers', 'career', 'apply', 'recruiting', 'hire', 'talent', 'www']);
@@ -127,6 +130,13 @@ const ATS_TENANT_HOSTS = new Set([
   'apply.workable.com',
   'jobs.workable.com',
 ]);
+
+/**
+ * Greenhouse and Lever serve EU boards on an `eu.` label of the same hosts
+ * (`job-boards.eu.greenhouse.io/acme`, `jobs.eu.lever.co/acme`), which the
+ * providers read the same way. The label names a region, not an employer.
+ */
+const EU_BOARD_HOST = /^(boards|job-boards|jobs)\.eu\.(greenhouse\.io|lever\.co)$/;
 
 function prettifySlug(slug) {
   return slug
@@ -153,9 +163,14 @@ function companyFromUrl(url) {
     return '';
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^www\./i, '');
+  const host = parsed.hostname.toLowerCase().replace(/^www\./i, '').replace(EU_BOARD_HOST, '$1.$2');
   if (ATS_TENANT_HOSTS.has(host)) {
     const tenant = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    // A Greenhouse embed link (/embed/job_app?for=acme&token=…) names its board
+    // in ?for=, as the provider reads it: "embed" is the route, not a company.
+    if (host.endsWith('.greenhouse.io') && tenant.toLowerCase() === 'embed') {
+      return prettifySlug(parsed.searchParams.get('for') || '');
+    }
     // Skip locale segments (`en_US`, `de-de`) and opaque ids; neither is a company.
     if (tenant && !/^[a-z]{2}([-_][a-z]{2})?$/i.test(tenant) && !/^[0-9a-f-]{16,}$/i.test(tenant)) {
       try {
@@ -527,6 +542,7 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
 
   const headings = [...text.matchAll(/^##[ \t].*$/gm)];
   const pending = headings.find((h) => sectionKind(h[0]) === 'pending');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
   let next;
   if (!pending) {
@@ -534,7 +550,7 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
     const insertAt = processed ? processed.index : text.length;
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
-    next = `${head}\n\n## Pending\n\n${row}\n\n${tail}`;
+    next = `${head}${eol}${eol}## Pending${eol}${eol}${row}${eol}${eol}${tail}`;
   } else {
     const nextHeading = headings.find((h) => h.index > pending.index);
     const insertAt = nextHeading ? nextHeading.index : text.length;
@@ -543,10 +559,10 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
     // `## Pending` heading, matching the format modes/pipeline.md documents.
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
-    const lastLine = head.split('\n').pop() || '';
-    const gap = /^##/.test(lastLine) ? '\n\n' : '\n';
-    next = `${head}${gap}${row}\n\n${tail}`;
-    if (!text.slice(insertAt)) next = `${head}${gap}${row}\n`;
+    const lastLine = head.split(/\r?\n/).pop() || '';
+    const gap = /^##/.test(lastLine) ? eol + eol : eol;
+    next = `${head}${gap}${row}${eol}${eol}${tail}`;
+    if (!text.slice(insertAt)) next = `${head}${gap}${row}${eol}`;
   }
 
   beforeAppend();
@@ -743,26 +759,48 @@ export async function captureJd(input = {}) {
   return result;
 }
 
+const VALUE_FLAGS = new Set(['url', 'text-file', 'company', 'role', 'title', 'find']);
+const BOOLEAN_FLAGS = new Set(['help', 'commit', 'push', 'json']);
+
 function parseArgs(argv) {
   const out = { flags: {}, positional: [] };
-  const takesValue = new Set(['--url', '--text-file', '--company', '--role', '--title', '--find']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    // Literal '--help' stays here (not inside BOOLEAN_FLAGS) because
+    // tests/help-flag-handled.test.mjs ratchets on the source containing it.
     if (arg === '--help' || arg === '-h') { out.flags.help = true; continue; }
-    if (takesValue.has(arg)) {
-      const value = argv[++i];
-      if (value === undefined) throw new Error(`${arg} requires a value`);
-      out.flags[arg.slice(2)] = value;
-      continue;
-    }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
       const inline = eq === -1 ? undefined : arg.slice(eq + 1);
-      out.flags[name] = inline === undefined ? true : inline;
+      // A mistyped flag used to land in `flags` unremarked, so `--pus` captured
+      // and reported success without pushing, and `--url` as the lone value form
+      // `--urlx` fell through to "--url is required". Unknown flags are a usage
+      // error, and a boolean flag carrying `=value` is one too (`--commit=false`
+      // still committed: the string 'false' is truthy).
+      if (!VALUE_FLAGS.has(name) && !BOOLEAN_FLAGS.has(name)) throw new Error(`unknown flag: --${name}. See --help.`);
+      if (BOOLEAN_FLAGS.has(name) && inline !== undefined) throw new Error(`--${name} takes no value`);
+      if (VALUE_FLAGS.has(name)) {
+        const value = inline !== undefined ? inline : argv[++i];
+        // A following token that is one of this CLI's own flags means the value was
+        // left out (`--url --json`). Any other text is the value, even when it starts
+        // with `--`: a title may read "--internal build".
+        const isOwnFlag = (t) => {
+          if (t === '--help' || t === '-h') return true;
+          if (!t.startsWith('--')) return false;
+          const n = t.slice(2).split('=')[0];
+          return VALUE_FLAGS.has(n) || BOOLEAN_FLAGS.has(n);
+        };
+        if (value === undefined || (inline === undefined && isOwnFlag(value))) throw new Error(`--${name} requires a value`);
+        out.flags[name] = value;
+        continue;
+      }
+      out.flags[name] = true;
       continue;
     }
-    out.positional.push(arg);
+    // Positional arguments are not part of the CLI; one used to be ignored
+    // while the capture went ahead with whatever --url said.
+    throw new Error(`unexpected argument: ${arg}. See --help.`);
   }
   return out;
 }

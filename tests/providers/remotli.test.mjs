@@ -15,7 +15,7 @@ try {
 
   // --- detect() -------------------------------------------------------------
   const hit = remotli.detect({ name: 'X', careers_url: 'https://remotli.ch/' });
-  if (hit && /^https:\/\/remotli\.ch\/api\/jobs\?page=1&limit=50&remote=all$/.test(hit.url)) {
+  if (hit && /^https:\/\/remotli\.ch\/api\/v1\/jobs\?page=1&limit=50&remote=all$/.test(hit.url)) {
     pass('detect() claims a remotli.ch careers_url and points at the paged, full-inventory API');
   } else {
     fail(`detect() returned ${JSON.stringify(hit)}`);
@@ -274,8 +274,8 @@ try {
   else fail(`fetch() returned ${paged.length} jobs (expected 60)`);
 
   if (requested.length === 2
-      && requested[0].url === 'https://remotli.ch/api/jobs?page=1&limit=50&remote=all'
-      && requested[1].url === 'https://remotli.ch/api/jobs?page=2&limit=50&remote=all') {
+      && requested[0].url === 'https://remotli.ch/api/v1/jobs?page=1&limit=50&remote=all'
+      && requested[1].url === 'https://remotli.ch/api/v1/jobs?page=2&limit=50&remote=all') {
     pass('fetch() builds ?page=N&limit=50 URLs and stops after the short page');
   } else {
     fail(`fetch() requested = ${JSON.stringify(requested.map(r => r.url))}`);

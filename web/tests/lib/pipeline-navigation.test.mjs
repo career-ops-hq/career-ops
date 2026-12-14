@@ -128,3 +128,10 @@ test("the closed-postings toggle survives a trip to a row and back", () => {
   assert.equal(trackerDetailHref("11", "tab=ALL&closed=1", ""), "/pipeline/11?tab=ALL&closed=1");
   assert.equal(pipelineQuery("tab=ALL&closed=1"), "tab=ALL&closed=1");
 });
+
+test("an explicit empty sort survives the round trip so the list keeps score order", () => {
+  assert.equal(pipelineQuery("tab=ALL&sort="), "tab=ALL&sort=");
+  assert.equal(pipelineQuery({ sort: "" }), "sort=");
+  assert.equal(pipelineQuery("tab=ALL"), "tab=ALL");
+  assert.equal(pipelineQuery("tab=ALL&min="), "tab=ALL");
+});

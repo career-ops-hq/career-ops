@@ -9,7 +9,7 @@
 // clustered anyway would make "no clusters for the aggregator" pass on a build
 // where the flag does nothing at all.
 
-import { mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { pass, fail } from './helpers.mjs';
@@ -17,7 +17,7 @@ import {
   parseScanHistory, detectReposts, loadAggregatorCompanies, companyKey,
 } from '../detect-reposts.mjs';
 import {
-  computePostingChurn, buildCompanyCards, isAggregatorCompany,
+  computePostingChurn, buildCompanyCards, isAggregatorCompany, loadRepostClusters,
 } from '../company-history.mjs';
 
 console.log('\naggregator companies — skipped, and visibly skipped');
@@ -88,11 +88,12 @@ try {
   } else {
     fail(`job_boards flag not honoured: size=${fromBoards.size}`);
   }
-  // The raw name has to survive, by value: this returns a Map rather than a Set
-  // so a card reads "board.example" instead of the normalized key. Checked by
-  // exact value: a regex for punctuation would accept any flagged entry that
-  // happens to have some.
-  if ([...fromBoards.values()].includes('board.example')) {
+  // The raw names have to survive, by value: this returns a Map rather than a
+  // Set so a card reads "board.example" instead of the normalized key, and
+  // every flagged name under a shared key is kept (arrays, not first-wins).
+  // Checked by exact value: a regex for punctuation would accept any flagged
+  // entry that happens to have some.
+  if ([...fromBoards.values()].flat().includes('board.example')) {
     pass('a flagged board keeps its raw name exactly as written in portals.yml');
   } else {
     fail(`raw name lost or rewritten: ${JSON.stringify([...fromBoards.values()])}`);
@@ -166,4 +167,131 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+// ── KK vs GK: a flag on one legal entity is not the other's ─────────
+{
+  const dirCjk = mkdtempSync(join(tmpdir(), 'career-ops-aggregators-cjk-'));
+  try {
+    const portals = join(dirCjk, 'portals.yml');
+    writeFileSync(portals, [
+      'tracked_companies:',
+      '  - name: 株式会社ボード',
+      '    aggregator: true',
+      '',
+    ].join('\n'));
+    const loaded = loadAggregatorCompanies(portals);
+    if (isAggregatorCompany('株式会社ボード', loaded)
+      && !isAggregatorCompany('合同会社ボード', loaded)
+      && isAggregatorCompany('ボード', loaded)) {
+      pass('an aggregator flag on a KK covers it and a bare name, never the GK sharing its stripped key');
+    } else {
+      fail('aggregator lookup merged a KK flag onto a GK, or lost the bare-name match');
+    }
+  } finally {
+    rmSync(dirCjk, { recursive: true, force: true });
+  }
+}
+
+// ── Card scoping: a KK card must not inherit a GK's rows or clusters ──
+{
+  const dirCard = mkdtempSync(join(tmpdir(), 'career-ops-card-cjk-'));
+  try {
+    mkdirSync(join(dirCard, 'data'));
+    const hist = join(dirCard, 'data', 'scan-history.tsv');
+    writeFileSync(hist, [
+      HEADER,
+      row('https://kk.example/1', '2026-07-01', 'Platform Engineer', '株式会社アカネ'),
+      row('https://kk.example/2', '2026-07-08', 'Platform Engineer', '株式会社アカネ'),
+      row('https://gk.example/1', '2026-07-01', 'Platform Engineer', '合同会社アカネ'),
+      row('https://gk.example/2', '2026-07-08', 'Platform Engineer', '合同会社アカネ'),
+    ].join('\n'));
+    const { clusters } = loadRepostClusters(dirCard, hist, join(dirCard, 'portals.yml'), '株式会社アカネ');
+    const urls = clusters.flatMap((c) => (c.appearances || []).map((a) => a.url));
+    if (clusters.length === 1 && urls.every((u) => u.startsWith('https://kk.example/'))) {
+      pass('a KK company card keeps only the KK rows and their cluster');
+    } else {
+      fail(`KK card scoping leaked the GK entity: ${JSON.stringify(clusters)}`);
+    }
+  } finally {
+    rmSync(dirCard, { recursive: true, force: true });
+  }
+}
+
+// ── Abbreviated-form rows reach the bare-name card (CodeRabbit round 3) ──
+{
+  const dirAbbr = mkdtempSync(join(tmpdir(), 'career-ops-card-abbr-'));
+  try {
+    mkdirSync(join(dirAbbr, 'data'));
+    const hist = join(dirAbbr, 'data', 'scan-history.tsv');
+    writeFileSync(hist, [
+      HEADER,
+      row('https://abbr.example/1', '2026-07-01', 'Platform Engineer', 'アカネ（株）'),
+      row('https://abbr.example/2', '2026-07-08', 'Platform Engineer', 'アカネ（株）'),
+    ].join('\n'));
+    const { clusters } = loadRepostClusters(dirAbbr, hist, join(dirAbbr, 'portals.yml'), 'アカネ');
+    if (clusters.length === 1 && clusters[0].repostCount === 2) {
+      pass('a bare-name card keeps rows written with the abbreviated form (アカネ（株）)');
+    } else {
+      fail(`abbreviated-form rows dropped from the bare-name card: ${JSON.stringify(clusters)}`);
+    }
+  } finally {
+    rmSync(dirAbbr, { recursive: true, force: true });
+  }
+}
+
+// ── A flag on the KK must not silence the GK's repost analysis ──────────
+{
+  const dirSkip = mkdtempSync(join(tmpdir(), 'career-ops-skip-cjk-'));
+  try {
+    mkdirSync(join(dirSkip, 'data'));
+    const hist = join(dirSkip, 'data', 'scan-history.tsv');
+    writeFileSync(hist, [
+      HEADER,
+      row('https://kk.example/1', '2026-07-01', 'Platform Engineer', '株式会社ボード'),
+      row('https://kk.example/2', '2026-07-08', 'Platform Engineer', '株式会社ボード'),
+      row('https://gk.example/1', '2026-07-01', 'Platform Engineer', '合同会社ボード'),
+      row('https://gk.example/2', '2026-07-08', 'Platform Engineer', '合同会社ボード'),
+    ].join('\n'));
+    const portals = join(dirSkip, 'portals.yml');
+    writeFileSync(portals, [
+      'tracked_companies:',
+      '  - name: 株式会社ボード',
+      '    aggregator: true',
+      '',
+    ].join('\n'));
+    const { clusters } = loadRepostClusters(dirSkip, hist, portals);
+    const companies = clusters.map((c) => c.company);
+    if (companies.length === 1 && companies[0] === '合同会社ボード') {
+      pass('an aggregator flag on the KK skips only its rows; the GK is still analyzed');
+    } else {
+      fail(`KK flag silenced the GK entity (or kept the KK): ${JSON.stringify(companies)}`);
+    }
+  } finally {
+    rmSync(dirSkip, { recursive: true, force: true });
+  }
+}
+
+// ── Both flagged names under one stripped key keep their flags ──────────
+{
+  const dirBoth = mkdtempSync(join(tmpdir(), 'career-ops-aggregators-both-'));
+  try {
+    const portals = join(dirBoth, 'portals.yml');
+    writeFileSync(portals, [
+      'tracked_companies:',
+      '  - name: 株式会社ボード',
+      '    aggregator: true',
+      '  - name: 合同会社ボード',
+      '    aggregator: true',
+      '',
+    ].join('\n'));
+    const loaded = loadAggregatorCompanies(portals);
+    if (isAggregatorCompany('株式会社ボード', loaded) && isAggregatorCompany('合同会社ボード', loaded)) {
+      pass('two flagged companies sharing a stripped key both keep their flag');
+    } else {
+      fail('the second flagged company under a shared key lost its flag');
+    }
+  } finally {
+    rmSync(dirBoth, { recursive: true, force: true });
+  }
 }

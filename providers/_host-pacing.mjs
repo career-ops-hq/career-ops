@@ -130,6 +130,7 @@ export function createPacer({
      * @returns {Promise<number>} Milliseconds waited.
      */
     async acquire(signal = null) {
+      if (signal?.aborted) return 0;
       stats.requests++;
       let waited = 0;
       for (;;) {
@@ -191,9 +192,11 @@ let pacers = new Map();
  * family is not paced; a bad value warns and leaves it unpaced.
  */
 export function resolveRequestsPerMinute(raw, warn = () => {}, family = '') {
-  if (raw === undefined || raw === null || raw === '') return null;
-  const n = Number(raw);
-  if (Number.isFinite(n) && n > 0) return n;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  if (typeof raw !== 'boolean') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
   warn(`host_pacing.${family}.requests_per_minute must be a positive number, got ${JSON.stringify(raw)}; ${family} is NOT paced this run`);
   return null;
 }

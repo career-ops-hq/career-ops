@@ -16,15 +16,15 @@ try {
   else fail(`4dayweek.id is ${JSON.stringify(fourdayweek.id)}`);
 
   const explicitHit = fourdayweek.detect({ name: '4 Day Week', provider: '4dayweek' });
-  if (explicitHit?.url === 'https://4dayweek.io/api/jobs') {
+  if (explicitHit?.url === 'https://4dayweek.io/api/v2/jobs') {
     pass('4dayweek.detect() claims explicit provider config');
   } else {
     fail(`4dayweek.detect() explicit provider = ${JSON.stringify(explicitHit)}`);
   }
 
   const careersHit = fourdayweek.detect({ name: '4 Day Week', careers_url: 'https://4dayweek.io/jobs' });
-  const apiHit = fourdayweek.detect({ name: '4 Day Week', api: 'https://4dayweek.io/api/jobs' });
-  if (careersHit?.url === 'https://4dayweek.io/api/jobs' && apiHit?.url === 'https://4dayweek.io/api/jobs') {
+  const apiHit = fourdayweek.detect({ name: '4 Day Week', api: 'https://4dayweek.io/api/v2/jobs' });
+  if (careersHit?.url === 'https://4dayweek.io/api/v2/jobs' && apiHit?.url === 'https://4dayweek.io/api/v2/jobs') {
     pass('4dayweek.detect() maps trusted 4dayweek.io URLs to the feed URL');
   } else {
     fail(`4dayweek.detect() trusted URLs = ${JSON.stringify({ careersHit, apiHit })}`);
@@ -56,14 +56,14 @@ try {
 
   // normalize4dwJob — full mapping (url is BUILT from slug; feed has no url).
   const full = normalize4dwJob(
-    { title: '  Financial Controller  ', slug: 'financial-controller-at-panzerglass-45369c18', company_name: '  PanzerGlass  ', locations: [{ city: 'Hinnerup', country: 'Denmark' }], work_arrangement: 'onsite', posted: 1782731975, is_expired: false },
+    { title: '  Financial Controller  ', slug: 'financial-controller-at-panzerglass-45369c18', company: { name: '  PanzerGlass  ' }, locations: [{ city: 'Hinnerup', country: 'Denmark' }], work_arrangement: 'onsite', posted_at: '2026-06-29T11:59:35Z' },
     'Fallback',
   );
   if (full && full.title === 'Financial Controller'
       && full.url === 'https://4dayweek.io/job/financial-controller-at-panzerglass-45369c18'
       && full.company === 'PanzerGlass' && full.location === 'Hinnerup, Denmark'
-      && full.postedAt === 1782731975 * 1000) {
-    pass('normalize4dwJob maps title, builds /job/<slug> url, company_name, location, posted(seconds)→ms');
+      && full.postedAt === Date.parse('2026-06-29T11:59:35Z')) {
+    pass('normalize4dwJob maps title, builds /job/<slug> url, company.name, location, posted_at→ms');
   } else {
     fail(`normalize4dwJob full row = ${JSON.stringify(full)}`);
   }
@@ -74,13 +74,13 @@ try {
   else fail(`normalize4dwJob remote location = ${JSON.stringify(remoteJob?.location)}`);
 
   // company fallbacks: company.name → entry name → "4 Day Week" (whitespace-only ignored).
-  const coNested = normalize4dwJob({ title: 'T', slug: 's-1', company: { name: 'Nested Co' } });
+  const coNested = normalize4dwJob({ title: 'T', slug: 's-1', company_name: 'Flat Co' }); const coBoth = normalize4dwJob({ title: 'T', slug: 's-0', company: { name: 'Nested Co' }, company_name: 'Flat Co' });
   const coEntry = normalize4dwJob({ title: 'T', slug: 's-2' }, 'Entry Name');
   const coDefault = normalize4dwJob({ title: 'T', slug: 's-3' });
   const coBlank = normalize4dwJob({ title: 'T', slug: 's-4' }, '   ');
-  if (coNested?.company === 'Nested Co' && coEntry?.company === 'Entry Name'
+  if (coNested?.company === 'Flat Co' && coBoth?.company === 'Nested Co' && coEntry?.company === 'Entry Name'
       && coDefault?.company === '4 Day Week' && coBlank?.company === '4 Day Week') {
-    pass('normalize4dwJob falls back company → company.name → entry name → "4 Day Week" (whitespace-only ignored)');
+    pass('normalize4dwJob falls back company.name → company_name → entry name → "4 Day Week" (whitespace-only ignored)');
   } else {
     fail(`normalize4dwJob company fallbacks = ${JSON.stringify({ n: coNested?.company, e: coEntry?.company, d: coDefault?.company, b: coBlank?.company })}`);
   }
@@ -110,9 +110,9 @@ try {
   }
 
   // fetch(): pagination by ?page=N, stop on has_more:false.
-  const mk = (i) => ({ title: `Role ${i}`, slug: `role-${i}`, company_name: `Co ${i}`, locations: [{ city: 'Lisbon', country: 'Portugal' }], posted: 1782731975 + i, is_expired: false });
-  const page1 = { jobs: Array.from({ length: 25 }, (_, i) => mk(i)), total: 50, page: 1, has_more: true };
-  const page2 = { jobs: [mk(25), mk(26), { title: '', slug: 'bad' }], total: 50, page: 2, has_more: false }; // has_more:false → stop; 1 drop
+  const mk = (i) => ({ title: `Role ${i}`, slug: `role-${i}`, company: { name: `Co ${i}` }, locations: [{ city: 'Lisbon', country: 'Portugal' }], posted_at: new Date((1782731975 + i) * 1000).toISOString() });
+  const page1 = { data: Array.from({ length: 25 }, (_, i) => mk(i)), total: 50, page: 1, has_more: true };
+  const page2 = { data: [mk(25), mk(26), { title: '', slug: 'bad' }], total: 50, page: 2, has_more: false }; // has_more:false → stop; 1 drop
   const requested = [];
   const pagedFetch = async (url, opts) => {
     requested.push({ url, redirect: opts?.redirect });
@@ -121,8 +121,8 @@ try {
   const paged = await fourdayweek.fetch({ name: '4 Day Week' }, { fetchJson: pagedFetch });
 
   if (requested.length === 2
-      && requested[0].url === 'https://4dayweek.io/api/jobs?page=1'
-      && requested[1].url === 'https://4dayweek.io/api/jobs?page=2') {
+      && requested[0].url === 'https://4dayweek.io/api/v2/jobs?page=1'
+      && requested[1].url === 'https://4dayweek.io/api/v2/jobs?page=2') {
     pass('4dayweek.fetch() builds ?page=N URLs and stops when has_more is false');
   } else {
     fail(`4dayweek.fetch() requested = ${JSON.stringify(requested.map(r => r.url))}`);
@@ -138,13 +138,36 @@ try {
   const capReq = [];
   await fourdayweek.fetch(
     { name: '4 Day Week', max_pages: 1 },
-    { fetchJson: async (url) => { capReq.push(url); return { jobs: Array.from({ length: 25 }, (_, i) => mk(i)), total: 999, has_more: true }; } },
+    { fetchJson: async (url) => { capReq.push(url); return { data: Array.from({ length: 25 }, (_, i) => mk(i)), total: 999, has_more: true }; } },
   );
-  if (capReq.length === 1 && capReq[0] === 'https://4dayweek.io/api/jobs?page=1') {
+  if (capReq.length === 1 && capReq[0] === 'https://4dayweek.io/api/v2/jobs?page=1') {
     pass('4dayweek.fetch() honors max_pages (stops at the cap even when has_more is true)');
   } else {
     fail(`4dayweek.fetch() max_pages:1 requested ${JSON.stringify(capReq)}`);
   }
+
+  // posted_at ISO, the legacy epoch-seconds `posted`, and a locked v1-style row.
+  const isoRow = normalize4dwJob({ title: 'T', slug: 'iso-1', posted_at: '2026-11-30T09:01:30Z' });
+  const legacyRow = normalize4dwJob({ title: 'T', slug: 'iso-2', posted: 1782731975 });
+  const badIso = normalize4dwJob({ title: 'T', slug: 'iso-3', posted_at: 'soon' });
+  if (isoRow?.postedAt === Date.parse('2026-11-30T09:01:30Z') && legacyRow?.postedAt === 1782731975 * 1000 && badIso && !('postedAt' in badIso)) {
+    pass('normalize4dwJob reads posted_at (ISO), still reads legacy posted seconds, omits an unparseable date');
+  } else {
+    fail(`normalize4dwJob dates = ${JSON.stringify({ isoRow, legacyRow, badIso })}`);
+  }
+  if (normalize4dwJob({ title: 'Locked', slug: '', company_name: '', company_id: 'locked-1' }) === null) {
+    pass('normalize4dwJob drops a locked row with an empty slug');
+  } else {
+    fail('normalize4dwJob should drop a row with an empty slug');
+  }
+  let v1Threw = false;
+  try {
+    await fourdayweek.fetch({ name: 'X' }, { fetchJson: async () => ({ jobs: [], total: 0, has_more: false }) });
+  } catch (e) {
+    v1Threw = /expected \{ data/.test(e.message);
+  }
+  if (v1Threw) pass('4dayweek.fetch() throws on a v1-shaped { jobs } body instead of reading it as an empty board');
+  else fail('4dayweek.fetch() should throw when the body has no data array');
 
   // unexpected API response → throws.
   let badThrew = false;

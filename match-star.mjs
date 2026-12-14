@@ -233,6 +233,26 @@ if (jdPath === '') {
   console.error('Error: --jd requires a value');
   process.exit(1);
 }
+// safeIntFlag read anything that is not digits as the default, and `|| 1`
+// read 0 as 1, so `--top abc`, `--top 2.5`, `--top -3`, `--top 0` and
+// `--top ""` each printed one match at exit 0. Refused as interview-jd-terms
+// refuses its --top (#8260), and also before validateFlags. Only a swallowed
+// flag in the space form (`--top --list`, `--top -h`) is left to
+// requireOperand; `--top=--list` names its value, so it is checked here.
+const topRaw = flagValue(args, '--top');
+const topSwallowed = !args.some((arg) => arg.startsWith('--top='))
+  && typeof topRaw === 'string' && (topRaw.startsWith('--') || KNOWN_FLAGS.includes(topRaw.split('=')[0]));
+if (topRaw !== undefined && !topSwallowed) {
+  const text = topRaw.trim();
+  if (text === '') {
+    console.error('Error: --top requires a value');
+    process.exit(1);
+  }
+  if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+    console.error(`Error: --top must be a positive integer, got "${topRaw}"`);
+    process.exit(1);
+  }
+}
 // Before the story bank is read: a mistyped flag was dropped and its value
 // joined the question, and --help without a bank printed the missing-bank error.
 validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });

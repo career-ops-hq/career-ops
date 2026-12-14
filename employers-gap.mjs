@@ -32,7 +32,8 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveUserPath } from './path-resolver.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { boardIdentity, inboxLineProblems, loadAggregatorDomains } from './seeds/employers-validate.mjs';
 
@@ -208,7 +209,7 @@ export function collectInstanceUrls({ root, portalsPath, includeApplied = false 
   const read = (/** @type {string} */ p) => (existsSync(p) ? readFileSync(p, 'utf8') : null);
   const add = (/** @type {string} */ source, /** @type {string|null} */ text) => { if (text) for (const url of urlsIn(text)) out.push({ source, url }); };
   add('portals.yml', read(portalsPath ?? join(root, 'portals.yml')));
-  add('pipeline.md', read(join(root, 'data/pipeline.md')));
+  add('pipeline.md', read(resolvePipelinePath(root)));
   const history = read(join(root, 'data/scan-history.tsv'));
   if (history) for (const line of history.split('\n')) { const u = line.split('\t')[0]; if (/^https?:\/\//.test(u)) out.push({ source: 'scan-history', url: u }); }
   if (includeApplied) {
@@ -288,16 +289,54 @@ export function settle(gap, { checks, slugs }) {
 /** The list that would be shared: board addresses only, sorted, no duplicates. */
 export const shareList = (/** @type {ReturnType<typeof findGap>} */ gap) => [...gap.fresh.values()].map((f) => f.careers_url).sort();
 
+const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--help', '-h'];
+const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>]
+
+  --include-applied  count URLs of boards already applied to, not just open postings
+  --extra <file>     also read board URLs from this file (one per line)
+  --offline          classify against the registry only; no provider checks
+  --json             print the summary as JSON
+  --list             print the new and set-aside board addresses
+  --out <file>       write the share list to this file
+  --help, -h         print this and exit`;
+
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  const VALUE_FLAGS = ['--extra', '--out'];
+  const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
+  const unknownFlags = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (VALUE_FLAGS.includes(a)) {
+      if (args[i + 1] !== undefined && !isFlagToken(args[i + 1])) i += 1;
+      continue;
+    }
+    if (typeof a === 'string' && a.startsWith('-')) {
+      const flag = a.split('=')[0];
+      if (!KNOWN_FLAGS.includes(flag) || (a.includes('=') && !VALUE_FLAGS.includes(flag))) {
+        unknownFlags.push(a);
+      }
+    }
+  }
+  if (unknownFlags.length > 0) {
+    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}\n${USAGE}`);
+    process.exit(1);
+  }
+  // BEFORE any work: validateFlags handles missing operand (`--extra`/`--out`)
+  // and `--help`/`-h`.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out'], requireOperand: true });
   const flag = (/** @type {string} */ k) => args.includes(k);
-  const value = (/** @type {string} */ k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+  const value = (/** @type {string} */ k) => flagValue(args, k) ?? undefined;
   const root = getCareerOpsRoot();
   const known = loadRegistryIdentities(join(HERE, 'employers/boards'));
   const templatePath = join(HERE, 'templates/portals.example.yml');
   const templateBoards = boardsIn(existsSync(templatePath) ? readFileSync(templatePath, 'utf8') : null);
   const urls = collectInstanceUrls({ root, portalsPath: process.env.CAREER_OPS_PORTALS, includeApplied: flag('--include-applied') });
-  const extra = value('--extra');
+  // The files named on the command line resolve the way the modes write paths:
+  // a bare relative one from the data root, ./ and ../ from the working directory,
+  // an absolute one as given. Both `--extra f` and `--extra=f` reach this line.
+  const extraArg = value('--extra');
+  const extra = extraArg ? resolveUserPath(extraArg, root) : undefined;
   if (extra) for (const url of urlsIn(readFileSync(extra, 'utf8'))) urls.push({ source: 'extra', url });
   const gap = findGap(urls, { known, templateBoards });
   if (flag('--offline')) settle(gap, { slugs: loadRegistrySlugs(join(HERE, 'employers/boards')) });
@@ -325,6 +364,7 @@ if (isMainModule(import.meta.url)) {
       for (const r of [...gap.setAside.values()].sort((a, b) => a.careers_url.localeCompare(b.careers_url))) console.log(`  - ${r.careers_url}  (${r.why})`);
     }
   }
-  const out = value('--out');
+  const outArg = value('--out');
+  const out = outArg ? resolveUserPath(outArg, root) : undefined;
   if (out) { writeFileSync(out, list.join('\n') + (list.length ? '\n' : '')); console.error(`wrote ${list.length} board addresses to ${out}`); }
 }

@@ -82,7 +82,7 @@ function standIn(t) {
   const dir = tempDir(t, "career-ops-planner-stand-in-");
   const script = path.join(dir, "stand-in.cjs");
   fs.writeFileSync(script, STAND_IN);
-  const spec = { id: "gemini", name: "Gemini CLI", args: (p) => [script, p] };
+  const spec = { id: "qwen", name: "Qwen CLI", args: (p) => [script, p] };
   return { spec, script };
 }
 

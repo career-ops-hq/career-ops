@@ -68,7 +68,7 @@ try {
       extra: '<p class="kt-widget4__text ml-3"><i class="flaticon-piggy-bank"></i> 25.000,00 € - 30.000,00 € (Anual)</p>' }),
     card({ href: '/data-analyst-BBBB11112222/', title: 'Data Analyst', place: 'Barcelona (Remoto)', age: 'hace 1 mes' }),
     card({ href: '/site-manager-CCCC11112222/', title: 'Site Manager', place: 'Sevilla (Presencial)', age: 'hoy' }),
-    card({ href: '/support-DDDD11112222/', title: 'Support Engineer', place: 'España (Remoto)', age: 'ayer' }),
+    card({ href: '/support-DDDD11112222/', title: 'Support Engineer', place: 'España (Remoto)', age: 'Publié avant-hier' }),
     card({ href: '/bare-EEEE11112222/', title: 'Bare Card' }),
     card({ href: '/ops-lead-AAAA11112222/', title: 'Ops &amp; Strategy Lead', place: 'Madrid (Híbrido)', age: 'hace 3 días' }),
     card({ href: 'https://other.example/foreign-FFFF/', title: 'Foreign Host', place: 'Madrid' }),
@@ -98,6 +98,12 @@ try {
     pass('postedAt is the UTC midnight of the day the card\'s age implies');
   } else {
     fail(`postedAt = ${jobs[0].postedAt}`);
+  }
+
+  if (jobs[3].postedAt === day(2)) {
+    pass('a Viterbit card labeled avant-hier is dated two days ago');
+  } else {
+    fail('avant-hier yielded ' + jobs[3].postedAt + ' instead of ' + day(2));
   }
 
   // Empty board vs changed markup vs not a Viterbit page.

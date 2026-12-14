@@ -425,3 +425,44 @@ test("portals/verify still parses a completed sweep", async () => {
     ],
   );
 });
+
+test("portals/verify sizes the child timeout to the portals it will check (#8631)", async () => {
+  // Given a portals.yml far past the old fixed 110 s limit (2,700 entries took
+  // 2 min 18 s from the CLI), with one disabled entry the core never probes
+  const portals = join(dataRoot, "portals.yml");
+  const rows = Array.from({ length: 2000 }, (_, i) => `  - name: Co${i}\n    careers_url: https://example.com/${i}`);
+  writeFileSync(portals, `tracked_companies:\n${rows.join("\n")}\n  - name: Off\n    enabled: false\njob_boards:\n  - name: Board\n`);
+  standIn("verify-portals", 'console.log("  ✅ Acme — greenhouse/acme (3 live)");');
+  try {
+    const { GET } = await route("portals/verify");
+    const { body, launches: made } = await call(GET);
+    // Then the run completes, with a budget for 2,001 entries rather than 110 s
+    assert.equal(body.available, true);
+    assert.equal(made[0].options?.timeout, 2001 * 250);
+  } finally {
+    writeFileSync(portals, "tracked_companies: []\n");
+  }
+});
+
+test("portals/verify timeout reports the limit and portal count and points to the CLI", async () => {
+  // Given a verifier that never finishes inside the floor budget: shrink it by
+  // wrapping execFile so the test does not wait 110 s
+  standIn("verify-portals", "setTimeout(() => {}, 60_000);");
+  const wrapped = childProcess.execFile;
+  childProcess.execFile = function shortTimeout(file, args, options, callback) {
+    return wrapped.call(this, file, args, { ...options, timeout: 200 }, callback);
+  };
+  syncBuiltinESMExports();
+  try {
+    const { GET } = await route("portals/verify");
+    const { body } = await call(GET);
+    assert.equal(body.available, false);
+    assert.equal(
+      body.error,
+      "timed out after 110s checking 0 portals; run node verify-portals.mjs to check them all",
+    );
+  } finally {
+    childProcess.execFile = wrapped;
+    syncBuiltinESMExports();
+  }
+});

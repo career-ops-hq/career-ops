@@ -116,10 +116,13 @@ export default {
   id: 'garena',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.api || entry.careers_url || '';
     if (typeof url !== 'string') return null;
     try {
-      const host = new URL(url).host.toLowerCase();
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
       if (host === HOST) return { url };
     } catch {
       /* not an absolute URL */
