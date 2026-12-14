@@ -112,7 +112,9 @@ function matchTrackerEol(file, nextText) {
 // starts with `|` and splits on `|`, so such a row was invisible here: a
 // re-evaluation of it was added as a second row, and the sort stopped at it
 // (#9269). Rewrite those rows as plain pipe rows before any pass runs, so the
-// merge sees them and anything it writes back is in the canonical shape. Rows
+// merge sees them and anything it writes back is in the canonical shape. The
+// header and separator rows get the same treatment, so later passes, which
+// detect columns without the legacy options, still find a custom header. Rows
 // that are already plain are returned untouched, byte for byte.
 function canonicalizeLegacyTrackerRows(lines) {
   const options = { allowTabs: true, allowIndentation: true };
@@ -121,11 +123,12 @@ function canonicalizeLegacyTrackerRows(lines) {
     const eol = line.endsWith('\r') ? '\r' : '';
     const body = eol ? line.slice(0, -1) : line;
     if (body.startsWith('|') && trackerRowSeparator(body) === '|') return line;
-    if (!parseTrackerRow(body, colmap, options)) return line;
     const row = body.trimStart();
     const closed = row.trimEnd().endsWith('|');
     const cells = splitTrackerCells(row).map(c => c.trim());
     const inner = cells.slice(1, closed ? -1 : undefined);
+    const isSeparator = row.startsWith('|') && inner.length > 0 && inner.every(c => /^:?-+:?$/.test(c));
+    if (!parseTrackerRow(body, colmap, options) && !detectColumns([body], options) && !isSeparator) return line;
     return `|${inner.map(c => (c ? ` ${c} ` : ' ')).join('|')}${closed ? '|' : ''}${eol}`;
   });
 }

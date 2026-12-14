@@ -50,7 +50,19 @@ function workspace({ rows, additions }) {
 }
 
 function run(dir, script) {
-  const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_TRACKER_LOCK: '' };
+  // Pin every data path to the workspace: an exported CAREER_OPS_TRACKER (or
+  // the checkout's batch state) would otherwise leak the developer's data in.
+  const env = {
+    ...process.env,
+    CAREER_OPS_ROOT: dir,
+    CAREER_OPS_TRACKER: join(dir, 'data', 'applications.md'),
+    CAREER_OPS_ADDITIONS: join(dir, 'batch', 'tracker-additions'),
+    CAREER_OPS_BATCH_STATE: join(dir, 'batch', 'batch-state.tsv'),
+    CAREER_OPS_PDF_INDEX: join(dir, 'data', 'pdf-index.tsv'),
+    CAREER_OPS_TRACKER_LOCK: '',
+  };
+  delete env.CAREER_OPS_DATA_DIR;
+  delete env.CAREER_OPS_CODE_ROOT;
   return spawnSync(process.execPath, [join(ROOT, script)], { cwd: dir, encoding: 'utf-8', timeout: 60_000, env });
 }
 
@@ -81,6 +93,39 @@ for (const [label, row2] of [['indented', INDENTED_ROW2], ['tab-separated', TAB_
   });
 }
 
+test('an indented custom header is rewritten with its rows, so re-evaluations keep its column order', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'merge-legacy-row-'));
+  try {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'reports'), { recursive: true });
+    mkdirSync(join(dir, 'batch', 'tracker-additions'), { recursive: true });
+    const apps = join(dir, 'data', 'applications.md');
+    writeFileSync(apps, [
+      '# Applications Tracker',
+      '',
+      '  | # | Date | Company | Score | Role | Status | PDF | Report | Notes |',
+      '  |---|------|---------|-------|------|--------|-----|--------|-------|',
+      '  | 2 | 2026-11-03 | Globex | 3.8/5 | Data Engineer | Applied | ❌ | [2](../reports/002-globex-2026-11-03.md) | indented |',
+      '',
+    ].join('\n'));
+    for (const [name, url] of [['002-globex-2026-11-03.md', 'https://jobs.lever.co/globex/abc'], ['003-globex-2026-12-14.md', 'https://jobs.lever.co/globex/abc']]) {
+      writeFileSync(join(dir, 'reports', name), `# Report\n\n**URL:** ${url}\n`);
+    }
+    for (const [name, line] of Object.entries(REEVAL)) {
+      writeFileSync(join(dir, 'batch', 'tracker-additions', name), `${TSV_HEADER}\n${line}\n`);
+    }
+    const r = merge(dir);
+    assert.match(r.stdout, /\+0 added, 🔄1 updated/);
+    const text = readFileSync(apps, 'utf-8');
+    assert.match(text, /^\| # \| Date \| Company \| Score \| Role \|/m, text);
+    const rows = dataRows(text);
+    assert.equal(rows.length, 1, rows.join('\n'));
+    assert.match(rows[0], /^\| 2 \| 2026-12-14 \| Globex \| 4\.0\/5 \| Data Engineer \| Applied \|/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('the sort covers rows after an indented row', () => {
   const additions = { '006-umbrella.tsv': '6\t2026-12-14\tUmbrella\tSRE\tEvaluated\t4.1/5\t❌\t[6](reports/006-umbrella-2026-12-14.md)\tnew' };
   const { dir, apps } = workspace({ rows: [ROW1, INDENTED_ROW2, ROW4], additions });
@@ -98,6 +143,10 @@ test('verify-pipeline reads an indented row: no orphan report for it', () => {
   try {
     const r = run(dir, 'verify-pipeline.mjs');
     const out = `${r.stdout}\n${r.stderr}`;
+    assert.equal(r.error, undefined, describeSpawn(r));
+    assert.equal(r.signal, null, describeSpawn(r));
+    assert.match(r.stdout, /Checking 2 entries in applications\.md/, out);
+    assert.match(r.stdout, /Pipeline Health: \d+ errors, \d+ warnings/, out);
     assert.doesNotMatch(out, /Orphan report — no tracker row references #2/, out);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
