@@ -12,9 +12,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { listTree } from "../../../lib/walk-tree.mjs";
 import { cliBin, cliSubcommand, EXPLORE_CODEX_EXEC_FLAGS, headlessCommand, HeadlessLaunchError, WORKERS } from "../../src/lib/core/headless-launch.mjs";
 
 const P = "PROMPT";
@@ -113,9 +114,7 @@ test("the web launches only its own worker kinds", () => {
   // A web file that named one would inherit them.
   const src = fileURLToPath(new URL("../../src", import.meta.url));
   const named = new Set();
-  for (const entry of readdirSync(src, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !/\.(mjs|ts|tsx)$/.test(entry.name)) continue;
-    const file = path.join(entry.parentPath, entry.name);
+  for (const file of listTree(src, { match: /\.(mjs|ts|tsx)$/ })) {
     if (file === path.join(src, "lib", "core", "headless-launch.mjs")) continue;
     for (const m of readFileSync(file, "utf8").matchAll(/headlessCommand\(\{\s*worker:\s*"([^"]+)"/g)) named.add(m[1]);
   }
