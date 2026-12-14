@@ -3,7 +3,11 @@
 // 4.5; these reports must read them the same way (#9272).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { computeTrackerStats } from '../stats.mjs';
+import { loadTrackerRows } from '../calibrate.mjs';
 
 const HEADER = [
   '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
@@ -18,6 +22,12 @@ function tracker(scores, status, report = () => '—') {
   ].join('\n');
 }
 
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'score-readers-parse-score-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 test('stats reads a decimal-comma and a fullwidth score as the score', () => {
   const stats = computeTrackerStats(tracker(['４.５/5', '4,5/5', '2.0/5'], 'Applied'));
   assert.equal(stats.avgScore, 3.7);
@@ -28,4 +38,10 @@ test('stats reads a decimal-comma and a fullwidth score as the score', () => {
 test('stats still leaves a cell with no number unscored', () => {
   const stats = computeTrackerStats(tracker(['N/A', '—', '4.0/5'], 'Applied'));
   assert.equal(stats.avgScore, 4);
+});
+
+test('calibrate reads a decimal-comma, fullwidth or bold score as the score', (t) => {
+  const file = join(scratch(t), 'applications.md');
+  writeFileSync(file, tracker(['４.５/5', '4,5/5', '**4.5/5**', 'N/A'], 'Rejected'));
+  assert.deepEqual(loadTrackerRows(file).map(r => r.score), [4.5, 4.5, 4.5, null]);
 });
