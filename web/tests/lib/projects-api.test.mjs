@@ -89,5 +89,69 @@ test("projects GET returns [] when missing (no fabricated seeds) and POST valida
       }),
     );
     assert.equal(dupRes.status, 409);
+
+    const secondRes = await postProjects(
+      new Request("http://fixture.invalid/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Alpha Queue", description: "Work queue" }),
+      }),
+    );
+    assert.equal(secondRes.status, 200);
+    const secondJson = await secondRes.json();
+    assert.equal(secondJson.project?.name, "Alpha Queue");
+  });
+});
+
+test("projects POST validates dedup keys, heading separators, skill commas, and relative digest override", async () => {
+  await withTempRoot(async (root) => {
+    const emptyKeyRes = await postProjects(
+      new Request("http://fixture.invalid/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "!!!" }),
+      }),
+    );
+    assert.equal(emptyKeyRes.status, 400);
+
+    const sepRes = await postProjects(
+      new Request("http://fixture.invalid/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Foo - Bar" }),
+      }),
+    );
+    assert.equal(sepRes.status, 400);
+
+    const commaSkillRes = await postProjects(
+      new Request("http://fixture.invalid/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Compiler", skills: ["C, C++"] }),
+      }),
+    );
+    assert.equal(commaSkillRes.status, 400);
+
+    process.env.CAREER_OPS_ARTICLE_DIGEST = "custom/digest.md";
+    mkdirSync(path.join(root, "custom"), { recursive: true });
+    const overrideRes = await postProjects(
+      new Request("http://fixture.invalid/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Relative Path App", description: "Matches root" }),
+      }),
+    );
+    assert.equal(overrideRes.status, 200);
+    const overrideJson = await overrideRes.json();
+    assert.equal(overrideJson.project?.name, "Relative Path App");
+
+    const disk = readFileSync(path.join(root, "custom", "digest.md"), "utf8");
+    assert.match(disk, /^## Relative Path App — Matches root/m);
+
+    const listRes = await getProjects();
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.projects.length, 1);
+    assert.equal(listData.projects[0].name, "Relative Path App");
   });
 });

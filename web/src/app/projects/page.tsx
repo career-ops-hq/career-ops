@@ -204,9 +204,10 @@ export default function ProjectsPage() {
         onClick={(e) => {
           if (e.target === dialogRef.current && !submitting) closeModal();
         }}
-        className="m-auto w-full max-w-md rounded-xl border border-border bg-surface p-6 text-foreground shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        className="m-auto w-full max-w-md rounded-xl border border-border bg-surface p-0 text-foreground shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
       >
-        <h3 id="add-project-title" className="text-base font-bold text-foreground">Add Portfolio Project</h3>
+        <div className="p-6">
+          <h3 id="add-project-title" className="text-base font-bold text-foreground">Add Portfolio Project</h3>
         <form onSubmit={handleAdd} className="mt-4 space-y-3">
           {addError && (
             <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-400">
@@ -291,6 +292,7 @@ export default function ProjectsPage() {
             </button>
           </div>
         </form>
+        </div>
       </dialog>
     </div>
   );

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { digestEntries } from "../../../add-entry.mjs";
 import {
   formatProjectDigestEntry,
   parseArticleDigestProjects,
@@ -30,4 +31,41 @@ test("formatProjectDigestEntry round-trips through parseArticleDigestProjects", 
   assert.deepEqual(parsed[0].skills, ["Go", "Redis"]);
   assert.equal(parsed[0].metrics, "Handled 20k RPS");
   assert.equal(parsed[0].link, "https://github.com/example/limiter");
+});
+
+test("parseArticleDigestProjects stops section at level-one heading (parity with core digestEntries)", () => {
+  const doc = [
+    "## App — Main service",
+    "",
+    "**Skills:** Go",
+    "",
+    "# Notes",
+    "",
+    "**Skills:** Rust",
+  ].join("\n");
+  const coreEntries = digestEntries(doc);
+  assert.equal(coreEntries.length, 1);
+  assert.equal(coreEntries[0].name, "App");
+  assert.equal(coreEntries[0].end, 4);
+
+  const parsed = parseArticleDigestProjects(doc);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].name, "App");
+  assert.deepEqual(parsed[0].skills, ["Go"]);
+  assert.equal(parsed[0].description, "Main service");
+});
+
+test("formatProjectDigestEntry rejects reserved heading separators and embedded skill commas", () => {
+  assert.throws(
+    () => formatProjectDigestEntry({ name: "Foo - Bar", description: "Desc" }),
+    /heading separator/i,
+  );
+  assert.throws(
+    () => formatProjectDigestEntry({ name: "Foo — Bar", description: "Desc" }),
+    /heading separator/i,
+  );
+  assert.throws(
+    () => formatProjectDigestEntry({ name: "My App", skills: ["C, C++"] }),
+    /commas/i,
+  );
 });

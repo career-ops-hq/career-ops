@@ -1,5 +1,28 @@
 import { normalizeTextKey } from "./core/normalize-text-key.mjs";
 
+export const DIGEST_HEADING_SEPARATOR_RE = /\s+[—–-]{1,2}\s+/;
+
+/**
+ * Canonical dedup key matching `add-entry.mjs:normalizeKey`.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function projectDedupKey(name) {
+  return typeof name === "string" ? normalizeTextKey(name) : "";
+}
+
+/**
+ * Whether `name` contains the heading `<name> — <tagline>` separator that
+ * `add-entry.mjs:digestEntryName` splits on.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function hasDigestHeadingSeparator(name) {
+  return DIGEST_HEADING_SEPARATOR_RE.test(String(name || ""));
+}
+
 /**
  * Split a `## <Name> — <tagline>` heading using the same separator rule as
  * `add-entry.mjs:digestEntryName`.
@@ -8,7 +31,7 @@ import { normalizeTextKey } from "./core/normalize-text-key.mjs";
  * @returns {{ name: string; tagline: string }}
  */
 export function splitDigestHeading(heading) {
-  const match = /\s+[—–-]{1,2}\s+/.exec(String(heading || ""));
+  const match = DIGEST_HEADING_SEPARATOR_RE.exec(String(heading || ""));
   if (!match) {
     return { name: String(heading || "").trim(), tagline: "" };
   }
@@ -27,6 +50,17 @@ export function splitDigestHeading(heading) {
  */
 export function formatProjectDigestEntry({ name, description = "", skills = [], metrics = "", link = "" }) {
   const cleanName = String(name || "").replace(/[\r\n]+/g, " ").trim();
+  if (!projectDedupKey(cleanName)) {
+    throw new Error("Project name must contain at least one letter or digit");
+  }
+  if (hasDigestHeadingSeparator(cleanName)) {
+    throw new Error('Project name cannot contain heading separator dashes (" - ", " -- ", " — ")');
+  }
+  const cleanedSkills = skills.map((s) => String(s || "").replace(/[\r\n]+/g, " ").trim()).filter(Boolean);
+  if (cleanedSkills.some((s) => s.includes(","))) {
+    throw new Error("Individual skill entries cannot contain commas");
+  }
+
   const cleanDesc = String(description || "").trim();
   const firstDescLine = cleanDesc ? cleanDesc.split(/\r?\n/)[0].trim() : "";
   const heading = firstDescLine && firstDescLine.length <= 90 && !cleanDesc.includes("\n")
@@ -40,8 +74,8 @@ export function formatProjectDigestEntry({ name, description = "", skills = [], 
   if (metrics.trim()) {
     lines.push(`**Hero metrics:** ${metrics.replace(/[\r\n]+/g, " ").trim()}`);
   }
-  if (skills.length > 0) {
-    lines.push(`**Skills:** ${skills.map((s) => s.replace(/[\r\n]+/g, " ").trim()).filter(Boolean).join(", ")}`);
+  if (cleanedSkills.length > 0) {
+    lines.push(`**Skills:** ${cleanedSkills.join(", ")}`);
   }
   if (link.trim()) {
     lines.push(`**Link:** ${link.trim()}`);
@@ -119,10 +153,15 @@ export function parseArticleDigestProjects(markdown) {
       current = { heading: h2[1], body: [] };
       continue;
     }
-    if (current && !/^#\s+/.test(line)) {
-      if (!/^---+\s*$/.test(line.trim())) {
-        current.body.push(line);
+    if (/^#\s+/.test(line)) {
+      if (current) {
+        sections.push(current);
+        current = null;
       }
+      continue;
+    }
+    if (current && !/^---+\s*$/.test(line.trim())) {
+      current.body.push(line);
     }
   }
   if (current) sections.push(current);

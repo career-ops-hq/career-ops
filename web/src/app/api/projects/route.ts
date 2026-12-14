@@ -5,7 +5,9 @@ import { runCoreCli } from "@/lib/core-cli";
 import { readJsonObject } from "@/lib/json-body";
 import {
   formatProjectDigestEntry,
+  hasDigestHeadingSeparator,
   parseArticleDigestProjects,
+  projectDedupKey,
   validateProjectRecords,
 } from "@/lib/projects-digest.mjs";
 
@@ -23,7 +25,7 @@ export type ProjectItem = {
 
 function getDigestPath(root: string): string {
   const override = process.env.CAREER_OPS_ARTICLE_DIGEST?.trim();
-  return override ? path.resolve(override) : path.join(root, "article-digest.md");
+  return override ? path.resolve(root, override) : path.join(root, "article-digest.md");
 }
 
 export async function GET() {
@@ -63,6 +65,16 @@ export async function POST(req: Request) {
   if (!name || /[\r\n]/.test(name)) {
     return Response.json({ error: "Project name is required and must be a single line" }, { status: 400 });
   }
+  const targetKey = projectDedupKey(name);
+  if (!targetKey) {
+    return Response.json({ error: "Project name must contain at least one letter or digit" }, { status: 400 });
+  }
+  if (hasDigestHeadingSeparator(name)) {
+    return Response.json(
+      { error: 'Project name cannot contain spaces around hyphens or dashes (" - ", " -- ", " — ")' },
+      { status: 400 },
+    );
+  }
 
   let validatedLink = "";
   if (typeof body.link === "string" && body.link.trim()) {
@@ -87,6 +99,10 @@ export async function POST(req: Request) {
     return Response.json({ error: "Skills must be a comma-separated string or array of strings" }, { status: 400 });
   }
 
+  if (Array.isArray(body.skills) && body.skills.some((s) => (s as string).includes(","))) {
+    return Response.json({ error: "Individual skill entries cannot contain commas" }, { status: 400 });
+  }
+
   const description = typeof body.description === "string" ? body.description.trim() : "";
   const metrics = typeof body.metrics === "string" ? body.metrics.trim() : "";
   const skills = Array.isArray(body.skills)
@@ -103,8 +119,11 @@ export async function POST(req: Request) {
     link: validatedLink,
   });
 
+  const digestPath = getDigestPath(careerOpsRoot());
+
   try {
     const cliResult = await runCoreCli("add-entry", ["--stdin"], {
+      env: { CAREER_OPS_ARTICLE_DIGEST: digestPath },
       input: JSON.stringify({
         articleDigest: {
           dedupKey: name,
@@ -129,8 +148,11 @@ export async function POST(req: Request) {
       );
     }
 
-    const projects = parseArticleDigestProjects(fs.readFileSync(getDigestPath(careerOpsRoot()), "utf8"));
-    const created = projects[0];
+    const projects = parseArticleDigestProjects(fs.readFileSync(digestPath, "utf8"));
+    const created = projects.find((project) => projectDedupKey(project.name) === targetKey);
+    if (!created) {
+      return Response.json({ error: "Saved project could not be read back from article-digest.md" }, { status: 500 });
+    }
     return Response.json({ success: true, project: created });
   } catch (err) {
     console.error("POST /api/projects failed", err);
