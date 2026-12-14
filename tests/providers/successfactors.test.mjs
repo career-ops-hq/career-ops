@@ -126,6 +126,38 @@ try {
   } else {
     fail('successfactors.detect() must not auto-claim branded hosts');
   }
+  // SAP-hosted RMK sites: <tenant>.jobs.hr.cloud.sap, one tenant label, same host guard.
+  const sapHosted = [
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap/' }, true],
+    [{ careers_url: 'https://ACME.Jobs.HR.Cloud.SAP/search/?q=engineer' }, true],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap./' }, true],
+    [{ api: 'https://acme.jobs.hr.cloud.sap/search/' }, true],
+    [{ careers_url: 'https://bücher.jobs.hr.cloud.sap/' }, true],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap:443/' }, true],
+    [{ api: 'https://jobs.zf.com', careers_url: 'https://acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://-acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://a.acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://acme-jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap.evil.example/' }, false],
+    [{ careers_url: 'https://evil.example/acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'http://acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://user:pw@acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap:8443/' }, false],
+  ];
+  const sapWrong = sapHosted.filter(([e, want]) => (sf.detect({ name: 'X', ...e }) !== null) !== want);
+  if (sapWrong.length === 0) {
+    pass('successfactors.detect() claims <tenant>.jobs.hr.cloud.sap and refuses nested, bare, lookalike, http, credential and non-default port URLs');
+  } else {
+    fail(`successfactors.detect() wrong for: ${sapWrong.map(([e]) => e.careers_url || e.api).join(', ')}`);
+  }
+  const sapHit = sf.detect({ name: 'X', careers_url: '  https://acme.jobs.hr.cloud.sap/  ' });
+  const sapDot = sf.detect({ name: 'X', careers_url: 'https://acme.jobs.hr.cloud.sap./' });
+  if (sapHit?.url === 'https://acme.jobs.hr.cloud.sap/' && sapDot?.url === 'https://acme.jobs.hr.cloud.sap./') {
+    pass('successfactors.detect() returns the jobs.hr.cloud.sap URL trimmed, otherwise as given');
+  } else {
+    fail(`successfactors.detect() jobs.hr.cloud.sap url wrong: ${JSON.stringify(sapHit)}`);
+  }
 
   // cityFromSlug — recover the city prefix from an RMK /job/{City}-{Title}-{code}/ slug.
   if (cityFromSlug('/job/Hyderabad-Specialist-Low-Level-Driver-Development-TG-500032/1399717233/', 'Specialist -Low Level Driver Development') === 'Hyderabad') {
