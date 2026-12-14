@@ -8,10 +8,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ROOT } from './helpers.mjs';
-import { startEvaluation } from '../capture-server.mjs';
+import { startEvaluation, stopEvaluations } from '../capture-server.mjs';
 import { CAPTURE_EVAL_CLIS, DEFAULT_CAPTURE_EVAL_CLI, runMergeTracker } from '../lib/capture-evaluation.mjs';
 import { AGENT_CLIS } from '../lib/agent-cli.mjs';
 import { JD_ARCHIVE_HEADING } from '../lib/jd-archive-section.mjs';
+
+// The allocator and merge-tracker.mjs honor these overrides ahead of the data
+// root, so an exported one would send this suite's writes, or the developer's
+// pending additions, across. helpers.mjs blanks CAREER_OPS_TRACKER the same way.
+for (const key of ['CAREER_OPS_ADDITIONS', 'CAREER_OPS_REPORTS_DIR', 'CAREER_OPS_BATCH_STATE']) process.env[key] = '';
 
 const sandbox = mkdtempSync(path.join(tmpdir(), 'capture-eval-'));
 test.after(() => rmSync(sandbox, { recursive: true, force: true }));
@@ -59,18 +64,21 @@ const REPORT = [
 const envelope = (report) => `Working on it.\n<<report-md>>\n${report}\n<</report-md>>\nVERDICT: 4.2/5 — good fit\n`;
 
 /** A child that prints `stdout`, then exits with `code`. */
-function fakeSpawn(calls, { stdout = '', code = 0, readTask = true } = {}) {
+function fakeSpawn(calls, { stdout = '', code = 0, readTask = true, hang = false } = {}) {
   return (bin, args, options) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
+    child.kill = () => { calls.killed = true; setImmediate(() => child.emit('close', null, 'SIGTERM')); return true; };
     const pointer = args.find((a) => a.includes('capture-eval-tasks/'));
     const taskRel = pointer?.match(/data\/capture-eval-tasks\/\S+\.md/)?.[0];
     calls.push({ bin, args, options, task: readTask && taskRel ? readFileSync(path.join(options.cwd, taskRel), 'utf-8') : null });
-    setImmediate(() => {
-      if (stdout) child.stdout.emit('data', Buffer.from(stdout));
-      child.emit('close', code);
-    });
+    if (!hang) {
+      setImmediate(() => {
+        if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+        child.emit('close', code);
+      });
+    }
     return child;
   };
 }
@@ -129,6 +137,7 @@ test('the Codex worker runs in a read-only sandbox with approvals off', () => {
   assert.deepEqual(args.slice(args.indexOf('--ask-for-approval'), args.indexOf('--ask-for-approval') + 2), ['--ask-for-approval', 'never']);
   assert.ok(args.indexOf('--ask-for-approval') < exec, 'a global option, before exec');
   assert.ok(args.slice(exec).join(' ').includes('-c sandbox_mode=read-only'));
+  assert.ok(args.slice(exec).includes('--ignore-user-config'), 'no MCP servers from the user config');
   assert.equal(args.at(-1), 'p');
   for (const arg of args.slice(0, -1)) {
     assert.ok(!/^(-s|--sandbox)/.test(arg) && !/workspace-write|danger-full-access|network_access/.test(arg), `no second sandbox policy: ${arg}`);
@@ -157,10 +166,9 @@ test('the command line carries only a pointer; the task file carries the guarded
   const root = scratch();
   const { calls } = await evaluate(root, { stdout: envelope(REPORT), platform: 'win32' });
   const { args, options, task } = calls[0];
-  assert.equal(options.shell, true);
-  assert.ok(args.every((a) => !/[\r\n<>%^&|]/.test(a)), 'nothing cmd.exe reads specially');
-  // One quoted argument that names the task file and nothing else: no URL.
-  assert.match(args[1], /^"Read the file data\/capture-eval-tasks\/\d+-[0-9a-f]{8}\.md completely, then do exactly what it says\. It is your whole task\."$/);
+  assert.equal(options.shell, undefined, 'no shell on any platform');
+  // One argument that names the task file and nothing else: no URL.
+  assert.match(args[1], /^Read the file data\/capture-eval-tasks\/\d+-[0-9a-f]{8}\.md completely, then do exactly what it says\. It is your whole task\.$/);
   assert.match(task, /<<report-md>>/);
   assert.match(task, /\[UNTRUSTED INPUT START\]/);
   assert.match(task, /POSTING INTEGRITY/);
@@ -202,11 +210,13 @@ test('the saved addition merges into the tracker', async () => {
   assert.match(tracker, /\| 1 \| 2026-12-14 \| Acme \| Staff Platform Engineer \|/);
 });
 
-test('a URL-only capture keeps the archive the worker wrote', async () => {
+test('a URL-only capture starts no evaluation', async () => {
   const root = scratch();
-  const { outcome } = await evaluate(root, { stdout: envelope(REPORT), jdText: '' });
-  assert.equal(outcome.ok, true, JSON.stringify(outcome));
-  assert.match(readFileSync(path.join(root, 'reports', outcome.reportFile), 'utf-8'), /model paraphrase of the posting/);
+  const { started, calls } = await evaluate(root, { stdout: envelope(REPORT), jdText: '' });
+  assert.equal(started.started, false);
+  assert.match(started.reason, /no posting text was captured/);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
 });
 
 // --- a malformed output writes nothing ------------------------------------------
@@ -233,15 +243,6 @@ for (const [name, stdout, why] of MALFORMED) {
   });
 }
 
-test('a URL-only capture whose report archives no posting is not saved', async () => {
-  const root = scratch();
-  const noArchive = REPORT.replace(/## Job Description \(archived verbatim\)\n\nmodel paraphrase of the posting\n\n/, '');
-  const { outcome } = await evaluate(root, { stdout: envelope(noArchive), jdText: '' });
-  assert.equal(outcome.ok, false);
-  assert.match(outcome.error, /archives none/);
-  assert.deepEqual(listDir(path.join(root, 'reports')), []);
-});
-
 test('a worker that exits non-zero saves nothing, even with a full report', async () => {
   const root = scratch();
   const { outcome } = await evaluate(root, { stdout: envelope(REPORT), code: 1 });
@@ -258,3 +259,20 @@ test('a failed tracker merge keeps the report and says the addition is pending',
   assert.ok(existsSync(path.join(root, 'batch', 'tracker-additions', '001-acme.tsv')));
 });
 
+
+test('stopping the server stops its workers and saves nothing', async () => {
+  const root = scratch();
+  const calls = [];
+  const outcome = await new Promise((resolve) => {
+    startEvaluation({
+      url: URL, dataRoot: root, jdText: JD, cli: 'claude', platform: 'linux', today: TODAY,
+      spawnFn: fakeSpawn(calls, { stdout: envelope(REPORT), hang: true }), onDone: resolve,
+    });
+    stopEvaluations();
+  });
+  assert.equal(calls.killed, true);
+  assert.deepEqual(outcome, { ok: false, error: 'stopped when capture-server shut down' });
+  assert.deepEqual(listDir(path.join(root, 'reports')), []);
+  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), [], 'the task file is removed');
+  assert.match(log(root), /stopped when capture-server shut down/);
+});

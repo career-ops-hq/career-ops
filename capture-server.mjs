@@ -49,6 +49,7 @@ import { captureJd } from './capture-jd.mjs';
 import { guardPosting, integrityLine } from './posting-guard.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { AGENT_CLIS } from './lib/agent-cli.mjs';
+import { resolveCliLaunch } from './lib/agent-launch.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
   CAPTURE_EVAL_CLIS, DEFAULT_CAPTURE_EVAL_CLI, captureEvalTask, persistCaptureEvaluation,
@@ -164,6 +165,22 @@ const MAX_EVAL_OUTPUT_BYTES = 8 * 1024 * 1024;
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const TASK_DIR = path.join('data', 'capture-eval-tasks');
 
+/** Workers still running. A worker outlives a parent that exits without stopping it. */
+const activeEvaluations = new Set();
+
+/**
+ * Stop every running evaluation worker. Nothing can save a worker's report
+ * once this process exits, so a worker left running would spend tokens for
+ * nothing. Each stopped worker logs why it saved nothing and removes its task
+ * file as it exits.
+ */
+export function stopEvaluations() {
+  for (const running of activeEvaluations) {
+    running.stopped = true;
+    running.child.kill();
+  }
+}
+
 /**
  * Start one read-only evaluation for a just-captured posting (#9223).
  *
@@ -175,11 +192,14 @@ const TASK_DIR = path.join('data', 'capture-eval-tasks');
  * `data/capture-evals.log`. A capture that could not start its evaluation is
  * still a successful capture.
  *
+ * A capture with no posting text starts no evaluation: the worker reads only
+ * text this process has run through posting-guard.mjs, and archives only text
+ * it captured.
+ *
  * The worker's task is in a file under data/capture-eval-tasks/, removed when
- * the worker exits. The command line carries only a one-line pointer to it:
- * on Windows the spawn goes through cmd.exe (`shell: true`), which cuts a
- * command line at the first newline and reads quotes and `<`, `>` itself, so
- * neither the posting nor the envelope markers may reach it.
+ * the worker exits; the command line carries a one-line pointer to it. No
+ * shell is involved: on Windows resolveCliLaunch (lib/agent-launch.mjs)
+ * launches the program an npm shim wraps, as batch-tailor.mjs does.
  *
  * `platform`, `spawnFn`, `persistFn`, `today` and `onDone` are injectable for
  * tests. `onDone` receives the persist outcome.
@@ -203,6 +223,9 @@ export function startEvaluation({
     const fenced = Object.keys(CAPTURE_EVAL_CLIS).join(', ');
     return { started: false, reason: `evaluation CLI "${bin}" cannot be restricted to read-only, so capture evaluations do not run under it. Set CAREER_OPS_CLI to one of: ${fenced}.`, log: logPath };
   }
+  if (!jdText) {
+    return { started: false, reason: 'no posting text was captured, so there is nothing guarded to evaluate. Capture the page with its text.', log: logPath };
+  }
   mkdirSync(path.dirname(logPath), { recursive: true });
   const appendLog = (text) => {
     try { appendFileSync(logPath, text); } catch { /* log unavailable */ }
@@ -218,16 +241,15 @@ export function startEvaluation({
   writeFileSync(taskPath, captureEvalTask({ url, jdText, today, codeRoot }));
   const removeTask = () => rmSync(taskPath, { force: true });
 
-  const useShell = platform === 'win32';
-  const pointer = `Read the file ${taskRel} completely, then do exactly what it says. It is your whole task.`;
-  const args = CAPTURE_EVAL_CLIS[bin]({ prompt: useShell ? `"${pointer}"` : pointer, dataRoot, codeRoot });
+  const prompt = `Read the file ${taskRel} completely, then do exactly what it says. It is your whole task.`;
+  const args = CAPTURE_EVAL_CLIS[bin]({ prompt, dataRoot, codeRoot });
 
   let child;
   try {
-    child = spawnFn(bin, args, {
+    const launch = resolveCliLaunch(bin, args, { platform });
+    child = spawnFn(launch.command, launch.args, {
       cwd: dataRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
-      shell: useShell,
       windowsHide: true,
       env: { ...process.env, CAREER_OPS_CLI: '' },
     });
@@ -235,6 +257,8 @@ export function startEvaluation({
     removeTask();
     return { started: false, reason: err?.message || 'spawn failed', log: logPath };
   }
+  const running = { child, stopped: false };
+  activeEvaluations.add(running);
 
   const chunks = [];
   let size = 0;
@@ -250,6 +274,7 @@ export function startEvaluation({
   let settled = false;
   const finish = (outcome) => {
     settled = true;
+    activeEvaluations.delete(running);
     removeTask();
     note(outcome.ok
       ? `evaluation saved: reports/${outcome.reportFile}${outcome.warning ? ` (${outcome.warning})` : ''}`
@@ -264,6 +289,7 @@ export function startEvaluation({
   });
   child.on('close', (code) => {
     if (settled) return;
+    if (running.stopped) return finish({ ok: false, error: 'stopped when capture-server shut down' });
     if (code !== 0) return finish({ ok: false, error: `${bin} exited with code ${code}` });
     if (overflow) return finish({ ok: false, error: `${bin} printed more than ${MAX_EVAL_OUTPUT_BYTES} bytes` });
     persistFn({ output: Buffer.concat(chunks).toString('utf-8'), dataRoot, codeRoot, url, jdText, cli: bin, today })
@@ -442,6 +468,7 @@ into the extension's options page.`);
   });
 
   const shutdown = () => {
+    stopEvaluations();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   };

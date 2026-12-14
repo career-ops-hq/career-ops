@@ -666,17 +666,17 @@ test('--flag=value keeps every = after the first one', () => {
   assert.equal(JSON.parse(run.stdout).url, 'https://acme.test/jobs?id=5');
 });
 
-// The URL goes to the worker in a task file, never on the command line, so a
-// URL with a cmd.exe metacharacter no longer needs refusing on Windows.
-// tests/capture-evaluation.test.mjs covers the command line itself.
+// The URL goes to the worker in a task file, never on the command line, and no
+// shell runs on any platform, so a URL with a cmd.exe metacharacter needs no
+// refusal. tests/capture-evaluation.test.mjs covers the command line itself.
 test('startEvaluation keeps the posting URL off the command line on every platform', () => {
   const root = scratch();
   for (const platform of ['win32', 'linux']) {
     for (const url of ['https://acme.test/jobs?a=1&b=2', 'https://acme.test/%PATH%', 'https://acme.test/a^b']) {
       const calls = [];
-      const result = startEvaluation({ url, dataRoot: root, cli: 'claude', platform, spawnFn: (bin, args, options) => { calls.push({ args, options }); return fakeChild(); } });
+      const result = startEvaluation({ url, dataRoot: root, jdText: 'Posting text.', cli: 'claude', platform, spawnFn: (bin, args, options) => { calls.push({ args, options }); return fakeChild(); } });
       assert.equal(result.started, true, `${platform} ${url}`);
-      assert.equal(calls[0].options.shell === true, platform === 'win32');
+      assert.equal(calls[0].options.shell, undefined);
       assert.ok(calls[0].args.every((arg) => !arg.includes(url) && !/[\r\n]/.test(arg)), `${platform} ${url}`);
     }
   }
@@ -770,7 +770,7 @@ test('the CLI pushes only with --push', () => {
 test('startEvaluation keeps the server alive when the spawned child emits error', async () => {
   const root = scratch();
   const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-  const result = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, cli: 'claude', platform: 'linux', spawnFn: () => child });
+  const result = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, jdText: 'Posting text.', cli: 'claude', platform: 'linux', spawnFn: () => child });
   assert.equal(result.started, true);
   assert.ok(child.listenerCount('error') > 0, 'an error listener is attached');
   assert.doesNotThrow(() => child.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' })));
