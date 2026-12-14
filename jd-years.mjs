@@ -95,7 +95,7 @@ const WORD_NUMBERS = /** @type {Record<string, number>} */ ({
 // "twenty" or as "five".
 const TENS_WORDS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
 const COMPOUND_NUMBER = `(?:${TENS_WORDS.join('|')})[\\s\u2013\u2014-]+(?:one|two|three|four|five|six|seven|eight|nine)`;
-const NUM = `(?:\\d{1,2}(?:\\.\\d)?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
+const NUM = `(?:\\d{1,2}(?:[.,]\\d(?!\\d))?|${COMPOUND_NUMBER}|${Object.keys(WORD_NUMBERS).join('|')})`;
 // "five (5)" or "5 (five)" — a number restated in the other spelling.
 const RESTATED = `(?:\\s*\\(\\s*(?:\\d{1,2}|${Object.keys(WORD_NUMBERS).join('|')})\\s*\\+?\\s*\\))?`;
 const PLUS = `(?:\\s*\\+|[\\s-]*plus\\b)?`;
@@ -103,7 +103,7 @@ const OR_MORE = `(?:\\s+(?:or\\s+(?:more|greater|longer|higher|above|over)|and\\
 
 const MENTION_RE = new RegExp(
   `\\b(between\\s+)?(${NUM})${RESTATED}${PLUS}${OR_MORE}`
-  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|and))\\s*(${NUM})${RESTATED}${PLUS})?`
+  + `(?:\\s*((?:[-–—]\\s*to\\s*[-–—]?|[-–—~～]|to\\s*[-–—]?|(?:through|thru)\\b|and))\\s*(${NUM})${RESTATED}${PLUS})?`
   + `[\\s-]*(years?|yrs?|months?)\\b`,
   'gi',
 );
@@ -116,7 +116,7 @@ const SINGLE_YEAR_RE = /\b(?:a|an|one)\s+(?:full\s+)?year\b/gi;
 const DECADE_NUM = '(?:\\d{1,3}(?:\\.\\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten)';
 // A range needs its connector: a dash, "to", or the "and" that closes a
 // "between X and Y" phrase, which the years pattern already reads the same way.
-const DECADE_RE = new RegExp(`\\b(?:(between\\s+)?(${DECADE_NUM})\\s*((?:[-\u2013\u2014~]|to|and))\\s*)?(?:(${DECADE_NUM})\\s+)?(?:full\\s+)?decades?\\b`, 'gi');
+const DECADE_RE = new RegExp(`\\b(?:(between\\s+)?(${DECADE_NUM})\\s*((?:[-\u2013\u2014~]|to|through|thru|and))\\s*)?(?:(${DECADE_NUM})\\s+)?(?:full\\s+)?decades?\\b`, 'gi');
 // The product's own age, not the candidate's bar: "the platform has run for two
 // decades in production" (#8922). The history verb has to lead the mention and
 // "in production" has to follow it, so a candidate's own tenure still counts:
@@ -144,7 +144,7 @@ const NON_EXPERIENCE_OF = /^(?:'s|')?\s*of\s+(?:age|college|university|school|sc
 const WINDOW_LEAD = /\b(?:within|after|every|per|ago|the (?:first|next|last|past)|(?:first|next|last|past)|in the|for the|over the|up to the|aged?|age of)\s*$/i;
 // A ceiling, not a floor: "up to 10 years", "less than 8 years", "6 years
 // or less", "5 years maximum". Never a minimum, so never a bar.
-const CEILING_LEAD = /\b(?:up to|less than|fewer than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
+const CEILING_LEAD = /\b(?:up to|(?<!\b(?:no|not)\s+)(?:less|fewer) than|no more than|not more than|under|at most|maximum of|max(?:imum)?\.?)\s*$/i;
 const CEILING_TRAIL = /^(?:'s|')?\s*(?:\+\s*)?(?:of\s+)?(?:[\w/&-]+\s+){0,4}?(?:experience\s+)?(?:or (?:less|fewer|under)|maximum|max\b|at most|at the most)/i;
 // Sentences about something other than the candidate's experience.
 const NOT_A_REQUIREMENT = /\b(?:year[- ]over[- ]year|years? old|years? of age|ago\b|founded|anniversary|in business|vest(?:s|ed|ing)?\b|contract (?:term|length|duration)|fixed[- ]term|warranty|retention bonus|sabbatical|parental leave|commitment of|\d+[- ]year (?:degree|program|programme|course|plan|contract|term|appointment)|(?:four|two|three)[- ]year (?:degree|college|university|program))/i;
@@ -251,7 +251,7 @@ function toNumber(raw) {
   if (compound.length === 2 && Object.hasOwn(WORD_NUMBERS, compound[0]) && Object.hasOwn(WORD_NUMBERS, compound[1])) {
     return WORD_NUMBERS[compound[0]] + WORD_NUMBERS[compound[1]];
   }
-  return Number(raw);
+  return Number(raw.replace(',', '.'));
 }
 
 const LIST_MARKER = /^\s*(?:[-*•·]|\d+[.)])(?:\s+|$)/;
@@ -277,7 +277,7 @@ function toLines(input) {
   // same, and the flag only ever keeps a line without a colon from opening one.
   const lines = [];
   let marker = false;
-  for (const l of text.replace(/[’‘]/g, "'").replace(/[^\S\r\n]+/g, ' ').split(/\r?\n/)) {
+  for (const l of text.replace(/[’‘]/g, "'").replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-').replace(/[\uFF10-\uFF19]/g, (d) => String(d.charCodeAt(0) - 0xFF10)).replace(/[^\S\r\n]+/g, ' ').split(/\r?\n/)) {
     const item = LIST_MARKER.test(l);
     const rest = l.replace(LIST_MARKER, '').trim();
     if (!rest) { marker ||= item; continue; }
@@ -287,19 +287,45 @@ function toLines(input) {
   return lines;
 }
 
+const BARE_FIGURE_WORDS = new Set(['preferred', 'preferably', 'prefer', 'ideally', 'ideal', 'required', 'nice', 'nice-to-have', 'to', 'have', 'plus', 'bonus', 'desired', 'desirable', 'optional', 'a', 'is', 'are', 'but', 'and', 'or', 'better', 'minimum', 'min', 'max', 'of']);
+
+const escapeRegex = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// "Yr." and "Yrs." are the same abbreviation: a figure after them belongs to
+// the sentence that carries its cue word, so "Preferred Yrs. 5 in sales" keeps
+// its "Preferred" instead of reading the 5 as a required minimum.
+// The words that can lead a bare figure ("preferably 5+", "minimum 3") are the
+// same words that keep "Exp." from ending the sentence, so the sentence split
+// reads its guard from that one list: a word added there cannot be forgotten
+// here. "Preferably Exp. 3 years in sales." detached the figure while
+// "Preferred Exp." stayed whole, and the figure then read as required.
+// A figure straight after "Exp." now holds the sentence together whatever word
+// leads it, so "Preferred Work Exp. 5 years" keeps its cue; the word list below
+// is still what keeps a cue-led "Exp." whole when no figure follows it.
+const CONNECTIVE_WORDS = new Set(['a', 'is', 'are', 'but', 'and', 'or', 'of', 'to', 'have', 'better']);
+const EXP_GUARD = [...BARE_FIGURE_WORDS]
+  .filter((word) => !CONNECTIVE_WORDS.has(word))
+  .map((word) => `[${word[0].toUpperCase()}${word[0]}]${escapeRegex(word.slice(1))}`)
+  .join('|');
+const SENTENCE_SPLIT = new RegExp(
+  String.raw`(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl|[Ee]xp)[.])(?<!\b[Yy]rs?[.](?=\s*\d))\s+(?=[A-Z("0-9])`
+  + String.raw`|;\s+`
+  + String.raw`|(?<=\b\w+\s+[Ee]xp[.])(?<!\b(?:${EXP_GUARD})\s+[Ee]xp[.])(?<!\b[Ee]xp[.](?=\s*\d))\s+(?=[A-Z("0-9])`
+  + String.raw`|\s+[•·]\s+`
+  + String.raw`|(?<=[。！？；])`,
+);
+
 /**
  * Sentence split that leaves abbreviations ("B.S.", "e.g.", "U.S.") whole:
+ * a leading "Exp." abbreviation stays ("Exp. 3-5 years"), a trailing one ends
+ * the sentence before a capital ("3 years of exp. Acme was founded"),
+ * unless a cue or label word leads it ("Preferred Exp. 3 years" stays one) or a
+ * figure follows it ("Preferred Work Exp. 5 years" stays one).
  * a break needs two word characters before the stop. A Chinese full stop
  * (。！？；) always ends a sentence.
  * @param {string} line
  */
 function sentences(line) {
-  // "Exp. 3-5 years": an experience abbreviation's period is not the end of a
-  // sentence when a figure follows it (#8817). Done here rather than in the
-  // splitter's lookbehind so a trailing abbreviation still ends a sentence
-  // ("5 years exp. Experience with SQL is preferred") (#8922).
-  line = line.replace(/\b([Ee]xp|[Yy]rs?)\.\s+(?=\d)/g, '$1 ');
-  return line.split(/(?<=[a-z0-9)]{2}[.!?])(?<!\b(?:approx|appr|est|ca|min|max|no|vs|incl|excl)[.])\s+(?=[A-Z("0-9])|;\s+|\s+[•·]\s+|(?<=[。！？；])/).map(s => s.trim()).filter(Boolean);
+  return line.split(SENTENCE_SPLIT).map(s => s.trim()).filter(Boolean);
 }
 
 /**
@@ -331,7 +357,8 @@ function headingKind(line, item) {
  */
 function hasFigure(text) {
   // A form value ("Years of experience: five") is a figure with the unit left off.
-  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text);
+  return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text)
+    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1;
 }
 
 /**
@@ -390,7 +417,10 @@ function mentionKind(sentence, at, fallback) {
   const echoed = [...sentence.matchAll(/\(\s*\d+\s*\)/g)].map(m => [m.index ?? 0, (m.index ?? 0) + m[0].length]);
   for (const m of sentence.matchAll(/[,;()]/g)) {
     const i = m.index ?? 0;
-    if (!echoed.some(([lo, hi]) => i >= lo && i < hi)) bounds.push(i);
+    if (echoed.some(([lo, hi]) => i >= lo && i < hi)) continue;
+    // A decimal comma ("1,5 years") is inside the figure, not a boundary.
+    if (m[0] === ',' && /\d/.test(sentence[i - 1] ?? '') && /\d/.test(sentence[i + 1] ?? '')) continue;
+    bounds.push(i);
   }
   bounds.push(sentence.length);
   const clauseOf = (pos) => {
@@ -403,7 +433,29 @@ function mentionKind(sentence, at, fallback) {
   if (inOwn.length > 0 && inOwn.every(c => c.kind === inOwn[0].kind)) return inOwn[0].kind;
   // A hyphenated count ("a 3-person team") is not an experience figure,
   // but a hyphenated year mention ("3-year experience") is one.
-  const hasFigure = (i) => new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'iu').test(sentence.slice(bounds[i] + 1, bounds[i + 1]));
+  // A clause owns a cue only when it holds an experience figure of its own:
+  // "a year abroad" is a figure but not an experience one, so in "Preferred: a
+  // year abroad, 5 years of experience" the cue still reaches the 5 years.
+  const hasFigure = (i) => {
+    const clause = sentence.slice(bounds[i] + 1, bounds[i + 1]);
+    if (!new RegExp(`\\d+(?:\\.\\d)?(?!\\s*-(?!\\s*years?\\b)\\p{L})|\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b|\\b(?:a|an|one)\\s+(?:full\\s+)?(?:year|decade)\\b`, 'iu').test(clause)) return false;
+    if (/\bexperience\b|\bexp\b/i.test(clause)) return true;
+    for (const y of clause.matchAll(/(?:years?|yrs?|decades?)\b/gi)) {
+      if (EXPERIENCE_TRAIL.test(clause.slice((y.index ?? 0) + y[0].length))) return true;
+    }
+    const CUE_FIG = "\\d+(?:[.,]\\d+)?(?:\\s*[-~\\u2013\\u2014]\\s*\\d+(?:[.,]\\d+)?)?\\+?";
+    const cueFig = new RegExp(`(?:preferred|preferably|prefer|ideally|ideal|required|minimum|min\\b|maximum|max\\b|bonus|desired|optional)\\s*(?:[:=]\\s*)?${CUE_FIG}`, 'i').exec(clause)
+      ?? new RegExp(`${CUE_FIG}\\s*(?:preferred|required|minimum|maximum|bonus|desired|optional)`, 'i').exec(clause);
+    if (cueFig) {
+      const afterFig = clause.slice((cueFig.index ?? 0) + cueFig[0].length);
+      const unit = /^\s*(?:years?|yrs?|decades?)\b/i.exec(afterFig);
+      if (!unit) return true;
+      if (EXPERIENCE_TRAIL.test(afterFig.slice(unit[0].length))) return true;
+    }
+    const rest = clause.replace(new RegExp(`\\b(?:${Object.keys(WORD_NUMBERS).join('|')})\\b`, 'gi'), ' ').replace(/[\d.+,()\s-]+/g, ' ');
+    return !/\b(?:years?|yrs?|decades?|months?)\b/i.test(clause)
+      && rest.split(/\s+/).filter(Boolean).every((w) => BARE_FIGURE_WORDS.has(w.toLowerCase()));
+  };
   const foreignPreferred = (pos) => clauseOf(pos) !== own && hasFigure(clauseOf(pos));
   if (trailing && !foreignPreferred(trailing.index ?? 0)) return 'preferred';
   for (let i = cues.length - 1; i >= 0; i--) {
@@ -441,6 +493,11 @@ function withYearsUnit(sentence) {
  */
 function mentionsIn(sentence, sectionKind) {
   sentence = withYearsUnit(sentence);
+  // "6 months to 1 year of experience": the first figure is in months and only
+  // the second names the unit, so it read as a bare 1+ bar. Put both in years.
+  const quoted = sentence;
+  sentence = sentence.replace(new RegExp(`\\b(\\d{1,3})\\s*months?\\s*(?:to|[-\u2013\u2014]|through|thru)\\s*(${NUM})\\s*(years?|yrs?)\\b`, 'gi'),
+    (whole, months, top, unit) => (Number(months) < toNumber(top) * 12 ? `${Math.round(Number(months) / 12 * 10) / 10} to ${top} ${unit}` : whole));
   if (NOT_A_REQUIREMENT.test(sentence)) return [];
   if (COMPANY_VOICE.test(sentence) && !CANDIDATE_VOICE.test(sentence)) return [];
   if (THIRD_PARTY_SENTENCE.test(sentence)) return [];
@@ -486,7 +543,7 @@ function mentionsIn(sentence, sectionKind) {
       kind: mentionKind(sentence, at, sectionKind),
       scope,
       degreeAlt: false,
-      quote: sentence.length > 220 ? `${sentence.slice(0, 217)}...` : sentence,
+      quote: quoted.length > 220 ? `${quoted.slice(0, 217)}...` : quoted,
       at,
       end,
     });
