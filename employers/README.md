@@ -325,7 +325,7 @@ not act on it.
 
 An employer can ask for its row to be removed, either with the
 [employer removal issue form](https://github.com/career-ops-hq/career-ops/issues/new?template=employer-removal.yml)
-or by email to **hi@santifer.io**. Within 7 days a maintainer marks the row
+or by email to **hi@santifer.io**. Within 72 hours a maintainer marks the row
 `retired: true` with `retired_reason: owner_request`. The row stays in the
 file, retired, so the board is not added again by a later contribution, and
 tools that read the registry stop reading that board.

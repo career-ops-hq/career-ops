@@ -136,9 +136,13 @@ function occupiedFromTracker(trackerPath) {
   if (!existsSync(trackerPath)) return occupied;
 
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  // Read every row shape set-status.mjs reads and updates: an indented row or
+  // one with tab-separated cells is still a live application, and its number
+  // must not be handed out again.
+  const parseOptions = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, parseOptions);
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, parseOptions);
     if (!row) continue;
     if (row.num > 0) occupied.add(row.num);
     for (const reportNum of extractTrackerReportNumbers(row.report)) {

@@ -31,7 +31,7 @@ import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -1611,8 +1611,8 @@ export async function mergeTracker(options = {}) {
   // ---- Main ----
 
   /**
-   * First-run tracker: the header from AGENTS.md onboarding step 4, plus the URL
-   * column so posting-URL dedup is active from the first merge. Returns the new
+   * First-run tracker: onboarding leaves its creation to the first merge, so
+   * this writes NEW_TRACKER_CONTENT (URL column included). Returns the new
    * content (written unless --dry-run), or null when nothing is pending.
    */
   function createMissingTracker() {
@@ -1623,13 +1623,7 @@ export async function mergeTracker(options = {}) {
       console.log('No applications.md found and no pending additions. Nothing to merge.');
       return null;
     }
-    const content = [
-      '# Applications Tracker',
-      '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
-      '',
-    ].join('\n');
+    const content = NEW_TRACKER_CONTENT;
     if (DRY_RUN) {
       console.log(`🔎 Dry-run: no tracker yet; would create ${APPS_FILE} for ${pending} pending addition(s).`);
       return content;

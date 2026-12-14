@@ -21,6 +21,7 @@ import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/payloci
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
 import { extractClient as extractTrakstarClient } from './providers/trakstar.mjs';
+import { resolveWidgetUrl as resolveSoftgardenWidgetUrl } from './providers/softgarden.mjs';
 import { resolveConfig as resolveSfClassicConfig } from './providers/successfactors-classic.mjs';
 import { resolveWorkspaceRoot } from './tracker-utils.mjs';
 
@@ -141,6 +142,11 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     const detected = (vendor === 'deel' ? deel : kula).detect({ careers_url: u.href });
     if (!detected) return null;
     return vendor === 'deel' ? detected.url : detected.url.replace(/\/feed$/, '');
+  } else if (vendor === 'softgarden') {
+    // A posting ({tenant}.softgarden.io/job/<id>/<slug>) belongs to the
+    // tenant's jobs widget, which lists every posting: the provider reads any
+    // softgarden URL as that widget, so the seed is the widget URL itself.
+    return resolveSoftgardenWidgetUrl({ careers_url: u.href });
   } else if (vendor === 'darwinbox') {
     // Every posting (…/ms/candidatev2/<companyId>/careers/jobDetails/<id>)
     // belongs to the company's allJobs board, the URL the provider reads.

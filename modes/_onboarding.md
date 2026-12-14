@@ -9,8 +9,10 @@ node doctor.mjs --json --init-templates
 ```
 
 This copies `modes/_profile.md`, `modes/_custom.md`, `modes/_brief.md`, and
-`voice-dna.md` from their corresponding `.template.md` files when absent;
-existing files are preserved. `autoCopied` lists files created on this run.
+`voice-dna.md` from their corresponding `.template.md` files when absent, and
+creates an empty tracker (`data/applications.md`, or the `CAREER_OPS_TRACKER`
+path) when there is none; existing files are preserved. `autoCopied` lists
+files created on this run.
 Use the returned `missing` and `unpersonalized` fields to guide the user step by step.
 
 **Speak to the user, not about the files.** Before Step 1, tell them in one short message what is about to happen, in plain words, for example:
@@ -109,13 +111,7 @@ max_posting_age_days: 45
 ```
 
 #### Step 4: Tracker
-If `data/applications.md` doesn't exist, create it:
-```markdown
-# Applications Tracker
-
-| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
-|---|------|---------|------|-------|--------|-----|--------|-------|
-```
+Do not write the tracker by hand. `node doctor.mjs --json --init-templates` created it at the start when it was missing, with the header `merge-tracker.mjs` and `import-tracker.mjs` also write, `URL` column included: posting-URL dedup matches on that column first (`modes/_tracker-tsv.md`). If the user already has a tracker whose header has no `URL` column, offer `node merge-tracker.mjs --backfill-urls --dry-run`, then the same command without `--dry-run` once they agree.
 
 #### Step 5: Get to know the user (important for quality)
 
@@ -129,11 +125,32 @@ After the basics, proactively ask for more context:
 >
 > The more context you give me, the better I filter. Think of it as onboarding a recruiter — the first week I need to learn about you, then I become invaluable."
 
-Store insights in `config/profile.yml` (narrative), `modes/_profile.md`, or `article-digest.md` (proof points) — never in `modes/_shared.md`.
+Store insights in `config/profile.yml` (narrative) or `article-digest.md` (proof points); Step 6 writes the ones that belong in `modes/_profile.md`. Never write them to `modes/_shared.md`.
 
 **Learn through `retro`.** When the user corrects you ("this score is too high", "stop writing my summary in third person"), propose the rule through the `retro` mode, which writes only what the user accepts. A missed fact ("you missed my experience in X") goes through `add` or `expand`, which confirm before writing `cv.md` or `article-digest.md`. Personalization stays out of system-layer files.
 
-#### Step 6: Ready
+#### Step 6: Your profile (`modes/_profile.md`)
+If doctor lists `modes/_profile.md` in `unpersonalized`, the sections its `reason` names still hold the template author's archetypes and targeting, or are missing, and every evaluation scores against them. Rewrite those sections and only those: the others are the user's own text, so leave them byte for byte. The `reason` names sections by the ids in the table below. When it says the file is empty, write every section; when it names unfilled placeholders instead, fill those placeholders and change nothing else.
+
+Write from `cv.md`, `config/profile.yml` and `portals.yml`, plus whatever the user said in this session. Read both YAML files first: when a file already existed, its step was skipped and the answers are there, not in the chat. `target_roles` has the roles and archetypes, `compensation` the range and currency, `location` the country and timezone, and `portals.yml` → `location_filter` the places they ruled in.
+
+| Id | Section | Write it from |
+|---|---|---|
+| `targetRoles` | `## Your Target Roles` | `target_roles` in `config/profile.yml`, read against `cv.md`: one row per archetype, its name in bold in the first column. `modes/_shared.md` and the dashboard read the archetypes from the first column of this table, so keep it a table. |
+| `adaptiveFraming` | `## Your Adaptive Framing` | For each archetype, what in `cv.md` to lead with and the file that backs it. |
+| `naturalLevel` | `## Your Natural Level & Company-Stage Calibration` | `candidate.years_of_experience` and the level of their recent roles in `cv.md`. |
+| `exitNarrative` | `## Your Exit Narrative` | Why they are moving, in their words. |
+| `crossCuttingAdvantage` | `## Your Cross-cutting Advantage` | The superpower from Step 5, or the thread that runs through `cv.md`. |
+| `portfolio` | `## Your Portfolio / Demo` | Projects, demos or articles they named or `cv.md` lists. |
+| `compTargets` | `## Your Comp Targets` | `compensation`: the target range, currency and minimum. |
+| `negotiationScripts` | `## Your Negotiation Scripts` | The template's scripts with their range and currency in place of the placeholders. |
+| `locationPolicy` | `## Your Location Policy` | `location` and the places `portals.yml` rules in or out. |
+
+Write only what these files or the user back (AGENTS.md → "Source-of-Truth Boundary"). When nothing backs a section, say so in it, for example "No public portfolio yet.", rather than keeping the template's text or inventing one. Leave the `## Gambit Playbook` placeholders for the `gambit` mode. Show the user any new `## Your Target Roles` table before you write the file, then rerun `node doctor.mjs --json` and check that `modes/_profile.md` is gone from `unpersonalized`.
+
+**After a profile redo.** When the user redid `config/profile.yml` (see **Redoing setup**) and its target roles changed, doctor no longer lists `modes/_profile.md`, yet `## Your Target Roles` still holds the old roles. Build the table from the new `target_roles`, show it to the user next to the current one, and replace that section only after they confirm. Offer the same for `## Your Comp Targets` and `## Your Location Policy` when their answers changed. Leave every other section as it is.
+
+#### Step 7: Ready
 Once all files exist, record the agent CLI you are running in, so `doctor.mjs`, `rank-pipeline.mjs` and the web UI use it instead of guessing:
 
 ```bash

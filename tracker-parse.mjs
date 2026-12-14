@@ -22,6 +22,22 @@ export const LEGACY_COLMAP = {
 };
 
 /**
+ * The content of a tracker created from nothing, the one skeleton every
+ * creator writes (doctor --init-templates, merge-tracker.mjs,
+ * import-tracker.mjs, and the web's application-kit route by copy). It carries
+ * the URL column so posting-URL dedup works from the first merge; a tracker
+ * created without it fell back to fuzzy company+role matching until someone
+ * ran `merge-tracker.mjs --backfill-urls`.
+ */
+export const NEW_TRACKER_CONTENT = [
+  '# Applications Tracker',
+  '',
+  '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+  '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
+  '',
+].join('\n');
+
+/**
  * Header text (lowercased) → canonical field name. Includes ES aliases.
  * Loaded from tracker-aliases.json — the ONE shared alias table, which the web
  * read path (web/src/lib/tracker-table.mjs) also loads at runtime, so the two

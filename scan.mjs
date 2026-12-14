@@ -1312,6 +1312,18 @@ export function buildContentFilterOrExit(contentFilter) {
 //   'reject' — a title rejection, as without the key.
 // `titleFilter` defaults to buildTitleFilter(titleFilterConfig); a caller with
 // its own compiled filter (per-company overrides, declared fields) passes it.
+// #7244. The title_filter config an entry's own block resolves to. The block
+// replaces the global filter for that entry; an entry without usable positive
+// keywords keeps the global positives, with or without its own negatives.
+export function entryTitleFilterConfig(entryFilter, globalTitleFilter) {
+  const hasEntryPositives = Array.isArray(entryFilter.positive)
+    && entryFilter.positive.some(k => typeof k === 'string' && k.trim().length > 0);
+  if (!hasEntryPositives && globalTitleFilter?.positive) {
+    return { ...entryFilter, positive: globalTitleFilter.positive };
+  }
+  return entryFilter;
+}
+
 export function buildTitleGate(titleFilterConfig, contentFilter, titleFilter = buildTitleFilter(titleFilterConfig)) {
   const rescue = contentFilter?.rescueTitleMisses === true;
   const notVetoed = rescue ? buildTitleFilter({ negative: titleFilterConfig?.negative }) : null;
@@ -3863,6 +3875,12 @@ export function sanitizeMarkdownField(value) {
     .replace(/\|/g, '/');
 }
 
+// The inverse of the escapes above, for a reader that matches a stored cell
+// against the text the scanner saw. The `|` → `/` swap cannot be undone.
+export function unescapeMarkdownField(value) {
+  return String(value ?? '').replace(/\\([\\[\]])/g, '$1');
+}
+
 function sanitizePipelineUrl(value) {
   // Percent-encode the three characters that can break the row's markdown cell:
   // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
@@ -5558,14 +5576,7 @@ async function main() {
     const cached = entryTitleGates.get(entryFilter);
     if (cached) return cached;
 
-    let raw = entryFilter;
-    // An entry without usable positive keywords keeps the global positives with or without negatives (#7244)
-    const hasEntryPositives = Array.isArray(raw.positive)
-      && raw.positive.some(k => typeof k === 'string' && k.trim().length > 0);
-    if (!hasEntryPositives && config.title_filter?.positive) {
-      raw = { ...raw, positive: config.title_filter.positive };
-    }
-
+    const raw = entryTitleFilterConfig(entryFilter, config.title_filter);
     const tf = buildTitleFilter(raw);
     const tg = buildTitleGate(raw, contentFilter, tf);
     const compiled = { titleFilter: tf, titleGate: tg, rawFilter: raw };

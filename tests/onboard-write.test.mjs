@@ -393,10 +393,10 @@ test('the onboarding steps call the writer and build the finish from doctor', ()
   assert.match(steps23, /do not edit `portals\.yml`[^.]*afterward/i);
   assert.match(steps23, /rerun with `--force --only/);
   assert.match(first.split('#### Step 2')[1].split('#### Step 3')[0], /salary target range and its currency/i);
-  const step6 = first.split('#### Step 6')[1];
-  assert.match(step6, /node doctor\.mjs/);
-  assert.match(step6, /only[^.]*fail/i);
-  assert.match(step6, /playwright install chromium/);
+  const ready = first.split('#### Step 7: Ready')[1];
+  assert.match(ready, /node doctor\.mjs/);
+  assert.match(ready, /only[^.]*fail/i);
+  assert.match(ready, /playwright install chromium/);
 });
 
 test('the Step 3 yaml example is what the writer writes for a US-only answer', () => {
