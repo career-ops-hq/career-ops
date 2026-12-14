@@ -3,7 +3,7 @@
 // never invents roles, metrics, contact details, or sections.
 
 const TITLE_REGEX =
-  /(?:Senior|Staff|Lead|Principal|Junior)?\s*(?:AI|ML|Machine Learning|Software|Platform|Data|Full Stack|Frontend|Backend|Systems|DevOps|Solutions)\s*(?:Engineer|Architect|Lead|Developer|Scientist|Manager)/gi;
+  /(?:(?:Senior|Staff|Lead|Principal|Junior)[ \t]{1,3})?(?:AI|ML|Machine Learning|Software|Platform|Data|Full Stack|Frontend|Backend|Systems|DevOps|Solutions)[ \t]{1,3}(?:Engineer|Architect|Lead|Developer|Scientist|Manager)/gi;
 
 const COMMON_SKILLS = [
   "Python", "TypeScript", "JavaScript", "Go", "Rust", "C++", "Java", "SQL",
@@ -13,7 +13,7 @@ const COMMON_SKILLS = [
 ];
 
 const COMMON_HEADING_PATTERN =
-  /^(professional\s+summary|summary|profile|about\s+me|work\s+experience|professional\s+experience|experience|employment(\s+history)?|skills(\s+(&|and)\s+technologies)?|technical\s+skills|core\s+stack|education|projects|selected\s+projects|certifications?|awards?|publications?|languages?|volunteer(ing)?|open\s+source|patents?|interests?|references?)$/i;
+  /^(professional\s+summary|career\s+summary|executive\s+summary|summary(\s+of\s+qualifications)?|profile|technical\s+profile|about\s+me|objective|work\s+experience|professional\s+experience|experience|employment(\s+history)?|skills(\s+(&|and)\s+technologies)?|technical\s+skills|core\s+stack|(?:core|key)\s+(?:skills|competencies)|competencies|areas\s+of\s+expertise|education|projects|selected\s+projects|certifications?|qualifications?|highlights|achievements?|awards?|publications?|languages?|volunteer(ing)?|open\s+source|patents?|interests?|references?)$/i;
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -39,7 +39,7 @@ function categorizeSection(title) {
   if (/summary|profile|about/i.test(t)) return "summary";
   if (/experience|employment|work history/i.test(t)) return "experience";
   if (/education|academic/i.test(t)) return "education";
-  if (/skills|technologies|stack|competencies/i.test(t)) return "skills";
+  if (/skills|technologies|stack|competencies|expertise/i.test(t)) return "skills";
   return "other";
 }
 
@@ -101,16 +101,16 @@ export function parseCvTextToMarkdown(rawText) {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  const emailMatch = rawText.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/);
+  const emailMatch = rawText.match(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}\b/);
   const phoneMatch = rawText.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/);
-  const linkedinMatch = rawText.match(/linkedin\.com\/in\/([a-zA-Z0-9_-]+)/i);
-  const githubMatch = rawText.match(/github\.com\/([a-zA-Z0-9_-]+)/i);
+  const linkedinMatch = rawText.match(/linkedin\.com\/in\/([a-zA-Z0-9_-]{1,100})/i);
+  const githubMatch = rawText.match(/github\.com\/([a-zA-Z0-9_-]{1,64})/i);
   const textWithoutKnownLinks = rawText
     .replace(emailMatch ? emailMatch[0] : "", "")
     .replace(/linkedin\.com\/[^\s|]+/gi, "")
     .replace(/github\.com\/[^\s|]+/gi, "");
   const portfolioMatch = textWithoutKnownLinks.match(
-    /(?:https?:\/\/)?(?<!@)\b([a-zA-Z0-9-]+\.(?:dev|io|me|ai|tech))\b|(?:https?:\/\/)([a-zA-Z0-9-]+\.[a-zA-Z]{2,})/i,
+    /(?<![a-zA-Z0-9-@])(?:https?:\/\/)?([a-zA-Z0-9-]{1,63}\.(?:dev|io|me|ai|tech))\b|(?:https?:\/\/)([a-zA-Z0-9-]{1,63}(?:\.[a-zA-Z0-9-]{1,63}){0,4}\.[a-zA-Z]{2,24})/i,
   );
 
   const stopsHeaderScan = (line) => {

@@ -144,3 +144,20 @@ test("parseCvTextToMarkdown matches C++ and literal Node.js cleanly while avoidi
   assert.ok(emphasized.skills.includes("Python"));
   assert.equal(emphasized.candidate.location, undefined);
 });
+
+test("parseCvTextToMarkdown skips uppercase headings like CORE COMPETENCIES and stays linear on pathological input", () => {
+  const coreComp = parseCvTextToMarkdown("CORE COMPETENCIES\nPython, SQL");
+  assert.equal(coreComp.candidate.fullName, undefined);
+  assert.ok(coreComp.markdown.startsWith("# CV\n"));
+  assert.match(coreComp.markdown, /## Skills/);
+  assert.match(coreComp.markdown, /Python, SQL/);
+
+  const t0 = performance.now();
+  const spaces = parseCvTextToMarkdown("Jane Doe\n" + " ".repeat(64_000) + "\nend");
+  const hyphens = parseCvTextToMarkdown("Jane Doe\n" + "a-".repeat(32_000));
+  const dt = performance.now() - t0;
+  assert.equal(spaces.candidate.fullName, "Jane Doe");
+  assert.equal(hyphens.candidate.email, undefined);
+  assert.equal(hyphens.candidate.portfolio, undefined);
+  assert.ok(dt < 300, `expected linear regex scans, took ${dt}ms`);
+});
