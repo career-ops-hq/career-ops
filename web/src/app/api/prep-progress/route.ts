@@ -43,13 +43,11 @@ export async function GET() {
 // The existing state's size, measured the same way as the new one (compact
 // JSON of the normalized state), so the file's pretty-printing never adds
 // allowance from one save to the next.
+// A missing file weighs 0. A damaged one throws: PUT then answers like GET and
+// writes nothing, so a save can't replace progress the user may still recover.
 const savedBytes = (p: string) => {
-  try {
-    if (!fs.existsSync(p)) return 0;
-    return progressBytes(normalizeProgress(readJsonFile(p, { ticks: {}, tasks: {} })));
-  } catch {
-    return 0;
-  }
+  if (!fs.existsSync(p)) return 0;
+  return progressBytes(normalizeProgress(readJsonFile(p, { ticks: {}, tasks: {} })));
 };
 
 // 8 for the usual limit, one decimal for a larger grandfathered one.
@@ -59,12 +57,26 @@ const mib = (bytes: number) => {
 };
 
 export async function PUT(req: Request) {
-  const limit = progressStateLimit(savedBytes(file()));
+  let existing: number;
+  try {
+    existing = savedBytes(file());
+  } catch {
+    return Response.json(
+      { error: "data/prep-progress.json could not be read. Fix or delete it, then reload." },
+      { status: 500 },
+    );
+  }
+  const limit = progressStateLimit(existing);
   const tooLarge = () => Response.json(
     { error: `Your prep progress is over ${mib(limit)} MiB. Remove some tasks, then try again.` },
     { status: 413 },
   );
-  const bytes = await readBytesUpTo(req, limit + PROGRESS_EDIT_BYTES);
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await readBytesUpTo(req, limit + PROGRESS_EDIT_BYTES);
+  } catch {
+    return Response.json({ error: "Expected a JSON object." }, { status: 400 }); // the upload broke off
+  }
   if (bytes === null) return tooLarge();
   let body: unknown = null;
   try {

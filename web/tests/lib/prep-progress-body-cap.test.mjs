@@ -149,3 +149,21 @@ test("a body over the cap is refused with 413 and a size message, without writin
   assert.match((await res.json()).error, /over 8 MiB/);
   assert.equal(fs.existsSync(path.join(root, "data", "prep-progress.json")), false);
 });
+
+test("a damaged saved file is refused like GET does, and left alone", async t => {
+  const root = useRoot(t);
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  const file = path.join(root, "data", "prep-progress.json");
+  fs.writeFileSync(file, "{ damaged");
+  const res = await put(fullLists(30));
+  assert.equal(res.status, 500);
+  assert.match((await res.json()).error, /could not be read/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{ damaged");
+});
+
+test("a body that breaks off while it is read is a 400, not a thrown error", async t => {
+  useRoot(t);
+  const body = new ReadableStream({ pull(c) { c.error(new Error("connection reset")); } });
+  const res = await PUT(new Request("http://fixture.invalid/api/prep-progress", { method: "PUT", body, duplex: "half" }));
+  assert.equal(res.status, 400);
+});
