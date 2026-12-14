@@ -163,8 +163,10 @@ const SCHEMA_FIELDS = {
 // the columns it never captured. 3: status_events are rebuilt from the
 // ledger and carry a `source` (#5555). 4: the comp_*, salary_* and pay_* columns
 // are filled from each report; an index a release without them re-synced is
-// stamped 3 with the columns present but empty.
-const SCHEMA_VERSION = '4';
+// stamped 3 with the columns present but empty. 5: each row records its own #
+// cell in `num_cell`, which tells a duplicate row from the one whose id it
+// takes over (#9101).
+const SCHEMA_VERSION = '5';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -251,7 +253,10 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
         -- Cells of columns the schema has no field for, keyed by their index in
         -- the source row's split by pipe. JSON object, '{}' when the layout is
         -- the canonical nine columns.
-        extras  TEXT NOT NULL DEFAULT '{}'
+        extras  TEXT NOT NULL DEFAULT '{}',
+        -- The row's # cell as written, which is not its id when the number is a
+        -- duplicate or malformed. NULL on a row indexed before the column existed.
+        num_cell TEXT
       );
       CREATE TABLE IF NOT EXISTS status_events (
         id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -281,6 +286,7 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
     if (!columns.includes('extras')) {
       db.exec("ALTER TABLE applications ADD COLUMN extras TEXT NOT NULL DEFAULT '{}'");
     }
+    if (!columns.includes('num_cell')) db.exec('ALTER TABLE applications ADD COLUMN num_cell TEXT');
     // Before #5555 every event was an observation: the first one per row the
     // status the first sync saw, each later one a change a sync saw. Labelled
     // that way, the next sync replaces the ones the ledger explains and keeps
@@ -741,7 +747,7 @@ function parseTracker(states, ctx) {
     if (!DATE_RE.test(date)) diag.badDate++; // kept as-is — flagged, not destroyed
 
     apps.push({
-      id, pos: apps.length, date, company, role, score: score || '—', status,
+      id, pos: apps.length, numCell: idRaw, date, company, role, score: score || '—', status,
       pdf: pdf || '❌', report: report || '—', notes, extras: JSON.stringify(extras),
       // Ledger rows name a row by the number in its # cell. A number the index
       // assigned is not that, so such a row never claims ledger history.
@@ -848,6 +854,90 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
 
 // ── Sync (markdown → derived index) ─────────────────────────────────
 
+/**
+ * Pairs each row of this sync with the row it was in the previous one, so the
+ * events only a sync observed follow the application rather than its id
+ * (#9101). A duplicate or malformed # gets an id past the highest number in the
+ * file, and that id changes whenever the highest number does.
+ *
+ * 1. Same number, date, company and role: the same row. The number is the
+ *    parsed one, so `export --out` rewriting `01` as `1` keeps the match; a
+ *    malformed # cell compares as written. The date keeps `01` and a later
+ *    `1` for one company and role apart, whichever of them a deletion or an
+ *    export changes. Rows that share all four pair in file order.
+ * 2. Then number, company and role, where exactly one unpaired row on each
+ *    side carries them: a corrected date keeps its history, and rows the date
+ *    was needed to tell apart stay apart.
+ * 3. Otherwise a row whose number no other row carries pairs with the previous
+ *    row of that id, if no other row carried that number there either (the
+ *    ledger names a row by its number, so a corrected company or role keeps its
+ *    history), or if that row had the same company and role (`export --out`
+ *    writes the id the index assigned into a duplicate's # cell). A previous
+ *    row indexed before `num_cell` existed has no # cell on record and pairs by
+ *    id, as every sync did before #9101.
+ *
+ * A previous row left unpaired has gone from the tracker or can no longer be
+ * told apart from another, and its events are dropped rather than given to a
+ * different application.
+ *
+ * @param {{id: number, num_cell: string|null, date: string, company: string, role: string}[]} previous
+ *   The indexed rows before this sync, in file order.
+ * @param {{id: number, numCell: string, date: string, company: string, role: string}[]} apps
+ *   This sync's rows, in file order.
+ * @returns {Map<number, number>} This sync's id → the previous id of that row.
+ */
+function pairPreviousRows(previous, apps) {
+  const identity = (numCell, ...fields) => JSON.stringify([parseApplicationId(numCell) ?? numCell, ...fields]);
+  const groupBy = (rows, keyOf) => {
+    const groups = new Map();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return groups;
+  };
+  const previousOf = new Map();
+  const paired = new Set();
+  const pair = (a, p) => {
+    previousOf.set(a.id, p.id);
+    paired.add(p.id);
+  };
+
+  const byIdentity = groupBy(previous.filter(p => p.num_cell !== null), p => identity(p.num_cell, p.date, p.company, p.role));
+  for (const a of apps) {
+    const p = byIdentity.get(identity(a.numCell, a.date, a.company, a.role))?.shift();
+    if (p) pair(a, p);
+  }
+
+  const withoutDate = (numCell, row) => identity(numCell, row.company, row.role);
+  const previousLeft = groupBy(previous.filter(p => p.num_cell !== null && !paired.has(p.id)), p => withoutDate(p.num_cell, p));
+  for (const [key, appsLeft] of groupBy(apps.filter(a => !previousOf.has(a.id)), a => withoutDate(a.numCell, a))) {
+    const candidates = previousLeft.get(key) ?? [];
+    if (appsLeft.length === 1 && candidates.length === 1) pair(appsLeft[0], candidates[0]);
+  }
+
+  const countNumbers = (cells) => {
+    const counts = new Map();
+    for (const n of cells.map(parseApplicationId)) if (n !== null) counts.set(n, (counts.get(n) ?? 0) + 1);
+    return counts;
+  };
+  const previousCounts = countNumbers(previous.map(p => p.num_cell));
+  const counts = countNumbers(apps.map(a => a.numCell));
+  const ownsUniqueNumber = (numCell, id, numberCounts) => parseApplicationId(numCell) === id && numberCounts.get(id) === 1;
+  const previousById = new Map(previous.map(p => [p.id, p]));
+  for (const a of apps) {
+    if (previousOf.has(a.id)) continue;
+    const p = previousById.get(a.id);
+    if (!p || paired.has(p.id)) continue;
+    const sameRow = p.num_cell === null
+      || (ownsUniqueNumber(a.numCell, a.id, counts)
+        && (ownsUniqueNumber(p.num_cell, p.id, previousCounts) || (p.company === a.company && p.role === a.role)));
+    if (sameRow) pair(a, p);
+  }
+  return previousOf;
+}
+
 function reportDiagnostics(diag, ctx) {
   const total = Object.values(diag).reduce((a, b) => a + b, 0);
   if (total === 0) {
@@ -879,39 +969,50 @@ function syncIndex(db, states, ctx) {
   }
   // LOCAL calendar day (#3070). This dates a status change no ledger row
   // explains, and such an event is the one part of the index a resync does NOT
-  // rebuild — it persists across syncs, keyed by id, so a wrong day is written
-  // once and then sticks.
+  // rebuild — it persists across syncs, carried from row to row by
+  // pairPreviousRows(), so a wrong day is written once and then sticks.
   const today = localToday();
 
   // Taken before any report is read, so a report edited mid-sync reads as changed next time.
   const payProfile = readProfileTarget();
   const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath, payProfile);
 
-  db.exec('BEGIN');
+  // IMMEDIATE: the rebuild reads the previous rows and events before its first
+  // write, and a read transaction that later upgrades to write fails at once
+  // with SQLITE_BUSY when another sync wrote in between. Taking the write lock
+  // first makes an overlapping sync wait out busy_timeout instead.
+  db.exec('BEGIN IMMEDIATE');
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
   try {
+    // The observations only a sync made, read before the rebuild and handed to
+    // the row they belong to (see pairPreviousRows). Rows that left the
+    // markdown lose their events (the index never outlives its source).
+    const previous = db.prepare('SELECT id, num_cell, date, company, role FROM applications ORDER BY pos').all();
+    const observedByPrevious = new Map();
+    for (const { app_id, status, date, source } of db.prepare("SELECT app_id, status, date, source FROM status_events WHERE source <> 'ledger' ORDER BY id").all()) {
+      if (!observedByPrevious.has(app_id)) observedByPrevious.set(app_id, []);
+      observedByPrevious.get(app_id).push({ status, date, source });
+    }
+    const previousOf = pairPreviousRows(previous, apps);
+    db.exec('DELETE FROM status_events');
     db.exec('DELETE FROM applications');
+
     const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
-    const insertApp = db.prepare(`INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(11 + payCols.length).fill('?').join(', ')})`);
+    const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(12 + payCols.length).fill('?').join(', ')})`);
     const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
-    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
+    for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
 
     // Status history, rebuilt per row from the ledger plus the observations
-    // only a sync made (see buildStatusHistory). Rows that left the markdown
-    // lose their events (the index never outlives its source).
-    db.exec('DELETE FROM status_events WHERE app_id NOT IN (SELECT id FROM applications)');
-    const observedEvents = db.prepare("SELECT status, date, source FROM status_events WHERE app_id = ? AND source <> 'ledger' ORDER BY id");
-    const clearEvents = db.prepare('DELETE FROM status_events WHERE app_id = ?');
+    // only a sync made (see buildStatusHistory).
     const insertEvent = db.prepare('INSERT INTO status_events (app_id, status, date, source) VALUES (?, ?, ?, ?)');
     for (const a of apps) {
       const events = buildStatusHistory(
         a,
         a.ledgerKey ? observationsByNum.get(a.id) ?? [] : [],
         a.ledgerKey ? timelines.get(a.id) ?? [] : [],
-        observedEvents.all(a.id),
+        observedByPrevious.get(previousOf.get(a.id)) ?? [],
         today,
       );
-      clearEvents.run(a.id);
       for (const e of events) insertEvent.run(a.id, e.status, e.date, e.source);
     }
 
