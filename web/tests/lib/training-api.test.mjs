@@ -66,6 +66,20 @@ test("training GET/POST delegates writes to assessment-log.mjs add and preserves
     );
     assert.equal(badPct.status, 400);
 
+    const badFlagToken = await postTraining(
+      new Request("http://fixture.invalid/api/training", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          company: "Northwind Robotics",
+          platform: "CodeSignal",
+          subject: "Backend",
+          notes: "-h",
+        }),
+      }),
+    );
+    assert.equal(badFlagToken.status, 400);
+
     const ok = await postTraining(
       new Request("http://fixture.invalid/api/training", {
         method: "POST",

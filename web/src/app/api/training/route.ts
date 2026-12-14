@@ -76,8 +76,8 @@ export async function POST(req: Request) {
     ["Report #", report],
     ["Notes", staleNote],
   ] as const) {
-    if (value.startsWith("--")) {
-      return Response.json({ error: `${label} cannot begin with "--"` }, { status: 400 });
+    if (value === "-h" || value.startsWith("--")) {
+      return Response.json({ error: `${label} cannot be "-h" or begin with "--"` }, { status: 400 });
     }
   }
 
