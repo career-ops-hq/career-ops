@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startEvaluation } from '../capture-server.mjs';
 
-const URL = 'https://acme.test/jobs/42';
+const JOB_URL = 'https://acme.test/jobs/42';
 
 function launch(cli) {
   const dataRoot = mkdtempSync(path.join(tmpdir(), 'capture-headless-'));
@@ -23,7 +23,7 @@ function launch(cli) {
     return { on() { return this; }, unref() {} };
   };
   try {
-    const result = startEvaluation({ url: URL, dataRoot, cli, platform: 'linux', spawnFn });
+    const result = startEvaluation({ url: JOB_URL, dataRoot, cli, platform: 'linux', spawnFn });
     return { result, calls };
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
@@ -31,6 +31,8 @@ function launch(cli) {
 }
 
 const promptFor = (args) => args[args.length - 1];
+// The URL must reach the CLI as one whole token of the prompt.
+const carriesUrl = (prompt) => prompt.split(/\s+/).some((token) => token === JOB_URL);
 
 test('codex is launched as `codex exec <prompt>`', () => {
   const { result, calls } = launch('codex');
@@ -38,7 +40,7 @@ test('codex is launched as `codex exec <prompt>`', () => {
   assert.equal(calls.length, 1);
   assert.equal(calls[0].bin, 'codex');
   assert.deepEqual(calls[0].args, ['exec', promptFor(calls[0].args)]);
-  assert.ok(promptFor(calls[0].args).includes(URL));
+  assert.ok(carriesUrl(promptFor(calls[0].args)));
   assert.equal(result.command, 'codex exec');
 });
 
@@ -48,7 +50,7 @@ test('Antigravity is launched as `agy -p <prompt>`, its installed binary', () =>
   assert.equal(calls.length, 1);
   assert.equal(calls[0].bin, 'agy');
   assert.deepEqual(calls[0].args, ['-p', promptFor(calls[0].args)]);
-  assert.ok(promptFor(calls[0].args).includes(URL));
+  assert.ok(carriesUrl(promptFor(calls[0].args)));
 });
 
 test('claude and opencode keep their commands', () => {
