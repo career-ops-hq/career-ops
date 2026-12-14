@@ -164,11 +164,20 @@ test('every other known CLI is refused before anything is spawned', async () => 
 
 test('the command line carries only a pointer; the task file carries the guarded posting and is removed', async () => {
   const root = scratch();
-  const { calls } = await evaluate(root, { stdout: envelope(REPORT), platform: 'win32' });
+  // An empty PATH keeps resolveCliLaunch from finding an installed npm shim,
+  // which would put its script ahead of -p.
+  const savedPath = process.env.PATH;
+  process.env.PATH = '';
+  let calls;
+  try {
+    ({ calls } = await evaluate(root, { stdout: envelope(REPORT), platform: 'win32' }));
+  } finally {
+    process.env.PATH = savedPath;
+  }
   const { args, options, task } = calls[0];
   assert.equal(options.shell, undefined, 'no shell on any platform');
   // One argument that names the task file and nothing else: no URL.
-  assert.match(args[1], /^Read the file data\/capture-eval-tasks\/\d+-[0-9a-f]{8}\.md completely, then do exactly what it says\. It is your whole task\.$/);
+  assert.match(args[args.indexOf('-p') + 1], /^Read the file data\/capture-eval-tasks\/\d+-[0-9a-f]{8}\.md completely, then do exactly what it says\. It is your whole task\.$/);
   assert.match(task, /<<report-md>>/);
   assert.match(task, /\[UNTRUSTED INPUT START\]/);
   assert.match(task, /POSTING INTEGRITY/);
@@ -187,7 +196,7 @@ test("a worker's report becomes a report file and a headed tracker addition", as
   const report = readFileSync(path.join(root, 'reports', outcome.reportFile), 'utf-8');
   assert.match(report, /^\*\*URL:\*\* https:\/\/jobs\.acme\.test\/postings\/42$/m);
   assert.match(report, /^\*\*Legitimacy:\*\* High Confidence$/m);
-  assert.ok(report.includes(`${JD_ARCHIVE_HEADING}\n\n${JD}\n`), 'the captured text is archived verbatim');
+  assert.ok(report.includes(`${JD_ARCHIVE_HEADING}\n\n${JD}\n`), 'the guarded text is archived');
   assert.ok(!report.includes('model paraphrase'), "the worker's own archive is replaced");
   assert.ok(!report.includes('(model-written)'), "the guard's integrity line replaces the worker's");
 
@@ -210,13 +219,24 @@ test('the saved addition merges into the tracker', async () => {
   assert.match(tracker, /\| 1 \| 2026-12-14 \| Acme \| Staff Platform Engineer \|/);
 });
 
-test('a URL-only capture starts no evaluation', async () => {
+for (const [name, jdText] of [['a URL-only capture', ''], ['a capture of invisible characters only', '\u200B\u200B\u2060']]) {
+  test(`${name} starts no evaluation`, async () => {
+    const root = scratch();
+    const { started, calls } = await evaluate(root, { stdout: envelope(REPORT), jdText });
+    assert.equal(started.started, false);
+    assert.match(started.reason, /no posting text was captured/);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
+  });
+}
+
+test('the report archives the guarded text, not the raw capture', async () => {
   const root = scratch();
-  const { started, calls } = await evaluate(root, { stdout: envelope(REPORT), jdText: '' });
-  assert.equal(started.started, false);
-  assert.match(started.reason, /no posting text was captured/);
-  assert.equal(calls.length, 0);
-  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
+  const { outcome } = await evaluate(root, { stdout: envelope(REPORT), jdText: `Staff\u200B Platform Engineer at Acme.\n\n${JD}` });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  const report = readFileSync(path.join(root, 'reports', outcome.reportFile), 'utf-8');
+  assert.ok(!report.includes('\u200B'), 'the zero-width space the guard removed stays out of the archive');
+  assert.match(report, /^Staff Platform Engineer at Acme\.$/m);
 });
 
 // --- a malformed output writes nothing ------------------------------------------

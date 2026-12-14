@@ -223,7 +223,10 @@ export function startEvaluation({
     const fenced = Object.keys(CAPTURE_EVAL_CLIS).join(', ');
     return { started: false, reason: `evaluation CLI "${bin}" cannot be restricted to read-only, so capture evaluations do not run under it. Set CAREER_OPS_CLI to one of: ${fenced}.`, log: logPath };
   }
-  if (!jdText) {
+  // Judged by the guarded text: a capture of invisible characters alone is
+  // empty once the guard removes them (docs/POSTING_GUARD.md).
+  const guarded = guardPosting(jdText);
+  if (!guarded.clean.trim()) {
     return { started: false, reason: 'no posting text was captured, so there is nothing guarded to evaluate. Capture the page with its text.', log: logPath };
   }
   mkdirSync(path.dirname(logPath), { recursive: true });
@@ -238,7 +241,7 @@ export function startEvaluation({
   const taskRel = `${TASK_DIR.split(path.sep).join('/')}/${Date.now()}-${randomBytes(4).toString('hex')}.md`;
   const taskPath = path.join(dataRoot, taskRel);
   mkdirSync(path.dirname(taskPath), { recursive: true });
-  writeFileSync(taskPath, captureEvalTask({ url, jdText, today, codeRoot }));
+  writeFileSync(taskPath, captureEvalTask({ url, guarded, today, codeRoot }));
   const removeTask = () => rmSync(taskPath, { force: true });
 
   const prompt = `Read the file ${taskRel} completely, then do exactly what it says. It is your whole task.`;
