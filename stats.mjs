@@ -570,7 +570,8 @@ export function checkFollowupsSchema(followupsContent) {
  * @returns {object|null} null for empty/unknown-schema files.
  */
 export function computeRunStats(content) {
-  const lines = String(content ?? '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
+  // A BOM (Notepad, PowerShell Set-Content -Encoding UTF8) would otherwise glue itself to the first column name.
+  const lines = String(content ?? '').replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
   if (lines.length < 2) return null;
   const header = lines[0].split('\t');
   const idx = Object.fromEntries(header.map((h, i) => [h, i]));

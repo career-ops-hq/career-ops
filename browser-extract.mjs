@@ -117,7 +117,12 @@ export function resolveExtractorMode(profilePath = getProfilePath()) {
 // Collapse runs of whitespace and cap length so the JD text stays compact.
 export function compactText(s, cap = JD_TEXT_CAP) {
   const text = String(s ?? '').replace(/[ \t ]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  return text.length > cap ? `${text.slice(0, cap)}…` : text;
+  if (text.length <= cap) return text;
+  if (!(cap > 0)) return '';
+  let cut = cap;
+  const code = text.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return `${text.slice(0, cut)}…`;
 }
 
 /**
@@ -149,9 +154,16 @@ export function normalizeJd(raw, finalUrl, textCap = JD_TEXT_CAP) {
   const domText = compactText(String(raw?.text || ''), Infinity);
   const text = ldText.length > domText.length ? ldText : domText;
 
+  const domTitle = compactText(String(raw?.title || ''), Infinity);
+  // A title is plain text, not markup: decode entities (twice, as jdHtmlToText does,
+  // since JSON-LD is often escaped again) but never strip tags, so a literal
+  // "Engineer <C++>" keeps its angle brackets.
+  const ldTitle = typeof raw?.jsonLdTitle === 'string' ? decodeEntities(decodeEntities(raw.jsonLdTitle)) : '';
+  const resolvedTitle = domTitle || compactText(ldTitle.replace(/\s+/g, ' ').trim(), Infinity);
+
   return {
     url: finalUrl,
-    title: compactText(raw?.title || raw?.jsonLdTitle || '', 300),
+    title: compactText(resolvedTitle, 300),
     text: compactText(text, textCap),
     // For the liveness check in jdFailure() only. `text` has had nav/header/footer
     // stripped, and an expired-posting banner often sits in one of them. Never
@@ -359,7 +371,7 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
   if (!job) return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
-  const body = str(job.descriptionPlain);
+  const body = str(job.descriptionPlain) || jdHtmlToText(job.descriptionHtml);
   if (!body) return null;
 
   const meta = [];
@@ -524,9 +536,12 @@ async function fetchGreenhouseJd(apiUrl, postingUrl, textCap, timeoutMs) {
  *
  * `descriptionPlain` is already plain text but is only the first slice of the
  * JD. `lists` carries the labeled sections ("Requirements", "Nice to have")
- * as separate HTML blocks, and `additionalPlain` the trailing "Life at …" /
- * benefits / comp copy — both appended in the order the rendered page shows
- * them, or the JD loses its requirements and its comp entirely. The share is
+ * as separate HTML blocks, `salaryDescriptionPlain` the pay section, and
+ * `additionalPlain` the trailing "Life at …" / benefits / comp copy — all
+ * appended in the order the rendered page shows them, or the JD loses its
+ * requirements and its comp entirely. The pay section is free text: usually a
+ * pay range or a pay-transparency note, but some boards put the whole
+ * responsibilities and requirements block in it. The share is
  * not marginal: on a sampled gopuff posting `descriptionPlain` is 760 chars
  * against 938 in `additionalPlain`, and `additionalPlain` is never contained
  * in `descriptionPlain` (checked over 10 postings on two boards). Do NOT also
@@ -561,8 +576,9 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
     : '';
   // Lever can leave the plain-text fields empty while still serving the HTML.
   const intro = str(json.descriptionPlain) || jdHtmlToText(json.description);
+  const pay = str(json.salaryDescriptionPlain) || jdHtmlToText(json.salaryDescription);
   const closing = str(json.additionalPlain) || jdHtmlToText(json.additional);
-  const body = [intro, lists, closing].filter(Boolean).join('\n\n');
+  const body = [intro, lists, pay, closing].filter(Boolean).join('\n\n');
   if (!body) return null;
 
   const meta = [];
@@ -772,7 +788,12 @@ export function normalizeHireHiveJob(json, id, postingUrl, textCap = JD_TEXT_CAP
   const location = buildLocation(json);
   if (location) meta.push(`Location: ${location}`);
   if (str(json.type?.name)) meta.push(`Job type: ${str(json.type.name)}`);
-  const posted = str(json.published_date) || (Number.isFinite(json.publishedDate) ? new Date(json.publishedDate * 1000).toISOString() : '');
+  let posted = str(json.published_date);
+  if (!posted && Number.isFinite(json.publishedDate) && json.publishedDate > 0) {
+    const ms = json.publishedDate >= 1e12 ? json.publishedDate : json.publishedDate * 1000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) posted = d.toISOString();
+  }
   if (posted) meta.push(`Posted: ${posted.slice(0, 10)}`);
   return {
     url: postingUrl,
@@ -967,7 +988,7 @@ export function normalizeHibobJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(ad.employmentType)) meta.push(`Type: ${str(ad.employmentType)}`);
   const min = field('payTransparencyMinSalary');
   const max = field('payTransparencyMaxSalary');
-  const range = [min, max].filter((v) => typeof v === 'number' && v > 0).map((v) => v.toLocaleString('en-US')).join(' – ');
+  const range = [min, max].filter((v) => Number.isFinite(v) && v > 0).map((v) => v.toLocaleString('en-US')).join(' – ');
   if (range) meta.push(`Salary: ${[range, str(field('payTransparencySalaryCurrency')), str(field('payTransparencySalaryPayPeriod'))].filter(Boolean).join(' ')}`);
 
   return {
@@ -1353,6 +1374,7 @@ export function landedPageFailure(postingUrl, result, status = 0, documentUrl = 
  */
 export function normalizeListing(anchors, finalUrl, max = DEFAULT_LISTING_MAX) {
   const jobs = [];
+  if (!(max > 0)) return { url: finalUrl, jobs };
   const seen = new Set();
   for (const a of Array.isArray(anchors) ? anchors : []) {
     const label = String(a?.label ?? '').replace(/\s+/g, ' ').trim();
@@ -1430,7 +1452,9 @@ export function parseArgs(argv) {
   // capped at nothing is a meaningful request), the other two do not.
   const num = (flag, ok, fallback) => {
     if (!hasFlag(args, flag)) return fallback;
-    const n = Number(flagValue(args, flag));
+    const raw = flagValue(args, flag);
+    if (raw == null || typeof raw === 'boolean' || String(raw).trim() === '') return fallback;
+    const n = Number(raw);
     return Number.isInteger(n) && ok(n) ? n : fallback;
   };
 

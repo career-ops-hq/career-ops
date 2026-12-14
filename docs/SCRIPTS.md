@@ -18,7 +18,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run jd:similarity` | `jd-similarity.mjs` | Compare a new JD with a previous JD/CV and recommend reuse, edits, or regeneration |
 | `npm run img-to-pdf` | `img-to-pdf.mjs` | Convert a single screenshot/image into a single-page PDF |
 | `node build-cv-latex.mjs` | `build-cv-latex.mjs` | Build .tex from structured JSON payload |
-| `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency |
+| `npm run sync-check` | `cv-sync-check.mjs` | Validate CV/profile consistency. Use `npm run sync-check -- --review-brief-comp` to review an existing triage brief alongside the configured compensation policy. |
 | `npm run cv:verify-facts` | `verify-cv-facts.mjs` | Check a generated CV against `cv.md` and `article-digest.md` (read-only) |
 | `npm run cv:verify-ats` | `verify-ats.mjs` | Score a generated CV HTML for ATS parseability, 0–100 (read-only) |
 | `npm run cv:verify-all` | `verify-all.mjs` | Every pre-send check on one file: facts, ATS (HTML), voice, and with `--links` dead links and unpinned repos (read-only) |
@@ -36,8 +36,8 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run rollback` | `update-system.mjs rollback` | Rollback last update |
 | `npm run update:test` | `updater-migration-tests.mjs` | Developer check: source-level safety tests for the updater (not a job-search command) |
 | `node update-system.mjs status` | `update-system.mjs status` | Print installed version + short SHA |
-| `npm run liveness` | `check-liveness.mjs` | Test if job URLs are still active |
-| `node check-liveness.mjs --tracker [--status=Evaluated,Applied]` | `check-liveness.mjs` | Check the postings of open tracker rows (`Evaluated` and `Applied` by default). Each row's posting is its URL cell or its report's `**URL:**`. Rows with neither are listed by number |
+| `npm run liveness` | `check-liveness.mjs` | Test if job URLs are still active. A verdict says whether the posting is still listed, never whether an application to it is alive: the `Results:` line is followed by a scope line that says candidacy was not evaluated (#9028) |
+| `node check-liveness.mjs --tracker [--status=Evaluated,Applied]` | `check-liveness.mjs` | Check the postings of open tracker rows (`Evaluated` and `Applied` by default). Each row's posting is its URL cell or its report's `**URL:**`. Rows with neither are listed by number. Each verdict shows the row's status as `(tracker: Applied)`: the status copied from the tracker, not a verdict on that application |
 | `node check-liveness.mjs --tracker --discard-expired [--apply]` | `check-liveness.mjs` | Check the postings of Evaluated and Applied tracker rows, then move Evaluated rows whose posting is `expired` to Discarded with the note `posting closed YYYY-MM-DD`. Without `--apply` it is a dry run. Uncertain verdicts and Applied rows stay as they are |
 | `npm run extract` | `browser-extract.mjs` | Headless read-only page extractor (opt-in `scan.extractor: cli`) — compact JSON for scan/JD; a posting whose ATS is in `JD_TEXT_API_ATS` (`liveness-api.mjs`) is first read without a browser, falling back to the page when that read is inconclusive, and an empty jd extraction exits 1 with `code: empty_text` |
 | `node fetch-jd.mjs <url>` | `fetch-jd.mjs` | JD text on stdout, read without a browser (including canonical and short-link Workable postings with description, requirements and benefits), for a posting whose ATS is in `JD_TEXT_API_ATS` (`liveness-api.mjs`) — exit 1 with empty stdout for any other ATS and for an inconclusive read, so a caller falls back to its browser/WebFetch path |
@@ -940,7 +940,7 @@ node role-clarity.mjs --self-test
 
 ## closing-soon
 
-Surfaces tracker rows whose posting is about to close. Posting closing dates have no structured home, so people type them into Notes (`closes 2026-10-22`, `deadline Nov 4`); this script reads them and lists the rows closing within `--within N` days (default 7), soonest first. Dates are recognized only after a marker (`closes`, `closing date`, `closing`, `deadline`, `apply by`): ISO `2026-10-22`, `Mon D, YYYY`, `Mon D` (this year, or next year when it passed more than 60 days ago) and `MM/DD/YYYY` only when unambiguous. Anything else after a marker (`04/05/2026`, `4 Nov 2026`, `TBD`) is listed under `unparsed` instead of being guessed. Rows already past their date go in a separate `overdue` group (most recently overdue first). When a row's Notes carry no marker at all, the `jds/` capture resolved by report number (`jd-capture.mjs`; text captures only) is read instead. Several dates in one row surface the earliest. Rows are filtered by `--status` (default `Evaluated`; any canonical state from `templates/states.yml`, comma-separated).
+Surfaces tracker rows whose posting is about to close. Posting closing dates have no structured home, so people type them into Notes (`closes 2026-10-22`, `deadline Nov 4`); this script reads them and lists the rows closing within `--within N` days (default 7), soonest first. Dates are recognized only after a marker (`closes`, `closing date`, `closing`, `deadline`, `apply by`): ISO `2026-10-22`, `Mon D, YYYY`, `Mon D` (this year, or next year when it passed more than 60 days ago, or last year when that passed less: `Dec 30` read on Jan 10 is overdue) and `MM/DD/YYYY` only when unambiguous. Anything else after a marker (`04/05/2026`, `4 Nov 2026`, `TBD`) is listed under `unparsed` instead of being guessed. Rows already past their date go in a separate `overdue` group (most recently overdue first). When a row's Notes carry no marker at all, the `jds/` capture resolved by report number (`jd-capture.mjs`; text captures only) is read instead. Several dates in one row surface the earliest. Rows are filtered by `--status` (default `Evaluated`; any canonical state from `templates/states.yml`, comma-separated).
 
 Read-only and zero-LLM: the tracker is read once and parsed defensively through `tracker-parse.mjs`; nothing is written and no lock is taken, so a concurrent session rewriting the tracker cannot be disturbed. No tracker column or schema is involved.
 
@@ -1072,6 +1072,30 @@ Possible JSON responses:
 
 The `local` field in the JSON output stays a bare semver string (e.g., `"1.32.0"`). A separate `local_sha` field is provided alongside it when the install is a git checkout — containing the short commit SHA (e.g., `"ae919b6f"`). For tarball installs without git metadata, `local_sha` will be omitted. This lets a bug report identify the exact tree under test, not just the release name (two installs pulled days apart can share a version string while running different code — see #3203).
 
+**`web`: whether `web/` is behind.** `web/` is its own release component (tagged `web-vX.Y.Z`) and `update` never changes it (#3269), so an install keeps the `web/` it was cloned with. That includes `web/scripts/scheduled-jobs-runner.mjs`, which a scheduled-scan service runs. `up-to-date`, `dismissed` and `update-available` therefore also carry a `web` object. It compares the `version` in the installed `web/package.json` with the one the target ships: `web/package.json` at the release tag, or at `main` with `--channel main`. `status` still describes the core only.
+
+| `web.status` | Meaning |
+|---|---|
+| `absent` | No `web/` in this checkout. Nothing to compare, and nothing is fetched |
+| `current` | Same version as the target (`local`, `remote`, `ref`) |
+| `stale` | Older than the target. `check` also prints a notice on stderr; stdout stays one JSON line |
+| `ahead` | Newer than the target, as in a checkout ahead of the release |
+| `unknown` | One side's version could not be read (missing or unparseable `web/package.json`, or the target's could not be fetched). `detail` says which. Never treated as stale |
+
+The comparison is by web release version, so on `--channel main` a `web/` that matches main's web version but predates commits made since that web release reads as `current`.
+
+To bring a stale `web/` up to date by hand, run these steps in the checkout `check` reported on. That is the checkout you ran `check` in, including a linked worktree that has `main` checked out. The one exception is a linked worktree on another branch: `check` redirects from there to the checkout that has `main` (see **update** below), so run the steps in that checkout. With `CAREER_OPS_UPDATE_IN_WORKTREE=1` set, `check` reports on the worktree itself. The steps replace any change you made under `web/`. Use `refs/heads/main` in place of the tag if you follow `main`:
+
+```bash
+git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z \
+  && git restore --source=FETCH_HEAD --staged --worktree -- web/ \
+  && git commit -m "chore: update web/ to career-ops-vX.Y.Z" -- web/
+```
+
+The `&&` stops at the first failure: after a failed fetch, `FETCH_HEAD` may still name an older fetch, and restoring from it would install the wrong `web/`.
+
+Then, if the web app runs as a service, `node web/scripts/web-service.mjs restart`: it reinstalls and rebuilds before serving (see `web/README.md`). Otherwise, stop the web app if you started it by hand (`npm start` in `web/`, or `npm run ui` from the repository root), run `npm ci && npm run build` in `web/`, and once both succeed start it again with `npm start`. If you only use `npm run dev`, `npm ci` is enough.
+
 **Exit codes:** `0` always.
 
 ---
@@ -1102,7 +1126,7 @@ career-ops v1.32.0
 
 ## update
 
-Applies the upstream update. Creates a timestamped backup branch (`backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>`), fetches the latest published release from the canonical repo (`--channel main`: main's tip instead), checks out only system-layer files, runs `npm install`, and commits. The timestamp is derived from UTC ISO time with separators and milliseconds removed (for example, `backup-pre-update-1.8.1-20260608T071302Z`). User-owned files (`cv.md`, `config/profile.yml`, and files in `data/`, `reports/`, `output/`, and `jds/`) are preserved; only the system-owned scaffold files listed in `DATA_CONTRACT.md` may be replaced: the exact `.gitkeep` files, and the `README.md` in `documents/`, `interview-prep/sessions/` and `writing-samples/`. Each current-format backup has an internal paired target ref at `refs/backup-pre-update-target/<backup-branch>` so rollback can identify files introduced by that update. Target refs are retained while their backup branch exists; a later update prunes only paired refs whose backup branch was deleted.
+Applies the upstream update. Creates a timestamped backup branch (`backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>`), fetches the latest published release from the canonical repo (`--channel main`: main's tip instead), checks out only system-layer files, runs `npm install`, and commits. The timestamp is derived from UTC ISO time with separators and milliseconds removed (for example, `backup-pre-update-1.8.1-20260608T071302Z`). User-owned files (`cv.md`, `config/profile.yml`, and files in `data/`, `reports/`, `output/`, and `jds/`) are preserved; only the system-owned scaffold files listed in `DATA_CONTRACT.md` may be replaced: the exact `.gitkeep` files, and the `README.md` in `documents/`, `interview-prep/sessions/` and `writing-samples/`. Each current-format backup has an internal paired target ref at `refs/backup-pre-update-target/<backup-branch>` so rollback can identify files introduced by that update. Target refs are retained while their backup branch exists; a later update prunes only paired refs whose backup branch was deleted. After a finished update, only the newest 3 of these timestamped backup branches are kept and older ones are deleted. The exception is rollback: when none of the newest 3 has a paired target ref and an older one does, cleanup also keeps that older backup, because it is the one `rollback` restores. A branch with any other name, or one checked out in a worktree, is never deleted, and a failed cleanup prints a warning without failing the update.
 
 A system file this install has changed is not replaced. `update` lists it, tries to save a `.bak` copy beside it, and keeps your version, which then stops receiving upstream changes. `--force` replaces it with the upstream version. The updater's own files are the exception: `update` must run the new versions of those, so it always replaces them and leaves your version only in the `.bak`. If a `.bak` cannot be written, `update` says so next to the file and continues, so with `--force` that file is replaced without a copy. See "The Rule" in `DATA_CONTRACT.md`.
 
@@ -1120,13 +1144,14 @@ npm run update
 
 Restores system-layer files from the most recent backup branch created during an update. Rollback prefers the newest timestamped branch matching `backup-pre-update-<version>-<YYYYMMDDTHHMMSSZ>` and still accepts legacy `backup-pre-update-<version>` branches for older installs.
 
-Rollback does not keep local edits the way `update` does. It checks the backup's version of each system file out over the one on disk, apart from paths it reports as unsafe and leaves alone. An uncommitted change to a restored file is lost, with no `.bak` copy. Commit or copy such changes before you roll back. User-layer files are never touched.
+Rollback does not keep local edits the way `update` does. It checks the backup's version of each system file out over the one on disk, apart from paths it reports as unsafe and leaves alone. When a file it would overwrite or remove has uncommitted changes, rollback names those files and stops without changing anything. An update that `update` left staged off the default branch does not count: undoing it is what rollback is for, so a file still matching what the update staged goes through, while one edited since then blocks. Commit or stash them and run it again, or pass `--force` to roll back anyway: it first copies each of those files into a new directory, `.git/career-ops/rollback/<YYYYMMDDTHHMMSSZ>-<random>/`, at its repo-relative path, and prints where. Every forced run gets its own directory, so a later rollback never replaces an earlier one's copies. User-layer files are never touched.
 
 ```bash
 npm run rollback
+node update-system.mjs rollback --force
 ```
 
-**Exit codes:** `0` success, `1` no backup branch found, git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
+**Exit codes:** `0` success, `1` no backup branch found, uncommitted changes to files rollback would overwrite (without `--force`), git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
 
 ---
 
@@ -1144,7 +1169,7 @@ npm run update:test
 
 Tests whether job posting URLs are still live. Two rungs: a zero-token API check first (`liveness-api.mjs` — Greenhouse, Lever, Ashby, Workday, LinkedIn), falling back to headless Chromium (`liveness-browser.mjs`) for everything else or when the API is inconclusive. The browser rung detects expired patterns (e.g. "job no longer available"), HTTP 404/410, ATS redirect patterns, and apply-button presence, and supports multi-language expired patterns (English, German, French).
 
-Many ATS are single-page apps that render the posting after the HTML has loaded, so the browser rung reads the page straight away and again every 250 ms until the verdict is decisive, giving up after 4 s; a page that still has no recognised apply control or still shows too little text at that point keeps that verdict. Same-origin iframes are read on every pass as part of the page, since iCIMS renders the whole posting inside one; if the poll gives up while such a frame is present, the check waits up to 6 s more for the frames to fill and reads the page once more. A page with no text at all by then reads `uncertain` (`empty_page`): it shows no posting, no closure notice and no error page. A page with a little text but no closure notice reads `uncertain` too (`insufficient_content`). A posting whose own host has no usable address reads `uncertain` with the DNS outcome as its code: `dns_no_addresses` when the lookup returns nothing, `dns_sinkhole` when a DNS filter answers `0.0.0.0` or `::`. Neither proves the posting is gone, since an outage or the user's own filter looks the same, so `scan --verify` keeps it; a host that resolves into private space reads `blocked_host`, which `--verify` records for good.
+Many ATS are single-page apps that render the posting after the HTML has loaded, so the browser rung reads the page straight away and again every 250 ms until the verdict is decisive, giving up after 4 s; a page that still has no recognised apply control or still shows too little text at that point keeps that verdict. Same-origin iframes are read on every pass as part of the page, since iCIMS renders the whole posting inside one; if the poll gives up while such a frame is present, the check waits up to 6 s more for the frames to fill and reads the page once more. A page with no text at all by then reads `uncertain` (`empty_page`): it shows no posting, no closure notice and no error page. A page with a little text but no closure notice reads `uncertain` too (`insufficient_content`). A posting whose own host has no usable address reads `uncertain` with the DNS outcome as its code: `dns_no_addresses` when the lookup returns nothing, `dns_sinkhole` when a DNS filter answers `0.0.0.0`, `::` or an address in `192.0.0.0/24` (NordVPN's Threat Protection). Neither proves the posting is gone, since an outage or the user's own filter looks the same, so `scan --verify` keeps it; a host that resolves into private space reads `blocked_host`, which `--verify` records for good.
 
 The LinkedIn rung reads the guest posting endpoint, which returns the rendered posting as HTML and answers HTTP 200 for closed postings as well as live ones. Liveness therefore comes from two independent signals in the body — the "No longer accepting applications" banner and the apply control — and the rung only concludes when they agree: banner without apply control is expired, apply control without banner is live, a body carrying both or neither is `uncertain`. That `uncertain` is final rather than a fall-through, because a headless fetch of `linkedin.com/jobs/view/{id}` lands on a generic search page rather than the posting, so the browser rung has nothing better to offer. The endpoint is unauthenticated and rate-limited, so the rung spaces its own requests.
 
@@ -1309,11 +1334,11 @@ domain_filter:
 
 `data/scan-history.tsv` carries a **SimHash fingerprint** of the JD text in its 8th column (`fingerprint`), and the original posting date in its 9th column (`posted_at`). The fingerprint column exists to catch a specific double-submission hazard: the same role posted by the direct employer **and** by a recruitment agency, often with the employer name stripped from the agency listing. URL dedup and company+role dedup both miss this pair because the URLs and company names are different — but agencies rarely rewrite the requirements text, so a near-identical JD body is a reliable signal.
 
-The 12th column (`normalized_company`) stores the **canonical company key** — the raw company (col 5) run through the shared `normalizeCompanyName` (lowercased, punctuation/whitespace folded, trailing legal-entity suffixes stripped), so `Acme Inc.`, `Acme, Inc.` and `ACME  Inc` all resolve to `acme`. It is written at scan time so repost/name-matching (`detect-reposts.mjs`) keys on a stable value instead of re-deriving it or routing a legitimacy signal through script execution. The 15th column (`listing_key`) stores the v1 strong ATS identity digest when Greenhouse, Ashby or Lever supplies a complete provider, board and posting ID triple; `scan.mjs` uses it to deduplicate URL aliases across and within scans. It is blank when that identity is incomplete. Both columns are **additive and trailing**: rows written before they existed simply omit them (backward-compatible). All columns beyond col 7 are append-only — index-based readers (including the web parser, which reads only cols 0-6) are unaffected.
+The 12th column (`normalized_company`) stores the **canonical company key** — the raw company (col 5) run through the shared `normalizeCompanyName` (lowercased, punctuation/whitespace folded, trailing legal-entity suffixes stripped), so `Acme Inc.`, `Acme, Inc.` and `ACME  Inc` all resolve to `acme`. Rows written before a change to `normalizeCompanyName` keep the key they were written with, so a company whose key changed (for example a Japanese name with a 株式会社 form after #8625) can appear as two clusters in `detect-reposts.mjs` across that boundary. The column is append-only and is not rewritten; the split is one-time and stops growing once new rows are scanned. It is written at scan time so repost/name-matching (`detect-reposts.mjs`) keys on a stable value instead of re-deriving it or routing a legitimacy signal through script execution. The 15th column (`listing_key`) stores the v1 strong ATS identity digest when Greenhouse, Ashby or Lever supplies a complete provider, board and posting ID triple; `scan.mjs` uses it to deduplicate URL aliases across and within scans. It is blank when that identity is incomplete. Both columns are **additive and trailing**: rows written before they existed simply omit them (backward-compatible). All columns beyond col 7 are append-only — index-based readers (including the web parser, which reads only cols 0-6) are unaffected.
 
 How it works:
 
-- When the ATS provider's list API returns a description field (e.g. Lever's description, `lists` and `additionalPlain`), the scanner computes a **64-bit SimHash** of the normalized text and stores it as the 8th column.
+- When the ATS provider's list API returns a description field (e.g. Lever's description, `lists`, `salaryDescriptionPlain` and `additionalPlain`), the scanner computes a **64-bit SimHash** of the normalized text and stores it as the 8th column.
 - SimHash is locality-sensitive: near-duplicate texts land within a few bits of each other. The scanner flags any two rows from **different companies** whose fingerprints are ≥ 92 % similar (at most 5 of 64 bits differ) and that appeared within a 90-day window.
 - The check is **warn-only**: nothing is dropped automatically. If one side is an agency, apply through ONE channel only — a double submission burns the candidate with both parties.
 - Postings without a usable description get an **empty fingerprint** and are never flagged. No body → no signal, no false positives.
@@ -1347,7 +1372,26 @@ the run would mix two configurations: different `--ats`, `--limit` or
 the checkpoint was written (`title_filter` / `title_filter_full`,
 `title_filter_overrides`, `location_filter`, `content_filter`,
 `domain_filter`). The error names the filter that changed; restore it to finish
-the sweep, or delete the checkpoint to start fresh.
+the sweep, or delete the checkpoint to start fresh. A `--shuffle` sweep records
+`shuffle: true` in its checkpoint, and that checkpoint is refused even when the
+next run drops `--shuffle`, because no flags reproduce its order;
+`--resume-if-compatible` starts a fresh sweep instead. A checkpoint written
+before this marker existed does not carry it and is not refused, so if it came
+from a `--shuffle` sweep, delete it rather than resuming.
+
+A source marked `stopOn429` in `SOURCES` stops when its host keeps throttling
+the sweep, even after the retries of each board. Such a source is parked: the
+sweep records where that source stopped and continues with the next source. In
+every other source, a throttled board counts as an unreachable board, and the
+source is not parked. The summary lists the parked sources, and the `--json`
+result carries them in `parkedSources`. The seed passes wait for the run that
+finishes the parked sources. `--resume` continues each parked source from the
+place where it stopped and skips the sources that finished. If the company list
+of a parked source changed, that source starts again from the first company. If
+the list cannot be downloaded, the sweep uses the expired cached copy of it. The
+source stays parked only when there is no cached copy either. A run of DNS
+failures still stops the whole sweep, because a refusing resolver fails every
+source.
 
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full
@@ -1435,7 +1479,7 @@ npm run company:funded -- --self-test
 
 Defaults: last 3 months, `--sort date`, sources `techcrunch,prnewswire,guardian,hn`. `siliconangle` is available opt-in via `--sources`. `--sort score` ranks by source and funding-detail confidence instead.
 
-Runs without `--dry-run` write JSON under `output/` and a Markdown report under `reports/`.
+Runs without `--dry-run` write JSON and a Markdown report under `output/`.
 
 Source diagnostics are included in JSON output and surfaced in human output when a source has errors, is blocked, returns no items, or when no candidates are found.
 
@@ -2009,7 +2053,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node reply-watch.mjs` | Classify employer replies from `data/reply-candidates.json`, match to tracker rows, print a review digest |
 | `node process-quality.mjs [--summary]` | Aggregate `[process-friction]` tags from `data/active-interviews.md` per company |
 | `node reserve-report-num.mjs [--count N]` | Atomically reserve report numbers for parallel workers (fixes the #749 race) |
-| `node agent-inbox.mjs add "..."` | Append a request to the queue the agent drains at the next session start |
+| `node agent-inbox.mjs add "..." [--supersede "prefix"]` | Append a request to the queue the agent drains at the next session start; `--supersede` first resolves pending items whose request starts with the prefix, so a recurring alert leaves one pending item |
 | `node agent-inbox.mjs list [--all]` | List pending (or all) queued items by stable number — gaps mean already resolved |
 | `node agent-inbox.mjs resolve <n> [--expect "..."] [--result "..."]` | Tick item `n` and stamp a one-line result; `--expect` aborts unless the item contains that substring |
 | `node generate-latex.mjs <input.tex> [output.pdf] [--compile-only] [--source <path>] [--skip-fact-check] [--help]` | Fact-check, validate and compile a generated `.tex` CV via tectonic or pdflatex. The CV fact gate runs first whenever the data root has a `cv.md`, and a blocked document is not compiled; `--source` adds an evidence file (repeatable; `latex-tex` passes the user's own `.tex`). `--compile-only` skips career-ops template validation so a user-owned `.tex` compiles as-is (`latex-tex` mode) |

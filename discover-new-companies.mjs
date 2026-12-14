@@ -38,6 +38,8 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { buildCompanyCanonicalizer, findBlacklistEntry, loadBlacklist } from './scan.mjs';
 import { parseScanHistoryLine, scanHistoryLineHasColumn } from './lib/scan-history-columns.mjs';
 import { atsFromUrl } from './coverage-check.mjs';
+import { atsVendorOf } from './ats-vendor.mjs';
+import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 
@@ -71,6 +73,20 @@ Typical loop:
 const args = process.argv.slice(2);
 const KNOWN_FLAGS = ['--since','--min-rows','--limit','--added-only','--out','--summary','--json','--help','-h'];
 const VALUE_FLAGS = ['--since','--min-rows','--limit','--out'];
+// `--since ""` (a shell variable that expanded to nothing) passes
+// requireOperand, and Number("") is 0: an empty --since dropped the 30-day
+// window, an empty --limit emitted no company under "(nothing new — every
+// scanned company is already tracked)", and an empty --out printed the YAML
+// instead of writing the file, all at exit 0. Refused as `--since=` already
+// is, and before validateFlags so `--limit "" --help` fails as
+// `--limit= --help` does.
+for (const flag of VALUE_FLAGS) {
+  const value = flagValue(args, flag);
+  if (typeof value === 'string' && value.trim() === '') {
+    console.error(`Error: ${flag} requires a value`);
+    process.exit(1);
+  }
+}
 validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
 // A flag given twice (in either --flag value or --flag=value form) is an error;
@@ -128,19 +144,28 @@ const portalsRaw = existsSync(PORTALS_PATH)
   : {};
 const canon = buildCompanyCanonicalizer(portalsRaw.company_aliases);
 
+// atsFromUrl reads no BambooHR or JOIN board, and the reverse sweep names
+// those companies by slug too. Key them by the board URL their provider
+// reads, which a posting shares with its entry: acmecorp.bamboohr.com/careers
+// and .../careers/101 both give https://acmecorp.bamboohr.com.
+const BOARD_URL_VENDORS = new Set(['bamboohr', 'join']);
+const boardOf = (url) => {
+  const board = atsFromUrl(url);
+  if (board.slug) return `${board.ats}:${board.slug}`;
+  const vendor = atsVendorOf(url);
+  const boardUrl = BOARD_URL_VENDORS.has(vendor) ? atsBoardUrlOf(url, vendor) : null;
+  return boardUrl ? `${vendor}:${boardUrl.toLowerCase()}` : null;
+};
+
 const tracked = new Set();
 const trackedBoards = new Set();
 for (const entry of portalsRaw.tracked_companies || []) {
   if (entry && typeof entry.name === 'string') tracked.add(canon(entry.name));
   for (const field of ['careers_url', 'api']) {
-    const board = typeof entry?.[field] === 'string' ? atsFromUrl(entry[field]) : null;
-    if (board?.slug) trackedBoards.add(`${board.ats}:${board.slug}`);
+    const board = typeof entry?.[field] === 'string' ? boardOf(entry[field]) : null;
+    if (board) trackedBoards.add(board);
   }
 }
-const boardOf = (url) => {
-  const board = atsFromUrl(url);
-  return board.slug ? `${board.ats}:${board.slug}` : null;
-};
 
 // ── Do-not-apply list ───────────────────────────────────────────────────────
 // A blacklisted employer is never worth resolving to a board: scan.mjs would

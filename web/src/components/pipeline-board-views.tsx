@@ -1,6 +1,6 @@
 "use client";
 
-import type { MouseEvent, PointerEvent } from "react";
+import { useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
 import Link from "next/link";
 import type { Application } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
@@ -41,9 +41,29 @@ export function PipelineKanbanView({
 }: BoardViewProps) {
   const t = useT();
   const columns = groupApplicationsByStatus(apps, CANONICAL_STATES);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const pendingFocusKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const targetKey = pendingFocusKeyRef.current;
+    if (!targetKey) return;
+    const cards = boardRef.current?.querySelectorAll<HTMLElement>("[data-application-key]");
+    if (!cards) return;
+    for (const card of cards) {
+      if (card.dataset.applicationKey === targetKey) {
+        const trigger = card.querySelector<HTMLButtonElement>("[data-status-editor] button");
+        if (trigger) {
+          pendingFocusKeyRef.current = null;
+          requestAnimationFrame(() => trigger.focus());
+        }
+        return;
+      }
+    }
+    pendingFocusKeyRef.current = null;
+  }, [apps]);
 
   return (
-    <div className="mt-4 flex gap-4 overflow-x-auto pb-6" aria-label={t("Applications Kanban board")}>
+    <div ref={boardRef} className="mt-4 flex gap-4 overflow-x-auto pb-6" aria-label={t("Applications Kanban board")}>
       {columns.map((col) => (
         <div
           key={col.stage}
@@ -104,7 +124,12 @@ export function PipelineKanbanView({
                         applicationLabel={`${company.label} — ${r.role} (#${r.n})`}
                         heldSave={heldSaves.get(key)}
                         onHeldSave={(event) => onHeldSave(key, r.n, event)}
-                        onSaved={(status, restoreFocus) => onStatusSaved(r, status, restoreFocus)}
+                        onSaved={(status, restoreFocus) => {
+                          if (restoreFocus) {
+                            pendingFocusKeyRef.current = key;
+                          }
+                          onStatusSaved(r, status, restoreFocus);
+                        }}
                       />
                     </div>
                   </div>

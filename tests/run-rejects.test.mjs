@@ -12,6 +12,8 @@
 // included.
 
 import { pass, fail, runRejects, lastRunFailure } from './helpers.mjs';
+import { spawnSync } from 'node:child_process';
+import { refused } from './helpers/refusal.mjs';
 
 const NODE = process.execPath;
 const QUIET = { stdio: ['pipe', 'pipe', 'pipe'] };
@@ -80,4 +82,59 @@ const MSG = 'No URL provided.';
   const ok = runRejects(NODE, ['-e', `console.error("Invalid value: abc"); process.exitCode = 1;`], { stderr: /Invalid value: "?abc/ }, QUIET);
   if (ok) pass('runRejects() matches a RegExp message');
   else fail(`runRejects() refused a refusal matching its RegExp: ${JSON.stringify(lastRunFailure())}`);
+}
+
+{
+  // validate-portals.mjs reports its errors on stdout, not stderr.
+  const ok = runRejects(NODE, ['-e', `console.log(${JSON.stringify(MSG)}); process.exitCode = 1;`], { stdout: MSG }, QUIET);
+  if (ok) pass('runRejects() matches a message on stdout');
+  else fail(`runRejects() refused a refusal reported on stdout: ${JSON.stringify(lastRunFailure())}`);
+}
+
+{
+  const ok = runRejects(NODE, ['-e', `console.error(${JSON.stringify(MSG)}); process.exitCode = 1;`], { stdout: MSG }, QUIET);
+  if (!ok) pass('runRejects() rejects a refusal whose stdout lacks the expected message');
+  else fail('runRejects() accepted a stdout expectation met only on stderr');
+}
+
+{
+  // A crash printing the stdout message first still carries a stack on stderr.
+  const ok = runRejects(NODE, ['-e', `console.log(${JSON.stringify(MSG)}); throw new TypeError('boom');`], { stdout: MSG }, QUIET);
+  if (!ok) pass('runRejects() rejects an uncaught exception even when stdout matches');
+  else fail('runRejects() counted an uncaught exception as the intended rejection on a stdout match');
+}
+
+{
+  let threw = false;
+  try {
+    runRejects(NODE, ['-e', 'process.exitCode = 1;'], {}, QUIET);
+  } catch {
+    threw = true;
+  }
+  if (threw) pass('runRejects() refuses an expectation with no stderr or stdout message');
+  else fail('runRejects() accepted an expectation with no message, which cannot tell a refusal from a crash');
+}
+
+// refused() takes a spawnSync() result directly, for the suites that spawn
+// their own children rather than going through run().
+{
+  const clean = spawnSync(NODE, ['-e', `console.error(${JSON.stringify(MSG)}); process.exitCode = 1;`], { encoding: 'utf8' });
+  if (refused(clean, { stderr: MSG })) pass('refused() accepts a spawnSync() refusal carrying the message');
+  else fail(`refused() refused a clean spawnSync() refusal: ${JSON.stringify(clean)}`);
+
+  const crash = spawnSync(NODE, ['-e', `throw new TypeError(${JSON.stringify(MSG)});`], { encoding: 'utf8' });
+  if (!refused(crash, { stderr: MSG })) pass('refused() rejects a spawnSync() crash even when its text matches');
+  else fail('refused() counted a spawnSync() crash as the intended refusal');
+
+  const hung = spawnSync(NODE, ['-e', `console.error(${JSON.stringify(MSG)}); setTimeout(() => {}, 10000);`], { encoding: 'utf8', timeout: 500 });
+  if (!refused(hung, { stderr: MSG, status: hung.status })) pass('refused() rejects a spawnSync() child killed by the timeout');
+  else fail(`refused() counted a timed-out spawnSync() child as the intended refusal: ${JSON.stringify({ status: hung.status, signal: hung.signal, error: hung.error?.code })}`);
+
+  // The error guard on its own: a result whose status and message both match
+  // but which carries a spawn error still does not count.
+  if (!refused({ status: 1, signal: null, error: new Error('spawnSync node ETIMEDOUT'), stderr: MSG }, { stderr: MSG })) {
+    pass('refused() rejects a result that carries a spawn error');
+  } else {
+    fail('refused() ignored the spawn error on a result');
+  }
 }

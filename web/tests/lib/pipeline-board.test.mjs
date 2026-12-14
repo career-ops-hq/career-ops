@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { groupApplicationsByStatus, timelineApplications } from "../../src/lib/pipeline-board.mjs";
 
-const CANONICAL = ["Evaluated", "Applied", "Responded", "Interview", "Offer", "Rejected", "Discarded", "SKIP"];
+const CANONICAL = ["Evaluated", "Applied", "Responded", "Assessment", "Interview", "Offer", "Rejected", "Discarded", "SKIP"];
 
-test("groupApplicationsByStatus keeps non-canonical statuses visible in an Other column", () => {
+test("groupApplicationsByStatus maps status aliases cleanly and keeps non-canonical statuses in Other", () => {
   const apps = [
     { n: "1", status: "Applied" },
     { n: "2", status: "screening" },
@@ -14,12 +14,14 @@ test("groupApplicationsByStatus keeps non-canonical statuses visible in an Other
   ];
   const columns = groupApplicationsByStatus(apps, CANONICAL);
   const applied = columns.find((c) => c.stage === "Applied");
+  const assessment = columns.find((c) => c.stage === "Assessment");
   const interview = columns.find((c) => c.stage === "Interview");
   const other = columns.find((c) => c.stage === "Other");
   assert.deepEqual(applied?.apps.map((a) => a.n), ["1"]);
+  assert.deepEqual(assessment?.apps.map((a) => a.n), ["2"]);
   assert.deepEqual(interview?.apps.map((a) => a.n), ["5"]);
   assert.ok(other && other.isOther);
-  assert.deepEqual(other.apps.map((a) => a.n), ["2", "3", "4"]);
+  assert.deepEqual(other.apps.map((a) => a.n), ["3", "4"]);
 
   const totalRendered = columns.reduce((sum, col) => sum + col.apps.length, 0);
   assert.equal(totalRendered, apps.length);

@@ -97,6 +97,12 @@ func parseCoverLetterPath(lines []string, careerOpsPath string) string {
 		if inCoverSection {
 			if m := reCoverLetterPDF.FindStringSubmatch(line); m != nil {
 				relPath := m[1]
+				// The report is model-written from an untrusted posting, so this
+				// line is input rather than an instruction: without the guard a
+				// crafted ".." component opens any PDF the user can read.
+				if !data.IsSafeRepoRelativePath(relPath) {
+					continue
+				}
 				abs := filepath.Join(careerOpsPath, filepath.FromSlash(relPath))
 				if _, err := os.Stat(abs); err == nil {
 					return relPath
@@ -376,6 +382,9 @@ func (m ViewerModel) renderAll() []string {
 		}
 
 		if isSpecialBlockLine(trimmed) {
+			if num := strings.TrimSpace(m.app.ReportNumber); num != "" && strings.HasPrefix(trimmed, "**Date:**") {
+				styled = append(styled, m.styleLine("**#:** "+num))
+			}
 			styled = append(styled, m.styleLine(line))
 			i++
 			continue

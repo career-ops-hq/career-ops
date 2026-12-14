@@ -1,5 +1,7 @@
 import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -58,7 +60,29 @@ const HARD_EXPIRED_PATTERNS = [
   // allows (d->- is word->non-word, so \b matches; the lookahead is what
   // catches closed-loop / closed-form / closed-source). "closedown" is
   // rejected by \b alone (d->o is word->word).
-  /this (?:job|role|position)(?: listing)? is closed\b(?!-)/i,
+  //
+  // "now" is optional for NHS Jobs (jobs.nhs.uk), which keeps a closed advert's
+  // whole page, attachments included, under "This job is now closed". An
+  // attachment named "HOW TO APPLY.pdf" reads as an Apply control, so a closed
+  // advert read active when it had one and uncertain when it did not.
+  //
+  // "Closed to" takes the same guard as "no longer open to" above. "This role
+  // is now closed to external applicants; internal candidates can still apply"
+  // closes the posting to one group of applicants and leaves it open to the
+  // other, so it is not a closure. "Closed to new applicants" is.
+  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))/i,
+  // Apply for a public appointment (apply-for-public-appointment.service.gov.uk)
+  // keeps a closed role's whole page under a banner: "You can't apply for this
+  // appointment" over "The application deadline has passed or the appointment
+  // has been closed for applications." Every role page, open or closed, links
+  // the service's name, "Apply for a public appointment", outside its <nav>
+  // and has a "How to apply" accordion button. Both read as Apply controls, so
+  // a closed role read active. Either pattern decides it, so a reworded clause
+  // leaves the other. The heading counts only with the deadline clause after
+  // it: a department's eligibility copy can say "you can't apply for this
+  // appointment if you are a serving civil servant".
+  /\byou (?:can't|cannot) apply for this appointment\W+the application deadline has passed\b/i,
+  /\bthe appointment has been closed for applications\b/i,
   /job (listing )?not found/i,
   // Built In keeps a removed posting's full JD and its APPLY control, and says
   // it is gone only in a banner under the title: "Sorry, this job was removed
@@ -372,11 +396,78 @@ function firstStatedMatch(patterns, lines = '') {
   });
 }
 
-function hasApplyControl(controls = []) {
-  return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
+// Labels that mean Apply on one host only. Elsewhere "Submit Resume" can be a
+// talent-pool button, so it says nothing about the posting.
+const HOST_APPLY_PATTERNS = new Map([
+  // Apple labels Apply "Submit Resume". Without this a live Apple posting read
+  // no_apply_control. Only at the start of the label, so a link that merely
+  // mentions submitting a resume is not Apply. Accent-free: controls go through
+  // normalizeForMatch, so "Résumé" arrives as "Resume".
+  ['jobs.apple.com', [/^submit resume\b/i]],
+]);
+
+function hostApplyPatterns(url) {
+  try {
+    return HOST_APPLY_PATTERNS.get(new URL(url).hostname) ?? [];
+  } catch {
+    return [];
+  }
 }
 
-export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], now = new Date() } = {}) {
+function hasApplyControl(controls = [], url = '') {
+  const patterns = [...APPLY_PATTERNS, ...hostApplyPatterns(url)];
+  return controls.some((control) => patterns.some((pattern) => pattern.test(control)));
+}
+
+// A stored title can carry a trailing location tag ("Engineer - Remote United
+// States", "Engineer (Berlin)") that a migrated page does not repeat. Only a
+// bracket group or a dash/pipe suffix that reads as a location is dropped; a
+// department suffix ("Director - Engineering") is part of the role.
+const LOCATION_SUFFIX = /^(?:remote|hybrid|on[- ]?site|work from home|anywhere|[^,]+,\s*[A-Za-z]{2,}\b)/i;
+function roleWithoutLocationTag(normalizedTitle) {
+  const bracket = normalizedTitle.search(/\s*[([]/);
+  const head = bracket === -1 ? normalizedTitle : normalizedTitle.slice(0, bracket);
+  const dash = /\s[-\u2013\u2014|]\s/.exec(head);
+  if (dash && LOCATION_SUFFIX.test(head.slice(dash.index + dash[0].length).trim())) {
+    return head.slice(0, dash.index).trim();
+  }
+  return head.trim();
+}
+
+function squashWords(text) {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+// True when the page text names the role: the whole normalized title, or at
+// least 60% of its distinct words (a search hit may abbreviate the title).
+// A location tag in the title is ignored when it is the only thing missing.
+function pageNamesTitle(bodyText, title) {
+  const wanted = squashWords(normalizeForMatch(title));
+  if (!wanted) return true;
+  const haystack = ` ${squashWords(bodyText)} `;
+  if (haystack.includes(` ${wanted} `)) return true;
+  const role = squashWords(roleWithoutLocationTag(normalizeForMatch(title))) || wanted;
+  if (role !== wanted && haystack.includes(` ${role} `)) return true;
+  const words = [...new Set(role.split(' '))];
+  const found = words.filter((w) => haystack.includes(` ${w} `)).length;
+  return found / words.length >= 0.6;
+}
+
+// A sign-in page is a refusal of the request, not evidence the posting closed.
+// The body test needs a sentence that asks for sign-in, so a "Sign in" link in a
+// landing page's navigation does not match.
+const SIGN_IN_URL_PATTERNS = [
+  /\/(?:log|sign)[-_]?in(?:[/?#.]|$)/i,
+  /\/(?:sso|oauth2?|authorize|accounts?\/login|session\/new)(?:[/?#.]|$)/i,
+];
+const SIGN_IN_BODY_PATTERNS = [
+  /\b(?:sign|log) in to (?:continue|view|apply|access|your)\b/i,
+  /\bplease (?:sign|log) in\b/i,
+  /\byou (?:must|need to) (?:be )?(?:signed|logged) in\b|\byou (?:must|need to) (?:sign|log) in\b/i,
+  /\bforgot (?:your )?password\b/i,
+];
+
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
   const bodyText = bodyLines.replace(/\n/g, ' ');
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
@@ -440,6 +531,24 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // "expired" permanently filters a real job out of scans.
   const jobId = jobIdToken(requestedUrl);
   if (jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) {
+    // With the role title in hand the landing page can be judged: a generic
+    // careers page that never names the role is the dead posting's redirect
+    // (a 302 to the careers home), not a migrated copy of it. A migrated
+    // posting keeps its title, so a page that shows the title stays uncertain.
+    if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl) || firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
+      return {
+        result: 'uncertain',
+        code: 'sign_in_required',
+        reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
+      };
+    }
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+      return {
+        result: 'expired',
+        code: 'redirected_to_landing',
+        reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL and the page does not name "${expectedTitle}"`,
+      };
+    }
     return {
       result: 'uncertain',
       code: 'redirected_off_posting',
@@ -455,7 +564,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
   }
 
-  if (hasApplyControl(applyControls)) {
+  if (hasApplyControl(applyControls, finalUrl)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
   }
 
@@ -503,7 +612,9 @@ const EXPIRED_HISTORY_STATUS = /expired/i;
  * string. Detection only: it does not change what classifyLiveness returns.
  */
 export function isUnreadableVerdict(verdict) {
-  return verdict?.code === 'insufficient_content';
+  return verdict?.code === 'insufficient_content'
+    || verdict?.code === 'workday_render_unconfirmed'
+    || verdict?.code === 'workday_api_unavailable';
 }
 
 /**
@@ -669,6 +780,40 @@ export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER
   return { targets, noUrl };
 }
 
+/**
+ * The label a tracker sweep prints beside a verdict. The status is marked as
+ * the tracker's record so that `✅ active` beside it is not read as "this
+ * application is active" (#9028).
+ *
+ * @param {{num: number, company: string, role: string, status: string}} target
+ * @returns {string}
+ */
+export function trackerTargetLabel({ num, company, role, status }) {
+  return `#${num} ${company} · ${role} (tracker: ${status})`;
+}
+
+/**
+ * What every liveness verdict is about, printed right after a check-liveness
+ * run's Results line (#9028). The checker reads whether a posting is still
+ * listed: its ATS entry, or the page the URL opens. It never reads whether an
+ * application to that posting is still under consideration. A rejected
+ * candidate can still find the posting open, and interviews can go on after
+ * a posting is pulled. So the run states its scope and draws no conclusion
+ * about any candidacy.
+ *
+ * @param {{fromTracker?: boolean}} [options] true when the run checked tracker rows
+ * @returns {string[]}
+ */
+export function livenessScopeLines({ fromTracker = false } = {}) {
+  const lines = [
+    'Scope: posting availability only (is the posting still listed?); candidacy not evaluated. Whether a posting is open or closed says nothing about whether an application to it is still under consideration.',
+  ];
+  if (fromTracker) {
+    lines.push('The (tracker: …) status is copied from the tracker; this check did not verify it or look up any application outcome.');
+  }
+  return lines;
+}
+
 export const DEFAULT_DISCARD_STATUSES = ['evaluated'];
 
 /**
@@ -704,4 +849,69 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
     rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
   }
   return rows;
+}
+
+const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
+
+// Only the first Pending section, up to the next `##` heading: the rows the
+// Skip writer (applyInboxSkip) can close, and the ones scan.mjs,
+// sync-batch-input.mjs and the inbox read. A second Pending heading further
+// down is not checked, so the sweep never reports a row it cannot close.
+function pipelinePendingRows(text) {
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  let inPending = false;
+  const rows = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^##[ \t]/.test(t)) {
+      if (inPending) break;
+      inPending = sectionKind(t) === 'pending';
+    }
+    if (!inPending) continue;
+    const m = lines[i].match(PIPELINE_CHECKBOX);
+    if (!m || m[2] !== ' ') continue;
+    const url = m[3].split('|')[0].trim();
+    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
+  }
+  return { lines, rows };
+}
+
+/**
+ * Posting URLs of the open (`- [ ]`) rows under `## Pending` in pipeline.md,
+ * once each. `local:` JD rows and rows with no http(s) URL are not checkable.
+ *
+ * @param {string} pipelineText
+ * @returns {string[]}
+ */
+export function pendingPipelineUrls(pipelineText) {
+  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+}
+
+/**
+ * Close open Pending rows whose posting is in `closedUrls`. The checkbox flip
+ * is the inbox Skip button's own writer (applyInboxSkip), so the row leaves the
+ * inbox and the batch queue the same way; a `closed YYYY-MM-DD` cell is then
+ * appended to each row that flipped. No line is removed.
+ *
+ * @param {string} pipelineText
+ * @param {Iterable<string>} closedUrls
+ * @param {string} day YYYY-MM-DD
+ * @returns {{text: string, closed: string[]}}
+ */
+export function planPendingExpiry(pipelineText, closedUrls, day) {
+  const closed = new Set([...closedUrls].filter(Boolean));
+  const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
+  let text = String(pipelineText ?? '');
+  const hit = [];
+  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+    if (!closed.has(url)) continue;
+    const before = text.split(/\r?\n/);
+    const res = applyInboxSkip(text, url, true);
+    if (!res.ok || res.changed === 0) continue;
+    const after = res.text.split(/\r?\n/);
+    for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) after[i] += ` | closed ${day}`;
+    text = after.join(nl);
+    for (let n = 0; n < res.changed; n++) hit.push(url);
+  }
+  return { text, closed: hit };
 }
