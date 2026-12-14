@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { atomicWrite, captureJd, captureName, commitCapture, deriveLabels, appendPendingRow, urlAlreadyPresent, today } from '../capture-jd.mjs';
 import { captureIdentity, findCaptureForUrl } from '../jd-capture.mjs';
 import { ensureToken, createServer, startEvaluation, isLoopbackHost } from '../capture-server.mjs';
@@ -36,6 +37,11 @@ function scratch({ pipeline = '# Pipeline\n\n## Pending\n\n## Processed\n' } = {
   mkdirSync(path.join(root, 'data'), { recursive: true });
   writeFileSync(path.join(root, 'data', 'pipeline.md'), pipeline);
   return root;
+}
+
+/** A worker that never prints or exits: enough for a spawn-site assertion. */
+function fakeChild() {
+  return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
 }
 
 const readPipeline = (root) => readFileSync(path.join(root, 'data', 'pipeline.md'), 'utf-8');
@@ -660,45 +666,20 @@ test('--flag=value keeps every = after the first one', () => {
   assert.equal(JSON.parse(run.stdout).url, 'https://acme.test/jobs?id=5');
 });
 
-test('startEvaluation on win32 keeps the URL on one quoted command-line argument', () => {
+// The URL goes to the worker in a task file, never on the command line, so a
+// URL with a cmd.exe metacharacter no longer needs refusing on Windows.
+// tests/capture-evaluation.test.mjs covers the command line itself.
+test('startEvaluation keeps the posting URL off the command line on every platform', () => {
   const root = scratch();
-  const calls = [];
-  const fakeSpawn = (bin, args, options) => {
-    calls.push({ bin, args, options });
-    return { on() { return this; }, unref() {} };
-  };
-  const url = 'https://acme.test/jobs/42?id=5';
-  const result = startEvaluation({ url, dataRoot: root, cli: 'opencode', platform: 'win32', spawnFn: fakeSpawn });
-  assert.equal(result.started, true, JSON.stringify(result));
-  assert.equal(calls.length, 1);
-  const { args, options } = calls[0];
-  assert.equal(options.shell, true);
-  assert.ok(args.every((arg) => !/[\r\n]/.test(arg)), 'no newline survives to cmd.exe');
-  const prompt = args[args.length - 1];
-  assert.ok(prompt.startsWith('"') && prompt.endsWith('"'), 'prompt is one quoted argument');
-  assert.ok(prompt.split(/[\s"]+/).some((token) => token === url), 'the URL reaches the spawned CLI as a whole token');
-});
-
-test('startEvaluation on win32 refuses a URL with cmd.exe metacharacters', () => {
-  const root = scratch();
-  for (const url of ['https://acme.test/jobs?a=1&b=2', 'https://acme.test/%PATH%', 'https://acme.test/a"b', 'https://acme.test/a^b', 'https://acme.test/<x>']) {
-    const calls = [];
-    const result = startEvaluation({ url, dataRoot: root, cli: 'opencode', platform: 'win32', spawnFn: (...a) => { calls.push(a); return { on() { return this; }, unref() {} }; } });
-    assert.equal(result.started, false, url);
-    assert.match(result.reason, /cmd\.exe|unsafe/i);
-    assert.equal(calls.length, 0, `${url} must not spawn`);
+  for (const platform of ['win32', 'linux']) {
+    for (const url of ['https://acme.test/jobs?a=1&b=2', 'https://acme.test/%PATH%', 'https://acme.test/a^b']) {
+      const calls = [];
+      const result = startEvaluation({ url, dataRoot: root, cli: 'claude', platform, spawnFn: (bin, args, options) => { calls.push({ args, options }); return fakeChild(); } });
+      assert.equal(result.started, true, `${platform} ${url}`);
+      assert.equal(calls[0].options.shell === true, platform === 'win32');
+      assert.ok(calls[0].args.every((arg) => !arg.includes(url) && !/[\r\n]/.test(arg)), `${platform} ${url}`);
+    }
   }
-});
-
-test('startEvaluation off win32 spawns without a shell and passes the URL unquoted', () => {
-  const root = scratch();
-  const calls = [];
-  const url = 'https://acme.test/jobs?a=1&b=2';
-  const result = startEvaluation({ url, dataRoot: root, cli: 'claude', platform: 'linux', spawnFn: (bin, args, options) => { calls.push({ args, options }); return { on() { return this; }, unref() {} }; } });
-  assert.equal(result.started, true);
-  assert.notEqual(calls[0].options.shell, true);
-  assert.ok(calls[0].args[1].split(/\s+/).some((token) => token === url), 'the URL reaches the spawned CLI as a whole token');
-  assert.ok(!/\n/.test(calls[0].args[1]));
 });
 
 // The suite traps CAREER_OPS_CLI at the top of this file (`forbidden-evaluation`),
@@ -707,7 +688,7 @@ test('startEvaluation off win32 spawns without a shell and passes the URL unquot
 test('startEvaluation refuses a CLI outside the known agent list, from an explicit cli or the environment', () => {
   const root = scratch();
   const calls = [];
-  const spawnSpy = (...a) => { calls.push(a); return { on() { return this; }, unref() {} }; };
+  const spawnSpy = (...a) => { calls.push(a); return fakeChild(); };
   const explicit = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, cli: path.join(sandbox, 'forbidden-evaluation'), platform: 'linux', spawnFn: spawnSpy });
   assert.equal(explicit.started, false, JSON.stringify(explicit));
   assert.match(explicit.reason, /recognized CLI/i);
@@ -787,9 +768,8 @@ test('the CLI pushes only with --push', () => {
 });
 
 test('startEvaluation keeps the server alive when the spawned child emits error', async () => {
-  const { EventEmitter } = await import('node:events');
   const root = scratch();
-  const child = Object.assign(new EventEmitter(), { unref() {} });
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
   const result = startEvaluation({ url: 'https://acme.test/jobs/1', dataRoot: root, cli: 'claude', platform: 'linux', spawnFn: () => child });
   assert.equal(result.started, true);
   assert.ok(child.listenerCount('error') > 0, 'an error listener is attached');
