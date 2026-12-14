@@ -14,6 +14,7 @@ import { cvReadiness } from "@/lib/cv/readiness.mjs";
 import { ingestErrorMessage } from "@/lib/cv/ingest-error.mjs";
 import { cvIngestSaveBody } from "@/lib/cv-write.mjs";
 import { canReviewIngest, planIngestSave } from "@/lib/cv-ingest-base.mjs";
+import { cvTextHash } from "@/lib/cv-hash.mjs";
 import { DEFAULT_FILTERS, filtersToParams } from "@/lib/explore";
 import { CV_UPLOAD_ACCEPT, cvUploadError } from "@/lib/cv/upload.mjs";
 import { useT } from "@/components/i18n-provider";
@@ -262,7 +263,8 @@ export function CvIngest({ onSaved, onSavingChange, variant = "onboarding" }: { 
         return;
       }
       const d = (await r.json().catch(() => ({}))) as { hash?: unknown };
-      if (typeof d.hash === "string") hash = d.hash;
+      // A lost response body still means cv.md is now `md`: name it by its hash.
+      hash = typeof d.hash === "string" ? d.hash : await cvTextHash(md);
     } catch {
       setSaveErr(t("Couldn't save your CV — check your connection and try again."));
       setPhase("review");

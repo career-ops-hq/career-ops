@@ -82,3 +82,19 @@ test("a body that is not a JSON object is still a 400", async t => {
   const res = await POST(new Request("http://fixture.invalid/api/cv", { method: "POST", body: "[]" }));
   assert.equal(res.status, 400);
 });
+
+test("a body that breaks off while it is read is a 400, not a thrown error", async t => {
+  useRoot(t);
+  const body = new ReadableStream({ pull(c) { c.error(new Error("connection reset")); } });
+  const res = await POST(new Request("http://fixture.invalid/api/cv", { method: "POST", body, duplex: "half" }));
+  assert.equal(res.status, 400);
+});
+
+test("the browser hash helper gives the same digest the route returns", async t => {
+  const root = useRoot(t);
+  const { cvTextHash } = await import("../../src/lib/cv-hash.mjs");
+  const text = "# Jane Doe\n\nCafé, 東京, and an emoji 🚀.\n";
+  fs.writeFileSync(path.join(root, "cv.md"), text);
+  const read = await (await GET()).json();
+  assert.equal(await cvTextHash(text), read.hash);
+});

@@ -19,6 +19,7 @@ import {
   saveFollowUp,
   shouldSave,
 } from "@/lib/cv-editor-state.mjs";
+import { cvTextHash } from "@/lib/cv-hash.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 
@@ -75,6 +76,8 @@ export function CvEditor() {
         // The next save names the hash this one returns, so read it before
         // another save can start.
         const saved = res.ok ? ((await res.json().catch(() => ({}))) as { hash?: unknown }) : null;
+        // A 200 whose body was lost still wrote `snapshot`: name it by its hash.
+        const savedHash = saved ? (typeof saved.hash === "string" ? saved.hash : await cvTextHash(snapshot)) : "";
         runningRef.current = false;
         if (!saved) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -86,7 +89,7 @@ export function CvEditor() {
           });
           return;
         }
-        const hash = typeof saved.hash === "string" ? saved.hash : "";
+        const hash = savedHash;
         if (backup) snapshotPriorRef.current = false;
         dispatch({ type: "save-ok", content: snapshot, hash });
         window.dispatchEvent(new CustomEvent("co-cv-saved"));

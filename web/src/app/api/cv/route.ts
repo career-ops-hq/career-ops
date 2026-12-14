@@ -42,7 +42,12 @@ const MAX_BODY_BYTES = 6 * MAX_CV_BYTES + 4096;
 
 export async function POST(req: Request) {
   // A body past the cap can only hold a CV over the limit: say so, not "bad json".
-  const bytes = await readBytesUpTo(req, MAX_BODY_BYTES);
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await readBytesUpTo(req, MAX_BODY_BYTES);
+  } catch {
+    return NextResponse.json({ error: "bad json" }, { status: 400 }); // the upload broke off
+  }
   if (bytes === null) return NextResponse.json({ error: CV_TOO_LARGE_ERROR }, { status: 413 });
   let body: { content?: string; backup?: boolean; expected?: { hash?: string; exists?: boolean } } | null = null;
   try {
