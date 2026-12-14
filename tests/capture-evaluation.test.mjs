@@ -159,13 +159,12 @@ test('the command line carries only a pointer; the task file carries the guarded
   const { args, options, task } = calls[0];
   assert.equal(options.shell, true);
   assert.ok(args.every((a) => !/[\r\n<>%^&|]/.test(a)), 'nothing cmd.exe reads specially');
-  const prompt = args[1];
-  assert.ok(prompt.startsWith('"') && prompt.endsWith('"') && !prompt.slice(1, -1).includes('"'), 'one quoted argument');
-  assert.ok(!prompt.includes(URL), 'the posting URL is not on the command line');
+  // One quoted argument that names the task file and nothing else: no URL.
+  assert.match(args[1], /^"Read the file data\/capture-eval-tasks\/\d+-[0-9a-f]{8}\.md completely, then do exactly what it says\. It is your whole task\."$/);
   assert.match(task, /<<report-md>>/);
   assert.match(task, /\[UNTRUSTED INPUT START\]/);
   assert.match(task, /POSTING INTEGRITY/);
-  assert.ok(task.includes(URL));
+  assert.match(task, /^Posting URL: https:\/\/jobs\.acme\.test\/postings\/42$/m);
   assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), [], 'the task file is removed when the worker exits');
 });
 
