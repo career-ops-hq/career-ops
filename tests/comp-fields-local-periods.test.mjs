@@ -81,6 +81,12 @@ test('a schedule is not the pay period on the English path, or with an adverb', 
     assert.deepEqual(range(text), [25, 30, 'USD', 'hour'], text);
   }
   assert.deepEqual(range('EUR 60.000 - 70.000, 38,5 - 40 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
+  // The top of a pay band right before the schedule stays with the band.
+  assert.deepEqual(range('$60,000 - $70,000 - 40 hours/week'), [60000, 70000, 'USD', 'year']);
+  assert.deepEqual(range('$60,000 - 70,000 - 40 hours/week'), [60000, 70000, 'USD', 'year']);
+  assert.deepEqual(range('$60 - $70 - 40 hours/week'), [60, 70, 'USD', 'hour']);
+  assert.deepEqual(range('€60.000 - €70.000 - 40 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('€3,000 - €4,500 per month - 38,5 - 40 Std. wöchentlich'), [36000, 54000, 'EUR', 'year']);
   // A small band with only a schedule is an hourly rate, as with no period at all.
   const hourly = parseCompText('$25 - $30, 40 hours per week');
   assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodInferred], [25, 30, 'hour', true]);
