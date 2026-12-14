@@ -859,10 +859,11 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * (#9101). A duplicate or malformed # gets an id past the highest number in the
  * file, and that id changes whenever the highest number does.
  *
- * 1. Same number, company and role: the same row. The number is the parsed
- *    one, so `01` and `1` are equal, and `export --out` rewriting `01` as `1`
- *    cannot make it look like a later `1` row. A malformed # cell compares as
- *    written. Rows that share all three pair in file order.
+ * 1. Same number, date, company and role: the same row. The number is the
+ *    parsed one, so `export --out` rewriting `01` as `1` keeps the match; a
+ *    malformed # cell compares as written. The date keeps `01` and a later
+ *    `1` for one company and role apart, whichever of them a deletion or an
+ *    export changes. Rows that share all four pair in file order.
  * 2. Otherwise a row whose number no other row carries pairs with the previous
  *    row of that id, if no other row carried that number there either (the
  *    ledger names a row by its number, so a corrected company or role keeps its
@@ -875,25 +876,25 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * told apart from another, and its events are dropped rather than given to a
  * different application.
  *
- * @param {{id: number, num_cell: string|null, company: string, role: string}[]} previous
+ * @param {{id: number, num_cell: string|null, date: string, company: string, role: string}[]} previous
  *   The indexed rows before this sync, in file order.
- * @param {{id: number, numCell: string, company: string, role: string}[]} apps
+ * @param {{id: number, numCell: string, date: string, company: string, role: string}[]} apps
  *   This sync's rows, in file order.
  * @returns {Map<number, number>} This sync's id → the previous id of that row.
  */
 function pairPreviousRows(previous, apps) {
-  const identity = (numCell, company, role) => JSON.stringify([parseApplicationId(numCell) ?? numCell, company, role]);
+  const identity = (numCell, date, company, role) => JSON.stringify([parseApplicationId(numCell) ?? numCell, date, company, role]);
   const byIdentity = new Map();
   for (const p of previous) {
     if (p.num_cell === null) continue;
-    const key = identity(p.num_cell, p.company, p.role);
+    const key = identity(p.num_cell, p.date, p.company, p.role);
     if (!byIdentity.has(key)) byIdentity.set(key, []);
     byIdentity.get(key).push(p.id);
   }
   const previousOf = new Map();
   const paired = new Set();
   for (const a of apps) {
-    const id = byIdentity.get(identity(a.numCell, a.company, a.role))?.shift();
+    const id = byIdentity.get(identity(a.numCell, a.date, a.company, a.role))?.shift();
     if (id === undefined) continue;
     previousOf.set(a.id, id);
     paired.add(id);
@@ -971,7 +972,7 @@ function syncIndex(db, states, ctx) {
     // The observations only a sync made, read before the rebuild and handed to
     // the row they belong to (see pairPreviousRows). Rows that left the
     // markdown lose their events (the index never outlives its source).
-    const previous = db.prepare('SELECT id, num_cell, company, role FROM applications ORDER BY pos').all();
+    const previous = db.prepare('SELECT id, num_cell, date, company, role FROM applications ORDER BY pos').all();
     const observedByPrevious = new Map();
     for (const { app_id, status, date, source } of db.prepare("SELECT app_id, status, date, source FROM status_events WHERE source <> 'ledger' ORDER BY id").all()) {
       if (!observedByPrevious.has(app_id)) observedByPrevious.set(app_id, []);

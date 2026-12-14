@@ -141,22 +141,44 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
-  test('export --out over #01 and #1 for one company and role keeps each row\'s history apart', () => {
+  // #01 and #1 for one company and role, each with its own hand edit. Both
+  // parse as 1; only the date tells them apart once a # cell changes.
+  const PADDED = '| 01 | 2026-09-01 | Acme | Backend Engineer | 4.2/5 | Discarded | ❌ | — | first |';
+  const PLAIN = '| 1 | 2026-09-05 | Acme | Backend Engineer | 4.2/5 | Interview | ❌ | — | second |';
+  function paddedAndPlainByHand() {
+    const sb = sandbox([PADDED.replace('| Discarded |', '| Evaluated |'), PLAIN.replace('| Interview |', '| Applied |')]);
+    sync(sb);
+    edit(sb, PADDED.replace('| Discarded |', '| Evaluated |'), PADDED);
+    edit(sb, PLAIN.replace('| Interview |', '| Applied |'), PLAIN);
+    sync(sb);
+    assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+    assert.deepEqual(history(sb, 2), { company: 'Acme', events: ['Applied', 'Interview*'] });
+    return sb;
+  }
+
+  test('export --out over #01 and #1 keeps each row\'s history apart', () => {
     // Export writes them as 1 and 2, so the first row's new cell is the second
     // row's old one. Compared as written, the histories crossed.
-    const padded = '| 01 | 2026-09-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | — | first |';
-    const plain = '| 1 | 2026-09-05 | Acme | Backend Engineer | 4.2/5 | Applied | ❌ | — | second |';
-    const sb = sandbox([padded, plain]);
+    const sb = paddedAndPlainByHand();
     try {
-      sync(sb);
-      edit(sb, padded, padded.replace('| Evaluated |', '| Discarded |'));
-      edit(sb, plain, plain.replace('| Applied |', '| Interview |'));
-      sync(sb);
       run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
       assert.match(readFileSync(sb.tracker, 'utf-8'), /\| 2 \| 2026-09-05 \| Acme \|/);
       sync(sb);
       assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
       assert.deepEqual(history(sb, 2), { company: 'Acme', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  test('deleting #01 leaves #1 with its own history', () => {
+    // Compared by parsed number alone, both rows were one identity and #1
+    // took the deleted row's events.
+    const sb = paddedAndPlainByHand();
+    try {
+      edit(sb, `${PADDED}\n`, '');
+      sync(sb);
+      assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Applied', 'Interview*'] });
     } finally {
       rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
     }
