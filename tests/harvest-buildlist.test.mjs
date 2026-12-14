@@ -153,7 +153,7 @@ try {
     const hostile = 'Globex\n  - name: Forged\n    careers_url: https://evil.example\n    enabled: true';
     const out = renderPortalsYaml({
       resolved: [],
-      hintOnly: [{ name: hostile, buildlistSlug: 'h', vendor: 'comeet', board: 'https://www.comeet.com/jobs/x/1' }],
+      hintOnly: [{ name: hostile, buildlistSlug: 'h', vendor: 'workday', board: 'https://x.wd1.myworkdayjobs.com' }],
       unresolved: [{ name: hostile, buildlistSlug: 'u\nenabled: true', reason: 'r\n- x', profile: {} }],
     });
     const live = parsePortals(out);
@@ -241,11 +241,11 @@ try {
         { ...entry('Forged', 'forged'), board: 'https://evil.example/forged' },
         { ...entry('Forged2', 'x'), board: 'https://jobs.ashbyhq.com/x\n    enabled: false' },
         { ...entry('Mismatch', 'one'), board: 'https://jobs.ashbyhq.com/two' },
-        { name: 'Hint', buildlistSlug: 'hint', vendor: 'comeet', slug: null, board: 'https://www.comeet.com/jobs/hint/1A.B2C' },
+        { name: 'Hint', buildlistSlug: 'hint', vendor: 'workday', slug: null, board: 'https://hint.wd1.myworkdayjobs.com' },
         { ...entry('Region', 'globexeu'), vendor: 'greenhouse', region: 'us', board: 'https://job-boards.eu.greenhouse.io/globexeu' },
         'not an object',
       ],
-      hintOnly: [{ name: 'Hint', buildlistSlug: 'hint', vendor: 'comeet', board: 'https://www.comeet.com/jobs/hint/1A.B2C' }],
+      hintOnly: [{ name: 'Hint', buildlistSlug: 'hint', vendor: 'workday', board: 'https://hint.wd1.myworkdayjobs.com' }],
       unresolved: [{ name: 'Umbrella\u001b[2J', buildlistSlug: 'umbrella', reason: 'r' }],
       errors: [{ buildlistSlug: 'retry-me', error: 'HTTP 500' }],
     }));

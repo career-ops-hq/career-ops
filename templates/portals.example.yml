@@ -1468,7 +1468,7 @@ search_queries:
 #   easycruit       <tenant>.easycruit.com              (any link on it; the vacancy export /export/xml/vacancy/list.xml is read; Norwegian ATS)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
-#   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
+#   comeet          www.comeet.com/jobs/<slug>/<uid>   (the careers-api token is read off that page; or api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>)
 #   personio        <slug>.jobs.personio.(de|com)
 #   pinpoint        <slug>.pinpointhq.com
 #   polymer         jobs.polymer.co/<slug>  (or api: https://api.polymer.co/v1/hire/organizations/<slug>/jobs)
@@ -2870,16 +2870,22 @@ search_queries:
 #     detailLimit: 25                     # 1..100, default 25
 #   enabled: true
 #
-# Comeet needs the full careers-api URL (it carries a per-tenant token that a
-# branded careers page does not expose), so set it via the api: field — e.g.:
+# Comeet auto-detects from its hosted careers page. The careers API needs a
+# per-tenant token; the provider reads it off that public page (one request,
+# kept for 30 days), so careers_url alone is enough — e.g.:
 #
 #   - name: Spark Hire
 #     careers_url: https://www.comeet.com/jobs/spark-hire/30.005
-#     api: https://www.comeet.co/careers-api/2.0/company/30.005/positions?token=YOUR_TOKEN
 #     enabled: true
 #
-# Find <uid> and <token> in Comeet under Settings → Sourcing → Careers Website →
-# Integrated website → Careers API.
+# A company whose careers page lives on its own domain links to its Comeet
+# page or postings (www.comeet.com/jobs/<slug>/<uid>/...); use that link. An
+# api: URL still wins when set:
+#
+#     api: https://www.comeet.co/careers-api/2.0/company/30.005/positions?token=YOUR_TOKEN
+#
+# A Comeet customer finds <uid> and <token> under Settings → Sourcing → Careers
+# Website → Integrated website → Careers API.
 #
 # Personio (common across DACH/EU) auto-detects from its careers host and
 # reads the public no-auth careers page (XML feed at /xml as the fallback).
