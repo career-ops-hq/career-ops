@@ -714,7 +714,9 @@ const oldStatus = target.status;
 // A status outside states.yml (a hand-typed legacy value) is compared as
 // written rather than refused, so the caller still gets "status changed" and
 // not a usage error for a row it was right to show.
-const statusKey = value => resolveCanonicalState(value, states) ?? String(value ?? '').trim();
+// A dated cell (`Interview 2026-09-05`) is the state it names: --undo and
+// --expect-status compare states, not the spelling of the cell (#9263).
+const statusKey = value => resolveCanonicalState(stripStatusDecoration(value), states) ?? String(value ?? '').trim();
 // The ledger takes a canonical state or "-", and a row with anything else is
 // dropped by its readers. A legacy cell (`Applied 2026-01-02`) is a known state
 // once its date is off; copied raw, the change was lost to the funnel and to

@@ -67,3 +67,29 @@ test('leaving a dated terminal state warns, as the undated one does', t => {
   assert.equal(r.status, 0, describeSpawn(r));
   assert.match(r.stderr, /#42 was Rejected, a terminal state\. Reopened as Interview\./);
 });
+
+test('--undo reads a dated cell as the state its last logged change wrote', t => {
+  const f = fixture(t, 'Applied');
+  const forward = setStatus(f, ['--row', '42', 'Interview']);
+  assert.equal(forward.status, 0, describeSpawn(forward));
+  // A hand edit dates the cell after the logged change.
+  writeFileSync(f.tracker, readFileSync(f.tracker, 'utf-8').replace('| Interview |', '| Interview 2026-09-05 |'));
+  const r = setStatus(f, ['--row', '42', '--undo']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.equal(statusCell(f), 'Applied');
+});
+
+test('--expect-status compares states, not the spelling of a dated cell', t => {
+  const f = fixture(t, 'Applied 2026-08-03');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--expect-status', 'Applied']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.equal(statusCell(f), 'Interview');
+});
+
+test('--expect-status still refuses a dated cell in another state', t => {
+  const f = fixture(t, 'Applied 2026-08-03');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--expect-status', 'Evaluated']);
+  assert.notEqual(r.status, 0, describeSpawn(r));
+  assert.match(r.stderr, /is now Applied 2026-08-03, not Evaluated/);
+  assert.equal(statusCell(f), 'Applied 2026-08-03');
+});
