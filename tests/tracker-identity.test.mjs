@@ -85,6 +85,9 @@ test('two Notes links that reuse one report number are not the same report', asy
     const data = row({ num: 1, status: 'Applied', notes: notes('042-acme-data.md') });
     assert.equal(ids.sameOpening(data, row({ num: 2, status: 'Applied', notes: notes('042-acme-platform.md') })), 'title');
     assert.equal(ids.sameOpening(data, row({ num: 2, status: 'Applied', notes: notes('042-acme-data.md') })), 'report');
+    // A quoted destination with a space keys on the whole path.
+    const spaced = (n, file) => row({ num: n, status: 'Applied', report: `[${n}](<../reports/Acme roles/${file}>)` });
+    assert.equal(ids.sameOpening(spaced(42, '042-data.md'), spaced(43, '043-platform.md')), 'title');
   });
 });
 
