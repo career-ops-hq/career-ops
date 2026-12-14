@@ -965,16 +965,20 @@ export function PipelineView({
           </fieldset>
         )}
         {visibleTab !== "INBOX" && (
-          <label className="inline-flex items-center gap-2 text-xs text-muted">
+          <label
+            className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
+            title={displayMode === "timeline" ? t("Timeline shows newest applications first") : undefined}
+          >
             Sort
             <select
               aria-label="Sort tracked roles"
+              disabled={displayMode === "timeline"}
               value={`${sort.key}:${sort.dir}`}
               onChange={(event) => {
                 const [key, dir] = event.target.value.split(":");
                 setParams({ sort: key, dir: Number(dir) });
               }}
-              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground disabled:cursor-not-allowed"
             >
               {!PHONE_SORTS.some((option) => option.value === `${sort.key}:${sort.dir}`) && (
                 <option value={`${sort.key}:${sort.dir}`}>{sort.key}</option>
