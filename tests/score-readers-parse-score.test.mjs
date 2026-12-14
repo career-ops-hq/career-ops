@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveColumns, parseTrackerRow } from '../tracker-parse.mjs';
 import { computeTrackerStats } from '../stats.mjs';
 import { loadTrackerRows } from '../calibrate.mjs';
+import { analyze } from '../analyze-patterns.mjs';
 
 const HEADER = [
   '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
@@ -44,4 +46,14 @@ test('calibrate reads a decimal-comma, fullwidth or bold score as the score', (t
   const file = join(scratch(t), 'applications.md');
   writeFileSync(file, tracker(['４.５/5', '4,5/5', '**4.5/5**', 'N/A'], 'Rejected'));
   assert.deepEqual(loadTrackerRows(file).map(r => r.score), [4.5, 4.5, 4.5, null]);
+});
+
+test('analyze-patterns compares a decimal-comma, fullwidth or bold score as the score', () => {
+  const lines = tracker(['４.５/5', '4,5/5', '**4.5/5**', '4.5/5', '4.5/5', '2.0/5'], 'Rejected').split('\n');
+  const colmap = resolveColumns(lines);
+  const entries = lines.map(line => parseTrackerRow(line, colmap)).filter(Boolean);
+  const { negative } = analyze(entries).scoreComparison;
+  assert.equal(negative.count, 6);
+  assert.equal(negative.min, 2);
+  assert.equal(negative.max, 4.5);
 });
