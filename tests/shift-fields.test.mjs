@@ -559,3 +559,21 @@ test('minutes after a dot ("8.30am", "4.30pm") are read as a time', () => {
   // A price in pence is not a time.
   assert.equal(parseShiftFields('Pay: 9.50p-10.50p per hour, Monday to Friday').shift_start, null);
 });
+
+test('many time ranges or bare shift words are read in linear time', () => {
+  // A posting is untrusted text. Each of these took one to eight seconds when every match
+  // rescanned the text for its sentence; a linear pass takes milliseconds.
+  const shapes = {
+    'one sentence of ranges': '9am-5pm, '.repeat(8000),
+    'many short sentences': 'Shift 9am-5pm. '.repeat(8000),
+    'bare nights': 'nights '.repeat(8000),
+    'a long list': 'evenings and nights '.repeat(8000) + 'shift.',
+  };
+  for (const [name, text] of Object.entries(shapes)) {
+    const started = performance.now();
+    parseShiftFields(text);
+    const ms = performance.now() - started;
+    assert.ok(ms < 500, `${name}: ${Math.round(ms)} ms`);
+  }
+  assert.equal(parseShiftFields('Shift 9am-5pm. '.repeat(50)).shift_start, '09:00');
+});
