@@ -608,6 +608,13 @@
 #     with no description included. Use this to only weed out explicit rejections.
 #   - require_mention: true → keep only jobs whose description advertises
 #     sponsorship (contains a `positive` keyword); missing description → reject.
+#   - location_pass (optional, with require_mention: true) → a job whose ATS
+#     LOCATION field matches one of these keywords also passes, even when its
+#     description never mentions sponsorship. For places where you need no
+#     sponsorship (citizen, resident, or an open work permit for that region).
+#     A `negative` keyword in the description still rejects. Matched like
+#     location_filter: whole words, case-insensitive; a two-letter uppercase
+#     entry ("ON") matches only uppercase.
 #   - `positive`/`negative` default to a curated sponsorship vocabulary (US,
 #     Singapore, EU, UK work-visa wording) when
 #     omitted, so `visa_filter: { enabled: true }` works out of the box.
@@ -632,6 +639,17 @@
 #   negative:
 #     - "no sponsorship"
 #     - "unable to sponsor"
+#
+# Strict, except where you need no sponsorship: postings located in Ontario
+# pass on their location alone
+# visa_filter:
+#   enabled: true
+#   require_mention: true
+#   location_pass:
+#     - "ontario"
+#     - "toronto"
+#     - "ottawa"
+#     - "waterloo"
 
 # -- Experience filter (optional, off unless set) --
 # Reads the years of experience each NEW posting's JD asks for, after every
