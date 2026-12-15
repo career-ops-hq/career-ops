@@ -275,13 +275,18 @@ test("only a run the 15-minute tick started marks the scan as scheduled", () => 
   delete process.env.CAREER_OPS_SCAN_TRIGGER;
   try {
     const seen = [];
+    const limits = [];
     const spawnFn = (_node, _args, options) => {
       seen.push(options.env.CAREER_OPS_SCAN_TRIGGER);
+      limits.push(options.env.CAREER_OPS_SCAN_TIMEOUT_MS);
       return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
     };
     assert.equal(executeJob(temp, job, { spawnFn, trigger: "schedule" }).state, "success");
     assert.equal(executeJob(temp, job, { spawnFn }).state, "success");
     assert.deepEqual(seen, ["schedule", undefined]);
+    // The scheduled run also carries its time limit, so the index spread fits in it.
+    assert.equal(limits[0], String(25 * 60 * 1_000));
+    assert.equal(limits[1], undefined);
   } finally {
     if (saved === undefined) delete process.env.CAREER_OPS_SCAN_TRIGGER;
     else process.env.CAREER_OPS_SCAN_TRIGGER = saved;

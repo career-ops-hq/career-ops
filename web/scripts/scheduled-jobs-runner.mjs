@@ -343,7 +343,8 @@ export function executeJob(root, job, options = {}) {
             CAREER_OPS_SCAN_RUN: scanRunId,
             // A run the 15-minute tick started (not one run by hand): the
             // scanner spreads its first request to the career-ops index.
-            ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule" } : {}),
+            // With it, the time limit below: the spread takes at most half of it.
+            ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),

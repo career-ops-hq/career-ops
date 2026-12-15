@@ -57,18 +57,27 @@ export const INDEX_SCHEDULED_SPREAD_MS = 10 * 60_000;
 /** Set by the scheduled-scan worker on the scans it starts on its own. */
 export const SCHEDULED_SCAN_TRIGGER_ENV = 'CAREER_OPS_SCAN_TRIGGER';
 export const SCHEDULED_SCAN_TRIGGER = 'schedule';
+/** Set by the scheduled-scan worker: the scan's time limit, in milliseconds. */
+export const SCHEDULED_SCAN_TIMEOUT_ENV = 'CAREER_OPS_SCAN_TIMEOUT_MS';
 const TRANSIENT_RETRY_GAP_MS = 1_000;
 
 /**
  * The wait before a scan's first request to the index: a uniform draw up to
- * INDEX_SCHEDULED_SPREAD_MS for a scan the scheduled-scan worker started, 0
- * for any other.
+ * INDEX_SCHEDULED_SPREAD_MS (or half the scan's time limit, if shorter) for a
+ * scan the scheduled-scan worker started, 0 for any other.
  * @param {{ env?: Record<string, string | undefined>, random?: () => number }} [opts]
  * @returns {number}
  */
 export function indexStartDelayMs({ env = process.env, random = Math.random } = {}) {
   if (env[SCHEDULED_SCAN_TRIGGER_ENV] !== SCHEDULED_SCAN_TRIGGER) return 0;
-  return Math.floor(random() * INDEX_SCHEDULED_SPREAD_MS);
+  // The worker kills a scan at its time limit (5 minutes at the least): the
+  // wait takes at most half of it, so the scan keeps the other half to read
+  // and save. No limit given, the full spread.
+  const limitMs = Number(env[SCHEDULED_SCAN_TIMEOUT_ENV]);
+  const spread = Number.isFinite(limitMs) && limitMs > 0
+    ? Math.min(INDEX_SCHEDULED_SPREAD_MS, Math.floor(limitMs / 2))
+    : INDEX_SCHEDULED_SPREAD_MS;
+  return Math.floor(random() * spread);
 }
 
 /** Keys this module may put in `arguments`. Anything else is a bug. */

@@ -359,6 +359,13 @@ test('indexStartDelayMs: a spread only for a scan the scheduled-scan worker star
   assert.equal(indexStartDelayMs({ env: scheduled, random: () => 0.5 }), INDEX_SCHEDULED_SPREAD_MS / 2);
   assert.ok(indexStartDelayMs({ env: scheduled, random: () => 0.999999 }) < INDEX_SCHEDULED_SPREAD_MS);
   assert.equal(INDEX_SCHEDULED_SPREAD_MS, 10 * 60_000);
+  // The worker's time limit: the wait takes at most half of it.
+  const fiveMinutes = { ...scheduled, CAREER_OPS_SCAN_TIMEOUT_MS: String(5 * 60_000) };
+  assert.ok(indexStartDelayMs({ env: fiveMinutes, random: () => 0.999999 }) < 2.5 * 60_000);
+  assert.equal(indexStartDelayMs({ env: fiveMinutes, random: () => 0.5 }), 75_000);
+  const long = { ...scheduled, CAREER_OPS_SCAN_TIMEOUT_MS: String(25 * 60_000) };
+  assert.equal(indexStartDelayMs({ env: long, random: () => 0.5 }), INDEX_SCHEDULED_SPREAD_MS / 2, 'a long limit keeps the full spread');
+  assert.equal(indexStartDelayMs({ env: { ...scheduled, CAREER_OPS_SCAN_TIMEOUT_MS: 'soon' }, random: () => 0.5 }), INDEX_SCHEDULED_SPREAD_MS / 2);
 });
 
 test('fetch waits until indexNotBefore before its first request, and not at all without it', async () => {
