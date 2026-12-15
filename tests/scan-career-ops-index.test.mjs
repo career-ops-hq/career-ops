@@ -69,6 +69,11 @@ const PRELOAD = [
   '};',
 ].join('\n');
 
+/** Host of a logged request line, "METHOD url body". */
+function requestHost(line) {
+  try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
+}
+
 function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
@@ -114,7 +119,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const statePath = join(dir, 'data', '.career-ops-index.json');
   const savedState = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf-8')) : null;
   rmSync(dir, { recursive: true, force: true });
-  const indexRequests = requests.filter((r) => r.includes('mcp.career-ops.org'));
+  const indexRequests = requests.filter((r) => requestHost(r) === 'mcp.career-ops.org');
   let receipt = null;
   try { receipt = JSON.parse(result.stdout); } catch { /* not --json */ }
   return { result, requests, indexRequests, savedState, receipt };
@@ -255,7 +260,7 @@ test('a hand-written entry never reaches the index, whatever index and the store
   ]) {
     const { result, requests, indexRequests } = runScan({ ...opts, boards: HAND_WRITTEN });
     assert.deepEqual(indexRequests, [], `${label}\n${describeSpawn(result)}`);
-    assert.ok(requests.some((r) => r.includes('boards-api.greenhouse.io')), `${label}: the scan itself ran`);
+    assert.ok(requests.some((r) => requestHost(r) === 'boards-api.greenhouse.io'), `${label}: the scan itself ran`);
   }
   const on = runScan({ index: 'on', boards: HAND_WRITTEN });
   assert.equal(on.indexRequests.length, 1, 'only the entry scan.mjs builds sends');

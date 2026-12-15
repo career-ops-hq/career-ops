@@ -112,8 +112,9 @@ test('retired boards and boards on an excluded system are left out, and the outp
     assert.equal(j.left_out.terms, 1);
     assert.deepEqual(j.left_out.terms_ats, ['rippling']);
     const all = [...j.new, ...j.already_in_portals].map((e) => e.careers_url);
-    assert.ok(!all.includes('https://job-boards.greenhouse.io/acmegone'));
-    assert.ok(!all.includes('https://ats.rippling.com/acmerip/jobs'));
+    for (const left of ['https://job-boards.greenhouse.io/acmegone', 'https://ats.rippling.com/acmerip/jobs']) {
+      assert.equal(all.filter((u) => u === left).length, 0, `${left} is left out`);
+    }
     const text = await fx.go('--name', 'acme');
     assert.match(text.stdout, /Left out 1 board on Rippling: its terms of use do not allow automated access\./);
     const ripOnly = await fx.go('--ats', 'rippling');
