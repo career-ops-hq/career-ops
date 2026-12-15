@@ -77,3 +77,12 @@ test("text that is not a URL is shown as is", () => {
   assert.equal(urlName("not a url"), "not a url");
   assert.equal(urlName(""), "");
 });
+
+test("the inbox names a URL-only row the same way in its skip notice, score job and keyword search", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../../src/components/inbox/inbox-triage.tsx", import.meta.url), "utf8");
+  assert.match(src, /t\("Skipped \{company\}", \{ company: inboxName\(job\)\.company \}\)/);
+  assert.match(src, /t\("Could not skip \{company\}\. Please try Skip again\.", \{ company: inboxName\(job\)\.company \}\)/);
+  assert.match(src, /t\("Score · \{company\}", \{ company: inboxName\(it\)\.company \}\)/);
+  assert.match(src, /\$\{inboxName\(e\.job\)\.company\} \$\{e\.job\.role\}/);
+});
