@@ -119,7 +119,8 @@ function matchTrackerEol(file, nextText) {
 function canonicalizeLegacyTrackerRows(lines) {
   const options = { allowTabs: true, allowIndentation: true };
   const colmap = detectColumns(lines, options) || LEGACY_COLMAP;
-  return lines.map((line) => {
+  const isHeader = (line) => !!line && !!detectColumns([line.replace(/\r$/, '')], options);
+  return lines.map((line, i) => {
     const eol = line.endsWith('\r') ? '\r' : '';
     const body = eol ? line.slice(0, -1) : line;
     if (body.startsWith('|') && trackerRowSeparator(body) === '|') return line;
@@ -127,7 +128,10 @@ function canonicalizeLegacyTrackerRows(lines) {
     const closed = row.trimEnd().endsWith('|');
     const cells = splitTrackerCells(row).map(c => c.trim());
     const inner = cells.slice(1, closed ? -1 : undefined);
-    const isSeparator = row.startsWith('|') && inner.length > 0 && inner.every(c => /^:?-+:?$/.test(c));
+    // Only the separator under a tracker header: an indented separator of some
+    // other table stays as it is, so the sort still finds the tracker's own.
+    const isSeparator = row.startsWith('|') && inner.length > 0 && inner.every(c => /^:?-+:?$/.test(c))
+      && isHeader(lines[i - 1]);
     if (!parseTrackerRow(body, colmap, options) && !detectColumns([body], options) && !isSeparator) return line;
     return `|${inner.map(c => (c ? ` ${c} ` : ' ')).join('|')}${closed ? '|' : ''}${eol}`;
   });

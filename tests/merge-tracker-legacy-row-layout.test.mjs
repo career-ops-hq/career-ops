@@ -138,6 +138,22 @@ test('the sort covers rows after an indented row', () => {
   }
 });
 
+test('an indented table above the tracker keeps its separator, so the tracker is still sorted', () => {
+  const additions = { '006-umbrella.tsv': '6\t2026-12-14\tUmbrella\tSRE\tEvaluated\t4.1/5\t❌\t[6](reports/006-umbrella-2026-12-14.md)\tnew' };
+  const { dir, apps } = workspace({ rows: [ROW4, ROW1], additions });
+  try {
+    const [title, blank, ...tracker] = readFileSync(apps, 'utf-8').split('\n');
+    writeFileSync(apps, [title, blank, '  | key | value |', '  |---|---|', '  | owner | local |', '', ...tracker].join('\n'));
+    merge(dir);
+    const text = readFileSync(apps, 'utf-8');
+    assert.match(text, /\n {2}\|---\|---\|\n/);
+    const nums = dataRows(text).map(l => parseInt(l.split('|')[1], 10));
+    assert.deepEqual(nums, [1, 4, 6]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test('verify-pipeline reads an indented row: no orphan report for it', () => {
   const { dir } = workspace({ rows: [ROW1, INDENTED_ROW2], additions: {} });
   try {
