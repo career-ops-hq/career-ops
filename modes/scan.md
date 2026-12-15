@@ -483,11 +483,15 @@ New added to pipeline.md: N
 
 If the scan output has a line that starts with `🤝 Share:`, ask the user one question after the summary, in their language, with the number from that line:
 
-> You track N job boards the career-ops registry doesn't have yet. Share them with everyone who uses career-ops? Each board's address and the company's name go into a public pull request under your GitHub username, so anyone can see which companies you added. Nothing is shared until you open it.
+> You track N job boards the career-ops registry doesn't have yet. Share them with everyone who uses career-ops? Only each board's address goes to career-ops.org, not who you are.
 
 - Ask it once. A worker or an unattended run never asks (the scanner already leaves the line out there).
 - **No:** run `node employers-gap.mjs --answer no` and go on. The scanner will not suggest it again for these boards.
-- **Yes:** run `node employers-gap.mjs --answer yes`, then follow `modes/discover.md`, "Share a company with the registry". Its first step reads one page of each board to keep only the ones that list jobs today.
+- **Yes:** run, in order:
+  1. `node employers-gap.mjs --answer yes`
+  2. `node employers-gap.mjs --out data/share-companies.txt`: reads one page of each board and keeps only the ones that list jobs today.
+  3. `node employers-gap.mjs --send data/share-companies.txt`: sends those addresses, and nothing else, to career-ops.org.
+  Show the user its receipt as it prints it. If it says "Not sent", the list stays in `data/share-companies.txt`: offer the pull request in `modes/discover.md`, "Share a company with the registry", and open nothing without their yes.
 
 ## Managing careers_url
 

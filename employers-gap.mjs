@@ -360,8 +360,8 @@ export function recordShareAnswer(root, answer, now = new Date()) {
 /** The list that would be shared: board addresses only, sorted, no duplicates. */
 export const shareList = (/** @type {ReturnType<typeof findGap>} */ gap) => [...gap.fresh.values()].map((f) => f.careers_url).sort();
 
-const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--answer', '--help', '-h'];
-const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>] [--answer yes|no]
+const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--answer', '--send', '--help', '-h'];
+const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>] [--answer yes|no] [--send <file>]
 
   --include-applied  count URLs of boards already applied to, not just open postings
   --extra <file>     also read board URLs from this file (one per line)
@@ -370,11 +370,13 @@ const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>
   --list             print the new and set-aside board addresses
   --out <file>       write the share list to this file
   --answer yes|no    record the answer to the share question at the end of a scan, and exit
+  --send <file>      after the user's yes: send the board addresses in this file (an --out
+                     list) to career-ops.org, print the receipt, and exit
   --help, -h         print this and exit`;
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const VALUE_FLAGS = ['--extra', '--out', '--answer'];
+  const VALUE_FLAGS = ['--extra', '--out', '--answer', '--send'];
   const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
   const unknownFlags = [];
   for (let i = 0; i < args.length; i++) {
@@ -396,7 +398,7 @@ if (isMainModule(import.meta.url)) {
   }
   // BEFORE any work: validateFlags handles missing operand (`--extra`/`--out`)
   // and `--help`/`-h`.
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out', '--answer'], requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out', '--answer', '--send'], requireOperand: true });
   const flag = (/** @type {string} */ k) => args.includes(k);
   const value = (/** @type {string} */ k) => flagValue(args, k) ?? undefined;
   const root = getCareerOpsRoot();
@@ -405,6 +407,17 @@ if (isMainModule(import.meta.url)) {
     if (answer !== 'yes' && answer !== 'no') { console.error(`Error: --answer takes yes or no, not «${answer}».\n${USAGE}`); process.exit(1); }
     recordShareAnswer(root, answer);
     console.log(`recorded: ${answer}`);
+    process.exit(0);
+  }
+  const sendArg = value('--send');
+  if (sendArg !== undefined) {
+    // Only after the user's yes (modes/scan.md). A failure is a receipt, not an error: exit 0.
+    const { boardsToSend, shareBoards, shareReceipt } = await import('./lib/share-client.mjs');
+    const listPath = resolveUserPath(sendArg, root);
+    const boards = boardsToSend(existsSync(listPath) ? readFileSync(listPath, 'utf8').split('\n') : []);
+    if (boards.length === 0) { console.log(`No board addresses to send in ${sendArg}.`); process.exit(0); }
+    const result = await shareBoards(boards);
+    for (const line of shareReceipt(result, { listPath: sendArg })) console.log(line);
     process.exit(0);
   }
   const known = loadRegistryIdentities(join(HERE, 'employers/boards'));
