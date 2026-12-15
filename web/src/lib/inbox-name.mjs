@@ -10,9 +10,9 @@
 // can import it.
 
 // Keys that name a posting rather than a visit: `jk`, `vjk`, `gh_jid`, `id`,
-// `jobId`, `job_id`, `req`, `reqId`, `postingId`, and a numeric `pid` on
-// apply.careers.microsoft.com only (the posting id url-key.mjs reads there). An exact list, so
-// `tracking_id` or `session_id` never pass for one.
+// `jobId`, `job_id`, `req`, `reqId`, `postingId`. An exact list, so
+// `tracking_id` or `session_id` never pass for one. Microsoft's `pid` and a
+// Greenhouse embed `token` follow url-key.mjs's board rules (boardId below).
 const POSTING_ID_KEY = /^(v?jk|gh_jid|j?id|job_?id|req(_?id)?|posting_?id)$/i;
 const OPAQUE_VALUE = /^[A-Za-z0-9_-]{1,40}$/;
 const MICROSOFT_CAREERS = "apply.careers.microsoft.com";
@@ -27,12 +27,30 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
   "job-boards.eu.greenhouse.io",
   "boards-api.greenhouse.io",
 ]);
-const isGreenhouseEmbed = (host, path) => GREENHOUSE_BOARD_HOSTS.has(host) && /^\/embed\/job_app$/.test(path);
-const isPostingId = (host, path, k, v) =>
+const isPostingId = (k, v) =>
   (POSTING_ID_KEY.test(k) && OPAQUE_VALUE.test(v)) ||
-  (host === MICROSOFT_CAREERS && k === "pid" && NUMERIC_ID.test(v)) ||
-  (k === "AppliTrackJobId" && NUMERIC_ID.test(v)) ||
-  (k === "token" && NUMERIC_ID.test(v) && isGreenhouseEmbed(host, path));
+  (k === "AppliTrackJobId" && NUMERIC_ID.test(v));
+// The two board rules read a URL the way url-key.mjs does: the folded host
+// before "www." is dropped, the raw path, and the first value of the key.
+// Microsoft's pid counts on `/careers` only; on `/careers/job/{id}` the path
+// already names the posting. A Greenhouse embed `token` counts unless a
+// numeric `gh_jid` names a different posting.
+const MICROSOFT_CAREERS_PATH = /^\/careers(?:\/job\/(\d+))?\/?$/i;
+const GREENHOUSE_EMBED_PATH = /^\/embed\/job_app\/?$/;
+const boardId = (hostname, rawPath, params) => {
+  if (hostname === MICROSOFT_CAREERS) {
+    const match = MICROSOFT_CAREERS_PATH.exec(rawPath);
+    const pid = params.get("pid");
+    if (match && !match[1] && pid && NUMERIC_ID.test(pid)) return ["pid", pid];
+  }
+  if (GREENHOUSE_BOARD_HOSTS.has(hostname) && GREENHOUSE_EMBED_PATH.test(rawPath)) {
+    const token = params.get("token");
+    const jid = params.get("gh_jid");
+    const conflict = jid && /^\d+$/.test(jid) && jid !== token;
+    if (token && NUMERIC_ID.test(token) && !conflict) return ["token", token];
+  }
+  return null;
+};
 // One trailing dot names the same host (url-key.mjs folds it the same way);
 // two are left alone.
 const foldHostname = (h) => (h.length > 1 && h.endsWith(".") && !h.endsWith("..") ? h.slice(0, -1) : h);
@@ -58,9 +76,16 @@ const fragmentId = (hash) => {
 export function urlName(url) {
   try {
     const u = new URL(String(url));
-    const host = foldHostname(u.hostname).replace(/^www\./, "");
+    const hostname = foldHostname(u.hostname);
+    const host = hostname.replace(/^www\./, "");
     const path = u.pathname.replace(/\/+$/, "");
-    const ids = [...u.searchParams].filter(([k, v]) => isPostingId(host, path, k, v));
+    const board = boardId(hostname, u.pathname, u.searchParams);
+    let boardShown = false;
+    const ids = [...u.searchParams].filter(([k, v]) => {
+      if (isPostingId(k, v)) return true;
+      if (!board || boardShown || k !== board[0] || v !== board[1]) return false;
+      return (boardShown = true);
+    });
     const job = fragmentId(u.hash);
     return host + path + (ids.length ? "?" + ids.map(([k, v]) => `${k}=${v}`).join("&") : "") + (job ? `#/job/${job}` : "");
   } catch {
