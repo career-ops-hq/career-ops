@@ -1,13 +1,18 @@
 import { execFile } from "node:child_process";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { KNOWN, findBin } from "@/lib/clis";
-import { hasStatusCommand, terminalAvailability } from "./pty-command.mjs";
+import { freeTerminalEnabled, hasStatusCommand, terminalAvailability } from "./pty-command.mjs";
 
 // Server-only glue for the CLI tab: availability, the environment a terminal
 // starts with, and the per-CLI login status the page shows.
 
 export function availability() {
   return terminalAvailability({ platform: process.platform, env: process.env });
+}
+
+/** Whether the shell and Open are switched on (CAREER_OPS_WEB_TERMINAL=1). */
+export function freeEnabled(): boolean {
+  return freeTerminalEnabled(process.env);
 }
 
 /** The engine checkout, so `node doctor.mjs` and friends run as in the docs. */

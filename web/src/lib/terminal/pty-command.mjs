@@ -16,22 +16,21 @@
 import { isLoopbackHost, parseAllowedHosts } from "../origin-guard.mjs";
 
 /**
- * May this server offer a terminal?
+ * May this server run a terminal at all?
  *
- * A terminal is arbitrary command execution as the user. The request guard
+ * A terminal is command execution as the user. The request guard
  * (origin-guard.mjs) stops browser-borne attacks, but it cannot stop a LAN
  * client that spells `Host: localhost` — only a loopback bind does that. So the
  * terminal refuses outright whenever CAREER_OPS_WEB_ALLOWED_HOSTS opens the
- * server to any non-loopback host, and it can be switched off entirely with
- * CAREER_OPS_WEB_TERMINAL=0.
+ * server to any non-loopback host.
+ *
+ * This is the gate for the login and status presets. The free-form presets
+ * (a shell, or a CLI's own session) need `freeTerminalEnabled` as well.
  *
  * @param {{platform: string, env: Record<string, string|undefined>}} input
  * @returns {{ok: true} | {ok: false, reason: string}}
  */
 export function terminalAvailability({ platform, env }) {
-  if ((env.CAREER_OPS_WEB_TERMINAL || "").trim() === "0") {
-    return { ok: false, reason: "The terminal is turned off (CAREER_OPS_WEB_TERMINAL=0)." };
-  }
   const exposed = [...parseAllowedHosts(env.CAREER_OPS_WEB_ALLOWED_HOSTS)].filter((h) => !isLoopbackHost(h));
   if (exposed.length > 0) {
     return {
@@ -46,6 +45,28 @@ export function terminalAvailability({ platform, env }) {
   }
   return { ok: true };
 }
+
+/** Presets that give the page an open-ended session, not one fixed command. */
+const FREE_PRESETS = new Set(["shell", "open"]);
+
+/** @param {string} preset */
+export function isFreePreset(preset) {
+  return FREE_PRESETS.has(preset);
+}
+
+/**
+ * Opt-in for the open-ended presets: a shell and a CLI's own session. Off unless
+ * CAREER_OPS_WEB_TERMINAL=1. Log in and Status do not need it.
+ *
+ * @param {Record<string, string|undefined>} env
+ * @returns {boolean}
+ */
+export function freeTerminalEnabled(env) {
+  return (env.CAREER_OPS_WEB_TERMINAL || "").trim() === "1";
+}
+
+export const FREE_TERMINAL_OFF_REASON =
+  "The shell and Open are off by default. Set CAREER_OPS_WEB_TERMINAL=1 and restart the dashboard to turn them on.";
 
 /** Login / status commands for the CLIs that have a non-interactive spelling. */
 const CLI_COMMANDS = {

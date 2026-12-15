@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
-import { buildPtyCommand, resolvePreset, shellQuote, terminalAvailability } from "../../src/lib/terminal/pty-command.mjs";
+import { buildPtyCommand, freeTerminalEnabled, isFreePreset, resolvePreset, shellQuote, terminalAvailability } from "../../src/lib/terminal/pty-command.mjs";
 import { closeSession, createSession, replay, subscribe, writeInput } from "../../src/lib/terminal/sessions.mjs";
 
 test("terminal is available on loopback macOS and Linux", () => {
@@ -20,9 +20,18 @@ test("terminal refuses when the server is opened to a non-loopback host", () => 
   assert.match(r.reason, /192\.168\.1\.20/);
 });
 
-test("terminal can be switched off, and is unsupported on Windows", () => {
-  assert.equal(terminalAvailability({ platform: "darwin", env: { CAREER_OPS_WEB_TERMINAL: "0" } }).ok, false);
+test("terminal is unsupported on Windows", () => {
   assert.equal(terminalAvailability({ platform: "win32", env: {} }).ok, false);
+});
+
+test("the shell and Open are opt-in; Log in and Status are not", () => {
+  assert.equal(freeTerminalEnabled({}), false);
+  assert.equal(freeTerminalEnabled({ CAREER_OPS_WEB_TERMINAL: "0" }), false);
+  assert.equal(freeTerminalEnabled({ CAREER_OPS_WEB_TERMINAL: "true" }), false);
+  assert.equal(freeTerminalEnabled({ CAREER_OPS_WEB_TERMINAL: " 1 " }), true);
+  assert.equal(isFreePreset("shell"), true);
+  assert.equal(isFreePreset("open"), true);
+  for (const preset of ["login", "status", "logout"]) assert.equal(isFreePreset(preset), false);
 });
 
 test("presets map to fixed argv; unknown presets are refused", () => {

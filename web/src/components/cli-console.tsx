@@ -29,7 +29,7 @@ type SessionInfo = {
   exited: { code: number | null; signal: string | null } | null;
 };
 
-type TerminalState = { available: boolean; reason: string | null; cwd: string | null; sessions: SessionInfo[] };
+type TerminalState = { available: boolean; free: boolean; reason: string | null; cwd: string | null; sessions: SessionInfo[] };
 
 const THEME = {
   background: "#0a0a0a",
@@ -269,7 +269,7 @@ export function CliConsole() {
                       Status
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={() => start("open", c.id)} disabled={starting || !state?.available}>
+                  <Button size="sm" variant="ghost" onClick={() => start("open", c.id)} disabled={starting || !state?.free} title={state?.available && !state.free ? "Off by default. Set CAREER_OPS_WEB_TERMINAL=1 to turn it on." : undefined}>
                     Open {c.id}
                   </Button>
                 </div>
@@ -286,7 +286,7 @@ export function CliConsole() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Terminal</h2>
           {state?.available && (
-            <Button size="sm" variant="secondary" onClick={() => start("shell")} disabled={starting}>
+            <Button size="sm" variant="secondary" onClick={() => start("shell")} disabled={starting || !state.free} title={!state.free ? "Off by default. Set CAREER_OPS_WEB_TERMINAL=1 to turn it on." : undefined}>
               {starting ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />} New shell
             </Button>
           )}
@@ -327,7 +327,8 @@ export function CliConsole() {
         )}
         <p className="mt-2 text-xs text-faint">
           Runs on this computer with your user permissions, like Terminal.app. Only available while the dashboard is reachable from
-          this computer alone. Tip: to log in, press Log in, open the link it prints, then paste the code back here.
+          this computer alone. Log in and Status always work; the shell and Open need CAREER_OPS_WEB_TERMINAL=1. Tip: to log in,
+          press Log in, open the link it prints, then paste the code back here.
         </p>
       </section>
     </div>

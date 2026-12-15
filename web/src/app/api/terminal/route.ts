@@ -2,21 +2,23 @@ import os from "node:os";
 import { NextResponse } from "next/server";
 import { readJsonObject } from "@/lib/json-body";
 import { KNOWN, findBin } from "@/lib/clis";
-import { buildPtyCommand, resolvePreset } from "@/lib/terminal/pty-command.mjs";
+import { FREE_TERMINAL_OFF_REASON, buildPtyCommand, isFreePreset, resolvePreset } from "@/lib/terminal/pty-command.mjs";
 import { createSession, describe, listSessions } from "@/lib/terminal/sessions.mjs";
-import { availability, terminalCwd, terminalEnv } from "@/lib/terminal/server";
+import { availability, freeEnabled, terminalCwd, terminalEnv } from "@/lib/terminal/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // The CLI tab's terminal. Every request already passed src/proxy.ts's
 // same-origin + loopback guard; on top of that the terminal refuses to exist on
-// a server opened to the network (see terminalAvailability).
+// a server opened to the network (see terminalAvailability). The shell and Open
+// are opt-in on top of that (CAREER_OPS_WEB_TERMINAL=1).
 
 export async function GET() {
   const avail = availability();
   return NextResponse.json({
     available: avail.ok,
+    free: avail.ok && freeEnabled(),
     reason: avail.ok ? null : avail.reason,
     cwd: avail.ok ? terminalCwd() : null,
     sessions: avail.ok ? listSessions() : [],
@@ -31,6 +33,7 @@ export async function POST(req: Request) {
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
 
   const preset = typeof body.preset === "string" ? body.preset : "";
+  if (isFreePreset(preset) && !freeEnabled()) return NextResponse.json({ error: FREE_TERMINAL_OFF_REASON }, { status: 403 });
   const cliId = typeof body.cliId === "string" ? body.cliId : undefined;
   const spec = cliId ? KNOWN.find((c) => c.id === cliId) : undefined;
   if (cliId && !spec) return NextResponse.json({ error: `Unknown CLI: ${cliId}` }, { status: 400 });
