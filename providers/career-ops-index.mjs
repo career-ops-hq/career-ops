@@ -181,6 +181,14 @@ export function parseSearchResponse(json) {
     /** @type {any} */ (err).indexRefused = true;
     throw err;
   }
+  if (structured?.paused === true) {
+    // The Map's off switch: no postings, and a request not to call again in
+    // this run. One line, and no retry from a stored cursor.
+    const err = new Error('career-ops index: paused');
+    /** @type {any} */ (err).indexReason = 'paused for now';
+    /** @type {any} */ (err).indexStop = 'paused';
+    throw err;
+  }
   if (!structured || !Array.isArray(structured.results)) {
     const got = structured ? Object.keys(structured).join(', ') : 'no structured content';
     throw new Error(`career-ops index: unexpected response, expected results[], got: [${got}]`);

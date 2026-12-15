@@ -346,6 +346,22 @@ test('an isError tool result ends the whole read at once: no retry, no later sea
   assert.equal(first.calls.length, 1);
 });
 
+test('a paused Map ends the read in one request and says so, without the shape error', async () => {
+  // The server's off switch: HTTP 200, no isError, structuredContent { paused: true }, no postings.
+  const next = 'This server is paused. Do not call it again in this run; carry on with your other sources.';
+  const paused = { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: next }], structuredContent: { paused: true, since: '2026-12-16T08:00:00Z', next_step: next } } };
+  const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];
+  const first = stubCtx(() => paused);
+  await assert.rejects(provider.fetch(entry(searches), first.ctx), (err) => describeIndexFailure(err) === 'paused for now');
+  assert.equal(first.calls.length, 1, 'nothing after the pause');
+  const later = stubCtx(({ n }) => (n === 1 ? answer([card(1)]) : paused));
+  const jobs = await provider.fetch(entry(searches), later.ctx);
+  assert.equal(later.calls.length, 2);
+  assert.equal(jobs.length, 1, 'what was read before the pause is kept');
+  assert.equal(jobs.indexRead.stop, 'paused');
+  assert.equal(jobs.indexRead.reason, 'paused for now');
+});
+
 test('a failure with no response is still retried once, a second apart', async () => {
   const { ctx, calls, sleeps } = stubCtx(({ n }) => {
     if (n === 1) throw new TypeError('fetch failed');

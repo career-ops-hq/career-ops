@@ -6521,7 +6521,7 @@ async function main() {
       };
       if (company._index) {
         const read = jobs.indexRead || {};
-        const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error';
+        const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error' || read.stop === 'paused';
         indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
         try {
           indexRecheck = loadIndexRecheck(DATA_ROOT);
