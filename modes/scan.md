@@ -479,6 +479,16 @@ New added to pipeline.md: N
 
 **Session title counts:** end the summary with `Title counts: {remaining}/{found}` and the URLs of the postings still counted, so the interactive parent session can rename itself and hand those URLs to `pipeline`. `found` is every posting that passed the scanner's filters plus every search hit taken forward for checking. `remaining` is `found` less each one removed since: a duplicate, a dead or unconfirmed link, a title or location miss. The router's **Session Title** rule (`SKILL.md`, #5303) holds the full definitions. A worker running this mode never renames anything.
 
+## Share suggestion
+
+If the scan output has a line that starts with `🤝 Share:`, ask the user one question after the summary, in their language, with the number from that line:
+
+> You track N companies the Map doesn't have yet. Share them so everyone finds them? Each board's address and the company's name go into a public pull request from your GitHub account; nothing is shared until you open it.
+
+- Ask it once. A worker or an unattended run never asks (the scanner already leaves the line out there).
+- **No:** run `node employers-gap.mjs --answer no` and go on. The scanner will not suggest it again for these boards.
+- **Yes:** run `node employers-gap.mjs --answer yes`, then follow `modes/discover.md`, "Share a company with the registry". Its first step reads one page of each board to keep only the ones that list jobs today.
+
 ## Managing careers_url
 
 Every company in `tracked_companies` must have a `careers_url` — the direct URL to its offers page. This avoids searching for it every time.
