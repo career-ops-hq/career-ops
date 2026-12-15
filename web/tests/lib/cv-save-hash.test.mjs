@@ -98,3 +98,33 @@ test("the browser hash helper gives the same digest the route returns", async t 
   const read = await (await GET()).json();
   assert.equal(await cvTextHash(text), read.hash);
 });
+
+// Without Web Crypto (a page served over plain http on a LAN address), a save
+// whose response body was lost asks GET for the hash, and takes it only while
+// cv.md still holds the text that save wrote.
+function withoutWebCrypto(t) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true, writable: true });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "crypto", original);
+    else delete globalThis.crypto;
+  });
+}
+
+test("without Web Crypto, a saved CV is named by GET's hash when the file still matches", async t => {
+  const root = useRoot(t);
+  const { savedCvHash } = await import("../../src/lib/cv-hash.mjs");
+  const text = "# Jane Doe\n\nSaved just now.\n";
+  fs.writeFileSync(path.join(root, "cv.md"), text);
+  withoutWebCrypto(t);
+  assert.equal(await savedCvHash(text, () => GET()), sha256(text));
+});
+
+test("without Web Crypto, a CV changed since the save gets no hash, so the next save is a conflict", async t => {
+  const root = useRoot(t);
+  const { savedCvHash } = await import("../../src/lib/cv-hash.mjs");
+  fs.writeFileSync(path.join(root, "cv.md"), "# Jane Doe\n\nEdited elsewhere.\n");
+  withoutWebCrypto(t);
+  assert.equal(await savedCvHash("# Jane Doe\n\nSaved just now.\n", () => GET()), "");
+  assert.equal(await savedCvHash("# Jane Doe\n", async () => { throw new Error("offline"); }), "");
+});

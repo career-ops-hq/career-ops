@@ -19,3 +19,27 @@ export async function cvTextHash(text) {
     return ""; // never turn a save that worked into a failed one
   }
 }
+
+/**
+ * The hash to record after a save that returned 200 but no usable hash. Hash
+ * the written text locally; where that can't be done, ask GET /api/cv and take
+ * its hash only while cv.md still holds exactly that text. If the file has
+ * changed since, return "" so the next save is refused as a conflict instead
+ * of silently overwriting the newer file.
+ *
+ * @param {string} text the text the save wrote
+ * @param {(url: string) => Promise<Response>} [get]
+ * @returns {Promise<string>} never rejects
+ */
+export async function savedCvHash(text, get = (url) => fetch(url, { cache: "no-store" })) {
+  const local = await cvTextHash(text);
+  if (local) return local;
+  try {
+    const res = await get("/api/cv");
+    if (!res.ok) return "";
+    const disk = await res.json();
+    return disk && disk.content === text && typeof disk.hash === "string" ? disk.hash : "";
+  } catch {
+    return "";
+  }
+}
