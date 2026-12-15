@@ -179,8 +179,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'web3.career',          // board (crypto/web3)
   'cryptojobslist.com',   // board (crypto/web3)
   'realworkfromanywhere.com', // board (remote)
-  'golangprojects.com',   // board (Go)
-  'typescriptjobs.net',   // board (TypeScript)
   'removiet.com',         // board (remote tech, Vietnam)
   'jobs.recruiter.com',   // board
   'jobs.net',             // board (DirectEmployers network)
@@ -380,6 +378,19 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // web3.career/{slug}/{id}: the trailing number names the posting; a wrong slug
+  // with the same id answers a redirect to the canonical slug.
+  'web3.career': (u) => /^\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // realworkfromanywhere.com/jobs/{slug}-{id}: the trailing number is the listing id.
+  'realworkfromanywhere.com': (u) => /^\/jobs\/[^/]+-(\d+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // jobs.solana.com/companies/{company}/jobs/{id}-{slug}: Getro's leading job id.
+  'jobs.solana.com': (u) => /^\/companies\/[^/]+\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // These three carry no number: the job slug is the posting (title-at-company on
+  // cryptojobslist, company-title on cryptocurrencyjobs, title plus a random
+  // suffix on removiet), like Himalayas' job slug.
+  'cryptojobslist.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'cryptocurrencyjobs.co': (u) => /^\/[^/]+\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  'removiet.com': (u) => /^\/jobs\/([^/]+)\/?$/.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
 };
 
 /**
