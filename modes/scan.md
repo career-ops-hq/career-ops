@@ -481,7 +481,7 @@ New added to pipeline.md: N
 
 ## Share suggestion
 
-If the scan output has a line that starts with `🤝 Share:`, ask the user one question after the summary, in their language, with the number from that line:
+The scanner prints it as the last line of its output. If you saved the output to a file or read only part of it, search it for `🤝 Share:`. If that line is there, ask the user one question after the summary, in their language, with the number from that line:
 
 > You track N job boards the career-ops registry doesn't have yet. Share them with everyone who uses career-ops? Only each board's address is sent to career-ops.org: not your name, your CV or your search.
 

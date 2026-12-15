@@ -7090,14 +7090,16 @@ async function main() {
   // After a scan the Map added offers to, suggest sharing the boards the user tracks that the
   // Map does not have. Offline (the user's files and the registry on disk); never in a
   // scheduled run, CI, --json or a dry run; at most every 30 days and only with new boards
-  // (employers-gap.mjs shareSuggestion). A failure here never touches the scan.
+  // (employers-gap.mjs shareSuggestion). A failure here never touches the scan. Printed as
+  // the scan's last line: an agent that reads a long run with tail still sees it.
+  let shareLine = null;
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable' && !dryRun && !jsonMode
     && process.env.CAREER_OPS_SCAN_TRIGGER !== 'schedule' && !process.env.CI
     && verifiedOffers.some((offer) => statOf(offer) === indexStat)) {
     try {
       const { shareSuggestion } = await import('./employers-gap.mjs');
       const share = shareSuggestion({ root: DATA_ROOT, portalsPath: process.env.CAREER_OPS_PORTALS });
-      if (share) console.log(share.line);
+      if (share) shareLine = share.line;
     } catch { /* the suggestion is optional; the scan's result stands */ }
   }
 
@@ -7305,6 +7307,7 @@ async function main() {
 
   console.log(`\n${pipelineRunHint()}`);
   console.log('→ Share results and get help: https://discord.gg/8pRpHETxa4');
+  if (shareLine) console.log(`\n${shareLine}`);
 
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
