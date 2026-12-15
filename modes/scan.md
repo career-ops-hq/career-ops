@@ -489,7 +489,7 @@ The scanner prints it as the last line of its output. If you saved the output to
 - **No:** run `node employers-gap.mjs --answer no` and go on. The scanner will not suggest it again for these boards.
 - **Yes:** run, in order:
   1. `node employers-gap.mjs --answer yes`
-  2. `node employers-gap.mjs --out data/share-companies.txt`: reads one page of each board and keeps only the ones that list jobs today.
+  2. `node employers-gap.mjs --out data/share-companies.txt`: reads one page of each board and keeps only the ones that list jobs today. Tell the user how many addresses it wrote out of the N, and that the others are not sent because they list no jobs today or could not be read.
   3. `node employers-gap.mjs --send data/share-companies.txt`: sends those addresses, and nothing else, to career-ops.org.
   Show the user its receipt as it prints it. If it says "Not sent", the list stays in `data/share-companies.txt`: offer the pull request in `modes/discover.md`, "Share a company with the registry", and open nothing without their yes.
 
