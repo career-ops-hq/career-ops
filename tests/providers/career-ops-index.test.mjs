@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -20,6 +20,7 @@ import {
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
+  indexSearchKey, nextIndexProgress, planIndexResume,
 } from '../../lib/career-ops-index.mjs';
 import { isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
@@ -225,7 +226,7 @@ test('fetch follows the cursor, sends POST with redirect:error every time, and p
   assert.equal(calls[1].body.params.arguments.cursor, 'c2');
   assert.equal(calls[1].body.params.arguments.query, 'engineer*', 'later pages keep the same arguments');
   assert.equal(sleeps.length, 1, 'one gap, before the second request only');
-  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2 });
+  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2, searches: [{ done: true, cursor: null }] });
   assert.ok(!Object.keys(jobs).includes('indexRead'));
 });
 
@@ -680,4 +681,83 @@ test('with as many searches as requests, the ceiling cuts deep pages, never a fi
   assert.deepEqual(calls.map((c) => c.body.params.arguments.query), searches.map((s) => s.query));
   assert.ok(calls.every((c) => c.body.params.arguments.cursor === undefined));
   assert.equal(jobs.indexRead.stop, 'request-cap');
+});
+
+// ── a read cut short goes on next scan (Major 2 of #9285) ─────────────
+
+const CURSOR_REFUSED = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'This `cursor` belongs to another search, or the catalog was rebuilt since it was given.', field: 'cursor' } } };
+
+test('fetch starts a search from its stored cursor, and says where each search stands', async () => {
+  const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];
+  const { ctx, calls } = stubCtx(({ body }) => (body.params.arguments.query === 'a' ? answer([card(1)]) : answer(fullPage(200), { next: 'b-next' })));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume: [{ cursor: 'a-stored', builtAt: BUILT }, null] }, ctx);
+  assert.equal(calls[0].body.params.arguments.cursor, 'a-stored');
+  assert.equal(calls[1].body.params.arguments.cursor, undefined);
+  assert.deepEqual(jobs.indexRead.searches.slice(0, 1), [{ done: true, cursor: null }]);
+  assert.equal(jobs.indexRead.searches[1].done, false, 'the page cap cut b short');
+  assert.ok(jobs.indexRead.searches[1].cursor, 'and b keeps a cursor to go on from');
+});
+
+test('a stored cursor the Map no longer takes: the search starts again from its bound, once', async () => {
+  const { ctx, calls } = stubCtx(({ body }) => (body.params.arguments.cursor ? CURSOR_REFUSED : answer([card(1)])));
+  const jobs = await provider.fetch({ ...entry(), indexResume: [{ cursor: 'stale', builtAt: BUILT }] }, ctx);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.params.arguments.cursor, 'stale');
+  assert.equal(calls[1].body.params.arguments.cursor, undefined);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs.indexRead.stop, 'complete');
+  assert.deepEqual(jobs.indexRead.searches, [{ done: true, cursor: null }]);
+  // Any refusal of a resumed cursor, whatever its wording, starts over once.
+  const odd = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'Something new went wrong.' } } };
+  const other = stubCtx(({ body }) => (body.params.arguments.cursor ? odd : answer([card(1)])));
+  const again = await provider.fetch({ ...entry(), indexResume: [{ cursor: 'stale', builtAt: BUILT }] }, other.ctx);
+  assert.equal(other.calls.length, 2);
+  assert.deepEqual(again.indexRead.searches, [{ done: true, cursor: null }]);
+  // A cursor the read itself got and the Map refuses is an error like any other.
+  const fresh = stubCtx(({ n }) => (n === 1 ? answer(fullPage(0), { next: 'c2' }) : CURSOR_REFUSED));
+  const cut = await provider.fetch(entry(), fresh.ctx);
+  assert.equal(cut.indexRead.stop, 'fetch-error');
+  assert.deepEqual(cut.indexRead.searches, [{ done: false, cursor: 'c2' }]);
+});
+
+test('per-search progress: plan from where each search stands, then move only what was read to its end', () => {
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const a = { query: 'a*', first_seen_since: 'X', limit: 50 };
+  const b = { query: 'b*', workplace: 'remote', first_seen_since: 'X', limit: 50 };
+  const c = { query: 'c*', first_seen_since: 'X', limit: 50 };
+  assert.equal(indexSearchKey({ ...a, first_seen_since: 'Y', limit: 10, cursor: 'z' }), indexSearchKey(a));
+  assert.notEqual(indexSearchKey(a), indexSearchKey({ ...a, workplace: 'remote' }));
+  // No per-search record (state from 2.0.0): the plan's own bound, nothing to resume.
+  assert.deepEqual(planIndexResume([a], null, now), { searches: [a], resume: [null] });
+  const progress = {
+    [indexSearchKey(a)]: { since: '2026-11-20T01:45:00Z' },
+    [indexSearchKey(b)]: { since: '2026-12-14T01:45:00Z', cursor: 'b-c', cursorBuiltAt: '2026-12-15T01:45:00Z' },
+  };
+  const plan = planIndexResume([a, b, c], progress, now);
+  assert.deepEqual(plan.searches.map((s) => s.first_seen_since), ['2026-11-20T01:45:00Z', '2026-12-14T01:45:00Z', '2026-12-08T12:00:00Z'],
+    'an old bound stands; a search the state does not know starts a week back');
+  assert.deepEqual(plan.resume, [null, { cursor: 'b-c', builtAt: '2026-12-15T01:45:00Z' }, null]);
+  assert.equal(planIndexResume([a], { [indexSearchKey(a)]: { since: '2027-01-01T00:00:00Z' } }, now).searches[0].first_seen_since, '2026-12-08T12:00:00Z', 'a future bound is not trusted');
+  const built = '2026-12-15T01:45:00Z';
+  const next = nextIndexProgress(plan.searches, [{ done: true, cursor: null }, { done: false, cursor: 'b-d' }, { done: false, cursor: null }], built, progress);
+  assert.deepEqual(next, {
+    [indexSearchKey(a)]: { since: built },
+    [indexSearchKey(b)]: { since: '2026-12-14T01:45:00Z', cursor: 'b-d', cursorBuiltAt: built },
+    [indexSearchKey(c)]: { since: '2026-12-08T12:00:00Z' },
+  });
+  assert.deepEqual(nextIndexProgress([a], [], null, progress), { [indexSearchKey(a)]: progress[indexSearchKey(a)] }, 'no catalog time: nothing moves');
+  assert.ok(!(indexSearchKey({ query: 'gone' }) in next), 'searches no longer planned are dropped');
+});
+
+test('per-search progress survives the state file and broken values are dropped', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-progress-'));
+  try {
+    const key = indexSearchKey({ query: 'a*' });
+    writeIndexState(root, { lastBuiltAt: BUILT, searches: { [key]: { since: BUILT, cursor: 'k', cursorBuiltAt: BUILT } } });
+    assert.deepEqual(readIndexState(root).searches, { [key]: { since: BUILT, cursor: 'k', cursorBuiltAt: BUILT } });
+    writeFileSync(join(root, 'data', '.career-ops-index.json'), JSON.stringify({ searches: { [key]: { since: 'soon', cursor: 'k' }, other: 'x' } }));
+    assert.deepEqual(readIndexState(root).searches, { [key]: { since: null } }, 'a cursor without its catalog is dropped');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

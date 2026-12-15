@@ -174,7 +174,12 @@ export function parseSearchResponse(json) {
   }
   if (result.isError === true) {
     const msg = text(structured?.error) || 'the search was refused';
-    throw new Error(`career-ops index: ${msg.slice(0, 200)}`);
+    const err = new Error(`career-ops index: ${msg.slice(0, 200)}`);
+    // The server refused the request itself (not the network). A refused
+    // request that resumed a stored cursor starts that search again from its
+    // bound (the Map rebuilds daily and then refuses older cursors).
+    /** @type {any} */ (err).indexRefused = true;
+    throw err;
   }
   if (!structured || !Array.isArray(structured.results)) {
     const got = structured ? Object.keys(structured).join(', ') : 'no structured content';
@@ -342,30 +347,50 @@ export default {
     // Breadth first: the first page of every search, then the second page of
     // those with more, and so on. The request ceiling then cuts the deep
     // pages of the first searches, never the first page of the last ones.
-    /** @type {{ search: Record<string, unknown>, cursor: string | null }[]} */
-    let open = searches.map((search) => ({ search, cursor: null }));
+    // Where each search stands at the end: read to its end, or the cursor to
+    // go on from next scan. A search this read never reached keeps the cursor
+    // it came with.
+    const resumeList = Array.isArray(entry.indexResume) ? entry.indexResume : [];
+    /** @type {{ done: boolean, cursor: string | null }[]} */
+    const progress = searches.map((_, i) => ({ done: false, cursor: resumeList[i]?.cursor ?? null }));
+    /** @type {{ search: Record<string, unknown>, cursor: string | null, i: number, resumed: boolean }[]} */
+    let open = searches.map((search, i) => ({ search, cursor: resumeList[i]?.cursor ?? null, i, resumed: Boolean(resumeList[i]?.cursor) }));
     outer:
     for (let page = 0; open.length > 0; page++) {
       if (page >= pageCap) { stop = 'page-cap'; break; }
-      /** @type {{ search: Record<string, unknown>, cursor: string | null }[]} */
+      /** @type {{ search: Record<string, unknown>, cursor: string | null, i: number, resumed: boolean }[]} */
       const next = [];
       for (let k = 0; k < open.length; k++) {
         const walk = open[k];
-        if (requests >= INDEX_MAX_REQUESTS) { stop = 'request-cap'; break outer; }
-        if (requests > 0) await sleep(INDEX_REQUEST_GAP_MS, ctx);
-        const request = buildIndexRequest({ ...walk.search, ...(walk.cursor ? { cursor: walk.cursor } : {}) }, ++rpcId);
-        requests++;
         let parsed;
-        try {
-          parsed = parseSearchResponse(await callIndex(ctx, request));
-        } catch (err) {
-          // A probe sees the error as it came; nothing read yet means the
-          // source is unavailable, and the caller says so in one line.
-          if (ctxMaxPages > 0 || jobs.length === 0 && builtAt === null) throw err;
-          stop = /** @type {any} */ (err)?.indexStop || 'fetch-error';
-          reason = describeIndexFailure(err);
-          break outer;
+        for (;;) {
+          if (requests >= INDEX_MAX_REQUESTS) { stop = 'request-cap'; break outer; }
+          if (requests > 0) await sleep(INDEX_REQUEST_GAP_MS, ctx);
+          const request = buildIndexRequest({ ...walk.search, ...(walk.cursor ? { cursor: walk.cursor } : {}) }, ++rpcId);
+          requests++;
+          try {
+            parsed = parseSearchResponse(await callIndex(ctx, request));
+            break;
+          } catch (err) {
+            // A stored cursor the Map no longer takes (any refusal of a resumed
+            // request, so an unknown wording cannot pin the search to it):
+            // once, the same search from its bound; what it already gave dedups
+            // as seen.
+            if (walk.resumed && /** @type {any} */ (err)?.indexRefused) {
+              walk.resumed = false;
+              walk.cursor = null;
+              progress[walk.i].cursor = null;
+              continue;
+            }
+            // A probe sees the error as it came; nothing read yet means the
+            // source is unavailable, and the caller says so in one line.
+            if (ctxMaxPages > 0 || jobs.length === 0 && builtAt === null) throw err;
+            stop = /** @type {any} */ (err)?.indexStop || 'fetch-error';
+            reason = describeIndexFailure(err);
+            break outer;
+          }
         }
+        walk.resumed = false;
         if (parsed.builtAt && (builtAt === null || parsed.builtAt < builtAt)) builtAt = parsed.builtAt;
         for (const card of parsed.results) {
           const job = cardToJob(card);
@@ -374,12 +399,17 @@ export default {
           jobs.push(job);
         }
         // A search ends on the source's own signal: no cursor, or a short page.
-        if (parsed.nextCursor && parsed.results.length >= INDEX_PAGE_SIZE) next.push({ search: walk.search, cursor: parsed.nextCursor });
+        if (parsed.nextCursor && parsed.results.length >= INDEX_PAGE_SIZE) {
+          next.push({ search: walk.search, cursor: parsed.nextCursor, i: walk.i, resumed: false });
+          progress[walk.i] = { done: false, cursor: parsed.nextCursor };
+        } else {
+          progress[walk.i] = { done: true, cursor: null };
+        }
       }
       open = next;
     }
     // Read by scan.mjs; not part of the job list.
-    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests }, enumerable: false });
+    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests, searches: progress }, enumerable: false });
     return jobs;
   },
 };

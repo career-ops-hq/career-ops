@@ -217,10 +217,26 @@ test('index: on writes the watermark on a real run, never under --dry-run', () =
   assert.equal(dry.savedState, null);
   const real = runScan({ index: 'on', args: ['--json'] });
   assert.equal(real.result.status, 0, describeSpawn(real.result));
-  assert.deepEqual(real.savedState, { last_catalog_built_at: BUILT });
+  // The one search was read to its end: its own bound moves to the catalog time.
+  assert.deepEqual(real.savedState, { last_catalog_built_at: BUILT, searches: { '[["query","Engineer*"]]': { since: BUILT } } });
   const next = runScan({ index: 'on', state: real.savedState });
   const body = JSON.parse(next.indexRequests[0].split(' ').slice(2).join(' '));
   assert.equal(body.params.arguments.first_seen_since, BUILT);
+  // A state written before per-search bounds: the global bound, as before.
+  const legacy = runScan({ index: 'on', state: { last_catalog_built_at: BUILT } });
+  assert.equal(JSON.parse(legacy.indexRequests[0].split(' ').slice(2).join(' ')).params.arguments.first_seen_since, BUILT);
+});
+
+test('index: a search a scan cut short goes on from its cursor, and moves once read to its end', () => {
+  const key = '[["query","Engineer*"]]';
+  const since = '2026-11-28T01:45:00Z';
+  const state = { last_catalog_built_at: since, searches: { [key]: { since, cursor: 'stored-cursor', cursor_built_at: BUILT } } };
+  const run = runScan({ index: 'on', state, args: ['--json'] });
+  assert.equal(run.result.status, 0, describeSpawn(run.result));
+  const sent = JSON.parse(run.indexRequests[0].split(' ').slice(2).join(' ')).params.arguments;
+  assert.equal(sent.cursor, 'stored-cursor');
+  assert.equal(sent.first_seen_since, since, 'the bound stays where the cut read began');
+  assert.deepEqual(run.savedState, { last_catalog_built_at: BUILT, searches: { [key]: { since: BUILT } } });
 });
 
 test('index: on with the server down: the scan runs on the portals, one line, exit 0', () => {

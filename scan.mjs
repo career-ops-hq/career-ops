@@ -99,6 +99,7 @@ import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agen
 import {
   INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+  nextIndexProgress, planIndexResume,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -5543,6 +5544,10 @@ async function main() {
   const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
   const indexPlan = buildIndexSearches(config, { firstSeenSince: resolveFirstSeenSince(indexState.lastBuiltAt) });
+  // Each search from where it stands: its own bound, and the cursor of a read
+  // a scan cut short (lib/career-ops-index.mjs planIndexResume).
+  const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
+  indexPlan.searches = indexResume.searches;
   if (args.includes('--index-debug')) {
     // Prints what a scan would send and stops: no question, no request, no write.
     console.log(formatIndexDebug({ setting: indexSetting.setting, decision: indexDecision, ...indexPlan }));
@@ -5735,6 +5740,7 @@ async function main() {
       name: INDEX_TARGET_NAME,
       [INDEX_ENTRY_MARK]: true,
       indexSearches: indexPlan.searches,
+      indexResume: indexResume.resume,
       // Counted from now, so the spread of a scheduled scan runs while the
       // user's own portals are read; 0 (no wait) for any other scan.
       indexNotBefore: Date.now() + indexStartDelayMs(),
@@ -6435,7 +6441,7 @@ async function main() {
       if (company._index) {
         const read = jobs.indexRead || {};
         const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error';
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [] };
         // Last of all, so every portal of the user (companies and boards) has
         // already claimed its postings and the index copies count as seen.
         indexDeferred = async () => {
@@ -6653,13 +6659,17 @@ async function main() {
     pipelined = await appendToPipeline(verifiedOffers);
     await appendToScanHistory(verifiedOffers, date);
   }
-  // A read that reached its natural end, or its own page cap, moves the
-  // watermark: the next scan asks only for what the catalog saw since then.
+  // Where each Map search stands, once its offers are saved: a search read
+  // to its end moves to the catalog's time; one cut short keeps its bound
+  // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings are written: a failed write keeps the old
-  // watermark, so the next scan asks for them again (dedup drops repeats).
-  if (!dryRun && indexOutcome?.state === 'read' && indexOutcome.builtAt) {
+  // bounds, so the next scan asks for them again (dedup drops repeats).
+  if (!dryRun && indexOutcome?.builtAt) {
     try {
-      writeIndexState(DATA_ROOT, { lastBuiltAt: indexOutcome.builtAt });
+      writeIndexState(DATA_ROOT, {
+        searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
+        ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
+      });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
@@ -6809,6 +6819,11 @@ async function main() {
     console.log(`⚠️  career-ops index: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
   } else if (indexOutcome) {
     console.log(`career-ops index:      ${indexOutcome.found} read (your portals win on duplicates)`);
+  }
+  // Searches with more than one scan reads: none of it is skipped.
+  const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
+  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable') {
+    console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
   }
   if (blacklist.size > 0) {
     if (includeBlacklisted) {
