@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompText, compFromReport } from '../lib/comp-fields.mjs';
+import { parseCompText, compFromAts, compFromReport } from '../lib/comp-fields.mjs';
 
 const range = (text) => {
   const p = parseCompText(text);
@@ -125,6 +125,20 @@ test('an hours range after a larger single salary goes with the schedule', () =>
   assert.deepEqual(range('EUR 60000 — 35 - 40 Std. wöchentlich'), [60000, 60000, 'EUR', 'year']);
   assert.deepEqual(range('USD 25 - 15 - 20 hours weekly, paid per hour'), [25, 25, 'USD', 'hour']);
 });
+
+for (const [text, expected] of [
+  ['zł5000 - 7000 - 1800 hours per year', [5000, 7000, 'PLN']],
+  ['Ft5000 - 7000 - 1800 hours per year', [5000, 7000, 'HUF']],
+  ['euros 5000 - 7000 - 1800 hours per year', [5000, 7000, 'EUR']],
+  ['Ft500 - 700 - 40 hours weekly, paid weekly', [26000, 36400, 'HUF']],
+  ['zł5000 - 1800 hours per year', [5000, 5000, 'PLN']],
+  ['zł25000 - 1500 - 1800 hours per year', [25000, 25000, 'PLN']],
+]) {
+  test(`separates the ATS pay from the hours in "${text}"`, () => {
+    const fields = compFromAts(text);
+    assert.deepEqual(fields && [fields.comp_min, fields.comp_max, fields.comp_currency], expected);
+  });
+}
 
 test('the period written first wins over a later payment schedule', () => {
   // "wöchentlich ausgezahlt" says when the pay arrives, not what the figure is per.
