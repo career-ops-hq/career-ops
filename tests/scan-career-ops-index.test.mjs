@@ -492,7 +492,8 @@ test('--index-held-add keeps a row another process held while it was moving offe
         child.on('close', (code) => resolve({ code, out }));
       });
       const deadline = Date.now() + 6_000;
-      while (!readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').includes(MOVED)) {
+      const hasMoved = () => readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').split(/\s+/).some((token) => token === MOVED);
+      while (!hasMoved()) {
         if (Date.now() > deadline) throw new Error('the move never reached the pipeline');
         await new Promise((r) => setTimeout(r, 25));
       }
@@ -521,6 +522,6 @@ test('--verify: a kept Map offer found dead hands over to its live copy in anoth
     args: ['--dry-run', '--json', '--verify'],
   });
   assert.equal(result.status, 0, describeSpawn(result));
-  assert.ok(receipt.added_urls.includes(LIVE), `the live copy stands in: ${JSON.stringify(receipt.added_urls)}`);
-  assert.ok(!receipt.added_urls.includes(DEAD), 'the dead one is not added');
+  assert.ok(receipt.added_urls.some((u) => u === LIVE), `the live copy stands in: ${JSON.stringify(receipt.added_urls)}`);
+  assert.ok(!receipt.added_urls.some((u) => u === DEAD), 'the dead one is not added');
 });
