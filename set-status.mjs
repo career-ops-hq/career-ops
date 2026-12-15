@@ -1173,7 +1173,9 @@ const result = {
 };
 
 const oldLabel = resolveCanonicalState(stripStatusDecoration(oldStatus), states);
-if (!undone && statusChanged && !flags.dryRun && states.find(s => s.label === oldLabel)?.terminal) {
+// Only a change of state reopens: dropping the date from `Rejected 2026-09-01`
+// by setting Rejected again rewrites the cell but leaves the state where it was.
+if (!undone && statusChanged && !flags.dryRun && oldLabel !== newStatus && states.find(s => s.label === oldLabel)?.terminal) {
   console.warn(`⚠ #${target.num} was ${oldLabel}, a terminal state. Reopened as ${newStatus}.`);
 }
 

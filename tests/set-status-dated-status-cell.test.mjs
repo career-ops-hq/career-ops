@@ -68,6 +68,14 @@ test('leaving a dated terminal state warns, as the undated one does', t => {
   assert.match(r.stderr, /#42 was Rejected, a terminal state\. Reopened as Interview\./);
 });
 
+test('setting a dated terminal state to that same state does not warn', t => {
+  const f = fixture(t, 'Rejected 2026-09-01');
+  const r = setStatus(f, ['--row', '42', 'Rejected']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.doesNotMatch(r.stderr, /terminal state/);
+  assert.equal(statusCell(f), 'Rejected');
+});
+
 test('--undo reads a dated cell as the state its last logged change wrote', t => {
   const f = fixture(t, 'Applied');
   const forward = setStatus(f, ['--row', '42', 'Interview']);
