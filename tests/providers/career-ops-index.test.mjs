@@ -23,7 +23,7 @@ import {
   indexSearchKey, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine,
-  INDEX_PER_COMPANY_DEFAULT, createIndexCompanyCap, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
+  INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
 } from '../../lib/career-ops-index.mjs';
@@ -924,4 +924,31 @@ test('tidyIndexLocation: pipe-joined places read as text, other places untouched
   assert.equal(tidyIndexLocation('Bern|Bern|BE|Schweiz|CHE; Homeoffice|Schweiz|CHE'), 'Bern, BE, Schweiz, CHE; Homeoffice, Schweiz, CHE');
   assert.equal(tidyIndexLocation('Madrid, Spain'), 'Madrid, Spain');
   assert.equal(tidyIndexLocation(undefined), undefined);
+});
+
+test('--verify: a kept Map offer found dead hands over to its first live copy', () => {
+  const cap = createIndexCompanyCap(5, buildCompanyCanonicalizer({}));
+  const job = (url, location) => ({ company: 'BigCo', title: 'ML Engineer', url, location });
+  const first = job('https://jobs.example.com/ml-de', 'Berlin, DEU');
+  const verdict = cap.check(first);
+  const kept = { ...first, source: 'career-ops-index-api', tracked: false, careersUrlDomain: null };
+  cap.keep(verdict, kept);
+  const sameUrl = job('https://jobs.example.com/ml-de', 'Berlin, DEU');
+  const ch = job('https://jobs.example.com/ml-ch', 'Bern, CHE');
+  const at = job('https://jobs.example.com/ml-at', 'Wien, AUT');
+  assert.equal(cap.joinCopy(sameUrl), true);
+  assert.equal(cap.joinCopy(ch), true);
+  assert.equal(cap.check(at).kind, 'copy');
+  assert.deepEqual(cap.copiesOf(kept).map((c) => c.url), [ch.url, at.url], 'the same URL is no stand-in');
+  // Verification accepted the kept offer: nothing to replace.
+  assert.deepEqual(indexStandInCandidates([kept], new Set([kept]), (o) => cap.copiesOf(o)), []);
+  // It found the kept one dead: its copies stand in, with its joined places and source.
+  const candidates = indexStandInCandidates([kept], new Set(), (o) => cap.copiesOf(o));
+  assert.deepEqual(candidates.map((c) => c.standIn.url), [ch.url, at.url]);
+  assert.equal(candidates[0].standIn.source, 'career-ops-index-api');
+  assert.equal(candidates[0].standIn.location, kept.location);
+  // The first live one wins; a dead first copy passes the turn to the next.
+  assert.deepEqual(chooseIndexStandIns(candidates, new Set(candidates.map((c) => c.standIn))).map((c) => c.standIn.url), [ch.url]);
+  assert.deepEqual(chooseIndexStandIns(candidates, new Set([candidates[1].standIn])).map((c) => c.standIn.url), [at.url]);
+  assert.deepEqual(chooseIndexStandIns(candidates, new Set()), []);
 });

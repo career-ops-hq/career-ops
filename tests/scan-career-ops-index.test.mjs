@@ -65,6 +65,7 @@ const PRELOAD = [
   '    return json(process.env.FAKE_INDEX);',
   '  }',
   "  if (url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/jobs')) return json(process.env.FAKE_GH);",
+  "  if (JSON.parse(process.env.FAKE_LIVE || '[]').includes(url)) return json(JSON.stringify({ id: Number(url.split('/').pop()), title: 'ML Engineer', absolute_url: url }));",
   "  return new Response('not found', { status: 404 });",
   '};',
 ].join('\n');
@@ -74,7 +75,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [] }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -118,6 +119,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
       FAKE_LOG: log,
       FAKE_GH: JSON.stringify(GREENHOUSE),
       FAKE_INDEX: JSON.stringify(indexBody),
+      FAKE_LIVE: JSON.stringify(live),
       ...(down ? { FAKE_INDEX_DOWN: '1' } : {}),
     },
   });
@@ -453,4 +455,72 @@ test('index_per_company: a held offer that reached the pipeline (this scan or be
   assert.equal(result.status, 0, describeSpawn(result));
   const urls = held.trim().split('\n').map((l) => JSON.parse(l).url).sort();
   assert.deepEqual(urls, [MORE_URL, OLD_URL].sort(), 'added now (NEW_URL) and already in the pipeline (PIPELINE_URL, other case) are gone; the rest stays');
+});
+
+test('--index-held-add keeps a row another process held while it was moving offers', async () => {
+  const { spawn: spawnAsync } = await import('node:child_process');
+  const { realpathSync, appendFileSync } = await import('node:fs');
+  const { withPipelineLock } = await import('../pipeline-lock.mjs');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'co-scan-held-race-')));
+  try {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'config'), { recursive: true });
+    writeFileSync(join(dir, 'config', 'profile.yml'), '{}\n');
+    writeFileSync(join(dir, 'portals.yml'), 'index: on\ntitle_filter:\n  positive:\n    - "Engineer"\ntracked_companies: []\n');
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'), 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n');
+    writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline — Pending URLs\n\n## Pending\n\n## Processed\n');
+    const row = (company, url) => `${JSON.stringify({ company, title: 'ML Engineer', url, location: 'Remote', held_on: '2026-12-01' })}\n`;
+    const MOVED = 'https://jobs.example.com/bigco/held-1';
+    const OTHER = 'https://jobs.example.com/othco/held-2';
+    const LATE = 'https://jobs.example.com/latco/held-3';
+    const heldPath = join(dir, 'data', 'career-ops-map-held.jsonl');
+    writeFileSync(heldPath, row('BigCo', MOVED) + row('OthCo', OTHER));
+    const env = { ...process.env };
+    for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete env[name];
+    // Hold scan-history's lock, so the move stops after reading the held file
+    // and adding to the pipeline; meanwhile "another scan" holds one more offer.
+    let child;
+    const done = await withPipelineLock(join(dir, 'data', 'scan-history.tsv'), async () => {
+      child = spawnAsync(process.execPath, [join(ROOT, 'scan.mjs'), '--quiet', '--index-held-add', 'bigco'], {
+        cwd: dir,
+        env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: join(dir, 'portals.yml'), CAREER_OPS_HTTP_CACHE: '0' },
+      });
+      const exited = new Promise((resolve) => {
+        let out = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { out += d; });
+        child.on('close', (code) => resolve({ code, out }));
+      });
+      const deadline = Date.now() + 6_000;
+      while (!readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').includes(MOVED)) {
+        if (Date.now() > deadline) throw new Error('the move never reached the pipeline');
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      await withPipelineLock(heldPath, async () => appendFileSync(heldPath, row('LatCo', LATE)));
+      return { exited }; // wrapped: returning the promise itself would hold the lock until the child exits
+    });
+    const { code, out } = await done.exited;
+    assert.equal(code, 0, out);
+    const urls = readFileSync(heldPath, 'utf-8').trim().split('\n').map((l) => JSON.parse(l).url).sort();
+    assert.deepEqual(urls, [LATE, OTHER].sort(), 'the moved offer left; the one held meanwhile stayed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--verify: a kept Map offer found dead hands over to its live copy in another country', () => {
+  const DEAD = 'https://boards.greenhouse.io/bigco/jobs/101';
+  const LIVE = 'https://boards.greenhouse.io/bigco/jobs/102';
+  const { result, receipt } = runScan({
+    index: 'on',
+    extraCards: [
+      card('jc_000000000000000000000011', 'ML Engineer', 'BigCo', DEAD, ['Berlin|Berlin|BE|Deutschland|DEU']),
+      card('jc_000000000000000000000012', 'ML Engineer', 'BigCo', LIVE, ['Bern|Bern|BE|Schweiz|CHE']),
+    ],
+    live: ['https://boards-api.greenhouse.io/v1/boards/bigco/jobs/102'],
+    args: ['--dry-run', '--json', '--verify'],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.ok(receipt.added_urls.includes(LIVE), `the live copy stands in: ${JSON.stringify(receipt.added_urls)}`);
+  assert.ok(!receipt.added_urls.includes(DEAD), 'the dead one is not added');
 });

@@ -103,7 +103,7 @@ import {
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
-  formatIndexHeldList, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
+  formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -5575,8 +5575,15 @@ async function main() {
     const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: `${INDEX_PROVIDER_ID}-api` }));
     const added = await appendToPipeline(offers);
     await appendToScanHistory(offers, localToday());
-    saveIndexHeld(DATA_ROOT, keep);
-    console.log(`Added ${added} held offer(s) to ${PIPELINE_PATH}${added < take.length ? ` (${take.length - added} were already there)` : ''}; ${keep.length} still held.`);
+    // Re-read under the lock: a scan may have held more offers since the read
+    // above, so only the ones moved now leave the file.
+    const moved = new Set(take.map((r) => r.url));
+    const stillHeld = await withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
+      const rows = loadIndexHeld(DATA_ROOT).filter((r) => !moved.has(r.url));
+      saveIndexHeld(DATA_ROOT, rows);
+      return rows.length;
+    });
+    console.log(`Added ${added} held offer(s) to ${PIPELINE_PATH}${added < take.length ? ` (${take.length - added} were already there)` : ''}; ${stillHeld} still held.`);
     return;
   }
   if (args.includes('--index-debug')) {
@@ -5988,6 +5995,9 @@ async function main() {
   let totalDupes = 0;
   const newOffers = [];
   const verifyDedupKeys = new Map();
+  // The Map: the column (seen/other) each copy joined to a kept offer was
+  // counted in, so a copy that stands in for a dead kept offer moves out of it.
+  const indexCopyColumn = new Map();
   const errors = [...resolveErrors];
   // Targets whose fetch threw. Not errors.length: that also holds resolve
   // errors and a local parser rescued by its API fallback, which succeeded.
@@ -6422,6 +6432,7 @@ async function main() {
           if (indexCap.joinCopy(job)) {
             totalDupes++;
             st.seen++;
+            indexCopyColumn.set(job, 'seen');
             continue;
           }
         }
@@ -6455,6 +6466,7 @@ async function main() {
           if (indexVerdict.kind === 'copy') {
             totalDupes++;
             st.other++;
+            indexCopyColumn.set(job, 'other');
             continue;
           }
           if (indexVerdict.kind === 'held') {
@@ -6641,6 +6653,29 @@ async function main() {
     droppedOffers = result.dropped;
     invalidOffers = result.invalid;
     migratedOffers = result.migrated;
+    // The Map: copies of a role were joined to the kept offer before liveness
+    // was known. When verification rejects the kept offer, its first live
+    // copy takes its place, so joining never loses a live posting.
+    const settled = new Set([...result.verified, ...migratedOffers.map((m) => newOffers.find((o) => o.url === m.previousUrl))]);
+    const candidates = indexStandInCandidates(newOffers, settled, (offer) => indexCap.copiesOf(offer));
+    if (candidates.length > 0) {
+      const second = await verifyOffers(candidates.map((c) => c.standIn), { headedFallback, throttleBaseMs, rediscover });
+      for (const { standIn, offer, copy } of chooseIndexStandIns(candidates, new Set(second.verified))) {
+        verifiedOffers = [...verifiedOffers, standIn];
+        const owner = statOf(offer);
+        const column = indexCopyColumn.get(copy);
+        if (owner) {
+          offerStat.set(standIn, owner);
+          if (column) owner[column]--;
+          owner.passed++;
+        }
+        totalDupes--;
+        const keys = verifyDedupKeys.get(offer);
+        if (keys) verifyDedupKeys.set(standIn, keys);
+        const status = second.verificationStatusByOffer?.get(standIn);
+        if (status !== undefined) result.verificationStatusByOffer?.set(standIn, status);
+      }
+    }
     // Migrated offers re-enter the pipeline at their newly discovered URL.
     if (migratedOffers.length > 0) {
       verifiedOffers = [...verifiedOffers, ...migratedOffers];
@@ -6776,7 +6811,9 @@ async function main() {
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
   const indexHeldJobs = indexCap.heldJobs();
-  if (!dryRun) {
+  // Read, merge and write under the lock, so two scans (or a scan and
+  // --index-held-add) running at once never drop each other's rows.
+  if (!dryRun) await withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
@@ -6785,7 +6822,7 @@ async function main() {
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
     }
-  }
+  });
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
   // stretch_years hands them back on the next scan. Once per posting.
