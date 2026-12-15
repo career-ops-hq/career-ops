@@ -417,3 +417,24 @@ test('--index-held-add under --dry-run writes nothing', () => {
   assert.match(later[0].stdout, /Would add 1 held offer\(s\)/);
   assert.match(later[1].stdout, /1 held offer from the career-ops Map/);
 });
+
+test('index_per_company: a copy of a held offer, or the same posting again, joins it and is not held twice', () => {
+  const MORE_URL = 'https://jobs.example.com/bigco/new-2';
+  const { result, receipt, held } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [
+      card('jc_000000000000000000000006', 'ML Engineer', 'BigCo', MORE_URL, ['Bern|Bern|BE|Schweiz|CHE']),
+      card('jc_000000000000000000000007', 'ML Engineer', 'BigCo', 'https://jobs.example.com/bigco/new-2-de', ['Berlin|Berlin|BE|Deutschland|DEU']),
+      card('jc_000000000000000000000008', 'ML Engineer', 'BigCo', MORE_URL, ['Bern|Bern|BE|Schweiz|CHE']),
+    ],
+    args: ['--json'],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(receipt.index.held, [{ company: 'BigCo', offers: 1 }]);
+  assert.match(result.stderr, /kept 1 new offer per company; 1 more saved in data\/career-ops-map-held\.jsonl: BigCo \(1\)\./);
+  const rows = held.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].url, MORE_URL);
+  assert.match(rows[0].location, /Bern.*; Berlin/);
+});
