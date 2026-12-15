@@ -18,6 +18,11 @@ const HOUR = 3600 * 1000;
 // Read size per call: a first scan of a large transcript is parsed in pieces
 // rather than held whole in memory.
 const CHUNK_BYTES = 1 << 20;
+// Files are told apart by inode, read as a BigInt. On NTFS the file id is
+// above 2^53, so as a Number it is rounded: two files created one after the
+// other can get the same value, and a file replaced by a larger one looked
+// appended to.
+const STAT = { bigint: true };
 
 /**
  * @param {object} options
@@ -26,7 +31,7 @@ const CHUNK_BYTES = 1 << 20;
  * @param {typeof fsPromises} [options.fs] - Injected for tests.
  */
 export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
-  /** @type {Map<string, { offset: number, size: number, mtimeMs: number, events: { ts: number, tokens: number }[] }>} */
+  /** @type {Map<string, { offset: number, size: number, mtimeNs: bigint, ino: bigint, events: { ts: number, tokens: number }[] }>} */
   const files = new Map();
   let inFlight = null;
 
@@ -110,16 +115,16 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
     for await (const file of walk(root)) {
       let st;
       try {
-        st = await fs.stat(file);
+        st = await fs.stat(file, STAT);
       } catch {
         continue;
       }
-      if (st.mtimeMs < cutoffMtime) continue;
+      if (Number(st.mtimeMs) < cutoffMtime) continue;
       present.add(file);
       const cached = files.get(file);
       // The path stat only decides whether to look closer: an unchanged file
       // is never opened.
-      if (cached && cached.ino === st.ino && cached.size === st.size && cached.mtimeMs === st.mtimeMs) continue;
+      if (cached && cached.ino === st.ino && cached.size === Number(st.size) && cached.mtimeNs === st.mtimeNs) continue;
       let handle;
       try {
         handle = await fs.open(file, "r");
@@ -129,20 +134,21 @@ export function createUsageScanner({ root, now = Date.now, fs = fsPromises }) {
       try {
         // What is read is decided from the opened file, not the path stat: the
         // path may have been replaced in between.
-        const hs = await handle.stat();
+        const hs = await handle.stat(STAT);
+        const size = Number(hs.size);
         let entry = cached;
         const rewritten = !entry
           || entry.ino !== hs.ino
-          || hs.size < entry.offset
-          || (hs.size === entry.size && hs.mtimeMs !== entry.mtimeMs);
+          || size < entry.offset
+          || (size === entry.size && hs.mtimeNs !== entry.mtimeNs);
         if (rewritten) {
-          entry = { offset: 0, size: 0, mtimeMs: 0, ino: hs.ino, events: [] };
+          entry = { offset: 0, size: 0, mtimeNs: 0n, ino: hs.ino, events: [] };
           files.set(file, entry);
         }
         // Recorded as read so far, not as the size reported: a file that came
         // up short is still "changed" on the next scan and read on from there.
-        entry.size = await readAppended(handle, entry, hs.size);
-        entry.mtimeMs = hs.mtimeMs;
+        entry.size = await readAppended(handle, entry, size);
+        entry.mtimeNs = hs.mtimeNs;
       } catch {
         // unreadable now; retried on the next scan
       } finally {

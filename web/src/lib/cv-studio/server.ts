@@ -15,6 +15,8 @@ import { parseBaseCv } from "./base-cv.mjs";
 import { unsupportedClaims } from "./rewrite.mjs";
 import { withPdfExport } from "./put-order.mjs";
 import { restoreFullPdfIndex } from "./restore-pdf.mjs";
+import { isInlineCapture, pickJobDescription, type JobDescription } from "./reference.mjs";
+import { readDataRootFile } from "./data-root-read.mjs";
 import { buildStudioDoc, emptyEdits, parseEdits, resolveStudio, type StudioDoc, type StudioEdits } from "./studio.mjs";
 
 const EDITED_SUFFIX = "-edited";
@@ -111,18 +113,18 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const file = await findTailoredHtml(id.reportNum, id.slug);
   if (!file) return { ok: false, reason: "no-tailored-cv" };
 
-  const html = fs.readFileSync(file, "utf8");
+  const html = readDataRootText(file);
   const tree = parseBlocks(html);
   if (!tree.sections.some((s) => s.items.some((i) => i.bullets.length))) return { ok: false, reason: "unreadable-layout" };
 
-  const reportText = fs.readFileSync(id.file, "utf8");
+  const reportText = readDataRootText(id.file);
   const km = await coreModule<KeywordMatch>("keyword-match");
   const keywords = km.extractKeywords(reportText);
   const keywordsIn = (text: string) => keywords.filter((k) => km.keywordCount(k, text) > 0);
 
   let cvMd = "";
   try {
-    cvMd = fs.readFileSync(path.join(careerOpsRoot(), "cv.md"), "utf8");
+    cvMd = readDataRootText(path.join(careerOpsRoot(), "cv.md"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
@@ -224,11 +226,84 @@ export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restor
   }, { timeoutMs, retryMs: 50 });
 }
 
+type JdArchiveCore = Parameters<typeof pickJobDescription>[0]["archive"];
+type JdCaptureCore = { findCaptureForReport?: (jdsDir: string, reportNum: string, opts: { companySlug?: string }) => { path: string; filename: string; ext: string } | null };
+
+export type StudioReferenceLoad = { reportText: string | null; jd: JobDescription } | { error: true };
+
+/**
+ * The archived job description and report for the reference panel. Read once
+ * per page load, never per edit. A failure to read them leaves the editor
+ * working: the panel says the reference could not be read.
+ */
+export async function loadStudioReference(n: string): Promise<StudioReferenceLoad> {
+  try {
+    const id = /^\d+$/.test(n) ? reportIdentity(n) : null;
+    if (!id) return { reportText: null, jd: { kind: "missing", reason: "no-report" } };
+    const reportText = readDataRootText(id.file);
+    const archive = await coreModule<Partial<JdArchiveCore>>("check-jd-archive");
+    const captures = await coreModule<JdCaptureCore>("jd-capture");
+    const { extractStrippedJdSection, hasEmbeddedJdArchive, detectJdSectionMarker } = archive;
+    if (typeof extractStrippedJdSection !== "function" || typeof hasEmbeddedJdArchive !== "function" || typeof detectJdSectionMarker !== "function" || typeof captures.findCaptureForReport !== "function") return { error: true };
+    let capture: { file: string; ext: string; text: string | null } | null = null;
+    const jdsDir = path.join(careerOpsRoot(), "jds");
+    // The report-number lookup check-jd-archive.mjs uses (number plus company
+    // slug). A capture linked only from the tracker's notes is not looked up.
+    // Only read when the report's own section is not an archive.
+    const found = hasEmbeddedJdArchive(reportText) ? null : captures.findCaptureForReport(jdsDir, id.reportNum, { companySlug: id.slug });
+    if (found && isRegularContainedFile(found.path, jdsDir)) {
+      capture = { file: found.filename, ext: found.ext, text: isInlineCapture(found.ext, 0) ? readCaptureText(found.path) : null };
+    }
+    return { reportText, jd: pickJobDescription({ reportText, archive: { extractStrippedJdSection, hasEmbeddedJdArchive, detectJdSectionMarker }, capture }) };
+  } catch {
+    return { error: true };
+  }
+}
+
+/**
+ * A jds/ capture's text, or null when it is gone, is a link, is not a regular
+ * file or is over the inline cap. The read itself lives in data-root-read.mjs so
+ * the capture panel and the document loader below cannot drift apart; any other
+ * read error (EACCES, EIO) is still thrown, so the panel says the reference
+ * could not be read instead of calling the capture an unsupported format. A
+ * capture is never read through a link: the panel checked this exact file.
+ */
+function readCaptureText(file: string): string | null {
+  const read = readDataRootFile(file, {
+    accept: (stat) => isInlineCapture(path.extname(file), stat.size),
+  });
+  return read.status === "ok" ? read.text : null;
+}
+
+/**
+ * A studio document's text, read under the same handle rule. A symlink is read,
+ * because every other cv.md reader in core reads it too and a linked cv.md is a
+ * setup people rely on; the data root is the user's own directory. The capture
+ * reader above stays strict, because it already checked that exact file.
+ *
+ * A refusal is an error the route can show, not an empty document: `missing`
+ * keeps the ENOENT shape, because an absent cv.md is valid (a studio opened
+ * before onboarding) while a link loop or a non-file is not.
+ */
+function readDataRootText(file: string): string {
+  const read = readDataRootFile(file, { refuseLinks: false });
+  if (read.status === "ok") return read.text;
+  const why =
+    read.status === "missing"
+      ? "it does not exist"
+      : read.status === "link"
+        ? "it is a link that does not resolve to a file"
+        : "it is not a regular file";
+  const err = new Error(`refusing to read ${path.basename(file)}: ${why}`) as NodeJS.ErrnoException;
+  err.code = read.status === "missing" ? "ENOENT" : "ELOOP";
+  throw err;
+}
+
 export async function keywordsInText(n: string, text: string): Promise<string[] | null> {
   const id = reportIdentity(n);
   if (!id) return null;
   const km = await coreModule<KeywordMatch>("keyword-match");
-  return km.extractKeywords(fs.readFileSync(id.file, "utf8")).filter((k) => km.keywordCount(k, text) > 0);
+  return km.extractKeywords(readDataRootText(id.file)).filter((k) => km.keywordCount(k, text) > 0);
 }
 
 type VerifyCvFacts = {
@@ -257,7 +332,7 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   // not the candidate's own words. The fact audit below stays on this bullet.
   let cvText = "";
   try {
-    cvText = fs.readFileSync(cvPath, "utf8");
+    cvText = readDataRootText(cvPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }

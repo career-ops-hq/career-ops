@@ -12,7 +12,7 @@
  */
 import { pathToFileURL } from "node:url";
 import { postingUrl } from "./posting-url.mjs";
-import { applyInboxSkip, jobUrlFromRest, setInboxSkip as setInboxSkipWithLock } from "./core/inbox-skip.mjs";
+import { applyInboxSkip, inboxRowTarget, jobUrlFromRest, setInboxSkip as setInboxSkipWithLock } from "./core/inbox-skip.mjs";
 
 export { postingUrl, applyInboxSkip, jobUrlFromRest };
 
@@ -22,14 +22,15 @@ const unlocked = (_pipelinePath, run) => run();
  * Read-modify-write `pipeline.md` under the core pipeline lock when available.
  *
  * @param {string} pipelinePath absolute path to data/pipeline.md
- * @param {string} url
+ * @param {string} url posting URL or `local:jds/` reference
  * @param {boolean} done
  * @param {{ lockModule?: string, timeoutMs?: number }} [options]
  * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
  */
 export async function setInboxSkip(pipelinePath, url, done, options = {}) {
-  const parsed = postingUrl(url);
+  // A posting URL or a `local:jds/` reference (a pasted JD's row, #7854).
+  const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
 
   const lockModule = options.lockModule;

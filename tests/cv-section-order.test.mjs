@@ -1019,9 +1019,15 @@ ${sections.join('\n')}</div>
     // lib/page-format.mjs owns the paper size generate-pdf.mjs imports at
     // module scope, so the copy needs it for the same reason.
     copyFileSync(join(ROOT, 'lib', 'page-format.mjs'), join(sandbox, 'lib', 'page-format.mjs'));
+    // lib/cv-section-aliases.mjs holds the section-title table generate-pdf.mjs imports.
+    copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(sandbox, 'lib', 'cv-section-aliases.mjs'));
+    // lib/cv-markdown.mjs reads cv.md's Pandoc headings for the section checks.
+    copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(sandbox, 'lib', 'cv-markdown.mjs'));
     copyFileSync(join(ROOT, 'lib', 'browser-launch.mjs'), join(sandbox, 'lib', 'browser-launch.mjs'));
     // pipeline-lock.mjs runs the shared lock protocol from lib/dir-lock.mjs (#5358).
     copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(sandbox, 'lib', 'dir-lock.mjs'));
+    // tracker-utils.mjs imports its rename retry from lib/rename-retry.mjs.
+    copyFileSync(join(ROOT, 'lib', 'rename-retry.mjs'), join(sandbox, 'lib', 'rename-retry.mjs'));
     // ...and resolves the lock path through lib/lock-path.mjs, which it imports
     // itself, so the sandbox needs that module for the same reason.
     copyFileSync(join(ROOT, 'lib', 'lock-path.mjs'), join(sandbox, 'lib', 'lock-path.mjs'));
@@ -1172,9 +1178,15 @@ export const chromium = {
     // lib/page-format.mjs owns the paper size generate-pdf.mjs imports at
     // module scope, so the copy needs it for the same reason.
     copyFileSync(join(ROOT, 'lib', 'page-format.mjs'), join(sandbox, 'lib', 'page-format.mjs'));
+    // lib/cv-section-aliases.mjs holds the section-title table generate-pdf.mjs imports.
+    copyFileSync(join(ROOT, 'lib', 'cv-section-aliases.mjs'), join(sandbox, 'lib', 'cv-section-aliases.mjs'));
+    // lib/cv-markdown.mjs reads cv.md's Pandoc headings for the section checks.
+    copyFileSync(join(ROOT, 'lib', 'cv-markdown.mjs'), join(sandbox, 'lib', 'cv-markdown.mjs'));
     copyFileSync(join(ROOT, 'lib', 'browser-launch.mjs'), join(sandbox, 'lib', 'browser-launch.mjs'));
     // pipeline-lock.mjs runs the shared lock protocol from lib/dir-lock.mjs (#5358).
     copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(sandbox, 'lib', 'dir-lock.mjs'));
+    // tracker-utils.mjs imports its rename retry from lib/rename-retry.mjs.
+    copyFileSync(join(ROOT, 'lib', 'rename-retry.mjs'), join(sandbox, 'lib', 'rename-retry.mjs'));
     // ...and resolves the lock path through lib/lock-path.mjs, which it imports
     // itself, so the sandbox needs that module for the same reason.
     copyFileSync(join(ROOT, 'lib', 'lock-path.mjs'), join(sandbox, 'lib', 'lock-path.mjs'));

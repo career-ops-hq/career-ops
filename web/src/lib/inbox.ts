@@ -1,9 +1,11 @@
 // Pure, client-side derivations for the inbox triage view. Every signal here is
-// free: URL host, title text, and first_seen date. These helpers only label a
-// row for the facet chips. Fit order lives in core/inbox-rank.mjs, one rule
+// free: URL host, title text, location, and first_seen date. These helpers only
+// label a row, for the facet chips and the row's warnings; none of them orders
+// the list. Fit order lives in core/inbox-rank.mjs, one rule
 // for the inbox and what's new. Do not add a second sort here.
 
 import type { AtsSource } from "@/lib/explore";
+import { explicitSeniority, SENIORITY_ORDER as BASE_ORDER } from "./seniority.mjs";
 
 /** Which ATS a posting lives on, derived from its URL host (0 tokens, no network).
  *  Matches on the registrable domain anchored at a dot boundary (host === base OR
@@ -27,8 +29,10 @@ export function sourceFromUrl(url: string): AtsSource | null {
 // Coarse seniority buckets, detected from the title. Ordered senior→junior so the
 // facet chips read top-down; a title that matches nothing gets no tag (still shows,
 // just untagged). We only ever surface buckets that actually appear in the data.
-export type Seniority = "lead" | "staff" | "senior" | "mid" | "junior" | "intern";
-export const SENIORITY_ORDER: Seniority[] = ["lead", "staff", "senior", "mid", "junior", "intern"];
+// The scale and its level words live in seniority.mjs, shared with the profile's
+// target level (profile-keywords.mjs) so the below-target warning compares like with like.
+export type Seniority = (typeof BASE_ORDER)[number];
+export const SENIORITY_ORDER: Seniority[] = [...BASE_ORDER];
 export const SENIORITY_LABEL: Record<Seniority, string> = {
   lead: "Lead / Mgr",
   staff: "Staff+",
@@ -39,15 +43,58 @@ export const SENIORITY_LABEL: Record<Seniority, string> = {
 };
 
 export function seniorityFromTitle(title: string): Seniority | null {
-  const t = ` ${title.toLowerCase()} `;
-  if (/\b(head|vp|vice president|director|chief|manager|mgr|lead)\b/.test(t)) return "lead";
-  if (/\b(staff|principal|distinguished|fellow|architect)\b/.test(t)) return "staff";
-  if (/\b(senior|sr\.?|snr)\b/.test(t)) return "senior";
-  if (/\b(junior|jr\.?|entry|graduate|associate)\b/.test(t)) return "junior";
-  if (/\b(intern|internship|working student|apprentice)\b/.test(t)) return "intern";
+  const explicit = explicitSeniority(title);
+  if (explicit) return explicit;
   // an untagged IC role sits in the broad middle
-  if (/\b(engineer|developer|scientist|designer|analyst|manager|specialist|consultant)\b/.test(t)) return "mid";
+  if (/\b(engineer|developer|scientist|designer|analyst|manager|specialist|consultant)\b/.test(` ${title.toLowerCase()} `)) return "mid";
   return null;
+}
+
+// Truly geography-agnostic remote wording — eligible for anyone. "worldwide" /
+// "global" are unconditional; "anywhere" is universal ONLY when it isn't scoped
+// to a place: "Anywhere in France" means anywhere WITHIN France, so it must be
+// judged against the authorized regions, not waved through on the word alone.
+const GLOBAL_REMOTE = /\b(worldwide|world wide|global|globally)\b/i;
+const ANYWHERE = /\banywhere\b/i;
+function isUniversalRemote(loc: string): boolean {
+  if (GLOBAL_REMOTE.test(loc)) return true;
+  if (!ANYWHERE.test(loc)) return false;
+  // "anywhere in <place>" is scoped to that place unless the place is the world.
+  const scoped = loc.match(/\banywhere\b\s+in\s+(.+)/i);
+  return !scoped || /^the\s+world\b|^world\b/i.test(scoped[1].trim());
+}
+const BARE_REMOTE = /^\s*(?:remote|remoto)\s*$/i;
+
+/** True when an authorized region appears in the location as a COMPLETE name,
+ *  bounded by non-letters (or string edges) on both sides — so a short code
+ *  like "us" can't match inside "Russia" and "uk" can't match "Ukraine".
+ *  Regions are normalized (trimmed, lowercased) and regex-escaped. */
+function regionMatches(loc: string, region: string): boolean {
+  const r = region.trim().toLowerCase();
+  if (!r) return false;
+  const escaped = r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^a-z])${escaped}($|[^a-z])`, "i").test(loc);
+}
+
+/** Cheap, zero-token geo-eligibility hint from a raw location string, judged
+ *  against the CANDIDATE'S OWN authorized regions (read from config/profile.yml
+ *  — nothing hardcoded to one geography). "ok" → universally remote, or the
+ *  location names a region the candidate listed in `authorized_in`/`country`;
+ *  "warn" → it names a concrete place, none of the candidate's regions match,
+ *  and it isn't a bare "remote"; null → nothing to say (empty, an ambiguous
+ *  bare "remote", or the user configured no regions). A user who wants a broader
+ *  region to count as eligible just lists it in `authorized_in`. Recall-first;
+ *  the authoritative work-authorization check stays Block A. */
+export function eligibilityFromLocation(
+  location: string | undefined,
+  authorizedRegions: string[] = [],
+): "ok" | "warn" | null {
+  if (!location) return null;
+  const loc = location.toLowerCase();
+  if (isUniversalRemote(loc)) return "ok";
+  if (authorizedRegions.some((r) => regionMatches(loc, r))) return "ok";
+  if (BARE_REMOTE.test(loc)) return null;
+  return authorizedRegions.length > 0 ? "warn" : null;
 }
 
 /** Whole days between an ISO date (YYYY-MM-DD) and now; null if unparseable. */

@@ -49,9 +49,10 @@ import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './
 import { normalizeStatus } from './followup-cadence.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 import { findCaptureForReport } from './jd-capture.mjs';
+import { NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
 import { extractSkills } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { validateFlags, flagValue, hasFlag, safeIntFlag } from './lib/cli-flags.mjs';
+import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 export const MIN_POSITIVE = 8;
 export const MIN_BASELINE = 20;
@@ -100,11 +101,31 @@ const BOILERPLATE = new Set((
   'perks paid pto'
 ).split(/\s+/));
 
+// Scripts written without spaces between words. A run of them is split from
+// adjacent Latin text, so "熟悉phoenix" gives "熟悉" and "phoenix".
+// Script_Extensions, not Script: the long-vowel mark "ー" and the half-width
+// voiced marks in "ｴﾝｼﾞﾆｱ" are Script=Common but belong to the kana run.
+// A combining mark never starts a piece and is skipped when reading the
+// previous letter: U+0323 is in the Han extensions too, and "q̣uran" must not
+// become "q" and "uran". The lookahead comes first, so a position inside a
+// run of marks fails at once instead of scanning the run back (quadratic).
+const CJK = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}`;
+const CJK_BASE = String.raw`(?:(?!\p{M})[${CJK}])`;
+const OTHER_BASE = String.raw`[^${CJK}\p{M}]`;
+const CJK_EDGE = new RegExp(
+  String.raw`(?=${OTHER_BASE})(?<=${CJK_BASE}\p{M}*)|(?=${CJK_BASE})(?<=${OTHER_BASE}\p{M}*)`,
+  'u',
+);
+
+// Letters in any script, so "zuverlässigkeit" or "développeur" stays one word
+// instead of splitting at the accent into "zuverl" and "ssigkeit".
 function tokenize(sentence) {
   const out = [];
-  for (const raw of sentence.match(/[a-z0-9][a-z0-9+#.-]*[a-z0-9+#]|[a-z0-9]/g) || []) {
-    const t = raw.replace(/^[.-]+|[.-]+$/g, '');
-    if (t) out.push(t);
+  for (const raw of sentence.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}+#.-]*[\p{L}\p{M}\p{N}+#]|[\p{L}\p{N}]/gu) || []) {
+    for (const piece of raw.split(CJK_EDGE)) {
+      const t = piece.replace(/^[^\p{L}\p{N}]+|[.-]+$/gu, '');
+      if (t) out.push(t);
+    }
   }
   return out;
 }
@@ -124,7 +145,7 @@ export function stripHtmlComments(text, replacement = ' ') {
   }
 }
 
-const isNumeric = (t) => /^[\d.,-]+$/.test(t);
+const isNumeric = (t) => /^[\p{N}.,-]+$/u.test(t);
 const usableWord = (t) => t.length >= 2 && !isNumeric(t) && !STOP_WORDS.has(t) && !BOILERPLATE.has(t);
 
 /**
@@ -133,13 +154,15 @@ const usableWord = (t) => t.length >= 2 && !isNumeric(t) && !STOP_WORDS.has(t) &
  */
 export function termsOf(text) {
   const terms = new Map();
-  const uncommented = stripHtmlComments(text);
+  // NFC, so a decomposed accent ("e" + U+0301) is the same term as "é".
+  const uncommented = stripHtmlComments(text).normalize('NFC');
   const clean = uncommented
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/[`*_>#|]/g, ' ')
     .toLowerCase();
   // Word pairs never span a sentence, line, comma or bracket.
-  for (const sentence of clean.split(/[\n;:,()[\]{}"]+|[.!?]+(?=\s|$)/)) {
+  // Full-width CJK punctuation splits too, so a pair never crosses "：" or "，".
+  for (const sentence of clean.split(/[\n;:,()[\]{}"、（），：；]+|[.!?]+(?=\s|$)|[。！？]+/)) {
     const tokens = tokenize(sentence);
     for (let i = 0; i < tokens.length; i++) {
       const a = tokens[i];
@@ -155,8 +178,8 @@ export function termsOf(text) {
 
 /** True when `entry` appears in `term` as a whole-word sequence (or equals it). */
 function coveredBy(term, entry) {
-  const t = tokenize(term.toLowerCase());
-  const e = tokenize(String(entry).toLowerCase());
+  const t = tokenize(term.normalize('NFC').toLowerCase());
+  const e = tokenize(String(entry).normalize('NFC').toLowerCase());
   if (e.length === 0 || e.length > t.length) return false;
   for (let i = 0; i + e.length <= t.length; i++) {
     if (e.every((w, j) => t[i + j] === w)) return true;
@@ -205,7 +228,10 @@ export function jdFromReport(reportText) {
   const m = JD_HEADING.exec(text);
   if (!m) return '';
   const rest = text.slice(m.index + m[0].length);
-  const next = rest.search(/^##[ \t]/m);
+  // Ends at the next report section, not at any `## ` line: a posting pasted
+  // verbatim keeps its own `## Requirements` heading, and cutting there lost
+  // the terms under it (or the whole JD, when the text above was short).
+  const next = rest.search(NEXT_REPORT_SECTION_RE);
   const body = stripHtmlComments(next === -1 ? rest : rest.slice(0, next), '').trim();
   return body.length >= MIN_JD_CHARS ? body : '';
 }
@@ -438,9 +464,28 @@ function selfTest() {
 
 function main() {
   const args = process.argv.slice(2);
+  // safeIntFlag fell back to the default for anything that is not digits, so
+  // `--top abc`, `--top 2.5`, `--top -3` and `--top ""` all listed 25 terms, and
+  // `--top 0` listed none, each at exit 0. Checked before validateFlags, which
+  // exits 0 on --help. Only a swallowed flag in the space form (`--top --json`)
+  // is left to requireOperand; `--top=--json` names its value explicitly, so it
+  // is checked here like any other value.
+  const topRaw = flagValue(args, '--top');
+  const topSwallowed = !args.some((arg) => arg.startsWith('--top=')) && topRaw?.startsWith('--');
+  if (topRaw !== undefined && !topSwallowed) {
+    const text = topRaw.trim();
+    if (text === '') {
+      console.error('Error: --top requires a value');
+      process.exit(1);
+    }
+    if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+      console.error(`Error: --top must be a positive integer, got "${topRaw}"`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--top'], requireOperand: true });
   if (hasFlag(args, '--self-test')) process.exit(selfTest() ? 0 : 1);
-  const top = safeIntFlag(flagValue(args, '--top'), DEFAULT_TOP);
+  const top = topRaw === undefined ? DEFAULT_TOP : Number(topRaw.trim());
   const result = analyzeRoot(getCareerOpsRoot(), { top });
   console.log(args.includes('--json') ? JSON.stringify(result, null, 2) : renderMarkdown(result));
 }

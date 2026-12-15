@@ -79,3 +79,35 @@ test('--help prints usage and exits 0', () => {
     assert.match(result.stdout, /Usage: node sync-batch-input\.mjs/);
   });
 });
+
+// A pending list that is only aggregator rows must say why it queued nothing,
+// and the notice must also show when the surviving rows are already queued.
+test('dropped aggregator rows are reported before the empty-result exits', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sync-batch-drop-'));
+  try {
+    const env = { ...process.env, CAREER_OPS_ROOT: root };
+    for (const key of OVERRIDES) env[key] = '';
+    const run = (...args) => spawnSync(process.execPath, [join(ROOT, 'sync-batch-input.mjs'), '--dry-run', ...args], { cwd: root, encoding: 'utf8', timeout: 30000, env });
+    const empty = join(root, 'empty.tsv');
+    writeFileSync(empty, '');
+    const only = join(root, 'only.md');
+    writeFileSync(only, '# Pipeline\n\n## Pending\n\n- [ ] https://www.linkedin.com/jobs/view/1 | Acme | Engineer\n');
+    let result = run(`--pipeline=${only}`, `--input=${empty}`, `--state=${empty}`);
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.match(result.stdout, /Dropped 1 aggregator row/);
+
+    const mixed = join(root, 'mixed.md');
+    writeFileSync(mixed, '# Pipeline\n\n## Pending\n\n- [ ] https://www.linkedin.com/jobs/view/1 | Acme | Engineer\n- [ ] https://jobs.example.com/acme/1 | Beta | Analyst\n');
+    const queued = join(root, 'queued.tsv');
+    writeFileSync(queued, 'id\turl\n1\thttps://jobs.example.com/acme/1\n');
+    result = run(`--pipeline=${mixed}`, `--input=${queued}`, `--state=${empty}`);
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.match(result.stdout, /Dropped 1 aggregator row/);
+    assert.match(result.stdout, /already in batch-input\.tsv or batch-state\.tsv/);
+
+    result = run(`--pipeline=${only}`, `--input=${empty}`, `--state=${empty}`, '--url', 'https://www.linkedin.com/jobs/view/1');
+    assert.doesNotMatch(result.stdout, /Dropped/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

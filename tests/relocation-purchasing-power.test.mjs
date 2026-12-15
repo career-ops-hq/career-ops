@@ -175,7 +175,7 @@ function withTempFile(content, fn) {
 }
 
 test('ad hoc --relocation mode: --posting-location-file resolves the same jurisdiction as --posting-location with the same text', () => {
-  withTempFile('Halifax, NS', (file) => {
+  withTempFile('Halifax, NS\n', (file) => {
     const r = run([
       '--relocation', '--gross', '60000',
       '--posting-location-file', file,
@@ -281,7 +281,7 @@ test('ad hoc --relocation mode: a trailing --posting-location-b64 with no operan
     '--posting-location-b64',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'a missing operand must not silently succeed'));
-  assert.match(r.stderr, /--posting-location-b64 requires a base64 operand/);
+  assert.match(r.stderr, /--posting-location-b64 requires a value/);
 });
 
 test('ad hoc --relocation mode: --posting-location-file takes precedence over --posting-location when both are given', () => {
@@ -327,7 +327,7 @@ test('ad hoc --relocation mode: a trailing --posting-location-file with no opera
     '--posting-location-file',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'a missing operand must not silently succeed'));
-  assert.match(r.stderr, /--posting-location-file requires a file path operand/);
+  assert.match(r.stderr, /--posting-location-file requires a value/);
   assert.doesNotMatch(r.stderr, /Could not read --posting-location-file/,
     'a missing operand is a distinct usage error, not a failed file read');
 });
@@ -339,7 +339,7 @@ test('ad hoc --relocation mode: --posting-location-file followed by another flag
     '--currency', 'CAD',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'an operand that looks like another flag must not be read as a path'));
-  assert.match(r.stderr, /--posting-location-file requires a file path operand/);
+  assert.match(r.stderr, /--posting-location-file requires a value/);
   assert.doesNotMatch(r.stderr, /Could not read --posting-location-file '--home-location'/,
     'must reject before ever attempting to read "--home-location" as a file');
 });
@@ -352,7 +352,7 @@ test('ad hoc --relocation mode: --posting-location-file= with an empty operand i
     '--currency', 'CAD',
   ]);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'expected a non-zero exit'));
-  assert.match(r.stderr, /--posting-location-file requires a file path operand/);
+  assert.match(r.stderr, /--posting-location-file requires a value/);
 });
 
 // ── #4696 CodeRabbit finding #2 (follow-up round): matchJurisdiction must
@@ -624,7 +624,7 @@ test('a later advertised compensation without posting_location is never paired w
   }
 });
 
-test('folded relocation requires an explicit annual period', () => {
+test('folded relocation accepts a periodless annual-scale figure', () => {
   const dataRoot = fixtureDataRoot('60k CAD');
   try {
     const r = run([], { CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' });
@@ -634,7 +634,25 @@ test('folded relocation requires an explicit annual period', () => {
     assert.ok(app);
     assert.equal(app.advertised.raw, '60k CAD');
     assert.equal(app.advertised.period, null);
-    assert.equal(app.relocation, null, 'a periodless amount must not be treated as annual gross');
+    assert.equal(app.advertised.value, 60000);
+    assert.ok(app.relocation?.ok, 'a periodless annual-scale amount must get the relocation comparison');
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('folded relocation rejects a periodless figure below annual magnitude', () => {
+  const dataRoot = fixtureDataRoot('20 USD');
+  try {
+    const r = run([], { CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' });
+    assert.equal(r.status, 0, describeSpawn(r, `exit 0 expected, got ${r.status}`));
+    const out = JSON.parse(r.stdout);
+    const app = out.applications.find((a) => a.company === 'WidgetCo');
+    assert.ok(app);
+    assert.equal(app.advertised.raw, '20 USD');
+    assert.equal(app.advertised.period, null);
+    assert.equal(app.advertised.value, 20);
+    assert.equal(app.relocation, null, 'an unlabelled hourly-scale amount must not be treated as annual gross');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

@@ -15,13 +15,14 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { scanHeadings, SECTIONS } from './lib/personalization.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const CUSTOM = 'modes/_custom.md';
 const PROFILE = 'modes/_profile.md';
@@ -195,7 +196,9 @@ function applyChange(text, c) {
   let body;
   if (c.change.op === 'add') {
     const kept = text.slice(sec.start, sec.end).replace(/\s+$/, '');
-    body = `${kept}\n- ${c.change.text}\n${sec.end < text.length ? '\n' : ''}`;
+    // A CRLF rule file gets CRLF lines, so the added rule does not leave a bare LF among them.
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    body = `${kept}${eol}- ${c.change.text}${eol}${sec.end < text.length ? eol : ''}`;
   } else {
     const raw = text.slice(sec.start, sec.end).split('\n');
     const i = sec.lines.indexOf(c.change.oldLine);
@@ -232,8 +235,10 @@ function loadUntrusted(root) {
   for (const dir of ['jds', 'data/jds']) {
     for (const path of listFiles(join(root, dir), /\.(md|txt)$/)) docs.push(readFileSync(path, 'utf8'));
   }
-  for (const rel of ['data/pipeline.md', 'data/reply-candidates.json', 'data/agent-inbox.md']) {
-    const text = readOrNull(join(root, rel));
+  // A lane run reads its own inbox and still the default one.
+  const inboxes = new Set([defaultPipelinePath(root), resolvePipelinePath(root)]);
+  for (const path of [...inboxes, join(root, 'data/reply-candidates.json'), join(root, 'data/agent-inbox.md')]) {
+    const text = readOrNull(path);
     if (text != null) docs.push(text);
   }
   return docs.map((doc) => ` ${words(doc).join(' ')} `);
@@ -368,7 +373,7 @@ async function apply(root, pendingPath, args) {
       const tmp = join(root, 'data/learning', `${file.replace(/\W/g, '_')}.tmp`);
       copyFileSync(abs, `${abs}.bak`);
       writeFileSync(tmp, next[file]);
-      renameSync(tmp, abs);
+      renameSyncWithRetry(tmp, abs);
       written.push(file);
     }
     const at = new Date().toISOString();
@@ -444,6 +449,39 @@ const USAGE = `Usage:
   --self-test run the pure-function checks and exit
   -h, --help  show this help`;
 
+// Flags each subcommand accepts; anything else that starts with a dash is
+// reported, not ignored — `--summry` used to slip past and the caller got
+// JSON where they asked for the summary, with no word that the flag was
+// never read. A value flag's operand is consumed even when it starts with a
+// dash (a reply can), and the `--flag=value` form is self-contained — the
+// same reading lib/cli-flags.mjs's validateFlags() gives.
+const CHECK_FLAGS = ['--summary'];
+const APPLY_VALUE_FLAGS = ['--accept', '--reject', '--reply', '--reply-file'];
+
+function unknownFlags(args, { booleans = [], values = [] }) {
+  const consumed = new Set();
+  // Left to right, like validateFlags(): an argument an earlier value flag
+  // already took as its operand is not itself a flag, so it cannot take the
+  // next one. `--reply --reply --bogus` is a reply of "--reply", then `--bogus`.
+  args.forEach((a, i) => {
+    if (consumed.has(i)) return;
+    if (values.includes(a) && args[i + 1] !== undefined) consumed.add(i + 1);
+  });
+  return args.filter((a, i) => {
+    if (typeof a !== 'string' || !a.startsWith('-') || consumed.has(i)) return false;
+    const flag = a.split('=')[0];
+    if (a.includes('=')) return !values.includes(flag);
+    return !booleans.includes(flag) && !values.includes(flag);
+  });
+}
+
+function refuseUnknownFlags(args, options) {
+  const unknown = unknownFlags(args, options);
+  if (unknown.length) {
+    throw new InputError(`unrecognized flag(s): ${unknown.join(', ')}. Valid flags: ${[...options.booleans ?? [], ...options.values ?? []].join(', ')}`);
+  }
+}
+
 async function main(argv) {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(USAGE);
@@ -453,11 +491,13 @@ async function main(argv) {
   const [command, path, ...rest] = argv;
   const root = getCareerOpsRoot();
   if (command === 'check' && path) {
+    refuseUnknownFlags(rest, { booleans: CHECK_FLAGS });
     const result = check(root, path);
     console.log(rest.includes('--summary') ? summary(result) : JSON.stringify(result, null, 2));
     return 0;
   }
   if (command === 'apply' && path) {
+    refuseUnknownFlags(rest, { values: APPLY_VALUE_FLAGS });
     console.log(JSON.stringify(await apply(root, path, rest), null, 2));
     return 0;
   }

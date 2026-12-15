@@ -15,9 +15,9 @@ const src = readFileSync(
 );
 
 test("the follow-up report link shows the word Open", () => {
-  const start = src.indexOf('title="Open report"');
+  const start = src.search(/title=(?:"Open report"|\{t\("Open report"\)\})/);
   assert.ok(start >= 0, "the report link keeps title Open report");
   const link = src.slice(start, src.indexOf("</a>", start));
-  assert.match(link, />Open</, "a visible Open sits in the report link");
-  assert.match(link, /aria-label=\{`Open report for \$\{followup\.company\}`\}/, "the link has an aria-label naming the company");
+  assert.match(link, />(?:\{t\("Open"\)\}|Open)</, "a visible Open sits in the report link");
+  assert.match(link, /aria-label=\{(?:`Open report for \$\{followup\.company\}`|t\("Open report for \{company\}", \{ company: followup\.company \}\))\}/, "the link has an aria-label naming the company");
 });

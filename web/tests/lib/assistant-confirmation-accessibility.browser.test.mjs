@@ -138,3 +138,81 @@ test("assistant confirmation context and keyboard continuation during streaming"
   }
   assert.deepEqual(unexpected, []);
 });
+
+test("assistant confirmations report settled writes and an empty launch accurately", { skip: liveServerSkip("ASSISTANT_CONFIRM_TEST_URL"), timeout: 120_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const inbox = [1, 2].map(n => ({ company: "Fixture Co", role: `Engineer ${n}`, url: `https://example.test/fixture-${n}`, done: false }));
+  const action = (id, args) => `\n<<act:${id} ${JSON.stringify(args)}>>`;
+  const usedWorkerUrls = [];
+  let writeResponse;
+  await page.addInitScript(() => {
+    localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" }));
+    localStorage.setItem("career-ops:first-score-seen", "1");
+  });
+  await page.route("**/api/**", (route) => route.request().method() === "GET" ? route.continue() : route.abort());
+  await page.route("**/api/assistant/chats**", (route) => route.fulfill({ json: route.request().method() === "PUT" ? { revision: 1, title: "Fictional audit" } : { chats: [], errors: [] } }));
+  await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+  await page.route("**/api/pipeline", (route) => route.fulfill({ json: { applications: [], inbox } }));
+  await page.route("**/api/runs/save", (route) => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/profile", (route) => {
+    if (route.request().method() === "GET") return route.continue();
+    writeResponse = route;
+  });
+  await page.route("**/api/assistant", (route) => {
+    const message = route.request().postDataJSON().message;
+    const body = message === "Batch"
+      ? action("evaluateCompany", { company: "Fixture Co" }) + inbox.map(({ url, role }) => action("evaluate", { url, title: role })).join("")
+      : action("setProfile", { location: message === "Refuse profile" ? "Berlin" : "Hamburg" });
+    return route.fulfill({ contentType: "text/plain", body });
+  });
+  await page.route("**/api/run", (route) => {
+    usedWorkerUrls.push(route.request().postDataJSON().input);
+    const gate = { type: "gated", reason: "dealbreaker", message: "Fictional review needed.", confirmationRequired: true };
+    return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify(gate) + "\n" });
+  });
+
+  await page.goto(`${origin.origin}/pipeline?tab=ALL`);
+  await page.getByRole("button", { name: "Ask the assistant", exact: true }).click();
+  const input = page.getByRole("textbox", { name: "Message to assistant", exact: true });
+  const latest = page.getByRole("group", { name: "Latest assistant reply", exact: true });
+  const saveNote = latest.getByText("Profile saved — your matches will sharpen.", { exact: true });
+  async function send(message) {
+    await input.fill(message);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+  }
+  for (const [message, status, json] of [
+    ["Refuse profile", 409, { error: "Profile was changed" }],
+    ["Save profile", 200, { ok: true }],
+  ]) {
+    writeResponse = undefined;
+    await send(message);
+    await latest.getByRole("button", { name: /^Confirm: Save your profile/ }).click();
+    await latest.getByText("saving…", { exact: true }).waitFor();
+    assert.equal(await saveNote.count(), 0, "save note waits for the response");
+    for (let i = 0; i < 200 && !writeResponse; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.ok(writeResponse, "profile write reached the fixture");
+    await writeResponse.fulfill({ status, json });
+    if (status === 200) {
+      await latest.getByText("✓ saved", { exact: true }).waitFor();
+      await saveNote.waitFor();
+    } else {
+      await latest.getByRole("alert").filter({ hasText: /Profile was changed/ }).waitFor();
+      assert.equal(await saveNote.count(), 0);
+    }
+  }
+
+  await send("Batch");
+  const confirm = latest.getByRole("button", { name: /^Confirm: Evaluate 2 Fixture Co postings/ });
+  await confirm.waitFor();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("career-ops:jobs") || "[]").filter(job => job.status === "gated").length === 2);
+  await confirm.click();
+  await latest.getByText("Not started", { exact: true }).waitFor();
+  await latest.getByText(/2 Fixture Co postings need review/).waitFor();
+  assert.equal(await latest.getByText("✓ started", { exact: true }).count(), 0);
+  assert.deepEqual(usedWorkerUrls.sort(), inbox.map(job => job.url).sort());
+});

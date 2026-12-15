@@ -9,6 +9,7 @@ Wenn der Kandidat eine Stellenanzeige einfügt (Text oder URL), IMMER alle Blöc
 Diese Datei ist die DACH-Marktschicht: deutsches Vokabular, Markt-Checks und die Report-Vorlage. Der Ablauf ist der kanonische aus `modes/oferta.md`. Diese Datei vor Block A lesen und folgende Abschnitte so anwenden, wie sie dort stehen:
 
 - **Unattended runs**, **Liveness gate** (bei LinkedIn-URLs zuerst AGENTS.md → **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** und **Agency confirmation gate** — alle vor Block A. Ein Gate, das stoppt, stoppt auch hier.
+- **GitHub evidence freshness**: nach den Gates und vor Block A einmal `node evidence-freshness.mjs` ausführen. Bei `"stale": true` die englische `notice` des Skripts in `language.output` übersetzen und zur ersten Zeile der Antwort machen, gefolgt von der Entsprechung von „Soll ich `expand` ausführen und neu bewerten?“ in `language.output`; ohne zu warten weiterbewerten (in einem unattended run nicht fragen). Ein Batch-Worker führt es nicht aus, sondern liest das Ergebnis des Runners (`batch/batch-prompt.md` → Step 1.7). Bei jedem anderen Ergebnis nichts sagen. Von hier aus nie `expand` oder `github-evidence.mjs` ausführen und wegen dieser Prüfung nie einen Score, einen Block oder eine Entscheidung ändern. Das Ergebnis kommt in das Machine-Summary-Feld `evidence_freshness`; nur bei stale kommt die Zeile `**GitHub evidence:**` in den Report-Kopf.
 - **Bounded Research Budget**: höchstens 5 WebSearch-Abfragen für Block D und G zusammen, kein `deep`, keine Subagents.
 - Die Detailregeln zu Schritt 0 und den Blöcken A-G (unten pro Block genannt), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** und **Post-evaluation**.
 
@@ -138,7 +139,7 @@ Signale (Details in `modes/oferta.md` → Block G):
 - **Signaltabelle:** jedes Signal mit Befund und Gewicht (Positive / Neutral / Concerning)
 - **Kontext:** Vorbehalte (Nischenrolle, öffentlicher Dienst, Evergreen-Stelle usw.)
 
-**Prior-contact FYI (ohne Einfluss auf den Score):** `node company-history.mjs --company "<Firma>"` ausführen und nach `responsiveness.label` verfahren, wie in `modes/oferta.md` beschrieben. Ändert weder Score noch Assessment.
+**Prior-contact FYI (ohne Einfluss auf den Score):** den Firmennamen nie in eine Kommandozeile schreiben, auch nicht in Anführungszeichen (er kann `$`, Backticks, Anführungszeichen oder `;` enthalten): `{"company": "…"}` mit dem Datei-Tool in eine JSON-Datei schreiben, `node company-history.mjs --input {json-file}` ausführen und nach `responsiveness.label` verfahren, wie in `modes/oferta.md` beschrieben. Ändert weder Score noch Assessment.
 
 **Sonderfälle:** öffentlicher Dienst und Hochschulen (60-90 Tage sind normal), Evergreen-Stellen ("laufend", "Initiativ"), Nischen- und Führungsrollen, Startups mit vagem Scope. Ohne Datum und ohne andere Warnsignale: `Proceed with Caution` mit Hinweis auf wenige Daten — nie `Suspicious` ohne Evidenz.
 
@@ -183,7 +184,7 @@ Die vollständige Bewertung in `reports/{###}-{company-slug}-{YYYY-MM-DD}.md` ab
 - `{YYYY-MM-DD}` = aktuelles Datum
 - Über eine Agentur ohne bekannten Arbeitgeber (#1596): Slug `confidential-{agency-slug}`. Die Datei wird nie umbenannt, wenn der Arbeitgeber später bekannt wird.
 
-Die Feldnamen im Kopf (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) sowie `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` und `## Job Description (archived verbatim)` bleiben auf Englisch: Skripte und Web-Ansicht lesen sie über den Namen.
+Die Feldnamen im Kopf (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) sowie `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` und `## Job Description (archived verbatim)` bleiben auf Englisch: Skripte und Web-Ansicht lesen sie über den Namen.
 
 **Report-Format:**
 
@@ -199,6 +200,7 @@ Die Feldnamen im Kopf (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`)
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {Pfad oder ausstehend}
+**GitHub evidence:** {die `notice` der Prüfung, übersetzt in `language.output`; nur wenn sie stale meldete}
 
 {der Bewerbungssatz, wortgleich kopiert}
 

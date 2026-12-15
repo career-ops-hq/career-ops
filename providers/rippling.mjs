@@ -18,10 +18,10 @@
 // rare tenant whose board exceeds one page.
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { ripplingBoardSlug } from './_rippling-board.mjs';
 
 const CAREERS_HOST = 'ats.rippling.com';
 const API_BASE = `https://${CAREERS_HOST}/api/v2/board`;
-const SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 
 // Largest pageSize the client itself ever requests (see header comment).
 const PAGE_SIZE = 1000;
@@ -63,17 +63,16 @@ function resolveSlug(entry) {
   }
   if (parsed.protocol !== 'https:') return null;
   if (parsed.hostname !== CAREERS_HOST) return null;
-  const segment = parsed.pathname.split('/').filter(Boolean)[0] || '';
-  if (!SLUG_RE.test(segment)) return null;
-  return segment;
+  // A locale or /embed/ in front of the slug is read past (see _rippling-board.mjs).
+  return ripplingBoardSlug(parsed.pathname);
 }
 
 /** Build one page's board API URL for a validated slug. */
 function apiUrlForSlug(slug, page) {
   // slug is config-derived (portals.yml careers_url), already restricted to
-  // SLUG_RE's charset — plain encodeURIComponent here is defense-in-depth,
-  // not a host-controlled response field that would need a surrogate-safe
-  // encoder with a drop-the-posting fallback.
+  // the slug charset in _rippling-board.mjs — plain encodeURIComponent here is
+  // defense-in-depth, not a host-controlled response field that would need a
+  // surrogate-safe encoder with a drop-the-posting fallback.
   const encodedSlug = encodeURIComponent(slug);
   const apiUrl = new URL(`${API_BASE}/${encodedSlug}/jobs`);
   apiUrl.searchParams.set('page', String(page));
@@ -122,10 +121,7 @@ export function ripplingListingIdentity(slug, id) {
   return { ats_provider: 'rippling', board_slug: /** @type {string} */ (slug), posting_id: /** @type {string} */ (id) };
 }
 
-function containsWholeWord(text, word) {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
-}
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
 
 function formatLocation(l) {
   if (!l || typeof l !== 'object') return '';

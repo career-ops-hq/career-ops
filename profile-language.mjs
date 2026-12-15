@@ -56,6 +56,22 @@ export function parseOutputLanguage(profileYaml) {
   return describeOutputLanguage(profileYaml).language;
 }
 
+/**
+ * language.modes_dir as written: absent, a string, or a list. Resolve it with
+ * resolveEvalModeFiles() in lib/eval-mode-files.mjs. An unparseable profile
+ * reads as absent, the English default, as language.output does.
+ *
+ * @param {string} profileYaml
+ * @returns {unknown}
+ */
+export function parseModesDir(profileYaml) {
+  try {
+    return loadYaml(String(profileYaml ?? ''))?.language?.modes_dir;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Build the canonical output-language rule injected into every model prompt. */
 export function outputLanguageInstruction(language) {
   const outputLanguage = normalizeOutputLanguage(language);

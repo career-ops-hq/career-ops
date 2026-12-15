@@ -113,6 +113,51 @@ test('step 4c: an answered empty board is a board, and a probed board never esta
   assert.equal(r.complete, false);
 });
 
+// SmartRecruiters answers 200 with an empty list for any company slug, real or not (#4179),
+// so an empty answer to a slug probe there is no board.
+const SR_PHANTOM = 'https://careers.smartrecruiters.com/zqxvbnt-wobblecorp';
+
+test('step 4c: an empty SmartRecruiters probe is no board (#4179)', async () => {
+  const r = await confirmAtEmployer({ url: AGG, company: 'Zqxvbnt Wobblecorp', title: 'Product Owner' }, {
+    listBoard: async (u) => (u === SR_PHANTOM ? [] : null), checkLiveness: noLiveness,
+    candidates: () => [SR_PHANTOM, 'https://jobs.ashbyhq.com/zqxvbnt-wobblecorp'],
+  });
+  assert.equal(r.verdict, 'no_board');
+  assert.equal(r.board, '');
+});
+
+test('step 4c: an empty SmartRecruiters probe never stands in for the real probed board (#4179)', async () => {
+  const lever = 'https://jobs.lever.co/zqxvbnt-wobblecorp';
+  const r = await confirmAtEmployer({ url: AGG, company: 'Zqxvbnt Wobblecorp', title: 'Product Owner' }, {
+    listBoard: async (u) => (u === SR_PHANTOM ? [] : u === lever ? [{ title: 'Data Engineer', url: `${lever}/1` }] : null),
+    checkLiveness: noLiveness, candidates: () => [SR_PHANTOM, lever],
+  });
+  assert.equal(r.verdict, 'board_without_role');
+  assert.equal(r.board, lever);
+  assert.equal(r.complete, false, 'a board found by slug probing still does not establish absence');
+  assert.deepEqual(r.near, [{ title: 'Data Engineer', url: `${lever}/1` }]);
+  assert.doesNotMatch(r.evidence, /smartrecruiters/);
+});
+
+test('step 4c: a SmartRecruiters probe that lists roles is still a board', async () => {
+  const r = await confirmAtEmployer({ url: AGG, company: 'Zqxvbnt Wobblecorp', title: 'Product Owner' }, {
+    listBoard: async (u) => (u === SR_PHANTOM ? [{ title: 'Product Owner', url: `${SR_PHANTOM}/7` }] : null),
+    checkLiveness: noLiveness, candidates: () => [SR_PHANTOM],
+  });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.board, SR_PHANTOM);
+});
+
+test('step 4a: an empty SmartRecruiters board from portals.yml stays a board', async () => {
+  const portalsText = 'tracked_companies:\n  - name: Acme\n    careers_url: https://careers.smartrecruiters.com/acme\n';
+  const r = await confirmAtEmployer({ url: AGG, company: 'Acme', title: 'Product Owner' }, {
+    portalsText, listBoard: async () => [], checkLiveness: noLiveness, candidates: () => assert.fail('no probing when a board is known'),
+  });
+  assert.equal(r.verdict, 'board_without_role');
+  assert.equal(r.board, 'https://careers.smartrecruiters.com/acme');
+  assert.equal(r.complete, true);
+});
+
 test('a Greenhouse body without a jobs array is no answer, not an empty board', async () => {
   const malformed = makeBoardLister({ fetchJson: async () => ({ message: 'not a board' }) });
   assert.equal(await malformed('https://job-boards.greenhouse.io/acme', 'Acme'), null, 'a malformed board never becomes a probed board');
@@ -193,6 +238,19 @@ test('step 1: aggregators AGENTS.md names but the shared list lacks are not the 
     assert.equal(r.verdict, 'unidentified', url);
   }
   const lookalike = await confirmAtEmployer({ url: 'https://jobs.notnaukri.com/pm/1', company: '', title: 'Product Manager' }, { checkLiveness: noLiveness });
+  assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
+});
+
+test('step 1: listings from boards the scanner itself reads are not the employer (#8844)', async () => {
+  for (const url of [
+    'https://www.arbeitsagentur.de/jobsuche/jobdetail/15158-2026286309-S',
+    'https://www.welcometothejungle.com/en/companies/example/jobs/senior-ai-engineer',
+    'https://app.welcometothejungle.com/jobs/AbCdEf12',
+  ]) {
+    const r = await confirmAtEmployer({ url, company: '', title: 'Senior AI Engineer' }, { checkLiveness: noLiveness });
+    assert.equal(r.verdict, 'unidentified', url);
+  }
+  const lookalike = await confirmAtEmployer({ url: 'https://jobs.notwelcometothejungle.com/pm/1', company: '', title: 'Product Manager' }, { checkLiveness: async () => ({ result: 'active' }) });
   assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
 });
 

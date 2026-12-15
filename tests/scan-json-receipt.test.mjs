@@ -157,6 +157,8 @@ test('--json emits exactly one clean successful receipt', () => {
       added: 0,
       added_urls: [],
       errors: [],
+      failed_boards: [],
+      recovered_boards: [],
       unverified_zero: [],
       partial: [],
       dry_run: true,
@@ -204,4 +206,42 @@ test('a receipt larger than the pipe buffer drains completely', () => {
   const receipt = JSON.parse(result.stdout);
   assert.equal(receipt.added_urls.length, 20000);
   assert.ok(Buffer.byteLength(result.stdout) > 65536);
+});
+
+test('--json keeps a failed board when another entry with the same name recovers on retry', () => {
+  // Two portals.yml entries may share a name. Failure state is kept per entry,
+  // so the one that recovers on the transient retry does not erase the other.
+  const root = workspace([
+    'title_filter:',
+    '  positive:',
+    '    - "Engineer"',
+    'tracked_companies:',
+    '  - name: Acme',
+    '    careers_url: https://self-hosted.example.com/broken',
+    '    parser:',
+    '      command: node',
+    '      script: tests/providers/_fixture-local-parser.mjs',
+    '      args: [invalid]',
+    '  - name: Acme',
+    '    careers_url: https://self-hosted.example.com/flaky',
+    '    parser:',
+    '      command: node',
+    '      script: tests/fixtures/flaky-parser.mjs',
+    'job_boards: []',
+    '',
+  ].join('\n'));
+  const before = process.env.CO_TEST_PARSER_MARKER;
+  process.env.CO_TEST_PARSER_MARKER = join(root, 'parser-runs');
+  try {
+    const result = runJson(root);
+    const receipt = JSON.parse(result.stdout);
+    assert.equal(receipt.failed_boards.length, 1, describeSpawn(result));
+    assert.equal(receipt.failed_boards[0].company, 'Acme');
+    assert.match(receipt.failed_boards[0].reason, /invalid JSON/);
+    assert.deepEqual(receipt.recovered_boards, ['Acme']);
+  } finally {
+    if (before === undefined) delete process.env.CO_TEST_PARSER_MARKER;
+    else process.env.CO_TEST_PARSER_MARKER = before;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

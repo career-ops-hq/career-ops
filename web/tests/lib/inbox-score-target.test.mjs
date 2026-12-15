@@ -1,8 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inboxScoreTarget, skippableJobs } from "../../src/lib/inbox-score-target.mjs";
+import { canScoreInboxJob, inboxScoreTarget, skippableJobs } from "../../src/lib/inbox-score-target.mjs";
 
 const base = { jobId: "job-1", running: false, score: null, reportN: null };
+
+test("a stopped inbox evaluation cannot spend again and can still be skipped", () => {
+  const posting = { url: "https://example.test/stopped" };
+  const stopped = { ...base, needsReview: true };
+  assert.equal(canScoreInboxJob(stopped), false);
+  assert.equal(canScoreInboxJob({ ...base, running: true }), false);
+  assert.equal(canScoreInboxJob({ ...base, reportN: 7 }), false);
+  assert.equal(canScoreInboxJob(base), true, "a real failed run can retry");
+  assert.equal(canScoreInboxJob(undefined), true, "a fresh posting can score");
+  assert.deepEqual(skippableJobs([posting], new Map([[posting.url, stopped]])), [posting]);
+});
 
 test("an unscored row is not evaluated", () => {
   assert.deepEqual(inboxScoreTarget(undefined), { evaluated: false, href: null, showScore: false });

@@ -9,6 +9,7 @@ Wanneer de kandidaat een vacature (tekst of URL) plakt, lever dan ALTIJD alle bl
 Dit bestand is de laag voor de Nederlandse en Belgische markt: woordenschat, marktcontroles en het rapportsjabloon. De werkwijze is de canonieke uit `modes/oferta.md`. Lees dat bestand vóór blok A en pas deze secties toe zoals ze daar staan:
 
 - **Unattended runs**, **Liveness gate** (bij LinkedIn-URL's eerst AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** en **Agency confirmation gate** -- allemaal vóór blok A. Een gate die stopt, stopt ook hier.
+- **GitHub evidence freshness**: voer na de gates en vóór blok A eenmaal `node evidence-freshness.mjs` uit. Bij `"stale": true` vertaal je de Engelse `notice` van het script naar `language.output` en maak je die de eerste regel van het antwoord, gevolgd door het equivalent van "Zal ik `expand` draaien en opnieuw evalueren?" in `language.output`; ga zonder te wachten door met de evaluatie (vraag niets in een unattended run). Een batch-worker voert het niet uit, maar leest het resultaat van de runner (`batch/batch-prompt.md` -> Step 1.7). Bij elk ander resultaat zeg je niets. Voer van hieruit nooit `expand` of `github-evidence.mjs` uit, en wijzig nooit een score, blok of besluit vanwege deze check. Leg de uitkomst vast in het Machine Summary-veld `evidence_freshness`; alleen bij stale komt de regel `**GitHub evidence:**` in de reportkop.
 - **Bounded Research Budget**: maximaal 5 WebSearch-zoekopdrachten voor blok D en G samen, geen `deep`, geen subagents.
 - De detailregels voor stap 0 en blokken A-G (hieronder per blok genoemd), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** en **Post-evaluation**.
 
@@ -139,7 +140,7 @@ Signalen (details in `modes/oferta.md` -> Block G):
 - **Signaaltabel:** elk signaal met bevinding en gewicht (Positive / Neutral / Concerning)
 - **Context:** voorbehouden (nichefunctie, overheidsfunctie, doorlopende werving enz.)
 
-**Prior-contact FYI (telt niet mee in de score):** voer `node company-history.mjs --company "<bedrijf>"` uit en volg `responsiveness.label` zoals beschreven in `modes/oferta.md`. Verandert noch score noch Assessment.
+**Prior-contact FYI (telt niet mee in de score):** typ de bedrijfsnaam nooit in een opdrachtregel, ook niet tussen aanhalingstekens (hij kan `$`, backticks, aanhalingstekens of `;` bevatten): schrijf `{"company": "…"}` met je bestandstool naar een JSON-bestand, voer `node company-history.mjs --input {json-file}` uit en volg `responsiveness.label` zoals beschreven in `modes/oferta.md`. Verandert noch score noch Assessment.
 
 **Bijzondere gevallen:** overheid en universiteiten (60-90 dagen is normaal), doorlopende werving, niche- en leidinggevende functies, startups met een vage scope. Zonder datum en zonder andere waarschuwingssignalen: `Proceed with Caution` met een opmerking over beperkte gegevens -- nooit `Suspicious` zonder bewijs.
 
@@ -184,7 +185,7 @@ Sla de volledige evaluatie op in `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 - `{YYYY-MM-DD}` = huidige datum
 - Via een bureau zonder bekende werkgever (#1596): slug `confidential-{agency-slug}`. Het bestand wordt nooit hernoemd wanneer de werkgever later bekend wordt.
 
-De veldnamen in de kop (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) en `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` en `## Job Description (archived verbatim)` blijven Engels: scripts en de webweergave lezen ze op naam.
+De veldnamen in de kop (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) en `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` en `## Job Description (archived verbatim)` blijven Engels: scripts en de webweergave lezen ze op naam.
 
 **Rapportformaat:**
 
@@ -200,6 +201,7 @@ De veldnamen in de kop (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {pad of in afwachting}
+**GitHub evidence:** {de `notice` van de check, vertaald naar `language.output`; deze regel alleen bij stale}
 
 {de zin over wel of niet solliciteren, woordelijk gekopieerd}
 

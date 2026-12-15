@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const { intInRange } = await import(pathToFileURL(join(ROOT, 'providers', '_config-utils.mjs')).href);
+const { intInRange, hasControlChar, boundedPositiveInt } = await import(pathToFileURL(join(ROOT, 'providers', '_config-utils.mjs')).href);
 
 test('a value inside the range is returned unchanged', () => {
   assert.equal(intInRange(50, 100, 1, 100), 50);
@@ -45,26 +45,19 @@ test('a value Number() cannot read falls back to the default', () => {
   }
 });
 
-test('a value Number() reads as 0 takes the MINIMUM, not the default', () => {
-  // Documenting real behaviour, which is not what the parameter name suggests.
-  // Number(null), Number('') and Number([]) are all 0 — not NaN — so these miss
-  // the NaN fallback and are clamped by the lower bound instead:
-  //
-  //     size:            # an empty YAML key -> null -> 0 -> size = 1
-  //
-  // One result per page rather than the default 100. The scan still runs, so
-  // nothing errors; it is just 100x the requests. That is arguably the
-  // "pathological query" this function exists to prevent, arrived at from the
-  // other side, but changing it would change three providers' behaviour on
-  // existing configs — so it is pinned here and raised in the PR rather than
-  // altered in a test-only change.
-  for (const zeroish of [null, '', []]) {
+test('a blank, null or boolean value takes the default, not the minimum', () => {
+  // Number(null), Number(''), Number([]) and Number(false) are all 0, and
+  // Number(true) is 1. An empty YAML key (`size:`) is null, so letting those
+  // through would clamp it to the lower bound: one result per page instead of
+  // the default 100, 100x the requests. A value that was never set is the
+  // default; a real number, including a quoted zero, is still clamped.
+  for (const unset of [null, undefined, '', '   ', [], true, false]) {
     assert.equal(
-      intInRange(zeroish, 42, 1, 100), 1,
-      `${JSON.stringify(zeroish)} no longer clamps to the minimum — if this is now the default, the change is intended and this test should say so`,
+      intInRange(unset, 42, 1, 100), 42,
+      `${JSON.stringify(unset)} must fall back to the default, not clamp to the minimum`,
     );
   }
-  assert.equal(intInRange(true, 42, 1, 100), 1, 'Number(true) is 1, which is in range');
+  assert.equal(intInRange(0, 42, 1, 100), 1, 'an explicit 0 is a number and still clamps to the minimum');
 });
 
 test('a numeric string is accepted — YAML quotes numbers more often than not', () => {
@@ -93,4 +86,40 @@ test('the real caller bounds hold', () => {
   assert.equal(intInRange(0, 30, 1, 1000), 1, 'vdab days');
   assert.equal(intInRange(5000, 100, 1, 100), 100, 'vdab size');
   assert.equal(intInRange('none', 25, 1, 100), 25, 'smartrecruiters detailLimit');
+});
+
+test('hasControlChar: plain text is false; a newline, a tab and DEL are true', () => {
+  assert.equal(hasControlChar('python'), false);
+  assert.equal(hasControlChar('a\nb'), true, 'newline');
+  assert.equal(hasControlChar('a\tb'), true, 'tab');
+  assert.equal(hasControlChar('a\u007fb'), true, 'DEL');
+});
+
+// boundedPositiveInt guards max_pages and max_jobs in computrabajo.mjs and
+// magneto.mjs. Unlike intInRange it never clamps a bad value up into range: a
+// value that is not already a positive integer means "use the default".
+
+test('boundedPositiveInt: a positive integer is returned, capped at the cap', () => {
+  assert.equal(boundedPositiveInt('5', 15, 20), 5, 'a quoted YAML number is read');
+  assert.equal(boundedPositiveInt(5, 15, 20), 5);
+  assert.equal(boundedPositiveInt(20, 15, 20), 20, 'the cap is inclusive');
+  assert.equal(boundedPositiveInt(999, 15, 20), 20, 'a value over the cap is clamped to the cap');
+});
+
+test('boundedPositiveInt: anything else falls back to the default, not a clamp', () => {
+  for (const bad of [0, -1, 2.5, 'abc', '0', null, '', undefined, Infinity]) {
+    assert.equal(boundedPositiveInt(bad, 15, 20), 15, `${JSON.stringify(String(bad))} did not fall back to the default`);
+  }
+  // The contrast with intInRange, which pulls the same inputs into range.
+  assert.equal(intInRange(0, 15, 1, 20), 1);
+  assert.equal(intInRange(2.5, 15, 1, 20), 2);
+});
+
+test('boundedPositiveInt: the real caller bounds hold', () => {
+  // computrabajo: MAX_PAGES 3 is both the default and the cap; max_jobs 15/15.
+  assert.equal(boundedPositiveInt(50, 3, 3), 3, 'computrabajo max_pages');
+  assert.equal(boundedPositiveInt('x', 15, 15), 15, 'computrabajo max_jobs');
+  // magneto: max_pages 5 up to 20, max_jobs 100 up to 500.
+  assert.equal(boundedPositiveInt(100, 5, 20), 20, 'magneto max_pages');
+  assert.equal(boundedPositiveInt(0, 100, 500), 100, 'magneto max_jobs');
 });

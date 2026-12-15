@@ -93,9 +93,10 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { htmlToText } from './providers/_html-to-text.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
+import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -350,14 +351,30 @@ export function buildJobDescriptionText(content) {
  * @param {string[]} [argv]
  */
 export function parseArgs(argv = process.argv.slice(2)) {
-  const tenantIdx = argv.indexOf('--tenant');
-  if (tenantIdx !== -1 && (argv[tenantIdx + 1] === undefined || argv[tenantIdx + 1].startsWith('--'))) {
-    throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
+  // Every --tenant is read, left to right, in both `--tenant gnghcm` and
+  // `--tenant=gnghcm` forms. flagValue() returns only the first one, so a later
+  // bare `--tenant`, `--tenant=` or `--tenant --debug` was never looked at and
+  // `--tenant a --tenant` scanned tenant a with no word that the second was bad.
+  // The operand of a spaced --tenant is consumed even when it starts with a dash,
+  // so it is reported as a bad value rather than read as the next flag.
+  const tenants = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg !== '--tenant' && !String(arg).startsWith('--tenant=')) continue;
+    const value = arg === '--tenant' ? argv[++i] : arg.slice('--tenant='.length);
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
+    }
+    tenants.push(value);
   }
+  if (new Set(tenants).size > 1) {
+    throw new Error(`--tenant given more than once with different values (${tenants.join(', ')}); pass one`);
+  }
+  const tenant = tenants[0];
   return {
     dryRun: argv.includes('--dry-run'),
     debug: argv.includes('--debug'),
-    singleTenant: tenantIdx !== -1 ? argv[tenantIdx + 1] : null,
+    singleTenant: tenant ?? null,
   };
 }
 
@@ -673,6 +690,7 @@ async function main() {
   const date = localToday();
 
   let totalFound = 0;
+  let boardsRead = 0;
   const newOffers = [];
   const titleSkipped = [];
   const locationSkipped = [];
@@ -692,6 +710,8 @@ async function main() {
       process.stdout.write(error instanceof DayforceChallengeError ? 'SKIPPED (interactive challenge)\n' : 'ERROR\n');
       continue;
     }
+
+    boardsRead++;
 
     totalFound += result.totalFound;
     process.stdout.write(`${result.totalFound} found, ${result.found.length} passed filters\n`);
@@ -752,6 +772,9 @@ async function main() {
   }
 
   console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
+
+  // A run that read no board at all is an outage: exit 2 like scan.mjs (#5720).
+  exitIfEveryTargetFailed({ attempted: boards.length, read: boardsRead, unit: 'Dayforce board', thing: 'board' });
 }
 
 // Guarded like every sibling scanner (scan-hn.mjs, scan-interamt.mjs,
@@ -771,22 +794,23 @@ browser via Playwright.
   --dry-run       scan and report, write nothing to the pipeline or history
   --debug         keep the browser visible and log each navigation
   --help, -h      show this message
+
+Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when every board failed.
 `;
 
 if (isMainModule(import.meta.url)) {
-  // No `valueFlags` for --tenant, deliberately. Declaring it would accept
-  // `--tenant=gnghcm`, and parseArgs() reads the value by `indexOf('--tenant')`
-  // plus the next argv slot — so the `=` form is silently ignored and the run
-  // scans every board instead of the one asked for. A tenant name never starts
-  // with `-`, which is the only case valueFlags exists to protect, so the space
-  // form needs nothing here.
-  //
-  // It also keeps parseArgs()'s own message for a missing value ("--tenant
-  // requires a value, e.g. --tenant gnghcm"), which says more than
-  // requireOperand's generic line — the trade lib/cli-flags.mjs documents.
-  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
+  // --tenant takes a value, so it is a valueFlag: validateFlags rejects any
+  // `--flag=value` form of a flag that is not declared one, which would stop
+  // `--tenant=gnghcm` here before parseArgs() could read it. parseArgs() reads
+  // both forms through flagValue(). requireOperand reports a value-less
+  // `--tenant` here with the shared "--tenant requires a value" line (exit 1);
+  // parseArgs() still rejects an empty or dash-led value and a repeated flag
+  // with different values, with its own message.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: ['--tenant'], requireOperand: true });
   main().catch(err => {
     console.error('Fatal:', err.message);
-    process.exit(1);
+    // process.exitCode, not process.exit(): on Windows Node 24 aborts when
+    // process.exit() runs right after a request (nodejs/node#56645, #3788).
+    process.exitCode = 1;
   });
 }

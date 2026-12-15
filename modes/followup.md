@@ -77,7 +77,7 @@ Follow-up Cadence Dashboard — {date}
 ```
 
 Use visual indicators:
-- **URGENT** — respond within 24 hours (company replied)
+- **URGENT** — respond within 24 hours (company replied), or a thread where the company replied, a follow-up is due and the notes name someone to write to
 - **OVERDUE** — follow-up is past due
 - **waiting (X days)** — on track, follow-up scheduled
 - **COLD** — 2+ follow-ups sent, suggest closing
@@ -144,9 +144,11 @@ Shorter than first (2-3 sentences). Take a **new angle**:
 - Don't repeat the first follow-up's content
 - Still reference the role specifically
 
-### Cold Application (followupCount >= 2)
+### Cold Application (urgency `cold`)
 
-Do NOT generate another follow-up. Instead suggest:
+The cadence script marks only `Applied` rows cold, once they reach the cap in the cadence table below (2 follow-ups by default). `Responded`, `Assessment` and `Interview` rows have no cap, so keep drafting for them.
+
+For a cold row, do NOT generate another follow-up. Instead suggest:
 > "This application has had {N} follow-ups with no response. Consider:
 > - Updating status to `Discarded` if the role seems filled
 > - Trying a different contact via `/career-ops contacto`
@@ -154,7 +156,7 @@ Do NOT generate another follow-up. Instead suggest:
 
 ### Company history context (optional)
 
-Before drafting, check the company's card. Skip this lookup entirely when the tracker's company field is `?` (the unknown-employer marker — there is no meaningful card to fetch). Otherwise run `node company-history.mjs --company <company>`, passing the company name as its own single, quoted argument — never splice it into a longer shell string, since company names can legitimately contain quotes, `$`, backticks, or `;`. If `responsiveness.label` is `silent-on-you`, set expectations rather than discouraging the follow-up: many processes are genuinely just slow, so mention this plainly and suggest capping further time investment in this company if it stays silent after this attempt. The decision to send — and how many more times — stays the user's; never skip or downgrade a follow-up because of this label. Follow-up compliance is never punished.
+Before drafting, check the company's card. Skip this lookup entirely when the tracker's company field is `?` (the unknown-employer marker — there is no meaningful card to fetch). Otherwise never type the company name into a command line, not even inside quotes: it comes from the posting and can contain quotes, `$`, backticks or `;`. Write `{"company": "…"}` to a JSON file with your file tool and run `node company-history.mjs --input {json-file}`. If `responsiveness.label` is `silent-on-you`, set expectations rather than discouraging the follow-up: many processes are genuinely just slow, so mention this plainly and suggest capping further time investment in this company if it stays silent after this attempt. The decision to send — and how many more times — stays the user's; never skip or downgrade a follow-up because of this label. Follow-up compliance is never punished.
 
 ## Step 4 — Present Drafts
 

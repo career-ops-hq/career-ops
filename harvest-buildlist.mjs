@@ -82,6 +82,7 @@ import { robotsAllows } from './robots-check.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { SLUG_RE } from './lib/ats-board-url.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
@@ -795,7 +796,9 @@ export function loadTrackedEntries(portalsPath) {
  */
 export function renderPortalsYaml(result, opts = {}) {
   const enabled = opts.enabled !== false;
-  const today = new Date().toISOString().slice(0, 10);
+  // The local calendar day (#3070): toISOString() is the UTC one, which west of
+  // Greenwich stamps an evening harvest with tomorrow's date.
+  const today = localToday();
   const { unique, shared } = dedupeBoards(result.resolved || []);
   let resolved = unique;
   let already = [];
@@ -894,7 +897,7 @@ function noteFor(c, sector) {
   const head = [sector, p.blurb].filter(Boolean).join('. ');
   const facts = [p.hq, p.employees && `${p.employees} staff`, p.raised && `${p.raised} raised`]
     .filter(Boolean).join(', ');
-  const tail = `via BuildList ${new Date().toISOString().slice(0, 10)}`;
+  const tail = `via BuildList ${localToday()}`;
   return oneLine([head, facts, tail].filter(Boolean).join(' — '));
 }
 
@@ -1312,6 +1315,17 @@ const KNOWN_FLAGS = [
 const VALUE_FLAGS = ['--out', '--limit', '--delay', '--portals-file'];
 
 async function main(argv) {
+  // `--out ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--out=` and a swallowed flag. Read as
+  // absent, the sweep ran with no progress file and printed the YAML instead of
+  // writing it, and an empty --portals-file deduped against the data root's
+  // portals.yml. Checked before validateFlags, which exits 0 on --help, so
+  // `--out "" --help` fails as `--out= --help` does.
+  const emptyPath = ['--out', '--portals-file'].find((name) => flagValue(argv, name)?.trim() === '');
+  if (emptyPath) {
+    console.error(`Error: ${emptyPath} requires a value`);
+    return 1;
+  }
   validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   const flag = (name) => hasFlag(argv, name);
 

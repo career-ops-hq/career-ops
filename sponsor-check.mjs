@@ -76,19 +76,25 @@
  * the arguments were unusable.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import './providers/_dns-cache.mjs';
+import { DEFAULT_MAX_BODY_BYTES } from './providers/_http.mjs';
+import { providerFetchContext } from './providers/_ip-guard.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
-import { companyTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { companyTokens, fillerTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
 const TRACKER_PATH = resolveTrackerPath(DATA_ROOT);
-const PIPELINE_PATH = join(DATA_ROOT, 'data/pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const CACHE_DIR = join(DATA_ROOT, 'data/cache/sponsor-register');
 const CACHE_CSV = join(CACHE_DIR, 'register.csv');
 const CACHE_META = join(CACHE_DIR, 'register.meta.json');
@@ -600,8 +606,30 @@ export function lookupSponsor(index, company) {
     };
   }
 
+  // Tiers 3 and 3b compare distinctive tokens only, and filler words
+  // ("group", "consulting", "capital") are not distinctive, so "The One Group"
+  // and "CAPITAL ONE (EUROPE) PLC" both reduce to {one}. The register carries
+  // the full legal name, so a posting's name is normally a shortening of it:
+  // a filler word the posting names and the register name lacks means a
+  // different organisation. Such a row drops to the candidate tier below.
+  // Singular and plural count as one word ("Technology", "Technologies"), and
+  // a bracketed word counts too: "Acme (Consulting) Limited" keeps
+  // "consulting", though companyTokens() leaves bracketed text out.
+  const stem = (t) => t.replace(/ies$/, 'y').replace(/s$/, '');
+  const queryFiller = fillerTokens(tokens).map(stem);
+  const lacksFiller = new Set();
+  const withFiller = (ids) => ids.filter((id) => {
+    if (!queryFiller.length) return true;
+    const { all, parenthetical } = index.tokensById[id];
+    const words = new Set([...all, ...companyTokens(parenthetical).all].map(stem));
+    if (queryFiller.every((t) => words.has(t))) return true;
+    lacksFiller.add(id);
+    return false;
+  });
+
   // Tier 3: distinctive sets equal — matchCompany()'s 'strong'.
-  const strong = resolve(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+  const strong = withFiller(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+    .map((id) => index.organisations[id])
     .filter((org) => matchCompany(tokens, companyTokens(org.name)) === 'strong');
   if (strong.length) return decide(base, strong, 'strong');
 
@@ -613,12 +641,15 @@ export function lookupSponsor(index, company) {
   // UK Limited") this reports both rather than choosing.
   const folded = jurisdictionFoldedKey(tokens.distinctive);
   if (folded) {
-    const jurisdiction = resolve(index.byJurisdictionFolded.get(folded) || []);
+    const jurisdiction = resolve(withFiller(index.byJurisdictionFolded.get(folded) || []));
     if (jurisdiction.length) return decide(base, jurisdiction, 'jurisdiction');
   }
 
   // Tier 4: containment, both directions. Candidates only, never a verdict.
-  const candidateIds = new Set();
+  // A row ruled out above for a missing filler word starts the list: "Acme UK
+  // Consulting" and "Acme GB Limited" contain neither the other, and would
+  // otherwise read as not found.
+  const candidateIds = new Set(lacksFiller);
 
   // query ⊆ candidate: intersect the posting lists of every query token.
   const postings = tokens.distinctive.map((t) => index.byToken.get(t) || []);
@@ -690,11 +721,13 @@ export function lookupSponsor(index, company) {
       // entity) or a shorter one (likely a different, broader organisation).
       relation: initialismIds.has(id)
         ? 'register-name-expands-the-initials'
-        : overlapIds.has(id)
-          ? 'shares-two-or-more-words'
-          : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
-            ? 'register-name-is-longer'
-            : 'register-name-is-shorter',
+        : lacksFiller.has(id)
+          ? 'register-name-lacks-a-filler-word'
+          : overlapIds.has(id)
+            ? 'shares-two-or-more-words'
+            : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
+              ? 'register-name-is-longer'
+              : 'register-name-is-shorter',
     }))
     .sort((a, b) => b.sharedWords - a.sharedWords
       || a.name.length - b.name.length
@@ -786,33 +819,24 @@ export function extractTrackerCompanies(content) {
 /**
  * Employers named by a pipeline inbox list.
  *
- * Pending rows are `- [ ] {url} | {company} | {role} | …`, but processed rows
- * lead with a report number (`- [x] #143 | {url} | {company} | {role} | …`), so
- * the company is the field *after the URL field*, not a fixed position. A row
- * with no company field (a bare pasted URL, which is the documented minimum
- * form) contributes nothing rather than being parsed out of the URL's host —
- * guessing an employer from a multi-tenant ATS hostname is how the wrong entity
- * gets checked. Pre-screen discards (`- [x] #-- | {url} | skipped (…)`) are
- * skipped too: the field after their URL is a discard reason, not a company.
+ * The company is the cell entryPosting() reads after the URL cell
+ * (lib/pipeline-md.mjs has the row shapes, and which rows name no posting). A
+ * row with no company cell (a bare pasted URL, the documented minimum form)
+ * contributes nothing rather than being parsed out of the URL's host: guessing
+ * an employer from a multi-tenant ATS hostname is how the wrong entity gets
+ * checked.
  *
  * @param {string} content - pipeline.md text.
  * @returns {{company: string, rows: object[]}[]}
  */
 export function extractPipelineCompanies(content) {
   const seen = new Map();
-  for (const raw of String(content || '').split('\n')) {
-    const line = raw.trim();
-    const m = /^-\s*\[[^\]]*\]\s*(.+)$/.exec(line);
-    if (!m) continue;
-    const fields = m[1].split('|').map((f) => f.trim());
-    if (fields[0].startsWith('#--')) continue;
-    const urlIndex = fields.findIndex((f) => /^https?:\/\//i.test(f));
-    if (urlIndex < 0) continue;
-    const company = fields[urlIndex + 1];
-    if (!company) continue;
-    const key = normalizeCompany(company) || company.toLowerCase();
-    if (!seen.has(key)) seen.set(key, { company, rows: [] });
-    seen.get(key).rows.push({ url: fields[urlIndex], role: fields[urlIndex + 2] || null });
+  for (const entry of pipelineEntries(content)) {
+    const posting = entryPosting(entry);
+    if (!posting?.company) continue;
+    const key = normalizeCompany(posting.company) || posting.company.toLowerCase();
+    if (!seen.has(key)) seen.set(key, { company: posting.company, rows: [] });
+    seen.get(key).rows.push({ url: posting.url, role: posting.role || null });
   }
   return [...seen.values()];
 }
@@ -954,48 +978,118 @@ export function pickRegisterCsvUrl(payload) {
  */
 const REGISTER_ASSET_HOSTS = new Set(['assets.publishing.service.gov.uk', 'www.gov.uk']);
 
+/** Ceiling for the GOV.UK sponsor CSV body (currently ~11 MB; bounded to prevent OOM on hostile responses). */
+export const MAX_REGISTER_CSV_BYTES = 64 * 1024 * 1024;
+
 /**
- * Resolve `href` against `base` and refuse anything that is not https on a
- * REGISTER_ASSET_HOSTS host.
+ * Resolve `href` against `base` and refuse anything that is not https (without
+ * embedded credentials) on a REGISTER_ASSET_HOSTS host. Trailing FQDN dots are
+ * stripped before matching so `www.gov.uk.` normalizes cleanly.
  *
  * @returns {URL}
  */
 function registerAssetUrl(href, base) {
   const url = new URL(href, base);
-  if (url.protocol !== 'https:' || !REGISTER_ASSET_HOSTS.has(url.hostname)) {
+  const host = url.hostname.replace(/\.+$/, '').toLowerCase();
+  if (url.protocol !== 'https:' || !REGISTER_ASSET_HOSTS.has(host) || url.username || url.password) {
     throw new Error(`refusing register CSV from an unexpected host: ${url.href}`);
   }
+  if (url.hostname !== host) url.hostname = host;
   return url;
 }
 
 /** Redirects followed for one CSV download before giving up. */
 const MAX_REGISTER_REDIRECTS = 5;
 
+async function cancelBodyQuietly(res) {
+  try {
+    await res?.body?.cancel?.();
+  } catch {
+    /* best-effort body cleanup so rejected/redirected sockets do not linger */
+  }
+}
+
+async function readResponseTextCapped(res, maxBytes) {
+  const rawLength = res.headers?.get?.('content-length');
+  if (rawLength !== null && rawLength !== undefined && String(rawLength).trim() !== '') {
+    const declared = Number(rawLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await cancelBodyQuietly(res);
+      const err = new Error(`GOV.UK response exceeded maxBytes of ${maxBytes} (content-length ${declared})`);
+      err.code = 'response_too_large';
+      throw err;
+    }
+  }
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      const err = new Error(`GOV.UK response exceeded maxBytes of ${maxBytes}`);
+      err.code = 'response_too_large';
+      throw err;
+    }
+    return text;
+  }
+  const decoder = new TextDecoder('utf-8');
+  const parts = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const view = value instanceof Uint8Array ? value : Buffer.from(value);
+      total += view.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* preserve size error */ }
+        const err = new Error(`GOV.UK response exceeded maxBytes of ${maxBytes}`);
+        err.code = 'response_too_large';
+        throw err;
+      }
+      parts.push(decoder.decode(view, { stream: true }));
+    }
+    parts.push(decoder.decode());
+    return parts.join('');
+  } catch (err) {
+    try { await reader.cancel(); } catch { /* preserve stream error */ }
+    throw err;
+  }
+}
+
+async function fetchGovUkWithRedirects(url, accept, { timeoutMs = 120_000, fetchImpl = fetch, label = 'register CSV download' } = {}) {
+  let current = registerAssetUrl(url);
+  for (let hop = 0; hop <= MAX_REGISTER_REDIRECTS; hop++) {
+    const targetHost = current.hostname;
+    const res = await providerFetchContext.run(
+      { url: current.href, targetHost },
+      () => fetchImpl(current.href, {
+        headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: accept },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
+    );
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!location) return { res, url: current.href };
+    await cancelBodyQuietly(res);
+    current = registerAssetUrl(location, current);
+  }
+  throw new Error(`${label} redirected more than ${MAX_REGISTER_REDIRECTS} times (${url})`);
+}
+
 /**
- * Fetch the register CSV, following redirects one hop at a time.
+ * Fetch the register CSV, following redirects one hop at a time inside the
+ * lookup-time SSRF guard context.
  *
  * GOV.UK redirects a superseded asset URL to the current snapshot (the
  * 2026-10-23 file 301s to the 2026-10-27 one), so redirects cannot simply be
  * refused. fetch()'s automatic following would skip the host check on every
  * hop after the first, so each Location is checked the same way the attachment
- * URL was before it is requested.
+ * URL was before it is requested, and rejected/redirected bodies are cancelled.
  *
  * @param {string} url - Already checked by pickRegisterCsvUrl().
  * @returns {Promise<{res: Response, url: string}>} The final response and the URL it came from.
  */
 export async function fetchRegisterCsv(url, { timeoutMs = 120_000, fetchImpl = fetch } = {}) {
-  let current = registerAssetUrl(url);
-  for (let hop = 0; hop <= MAX_REGISTER_REDIRECTS; hop++) {
-    const res = await fetchImpl(current.href, {
-      headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'text/csv' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
-    if (!location) return { res, url: current.href };
-    current = registerAssetUrl(location, current);
-  }
-  throw new Error(`register CSV download redirected more than ${MAX_REGISTER_REDIRECTS} times (${url})`);
+  return fetchGovUkWithRedirects(url, 'text/csv', { timeoutMs, fetchImpl, label: 'register CSV download' });
 }
 
 /** Minimum plausible register size, below which a download is treated as truncated. */
@@ -1012,16 +1106,33 @@ const MIN_REGISTER_ROWS = 1000;
  *
  * @returns {Promise<{meta: object, csvText: string}>}
  */
-export async function refreshCache({ timeoutMs = 120_000, cacheDir = CACHE_DIR, csvPath = CACHE_CSV, metaPath = CACHE_META } = {}) {
-  const headers = { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'application/json' };
+export async function refreshCache({
+  timeoutMs = 120_000,
+  cacheDir = CACHE_DIR,
+  csvPath = CACHE_CSV,
+  metaPath = CACHE_META,
+  maxApiBytes = DEFAULT_MAX_BODY_BYTES,
+  maxCsvBytes = MAX_REGISTER_CSV_BYTES,
+  fetchImpl = fetch,
+} = {}) {
+  const { res: apiRes } = await fetchGovUkWithRedirects(
+    REGISTER_CONTENT_API,
+    'application/json',
+    { timeoutMs, fetchImpl, label: 'GOV.UK Content API' },
+  );
+  if (!apiRes.ok) {
+    await cancelBodyQuietly(apiRes);
+    throw new Error(`GOV.UK Content API returned HTTP ${apiRes.status} for the sponsor register`);
+  }
+  const apiJson = JSON.parse((await readResponseTextCapped(apiRes, maxApiBytes)).replace(/^\uFEFF/, ''));
+  const source = pickRegisterCsvUrl(apiJson);
 
-  const apiRes = await fetch(REGISTER_CONTENT_API, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  if (!apiRes.ok) throw new Error(`GOV.UK Content API returned HTTP ${apiRes.status} for the sponsor register`);
-  const source = pickRegisterCsvUrl(await apiRes.json());
-
-  const { res: csvRes, url: csvUrl } = await fetchRegisterCsv(source.url, { timeoutMs });
-  if (!csvRes.ok) throw new Error(`register CSV download returned HTTP ${csvRes.status} (${csvUrl})`);
-  const csvText = await csvRes.text();
+  const { res: csvRes, url: csvUrl } = await fetchRegisterCsv(source.url, { timeoutMs, fetchImpl });
+  if (!csvRes.ok) {
+    await cancelBodyQuietly(csvRes);
+    throw new Error(`register CSV download returned HTTP ${csvRes.status} (${csvUrl})`);
+  }
+  const csvText = await readResponseTextCapped(csvRes, maxCsvBytes);
 
   const parsed = parseRegister(csvText);
   if (parsed.rowCount < MIN_REGISTER_ROWS) {
@@ -1053,10 +1164,10 @@ export async function refreshCache({ timeoutMs = 120_000, cacheDir = CACHE_DIR, 
 
 /** Write via temp file + rename, so a reader never sees a partial file. */
 function writeAtomic(filePath, text) {
-  const tempPath = `${filePath}.tmp-${process.pid}`;
+  const tempPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   try {
     writeFileSync(tempPath, text, 'utf-8');
-    renameSync(tempPath, filePath);
+    renameSyncWithRetry(tempPath, filePath);
   } catch (err) {
     try { unlinkSync(tempPath); } catch { /* best effort */ }
     throw err;
@@ -1434,6 +1545,22 @@ function selfTest() {
 
 async function main() {
   const args = process.argv.slice(2);
+  // An empty value (`--register ""`, a shell variable that expanded to
+  // nothing) passes requireOperand, which refuses only `--register=` and a
+  // swallowed flag. Read as absent, `--register ""` checked the default
+  // register instead of the file asked for, and `--company ""` answered
+  // "not-found" for a query that named no company, both at exit 0. Checked
+  // before validateFlags, which exits 0 on --help: requireOperand reports an
+  // operand error ahead of help, so `--company "" --help` fails as
+  // `--company= --help` does. A company of only spaces is the same mistake:
+  // lookupSponsor trims it to nothing. A register path is not trimmed.
+  const emptyFlag = flagValue(args, '--register') === '' ? '--register'
+    : flagValue(args, '--company')?.trim() === '' ? '--company' : null;
+  if (emptyFlag) {
+    console.error(`Error: ${emptyFlag} requires a value`);
+    process.exitCode = 1;
+    return;
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   if (hasFlag(args, '--self-test')) { selfTest(); return; }

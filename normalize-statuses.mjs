@@ -11,7 +11,7 @@
  * Run: node career-ops/normalize-statuses.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -29,11 +29,6 @@ import { isMainModule } from './lib/is-main-module.mjs';
 // unreadable under CAREER_OPS_ROOT / .career-ops-data, and the catch below
 // turned that into a silent "everything is unknown" (#3500).
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
-const CAREER_OPS = getCareerOpsRoot();
-const APPS_FILE = resolveTrackerPath(CAREER_OPS);
-
-// Ensure required directories exist (fresh setup)
-mkdirSync(join(CAREER_OPS, 'data'), { recursive: true });
 
 // Canonical status mapping
 let statesCache = null;
@@ -94,8 +89,8 @@ function normalizeStatus(raw) {
   // GEO BLOCKER → SKIP
   if (/geo.?blocker/i.test(s)) return { status: 'SKIP' };
 
-  // Repost #NNN → Discarded
-  if (/^repost/i.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
+  // Repost #NNN → Discarded. Whole word: `Repostulado` is Spanish for "re-applied".
+  if (/^repost(?:ed)?(?![\p{L}\p{M}\p{N}_])/iu.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
 
   // "—" (em dash, no status) → Discarded
   if (s === '—' || s === '-' || s === '') return { status: 'Discarded' };
@@ -158,6 +153,8 @@ const args = process.argv.slice(2);
 
 // Unrecognized flags exit 1 naming the flag; --help/-h print USAGE and exit 0.
 validateFlags(args, KNOWN_FLAGS, USAGE);
+
+const APPS_FILE = resolveTrackerPath(getCareerOpsRoot());
 
 // Read applications.md
 if (!existsSync(APPS_FILE)) {
@@ -248,7 +245,8 @@ for (let i = 0; i < lines.length; i++) {
   let cells = parts.slice(1);
   if (cells.length > 0 && cells[cells.length - 1] === '') cells = cells.slice(0, -1);
   const newLine = separator === '\t' ? '|' + cells.join('\t') + '|' : rebuildRow(parts);
-  lines[i] = newLine;
+  // A CRLF tracker keeps its CR: the cells were trimmed, so it was dropped.
+  lines[i] = line.endsWith('\r') ? newLine + '\r' : newLine;
   changes++;
 
   console.log(`#${num}: "${oldStatus}" → "${result.status}"`);

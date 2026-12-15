@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pass, fail } from './helpers.mjs';
-import { boardKey, loadDeadBoards, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from '../dead-boards.mjs';
+import { boardKey, recheckJitter, loadDeadBoards, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from '../dead-boards.mjs';
 
 console.log('\nPersistent dead-board memory (#2840)');
 const root = mkdtempSync(join(tmpdir(), 'career-ops-dead-boards-'));
@@ -43,9 +43,18 @@ try {
   writeFileSync(malformedFile, `${serialized}lever\tbad\tNaN\tnot-a-date\n`, 'utf8');
   if (loadDeadBoards(malformedFile, now).size === 1) pass('malformed dead-board rows are ignored on reload');
   else fail('malformed dead-board rows were not ignored on reload');
-  if (shouldSkipDeadBoard(reloaded, 'lever', board, now + 29 * 86_400_000) && !shouldSkipDeadBoard(reloaded, 'lever', board, now + 30 * 86_400_000)) pass('retired boards re-probe at the 30-day boundary');
-  else fail('retired board re-probe window has the wrong boundary');
-  const failedProbeAt = now + 30 * 86_400_000;
+  const day = 86_400_000;
+  if (shouldSkipDeadBoard(reloaded, 'lever', board, now + 22 * day) && !shouldSkipDeadBoard(reloaded, 'lever', board, now + 38 * day)) pass('retired boards re-probe inside the jittered 30-day window (22.5 to 37.5 days)');
+  else fail('retired board re-probe window falls outside 22.5 to 37.5 days');
+  const dueDays = new Set();
+  for (let i = 0; i < 500; i++) {
+    const f = recheckJitter('lever', `https://jobs.example.test/b${i}`);
+    if (f < 0.75 || f > 1.25) fail(`jitter ${f} out of range`);
+    dueDays.add(Math.round(30 * f));
+  }
+  if (dueDays.size >= 12 && recheckJitter('lever', board) === recheckJitter('lever', board)) pass(`500 boards spread over ${dueDays.size} distinct re-probe days; the offset is stable per board`);
+  else fail(`re-probe days not spread: ${dueDays.size}`);
+  const failedProbeAt = now + 40 * day;
   recordBoardResult(reloaded, 'lever', board, 429, failedProbeAt);
   if (reloaded.get(`lever\t${board}`)?.lastChecked === failedProbeAt && shouldSkipDeadBoard(reloaded, 'lever', board, failedProbeAt + 1)) pass('a failed retired-board probe refreshes its re-probe timestamp');
   else fail('a failed retired-board probe did not refresh its re-probe timestamp');

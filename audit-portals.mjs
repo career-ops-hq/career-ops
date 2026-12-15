@@ -228,7 +228,7 @@ export async function auditCompanies(companies, {
   const worker = async () => {
     while (queue.length > 0) {
       const entry = queue.shift();
-      const name = typeof entry.name === 'string' ? entry.name : '(unnamed)';
+      const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name : '(unnamed)';
       let resolved = null;
       if (providers && providers.size > 0) {
         resolved = resolveProvider(entry, providers, { skipIds: ['local-parser'] });
@@ -429,6 +429,20 @@ async function main() {
   // entirely — each of them silently, at exit 0, reporting on inputs nobody
   // asked for. `--small-threshold` keeps its own SHAPE check below (a
   // non-negative number); this only adds the presence check it lacked.
+  // An empty value (`--file ""`, a shell variable that expanded to nothing)
+  // passes requireOperand, which refuses only `--file=` and a swallowed flag.
+  // Read as absent, it did what the trailing flag did before requireOperand:
+  // `--file ""` audited the default portals.yml, `--company ""` audited every
+  // board, and `--baseline ""` skipped the comparison, all at exit 0.
+  // Checked before validateFlags, which exits 0 on --help: requireOperand
+  // reports an operand error ahead of help, so `--file "" --help` must fail as
+  // `--file= --help` does.
+  for (const flag of ['--file', '--company', '--baseline']) {
+    if (flagValue(args, flag) === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   const filePath = flagValue(args, '--file') || DEFAULT_PORTALS_PATH;
@@ -491,6 +505,13 @@ async function main() {
     }
     if (!Array.isArray(baseline)) {
       console.error(`Error: baseline ${baselinePath} has no rows: pass a file written by audit-portals.mjs --json`);
+      process.exitCode = 1;
+      return;
+    }
+    const invalidRow = baseline.findIndex((row) => !row || typeof row.name !== 'string'
+      || !row.name.trim() || (row.count !== null && (!Number.isInteger(row.count) || row.count < 0)));
+    if (invalidRow !== -1) {
+      console.error(`Error: baseline ${baselinePath} has invalid row ${invalidRow + 1}: expected a name and a non-negative count or null`);
       process.exitCode = 1;
       return;
     }

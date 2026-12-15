@@ -18,6 +18,8 @@ import {
   remotePageBrowser,
   chromiumSandboxStatus,
   browserLaunchOptions,
+  windowPositionArg,
+  withWindowPosition,
   snapshotBrowserProcessEnv,
   SANDBOX_ENV,
   __resetBrowserLaunchCacheForTest,
@@ -519,4 +521,32 @@ try {
   rmSync(envRoot, { recursive: true, force: true });
   rmSync(relativeEnvRoot, { recursive: true, force: true });
   rmSync(sandboxOffRoot, { recursive: true, force: true });
+}
+
+// CAREER_OPS_BROWSER_WINDOW_POSITION places headed windows on another display.
+{
+  const POS = 'CAREER_OPS_BROWSER_WINDOW_POSITION';
+  const root = mkdtempSync(join(tmpdir(), 'co-winpos-'));
+  try {
+    const unset = withWindowPosition(['--window-position=-3200,-3200', '--a'], { projectRoot: root, processEnv: {} });
+    if (JSON.stringify(unset) === JSON.stringify(['--window-position=-3200,-3200', '--a'])) pass('window position unset keeps launch args unchanged');
+    else fail(`unset window position changed args: ${JSON.stringify(unset)}`);
+
+    const set = withWindowPosition(['--window-position=-3200,-3200', '--a'], { projectRoot: root, processEnv: { [POS]: ' -3840 , -143 ' } });
+    if (JSON.stringify(set) === JSON.stringify(['--a', '--window-position=-3840,-143'])) pass('window position replaces the default placement');
+    else fail(`window position not applied: ${JSON.stringify(set)}`);
+
+    const bad = ['abc', '10', '1,2,3', '1.5,2', ''].map((v) => windowPositionArg({ projectRoot: root, processEnv: { [POS]: v } }));
+    if (bad.every((v) => v === null)) pass('malformed window position is ignored');
+    else fail(`malformed window position accepted: ${JSON.stringify(bad)}`);
+
+    __resetBrowserLaunchCacheForTest();
+    writeFileSync(join(root, '.env'), `${POS}=100,-50\n`);
+    const fromFile = windowPositionArg({ projectRoot: root, processEnv: {} });
+    if (fromFile === '--window-position=100,-50') pass('window position is read from the data-root .env');
+    else fail(`window position not read from .env: ${fromFile}`);
+  } finally {
+    __resetBrowserLaunchCacheForTest();
+    rmSync(root, { recursive: true, force: true });
+  }
 }

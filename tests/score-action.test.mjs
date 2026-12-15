@@ -78,6 +78,17 @@ test('triage and the PDF gate use the same floors', () => {
   assert.equal(pdfGateAllows(0, 0), true);
 });
 
+test('a null or blank profile override falls back to the default floor', () => {
+  for (const absent of [null, '']) {
+    assert.equal(triageVerdict(3.4, absent), 'MARGINAL');
+    assert.equal(triageVerdict(2.9, absent), 'FAIL');
+    assert.equal(pdfGateAllows(2.9, absent), false);
+    assert.equal(pdfGateAllows(3, absent), true);
+  }
+  assert.equal(triageVerdict(3.4, 0), 'PASS');
+  assert.equal(pdfGateAllows(0, 0), true);
+});
+
 test('the written modes name this table and its numbers', () => {
   const shared = read('modes/_shared.md');
   const triage = read('modes/triage.md');

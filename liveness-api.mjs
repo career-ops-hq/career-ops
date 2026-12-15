@@ -45,6 +45,7 @@ import { HOST_RE as ULTIPRO_HOST_RE, extractCandidateOpportunityDetail } from '.
 import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
 import { PATH_BREAKING_CHAR, PATH_BREAKING_CHAR_ENCODED_ONCE } from './providers/arbeitsagentur.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
+import { cxsTenantFromHost } from './providers/workday.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
 import { linkedInJobId, linkedInGuestUrl } from './lib/linkedin-url.mjs';
 
@@ -99,6 +100,14 @@ function isSafeValue(v) {
 //   `api404Authoritative` — defaults to true (a 404/410 means gone). Set to
 //                  false when the provider's public API can 404 a posting that
 //                  is still genuinely live elsewhere (see the `lever` entry).
+const GREENHOUSE_BOARD_HOSTS = new Set([
+  'boards.greenhouse.io',
+  'boards.eu.greenhouse.io',
+  'job-boards.greenhouse.io',
+  'job-boards.eu.greenhouse.io',
+]);
+const SR_POSTING_PATH_RE = /^\/([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9]+)(?:-[^/]*)?\/?$/i;
+
 const ATS_PROVIDERS = [
   {
     id: 'greenhouse-embedded',
@@ -111,12 +120,37 @@ const ATS_PROVIDERS = [
     // which timed out or saw the id dropped by a redirect and answered uncertain.
     acceptsHttp: true,
     match(u) {
+      if (GREENHOUSE_BOARD_HOSTS.has(u.hostname)) {
+        if (u.protocol !== 'https:' || !/^\/embed\/job_app\/?$/.test(u.pathname) || u.searchParams.has('for')) return null;
+        const id = u.searchParams.get('token');
+        return id && /^\d+$/.test(id) ? { id } : null;
+      }
       if (/(^|\.)greenhouse\.io$/.test(u.hostname)) return null;
       const id = u.searchParams.get('gh_jid');
-      return id && /^\d+$/.test(id) ? { id } : null;
+      if (!id || !/^\d+$/.test(id)) return null;
+      // The careers domain's name (block.xyz, careers.stripe.com) is the usual
+      // board slug. It is only a guess, so followEmbed uses it only after the
+      // embed endpoint has no public job under this id, and only when that
+      // board exists.
+      const labels = u.hostname.toLowerCase().split('.');
+      const boardHint = labels.length >= 2 ? labels[labels.length - 2] : '';
+      return /^[a-z0-9-]+$/.test(boardHint) ? { id, boardHint } : { id };
     },
     api: ({ id }) => `https://boards.greenhouse.io/embed/job_app?token=${id}`,
-    async followEmbed(res, { id }) {
+    async followEmbed(res, { id, boardHint }, signal) {
+      // A closed job answers the embed with 404 and no board, so the per-job
+      // API is asked on the board the careers domain names. A 404 there then
+      // reads as removed, as on any mapped Greenhouse board; a guessed board
+      // that does not exist leaves the posting to the browser.
+      if (res.status === 404 && boardHint) {
+        const board = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardHint}`, {
+          headers: { 'user-agent': DEFAULT_USER_AGENT, accept: 'application/json' },
+          redirect: 'error',
+          signal,
+        });
+        await board.body?.cancel().catch(() => {});
+        return board.status === 200 ? `https://boards-api.greenhouse.io/v1/boards/${boardHint}/jobs/${id}` : null;
+      }
       if (res.status !== 301 && res.status !== 302) return null;
       let target;
       try { target = new URL(res.headers.get('location'), 'https://boards.greenhouse.io'); }
@@ -131,23 +165,28 @@ const ATS_PROVIDERS = [
   },
   {
     id: 'greenhouse',
-    // boards.greenhouse.io/{board}/jobs/{id} · job-boards[.eu].greenhouse.io/{board}/jobs/{id}
+    // boards[.eu].greenhouse.io and job-boards[.eu].greenhouse.io: /{board}/jobs/{id} or /embed/job_app?for={board}&token={id}
     match(u) {
-      if (atsVendorOf(u.href) !== 'greenhouse') return null;
+      if (!GREENHOUSE_BOARD_HOSTS.has(u.hostname)) return null;
       const m = u.pathname.match(/^\/([^/]+)\/jobs\/(\d+)\/?$/);
-      return m ? { board: m[1], id: m[2] } : null;
+      if (m && m[1].toLowerCase() !== 'embed') return { board: m[1], id: m[2] };
+      if (!/^\/embed\/job_app\/?$/.test(u.pathname)) return null;
+      const board = u.searchParams.get('for');
+      const id = u.searchParams.get('token');
+      return board && !board.includes('/') && id && /^\d+$/.test(id) ? { board, id } : null;
     },
     api: ({ board, id }) => `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`,
   },
   {
     id: 'lever',
-    // jobs.(eu.)?lever.co/{slug}/{id}
+    // jobs.(eu.)?lever.co/{slug}/{id}[/apply]
     match(u) {
       if (atsVendorOf(u.href) !== 'lever') return null;
       const host = u.hostname.match(/^jobs\.((?:eu\.)?lever\.co)$/);
       if (!host) return null;
-      const m = u.pathname.match(/^\/([^/]+)\/([^/?#]+)\/?$/);
-      return m ? { apiHost: `api.${host[1]}`, slug: m[1], id: m[2] } : null;
+      const m = u.pathname.match(/^\/([^/]+)\/([^/?#]+)(?:\/apply)?\/?$/);
+      if (!m || m[2].toLowerCase() === 'apply') return null;
+      return { apiHost: `api.${host[1]}`, slug: m[1], id: m[2] };
     },
     api: ({ apiHost, slug, id }) => `https://${apiHost}/v0/postings/${slug}/${id}`,
     // Lever's Confidential/Internal Postings feature explicitly excludes some
@@ -160,11 +199,16 @@ const ATS_PROVIDERS = [
   },
   {
     id: 'workable',
-    // apply.workable.com/{account}/j/{shortcode}
+    // apply.workable.com/{account}/j/{shortcode}[/apply] or /{account}/jobs/view/{shortcode}
     match(u) {
       if (u.hostname !== 'apply.workable.com') return null;
-      const m = u.pathname.match(/^\/([^/]+)\/j\/([A-Za-z0-9_-]+)\/?$/);
-      return m ? { account: m[1], shortcode: m[2] } : null;
+      const m = u.pathname.match(/^\/([^/]+)\/(?:j\/([A-Za-z0-9_-]+)(?:\/apply)?|jobs\/view\/([A-Za-z0-9_-]+))\/?$/);
+      if (!m) return null;
+      const lower = m[1].toLowerCase();
+      if (lower === 'j' || lower === 'api') return null;
+      const shortcode = m[2] || m[3];
+      if (shortcode.toLowerCase() === 'apply') return null;
+      return { account: m[1], shortcode };
     },
     api: ({ account, shortcode }) => `https://apply.workable.com/api/v2/accounts/${account}/jobs/${shortcode}`,
     // Workable's posting pages render client-side, so the browser rung reads a
@@ -182,13 +226,14 @@ const ATS_PROVIDERS = [
   },
   {
     id: 'workable-short',
-    // apply.workable.com/j/{shortcode} is the share link, and it carries no
+    // apply.workable.com/j/{shortcode}[/apply] is the share link, and it carries no
     // account. Following its own redirect yields /{account}/j/{shortcode},
     // which names the account the v2 endpoint needs (#5000).
     match(u) {
       if (u.hostname !== 'apply.workable.com') return null;
-      const m = u.pathname.match(/^\/j\/([A-Za-z0-9_-]+)\/?$/);
-      return m ? { shortcode: m[1] } : null;
+      const m = u.pathname.match(/^\/j\/([A-Za-z0-9_-]+)(?:\/apply)?\/?$/);
+      if (!m || m[1].toLowerCase() === 'apply') return null;
+      return { shortcode: m[1] };
     },
     api: ({ shortcode }) => `https://apply.workable.com/j/${shortcode}`,
     async followEmbed(res, { shortcode }) {
@@ -226,8 +271,9 @@ const ATS_PROVIDERS = [
     timeoutMs: 20_000,
     // The API is board-level, so a 404 means the board API is off for this org
     // (embed-only boards such as Whatnot, providers/ashby.mjs `ashby.embed`) or
-    // the slug is wrong. Neither says THIS posting is gone: removal shows as a
-    // 200 board that no longer lists the id (`ashby_api_unlisted`).
+    // the slug is wrong. Neither says THIS posting is gone. A 200 board that
+    // does not list the id says nothing conclusive either: an unlisted posting
+    // is live behind its direct link (`ashby_api_unlisted`, uncertain).
     api404Authoritative: false,
     // One board answers for every posting under the org, so a caller checking
     // several postings can pass checkLivenessViaApi a `boardCache` and fetch it
@@ -277,8 +323,10 @@ const ATS_PROVIDERS = [
     },
     api: ({ hostKind, tenant, shard, site, jobPath }) => hostKind === 'site'
       ? `https://${shard}.myworkdaysite.com/wday/cxs/${tenant}/${site}/job/${jobPath}`
-      : `https://${tenant}.${shard}.myworkdayjobs.com/wday/cxs/${tenant}/${site}/job/${jobPath}`,
+      // A hyphenated host serves an underscored tenant id (see cxsTenantFromHost).
+      : `https://${tenant}.${shard}.myworkdayjobs.com/wday/cxs/${cxsTenantFromHost(tenant)}/${site}/job/${jobPath}`,
     interpretStatuses: [403],
+    apiUnavailableUncertain: true,
     async interpret(res) {
       let json;
       try {
@@ -293,15 +341,22 @@ const ATS_PROVIDERS = [
     id: 'smartrecruiters',
     match(u) {
       if (u.hostname !== 'jobs.smartrecruiters.com') return null;
-      const m = u.pathname.match(/^\/([^/]+)\/([A-Za-z0-9]+)(?:-[^/]*)?\/?$/);
-      return m ? { company: m[1], id: m[2] } : null;
+      const m = u.pathname.match(SR_POSTING_PATH_RE);
+      if (!m) return null;
+      const id = m[2].includes('-') ? m[2].toLowerCase() : m[2];
+      return { company: m[1], id };
     },
     api: ({ company, id }) => `https://api.smartrecruiters.com/v1/companies/${company}/postings/${id}`,
     api404Authoritative: false, // the API also uses 400 for unknown IDs
     async interpret(res, { id }) {
       let posting;
       try { posting = await res.json(); } catch { return null; }
-      if (String(posting?.id) !== id || typeof posting.active !== 'boolean') return null;
+      const postingId = posting?.id == null ? '' : String(posting.id);
+      const postingUuid = posting?.uuid == null ? '' : String(posting.uuid);
+      const sameId = id.includes('-')
+        ? postingUuid.toLowerCase() === id || postingId.toLowerCase() === id
+        : postingId === id;
+      if (!sameId || typeof posting.active !== 'boolean') return null;
       return posting.active
         ? { result: 'active', code: 'smartrecruiters_api_active', reason: 'SmartRecruiters marks the posting active' }
         : { result: 'expired', code: 'smartrecruiters_api_inactive', reason: 'SmartRecruiters marks the posting inactive' };
@@ -728,15 +783,17 @@ export async function throttleProviderRequest(providerId, intervalMs) {
  * Decide liveness for one Ashby posting from its org's job-board API payload.
  * Pure + deterministic (no I/O), mirroring classifyLiveness in liveness-core.mjs.
  *
- * The public board lists only currently-published postings, so a posting that is
- * absent (or explicitly `isListed: false`) has been removed/unlisted → expired.
- * A present, listed posting → active. An unexpected shape → null (inconclusive),
- * so a future API change degrades to a Playwright fallback rather than a false
+ * A present, listed posting → active. A posting the board does not list, absent
+ * or explicitly `isListed: false`, → uncertain: Ashby keeps an unlisted posting
+ * live behind its direct link, so absence from the public board is not proof it
+ * closed, and an `expired` here let `check-liveness --discard-expired --apply`
+ * discard a live tracker row. An unexpected shape → null (inconclusive), so a
+ * future API change degrades to a Playwright fallback rather than a false
  * "expired".
  *
  * @param {any} json - parsed job-board response, expected shape `{ jobs: [...] }`
  * @param {string} jobId - the {jobId} from jobs.ashbyhq.com/{org}/{jobId}
- * @returns {{ result: 'active' | 'expired', code: string, reason: string } | null}
+ * @returns {{ result: 'active' | 'uncertain', code: string, reason: string } | null}
  */
 export function classifyAshbyBoard(json, jobId) {
   if (!json || !Array.isArray(json.jobs)) return null; // unexpected shape → fall back
@@ -745,7 +802,7 @@ export function classifyAshbyBoard(json, jobId) {
   if (job && job.isListed !== false) {
     return { result: 'active', code: 'ashby_api_ok', reason: 'Ashby posting is listed on the board (live)' };
   }
-  return { result: 'expired', code: 'ashby_api_unlisted', reason: 'Ashby posting not listed on the board — removed/unlisted' };
+  return { result: 'uncertain', code: 'ashby_api_unlisted', reason: 'Ashby posting not listed on the public board (removed, or unlisted but live)' };
 }
 
 /**
@@ -1115,6 +1172,7 @@ export function resolveAtsApi(rawUrl) {
       interpretStatuses: provider.interpretStatuses,
       api404Authoritative: provider.api404Authoritative !== false,
       interpretBoard: provider.interpretBoard,
+      apiUnavailableUncertain: provider.apiUnavailableUncertain === true,
     };
   }
   return null;
@@ -1194,7 +1252,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   }
   const resolved = resolveAtsApi(url);
   if (!resolved) return null;
-  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard } = resolved;
+  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain } = resolved;
   const cacheBoard = Boolean(boardCache && interpretBoard);
   // Checked before the throttle: a board already in hand costs no request.
   if (cacheBoard && boardCache.has(apiUrl)) return interpretBoard(boardCache.get(apiUrl), parts);
@@ -1218,7 +1276,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
         signal: controller.signal,
       });
       if (followEmbed) {
-        const jobApiUrl = await followEmbed(res, parts);
+        const jobApiUrl = await followEmbed(res, parts, controller.signal);
         if (!jobApiUrl) return null;
         res = await fetch(jobApiUrl, {
           method: 'GET',
@@ -1255,7 +1313,13 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
     if (res.status === 200) {
       return { result: 'active', code: `${ats}_api_ok`, reason: 'ATS API returns the posting (live)' };
     }
-    return null; // 429/5xx/other → inconclusive, fall back to the browser check
+    // Workday only: a throttled or failing CXS API says nothing about the
+    // posting, and its browser fallback reads the unrendered SPA as expired.
+    // Report uncertain so a later scan retries.
+    if (apiUnavailableUncertain && (res.status === 429 || res.status >= 500)) {
+      return { result: 'uncertain', code: `${ats}_api_unavailable`, reason: `ATS API answered ${res.status} — inconclusive, retry later` };
+    }
+    return null; // other statuses → inconclusive, fall back to the browser check
   } catch {
     return null; // interpret abort / unexpected error → inconclusive
   } finally {

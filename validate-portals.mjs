@@ -12,6 +12,7 @@
 
 import { buildWorkplacePolicy } from './providers/_country.mjs';
 import { parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
+import { parseStaffingAgencyFilterConfig } from './lib/staffing-agency-filter.mjs';
 import { normalizeWorkplaceType } from './providers/_workplace-type.mjs';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { join, dirname, resolve } from 'path';
@@ -187,7 +188,8 @@ async function loadProviderIds() {
   // inactive-provider stub). Keep validation aligned with that contract.
   try {
     const { discoverPlugins, pluginRoots, resolveSuccessorIds } = await import('./plugins/_engine.mjs');
-    const manifests = discoverPlugins(pluginRoots(ROOT), resolveSuccessorIds(ROOT));
+    const dataRoot = getCareerOpsRoot();
+    const manifests = discoverPlugins(pluginRoots(ROOT, dataRoot), resolveSuccessorIds(ROOT, dataRoot));
     for (const manifest of manifests) {
       if (manifest.hooks.includes('provider')) ids.add(manifest.id);
     }
@@ -231,6 +233,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'country_eligibility_filter',
   'salary_filter',
   'employment_type_filter',
+  'staffing_agency_filter',
   'workplace_filter',
   'experience_filter',
   'portal_prune_quiet_days',
@@ -244,6 +247,8 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'company_aliases',
   'portal_health_threshold',
   'portal_health_stale_days',
+  'host_pacing',
+  'rate_limit_retry',
 ];
 
 export function portalTopLevelTypos(config) {
@@ -506,6 +511,15 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       parseEmploymentTypeFilterConfig(config.employment_type_filter);
     } catch (err) {
       add(errors, 'employment_type_filter', err.message);
+    }
+  }
+
+  // #8148. The same parser scan.mjs uses for the user's staffing-agency list.
+  if (config.staffing_agency_filter !== undefined) {
+    try {
+      parseStaffingAgencyFilterConfig(config.staffing_agency_filter);
+    } catch (err) {
+      add(errors, 'staffing_agency_filter', err.message);
     }
   }
 

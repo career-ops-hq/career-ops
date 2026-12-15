@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rangeKeys, selectionAfterFailedSave, trackerCommand } from "../../src/lib/tracker-keys.mjs";
+import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "../../src/lib/tracker-keys.mjs";
+
+test("the Pipeline cursor follows an application when a status save reorders it", () => {
+  const anchor = { index: 2, key: "11" };
+  const reordered = ["10", "12", "13", "11"];
+  assert.equal(reordered[trackerCursorIndex(reordered, anchor)], "11");
+  assert.equal(trackerCursorIndex(["10", "12", "13"], { index: 3, key: "11" }), 2);
+  assert.equal(trackerCursorIndex([], anchor), -1);
+  assert.equal(trackerCursorIndex(reordered, { index: -1, key: "" }), -1);
+});
 
 test("digits set a canonical status and 7 archives as Discarded", () => {
   assert.deepEqual(trackerCommand({ key: "1" }), { name: "status", status: "Evaluated" });
@@ -35,6 +44,15 @@ test("status keys do nothing while typing or with a modifier", () => {
   assert.equal(trackerCommand({ key: "2", metaKey: true }), null);
   assert.equal(trackerCommand({ key: "2", altKey: true }), null);
   assert.equal(trackerCommand({ key: "a" }), null);
+});
+
+test("status and navigation shortcuts do nothing in kanban and timeline views", () => {
+  for (const displayMode of ["kanban", "timeline"]) {
+    for (const key of ["1", "2", "3", "4", "5", "6", "7", "8", "j", "k"]) {
+      assert.equal(trackerCommand({ key, displayMode }), null);
+    }
+  }
+  assert.deepEqual(trackerCommand({ key: "2", displayMode: "table" }), { name: "status", status: "Applied" });
 });
 
 test("shift-click selects the inclusive range between two rows", () => {

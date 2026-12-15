@@ -73,7 +73,7 @@ import {
 } from './tracker-parse.mjs';
 import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
-  companiesMatchIgnoringCorporateForm,
+  companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, statusTextAfterDate, prependNote,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
@@ -92,6 +92,7 @@ const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 
 export const DEFAULT_DAYS = 60;
+export const MAX_DAYS = 36500;
 export const DEFAULT_TARGET_STATUS = 'Discarded';
 /** The status-log `source` for these transitions; a member of VALID_SOURCES in funnel-velocity.mjs. */
 export const LEDGER_SOURCE = 'close-stale';
@@ -127,7 +128,15 @@ export function daysBetween(fromIso, toIso) {
 /** The ISO day `days` before `iso`. */
 export function isoMinusDays(iso, days) {
   const d = parseDate(iso);
-  return new Date(d.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  if (!d) throw new RangeError(`Invalid ISO date: "${iso}".`);
+  if (!Number.isSafeInteger(days) || days < 0) {
+    throw new RangeError(`Days offset must be a non-negative safe integer, received "${days}".`);
+  }
+  const shifted = new Date(d.getTime() - days * 86_400_000);
+  if (!Number.isFinite(shifted.getTime()) || shifted.getUTCFullYear() < 0 || shifted.getUTCFullYear() > 9999) {
+    throw new RangeError(`Resulting cutoff date is outside ISO YYYY-MM-DD bounds (${iso} - ${days} days).`);
+  }
+  return shifted.toISOString().slice(0, 10);
 }
 
 /** First valid YYYY-MM-DD in a cell, or null. */
@@ -219,7 +228,10 @@ export function classifyRows(trackerMd, ctx) {
 
   const out = { appliedRows: 0, candidates: [], skipped: [], recent: 0, undated: 0, colmap, lines };
   for (const row of rows) {
-    if (resolveCanonicalState(row.status, states) !== 'Applied') continue;
+    // A legacy cell carries bold or a date (`Applied 2026-08-03`,
+    // `**Applied**`): strip it the way the other tracker readers do, or the
+    // row never reads as Applied and is never closed.
+    if (resolveCanonicalState(stripStatusDecoration(row.status), states) !== 'Applied') continue;
     out.appliedRows++;
 
     const timeline = timelines.get(row.num) ?? [];
@@ -227,7 +239,10 @@ export function classifyRows(trackerMd, ctx) {
     const loggedApplied = lastAppliedIdx === -1 ? null
       : (timeline[lastAppliedIdx].dayMath && isRealCalendarDate(timeline[lastAppliedIdx].date) ? timeline[lastAppliedIdx].date : null);
     const notesApplied = parseAppliedDate(row.notes, { requireValidCalendarDate: true });
-    const referenceDate = [cellDate(row.date), notesApplied, loggedApplied].filter(Boolean).sort().pop() ?? null;
+    // The date in a dated Status cell is when the row became Applied, so it
+    // counts toward the latest date like the Notes one does.
+    const statusApplied = cellDate(statusDateInCell(row.status));
+    const referenceDate = [cellDate(row.date), notesApplied, loggedApplied, statusApplied].filter(Boolean).sort().pop() ?? null;
     if (!referenceDate) { out.undated++; continue; }
 
     const ageDays = daysBetween(referenceDate, today);
@@ -281,7 +296,12 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
     const separator = trackerRowSeparator(rawLine);
     const parts = splitTrackerCells(rawLine);
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
+    // Text after a dated status (`Applied 2026-08-03 via referral`) is no part
+    // of the state: move it to Notes, as set-status.mjs does, before the cell
+    // is replaced.
+    const moved = statusTextAfterDate(parts[colmap.status]);
     replaceCellValue(parts, colmap.status, targetStatus);
+    if (moved) replaceCellValue(parts, colmap.notes, prependNote(parts[colmap.notes], moved));
     const existing = (parts[colmap.notes] ?? '').trim();
     if (!existing.includes(tag)) {
       replaceCellValue(parts, colmap.notes, existing && existing !== '—' && existing !== '-' ? `${existing}; ${tag}` : tag);
@@ -342,9 +362,9 @@ function readIfExists(path) {
     return readFileSync(path, 'utf-8');
   } catch (err) {
     if (err.code === 'ENOENT') return '';
-    fail(`cannot read ${path}: ${err.message}. This file decides which rows are skipped, `
+    // Thrown, not fail(): the caller holds the tracker lock and must release it.
+    throw new Error(`cannot read ${path}: ${err.message}. This file decides which rows are skipped, `
       + 'so closing rows without it would disable that check rather than apply it.');
-    return '';  // unreachable: fail() exits
   }
 }
 
@@ -406,15 +426,20 @@ if (isMainModule(import.meta.url)) {
 
   const todayArg = valueOf('--today');
   if (todayArg !== null && !parseDate(todayArg)) fail(`--today expects YYYY-MM-DD, received "${todayArg}".`);
-  const today = todayArg ?? localToday();
+  const today = todayArg?.trim() ?? localToday();
 
   let days = DEFAULT_DAYS;
   const daysArg = valueOf('--days');
   if (daysArg !== null) {
-    if (!/^\d+$/.test(daysArg) || !Number.isSafeInteger(Number(daysArg)) || Number(daysArg) < 1) {
-      fail(`--days expects a positive whole number of days, received "${daysArg}".`);
+    if (!/^\d+$/.test(daysArg) || !Number.isSafeInteger(Number(daysArg)) || Number(daysArg) < 1 || Number(daysArg) > MAX_DAYS) {
+      fail(`--days expects a whole number of days between 1 and ${MAX_DAYS}, received "${daysArg}".`);
     }
     days = Number(daysArg);
+  }
+  try {
+    isoMinusDays(today, days);
+  } catch (err) {
+    fail(err.message);
   }
 
   let states;

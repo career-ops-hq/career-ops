@@ -29,9 +29,10 @@ import { DEFAULT_PAGE_FORMAT, PAGE_FORMATS } from "../page-formats.mjs";
  * web/ and refuses a static import from outside it. `coreRoot` is an argument for
  * the reasons cv-template.mjs gives.
  *
- * Never throws. A core that cannot be loaded, or that predates
+ * The readers never throw. A core that cannot be loaded, or that predates
  * readProfilePageSetting, reads as "nothing stated", which is how the web
  * behaved before: the agent picks, and the web's own default backs it up.
+ * normalizeChosenPageFormat is the one exception, because it guards a write.
  */
 
 const SETTINGS = new Set(["a4", "letter", "auto"]);
@@ -50,6 +51,11 @@ async function loadCore(coreRoot) {
  *   or null when it states none the core accepts.
  * @property {string[]} letterCountries - The core's Letter countries, sorted, for
  *   the `auto` prompt. Empty unless `setting` is `auto`.
+ * @property {boolean} coreUnavailable - The core module could not be loaded, so
+ *   the profile was never read. `setting: null` alone cannot say that: it also
+ *   means "the profile states nothing", and the two must not be reported as the
+ *   same thing, or a user whose profile says `auto` silently gets the agent's
+ *   pick with no warning (#8997 review).
  */
 
 /**
@@ -60,19 +66,42 @@ async function loadCore(coreRoot) {
 export async function readPageFormatSetting(coreRoot, profilePath) {
   const none = { setting: null, letterCountries: [] };
   const mod = await loadCore(coreRoot);
-  if (typeof mod?.readProfilePageSetting !== "function") return none;
+  if (typeof mod?.readProfilePageSetting !== "function") return { ...none, coreUnavailable: true };
   let setting;
   try {
     setting = mod.readProfilePageSetting(profilePath);
   } catch {
-    return none;
+    return { ...none, coreUnavailable: false };
   }
-  if (!SETTINGS.has(setting)) return none;
-  if (setting !== "auto") return { setting, letterCountries: [] };
+  if (!SETTINGS.has(setting)) return { ...none, coreUnavailable: false };
+  if (setting !== "auto") return { setting, letterCountries: [], coreUnavailable: false };
   const letterCountries = mod.LETTER_COUNTRIES instanceof Set ? [...mod.LETTER_COUNTRIES].sort() : [];
   // A prompt that asks for a country but cannot say which ones mean Letter would
   // leave the body width a guess. Fall back to the agent's own pick instead.
-  return letterCountries.length > 0 ? { setting, letterCountries } : none;
+  return letterCountries.length > 0
+    ? { setting, letterCountries, coreUnavailable: false }
+    : { ...none, coreUnavailable: false };
+}
+
+/**
+ * Validate a size the user chose on /config with the core's own
+ * normalizePageFormat, so the dashboard accepts exactly the values the PDF
+ * scripts accept and keeps no copy of that rule.
+ *
+ * Unlike the readers it throws when the core cannot be loaded. A reader can
+ * fall back to "nothing stated", but a write guard that falls back to accepting
+ * everything, or to rejecting everything as a bad value, would mislead the user.
+ *
+ * @param {string} coreRoot Absolute path to the career-ops code checkout.
+ * @param {unknown} value
+ * @returns {Promise<"a4"|"letter"|null>} null when the core rejects the value.
+ */
+export async function normalizeChosenPageFormat(coreRoot, value) {
+  const mod = await loadCore(coreRoot);
+  if (typeof mod?.normalizePageFormat !== "function") {
+    throw new Error("The page format rules could not be loaded from the career-ops checkout.");
+  }
+  return mod.normalizePageFormat(value);
 }
 
 /**
@@ -84,10 +113,10 @@ export async function readPageFormatSetting(coreRoot, profilePath) {
  * - Nothing stated: the declared format, else the project default.
  *
  * @param {string} coreRoot Absolute path to the career-ops code checkout.
- * @param {{setting?: "a4"|"letter"|"auto"|null, declared?: "a4"|"letter"|null, country?: string|null}} args
+ * @param {{setting?: "a4"|"letter"|"auto"|null, declared?: "a4"|"letter"|null, country?: string|null, coreUnavailable?: boolean}} args
  * @returns {Promise<{format: "a4"|"letter", warnings: string[]}>}
  */
-export async function resolveRenderPageFormat(coreRoot, { setting = null, declared = null, country = null } = {}) {
+export async function resolveRenderPageFormat(coreRoot, { setting = null, declared = null, country = null, coreUnavailable = false } = {}) {
   const warnings = [];
   if (setting === "a4" || setting === "letter") {
     if (declared && declared !== setting) {
@@ -97,8 +126,18 @@ export async function resolveRenderPageFormat(coreRoot, { setting = null, declar
   }
   if (setting === "auto") {
     const mod = await loadCore(coreRoot);
-    const known = typeof mod?.pageFormatForCountry === "function" ? mod.pageFormatForCountry(country) : null;
-    if (!known) {
+    // Two different failures used to wear one warning. If the core could not be
+    // loaded, the country rules never ran, and blaming the country code sent
+    // whoever read the warning to the wrong place: "DE is not a two-letter
+    // country code" was false, and the fallback silently picked letter for a
+    // market the core resolves to a4.
+    const coreLoaded = typeof mod?.pageFormatForCountry === "function";
+    const known = coreLoaded ? mod.pageFormatForCountry(country) : null;
+    if (!coreLoaded) {
+      warnings.push(
+        `page_format is auto, but the core module could not be loaded from ${String(coreRoot).slice(0, 120)}; country rules were not applied and this falls back to ${DEFAULT_PAGE_FORMAT}.`,
+      );
+    } else if (!known) {
       warnings.push(country
         ? `page_format is auto, but "${String(country).slice(0, 16)}" is not a two-letter country code; defaulting to ${DEFAULT_PAGE_FORMAT}.`
         : `page_format is auto, but the agent named no country; defaulting to ${DEFAULT_PAGE_FORMAT}.`);
@@ -107,6 +146,15 @@ export async function resolveRenderPageFormat(coreRoot, { setting = null, declar
       ? mod.resolvePageFormat("auto", { country })
       : known ?? DEFAULT_PAGE_FORMAT;
     return { format: PAGE_FORMATS.has(format) ? format : DEFAULT_PAGE_FORMAT, warnings };
+  }
+  // Nothing was stated: the agent's pick, else the default. When the core could
+  // not be loaded, the profile was never read, so the user's own stance may be
+  // the one being ignored. Say that rather than let a null look like "nothing
+  // set".
+  if (coreUnavailable) {
+    warnings.push(
+      `The core module could not be loaded, so page_format in your profile was not read; this renders ${declared && PAGE_FORMATS.has(declared) ? `the ${declared} the agent declared` : `the ${DEFAULT_PAGE_FORMAT} default`}.`,
+    );
   }
   if (declared && PAGE_FORMATS.has(declared)) return { format: declared, warnings };
   warnings.push(`The agent declared no page format; defaulting to ${DEFAULT_PAGE_FORMAT}.`);

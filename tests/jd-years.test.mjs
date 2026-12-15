@@ -37,7 +37,40 @@ const PARSE_CASES = [
   ['At least two years in investment banking or consulting', 'stated', 2, true, '2+'],
   ['3+ yrs exp in data analytics', 'stated', 3, true, '3+'],
   ['10-plus years of software engineering experience', 'stated', 10, true, '10+'],
+  // Review regressions: a labelled range, an abbreviation stop, a trailing
+  // preferred cue after a spelled-out figure, and a word-number preferred clause
+  ['Years of experience: 3-5 years', 'stated', 3, true, '3-5'],
+  // A labelled value that ends the sentence, is spelled out, or is followed by words
+  ['Years of experience: 5.', 'stated', 5, true, '5+'],
+  ['Years of experience: five', 'stated', 5, true, '5+'],
+  ['Required. Years of experience: 3-5.', 'stated', 3, true, '3-5'],
+  ['Years of experience: 5 or more', 'stated', 5, true, '5+'],
+  ['Preferred: approx. 3 years of experience', 'preferred-only', null, false, 'pref 3+'],
+  ['Minimum of five (5) years of experience preferred', 'preferred-only', null, false, 'pref 5+'],
+  ['Five years of experience, two years preferred', 'stated', 5, true, '5+'],
   ['Seven plus years of experience leading teams', 'stated', 7, true, '7+'],
+  // A short line with a spelled-out count and no digit is a bar, not a heading
+  ['Requires five years of experience', 'stated', 5, true, '5+'],
+  ['Five years experience required', 'stated', 5, true, '5+'],
+  // Compound number words above twenty are read whole, never as their last
+  // word ("twenty-two" is not "two") or their first ("twenty-five" is not 20)
+  ['Minimum twenty-two years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty five years of experience required', 'none', null, false, 'none stated'],
+  // Tens above fifty are read whole too ("sixty-five" is not 5)
+  ['Minimum sixty-five years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum sixty years of experience required', 'none', null, false, 'none stated'],
+  // En dash compound
+  ['Minimum twenty\u2013five years of experience required', 'none', null, false, 'none stated'],
+  // A discarded compound must not leave its unit as a one-year bar
+  ['Minimum twenty-one year of experience required', 'none', null, false, 'none stated'],
+  // The compound's hyphen is not the range joiner: "and" still splits two bars
+  ['twenty-five and 3 years of experience required', 'stated', 3, true, '3+'],
+  // Control: a standalone one-year bar still counts
+  ['At least one year of experience required', 'stated', 1, true, '1+'],
+  ['Three years of experience required; thirty-five years preferred', 'stated', 3, true, '3+'],
+  ['Five years of experience required, plus the following:', 'stated', 5, true, '5+'],
+  ['5 years of experience required, plus the following:', 'stated', 5, true, '5+'],
+  ['Qualifications\nTen years of relevant experience\nBS degree', 'stated', 10, true, '10+'],
   ['Experience: 3+ years.', 'stated', 3, true, '3+'],
   ['3 years of experience required.', 'stated', 3, true, '3+'],
   ['At least 1 year of experience in a fast-paced environment', 'stated', 1, true, '1+'],
@@ -48,6 +81,9 @@ const PARSE_CASES = [
   ['Typically requires 2–4 years of related experience', 'stated', 2, true, '2-4'],
   ['Between 3 and 6 years of experience in consulting', 'stated', 3, true, '3-6'],
   ['4 to 8 years of experience in corporate development', 'stated', 4, true, '4-8'],
+  ['3-to-5 years of experience in sales', 'stated', 3, true, '3-5'],
+  ['3~5 years of experience in sales', 'stated', 3, true, '3-5'],
+  ['3 to-5 years of experience in sales', 'stated', 3, true, '3-5'],
   ['<ul><li>4-8 years of experience in corporate development</li><li>MBA preferred</li></ul>', 'stated', 4, true, '4-8'],
   ['0-2 years of professional experience', 'stated', 0, true, '0-2'],
   // Degree-conditional alternatives: the lowest bar gates
@@ -58,6 +94,13 @@ const PARSE_CASES = [
   ['Bachelor’s degree or 4 years of equivalent experience.', 'none', null, false, 'none stated'],
   ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, true, '5+'],
   // Required vs preferred
+  // One sentence that states both: each figure takes the cue of its own clause
+  ['2 years of experience required, 5 years preferred', 'stated', 2, true, '2+'],
+  ['5 years preferred, 2 years of experience required', 'stated', 2, true, '2+'],
+  ['Minimum 2 years of experience, 5 years preferred', 'stated', 2, true, '2+'],
+  ['10+ years of experience (15+ preferred)', 'stated', 10, true, '10+'],
+  ['5 years of experience, ideally 8', 'stated', 5, true, '5+'],
+  ['5 years (8 preferred) of experience in sales', 'stated', 5, true, '5+'],
   ['Ideally 4+ years in a strategy role', 'preferred-only', null, false, 'pref 4+'],
   ['Preferred qualifications:\n- 8 years of experience in strategy', 'preferred-only', null, false, 'pref 8+'],
   ['Minimum qualifications:\n- 5 years of experience in finance\nPreferred qualifications:\n- 8 years of experience in strategy', 'stated', 5, true, '5+'],
@@ -117,7 +160,28 @@ const PARSE_CASES = [
   ['5+ years of experience, or an equivalent combination of education and experience', 'stated', 5, false, '5+ or equivalent'],
   ['- 5+ years of relevant experience\n- Or an equivalent combination of education and experience', 'stated', 5, false, '5+ or equivalent'],
   ['A year of experience in customer support', 'stated', 1, true, '1+'],
+  // A sentence that opens with a figure still starts a new sentence.
+  ['We are 10 years old. 3+ years of experience required.', 'stated', 3, true, '3+'],
+  ['Founded 12 years ago. 5 years of experience in sales.', 'stated', 5, true, '5+'],
+  // A preferred cue in a trailing clause with its own figure does not demote the bar before it.
+  ['5+ years of experience (8+ preferred)', 'stated', 5, true, '5+'],
+  ['At least 4 years of experience, 6+ years a plus', 'stated', 4, true, '4+'],
+  // A figure restated in words after the digit, and "and above".
+  ['At least 3 (three) years of experience', 'stated', 3, true, '3+'],
+  ['3 (three)+ years of experience', 'stated', 3, true, '3+'],
+  ['5 and above years of experience', 'stated', 5, true, '5+'],
+  ['5 or above years of experience', 'stated', 5, true, '5+'],
+  // A form field puts the unit in the label and leaves it off the value.
+  ['Years of experience: 5+', 'stated', 5, true, '5+'],
+  ['Total years of experience: 8', 'stated', 8, true, '8+'],
+  ['Years of experience required: 3-5', 'stated', 3, true, '3-5'],
+  ['Experience (in years): 4+', 'stated', 4, true, '4+'],
 ];
+
+await ok('a unitless value after a years label is not a figure: a year or a count of months', () => {
+  assert.strictEqual(parseYearsRequirement('Years of experience: 2024').status, 'none');
+  assert.strictEqual(parseYearsRequirement('Years of experience: 3 months').status, 'none');
+});
 
 await ok(`parser reads ${PARSE_CASES.length} real phrasings`, () => {
   const misses = [];

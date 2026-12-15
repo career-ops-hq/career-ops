@@ -329,6 +329,13 @@ section('buildTrustValidator — Rule 4: ATS allowlist bypasses mismatch');
 }
 
 {
+  // Workday's other posting host: the tenant is in the path, not the hostname.
+  const v = buildTrustValidator({ enabled: true });
+  const r = v({ url: 'https://wd5.myworkdaysite.com/recruiting/acme/External/job/Remote/Engineer_R-1', company: 'Acme' });
+  assert(!r.flags.includes('company_domain_mismatch'), 'myworkdaysite.com → ATS allowlist, no mismatch');
+}
+
+{
   const v = buildTrustValidator({ enabled: true });
   const r = v({ url: 'https://acme.ashbyhq.com/jobs', company: 'Acme' });
   assert(!r.flags.includes('company_domain_mismatch'), 'ashbyhq.com → ATS allowlist, no mismatch');
@@ -369,6 +376,12 @@ section('buildTrustValidator — Rule 4: ATS allowlist bypasses mismatch');
   const v = buildTrustValidator({ enabled: true });
   const r = v({ url: 'https://careers.kula.ai/exampleco/4315', company: 'ExampleCo' });
   assert(!r.flags.includes('company_domain_mismatch'), 'kula.ai → ATS allowlist, no mismatch');
+}
+
+{
+  const v = buildTrustValidator({ enabled: true });
+  const r = v({ url: 'https://www.careers-page.com/exampleco/job/L3X796RV', company: 'ExampleCo' });
+  assert(!r.flags.includes('company_domain_mismatch'), 'careers-page.com → ATS allowlist, no mismatch');
 }
 
 {
