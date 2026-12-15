@@ -21,6 +21,7 @@ import {
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
   indexSearchKey, nextIndexProgress, planIndexResume,
+  indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
 } from '../../lib/career-ops-index.mjs';
 import { isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
@@ -757,6 +758,43 @@ test('per-search progress survives the state file and broken values are dropped'
     assert.deepEqual(readIndexState(root).searches, { [key]: { since: BUILT, cursor: 'k', cursorBuiltAt: BUILT } });
     writeFileSync(join(root, 'data', '.career-ops-index.json'), JSON.stringify({ searches: { [key]: { since: 'soon', cursor: 'k' }, other: 'x' } }));
     assert.deepEqual(readIndexState(root).searches, { [key]: { since: null } }, 'a cursor without its catalog is dropped');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Map offers --verify set aside: offered again, keep their first day, go after the window', () => {
+  const stored = [
+    { company: 'A', title: 'Engineer', url: 'https://a.example/1', location: '', held_on: '2026-12-10' },
+    { company: 'B', title: 'Engineer', url: 'https://b.example/2', location: 'Bern', held_on: '2026-11-20' },
+  ];
+  assert.deepEqual(indexRecheckJobs(stored, [{ url: 'https://a.example/1' }]),
+    [{ title: 'Engineer', url: 'https://b.example/2', company: 'B', location: 'Bern' }], 'a URL the read brought is not added twice');
+  assert.equal(INDEX_RECHECK_DAYS, 14);
+  const next = nextIndexRecheck(stored, [
+    { company: 'A', title: 'Engineer', url: 'https://a.example/1', location: '' },
+    { company: 'B', title: 'Engineer', url: 'https://b.example/2', location: 'Bern' },
+    { company: 'C', title: 'Engineer', url: 'https://c.example/3', location: '' },
+    { company: 'D', title: 'Engineer', url: 'not-a-url', location: '' },
+  ], '2026-12-15');
+  assert.deepEqual(next.map((r) => [r.url, r.held_on]), [
+    ['https://a.example/1', '2026-12-10'],
+    ['https://c.example/3', '2026-12-15'],
+  ], 'A keeps its first day, B is past the window, C is new, a non-http URL is dropped');
+  assert.deepEqual(nextIndexRecheck(stored, [], '2026-12-15'), [], 'nothing undecided now: the list empties');
+  assert.deepEqual(parseIndexRecheck('nope\n{"url":"https://x.example/1"}\n{"url":"https://x.example/2","held_on":"2026-12-01","title":7}\n'),
+    [{ company: '', title: '', url: 'https://x.example/2', location: '', held_on: '2026-12-01' }], 'broken lines and rows without a day are skipped');
+});
+
+test('the recheck list survives the file, and no rows left means no file', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-recheck-'));
+  try {
+    const rows = [{ company: 'A', title: 'Engineer', url: 'https://a.example/1', location: 'Bern', held_on: '2026-12-10' }];
+    saveIndexRecheck(root, rows);
+    assert.deepEqual(loadIndexRecheck(root), rows);
+    saveIndexRecheck(root, []);
+    assert.equal(existsSync(join(root, 'data', '.career-ops-map-recheck.jsonl')), false);
+    assert.deepEqual(loadIndexRecheck(root), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

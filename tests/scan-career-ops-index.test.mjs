@@ -74,7 +74,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, files = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -83,6 +83,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${HISTORY_URL}\t2026-11-20\tgreenhouse-api\tData Engineer\tExampleCo\tadded\n`);
   writeFileSync(join(dir, 'data', 'pipeline.md'), `# Pipeline — Pending URLs\n\n## Pending\n\n- [ ] ${PIPELINE_URL} | BigCo | Backend Engineer\n\n## Processed\n`);
   if (state) writeFileSync(join(dir, 'data', '.career-ops-index.json'), JSON.stringify(state));
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   const portals = [
     ...(index === undefined ? [] : [`index: ${index}`]),
     'title_filter:',
@@ -118,11 +119,14 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const requests = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n').filter(Boolean) : [];
   const statePath = join(dir, 'data', '.career-ops-index.json');
   const savedState = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf-8')) : null;
+  const recheckPath = join(dir, 'data', '.career-ops-map-recheck.jsonl');
+  const recheck = existsSync(recheckPath) ? readFileSync(recheckPath, 'utf-8') : null;
+  const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
   rmSync(dir, { recursive: true, force: true });
   const indexRequests = requests.filter((r) => requestHost(r) === 'mcp.career-ops.org');
   let receipt = null;
   try { receipt = JSON.parse(result.stdout); } catch { /* not --json */ }
-  return { result, requests, indexRequests, savedState, receipt };
+  return { result, requests, indexRequests, savedState, receipt, recheck, pipeline };
 }
 
 test('index absent: the default (ask) without a terminal sends and stores nothing, and says how to answer once', () => {
@@ -237,6 +241,20 @@ test('index: a search a scan cut short goes on from its cursor, and moves once r
   assert.equal(sent.cursor, 'stored-cursor');
   assert.equal(sent.first_seen_since, since, 'the bound stays where the cut read began');
   assert.deepEqual(run.savedState, { last_catalog_built_at: BUILT, searches: { [key]: { since: BUILT } } });
+});
+
+test('index: a Map offer --verify set aside is offered again with the next Map read, then leaves the list', () => {
+  const url = 'https://jobs.example.org/recheck-engineer';
+  const row = JSON.stringify({ company: 'RecheckCo', title: 'Platform Engineer', url, location: 'Remote', held_on: '2026-12-01' });
+  const files = { 'data/.career-ops-map-recheck.jsonl': `${row}\n` };
+  const dry = runScan({ index: 'on', files });
+  assert.equal(dry.recheck, `${row}\n`, '--dry-run leaves the list as it was');
+  const real = runScan({ index: 'on', files, args: ['--json'] });
+  assert.equal(real.result.status, 0, describeSpawn(real.result));
+  assert.ok(real.pipeline.includes(`${url} | RecheckCo | Platform Engineer`), real.pipeline);
+  assert.equal(real.recheck, null, 'decided without --verify: the list empties and the file goes');
+  const down = runScan({ index: 'on', files, down: true, args: ['--json'] });
+  assert.equal(down.recheck, `${row}\n`, 'the Map not read: the list stays for the next scan');
 });
 
 test('index: on with the server down: the scan runs on the portals, one line, exit 0', () => {

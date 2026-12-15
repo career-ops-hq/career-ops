@@ -100,6 +100,7 @@ import {
   INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   nextIndexProgress, planIndexResume,
+  INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -5753,6 +5754,9 @@ async function main() {
   }
   /** @type {null | { state: 'read' | 'partial' | 'unavailable', found: number, reason?: string, builtAt?: string | null }} */
   let indexOutcome = null;
+  // Map offers --verify set aside (no Apply control): offered again with this
+  // scan's Map read; null when the Map was not read, so the list stays as is.
+  let indexRecheck = null;
 
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
@@ -6442,6 +6446,13 @@ async function main() {
         const read = jobs.indexRead || {};
         const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error';
         indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [] };
+        try {
+          indexRecheck = loadIndexRecheck(DATA_ROOT);
+          jobs.push(...indexRecheckJobs(indexRecheck, jobs));
+        } catch (err) {
+          indexRecheck = null;
+          console.warn(`⚠️  could not read ${INDEX_RECHECK_FILE}: ${err.message}`);
+        }
         // Last of all, so every portal of the user (companies and boards) has
         // already claimed its postings and the index copies count as seen.
         indexDeferred = async () => {
@@ -6658,6 +6669,16 @@ async function main() {
   if (!dryRun && verifiedOffers.length > 0) {
     pipelined = await appendToPipeline(verifiedOffers);
     await appendToScanHistory(verifiedOffers, date);
+  }
+  // Map offers --verify could not decide: checked again on the next scans
+  // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
+  if (!dryRun && indexRecheck) {
+    try {
+      const undecided = droppedOffers.filter((o) => o.source === `${INDEX_PROVIDER_ID}-api`);
+      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
+    } catch (err) {
+      console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
+    }
   }
   // Where each Map search stands, once its offers are saved: a search read
   // to its end moves to the catalog's time; one cut short keeps its bound
