@@ -19,7 +19,7 @@ import {
   INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
-  readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
+  readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
 } from '../../lib/career-ops-index.mjs';
 import { isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
@@ -638,4 +638,39 @@ test('doctor: on checks /status with a short timeout, OK or a warning', async ()
   assert.equal(down.label, 'career-ops index: on, server not reachable (HTTP 502); scans use your portals only');
   const yes = await checkIndexServer({ setting: 'ask', stored: 'yes', fetchJson: async () => ({ catalog: {} }) });
   assert.equal(yes.label, 'career-ops index: on, server OK');
+});
+
+test('buildIndexSearches sends up to one search per request, in the user\'s order', () => {
+  assert.equal(INDEX_MAX_SEARCHES, INDEX_MAX_REQUESTS, 'every search sent can get its first page');
+  const positives = ['AI', 'ML', ...Array.from({ length: 30 }, (_, i) => `Role${String(i).padStart(2, '0')} Lead`)];
+  const { searches, notSent } = buildIndexSearches({ title_filter: { positive: positives } }, { firstSeenSince: SINCE });
+  assert.equal(searches.length, INDEX_MAX_SEARCHES);
+  assert.deepEqual(searches.slice(0, 3).map((s) => s.query), ['AI', 'ML', 'Role00* Lead*'], 'the head of the list is sent');
+  assert.deepEqual(notSent, positives.slice(INDEX_MAX_SEARCHES), 'the tail is what is left out, and it is named');
+});
+
+test('the walk reads the first page of every search before any second page', async () => {
+  const searches = ['a1', 'b2', 'c3'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  let page = 0;
+  const { ctx, calls } = stubCtx(({ body }) => {
+    const second = Boolean(body.params.arguments.cursor);
+    return answer(fullPage(++page * 100), second ? {} : { next: `${body.params.arguments.query}-2` });
+  });
+  const jobs = await provider.fetch(entry(searches), ctx);
+  assert.deepEqual(calls.map((c) => `${c.body.params.arguments.query}${c.body.params.arguments.cursor ? '+' : ''}`),
+    ['a1', 'b2', 'c3', 'a1+', 'b2+', 'c3+']);
+  assert.equal(calls[3].body.params.arguments.cursor, 'a1-2');
+  assert.equal(jobs.indexRead.requests, 6);
+  assert.equal(jobs.indexRead.stop, 'complete');
+});
+
+test('with as many searches as requests, the ceiling cuts deep pages, never a first page', async () => {
+  const searches = Array.from({ length: INDEX_MAX_REQUESTS }, (_, i) => ({ query: `word${i}`, first_seen_since: SINCE, limit: 50 }));
+  let page = 0;
+  const { ctx, calls } = stubCtx(() => answer(fullPage(++page * 100), { next: `c${page}` }));
+  const jobs = await provider.fetch(entry(searches), ctx);
+  assert.equal(calls.length, INDEX_MAX_REQUESTS);
+  assert.deepEqual(calls.map((c) => c.body.params.arguments.query), searches.map((s) => s.query));
+  assert.ok(calls.every((c) => c.body.params.arguments.cursor === undefined));
+  assert.equal(jobs.indexRead.stop, 'request-cap');
 });

@@ -330,14 +330,21 @@ export default {
     let stop = 'complete';
     let reason = null;
 
+    // Breadth first: the first page of every search, then the second page of
+    // those with more, and so on. The request ceiling then cuts the deep
+    // pages of the first searches, never the first page of the last ones.
+    /** @type {{ search: Record<string, unknown>, cursor: string | null }[]} */
+    let open = searches.map((search) => ({ search, cursor: null }));
     outer:
-    for (const search of searches) {
-      let cursor = null;
-      for (let page = 0; ; page++) {
-        if (page >= pageCap) { stop = stop === 'complete' ? 'page-cap' : stop; break; }
+    for (let page = 0; open.length > 0; page++) {
+      if (page >= pageCap) { stop = 'page-cap'; break; }
+      /** @type {{ search: Record<string, unknown>, cursor: string | null }[]} */
+      const next = [];
+      for (let k = 0; k < open.length; k++) {
+        const walk = open[k];
         if (requests >= INDEX_MAX_REQUESTS) { stop = 'request-cap'; break outer; }
         if (requests > 0) await sleep(INDEX_REQUEST_GAP_MS, ctx);
-        const request = buildIndexRequest({ ...search, ...(cursor ? { cursor } : {}) }, ++rpcId);
+        const request = buildIndexRequest({ ...walk.search, ...(walk.cursor ? { cursor: walk.cursor } : {}) }, ++rpcId);
         requests++;
         let parsed;
         try {
@@ -357,10 +364,10 @@ export default {
           seen.add(job.url);
           jobs.push(job);
         }
-        // The walk ends on the source's own signal: no cursor, or a short page.
-        if (!parsed.nextCursor || parsed.results.length < INDEX_PAGE_SIZE) break;
-        cursor = parsed.nextCursor;
+        // A search ends on the source's own signal: no cursor, or a short page.
+        if (parsed.nextCursor && parsed.results.length >= INDEX_PAGE_SIZE) next.push({ search: walk.search, cursor: parsed.nextCursor });
       }
+      open = next;
     }
     // Read by scan.mjs; not part of the job list.
     Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests }, enumerable: false });
