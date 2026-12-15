@@ -45,10 +45,10 @@ One of:
   Use it directly; no file needed.
 - **A local file path:** a `.pdf`, `.md` or `.txt`. Read it with your file-read
   tool. A `.md`/`.txt` is already markdown-ish, so clean it lightly; a PDF needs
-  full extraction and structuring. A `.docx` is binary: only Claude Code's
-  file-read tool opens it (the web sends Word uploads to Claude only). With any
-  other CLI, do not try to read a `.docx`; ask the user to export it to PDF or
-  paste its text.
+  full extraction and structuring. A `.docx` is binary: try your file-read tool
+  once (the web hands Word uploads to Claude Code only). If it cannot read the
+  file, do not retry; ask the user to export it to PDF or paste its text, as
+  `intake` does.
 
 Never fetch a remote URL, and never send the CV anywhere yourself. The CV is the
 user's most private data. It does go to the user's configured CLI as part of the
