@@ -786,6 +786,22 @@ test('Map offers --verify set aside: offered again, keep their first day, go aft
     [{ company: '', title: '', url: 'https://x.example/2', location: '', held_on: '2026-12-01' }], 'broken lines and rows without a day are skipped');
 });
 
+test('an offer offered again keeps its employment and workplace type, so those filters judge it as before', () => {
+  const offer = { company: 'A', title: 'Engineer', url: 'https://a.example/1', location: '', employmentType: 'contract', workplaceType: 'onsite' };
+  const [row] = nextIndexRecheck([], [offer], '2026-12-15');
+  assert.deepEqual(row, { ...offer, held_on: '2026-12-15' });
+  const root = mkdtempSync(join(tmpdir(), 'co-recheck-types-'));
+  try {
+    saveIndexRecheck(root, [row, { company: 'B', title: 'Engineer', url: 'https://b.example/2', location: '', held_on: '2026-12-15', workplaceType: '' }]);
+    const back = loadIndexRecheck(root);
+    assert.deepEqual(back[0], row);
+    assert.equal('workplaceType' in back[1], false, 'an empty type is not stored');
+    assert.deepEqual(indexRecheckJobs(back, []).map((j) => [j.employmentType, j.workplaceType]), [['contract', 'onsite'], [undefined, undefined]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the recheck list survives the file, and no rows left means no file', () => {
   const root = mkdtempSync(join(tmpdir(), 'co-recheck-'));
   try {

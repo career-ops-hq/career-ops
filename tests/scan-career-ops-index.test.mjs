@@ -74,7 +74,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, files = {} }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, files = {}, dirs = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -84,6 +84,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   writeFileSync(join(dir, 'data', 'pipeline.md'), `# Pipeline — Pending URLs\n\n## Pending\n\n- [ ] ${PIPELINE_URL} | BigCo | Backend Engineer\n\n## Processed\n`);
   if (state) writeFileSync(join(dir, 'data', '.career-ops-index.json'), JSON.stringify(state));
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  for (const name of dirs) mkdirSync(join(dir, name), { recursive: true });
   const portals = [
     ...(index === undefined ? [] : [`index: ${index}`]),
     'title_filter:',
@@ -120,7 +121,8 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const statePath = join(dir, 'data', '.career-ops-index.json');
   const savedState = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf-8')) : null;
   const recheckPath = join(dir, 'data', '.career-ops-map-recheck.jsonl');
-  const recheck = existsSync(recheckPath) ? readFileSync(recheckPath, 'utf-8') : null;
+  let recheck = null;
+  try { recheck = readFileSync(recheckPath, 'utf-8'); } catch { /* absent (or not a file) */ }
   const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
   rmSync(dir, { recursive: true, force: true });
   const indexRequests = requests.filter((r) => requestHost(r) === 'mcp.career-ops.org');
@@ -255,6 +257,28 @@ test('index: a Map offer --verify set aside is offered again with the next Map r
   assert.equal(real.recheck, null, 'decided without --verify: the list empties and the file goes');
   const down = runScan({ index: 'on', files, down: true, args: ['--json'] });
   assert.equal(down.recheck, `${row}\n`, 'the Map not read: the list stays for the next scan');
+});
+
+test('index: an offer offered again counts in the Map source row, so the row adds up', () => {
+  const row = JSON.stringify({ company: 'RecheckCo', title: 'Platform Engineer', url: 'https://jobs.example.org/recheck-engineer', location: 'Remote', held_on: '2026-12-01' });
+  const plain = runScan({ index: 'on', args: ['--dry-run'] });
+  const again = runScan({ index: 'on', args: ['--dry-run'], files: { 'data/.career-ops-map-recheck.jsonl': `${row}\n` } });
+  const cells = (out) => {
+    const line = out.split('\n').find((l) => /^\s+career-ops index\s+\d/.test(l));
+    assert.ok(line, out);
+    return line.trim().split(/\s+/).slice(2).map(Number);
+  };
+  const [before, after] = [cells(plain.result.stdout), cells(again.result.stdout)];
+  assert.equal(after[0], before[0] + 1, 'the offer offered again is one more fetched');
+  for (const c of [before, after]) assert.equal(c[0], c.slice(1).reduce((a, b) => a + b, 0), `fetched = the rest: ${c}`);
+});
+
+test('index: a recheck list that cannot be read keeps the searches where they were', () => {
+  const real = runScan({ index: 'on', args: ['--json'], dirs: ['data/.career-ops-map-recheck.jsonl'] });
+  assert.equal(real.result.status, 0, describeSpawn(real.result));
+  assert.match(real.result.stderr, /could not read data\/\.career-ops-map-recheck\.jsonl/);
+  assert.match(real.result.stderr, /searches keep their place/);
+  assert.equal(real.savedState, null, 'no bound moved: the next scan asks for this read again');
 });
 
 test('index: on with the server down: the scan runs on the portals, one line, exit 0', () => {

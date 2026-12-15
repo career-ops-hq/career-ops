@@ -5757,6 +5757,9 @@ async function main() {
   // Map offers --verify set aside (no Apply control): offered again with this
   // scan's Map read; null when the Map was not read, so the list stays as is.
   let indexRecheck = null;
+  // A recheck list that could not be read or saved: the Map searches keep
+  // their place, so this scan's undecided offers come again next scan.
+  let indexRecheckFailed = false;
 
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
@@ -6448,9 +6451,14 @@ async function main() {
         indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [] };
         try {
           indexRecheck = loadIndexRecheck(DATA_ROOT);
-          jobs.push(...indexRecheckJobs(indexRecheck, jobs));
+          const again = indexRecheckJobs(indexRecheck, jobs);
+          jobs.push(...again);
+          // Counted like the read's own offers, so the source row adds up.
+          totalFound += again.length;
+          st.fetched += again.length;
         } catch (err) {
           indexRecheck = null;
+          indexRecheckFailed = true;
           console.warn(`⚠️  could not read ${INDEX_RECHECK_FILE}: ${err.message}`);
         }
         // Last of all, so every portal of the user (companies and boards) has
@@ -6677,6 +6685,7 @@ async function main() {
       const undecided = droppedOffers.filter((o) => o.source === `${INDEX_PROVIDER_ID}-api`);
       saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
     } catch (err) {
+      indexRecheckFailed = true;
       console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
     }
   }
@@ -6685,7 +6694,9 @@ async function main() {
   // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings are written: a failed write keeps the old
   // bounds, so the next scan asks for them again (dedup drops repeats).
-  if (!dryRun && indexOutcome?.builtAt) {
+  if (!dryRun && indexOutcome?.builtAt && indexRecheckFailed) {
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${INDEX_RECHECK_FILE} failed, so the next scan asks for this read again.`);
+  } else if (!dryRun && indexOutcome?.builtAt) {
     try {
       writeIndexState(DATA_ROOT, {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
