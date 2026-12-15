@@ -61,7 +61,7 @@ Keep the answers for the writer in Step 3. Archetypes and targeting narrative go
 
 #### Step 3: Portals (recommended)
 If `portals.yml` is missing or doctor lists it in `unpersonalized` with no settings:
-> "I'll set up the job scanner: 180+ companies pre-configured, and over 50,000 through the career-ops Map if you turn it on. Want me to customize the search keywords for your target roles?"
+> "career-ops comes with a registry of 50,000+ companies. If you turn on the career-ops Map, it searches job postings from them for you (it receives your job-title searches, never your CV), and I can add any of them to your own list so the scan reads their job board straight from your machine. Want me to customize the search keywords for your target roles?"
 
 Then ask where they can work, as one question: "Which country (or cities) can you work in, and would you take remote roles open to people in your region?" Their answer fills `countries`, `cities` and `remote_regions` below. If they want anywhere, or would rather not filter, leave all three empty and the writer adds no `location_filter`.
 

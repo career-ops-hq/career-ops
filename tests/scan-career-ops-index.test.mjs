@@ -296,7 +296,7 @@ test('index: the summary says what the Map added and what this scan sent it, als
   const out = dry.result.stdout;
   assert.match(out, /^Sent to the Map: 1 search by job title, each with the date to search from\. Your CV is never sent to the Map\.$/m);
   assert.match(out, /^New offers added: +2$/m);
-  assert.match(out, /^The career-ops Map found 1 of these new offers, from 1 company not in your portals\.$/m);
+  assert.match(out, /^The career-ops Map found 1 of these new offers, from 1 company you weren't tracking\.$/m);
   const real = runScan({ index: 'on', args: ['--json'] });
   assert.deepEqual(real.receipt.index.sent, { searches: 1, filters: [] });
 });

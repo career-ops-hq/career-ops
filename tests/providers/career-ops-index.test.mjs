@@ -820,8 +820,8 @@ test('the value line counts the Map offers and the companies your portals do not
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   assert.equal(indexValueLine([], ['Acme'], norm), null);
   const offers = [{ company: 'Acme' }, { company: 'ACME' }, { company: 'Beta GmbH' }, { company: 'Gamma' }];
-  assert.equal(indexValueLine(offers, ['Acme'], norm), 'The career-ops Map found 4 of these new offers, from 3 companies (2 not in your portals).');
-  assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm), 'The career-ops Map found 1 of these new offers, from 1 company not in your portals.');
+  assert.equal(indexValueLine(offers, ['Acme'], norm), "The career-ops Map found 4 of these new offers, from 3 companies (2 you weren't tracking).");
+  assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking.");
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {
