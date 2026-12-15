@@ -74,7 +74,10 @@ test('upskill weights a gap by a decimal-comma or fullwidth tracker score', (t) 
   writeFileSync(join(root, 'data', 'applications.md'),
     tracker(scores, 'Rejected', n => `[${n}](../reports/00${n}-company-${n}.md)`));
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root };
+  // A developer shell can point these at a real tracker or profile. A profile
+  // that lists Kubernetes as known would drop the gap this test reads.
   delete env.CAREER_OPS_TRACKER;
+  delete env.CAREER_OPS_PROFILE;
   const result = spawnSync(process.execPath, [join(ROOT, 'upskill.mjs')], { env, encoding: 'utf8', timeout: 20_000 });
   assert.equal(result.status, 0, describeSpawn(result));
   const output = JSON.parse(result.stdout);
