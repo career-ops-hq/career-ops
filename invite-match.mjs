@@ -1082,6 +1082,7 @@ export function matchInvite(signals, trackerRows) {
     const statusRank = STATUS_PRIORITY[normalizeStatusKey(row.status)] ?? 8;
     confidence += (7 - Math.min(statusRank, 7)) * 0.01; // tiny tiebreaker, never dominates nameScore
 
+    const rowReqId = reqId && extractReqId(row.notes);
     scored.push({
       appNumber: row.num,
       company: row.company,
@@ -1096,6 +1097,7 @@ export function matchInvite(signals, trackerRows) {
       // match". The --apply sole-candidate confidence gate needs that exact
       // answer (#2100 CodeRabbit review, see selectApplyTarget()).
       nameScore,
+      ...(rowReqId && rowReqId.toLowerCase() !== reqId ? { reqIdConflict: true } : {}),
     });
   }
 
@@ -1427,6 +1429,14 @@ export function selectApplyTarget(result, idArg) {
 
   if (result.candidates.length === 1) {
     const sole = result.candidates[0];
+    if (sole.reqIdConflict) {
+      return {
+        error: `invite-match: requisition IDs conflict for candidate #${sole.appNumber} — `
+          + `re-run with --id ${sole.appNumber} to confirm explicitly.`,
+        code: 2,
+        candidate: sole,
+      };
+    }
     const isExactCompanyMatch = sole.nameScore === 1;
     if (result.classification === 'invite') {
       const isStrongInvite = result.phraseStrength === 'strong';
