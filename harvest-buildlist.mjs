@@ -216,7 +216,8 @@ const LOCAL_VENDORS = [
   },
   {
     vendor: 'comeet',
-    test: (h) => h === 'www.comeet.com' || h === 'comeet.com',
+    // www.comeet.co/jobs/... is Comeet's documented posting host and 301s to .com.
+    test: (h) => h === 'www.comeet.com' || h === 'comeet.com' || h === 'www.comeet.co',
     // The tenant part of the path (/jobs/<company>/<uid>), not the posting,
     // which would otherwise make every posting a separate "board".
     // providers/comeet.mjs reads the careers-api token off that page.

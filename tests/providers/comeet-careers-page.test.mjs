@@ -43,6 +43,8 @@ test('parseComeetCareersPage reads the tenant from a careers page or a posting u
   assert.deepEqual(parseComeetCareersPage(`${PAGE}/`), { slug: 'acme', uid: 'AB.123' });
   assert.deepEqual(parseComeetCareersPage(`${PAGE}/devops-engineer/CD.456?ref=x#top`), { slug: 'acme', uid: 'AB.123' });
   assert.deepEqual(parseComeetCareersPage('https://comeet.com/jobs/acme/AB.123'), { slug: 'acme', uid: 'AB.123' });
+  // Comeet's documented posting links sit on www.comeet.co and 301 to .com.
+  assert.deepEqual(parseComeetCareersPage('https://www.comeet.co/jobs/acme/AB.123/devops-engineer/CD.456'), { slug: 'acme', uid: 'AB.123' });
 });
 
 test('parseComeetCareersPage returns null for anything that is not a Comeet careers page', () => {
@@ -56,6 +58,10 @@ test('parseComeetCareersPage returns null for anything that is not a Comeet care
     'https://www.comeet.com/jobs/ac%2Fme/AB.123',
     'https://user:pw@www.comeet.com/jobs/acme/AB.123',
     'https://www.comeet.com:8443/jobs/acme/AB.123',
+    // The careers-api host is not a careers page: only its /jobs/ path is.
+    'https://www.comeet.co/careers-api/2.0/company/AB.123/positions?token=ABCDEFGH',
+    'https://www.comeet.co.evil.example/jobs/acme/AB.123',
+    'https://comeet.co/jobs/acme/AB.123',
     'not a url', '', null, undefined, 42,
   ]) {
     assert.equal(parseComeetCareersPage(raw), null, String(raw));

@@ -22,7 +22,12 @@
 import { cachedLookup } from './_cached-lookup.mjs';
 
 const COMEET_API_HOST = 'www.comeet.co';
-const COMEET_PAGE_HOSTS = new Set(['www.comeet.com', 'comeet.com']);
+// Comeet documents its posting links on www.comeet.co/jobs/<slug>/<uid>/...; that
+// host answers a 301 to the same path on www.comeet.com. Only the /jobs/ shape
+// is read here (parseComeetCareersPage checks the path), so the careers-api
+// path on the same host is still not a page, and the page itself is always
+// fetched from the fixed .com origin rebuilt from the slug and uid.
+const COMEET_PAGE_HOSTS = new Set(['www.comeet.com', 'comeet.com', 'www.comeet.co']);
 // Company uids seen on live boards: "30.005", "D1.00C", "5A.002".
 const COMEET_UID = /^[0-9A-F]{1,8}\.[0-9A-F]{1,8}$/i;
 const COMEET_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
