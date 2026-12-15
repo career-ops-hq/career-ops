@@ -58,6 +58,16 @@ import {
   readPrivacyConfig,
 } from './lib/privacy-guard.mjs';
 import { LLM_HOSTS } from './lib/llm-outbound.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
+
+const USAGE = `Usage: node privacy-status.mjs [--json]
+
+  --json   machine-readable report, for scripts and CI
+  --help   print this usage block and exit (-h is an alias)`;
+
+// A mistyped flag (`--josn`) used to print the human table at exit 0, so a caller
+// piping the output to a JSON parser failed far from the cause.
+validateFlags(process.argv.slice(2), ['--json', '--help', '-h'], USAGE, { rejectPositionals: true });
 
 const asJson = process.argv.includes('--json');
 
