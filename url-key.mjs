@@ -167,6 +167,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  'cryptocurrencyjobs.co', // multi-employer crypto board, board-controlled URLs; providers/cryptocurrencyjobs.mjs
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
   'builtinchicago.org',   // board (Built In city site)
@@ -175,6 +176,12 @@ const AGGREGATOR_SUPPLEMENT = [
   'builtincharlotte.com', // board (Built In city site)
   'builtinlondon.uk',     // board (Built In city site)
   'builtinbristol.uk',    // board (Built In city site)
+  'web3.career',          // board (crypto/web3)
+  'cryptojobslist.com',   // board (crypto/web3)
+  'realworkfromanywhere.com', // board (remote)
+  'golangprojects.com',   // board (Go)
+  'typescriptjobs.net',   // board (TypeScript)
+  'removiet.com',         // board (remote tech, Vietnam)
   'jobs.recruiter.com',   // board
   'jobs.net',             // board (DirectEmployers network)
   'dejobs.org',           // board (DirectEmployers network)
@@ -225,6 +232,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'jobs.accel.com',       // portfolio board
   'jobs.foundationcapital.com', // portfolio board
   'jobs.dcg.co',          // portfolio board
+  'jobs.solana.com',      // portfolio board (Solana ecosystem)
   // Association boards.
   'careers.acams.org',    // association board
   'jobs.garp.org',        // association board
