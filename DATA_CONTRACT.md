@@ -228,7 +228,7 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `writing-samples/README.md` | System-owned onboarding documentation for the writing-samples directory |
 | `seed-fixture.mjs` / `test-fixtures/*` | Upgrade-test fixtures and seeder (system layer; fictional data, never user data) |
 | `upgrade-tests.mjs` | Dynamic upgrade regression harness (PR gate: old install applies the commit under test hermetically) |
-| `employers-pick.mjs` | Picks employers from the registry by name, website, country or ATS and, only with `--write`, adds their boards to `portals.yml` as `tracked_companies` entries, after a copy of the file (`portals.yml.bak-<time>`). Skips retired rows, boards on an ATS whose terms prohibit automated extraction, and boards `portals.yml` already has. No network |
+| `employers-pick.mjs` | Picks employers from the registry by name, website or ATS and, only with `--write`, adds their boards to `portals.yml` as `tracked_companies` entries, after a copy of the file (`portals.yml.bak-<time>`). Skips retired rows, boards on an ATS whose terms prohibit automated extraction, and boards `portals.yml` already has. No network |
 
 ## Repository only (not updated on installs)
 
