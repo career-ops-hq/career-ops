@@ -258,3 +258,4 @@ public commit with a stated reason.
 - @pigg613 | 2026-12-11 | "Career-Ops just feels like the moral way to use AI." | id:40378145 | src:https://github.com/career-ops-hq/career-ops/discussions/8994 | n:210
 - @Louislin0128 | Louislin | 2026-12-12 | "Job hunting is a total nightmare at the moment." | id:114489081 | src:https://github.com/career-ops-hq/career-ops/discussions/9068 | n:211
 - @pepabouzasvilma-design | 2026-12-14 | id:368886798 | src:https://github.com/career-ops-hq/career-ops/discussions/9234 | n:212
+- @jsuryakt | Jayasurya | 2026-12-15 | "It helped me find a job after being affected by layoffs in Oct 2026, I got offers from 2/5 companies it referred to me." | id:63441093 | src:https://github.com/career-ops-hq/career-ops/discussions/9333 | n:213
