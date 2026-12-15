@@ -337,6 +337,8 @@ export default {
     const jobs = [];
     const seen = new Set();
     let requests = 0;
+    // The searches at least one request went out for: the privacy receipt.
+    const sent = new Set();
     let rpcId = 0;
     /** @type {string | null} */
     let builtAt = null;
@@ -368,6 +370,7 @@ export default {
           if (requests > 0) await sleep(INDEX_REQUEST_GAP_MS, ctx);
           const request = buildIndexRequest({ ...walk.search, ...(walk.cursor ? { cursor: walk.cursor } : {}) }, ++rpcId);
           requests++;
+          sent.add(walk.i);
           try {
             parsed = parseSearchResponse(await callIndex(ctx, request));
             break;
@@ -384,7 +387,10 @@ export default {
             }
             // A probe sees the error as it came; nothing read yet means the
             // source is unavailable, and the caller says so in one line.
-            if (ctxMaxPages > 0 || jobs.length === 0 && builtAt === null) throw err;
+            if (ctxMaxPages > 0 || jobs.length === 0 && builtAt === null) {
+              if (err && typeof err === 'object') /** @type {any} */ (err).indexSent = sent.size;
+              throw err;
+            }
             stop = /** @type {any} */ (err)?.indexStop || 'fetch-error';
             reason = describeIndexFailure(err);
             break outer;
@@ -409,7 +415,7 @@ export default {
       open = next;
     }
     // Read by scan.mjs; not part of the job list.
-    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests, searches: progress }, enumerable: false });
+    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests, sent: sent.size, searches: progress }, enumerable: false });
     return jobs;
   },
 };

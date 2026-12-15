@@ -101,6 +101,7 @@ import {
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
+  indexSentReceipt, indexSentLine, indexValueLine,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -6100,7 +6101,7 @@ async function main() {
       // no portal-health row, no retry pass.
       if (company._index) {
         st.error = true;
-        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err) };
+        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
         return;
       }
       failedTargets++;
@@ -6448,7 +6449,7 @@ async function main() {
       if (company._index) {
         const read = jobs.indexRead || {};
         const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error';
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [] };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
         try {
           indexRecheck = loadIndexRecheck(DATA_ROOT);
           const again = indexRecheckJobs(indexRecheck, jobs);
@@ -6857,6 +6858,9 @@ async function main() {
   if (indexOpen > 0 && indexOutcome?.state !== 'unavailable') {
     console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
   }
+  // The privacy receipt: on every scan that sent something, read or not.
+  const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);
+  if (indexSent) console.log(indexSentLine(indexSent));
   if (blacklist.size > 0) {
     if (includeBlacklisted) {
       console.log(`Blacklisted:           ${annotatedBlacklisted} let through annotated (--include-blacklisted)`);
@@ -6949,6 +6953,14 @@ async function main() {
   // boundary would carry, minus the ones it refuses for the same reason.
   const addedCount = dryRun ? verifiedOffers.length - unsafeCount : pipelined;
   console.log(`New offers added:      ${addedCount}${unsafeCount > 0 ? ` (${unsafeCount} dropped: no safe http(s) URL)` : ''}`);
+  // What the Map added to this scan, only when it was read.
+  const indexStat = boardStats.get(INDEX_TARGET_NAME);
+  if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable') {
+    const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
+    const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
+    const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName);
+    if (value) console.log(value);
+  }
 
   // Trust validation summary (only when trust_filter is configured)
   if (config.trust_filter && config.trust_filter.enabled !== false && verifiedOffers.length > 0) {
@@ -7183,7 +7195,7 @@ async function main() {
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.
       ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
-      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}) } } : {}),
+      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}) } } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }

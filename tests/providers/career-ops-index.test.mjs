@@ -22,6 +22,7 @@ import {
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
   indexSearchKey, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
+  indexSentReceipt, indexSentLine, indexValueLine,
 } from '../../lib/career-ops-index.mjs';
 import { isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
@@ -227,7 +228,7 @@ test('fetch follows the cursor, sends POST with redirect:error every time, and p
   assert.equal(calls[1].body.params.arguments.cursor, 'c2');
   assert.equal(calls[1].body.params.arguments.query, 'engineer*', 'later pages keep the same arguments');
   assert.equal(sleeps.length, 1, 'one gap, before the second request only');
-  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2, searches: [{ done: true, cursor: null }] });
+  assert.deepEqual(jobs.indexRead, { builtAt: BUILT, stop: 'complete', reason: null, requests: 2, sent: 1, searches: [{ done: true, cursor: null }] });
   assert.ok(!Object.keys(jobs).includes('indexRead'));
 });
 
@@ -800,6 +801,24 @@ test('an offer offered again keeps its employment and workplace type, so those f
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('the privacy receipt counts the searches sent and names only the filters that went', () => {
+  assert.equal(indexSentReceipt(0, { query: 'x' }), null, 'nothing sent: no receipt');
+  assert.equal(indexSentReceipt(undefined, undefined), null);
+  assert.deepEqual(indexSentReceipt(24, { query: 'x', first_seen_since: '2026-12-01' }), { searches: 24, filters: [] });
+  const all = indexSentReceipt(3, { query: 'x', workplace: ['remote'], employment_type: ['full_time'], candidate_country: 'ES' });
+  assert.deepEqual(all, { searches: 3, filters: ['workplace', 'job type', 'country'] });
+  assert.equal(indexSentLine(all), 'Sent to the Map: 3 searches by job title, each with the date to search from, plus your workplace, job type and country filters. Your CV is never sent to the Map.');
+  assert.equal(indexSentLine({ searches: 1, filters: ['country'] }), 'Sent to the Map: 1 search by job title, each with the date to search from, plus your country filter. Your CV is never sent to the Map.');
+});
+
+test('the value line counts the Map offers and the companies your portals do not list', () => {
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  assert.equal(indexValueLine([], ['Acme'], norm), null);
+  const offers = [{ company: 'Acme' }, { company: 'ACME' }, { company: 'Beta GmbH' }, { company: 'Gamma' }];
+  assert.equal(indexValueLine(offers, ['Acme'], norm), 'The career-ops Map found 4 of these new offers, from 3 companies (2 not in your portals).');
+  assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm), 'The career-ops Map found 1 of these new offers, from 1 company not in your portals.');
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {

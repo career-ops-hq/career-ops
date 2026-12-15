@@ -209,7 +209,7 @@ test('index: on dedups against the portal, scan-history and pipeline, and the po
   assert.deepEqual(Object.keys(body.params.arguments).sort(), ['first_seen_since', 'limit', 'query']);
   assert.equal(body.params.arguments.query, 'Engineer*');
   assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
-  assert.deepEqual(receipt.index, { state: 'read', found: 4 });
+  assert.deepEqual(receipt.index, { state: 'read', found: 4, sent: { searches: 1, filters: [] } });
   assert.deepEqual(receipt.errors, []);
   // The per-source table: the portal posting is new under tracked companies,
   // the index brings one new and three already seen.
@@ -279,6 +279,34 @@ test('index: a recheck list that cannot be read keeps the searches where they we
   assert.match(real.result.stderr, /could not read data\/\.career-ops-map-recheck\.jsonl/);
   assert.match(real.result.stderr, /searches keep their place/);
   assert.equal(real.savedState, null, 'no bound moved: the next scan asks for this read again');
+});
+
+test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
+  const dry = runScan({ index: 'on', args: ['--dry-run'] });
+  const out = dry.result.stdout;
+  assert.match(out, /^Sent to the Map: 1 search by job title, each with the date to search from\. Your CV is never sent to the Map\.$/m);
+  assert.match(out, /^New offers added: +2$/m);
+  assert.match(out, /^The career-ops Map found 1 of these new offers, from 1 company not in your portals\.$/m);
+  const real = runScan({ index: 'on', args: ['--json'] });
+  assert.deepEqual(real.receipt.index.sent, { searches: 1, filters: [] });
+});
+
+test('index: the receipt names the filters that went with the searches', () => {
+  const boards = ['job_boards: []', 'workplace_filter:', '  allow: [remote]', '  include_unknown: false', 'location_filter:', '  allow: ["Spain"]'];
+  const { result } = runScan({ index: 'on', boards, args: ['--dry-run'] });
+  assert.match(result.stdout, /^Sent to the Map: 1 search by job title, each with the date to search from, plus your workplace and country filters\. Your CV is never sent to the Map\.$/m);
+});
+
+test('index: the Map down still prints what was sent, and no value line', () => {
+  const { result } = runScan({ index: 'on', down: true, args: ['--dry-run'] });
+  assert.match(result.stdout, /^Sent to the Map: 1 search by job title, each with the date to search from\./m);
+  assert.doesNotMatch(result.stdout, /The career-ops Map found/);
+});
+
+test('index: off sends nothing and prints no receipt', () => {
+  const { result, indexRequests } = runScan({ index: 'off', args: ['--dry-run'] });
+  assert.equal(indexRequests.length, 0);
+  assert.doesNotMatch(result.stdout, /Sent to the Map|The career-ops Map found/);
 });
 
 test('index: on with the server down: the scan runs on the portals, one line, exit 0', () => {
