@@ -101,7 +101,7 @@ import {
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
-  indexSentReceipt, indexSentLine, indexValueLine,
+  indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
@@ -6522,6 +6522,12 @@ async function main() {
       if (company._index) {
         const read = jobs.indexRead || {};
         const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error' || read.stop === 'paused';
+        // Offers that say where they are go first, so they reach the pipeline
+        // first and the per-company limit holds back the ones with no place.
+        // A stable sort: the order inside each group stays the Map's.
+        if (locationFilterNamesPlaces(config.location_filter)) {
+          jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
+        }
         indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
         try {
           indexRecheck = loadIndexRecheck(DATA_ROOT);
@@ -7074,7 +7080,7 @@ async function main() {
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable') {
     const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
     const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
-    const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName);
+    const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName, { placeFilter: locationFilterNamesPlaces(config.location_filter) });
     if (value) console.log(value);
   }
   // Right under the value line, so the two counts read together: what the

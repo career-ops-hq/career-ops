@@ -509,6 +509,30 @@ test('--index-held-add keeps a row another process held while it was moving offe
   }
 });
 
+test('with a place filter, Map offers that say where they are go first, keep the per-company slot and are counted apart', () => {
+  const LOC_NONE = 'https://jobs.example.com/locco/unplaced';
+  const NOPLACE = 'https://jobs.example.com/noplaceco/one';
+  const LOC_BERN = 'https://jobs.example.com/locco/bern';
+  const { result, receipt, pipeline, held } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1', 'location_filter:', '  allow:', '    - "Bern"', '    - "Remote"'],
+    extraCards: [
+      card('jc_000000000000000000000021', 'Site Engineer', 'LocCo', LOC_NONE, []),
+      card('jc_000000000000000000000022', 'Cloud Engineer', 'NoPlaceCo', NOPLACE, []),
+      card('jc_000000000000000000000023', 'Data Engineer', 'LocCo', LOC_BERN, ['Bern|Bern|BE|Schweiz|CHE']),
+    ],
+    args: ['--json'],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  const added = new Set(receipt.added_urls);
+  assert.ok(added.has(LOC_BERN), `the offer in Bern keeps LocCo's slot: ${JSON.stringify(receipt.added_urls)}`);
+  assert.ok(!added.has(LOC_NONE), 'the one with no place is the one held');
+  assert.deepEqual(held.trim().split('\n').map((l) => JSON.parse(l).url), [LOC_NONE]);
+  const lines = pipeline.split('\n').map((l) => l.split(' | ')[0]);
+  assert.ok(lines.indexOf(`- [ ] ${LOC_BERN}`) < lines.indexOf(`- [ ] ${NOPLACE}`), pipeline);
+  assert.match(result.stderr, /The career-ops Map found \d+ of these new offers, from .*\. \d+ match(es)? where you can work; 1 doesn't list a location\./);
+});
+
 test('--verify: a kept Map offer found dead hands over to its live copy in another country', () => {
   const DEAD = 'https://boards.greenhouse.io/bigco/jobs/101';
   const LIVE = 'https://boards.greenhouse.io/bigco/jobs/102';

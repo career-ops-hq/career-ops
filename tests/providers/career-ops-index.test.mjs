@@ -22,7 +22,7 @@ import {
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
   indexSearchKey, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
-  indexSentReceipt, indexSentLine, indexValueLine,
+  indexSentReceipt, indexSentLine, indexValueLine, locationFilterNamesPlaces,
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
@@ -838,6 +838,17 @@ test('the value line counts the Map offers and the companies your portals do not
   const offers = [{ company: 'Acme' }, { company: 'ACME' }, { company: 'Beta GmbH' }, { company: 'Gamma' }];
   assert.equal(indexValueLine(offers, ['Acme'], norm), "The career-ops Map found 4 of these new offers, from 3 companies (2 you weren't tracking).");
   assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking.");
+  // With a filter that names where the user can work, offers with no place are counted apart.
+  const mixed = [{ company: 'Gamma', location: 'Berlin' }, { company: 'Gamma', location: '' }, { company: 'Delta' }];
+  assert.equal(indexValueLine(mixed, ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 3 of these new offers, from 2 companies you weren't tracking. 1 matches where you can work; 2 don't list a location.");
+  assert.equal(indexValueLine(mixed, ['Acme'], norm), "The career-ops Map found 3 of these new offers, from 2 companies you weren't tracking.", 'no filter, no split');
+  assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking. None of them list a location.");
+  assert.equal(indexValueLine([{ company: 'Gamma', location: 'Bern' }], ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking.", 'all placed, no split');
+  assert.equal(locationFilterNamesPlaces({ allow: ['Berlin'] }), true);
+  assert.equal(locationFilterNamesPlaces({ always_allow: ['Germany'], allow: [] }), true);
+  assert.equal(locationFilterNamesPlaces({ block: ['Paris'] }), false, 'a block list alone names no place to work');
+  assert.equal(locationFilterNamesPlaces({ allow: ['  '] }), false);
+  assert.equal(locationFilterNamesPlaces(undefined), false);
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {
