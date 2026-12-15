@@ -483,7 +483,7 @@ New added to pipeline.md: N
 
 If the scan output has a line that starts with `🤝 Share:`, ask the user one question after the summary, in their language, with the number from that line:
 
-> You track N companies the Map doesn't have yet. Share them so everyone finds them? Each board's address and the company's name go into a public pull request from your GitHub account; nothing is shared until you open it.
+> You track N job boards the career-ops registry doesn't have yet. Share them with everyone who uses career-ops? Each board's address and the company's name go into a public pull request under your GitHub username, so anyone can see which companies you added. Nothing is shared until you open it.
 
 - Ask it once. A worker or an unattended run never asks (the scanner already leaves the line out there).
 - **No:** run `node employers-gap.mjs --answer no` and go on. The scanner will not suggest it again for these boards.

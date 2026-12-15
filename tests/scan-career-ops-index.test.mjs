@@ -317,7 +317,7 @@ test('index: the receipt names the filters that went with the searches', () => {
 test('after a scan the Map added offers to, one line suggests sharing the boards the registry lacks, once', () => {
   // A board no registry has: the suggestion counts it, offline, from the user's own files.
   const boards = ['  - name: ZzShareCo', '    careers_url: https://jobs.lever.co/zz-share-test-co', 'job_boards: []'];
-  const SHARE = /^🤝 Share: you track \d+ compan(y|ies) the Map doesn't have yet\. How to share them: employers\/README\.md#share-a-company-you-know$/m;
+  const SHARE = /^🤝 Share: you track \d+ job boards? the career-ops registry doesn't have yet\. How to share them: employers\/README\.md#share-a-company-you-know$/m;
   const run = runScan({ index: 'on', boards, args: [], then: [[]] });
   assert.equal(run.result.status, 0, describeSpawn(run.result));
   assert.match(run.result.stdout, SHARE);

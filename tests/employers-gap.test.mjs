@@ -255,7 +255,7 @@ describe('the share suggestion at the end of a scan', () => {
     const t0 = new Date('2026-12-16T10:00:00Z');
     const first = shareSuggestion({ ...opts, now: t0 });
     assert.equal(first?.count, 2);
-    assert.match(first.line, /^🤝 Share: you track 2 companies the Map doesn't have yet\. How to share them: employers\/README\.md#share-a-company-you-know$/);
+    assert.match(first.line, /^🤝 Share: you track 2 job boards the career-ops registry doesn't have yet\. How to share them: employers\/README\.md#share-a-company-you-know$/);
     assert.equal(state().shown_at, t0.toISOString());
     assert.equal(shareSuggestion({ ...opts, now: new Date(t0.getTime() + 29 * DAY) }), null);
     // Past 30 days, the same boards are not suggested again.
@@ -270,7 +270,7 @@ describe('the share suggestion at the end of a scan', () => {
     writeFileSync(join(root, 'portals.yml'), 'tracked_companies:\n  - name: A\n    careers_url: https://jobs.lever.co/newco\n  - name: B\n    careers_url: https://jobs.lever.co/laterco\n');
     assert.equal(shareSuggestion({ ...opts, now: new Date(t0.getTime() + 10 * DAY) }), null);
     const again = shareSuggestion({ ...opts, now: new Date(t0.getTime() + 31 * DAY) });
-    assert.match(again?.line ?? '', /you track 2 companies/);
+    assert.match(again?.line ?? '', /you track 2 job boards/);
     rmSync(root, { recursive: true, force: true });
   });
 

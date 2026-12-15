@@ -340,7 +340,7 @@ export function shareSuggestion({ root, portalsPath, now = new Date(), boardsDir
   mkdirSync(dirname(statePath), { recursive: true });
   writeFileSync(statePath, JSON.stringify({ ...state, shown_at: now.toISOString(), boards: [...new Set([...counted, ...ids])].sort() }, null, 2) + '\n');
   const n = ids.length;
-  return { count: n, line: `🤝 Share: you track ${n} ${n === 1 ? 'company' : 'companies'} the Map doesn't have yet. How to share them: employers/README.md#share-a-company-you-know` };
+  return { count: n, line: `🤝 Share: you track ${n} job ${n === 1 ? 'board' : 'boards'} the career-ops registry doesn't have yet. How to share them: employers/README.md#share-a-company-you-know` };
 }
 
 /**
