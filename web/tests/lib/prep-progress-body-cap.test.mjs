@@ -174,7 +174,15 @@ test("a saved file that exists but can't be read, such as a symlink loop, is ref
   const root = useRoot(t);
   fs.mkdirSync(path.join(root, "data"), { recursive: true });
   const file = path.join(root, "data", "prep-progress.json");
-  fs.symlinkSync("prep-progress.json", file);
+  try {
+    fs.symlinkSync("prep-progress.json", file);
+  } catch (err) {
+    if (err.code === "EPERM" || err.code === "EACCES") {
+      t.skip("this account cannot create a symlink (Windows without Developer Mode)");
+      return;
+    }
+    throw err;
+  }
   const res = await put(fullLists(1));
   assert.equal(res.status, 500);
   assert.match((await res.json()).error, /could not be read/);
