@@ -51,7 +51,7 @@ Save this as `.claude/hooks/review-before-write.sh` and run `chmod +x` on it. It
 # Denies a direct Claude Code edit to a protected file unless, in this session:
 #   1. an assistant message showed a diff whose ---/+++ headers name the file,
 #   2. the latest user message came after the most recent such diff,
-#      approves it, and contains no refusal, and
+#      approves it, and contains no refusal or deferral, and
 #   3. if that turn proposed more than one file, the approval names this
 #      file's full path or approves them together ("approve all", "approve both").
 # Otherwise it stays silent and Claude Code's normal permission flow applies.
@@ -110,7 +110,7 @@ transcript="$(printf '%s' "$input" | jq -r '.transcript_path // ""')"
 # the most recent such proposal: an earlier "yes" never approves a later diff.
 # Prints "single" or "multi" (how many files that turn proposed), then the
 # answer; prints nothing when there is no proposal or no answer after it.
-result="$(jq -sr --arg rel "$rel" '
+result="$(jq -sr --arg rel "$rel" --arg root "${root%/}" '
   def text: .message.content
     | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end;
   # Lines inside ```diff blocks only; an empty line separates two blocks.
@@ -125,9 +125,11 @@ result="$(jq -sr --arg rel "$rel" '
     | [range(0; ($l | length) - 1)
         | select(($l[.] | startswith("--- ")) and ($l[. + 1] | startswith("+++ ")))
         | $l[.], $l[. + 1]]
-    | map(.[4:] | sub("\t.*$"; "") | sub("^\"(?<p>.*)\"$"; "\(.p)") | sub("^[ab]/"; ""))
+    | map(.[4:] | sub("\t.*$"; "") | sub("^\"(?<p>.*)\"$"; "\(.p)") | sub("^[ab]/"; "")
+        | if $root != "" and startswith($root + "/") then .[($root | length) + 1:] else . end)
     | map(select(. != "/dev/null")) | unique;
-  def names: . == $rel or endswith("/" + $rel);
+  # The whole path must match: a diff for docs/cv.md is not a diff for cv.md.
+  def names: . == $rel;
   [to_entries[] | .key as $i | .value
     | select(.type == "user" or .type == "assistant")
     | {i: $i, t: .type, x: text} | select(.x != "")
@@ -147,8 +149,10 @@ answer="$(printf '%s\n' "$result" | tail -n +2 | tr '[:upper:]' '[:lower:]')"
 printf '%s' "$answer" | grep -Eq '(^|[^a-z])(approved?|go ahead|apply (it|them|all|both))([^a-z]|$)' || deny "$reason"
 # Any refusal fails closed: a wrong "no" costs one more prompt, a wrong "yes" costs your CV.
 # Covers not, no, never, cannot, every n't form with a straight or curly
-# apostrophe or none (can't, cant, don't, dont...), and asks to rework the diff.
-printf '%s' "$answer" | grep -Eq "(^|[^a-z])(not|no|nope|never|cannot|[a-z]+n('|’)t|(do|ca|wo|did|does|is|are|was|were|should|could|would)nt|wait|hold|stop|cancel|reject(ed)?|decline[ds]?|den(y|ied)|revise[ds]?|redo|instead|except)([^a-z]|$)" && deny "$reason"
+# apostrophe or none (can't, cant, don't, dont...), asks to rework the diff,
+# and approvals put off or made conditional ("apply both after I review them",
+# "approve config/profile.yml; change cv.md first", "approved if it builds").
+printf '%s' "$answer" | grep -Eq "(^|[^a-z])(not|no|nope|never|cannot|[a-z]+n('|’)t|(do|ca|wo|did|does|is|are|was|were|should|could|would)nt|wait|hold|stop|cancel|reject(ed)?|decline[ds]?|den(y|ied)|revise[ds]?|redo|instead|except|first|after|before|until|once|later|when|if|unless|pending|tomorrow)([^a-z]|$)" && deny "$reason"
 # When one turn proposed several files, approving one of them is not approving
 # the rest. The answer must name this file's full path as a whole word, with or
 # without the a/ or b/ prefix from the diff header (so data/career-profile.yml
@@ -177,7 +181,7 @@ Direct `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls from Claude Code to
 - **Shell commands.** `sed -i`, `>`, `cp`, `mv`, `rm` or `git checkout` through the Bash tool all bypass it. The instruction below is the only guard there.
 - **Scripts and generators** that write these files themselves.
 - **Other agent CLIs** (Codex, OpenCode, Gemini CLI and the rest), and edits from your editor or any other program.
-- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file was shown, that your latest message came after the most recent such diff, that it contains an approval word and no refusal, and, when several files were proposed together, that it names this file's full path or approves them together. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
+- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that it names this file's full path or approves them together. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
 
 Subagents were not tested.
 
