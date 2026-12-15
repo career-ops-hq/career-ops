@@ -309,6 +309,72 @@ function stripBlockComments(file, text) {
   return text;
 }
 
+const stripInlineHash = (line) => line.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|#.*$/g, (m, quoted) => quoted ?? '');
+
+function countBrackets(line) {
+  const unquoted = line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '');
+  let delta = 0;
+  for (const ch of unquoted) {
+    if (ch === '[' || ch === '{') delta++;
+    else if (ch === ']' || ch === '}') delta--;
+  }
+  return delta;
+}
+
+// Extract only dependency names from TOML dependency tables/arrays.
+// shortcut: line-based scanner does not track multi-line """/''' strings.
+function tomlDepNames(lines, file) {
+  const isCargo = file === 'cargo.toml';
+  const depPattern = isCargo
+    ? '(?:(?:dev-|build-)?dependencies|workspace\\.dependencies|target\\..+\\.(?:dev-|build-)?dependencies)'
+    : 'tool\\.poetry\\.(?:dev-dependencies|dependencies|group\\.[^.]+\\.dependencies)';
+  const depKvRe = new RegExp(`^${depPattern}$`);
+  const subTableRe = new RegExp(`^${depPattern}\\.([^.]+)$`);
+  const out = [];
+  let section = '';
+  let depth = 0;
+  let inArray = false;
+
+  for (const raw of lines) {
+    const line = stripInlineHash(raw).trim();
+    if (!line) continue;
+    const hdr = line.match(/^\[+([^\]]+)\]+$/);
+    if (hdr && depth === 0) {
+      section = hdr[1].trim().toLowerCase();
+      inArray = false;
+      const sub = section.match(subTableRe);
+      if (sub) out.push(sub[1].replace(/^["']|["']$/g, ''));
+      continue;
+    }
+    const kv = depth === 0 && !inArray
+      ? line.match(/^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\.[A-Za-z0-9_.-]+)?\s*=\s*(.*)$/)
+      : null;
+    let chunk = line;
+    if (kv && !isCargo) {
+      const key = (kv[1] || kv[2] || kv[3]).toLowerCase();
+      const isArr = (section === 'project' && key === 'dependencies')
+        || section === 'project.optional-dependencies'
+        || section === 'dependency-groups';
+      if (isArr && kv[4].startsWith('[')) {
+        inArray = true;
+        chunk = kv[4];
+      }
+    }
+    if (inArray) {
+      for (const m of chunk.matchAll(/["']([^"']+)["']/g)) {
+        const pkg = m[1].match(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/);
+        if (pkg) out.push(pkg[1]);
+      }
+      depth += countBrackets(chunk);
+      if (depth <= 0) { depth = 0; inArray = false; }
+      continue;
+    }
+    if (kv && depKvRe.test(section)) out.push(kv[1] || kv[2] || kv[3]);
+    depth = Math.max(0, depth + countBrackets(line));
+  }
+  return out.join('\n');
+}
+
 /**
  * Signals from one dependency manifest. Every one is declaration-level:
  * declaring a package is not using it.
@@ -351,19 +417,36 @@ export function manifestSignals(repo, path, text) {
     'cargo.toml': 'rust', gemfile: 'ruby', 'pom.xml': 'jvm', 'build.gradle': 'jvm', 'build.gradle.kts': 'jvm',
   }[file];
   if (!ecosystem) return out;
-  const lines = stripBlockComments(file, String(text ?? '')).split('\n').filter((l) => !/^\s*(#|\/\/)/.test(l));
+  const lines = stripBlockComments(file, String(text ?? '')).split(/\r?\n/).filter((l) => !/^\s*(#|\/\/)/.test(l));
   let body;
   if (ecosystem === 'go') {
-    // Only `require` directives add dependencies; `replace`/`exclude` do not.
+    // Only direct `require` directives add dependencies; `// indirect` and `replace`/`exclude` do not.
     const kept = [];
     let inRequire = false;
+    const keepLine = (entry) => {
+      if (!/\/\/\s*indirect\b/.test(entry)) kept.push(entry.replace(/\/\/.*$/, ''));
+    };
     for (const l of lines) {
-      if (inRequire) { if (/^\s*\)/.test(l)) inRequire = false; else kept.push(l); continue; }
+      if (inRequire) { if (/^\s*\)/.test(l)) inRequire = false; else keepLine(l); continue; }
       if (/^\s*require\s*\(/.test(l)) { inRequire = true; continue; }
       const one = l.match(/^\s*require\s+(\S.*)$/);
-      if (one) kept.push(one[1]);
+      if (one) keepLine(one[1]);
     }
     body = kept.join('\n');
+  } else if (file === 'requirements.txt') {
+    body = lines
+      .map((l) => stripInlineHash(l).match(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:$|[\[=<>!~;@])/))
+      .filter(Boolean)
+      .map((m) => m[1])
+      .join('\n');
+  } else if (file === 'gemfile') {
+    body = lines
+      .map((l) => stripInlineHash(l).match(/^\s*gem(?:\s+|\s*\(\s*)["']([^"']+)["']/))
+      .filter(Boolean)
+      .map((m) => m[1])
+      .join('\n');
+  } else if (file === 'pyproject.toml' || file === 'cargo.toml') {
+    body = tomlDepNames(lines, file);
   } else {
     body = lines.join('\n');
   }

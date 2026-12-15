@@ -91,6 +91,65 @@ check(fileRole('docker-compose.prod.yml') === 'config' && fileRole('Dockerfile.d
   const gradleCommented = 'dependencies {\n  /* implementation "org.postgresql:postgresql:42.7.3" */\n  /*\n  implementation "redis.clients:jedis:5.1.0"\n  */\n  implementation fileTree(dir: "libs", include: ["**/*.jar"])\n  implementation "org.apache.kafka:kafka-clients:3.7.0"\n}\n';
   const gradleSkills = manifestSignals(R, 'build.gradle', gradleCommented).map((x) => x.skill);
   check(gradleSkills.join() === 'Kafka', 'build.gradle /* */ comments are ignored, a "**/*.jar" string is not one');
+
+  // Issue #9303: go.mod indirect requirements and manifest prose / inline comments
+  const goIndirect = [
+    'module github.com/me/tool',
+    'require github.com/spf13/cobra v1.8.0 // not github.com/redis/go-redis',
+    'require github.com/go-sql-driver/mysql v1.8.0 // indirect',
+    'require (',
+    '\tgithub.com/lib/pq v1.10.9 // indirect',
+    '\tgithub.com/aws/aws-sdk-go v1.50.0 // indirect',
+    ')',
+  ].join('\n');
+  check(manifestSignals(R, 'go.mod', goIndirect).length === 0, 'go.mod // indirect requirements and inline comments produce no signal');
+  check(manifestSignals(R, 'go.mod', 'module x\nrequire (\n\tgithub.com/lib/pq v1.10.9\n)\n').some((x) => x.skill === 'PostgreSQL'), 'go.mod direct require without // indirect still signals');
+  check(levelOf('PostgreSQL', manifestSignals(R, 'go.mod', goIndirect)) === LEVELS.NO_EVIDENCE, 'go.mod // indirect classifies as NO EVIDENCE, not PARTIAL');
+
+  const reqProse = 'requests==2.31  # we dropped redis in v2\nrequests>=2 ; extra == "django"\n-r requirements-redis.txt\n--extra-index-url https://example.com/flask\n';
+  check(manifestSignals(R, 'requirements.txt', reqProse).length === 0, 'requirements.txt inline comments, markers, and flags produce no signal');
+  check(manifestSignals(R, 'requirements.txt', 'redis==5.0  # cache\n').map((x) => x.skill).join() === 'Redis', 'requirements.txt direct dependency before inline comment still signals');
+
+  const pyProse = [
+    '[project]',
+    'name = "cache-bench"',
+    'description = "Benchmarks comparing memcached against redis"',
+    'keywords = ["django", "flask"]',
+    'classifiers = [',
+    '  "Framework :: Django",',
+    ']',
+    'dependencies = ["requests>=2", "httpx>=0.27; extra == \'redis\'"] # no celery or pymongo',
+    '[project.urls]',
+    'Homepage = "https://github.com/org/redis"',
+  ].join('\n');
+  check(manifestSignals(R, 'pyproject.toml', pyProse).length === 0, 'pyproject.toml prose, keywords, classifiers, urls, and inline comments produce no signal');
+  check(levelOf('Redis', manifestSignals(R, 'pyproject.toml', pyProse)) === LEVELS.NO_EVIDENCE, 'pyproject.toml description prose classifies as NO EVIDENCE, not PARTIAL');
+
+  const pyDeps = [
+    '[project]',
+    'dependencies = [',
+    '  "redis>=5", # cache',
+    '  "psycopg2-binary>=2.9",',
+    ']',
+    '[project.optional-dependencies]',
+    'dev = ["flask>=3"]',
+    '[tool.poetry.dependencies]',
+    'python = "^3.11"',
+    'django = "^5.0"',
+    '[tool.poetry.group.api.dependencies]',
+    'fastapi = "^0.115"',
+  ].join('\n');
+  const pyDepSkills = new Set(manifestSignals(R, 'pyproject.toml', pyDeps).map((x) => x.skill));
+  check(['Redis', 'PostgreSQL', 'Flask', 'Django', 'FastAPI'].every((k) => pyDepSkills.has(k)), `pyproject.toml real dependency tables/arrays still signal (got ${[...pyDepSkills].join(',')})`);
+
+  const cargoProse = '[package]\nname = "kv"\ndescription = "A toy redis clone"\nkeywords = ["postgres"]\n\n[dependencies]\nserde = "1" # not redis\nmy-crate = { path = "../redis" }\n';
+  check(manifestSignals(R, 'Cargo.toml', cargoProse).length === 0, 'Cargo.toml [package] prose, comments, and dependency paths produce no signal');
+  const cargoDeps = '[dependencies]\nredis = "0.25"\n\n[dev-dependencies]\ntonic = "0.12"\n\n[dependencies.tokio-postgres]\nversion = "0.7"\n';
+  const cargoSkills = new Set(manifestSignals(R, 'Cargo.toml', cargoDeps).map((x) => x.skill));
+  check(['Redis', 'gRPC', 'PostgreSQL'].every((k) => cargoSkills.has(k)), `Cargo.toml dependency tables still signal (got ${[...cargoSkills].join(',')})`);
+
+  check(manifestSignals(R, 'Gemfile', 'gem "sinatra" # moved off rails\ngem "puma", git: "https://github.com/rails/puma"\n').length === 0, 'Gemfile inline comments and git URLs produce no signal');
+  check(manifestSignals(R, 'Gemfile', 'gem "redis", "~> 5.0"\n').map((x) => x.skill).join() === 'Redis', 'Gemfile real gem declaration still signals');
 }
 {
   const dockerfile = 'FROM --platform=linux/amd64 node:20-alpine AS build\nRUN npm ci\nFROM nginx:1.25\n';
