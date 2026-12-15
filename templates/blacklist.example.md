@@ -1,6 +1,6 @@
 # Company Blacklist
 
-Your own do-not-apply list (user layer, opt-in). Copy this file to `data/blacklist.md` and edit it — the system never creates or populates it for you, and no update ever touches it.
+Your own do-not-apply list (user layer, opt-in). Copy this file to `data/blacklist.md` (or `data/blocklist.md`, which is read first when both exist) and edit it — the system never creates or populates it for you, and no update ever touches it.
 
 When `data/blacklist.md` exists:
 
