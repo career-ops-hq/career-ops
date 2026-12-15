@@ -53,10 +53,13 @@ function trackerRoot(t) {
 
 function run(root, args) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root };
-  // A developer shell can point these at a real tracker; sync would then
-  // rewrite that index with these synthetic rows.
+  // A developer shell can point these at a real tracker, profile or follow-up
+  // log; sync would then rewrite that index with these synthetic rows, or read
+  // the developer's own data into it.
   delete env.CAREER_OPS_TRACKER;
   delete env.CAREER_OPS_TRACKER_DB;
+  delete env.CAREER_OPS_PROFILE;
+  delete env.CAREER_OPS_FOLLOWUPS;
   return spawnSync(process.execPath, [join(ROOT, 'tracker.mjs'), ...args], {
     env,
     encoding: 'utf8',
