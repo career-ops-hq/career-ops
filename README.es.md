@@ -34,7 +34,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Busca con todos nosotros.</strong> El Map se construye a partir de <a href="employers/">un registro</a> al que cualquiera puede añadir&nbsp;empresas.<br>
+<strong>Busca con todos nosotros.</strong> El Map se construye a partir de <a href="employers/">un registro</a> al que cualquiera puede añadir empresas: <a href="https://career-ops.org/map">desde la web</a> o <a href="employers/README.md">con una pull request</a>. Cada una se revisa antes de&nbsp;entrar.<br>
 <strong>Menos tokens.</strong> Las ofertas del Map te llegan por el script de escaneo, no porque tu agente busque en la&nbsp;web.<br>
 <strong>Tu CV nunca se envía al&nbsp;Map.</strong>
 </p>
@@ -194,7 +194,7 @@ El mapa compartido de quién contrata, hecho por quienes buscan. Millones de ofe
 - **Busca con todos nosotros.** La primera vez que escaneas, career-ops te pregunta si quieres buscar también en el Map. Solo se envían tus filtros de búsqueda, nunca tu CV. Con el Map, tu escaneo mira más allá de las empresas de tu lista. Más en [Qué sale de tu ordenador](#qué-sale-de-tu-ordenador).
 - **Menos tokens.** Las ofertas del Map te llegan por el script de escaneo, no porque tu agente busque en la web.
 - **Elige empresas para tu propia lista.** `node employers-pick.mjs --name telefonica` enseña los portales de empleo que coinciden en el registro que viene con career-ops. Añade `--write` para ponerlos en tu `portals.yml`. No usa la red ni IA.
-- **Hecho a partir de un registro abierto.** El Map se construye a partir de [un registro](employers/) al que cualquiera puede añadir empresas, [con una pull request](employers/README.md).
+- **Hecho a partir de un registro abierto.** El Map se construye a partir de [un registro](employers/) al que cualquiera puede añadir empresas: [desde la web](https://career-ops.org/map) o [con una pull request](employers/README.md). Cada una se revisa antes de entrar.
 
 Míralo en [career-ops.org/map](https://career-ops.org/map).
 

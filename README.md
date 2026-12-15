@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Search with all of us.</strong> The Map is built from <a href="employers/">a registry</a> anyone can add companies&nbsp;to.<br>
+<strong>Search with all of us.</strong> The Map is built from <a href="employers/">a registry</a> anyone can add companies to: <a href="https://career-ops.org/map">from the web</a> or <a href="employers/README.md">by pull request</a>. Each one is reviewed before it goes&nbsp;in.<br>
 <strong>Fewer tokens.</strong> The Map's jobs reach you through the scan script, not through your agent searching the&nbsp;web.<br>
 <strong>Your CV is never sent to the&nbsp;Map.</strong>
 </p>
@@ -192,7 +192,7 @@ The shared map of who's hiring, built by the people looking. Millions of job pos
 - **Search with all of us.** The first time you scan, career-ops asks: "Search the career-ops Map too? Only your search filters are sent, never your CV." With the Map, your scan looks beyond the companies on your list. See [What leaves your computer](#what-leaves-your-computer).
 - **Fewer tokens.** The Map's jobs reach you through the scan script, not through your agent searching the web.
 - **Pick companies for your own list.** `node employers-pick.mjs --name telefonica` shows the matching job boards in the registry that comes with career-ops. Add `--write` to put them in your `portals.yml`. It uses no network and no AI.
-- **Built from an open registry.** The Map is built from [a registry](employers/) anyone can add companies to, [by pull request](employers/README.md).
+- **Built from an open registry.** The Map is built from [a registry](employers/) anyone can add companies to: [from the web](https://career-ops.org/map) or [by pull request](employers/README.md). Each one is reviewed before it goes in.
 
 See it at [career-ops.org/map](https://career-ops.org/map).
 
