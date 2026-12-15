@@ -438,3 +438,19 @@ test('index_per_company: a copy of a held offer, or the same posting again, join
   assert.equal(rows[0].url, MORE_URL);
   assert.match(rows[0].location, /Bern.*; Berlin/);
 });
+
+test('index_per_company: a held offer that reached the pipeline (this scan or before) leaves the held file', () => {
+  const MORE_URL = 'https://jobs.example.com/bigco/new-2';
+  const OLD_URL = 'https://jobs.example.com/othco/still-held';
+  const row = (company, title, url) => JSON.stringify({ company, title, url, location: 'Remote', held_on: '2026-12-01' });
+  const { result, held } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [card('jc_000000000000000000000006', 'ML Engineer', 'BigCo', MORE_URL, ['Bern|Bern|BE|Schweiz|CHE'])],
+    files: { 'data/career-ops-map-held.jsonl': [row('BigCo', 'Frontend Engineer', NEW_URL), row('BigCo', 'Backend Engineer', PIPELINE_URL.replace('bigco', 'BigCo')), row('OthCo', 'Data Engineer', OLD_URL)].join('\n') + '\n' },
+    args: ['--json'],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  const urls = held.trim().split('\n').map((l) => JSON.parse(l).url).sort();
+  assert.deepEqual(urls, [MORE_URL, OLD_URL].sort(), 'added now (NEW_URL) and already in the pipeline (PIPELINE_URL, other case) are gone; the rest stays');
+});

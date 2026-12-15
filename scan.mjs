@@ -6770,10 +6770,21 @@ async function main() {
   }
   // The Map's offers past index_per_company: kept for --index-held-add, never
   // dropped (the Map only sends what is new since the last read).
+  // An offer held by an earlier scan can come back in a later one (a search
+  // goes on from its cursor) and, with room under the limit this time, go to
+  // the pipeline: it then leaves the held file, so it is not listed twice.
+  // Held offers never enter scan-history, so one found there (or added by this
+  // scan) is already in the pipeline or was handled another way.
   const indexHeldJobs = indexCap.heldJobs();
-  if (!dryRun && indexHeldJobs.length > 0) {
-    const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
-    saveIndexHeld(DATA_ROOT, mergeIndexHeld(loadIndexHeld(DATA_ROOT), rows, date));
+  if (!dryRun) {
+    const stored = loadIndexHeld(DATA_ROOT);
+    if (indexHeldJobs.length > 0 || stored.length > 0) {
+      const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
+      const known = (url) => added.has(seenJobKey(url)) || seenUrls.has(seenJobKey(url));
+      const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
+      const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
+      if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
+    }
   }
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
