@@ -21,6 +21,21 @@ test('a posting link counts as its board, and a board in the registry is not new
   assert.deepEqual(shareList(gap), ['https://jobs.lever.co/newco']);
 });
 
+test('a Greenhouse or Personio board the registry has on the other host is not new (stabilityai, 2026-12-15)', () => {
+  // The US API serves EU-hosted Greenhouse boards, and their postings link to job-boards.eu:
+  // the registry row and a posting link name one board on two hosts.
+  const k = new Set(['https://job-boards.greenhouse.io/stabilityai', 'https://job-boards.eu.greenhouse.io/bitpanda', 'https://acme.jobs.personio.de']);
+  const gap = run([
+    'https://job-boards.eu.greenhouse.io/stabilityai/jobs/5046773101',
+    'https://job-boards.greenhouse.io/bitpanda',
+    'https://acme.jobs.personio.com/job/1',
+    'https://jobs.eu.lever.co/frontier',
+  ], { known: k });
+  assert.equal(gap.inRegistry.size, 3);
+  // Lever's EU and US hosts are two boards: an EU board is not on the US API.
+  assert.deepEqual(shareList(gap), ['https://jobs.eu.lever.co/frontier']);
+});
+
 test('the same board through several links and files is one new board with every source', () => {
   const gap = findGap([
     { source: 'pipeline.md', url: 'https://jobs.ashbyhq.com/acmeco/1' },

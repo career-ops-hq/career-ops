@@ -221,7 +221,26 @@ export function collectInstanceUrls({ root, portalsPath, includeApplied = false 
 }
 
 /**
+ * The same board's address on the system's other host, for systems that publish one board
+ * under two hosts. Greenhouse serves every board, EU-hosted ones included, from one API
+ * (boards-api.greenhouse.io), and an EU-hosted board's postings link to job-boards.eu.greenhouse.io:
+ * a posting link and the registry row can name the same board on different hosts (stabilityai,
+ * bitpanda, imc… checked 2026-12-15). A Personio board answers on .jobs.personio.de and .com with
+ * the same postings. Lever is not aliased: an EU Lever board is not on the US API, so the two
+ * hosts are two boards.
+ * @param {{ats: string, board: string, region?: string}} coords
+ * @returns {string[]} identities (lowercase careers_url) of the other host's address
+ */
+export function otherHostIdentities(coords) {
+  const id = coords.board.toLowerCase();
+  if (coords.ats === 'greenhouse') return [coords.region === 'eu' ? `https://job-boards.greenhouse.io/${id}` : `https://job-boards.eu.greenhouse.io/${id}`];
+  if (coords.ats === 'personio') return [coords.region === 'com' ? `https://${id}.jobs.personio.de` : `https://${id}.jobs.personio.com`];
+  return [];
+}
+
+/**
  * Sort URLs into boards already in the registry, new boards, and boards set aside.
+ * A board the registry has on the system's other host (otherHostIdentities) counts as in the registry.
  * @param {Array<{source: string, url: string}>} urls
  * @param {{known: Set<string>, templateBoards?: Set<string>, aggregatorDomains?: Set<string>}} ctx
  */
@@ -243,6 +262,8 @@ export function findGap(urls, { known, templateBoards = new Set(), aggregatorDom
     const id = boardIdentity(p);
     s.boards.add(id);
     if (known.has(id)) { inRegistry.add(id); continue; }
+    const alias = otherHostIdentities(coords).find((other) => known.has(other));
+    if (alias) { inRegistry.add(alias); s.boards.delete(id); s.boards.add(alias); continue; }
     if (setAside.has(id)) continue;
     let why = templateBoards.has(id) ? 'example from templates/portals.example.yml' : notPublicReason(coords);
     if (!why) {
