@@ -344,7 +344,7 @@ export function foldCompetencies(payload) {
 // naming a role. Trailing-only and stripped of bare `co`/`company`/`group` so
 // ordinary titles like `Co-Founder`, `Platform Group`, `Company Secretary` and
 // `(SA)` do not cry wolf.
-const CORPORATE_SUFFIX_RE = /(?<=\S\s+)(?:inc|llc|l\.l\.c|ltd|limited|gmbh|mbh|ag|s\.?a\.?s|sarl|s\.?a|s\.?l|b\.?v|n\.?v|plc|corp|corporation|&\s*co|pty|oy|ab|a\/s|aps|kk|k\.k|holdings)\.?(?=\s*(?:[,)]|$))/i;
+const CORPORATE_SUFFIX_RE = /\S\s+(?:inc|llc|l\.l\.c|ltd|limited|gmbh|mbh|ag|s\.?a\.?s|sarl|s\.?a|s\.?l|b\.?v|n\.?v|plc|corp|corporation|&\s*co|pty|oy|ab|a\/s|aps|kk|k\.k|holdings)\.?(?=\s*(?:[,)(]|$))/i;
 
 // Prepositions that attach an employer to a title. `at` and `@` only: " for "
 // reads just as naturally as a team or product ("Engineer for Payments"), and a
@@ -682,6 +682,7 @@ function runSelfTest() {
   for (const role of [
     'Senior Engineer, Acme Inc.',
     'Senior Engineer, Acme  Inc.',
+    'Senior Engineer, Acme Inc. (Remote)',
     'Consultant at Globex GmbH',
     'Developer, Initech Ltd',
     'Partner, Smith & Co.',
