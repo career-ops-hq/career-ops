@@ -297,9 +297,9 @@ test('server down: a 5xx with no Retry-After ends the read at once, for the call
   assert.deepEqual(sleeps, []);
   const malformed = stubCtx(() => ({ hello: 'world' }));
   await assert.rejects(provider.fetch(entry(), malformed.ctx), /unexpected response/);
-  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan used your own list only.');
-  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan used your own list only.');
-  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan used your own list only.');
+  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan searched only the companies you track.');
+  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan searched only the companies you track.');
+  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan searched only the companies you track.');
   // "not reachable" only when no reply came back.
   assert.equal(indexFailureKind(Object.assign(new Error('x'), { status: 429 })), 'answered');
   assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: The catalog is not available right now.'), { indexRefused: true })), 'answered');
@@ -446,7 +446,7 @@ test('decideIndexUse: the config wins over the stored answer; ask asks only with
 test('the three lines are word for word and use the same name as the question', () => {
   assert.equal(INDEX_ON_LINE, 'career-ops Map on. To turn it off, run `node scan.mjs --index-consent no` or set `index: off` in portals.yml.');
   assert.equal(INDEX_OFF_LINE, 'career-ops Map off. To turn it on later, tell your agent "use the career-ops Map" or run `node scan.mjs --index-consent yes`.');
-  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan used your own list only. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan searched only the companies you track. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
   assert.equal(indexAnswerLine('yes'), INDEX_ON_LINE);
   assert.equal(indexAnswerLine('no'), INDEX_OFF_LINE);
   for (const line of [INDEX_CONSENT_QUESTION, INDEX_ON_LINE, INDEX_OFF_LINE, INDEX_UNASKED_LINE]) {
@@ -677,7 +677,7 @@ test('doctor: on checks /status with a short timeout, OK or a warning', async ()
   assert.ok(calls[0].opts.timeoutMs <= 5000);
   const down = await checkIndexServer({ setting: 'on', fetchJson: async () => { throw httpError(502); } });
   assert.equal(down.warn, true);
-  assert.equal(down.label, 'career-ops index: on, server not reachable (HTTP 502); scans use your own list only');
+  assert.equal(down.label, 'career-ops index: on, server not reachable (HTTP 502); scans search only the companies you track');
   const yes = await checkIndexServer({ setting: 'ask', stored: 'yes', fetchJson: async () => ({ catalog: {} }) });
   assert.equal(yes.label, 'career-ops index: on, server OK');
 });
@@ -853,9 +853,9 @@ test('the value line counts the Map offers and the companies your portals do not
   assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking.");
   // With a filter that names where the user can work, offers with no place are counted apart.
   const mixed = [{ company: 'Gamma', location: 'Berlin' }, { company: 'Gamma', location: '' }, { company: 'Delta' }];
-  assert.equal(indexValueLine(mixed, ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 3 of these new offers, from 2 companies you weren't tracking. 1 matches where you can work; 2 don't list a location.");
+  assert.equal(indexValueLine(mixed, ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 3 of these new offers, from 2 companies you weren't tracking. 1 matches where you can work; the Map has no location for 2 more.");
   assert.equal(indexValueLine(mixed, ['Acme'], norm), "The career-ops Map found 3 of these new offers, from 2 companies you weren't tracking.", 'no filter, no split');
-  assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking. None of them list a location.");
+  assert.equal(indexValueLine([{ company: 'Gamma' }], ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking. The Map has no location for any of them.");
   assert.equal(indexValueLine([{ company: 'Gamma', location: 'Bern' }], ['Acme'], norm, { placeFilter: true }), "The career-ops Map found 1 of these new offers, from 1 company you weren't tracking.", 'all placed, no split');
   assert.equal(locationFilterNamesPlaces({ allow: ['Berlin'] }), true);
   assert.equal(locationFilterNamesPlaces({ always_allow: ['Germany'], allow: [] }), true);

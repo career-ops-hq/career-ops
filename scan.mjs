@@ -6973,7 +6973,7 @@ async function main() {
   } else if (indexOutcome?.state === 'partial') {
     console.log(`⚠️  career-ops Map: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
   } else if (indexOutcome) {
-    console.log(`career-ops Map:        ${indexOutcome.found} read (your own list wins on duplicates)`);
+    console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
   // Searches with more than one scan reads: none of it is skipped.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;

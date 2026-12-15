@@ -326,7 +326,7 @@ test('index: on with the server down: the scan runs on the portals, one line, ex
   assert.equal(result.status, 0, describeSpawn(result));
   assert.equal(indexRequests.length, 1, 'a 5xx with no Retry-After is not retried');
   const lines = result.stdout.split('\n').filter((l) => l.includes('career-ops Map: not'));
-  assert.deepEqual(lines, ['⚠️  career-ops Map: not available right now (HTTP 503); this scan used your own list only.'], 'the server answered: not "not reachable"');
+  assert.deepEqual(lines, ['⚠️  career-ops Map: not available right now (HTTP 503); this scan searched only the companies you track.'], 'the server answered: not "not reachable"');
   assert.match(result.stdout, /New offers added:\s+1/);
   assert.doesNotMatch(result.stdout, /Errors \(/);
   assert.equal(receipt, null);
@@ -530,7 +530,7 @@ test('with a place filter, Map offers that say where they are go first, keep the
   assert.deepEqual(held.trim().split('\n').map((l) => JSON.parse(l).url), [LOC_NONE]);
   const lines = pipeline.split('\n').map((l) => l.split(' | ')[0]);
   assert.ok(lines.indexOf(`- [ ] ${LOC_BERN}`) < lines.indexOf(`- [ ] ${NOPLACE}`), pipeline);
-  assert.match(result.stderr, /The career-ops Map found \d+ of these new offers, from .*\. \d+ match(es)? where you can work; 1 doesn't list a location\./);
+  assert.match(result.stderr, /The career-ops Map found \d+ of these new offers, from .*\. \d+ match(es)? where you can work; the Map has no location for 1 more\./);
 });
 
 test('--verify: a kept Map offer found dead hands over to its live copy in another country', () => {
