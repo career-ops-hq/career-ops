@@ -30,7 +30,7 @@ function scratch(t) {
   return dir;
 }
 
-for (const script of ['find.mjs', 'jd-similarity.mjs']) {
+for (const script of ['find.mjs', 'jd-similarity.mjs', 'application-answers.mjs']) {
   test(`${script}: --help next to an unknown flag names the flag instead of printing help`, () => {
     const r = run(script, ['--help', '--bogus']);
     assert.ok(exitedNonZero(r), describeSpawn(r));
@@ -44,3 +44,20 @@ for (const script of ['find.mjs', 'jd-similarity.mjs']) {
     assert.match(r.stdout, /Usage/, describeSpawn(r));
   });
 }
+
+test('application-answers.mjs: --report=<file> reads the report, as --report <file> does', (t) => {
+  const dir = scratch(t);
+  const report = join(dir, 'report.md');
+  writeFileSync(report, '# Report\n\nNo answers yet.\n');
+  for (const args of [['--report', report, '--read'], [`--report=${report}`, '--read']]) {
+    const r = run('application-answers.mjs', args, dir);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(r.stdout.trim(), 'null', describeSpawn(r));
+  }
+});
+
+test('application-answers.mjs: a value flag with no value is refused before --help', () => {
+  const r = run('application-answers.mjs', ['--report', '--help']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stderr, /--report requires a value/, describeSpawn(r));
+});
