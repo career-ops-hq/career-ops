@@ -312,6 +312,14 @@ function stripBlockComments(file, text) {
 const stripInlineHash = (line) => line.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|#.*$/g, (m, quoted) => quoted ?? '');
 
 const TOML_QUOTED_RE = /"((?:\\.|[^"\\])*)"|'([^']*)'/g;
+const CARGO_PKG_TOKEN_RE = /"(?:\\.|[^"\\])*"|'[^']*'|(?:^|[{,\s])package\s*=\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)')/g;
+
+function cargoPackageOverride(s) {
+  for (const m of s.matchAll(CARGO_PKG_TOKEN_RE)) {
+    if (m[1] !== undefined || m[2] !== undefined) return m[1] ?? m[2];
+  }
+  return null;
+}
 
 function countBrackets(line) {
   const unquoted = line.replace(TOML_QUOTED_RE, '');
@@ -323,21 +331,30 @@ function countBrackets(line) {
   return delta;
 }
 
-// Strip TOML multiline strings (""" / ''') and # comments across lines so
-// brackets or fake headers inside descriptions cannot skew depth tracking.
+// Normalize TOML multiline strings (""" / ''') into double-quoted strings and
+// strip # comments across lines so values survive while brackets/headers inside
+// multiline descriptions cannot skew depth tracking.
 function scanTomlLine(raw, state) {
-  let out = '';
   let i = 0;
   while (i < raw.length) {
     if (state.multi) {
       const q = state.multi[0];
-      if (q === '"' && raw[i] === '\\') { i += 2; continue; }
+      if (q === '"' && raw[i] === '\\') {
+        if (i + 1 < raw.length) { state.line += raw.slice(i, i + 2); i += 2; }
+        else i++;
+        continue;
+      }
       if (raw.startsWith(state.multi, i)) {
         i += 3;
-        for (let extra = 0; extra < 2 && raw[i] === q; extra++) i++;
+        for (let extra = 0; extra < 2 && raw[i] === q; extra++) {
+          state.line += q === '"' ? '\\"' : "'";
+          i++;
+        }
+        state.line += '"';
         state.multi = null;
       } else {
-        i++;
+        const c = raw[i++];
+        state.line += c === '"' ? '\\"' : (q === "'" && c === '\\' ? '\\\\' : c);
       }
       continue;
     }
@@ -345,7 +362,7 @@ function scanTomlLine(raw, state) {
     if (ch === '#') break;
     if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) {
       state.multi = raw.slice(i, i + 3);
-      out += '""';
+      state.line += '"';
       i += 3;
       continue;
     }
@@ -356,13 +373,19 @@ function scanTomlLine(raw, state) {
         i++;
       }
       if (i < raw.length) i++;
-      out += raw.slice(start, i);
+      state.line += raw.slice(start, i);
       continue;
     }
-    out += ch;
+    state.line += ch;
     i++;
   }
-  return out.trim();
+  if (state.multi) {
+    state.line += ' ';
+    return '';
+  }
+  const done = state.line.trim();
+  state.line = '';
+  return done;
 }
 
 // Extract only dependency names from TOML dependency tables/arrays.
@@ -373,9 +396,8 @@ function tomlDepNames(lines, file) {
     : 'tool\\.poetry\\.(?:dev-dependencies|dependencies|group\\.[^.]+\\.dependencies)';
   const depKvRe = new RegExp(`^${depPattern}$`);
   const subTableRe = new RegExp(`^${depPattern}\\.([^.]+)$`);
-  const cargoPkgRe = /(?:^|[{,\s])package\s*=\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)')/;
   const out = [];
-  const scanState = { multi: null };
+  const scanState = { multi: null, line: '' };
   let section = '';
   let depth = 0;
   let inArray = false;
@@ -422,13 +444,13 @@ function tomlDepNames(lines, file) {
       continue;
     }
     if (isCargo && (subTableRe.test(section) || (depKvRe.test(section) && depth > 0))) {
-      const pkg = line.match(cargoPkgRe);
-      if (pkg) { out.push(pkg[1] ?? pkg[2]); pendingAlias = null; }
+      const pkg = cargoPackageOverride(line);
+      if (pkg) { out.push(pkg); pendingAlias = null; }
     }
     if (kv && depKvRe.test(section)) {
       const key = kv[1] || kv[2] || kv[3];
-      const pkg = isCargo ? kv[4].match(cargoPkgRe) : null;
-      if (pkg) out.push(pkg[1] ?? pkg[2]);
+      const pkg = isCargo ? cargoPackageOverride(kv[4]) : null;
+      if (pkg) out.push(pkg);
       else if (isCargo && countBrackets(line) > 0) pendingAlias = key;
       else out.push(key);
     }

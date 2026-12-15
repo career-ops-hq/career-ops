@@ -132,11 +132,11 @@ check(fileRole('docker-compose.prod.yml') === 'config' && fileRole('Dockerfile.d
     '# closing on a hash-prefixed line """',
     'dependencies = [',
     '  "httpx; sys_platform == \'linux\'",',
-    '  "redis>=5", # cache',
+    '  \'\'\'redis>=5\'\'\', # cache',
     '  "psycopg2-binary>=2.9",',
     ']',
     '[project.optional-dependencies]',
-    'dev = ["flask>=3"]',
+    'dev = ["""flask>=3"""]',
     '[tool.poetry.dependencies]',
     'python = "^3.11"',
     'django = "^5.0"',
@@ -146,8 +146,21 @@ check(fileRole('docker-compose.prod.yml') === 'config' && fileRole('Dockerfile.d
   const pyDepSkills = new Set(manifestSignals(R, 'pyproject.toml', pyDeps).map((x) => x.skill));
   check(['Redis', 'PostgreSQL', 'Flask', 'Django', 'FastAPI'].every((k) => pyDepSkills.has(k)), `pyproject.toml real dependency tables/arrays still signal (got ${[...pyDepSkills].join(',')})`);
 
-  const cargoProse = '[package]\nname = "kv"\ndescription = "A toy redis clone"\nkeywords = ["postgres"]\n\n[dependencies]\nserde = "1" # not redis\nmy-crate = { path = "../redis" }\n';
-  check(manifestSignals(R, 'Cargo.toml', cargoProse).length === 0, 'Cargo.toml [package] prose, comments, and dependency paths produce no signal');
+  const cargoProse = [
+    '[package]',
+    'name = "kv"',
+    'description = "A toy redis clone"',
+    'keywords = ["postgres"]',
+    '',
+    '[dependencies]',
+    'serde = "1" # not redis',
+    'my-crate = { path = "../redis" }',
+    'fake-pkg = { path = "vendor package = \'redis\'" }',
+    '',
+    '[dependencies.other-crate]',
+    'path = "vendor package = \'postgres\'"',
+  ].join('\n');
+  check(manifestSignals(R, 'Cargo.toml', cargoProse).length === 0, 'Cargo.toml [package] prose, comments, and dependency paths (even with embedded package =) produce no signal');
   const cargoDeps = [
     '[package]',
     'name = "kv"',
@@ -156,7 +169,7 @@ check(fileRole('docker-compose.prod.yml') === 'config' && fileRole('Dockerfile.d
     '\'\'\'',
     '',
     '[dependencies]',
-    'cache = { package = "redis", version = "0.25" }',
+    'cache = { package = \'\'\'redis\'\'\', version = "0.25" }',
     'postgres = { package = "redis", version = "0.25" }',
     'my-pg = {',
     '  package = "tokio-postgres",',
