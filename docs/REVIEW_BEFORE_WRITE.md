@@ -32,7 +32,8 @@ Add this to `.claude/settings.json` (merge it if you already have hooks):
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/review-before-write.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }
@@ -40,6 +41,8 @@ Add this to `.claude/settings.json` (merge it if you already have hooks):
   }
 }
 ```
+
+`"onFailure": "block"` (Claude Code v2.1.295 or later) makes a hook that times out, crashes or cannot start block the edit instead of letting it through.
 
 Save this as `.claude/hooks/review-before-write.sh` and run `chmod +x` on it. It needs `jq`.
 
@@ -114,11 +117,14 @@ result="$(jq -sr --arg rel "$rel" --arg root "${root%/}" '
   def text: .message.content
     | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end;
   # Lines inside ```diff blocks only; an empty line separates two blocks.
-  def fenced: reduce splits("\n") as $line ({in: false, out: []};
+  # split (a plain string split) and foreach keep the scan linear; the regex
+  # splits takes seconds on a diff of a few thousand lines.
+  def fenced: [foreach split("\n")[] as $line ({in: false};
     if .in then
-      (if ($line | startswith("```")) then .in = false | .out += [""] else .out += [$line] end)
-    elif ($line | test("^```diff\\s*$")) then .in = true
-    else . end) | .out;
+      (if ($line | startswith("```")) then {in: false, out: ""} else {in: true, out: $line} end)
+    elif ($line | test("^```diff\\s*$")) then {in: true}
+    else {in: false} end;
+    select(has("out")) | .out)];
   # File headers come in pairs: a "--- " line directly followed by "+++ ".
   # A removed line that starts with "--" inside a hunk is not a header.
   def targets: fenced as $l
