@@ -102,6 +102,7 @@ import {
   nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine,
+  createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -5887,6 +5888,10 @@ async function main() {
   // 4. Load dedup sets — one read per source file for the whole run (#2382).
   const historyPolicy = scanHistoryPolicy(config);
   const canonicalizeCompany = buildCompanyCanonicalizer(config.company_aliases);
+  // The Map's share of one scan: copies joined, at most N new offers per employer.
+  const indexPerCompany = resolveIndexPerCompany(config);
+  if (indexPerCompany.warning) console.error(`⚠️  ${indexPerCompany.warning}`);
+  const indexCap = createIndexCompanyCap(indexPerCompany.limit, canonicalizeCompany);
   const dedupIncludeLocation = resolveDedupIncludeLocation(config);
   const dedupIncludeLanguage = resolveDedupIncludeLanguage(config);
   const preferredLanguages = resolvePreferredLanguages(config);
@@ -6402,6 +6407,23 @@ async function main() {
           });
           continue;
         }
+        // The career-ops Map only: a copy of a role already kept from it this
+        // scan (the same title at the same employer, posted once per country)
+        // joins that offer's locations; past the per-company limit an offer is
+        // held back and counted for the summary, never marked seen.
+        let indexVerdict = null;
+        if (company._index) {
+          indexVerdict = indexCap.check(job);
+          if (indexVerdict.kind === 'copy') {
+            totalDupes++;
+            st.other++;
+            continue;
+          }
+          if (indexVerdict.kind === 'held') {
+            st.other++;
+            continue;
+          }
+        }
         // Mark as seen to avoid intra-scan dupes. The index is maintained in the
         // same breath as the set it indexes, so a role first surfaced with a
         // city THIS run also suppresses a locationless twin later in the run —
@@ -6438,6 +6460,7 @@ async function main() {
             .filter(Boolean).join('; ');
         }
         newOffers.push(offerForVerification);
+        if (indexVerdict?.kind === 'new') indexCap.keep(indexVerdict, offerForVerification);
         offerStat.set(offerForVerification, st);
         urlStat.set(offerForVerification.url, st);
         st.passed++;
@@ -7128,6 +7151,10 @@ async function main() {
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}`);
     }
+  }
+  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit);
+  if (heldLines.length > 0) console.log(['', ...heldLines].join('\n'));
+  if (verifiedOffers.length > 0) {
     if (dryRun) {
       console.log('\n(dry run — run without --dry-run to save results)');
     } else if (pipelined > 0) {
@@ -7195,7 +7222,7 @@ async function main() {
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.
       ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
-      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}) } } : {}),
+      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }

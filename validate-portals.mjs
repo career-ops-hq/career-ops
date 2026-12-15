@@ -250,6 +250,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'host_pacing',
   'rate_limit_retry',
   'index',
+  'index_per_company',
 ];
 
 export function portalTopLevelTypos(config) {

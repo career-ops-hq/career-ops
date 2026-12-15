@@ -23,8 +23,9 @@ import {
   indexSearchKey, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine,
+  INDEX_PER_COMPANY_DEFAULT, createIndexCompanyCap, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
 } from '../../lib/career-ops-index.mjs';
-import { isOfferSeen, markOfferSeen } from '../../scan.mjs';
+import { buildCompanyCanonicalizer, isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
 const SINCE = '2026-11-24T00:00:00Z';
 const BUILT = '2026-12-01T00:51:18Z';
@@ -833,4 +834,45 @@ test('the recheck list survives the file, and no rows left means no file', () =>
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('resolveIndexPerCompany: a positive whole number, else the default with a warning', () => {
+  assert.deepEqual(resolveIndexPerCompany({}), { limit: INDEX_PER_COMPANY_DEFAULT, warning: null });
+  assert.deepEqual(resolveIndexPerCompany({ index_per_company: 12 }), { limit: 12, warning: null });
+  for (const bad of [0, -3, 2.5, 'ten', true]) {
+    const r = resolveIndexPerCompany({ index_per_company: bad });
+    assert.equal(r.limit, INDEX_PER_COMPANY_DEFAULT);
+    assert.match(r.warning, /index_per_company/);
+  }
+});
+
+test('createIndexCompanyCap joins copies of a role, keeps the first N per employer and counts the rest', () => {
+  const cap = createIndexCompanyCap(2, buildCompanyCanonicalizer({ EY: ['Ernst & Young'] }));
+  const admit = (company, title, location) => {
+    const job = { company, title, location };
+    const v = cap.check(job);
+    if (v.kind === 'new') cap.keep(v, job);
+    return [v.kind, job];
+  };
+  const [, first] = admit('EY', 'AI Engineer', 'Madrid, Spain');
+  assert.equal(admit('Ernst & Young', 'ai  engineer', 'Lisbon, Portugal')[0], 'copy', 'same role at the same employer, by alias and spacing');
+  assert.equal(first.location, 'Madrid, Spain; Lisbon, Portugal');
+  assert.equal(admit('EY', 'AI Engineer', 'Madrid, Spain')[0], 'copy');
+  assert.equal(first.location, 'Madrid, Spain; Lisbon, Portugal', 'no repeated place');
+  assert.equal(admit('EY', 'Data Scientist', '')[0], 'new');
+  assert.equal(admit('EY', 'MLOps Engineer', '')[0], 'held', 'third distinct role past a limit of 2');
+  assert.equal(admit('EY', 'Agent Engineer', '')[0], 'held');
+  assert.equal(admit('Docker', 'AI Engineer', '')[0], 'new', 'the limit is per employer');
+  assert.equal(admit('', 'AI Engineer', '')[0], 'new', 'no employer, no cap');
+  assert.equal(admit('', 'AI Engineer', '')[0], 'new');
+  assert.deepEqual(cap.held(), [{ company: 'EY', offers: 2 }]);
+});
+
+test('joinIndexLocations and formatIndexHeld', () => {
+  assert.equal(joinIndexLocations('', 'Berlin'), 'Berlin');
+  assert.equal(joinIndexLocations('Berlin; Paris', 'paris; Rome'), 'Berlin; Paris; Rome');
+  assert.deepEqual(formatIndexHeld([], 5), []);
+  const [head, how] = formatIndexHeld([{ company: 'EY', offers: 28 }, { company: 'HCLTech', offers: 19 }], 5);
+  assert.equal(head, 'career-ops Map: kept the best 5 new offers per company; 47 more held back: EY (28), HCLTech (19).');
+  assert.match(how, /index_per_company in portals\.yml/);
 });

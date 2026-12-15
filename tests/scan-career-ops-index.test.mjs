@@ -209,7 +209,7 @@ test('index: on dedups against the portal, scan-history and pipeline, and the po
   assert.deepEqual(Object.keys(body.params.arguments).sort(), ['first_seen_since', 'limit', 'query']);
   assert.equal(body.params.arguments.query, 'Engineer*');
   assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
-  assert.deepEqual(receipt.index, { state: 'read', found: 4, sent: { searches: 1, filters: [] } });
+  assert.deepEqual(receipt.index, { state: 'read', found: 4, sent: { searches: 1, filters: [] }, held: [], per_company: 5 });
   assert.deepEqual(receipt.errors, []);
   // The per-source table: the portal posting is new under tracked companies,
   // the index brings one new and three already seen.
