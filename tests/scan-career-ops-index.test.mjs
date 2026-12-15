@@ -75,7 +75,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [] }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -104,6 +104,8 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const log = join(dir, 'requests.log');
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete env[name];
+  // CI is set on GitHub's runners; the scan treats it as unattended (no share suggestion).
+  delete env.CI;
   const indexBody = extraCards.length
     ? { ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results: [...INDEX.result.structuredContent.results, ...extraCards] } } }
     : INDEX;
@@ -121,6 +123,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
       FAKE_INDEX: JSON.stringify(indexBody),
       FAKE_LIVE: JSON.stringify(live),
       ...(down ? { FAKE_INDEX_DOWN: '1' } : {}),
+      ...extraEnv,
     },
   });
   const result = spawn(args);
@@ -136,11 +139,13 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const recheckPath = join(dir, 'data', '.career-ops-map-recheck.jsonl');
   let recheck = null;
   try { recheck = readFileSync(recheckPath, 'utf-8'); } catch { /* absent (or not a file) */ }
+  const sharePath = join(dir, 'data', 'share-companies.json');
+  const shareState = existsSync(sharePath) ? JSON.parse(readFileSync(sharePath, 'utf-8')) : null;
   rmSync(dir, { recursive: true, force: true });
   const indexRequests = requests.filter((r) => requestHost(r) === 'mcp.career-ops.org');
   let receipt = null;
   try { receipt = JSON.parse(result.stdout); } catch { /* not --json */ }
-  return { result, requests, indexRequests, savedState, receipt, later, pipeline, held, heldAfter, recheck };
+  return { result, requests, indexRequests, savedState, receipt, later, pipeline, held, heldAfter, recheck, shareState };
 }
 
 test('index absent: the default (ask) without a terminal sends and stores nothing, and says how to answer once', () => {
@@ -307,6 +312,25 @@ test('index: the receipt names the filters that went with the searches', () => {
   const boards = ['job_boards: []', 'workplace_filter:', '  allow: [remote]', '  include_unknown: false', 'location_filter:', '  allow: ["Spain"]'];
   const { result } = runScan({ index: 'on', boards, args: ['--dry-run'] });
   assert.match(result.stdout, /^Sent to the Map: 1 search by job title, each with the date to search from, plus your workplace and country filters\. Your CV is never sent to the Map\.$/m);
+});
+
+test('after a scan the Map added offers to, one line suggests sharing the boards the registry lacks, once', () => {
+  // A board no registry has: the suggestion counts it, offline, from the user's own files.
+  const boards = ['  - name: ZzShareCo', '    careers_url: https://jobs.lever.co/zz-share-test-co', 'job_boards: []'];
+  const SHARE = /^🤝 Share: you track \d+ compan(y|ies) the Map doesn't have yet\. How to share them: employers\/README\.md#share-a-company-you-know$/m;
+  const run = runScan({ index: 'on', boards, args: [], then: [[]] });
+  assert.equal(run.result.status, 0, describeSpawn(run.result));
+  assert.match(run.result.stdout, SHARE);
+  assert.ok(run.shareState.boards.includes('https://jobs.lever.co/zz-share-test-co'));
+  // The next scan does not repeat it.
+  assert.doesNotMatch(run.later[0].stdout, SHARE);
+  // Never in a dry run, a scheduled run, or with the Map off.
+  assert.doesNotMatch(runScan({ index: 'on', boards, args: ['--dry-run'] }).result.stdout, SHARE);
+  const scheduled = runScan({ index: 'on', boards, args: [], extraEnv: { CAREER_OPS_SCAN_TRIGGER: 'schedule' } });
+  assert.doesNotMatch(scheduled.result.stdout, SHARE);
+  assert.equal(scheduled.shareState, null);
+  assert.doesNotMatch(runScan({ index: 'on', boards, args: [], extraEnv: { CI: 'true' } }).result.stdout, SHARE);
+  assert.doesNotMatch(runScan({ index: 'off', boards, args: [] }).result.stdout, SHARE);
 });
 
 test('index: the Map down still prints what was sent, and no value line', () => {

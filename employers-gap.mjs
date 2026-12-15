@@ -28,7 +28,7 @@
  * of a board, and ids that are only a UUID. The rules are narrow on purpose:
  * real employers such as sandboxaq or testgorilla are in the registry.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -310,11 +310,58 @@ export function settle(gap, { checks, slugs }) {
   return gap;
 }
 
+/** How often the end of a scan may suggest sharing, at most. */
+export const SHARE_SUGGEST_DAYS = 30;
+
+/**
+ * The one line that suggests sharing at the end of a scan, or null. Offline only: it reads the
+ * user's files and the registry on disk, nothing leaves the computer. It comes back when the
+ * user's files hold boards the registry does not, at most every SHARE_SUGGEST_DAYS days, and
+ * only when some of those boards were not counted the last time it was shown. Showing it is
+ * recorded in data/share-companies.json; the agent records the user's answer there with --answer.
+ * @param {{root: string, portalsPath?: string, now?: Date, boardsDir?: string, templatePath?: string}} opts
+ * @returns {{count: number, line: string} | null}
+ */
+export function shareSuggestion({ root, portalsPath, now = new Date(), boardsDir = join(HERE, 'employers/boards'), templatePath = join(HERE, 'templates/portals.example.yml') }) {
+  const statePath = join(root, 'data/share-companies.json');
+  /** @type {{shown_at?: string, boards?: string[], answer?: string, answered_at?: string}} */
+  let state = {};
+  try { if (existsSync(statePath)) state = JSON.parse(readFileSync(statePath, 'utf8')) ?? {}; } catch { state = {}; }
+  const last = Date.parse(state.shown_at ?? '');
+  if (Number.isFinite(last) && now.getTime() - last < SHARE_SUGGEST_DAYS * 86_400_000) return null;
+  if (!existsSync(boardsDir)) return null;
+  const known = loadRegistryIdentities(boardsDir);
+  if (known.size === 0) return null;
+  const templateBoards = boardsIn(existsSync(templatePath) ? readFileSync(templatePath, 'utf8') : null);
+  const gap = settle(findGap(collectInstanceUrls({ root, portalsPath }), { known, templateBoards }), { slugs: loadRegistrySlugs(boardsDir) });
+  const ids = [...gap.fresh.keys()].sort();
+  const counted = new Set(state.boards ?? []);
+  if (ids.length === 0 || ids.every((id) => counted.has(id))) return null;
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({ ...state, shown_at: now.toISOString(), boards: [...new Set([...counted, ...ids])].sort() }, null, 2) + '\n');
+  const n = ids.length;
+  return { count: n, line: `🤝 Share: you track ${n} ${n === 1 ? 'company' : 'companies'} the Map doesn't have yet. How to share them: employers/README.md#share-a-company-you-know` };
+}
+
+/**
+ * Record the user's answer to the share question, so it is not asked again before its time.
+ * @param {string} root
+ * @param {'yes'|'no'} answer
+ * @param {Date} [now]
+ */
+export function recordShareAnswer(root, answer, now = new Date()) {
+  const statePath = join(root, 'data/share-companies.json');
+  let state = {};
+  try { if (existsSync(statePath)) state = JSON.parse(readFileSync(statePath, 'utf8')) ?? {}; } catch { state = {}; }
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({ ...state, answer, answered_at: now.toISOString() }, null, 2) + '\n');
+}
+
 /** The list that would be shared: board addresses only, sorted, no duplicates. */
 export const shareList = (/** @type {ReturnType<typeof findGap>} */ gap) => [...gap.fresh.values()].map((f) => f.careers_url).sort();
 
-const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--help', '-h'];
-const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>]
+const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--answer', '--help', '-h'];
+const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>] [--answer yes|no]
 
   --include-applied  count URLs of boards already applied to, not just open postings
   --extra <file>     also read board URLs from this file (one per line)
@@ -322,11 +369,12 @@ const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>
   --json             print the summary as JSON
   --list             print the new and set-aside board addresses
   --out <file>       write the share list to this file
+  --answer yes|no    record the answer to the share question at the end of a scan, and exit
   --help, -h         print this and exit`;
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const VALUE_FLAGS = ['--extra', '--out'];
+  const VALUE_FLAGS = ['--extra', '--out', '--answer'];
   const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
   const unknownFlags = [];
   for (let i = 0; i < args.length; i++) {
@@ -348,10 +396,17 @@ if (isMainModule(import.meta.url)) {
   }
   // BEFORE any work: validateFlags handles missing operand (`--extra`/`--out`)
   // and `--help`/`-h`.
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out'], requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out', '--answer'], requireOperand: true });
   const flag = (/** @type {string} */ k) => args.includes(k);
   const value = (/** @type {string} */ k) => flagValue(args, k) ?? undefined;
   const root = getCareerOpsRoot();
+  const answer = value('--answer');
+  if (answer !== undefined) {
+    if (answer !== 'yes' && answer !== 'no') { console.error(`Error: --answer takes yes or no, not «${answer}».\n${USAGE}`); process.exit(1); }
+    recordShareAnswer(root, answer);
+    console.log(`recorded: ${answer}`);
+    process.exit(0);
+  }
   const known = loadRegistryIdentities(join(HERE, 'employers/boards'));
   const templatePath = join(HERE, 'templates/portals.example.yml');
   const templateBoards = boardsIn(existsSync(templatePath) ? readFileSync(templatePath, 'utf8') : null);

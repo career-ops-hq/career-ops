@@ -7087,6 +7087,19 @@ async function main() {
   // Map added, and what it held back past the per-company limit.
   const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun });
   if (heldLines.length > 0) console.log(heldLines.join('\n'));
+  // After a scan the Map added offers to, suggest sharing the boards the user tracks that the
+  // Map does not have. Offline (the user's files and the registry on disk); never in a
+  // scheduled run, CI, --json or a dry run; at most every 30 days and only with new boards
+  // (employers-gap.mjs shareSuggestion). A failure here never touches the scan.
+  if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable' && !dryRun && !jsonMode
+    && process.env.CAREER_OPS_SCAN_TRIGGER !== 'schedule' && !process.env.CI
+    && verifiedOffers.some((offer) => statOf(offer) === indexStat)) {
+    try {
+      const { shareSuggestion } = await import('./employers-gap.mjs');
+      const share = shareSuggestion({ root: DATA_ROOT, portalsPath: process.env.CAREER_OPS_PORTALS });
+      if (share) console.log(share.line);
+    } catch { /* the suggestion is optional; the scan's result stands */ }
+  }
 
   // Trust validation summary (only when trust_filter is configured)
   if (config.trust_filter && config.trust_filter.enabled !== false && verifiedOffers.length > 0) {
