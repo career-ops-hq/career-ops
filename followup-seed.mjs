@@ -56,14 +56,18 @@
  *   CAREER_OPS_OWNERLESS_GRACE_MS          ownerless-lock floor (lib/dir-lock.mjs; shared, not per-script)
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, realpathSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
 import { join, dirname, basename, resolve, isAbsolute, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 // The lock protocol is lib/dir-lock.mjs, shared with every other core lock;
 // this module only picks the follow-ups lock directory, timing and error.
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
-import { makeCliFailWith, renameSyncWithRetry } from './tracker-utils.mjs';
+// The canonical atomic write: one durability contract (fsync before rename,
+// mode preserved) shared by every user-layer writer. A local mirror here
+// drifted — no flush, no mode — so the copy is gone and this imports the one
+// implementation (tests/followup-seed-atomic-write.test.mjs pins that).
+import { makeCliFailWith, writeFileAtomic } from './tracker-utils.mjs';
 import { tmpdir } from 'os';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -298,19 +302,6 @@ function acquireFollowupsLock(lockDir, followupsPath, options = {}) {
     owner: { followups: followupsPath },
     timeoutError: () => new SeedError('LOCK_TIMEOUT', `Timed out waiting for follow-ups lock at ${lockDir}`),
   });
-}
-
-// --- Atomic write (mirrors writeFileAtomic in tracker.mjs / merge-tracker.mjs) --
-
-function writeFileAtomic(filePath, content) {
-  const tmpPath = join(dirname(filePath), `.${basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
-  try {
-    writeFileSync(tmpPath, content);
-    renameSyncWithRetry(tmpPath, filePath);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
 }
 
 function eolOf(content) {
