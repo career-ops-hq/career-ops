@@ -167,3 +167,16 @@ test("a body that breaks off while it is read is a 400, not a thrown error", asy
   const res = await PUT(new Request("http://fixture.invalid/api/prep-progress", { method: "PUT", body, duplex: "half" }));
   assert.equal(res.status, 400);
 });
+
+// existsSync calls a symlink loop missing, but reading it fails with ELOOP:
+// the save must be refused, not written over the link.
+test("a saved file that exists but can't be read, such as a symlink loop, is refused and left alone", async t => {
+  const root = useRoot(t);
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  const file = path.join(root, "data", "prep-progress.json");
+  fs.symlinkSync("prep-progress.json", file);
+  const res = await put(fullLists(1));
+  assert.equal(res.status, 500);
+  assert.match((await res.json()).error, /could not be read/);
+  assert.equal(fs.readlinkSync(file), "prep-progress.json");
+});

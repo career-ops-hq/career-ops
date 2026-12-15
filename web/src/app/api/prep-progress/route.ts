@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { atomicWrite } from "@/lib/core/safe-write";
@@ -45,9 +44,11 @@ export async function GET() {
 // allowance from one save to the next.
 // A missing file weighs 0. A damaged one throws: PUT then answers like GET and
 // writes nothing, so a save can't replace progress the user may still recover.
+// readJsonFile decides what "missing" means (ENOENT only), so a path that
+// exists but can't be read, such as a symlink loop, still counts as damaged.
 const savedBytes = (p: string) => {
-  if (!fs.existsSync(p)) return 0;
-  return progressBytes(normalizeProgress(readJsonFile(p, { ticks: {}, tasks: {} })));
+  const saved = readJsonFile(p, null);
+  return saved === null ? 0 : progressBytes(normalizeProgress(saved));
 };
 
 // 8 for the usual limit, one decimal for a larger grandfathered one.
