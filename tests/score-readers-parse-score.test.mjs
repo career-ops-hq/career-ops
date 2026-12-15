@@ -54,10 +54,13 @@ test('analyze-patterns compares a decimal-comma, fullwidth or bold score as the 
   const lines = tracker(['４.５/5', '4,5/5', '**4.5/5**', '4.5/5', '4.5/5', '2.0/5'], 'Rejected').split('\n');
   const colmap = resolveColumns(lines);
   const entries = lines.map(line => parseTrackerRow(line, colmap)).filter(Boolean);
-  const { negative } = analyze(entries).scoreComparison;
+  // An empty status log keeps the developer's own data/status-log.tsv out.
+  const { negative } = analyze(entries, { statusLogContent: '' }).scoreComparison;
   assert.equal(negative.count, 6);
   assert.equal(negative.min, 2);
   assert.equal(negative.max, 4.5);
+  // Count, min and max hold even if one 4.5 reads as 4; the average does not.
+  assert.equal(negative.avg, 4.08);
 });
 
 test('upskill weights a gap by a decimal-comma or fullwidth tracker score', (t) => {
