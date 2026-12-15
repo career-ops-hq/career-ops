@@ -2,8 +2,6 @@
 
 <p align="center">El agente de IA open source para buscar empleo.</p>
 
-<p align="center"><a href="https://career-ops.org/map"><strong>career-ops Map</strong></a>: el mapa compartido de quién contrata, hecho por quienes&nbsp;buscan. <a href="#el-career-ops-map">Cómo usarlo&nbsp;↓</a></p>
-
 <p align="center">
   <a href="README.md">English</a> |
   <a href="README.es.md">Español</a> |
@@ -28,6 +26,21 @@
 </p>
 
 <p align="center"><a href="https://career-ops.org/es/docs?utm_source=readme&utm_content=es">Documentación completa en español: career-ops.org/es/docs</a></p>
+
+<details>
+<summary><strong>Novedad de la 2.0 · el career-ops Map.</strong> Tu escaneo puede buscar ahora en millones de ofertas de decenas de miles de empresas. <em>Míralo (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Busca con todos nosotros.</strong> El Map se construye a partir de <a href="employers/">un registro</a> al que cualquiera puede añadir&nbsp;empresas.<br>
+<strong>Menos tokens.</strong> Las ofertas del Map te llegan por el script de escaneo, no porque tu agente busque en la&nbsp;web.<br>
+<strong>Tu CV nunca se envía al&nbsp;Map.</strong>
+</p>
+
+<p align="center">Para tenerlo: <a href="#inicio-rápido">instala career-ops más abajo</a> y di que sí cuando tu primer escaneo te pregunte. · <a href="https://career-ops.org/map">Explora el Map en tu&nbsp;navegador</a></p>
+</details>
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
@@ -98,21 +111,6 @@ Adapta tu CV y redacta tus&nbsp;respuestas. <strong>Tú&nbsp;pulsas&nbsp;Enviar.
   &nbsp;&nbsp;&nbsp;&nbsp;
   <a href="https://www.producthunt.com/products/santifer-io?utm_source=badge-featured&utm_medium=badge" rel="noopener noreferrer"><img src="docs/press/producthunt.svg" alt="Featured on Product Hunt" width="206" height="54"></a>
 </p>
-
-## El career-ops Map
-
-El mapa compartido de quién contrata, hecho por quienes buscan. Leído de los portales de empleo de las empresas. Cada oferta enlaza a la publicación original. Consulta gratis, sin cuenta.
-
-- **Busca en el mapa compartido.** La primera vez que escaneas, career-ops te pregunta si quieres buscar también en el Map. Solo se envían tus filtros de búsqueda, nunca tu CV. Con el mapa, tu escaneo mira más allá de las empresas de tu lista. Más en [Qué sale de tu ordenador](#qué-sale-de-tu-ordenador).
-- **En tu agente de IA, por MCP.** Probado con Claude Code y Codex. En Claude Code:
-
-  ```bash
-  claude mcp add --transport http career-ops-map https://mcp.career-ops.org/mcp
-  ```
-
-- **Elige empresas para tu propia lista.** `node employers-pick.mjs --name telefonica` enseña los portales de empleo que coinciden en el registro que viene con career-ops. Añade `--write` para ponerlos en tu `portals.yml`. No usa la red ni IA.
-
-Cualquiera puede [añadir una empresa con una pull request](employers/README.md).
 
 ## Te toca
 
@@ -188,6 +186,17 @@ En el primer arranque te lo pregunta todo en el chat. Nada que configurar a mano
 - **Empujarte a aplicar por debajo de 4.0/5.** Te dirá que no lo hagas. Puedes ignorarlo, y te lo dirá.
 
 Reformula tu CV; nunca debe inventarlo. Un control en el código bloquea el PDF si tiene cifras o datos que no están ni en tu CV ni en tu `article-digest.md`, pero todavía no puede juzgar cada reformulación. Lee cada CV antes de enviarlo. Detalles en las [preguntas frecuentes](#preguntas-frecuentes-faq).
+
+## El career-ops Map
+
+El mapa compartido de quién contrata, hecho por quienes buscan. Millones de ofertas de los portales de empleo de decenas de miles de empresas. Cada oferta enlaza a la publicación original. Gratis, sin cuenta.
+
+- **Busca con todos nosotros.** La primera vez que escaneas, career-ops te pregunta si quieres buscar también en el Map. Solo se envían tus filtros de búsqueda, nunca tu CV. Con el Map, tu escaneo mira más allá de las empresas de tu lista. Más en [Qué sale de tu ordenador](#qué-sale-de-tu-ordenador).
+- **Menos tokens.** Las ofertas del Map te llegan por el script de escaneo, no porque tu agente busque en la web.
+- **Elige empresas para tu propia lista.** `node employers-pick.mjs --name telefonica` enseña los portales de empleo que coinciden en el registro que viene con career-ops. Añade `--write` para ponerlos en tu `portals.yml`. No usa la red ni IA.
+- **Hecho a partir de un registro abierto.** El Map se construye a partir de [un registro](employers/) al que cualquiera puede añadir empresas, [con una pull request](employers/README.md).
+
+Míralo en [career-ops.org/map](https://career-ops.org/map).
 
 ## Qué sale de tu ordenador
 

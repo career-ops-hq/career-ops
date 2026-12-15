@@ -2,8 +2,6 @@
 
 <p align="center">The open-source AI job search agent.</p>
 
-<p align="center"><a href="https://career-ops.org/map"><strong>career-ops Map</strong></a>: the shared map of who's hiring, built by the people&nbsp;looking. <a href="#the-career-ops-map">How to use it&nbsp;↓</a></p>
-
 <p align="center">
   <a href="README.md">English</a> |
   <a href="README.es.md">Español</a> |
@@ -26,6 +24,21 @@
   <a href="README.vi.md">Tiếng Việt</a> |
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
+
+<details>
+<summary><strong>New in 2.0 · the career-ops Map.</strong> Your scan can now search millions of job postings from tens of thousands of companies. <em>Watch it (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Search with all of us.</strong> The Map is built from <a href="employers/">a registry</a> anyone can add companies&nbsp;to.<br>
+<strong>Fewer tokens.</strong> The Map's jobs reach you through the scan script, not through your agent searching the&nbsp;web.<br>
+<strong>Your CV is never sent to the&nbsp;Map.</strong>
+</p>
+
+<p align="center">Get it: <a href="#quick-start">install career-ops below</a> and say yes when your first scan asks. · <a href="https://career-ops.org/map">Explore the Map in your&nbsp;browser</a></p>
+</details>
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
@@ -96,21 +109,6 @@ It tailors your CV and drafts your&nbsp;answers. <strong>You&nbsp;press&nbsp;Sub
   &nbsp;&nbsp;&nbsp;&nbsp;
   <a href="https://www.producthunt.com/products/santifer-io?utm_source=badge-featured&utm_medium=badge" rel="noopener noreferrer"><img src="docs/press/producthunt.svg" alt="Featured on Product Hunt" width="206" height="54"></a>
 </p>
-
-## The career-ops Map
-
-The shared map of who's hiring, built by the people looking. Read from employers' job boards. Every job links to the original posting. Free to query, no account.
-
-- **Search the shared map.** The first time you scan, career-ops asks: "Search the career-ops Map too? Only your search filters are sent, never your CV." With the map, your scan looks beyond the companies on your list. See [What leaves your computer](#what-leaves-your-computer).
-- **In your AI agent, through MCP.** Tested with Claude Code and Codex. In Claude Code:
-
-  ```bash
-  claude mcp add --transport http career-ops-map https://mcp.career-ops.org/mcp
-  ```
-
-- **Pick companies for your own list.** `node employers-pick.mjs --name telefonica` shows the matching job boards in the registry that comes with career-ops. Add `--write` to put them in your `portals.yml`. It uses no network and no AI.
-
-Anyone can [add a company by pull request](employers/README.md).
 
 ## Your turn
 
@@ -186,6 +184,17 @@ On first launch it asks for all that in chat. Nothing to configure by hand.
 - **Push you to apply below 4.0/5.** It will tell you not to. You can override it, and it will say so.
 
 It reformulates your CV; it must never fabricate it. A check in code stops a PDF whose numbers or facts appear in neither your CV nor your article digest, but it cannot judge every rewording yet. Read every CV before you send it. Details in the [FAQ](#faq).
+
+## The career-ops Map
+
+The shared map of who's hiring, built by the people looking. Millions of job postings from tens of thousands of companies' job boards. Every job links to the original posting. Free, no account.
+
+- **Search with all of us.** The first time you scan, career-ops asks: "Search the career-ops Map too? Only your search filters are sent, never your CV." With the Map, your scan looks beyond the companies on your list. See [What leaves your computer](#what-leaves-your-computer).
+- **Fewer tokens.** The Map's jobs reach you through the scan script, not through your agent searching the web.
+- **Pick companies for your own list.** `node employers-pick.mjs --name telefonica` shows the matching job boards in the registry that comes with career-ops. Add `--write` to put them in your `portals.yml`. It uses no network and no AI.
+- **Built from an open registry.** The Map is built from [a registry](employers/) anyone can add companies to, [by pull request](employers/README.md).
+
+See it at [career-ops.org/map](https://career-ops.org/map).
 
 ## What leaves your computer
 
