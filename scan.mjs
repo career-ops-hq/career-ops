@@ -7029,6 +7029,10 @@ async function main() {
     const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName);
     if (value) console.log(value);
   }
+  // Right under the value line, so the two counts read together: what the
+  // Map added, and what it held back past the per-company limit.
+  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun });
+  if (heldLines.length > 0) console.log(heldLines.join('\n'));
 
   // Trust validation summary (only when trust_filter is configured)
   if (config.trust_filter && config.trust_filter.enabled !== false && verifiedOffers.length > 0) {
@@ -7196,10 +7200,6 @@ async function main() {
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}`);
     }
-  }
-  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun });
-  if (heldLines.length > 0) console.log(['', ...heldLines].join('\n'));
-  if (verifiedOffers.length > 0) {
     if (dryRun) {
       console.log('\n(dry run — run without --dry-run to save results)');
     } else if (pipelined > 0) {
