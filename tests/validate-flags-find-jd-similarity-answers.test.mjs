@@ -30,7 +30,7 @@ function scratch(t) {
   return dir;
 }
 
-for (const script of ['find.mjs']) {
+for (const script of ['find.mjs', 'jd-similarity.mjs']) {
   test(`${script}: --help next to an unknown flag names the flag instead of printing help`, () => {
     const r = run(script, ['--help', '--bogus']);
     assert.ok(exitedNonZero(r), describeSpawn(r));
