@@ -136,7 +136,12 @@ export function resolveConfig(entry) {
   // tiles, which reads as a healthy empty board. Strip it so the tile endpoint
   // resolves to the tenant root; a brand segment in FRONT of /go/ survives
   // (/Bluebeam/go/X/123/ -> /Bluebeam).
+  //
+  // A posting page, /job/<Title>/<id>/ (RMK) or /job/<Title>/<id>-<locale>
+  // (CSB), is no prefix either: copied as careers_url it read as an empty
+  // board. Strip it the same way, keeping a brand segment in front of it.
   const path = u.pathname
+    .replace(/\/job\/[^/]+\/\d+(?:-[a-z]{2}_[a-z]{2})?\/?$/i, '')
     .replace(/\/go\/[^/]+\/\d+(?:\/\d+)?\/?$/i, '')
     .replace(/\/(?:search|tile-search-results|services\/recruiting\/v1\/jobs)\/?$/i, '')
     .replace(/\/+$/, '');

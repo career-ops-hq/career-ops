@@ -99,6 +99,29 @@ try {
   } else {
     fail(`resolveConfig brand + /go/ wrong: base=${brandGo.base} tileApi=${brandGo.tileApi}`);
   }
+  // A posting page copied as careers_url resolves to the tenant root too: RMK's
+  // /job/<Title>/<id>/ and CSB's /job/<Title>/<id>-<locale> (the shape the
+  // SAP-hosted *.jobs.hr.cloud.sap sites serve), with a brand segment kept.
+  const sapRoot = 'https://acme.jobs.hr.cloud.sap';
+  for (const [label, url, want] of [
+    ['CSB posting page', `${sapRoot}/job/Berlin-Engineer/9752-de_DE`, sapRoot],
+    ['RMK posting page', `${goRoot}/job/Toronto-Analyst-ON/1234567/`, goRoot],
+    ['brand posting page', 'https://careers.nemetschek.com/Bluebeam/job/Sales-Rep/123/', 'https://careers.nemetschek.com/Bluebeam'],
+  ]) {
+    const job = resolveConfig({ name: 'X', careers_url: url });
+    if (job.base === want && job.tileApi === `${want}/tile-search-results/`) {
+      pass(`resolveConfig: ${label} resolves to the board root`);
+    } else {
+      fail(`resolveConfig ${label} wrong: base=${job.base} tileApi=${job.tileApi}`);
+    }
+  }
+  // A path that only names a job section, with no posting id, is left alone.
+  const jobSection = resolveConfig({ name: 'X', careers_url: 'https://careers.example.com/Brand/job/' });
+  if (jobSection.base === 'https://careers.example.com/Brand/job') {
+    pass('resolveConfig: a /job/ path without a posting id is kept');
+  } else {
+    fail(`resolveConfig /job/ section wrong: base=${jobSection.base}`);
+  }
   // Only a /go/ page is stripped: a brand whose own name is "go", or a path that
   // merely contains /go/, must be left alone.
   const goBrand = resolveConfig({ name: 'X', careers_url: 'https://careers.example.com/go/' });
