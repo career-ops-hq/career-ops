@@ -30,7 +30,7 @@ const NEW_URL = 'https://jobs.example.com/bigco/new-1';
 
 const GREENHOUSE = { jobs: [{ id: 1, title: 'Platform Engineer', absolute_url: PORTAL_URL, location: { name: 'Remote' }, first_published: '2026-11-30T00:00:00Z' }] };
 
-const card = (id, title, employer, url) => ({ id, title, employer: { name: employer }, locations: ['Remote'], url, first_seen_at: '2026-11-30T10:00:00Z' });
+const card = (id, title, employer, url, locations = ['Remote']) => ({ id, title, employer: { name: employer }, locations, url, first_seen_at: '2026-11-30T10:00:00Z' });
 const INDEX = {
   jsonrpc: '2.0',
   id: 1,
@@ -74,7 +74,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, files = {}, dirs = [] }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -94,6 +94,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     '  - name: Acme',
     '    careers_url: https://boards.greenhouse.io/acme',
     ...boards,
+    ...portalsExtra,
     '',
   ].join('\n');
   writeFileSync(join(dir, 'portals.yml'), portals);
@@ -102,7 +103,10 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const log = join(dir, 'requests.log');
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('CAREER_OPS_')) delete env[name];
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs'), '--quiet', ...args], {
+  const indexBody = extraCards.length
+    ? { ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results: [...INDEX.result.structuredContent.results, ...extraCards] } } }
+    : INDEX;
+  const spawn = (argv) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs'), '--quiet', ...argv], {
     cwd: dir,
     encoding: 'utf-8',
     timeout: 60_000,
@@ -113,22 +117,28 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
       CAREER_OPS_HTTP_CACHE: '0',
       FAKE_LOG: log,
       FAKE_GH: JSON.stringify(GREENHOUSE),
-      FAKE_INDEX: JSON.stringify(INDEX),
+      FAKE_INDEX: JSON.stringify(indexBody),
       ...(down ? { FAKE_INDEX_DOWN: '1' } : {}),
     },
   });
+  const result = spawn(args);
+  // The held file as the scan left it, before any follow-up run moves it.
+  const heldPath = join(dir, 'data', 'career-ops-map-held.jsonl');
+  const held = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  const later = then.map((argv) => spawn(argv));
+  const heldAfter = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
   const requests = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n').filter(Boolean) : [];
   const statePath = join(dir, 'data', '.career-ops-index.json');
   const savedState = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf-8')) : null;
   const recheckPath = join(dir, 'data', '.career-ops-map-recheck.jsonl');
   let recheck = null;
   try { recheck = readFileSync(recheckPath, 'utf-8'); } catch { /* absent (or not a file) */ }
-  const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
   rmSync(dir, { recursive: true, force: true });
   const indexRequests = requests.filter((r) => requestHost(r) === 'mcp.career-ops.org');
   let receipt = null;
   try { receipt = JSON.parse(result.stdout); } catch { /* not --json */ }
-  return { result, requests, indexRequests, savedState, receipt, recheck, pipeline };
+  return { result, requests, indexRequests, savedState, receipt, later, pipeline, held, heldAfter, recheck };
 }
 
 test('index absent: the default (ask) without a terminal sends and stores nothing, and says how to answer once', () => {
@@ -361,4 +371,49 @@ test('--index-debug prints the request and sends nothing, whatever index says', 
     assert.match(result.stdout, /^POST https:\/\/mcp\.career-ops\.org\/mcp$/m);
     assert.match(result.stdout, /"query":"Engineer\*"/);
   }
+});
+
+test('index_per_company: past the limit the Map offers are saved, listed and moved to the pipeline on request', () => {
+  const MORE_URL = 'https://jobs.example.com/bigco/new-2';
+  const COPY_URL = 'https://jobs.example.com/bigco/new-1-ch';
+  const { result, receipt, later, pipeline, held, heldAfter } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [
+      card('jc_000000000000000000000005', 'Frontend Engineer', 'BigCo', COPY_URL, ['Bern|Bern|BE|Schweiz|CHE']),
+      card('jc_000000000000000000000006', 'ML Engineer', 'BigCo', MORE_URL, ['Bern|Bern|BE|Schweiz|CHE']),
+    ],
+    args: ['--json'],
+    then: [['--index-held'], ['--index-held-add', 'NoSuchCo'], ['--index-held-add', 'bigco']],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(receipt.index.held, [{ company: 'BigCo', offers: 1 }]);
+  assert.equal(receipt.index.per_company, 1);
+  // The Swiss copy of the Frontend role joined the kept offer; the ML role was held.
+  assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
+  assert.match(result.stderr, /kept the best 1 new offer per company; 1 more saved in data\/career-ops-map-held\.jsonl: BigCo \(1\)\./);
+  const rows = held.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ ...rows[0], held_on: 'd' }, { company: 'BigCo', title: 'ML Engineer', url: MORE_URL, location: 'Bern, BE, Schweiz, CHE', held_on: 'd' });
+  const [list, none, add] = later;
+  assert.equal(list.status, 0, describeSpawn(list));
+  assert.match(list.stdout, /BigCo \(1\)\n  ML Engineer \| Bern, BE, Schweiz, CHE \| https:\/\/jobs\.example\.com\/bigco\/new-2/);
+  assert.match(none.stdout, /No held offers match "NoSuchCo"/);
+  assert.equal(add.status, 0, describeSpawn(add));
+  assert.match(add.stdout, /Added 1 held offer\(s\) to .*; 0 still held\./);
+  assert.equal(heldAfter, null, 'nothing left held, no file');
+  assert.match(pipeline, new RegExp(`${MORE_URL.replace(/[./]/g, '\\$&')} \\| BigCo \\| ML Engineer \\| Bern, BE, Schweiz, CHE`));
+  assert.match(pipeline, /new-1 \| BigCo \| Frontend Engineer \| Remote; Bern, BE, Schweiz, CHE/);
+});
+
+test('--index-held-add under --dry-run writes nothing', () => {
+  const { later } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [card('jc_000000000000000000000006', 'ML Engineer', 'BigCo', 'https://jobs.example.com/bigco/new-2')],
+    args: ['--json'],
+    then: [['--index-held-add', 'all', '--dry-run'], ['--index-held']],
+  });
+  assert.match(later[0].stdout, /Would add 1 held offer\(s\)/);
+  assert.match(later[1].stdout, /1 held offer from the career-ops Map/);
 });

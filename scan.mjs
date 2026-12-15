@@ -103,6 +103,7 @@ import {
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
+  formatIndexHeldList, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
@@ -5269,7 +5270,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--help', '-h',
+  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5314,7 +5315,7 @@ export function printBoardStats(stats, { verify = false } = {}) {
   console.log('  other = tier, declared field, salary, employment type, content, country, visa, cooldown and blacklist; seen = already in your history');
 }
 
-const VALUE_FLAGS = ['--company', '--posted-after', '--posted-before', '--since', '--index-consent'];
+const VALUE_FLAGS = ['--company', '--posted-after', '--posted-before', '--since', '--index-consent', '--index-held-add'];
 
 const USAGE = `Usage:
   node scan.mjs                              # scan all enabled companies
@@ -5334,6 +5335,8 @@ const USAGE = `Usage:
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
+  node scan.mjs --index-held                 # list the Map offers held back past index_per_company, then exit
+  node scan.mjs --index-held-add all         # move them to your pipeline (or name one company), then exit
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
@@ -5551,6 +5554,31 @@ async function main() {
   // a scan cut short (lib/career-ops-index.mjs planIndexResume).
   const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
   indexPlan.searches = indexResume.searches;
+  // Offers the Map held back past index_per_company (data/career-ops-map-held.jsonl):
+  // list them, or move them (all, or one employer's) to the pipeline. No scan.
+  const heldAdd = requireValue('--index-held-add');
+  if (args.includes('--index-held') || heldAdd !== null) {
+    const stored = loadIndexHeld(DATA_ROOT);
+    if (heldAdd === null) {
+      console.log(formatIndexHeldList(stored).join('\n'));
+      return;
+    }
+    const { take, keep } = takeIndexHeld(stored, heldAdd, buildCompanyCanonicalizer(config.company_aliases));
+    if (take.length === 0) {
+      console.log(`No held offers match "${heldAdd}". See them with: node scan.mjs --index-held`);
+      return;
+    }
+    if (dryRun) {
+      console.log(`Would add ${take.length} held offer(s) to ${PIPELINE_PATH} (dry run: nothing written).`);
+      return;
+    }
+    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: `${INDEX_PROVIDER_ID}-api` }));
+    const added = await appendToPipeline(offers);
+    await appendToScanHistory(offers, localToday());
+    saveIndexHeld(DATA_ROOT, keep);
+    console.log(`Added ${added} held offer(s) to ${PIPELINE_PATH}${added < take.length ? ` (${take.length - added} were already there)` : ''}; ${keep.length} still held.`);
+    return;
+  }
   if (args.includes('--index-debug')) {
     // Prints what a scan would send and stops: no question, no request, no write.
     console.log(formatIndexDebug({ setting: indexSetting.setting, decision: indexDecision, ...indexPlan }));
@@ -6387,6 +6415,16 @@ async function main() {
             ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, job.location)
             : baseKey);
         const requisition = requisitionIdsForDedup({ url: job.url, text: job.title, requisitionId: job.requisitionId });
+        // The Map: a copy of a role kept this scan (one posting per country)
+        // adds its place to that offer before the dedup below drops it.
+        if (company._index) {
+          job.location = tidyIndexLocation(job.location);
+          if (indexCap.joinCopy(job)) {
+            totalDupes++;
+            st.seen++;
+            continue;
+          }
+        }
         if (!newLanguageVersion && matchesSeenCompanyRole({ key, baseKey, seen: seenCompanyRoles,
           requisitions: seenCompanyRoleRequisitions, locatedRequisitions: locatedRequisitionsByBase,
           languages: seenCompanyRoleLanguages, locatedLanguages: locatedLanguagesByBase },
@@ -6729,6 +6767,13 @@ async function main() {
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
+  }
+  // The Map's offers past index_per_company: kept for --index-held-add, never
+  // dropped (the Map only sends what is new since the last read).
+  const indexHeldJobs = indexCap.heldJobs();
+  if (!dryRun && indexHeldJobs.length > 0) {
+    const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
+    saveIndexHeld(DATA_ROOT, mergeIndexHeld(loadIndexHeld(DATA_ROOT), rows, date));
   }
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
@@ -7152,7 +7197,7 @@ async function main() {
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}`);
     }
   }
-  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit);
+  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun });
   if (heldLines.length > 0) console.log(['', ...heldLines].join('\n'));
   if (verifiedOffers.length > 0) {
     if (dryRun) {

@@ -24,6 +24,8 @@ import {
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine,
   INDEX_PER_COMPANY_DEFAULT, createIndexCompanyCap, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
+  INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
+  takeIndexHeld, tidyIndexLocation,
 } from '../../lib/career-ops-index.mjs';
 import { buildCompanyCanonicalizer, isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
@@ -872,7 +874,54 @@ test('joinIndexLocations and formatIndexHeld', () => {
   assert.equal(joinIndexLocations('', 'Berlin'), 'Berlin');
   assert.equal(joinIndexLocations('Berlin; Paris', 'paris; Rome'), 'Berlin; Paris; Rome');
   assert.deepEqual(formatIndexHeld([], 5), []);
-  const [head, how] = formatIndexHeld([{ company: 'EY', offers: 28 }, { company: 'HCLTech', offers: 19 }], 5);
-  assert.equal(head, 'career-ops Map: kept the best 5 new offers per company; 47 more held back: EY (28), HCLTech (19).');
-  assert.match(how, /index_per_company in portals\.yml/);
+  const [head, how, more] = formatIndexHeld([{ company: 'EY', offers: 28 }, { company: 'HCLTech', offers: 19 }], 5);
+  assert.equal(head, 'career-ops Map: kept the best 5 new offers per company; 47 more saved in data/career-ops-map-held.jsonl: EY (28), HCLTech (19).');
+  assert.match(how, /--index-held-add all/);
+  assert.match(more, /index_per_company in portals\.yml/);
+  assert.match(formatIndexHeld([{ company: 'EY', offers: 1 }], 5, { saved: false })[0], /1 more would be saved in/);
+});
+
+test('held offers: parse skips broken lines, merge keeps one row per URL, take by alias or all', () => {
+  const stored = parseIndexHeld([
+    JSON.stringify({ company: 'EY', title: 'AI Engineer', url: 'https://x.test/1', location: 'Madrid', held_on: '2026-12-01' }),
+    'not json',
+    JSON.stringify({ company: 'EY', title: 'No URL' }),
+    JSON.stringify({ company: 'EY', title: 'Bad scheme', url: 'javascript:alert(1)' }),
+    '',
+  ].join('\n'));
+  assert.equal(stored.length, 1);
+  const merged = mergeIndexHeld(stored, [
+    { company: 'EY', title: 'AI Engineer (again)', url: 'https://x.test/1', location: 'Madrid' },
+    { company: 'Docker', title: 'ML Engineer', url: 'https://x.test/2', location: '', extra: 'dropped' },
+  ], '2026-12-15');
+  assert.deepEqual(merged.map((r) => [r.url, r.title, r.held_on]), [
+    ['https://x.test/1', 'AI Engineer (again)', '2026-12-15'],
+    ['https://x.test/2', 'ML Engineer', '2026-12-15'],
+  ]);
+  assert.deepEqual(Object.keys(parseIndexHeld(serializeIndexHeld(merged))[1]), ['company', 'title', 'url', 'location', 'held_on']);
+  const canon = buildCompanyCanonicalizer({ EY: ['Ernst & Young'] });
+  const byAlias = takeIndexHeld(merged, 'Ernst & Young', canon);
+  assert.deepEqual([byAlias.take.length, byAlias.keep.length], [1, 1]);
+  assert.deepEqual([takeIndexHeld(merged, 'ALL', canon).take.length, takeIndexHeld(merged, 'Nobody', canon).take.length], [2, 0]);
+  assert.match(formatIndexHeldList(merged).join('\n'), /^2 held offers .*\n\nDocker \(1\)\n  ML Engineer \| https:\/\/x\.test\/2 \| held 2026-12-15\n\nEY \(1\)/);
+  assert.deepEqual(formatIndexHeldList([]), ['No held offers in data/career-ops-map-held.jsonl.']);
+});
+
+test('held offers: saved under the data root, written whole, removed when none are left', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-held-'));
+  try {
+    saveIndexHeld(root, [{ company: 'EY', title: 'AI', url: 'https://x.test/1', location: '', held_on: '2026-12-15' }]);
+    assert.equal(loadIndexHeld(root).length, 1);
+    saveIndexHeld(root, []);
+    assert.equal(existsSync(join(root, INDEX_HELD_FILE)), false);
+    assert.deepEqual(loadIndexHeld(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('tidyIndexLocation: pipe-joined places read as text, other places untouched', () => {
+  assert.equal(tidyIndexLocation('Bern|Bern|BE|Schweiz|CHE; Homeoffice|Schweiz|CHE'), 'Bern, BE, Schweiz, CHE; Homeoffice, Schweiz, CHE');
+  assert.equal(tidyIndexLocation('Madrid, Spain'), 'Madrid, Spain');
+  assert.equal(tidyIndexLocation(undefined), undefined);
 });
