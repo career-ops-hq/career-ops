@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import * as yaml from "js-yaml";
+import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
@@ -10,10 +10,12 @@ import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mj
 import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core/tracker-files.mjs";
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
+import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
+import { carriesSampleEmail } from "@/lib/sample-profile.mjs";
 import { classifyTracker, parseApplications } from "@/lib/tracker-table.mjs";
 import { awaitingAge, agesByUrl } from "@/lib/home/awaiting-age.mjs";
 import { parseStatusLog } from "@/lib/pipeline-sankey.mjs";
-import { appliedDatesByRow } from "@/lib/application-dates.mjs";
+import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-dates.mjs";
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
@@ -223,6 +225,7 @@ export async function withCloseDates(applications: Application[]): Promise<Appli
 
 type AppliedDateModule = {
   statusLogAppliedDates: (text: string) => Map<number, string>;
+  statusLogLastChanges: (text: string) => Map<number, string>;
   resolveAppliedDate: (app: Application, statusLogDate: string | null) => { appliedDate: string | null; appDateSource: string };
 };
 
@@ -236,7 +239,7 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
   );
   try {
     const mod = (await import(/* webpackIgnore: true */ pathToFileURL(file).href)) as Partial<AppliedDateModule>;
-    if (typeof mod.statusLogAppliedDates !== "function" || typeof mod.resolveAppliedDate !== "function") return null;
+    if (typeof mod.statusLogAppliedDates !== "function" || typeof mod.statusLogLastChanges !== "function" || typeof mod.resolveAppliedDate !== "function") return null;
     appliedDateModule = mod as AppliedDateModule;
     return appliedDateModule;
   } catch {
@@ -251,9 +254,11 @@ async function loadAppliedDateModule(): Promise<AppliedDateModule | null> {
  *  Success is cached. A failed import is not. */
 export async function withAppliedDates(applications: Application[]): Promise<Application[]> {
   const mod = await loadAppliedDateModule();
+  const log = readApplicationStatusLog();
   if (!mod) return applications;
-  const dates = appliedDatesByRow(applications, readApplicationStatusLog(), mod);
-  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "" }));
+  const dates = appliedDatesByRow(applications, log, mod);
+  const changed = lastStatusChangeByRow(applications, log, mod);
+  return applications.map((app) => ({ ...app, appliedDate: dates.get(app.n) ?? "", lastStatusChange: changed.get(app.n) ?? "" }));
 }
 
 type PostingFactsModule = {
@@ -361,6 +366,8 @@ export type Application = {
   date: string;
   /** Day the application was sent, from the status log or an `applied` note. "" when none is recorded. Absent until `withAppliedDates()` runs. */
   appliedDate?: string;
+  /** Day the status last moved, from the status log. "" when the log has no entry. Absent until `withAppliedDates()` runs. */
+  lastStatusChange?: string;
   company: string;
   /** Intermediary channel (#1596): agency/recruiter firm, "—" for direct, "" when the tracker has no Via column. */
   via: string;
@@ -576,6 +583,8 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   phase: LifecyclePhase;
   onboardingNeeded: boolean;
   missing: string[];
+  /** config/profile.yml still carries the example's sample email (doctor's reason). */
+  sampleProfile: boolean;
   hasCv: boolean;
   hasData: boolean;
 } {
@@ -591,6 +600,7 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   ];
   const missing: string[] = [];
   let emptyYaml = false;
+  let sampleProfile = false;
   for (const [rel, label] of prereqs) {
     let file: string;
     try {
@@ -607,15 +617,17 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
     }
     if (rel === "config/profile.yml" || rel === "portals.yml") {
       try {
-        // Mirror core's hasYamlContent. Malformed or unreadable files are
-        // diagnosed elsewhere and must not be offered for replacement.
+        // Malformed or unreadable files are diagnosed elsewhere and must not
+        // be offered for replacement.
         const source = fs.readFileSync(file, "utf8");
-        const hasContent = source.split("\n").some((line) => {
-          const trimmed = line.trim();
-          return trimmed !== "" && !trimmed.startsWith("#");
-        });
-        const value = hasContent ? yaml.load(source) : null;
+        const hasContent = hasYamlContent(source);
+        const value = loadYaml(source);
         emptyYaml ||= value == null || (Object.prototype.toString.call(value) === "[object Object]" && Object.keys(value as object).length === 0);
+        // Mirror doctor's sample-profile check: still the example's email.
+        if (rel === "config/profile.yml" && hasContent) {
+          const example = path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml");
+          if (fs.existsSync(example)) sampleProfile = carriesSampleEmail(source, fs.readFileSync(example, "utf8"));
+        }
       } catch {
         // Match doctor.mjs when a file exists but cannot be read.
       }
@@ -626,9 +638,9 @@ export function doctorState(snapshot?: Pick<PipelineSummary, "applications" | "i
   // neither parses the tracker twice nor disagrees with the rendered queue.
   const hasData = (snapshot?.applications ?? readApplications()).length > 0 ||
     (snapshot?.inbox ?? readInbox()).some((j) => !j.done);
-  const onboardingNeeded = missing.length > 0 || emptyYaml;
+  const onboardingNeeded = missing.length > 0 || emptyYaml || sampleProfile;
   const phase: LifecyclePhase = !hasCv && !hasData ? "first-run" : onboardingNeeded ? "in-between" : "established";
-  return { phase, onboardingNeeded, missing, hasCv, hasData };
+  return { phase, onboardingNeeded, missing, sampleProfile, hasCv, hasData };
 }
 
 export type PipelineSummary = {
@@ -911,113 +923,45 @@ export type LanguageConfig = {
   modesDirs: string[];
   /** The primary market's evaluation-mode file, repo-root-relative. Default "modes/oferta.md". */
   evalModeFile: string;
+  /** modes/_shared.md, then each declared market's `_shared.md`, primary first. */
+  sharedFiles: string[];
+  /** modes/oferta.md, then the primary market's evaluation mode when it is not oferta.md. */
+  evaluationFiles: string[];
 };
-
-/**
- * A `modes_dir` value we are willing to turn into a filesystem path.
- *
- * profile.yml is user-editable and this value is used to read a directory and
- * to build a path handed to an agent, so it is validated rather than trusted:
- * a crafted `modes/../../etc` must not escape the checkout. Rejecting falls
- * back to the default, which is always correct, never dangerous.
- */
-const MODES_DIR_RE = /^modes(?:\/[A-Za-z0-9_-]+)?$/;
-
-/**
- * Every localized evaluation mode's title line states the block range it
- * produces — "Valutazione completa A-F", "完整的 A-G 维度评估", "전체 평가 A-G".
- * Older translations say A-F, newer ones A-G (Block G, posting legitimacy),
- * and modes/sg and modes/vi say A-H, so all three count; the dash may be ASCII
- * or typographic.
- *
- * This is what identifies the evaluation mode inside a market directory, in
- * preference to a hardcoded {dir → filename} map. A map would have to list
- * every market directory that exists today and would silently go stale the
- * next time a translation lands — the exact class of bug this function is
- * fixing. web/tests/lib/language-config-eval-mode.test.mjs checks that every
- * market directory in the repo resolves to an evaluation mode of its own.
- */
-const EVAL_MODE_TITLE_RE = /A[-\u2010-\u2015][F-H]/;
-
-const DEFAULT_EVAL_MODE = "modes/oferta.md";
-
-/**
- * Find the evaluation mode inside a market directory. Returns the default when
- * the directory is unreadable or nothing in it looks like an evaluation mode —
- * a wrong-but-working English evaluation beats a run that cannot start.
- */
-function resolveEvalModeFile(root: string, modesDir: string): string {
-  if (modesDir === "modes") return DEFAULT_EVAL_MODE;
-  let names: string[];
-  try {
-    names = fs.readdirSync(path.join(root, modesDir));
-  } catch {
-    return DEFAULT_EVAL_MODE;
-  }
-  for (const name of names.sort()) {
-    // `_shared.md`, `_profile.md` and friends are includes, never entry points.
-    if (!name.endsWith(".md") || name.startsWith("_") || name === "README.md") continue;
-    try {
-      const first = fs.readFileSync(path.join(root, modesDir, name), "utf8").split("\n", 1)[0] ?? "";
-      if (EVAL_MODE_TITLE_RE.test(first)) return `${modesDir}/${name}`;
-    } catch {
-      /* unreadable file — keep looking */
-    }
-  }
-  return DEFAULT_EVAL_MODE;
-}
 
 /**
  * Read the language configuration. Never throws: a missing or malformed
  * profile.yml yields the English/global default, because a broken config
  * should degrade the market vocabulary, not block every evaluation.
+ *
+ * Which market directories and evaluation mode apply comes from
+ * core/eval-mode-files.mjs, the byte copy of the resolver every CLI evaluation
+ * engine uses, so the web and the engines score a posting under the same rules.
  */
 export function readLanguageConfig(): LanguageConfig {
   // The profile is the user's (data root); the market mode directories it names
   // are system files and live in the code checkout.
   const root = careerOpsRoot();
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
-  let modesDirs = ["modes"];
+  let modesDir: unknown;
   let output = "en";
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(root), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(root), "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const language = (parsed as Record<string, unknown>).language;
       if (language && typeof language === "object" && !Array.isArray(language)) {
         const l = language as Record<string, unknown>;
         if (typeof l.output === "string" && l.output.trim()) output = l.output.trim();
-        // modes_dir may be a single declared market (string, the historical
-        // shape) or a list of simultaneously declared candidate markets
-        // (#3793). Either shape normalizes to a string array here; an empty
-        // or fully-invalid list falls back to the ["modes"] default.
-        const rawModesDir = l.modes_dir;
-        const rawCandidates = Array.isArray(rawModesDir) ? rawModesDir : [rawModesDir];
-        const resolveDeclaredDir = (value: unknown): string | null => {
-          if (typeof value !== "string" || !value.trim()) return null;
-          const candidate = value.trim().replace(/\/+$/, "");
-          if (!MODES_DIR_RE.test(candidate)) return null;
-          return fs.existsSync(path.join(codeRoot, candidate)) ? candidate : null;
-        };
-        // The first declared entry is primary. Do not filter it away and
-        // silently promote a later market into the evaluation slot. This
-        // mirrors gemini-eval.mjs: invalid primary -> default modes, while
-        // valid secondary markets remain available as shared context.
-        const primary = resolveDeclaredDir(rawCandidates[0]);
-        const extras = rawCandidates.slice(1).map(resolveDeclaredDir).filter(
-          (value): value is string => value !== null,
-        );
-        if (primary) {
-          modesDirs = [primary, ...extras];
-        } else if (extras.length) {
-          modesDirs = ["modes", ...extras.filter((dir) => dir !== "modes")];
-        }
+        modesDir = l.modes_dir;
       }
     }
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
-  const modesDir = modesDirs[0];
-  return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+  const { markets, evalModeFile, sharedFiles, evaluationFiles, warnings } = resolveEvalModeFiles(codeRoot, modesDir);
+  // A skipped modes_dir entry falls back to English; the server log says why.
+  for (const warning of warnings) console.warn(`readLanguageConfig: language.${warning}`);
+  return { output, modesDir: markets[0], modesDirs: markets, evalModeFile, sharedFiles, evaluationFiles };
 }
 
 export type TriageProfile = {
@@ -1035,7 +979,7 @@ export type TriageProfile = {
  *  profile yields no warnings (inbox fit reports profile errors already). */
 export function readTriageProfile(): TriageProfile {
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return {
       authorizedRegions: profileAuthorizedRegions(parsed),
       targetSeniority: profileTargetSeniority(parsed),

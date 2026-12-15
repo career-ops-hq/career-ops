@@ -35,7 +35,10 @@ function fixture(t) {
   }
   // Copy the actual dependency closure, without personal files or node_modules.
   mkdirSync(join(f.code.root, 'lib'));
-  for (const file of ['story-provenance-check.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/story-bank.mjs']) {
+  for (const file of [
+    'story-provenance-check.mjs', 'path-resolver.mjs', 'lib/cli-flags.mjs', 'lib/is-main-module.mjs', 'lib/story-bank.mjs',
+    'verify-cv-facts.mjs', 'lib/cv-markdown.mjs', 'lib/cv-section-aliases.mjs', 'cv-lexicons.mjs',
+  ]) {
     copyFileSync(join(ROOT, file), join(f.code.root, file));
   }
   return f;

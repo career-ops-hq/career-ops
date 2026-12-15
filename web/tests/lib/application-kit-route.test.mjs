@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as yaml from "js-yaml";
 
 import "../helpers/web-ts-alias-loader.mjs";
@@ -92,6 +92,13 @@ test("missing application-kit source files produce actionable errors", () => {
   assert.equal(missingKitSource(root, () => false), "Create cv.md first.");
   assert.equal(missingKitSource(root, (filePath) => filePath.endsWith("cv.md")), "Create the configured profile first.");
   assert.equal(missingKitSource(root, () => true), null);
+});
+
+test("a tracker the route creates has the core's header, URL column included", async () => {
+  const { NEW_TRACKER_CONTENT } = await import(pathToFileURL(join(repoRoot, "tracker-parse.mjs")).href);
+  const literal = routeSource.match(/const defaultHeader = ("(?:[^"\\]|\\.)*");/)?.[1];
+  assert.ok(literal, "route.ts has no defaultHeader string");
+  assert.equal(JSON.parse(literal), NEW_TRACKER_CONTENT);
 });
 
 test("application-kit route spills oversized prompts before spawning", () => {

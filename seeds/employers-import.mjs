@@ -36,7 +36,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { BOARD_ATS, DNS_LABEL_ATS, LOWERCASE_GUID_RE, ORACLECLOUD_HOST_RE, REGIONAL_BOARD_URL_BUILDERS, SUBDOMAIN_ATS, buildBoardUrl } from '../lib/ats-board-url.mjs';
+import { BOARD_ATS, DNS_LABEL_ATS, LOWERCASE_GUID_RE, ORACLECLOUD_HOST_RE, PAGEUP_HOST, REGIONAL_BOARD_URL_BUILDERS, SUBDOMAIN_ATS, buildBoardUrl } from '../lib/ats-board-url.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { ripplingBoardSlug } from '../providers/_rippling-board.mjs';
 import { INBOX_DIR, INBOX_MAX_LINES, parseInboxName } from './employers-inbox.mjs';
@@ -222,6 +222,11 @@ function readCoords(u) {
     if (!board || !LOWERCASE_GUID_RE.test(board)) return { error: 'a Paylocity board requires a GUID in recruiting.paylocity.com/Recruiting/Jobs/All/<guid>' };
     return { ats: 'paylocity', board };
   }
+  if (host === PAGEUP_HOST) {
+    // Keep empty segments so a malformed prefix cannot become a valid board.
+    const board = u.pathname.split('/', 4).slice(1).join('/').toLowerCase();
+    return { ats: 'pageup', board };
+  }
   const sf = SF_CLASSIC_HOST_RE.exec(host);
   if (sf) {
     if (!/^\/career\/?$/.test(u.pathname)) return { error: 'a SuccessFactors classic board is <label>.successfactors.<eu|com>/career?company=<id>' };
@@ -354,11 +359,11 @@ export function readList(text) {
 /**
  * A name made from the board id, for a list without names: acme-robotics →
  * Acme Robotics; a Workday board uses its tenant. Mixed case is kept (DeepL).
- * Paylocity tenant ids supply no name.
+ * Paylocity and PageUp tenant ids supply no name.
  * @param {BoardCoords} coords
  */
 export function nameFromBoard(coords) {
-  if (coords.ats === 'paylocity') return '';
+  if (coords.ats === 'paylocity' || coords.ats === 'pageup') return '';
   const id = coords.ats === 'workday' || coords.ats === 'csod' ? coords.board.split('/')[0] : coords.ats === 'successfactors-classic' ? coords.board.split('/')[2]
     : coords.ats === 'oraclecloud' ? coords.board.split('.')[0] : coords.board;
   return id.split(/[-_.]+/).filter(Boolean)

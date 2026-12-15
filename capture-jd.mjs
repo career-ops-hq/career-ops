@@ -58,6 +58,7 @@ import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExte
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { postingUrlRelation } from './url-key.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const PIPELINE_SKELETON = '# Pipeline\n\n## Pending\n\n## Processed\n';
 
@@ -102,12 +103,14 @@ export function today(now = new Date()) {
 
 /** Collapse a capture field onto one line so it cannot break the pipeline table. */
 function oneLine(text, max = 120) {
-  return String(text ?? '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/\|/g, '/')
-    .trim()
-    .slice(0, max);
+  return cutText(
+    String(text ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\|/g, '/')
+      .trim(),
+    max,
+  );
 }
 
 const GENERIC_HOST_LABELS = new Set(['boards', 'jobs', 'job-boards', 'careers', 'career', 'apply', 'recruiting', 'hire', 'talent', 'www']);
@@ -127,6 +130,13 @@ const ATS_TENANT_HOSTS = new Set([
   'apply.workable.com',
   'jobs.workable.com',
 ]);
+
+/**
+ * Greenhouse and Lever serve EU boards on an `eu.` label of the same hosts
+ * (`job-boards.eu.greenhouse.io/acme`, `jobs.eu.lever.co/acme`), which the
+ * providers read the same way. The label names a region, not an employer.
+ */
+const EU_BOARD_HOST = /^(boards|job-boards|jobs)\.eu\.(greenhouse\.io|lever\.co)$/;
 
 function prettifySlug(slug) {
   return slug
@@ -153,9 +163,14 @@ function companyFromUrl(url) {
     return '';
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^www\./i, '');
+  const host = parsed.hostname.toLowerCase().replace(/^www\./i, '').replace(EU_BOARD_HOST, '$1.$2');
   if (ATS_TENANT_HOSTS.has(host)) {
     const tenant = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    // A Greenhouse embed link (/embed/job_app?for=acme&token=…) names its board
+    // in ?for=, as the provider reads it: "embed" is the route, not a company.
+    if (host.endsWith('.greenhouse.io') && tenant.toLowerCase() === 'embed') {
+      return prettifySlug(parsed.searchParams.get('for') || '');
+    }
     // Skip locale segments (`en_US`, `de-de`) and opaque ids; neither is a company.
     if (tenant && !/^[a-z]{2}([-_][a-z]{2})?$/i.test(tenant) && !/^[0-9a-f-]{16,}$/i.test(tenant)) {
       try {

@@ -252,6 +252,16 @@ test('a heading written as a link, or with an attribute block, is matched by wha
   });
 });
 
+test('a heading written as a reference link is matched by its text', () => {
+  const md = '### [Harbor Scanner][hs]\n<!-- visibility: hidden -->\n\n- Built a port scanner\n\n[hs]: https://example.invalid/harbor\n';
+  const entries = withheldEntries(md);
+  assert.deepEqual(withheldEntryClaims(ul('Built Harbor Scanner'), entries).map((c) => c.id), [entries[0].id]);
+  withSources((check, dir) => {
+    writeFileSync(join(dir, 'cv.md'), md);
+    assert.equal(check(ul('Built Harbor Scanner')).verdict, 'block');
+  });
+});
+
 test('a backtick line with a backtick in its info string is not a fence', () => {
   const md = '```example`text\n### Harbor Scanner\n<!-- visibility: hidden -->\n- Cut audit time by 40%\n';
   assert.deepEqual(withheldEntries(md).map((e) => e.id), ['harbor-scanner']);
