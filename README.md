@@ -2,7 +2,7 @@
 
 <p align="center">The open-source AI job search agent.</p>
 
-<p align="center"><a href="https://github.com/career-ops-hq/career-ops-map"><strong>career-ops Map</strong></a>: the shared map of who's hiring, built by the people&nbsp;looking. <a href="#the-career-ops-map">How to use it&nbsp;↓</a></p>
+<p align="center"><a href="https://career-ops.org/map"><strong>career-ops Map</strong></a>: the shared map of who's hiring, built by the people&nbsp;looking. <a href="#the-career-ops-map">How to use it&nbsp;↓</a></p>
 
 <p align="center">
   <a href="README.md">English</a> |
@@ -217,7 +217,7 @@ Who runs the server and how long it keeps what: [privacy notice](https://career-
 | **Interview Story Bank** | Accumulates STAR+Reflection stories across evaluations -- 5-10 master stories you can adapt to the behavioral questions you get                        |
 | **Negotiation Scripts**  | Salary negotiation frameworks, geographic discount pushback, competing offer leverage                                                    |
 | **Application Email Drafts** | Formal recruiter/referral/cold application emails from a report or pasted JD, with subject line, attachment checklist, source-backed fit points, and a profile-driven contact block. Draft-only -- career-ops never sends, submits, or clicks anything. |
-| **Portal Scanner**       | 180+ companies pre-configured (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + custom web-search queries across Ashby, Greenhouse, Lever, Wellfound |
+| **Portal Scanner**       | 50,000+ companies through the career-ops Map (opt-in), plus 180+ pre-configured to scan directly (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + custom web-search queries across Ashby, Greenhouse, Lever, Wellfound |
 | **Funded Company Discovery** | Review-first `npm run company:funded` script surfaces recently funded companies and source diagnostics from structured public feeds without editing your data |
 | **Batch Processing**     | Parallel evaluation with headless CLI workers (`claude -p` / `opencode run`)                                                             |
 | **Dashboard TUI**        | Terminal UI to browse, filter, and sort your pipeline                                                                                    |
@@ -430,7 +430,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 
 ## Pre-configured Portals
 
-The scanner comes with **180+ companies** ready to scan and **40+ search queries** across major job boards. Copy `templates/portals.example.yml` to `portals.yml` and add your own:
+The scanner reaches **50,000+ companies** through the career-ops Map once you turn it on, and comes with **180+ companies** ready to scan directly and **40+ search queries** across major job boards. Copy `templates/portals.example.yml` to `portals.yml` and add your own:
 
 **AI Labs:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **Voice AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI

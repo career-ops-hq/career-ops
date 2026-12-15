@@ -61,7 +61,7 @@ Keep the answers for the writer in Step 3. Archetypes and targeting narrative go
 
 #### Step 3: Portals (recommended)
 If `portals.yml` is missing or doctor lists it in `unpersonalized` with no settings:
-> "I'll set up the job scanner with 180+ pre-configured companies. Want me to customize the search keywords for your target roles?"
+> "I'll set up the job scanner: 180+ companies pre-configured, and over 50,000 more through the career-ops Map if you turn it on. Want me to customize the search keywords for your target roles?"
 
 When the profile already has settings and only portals need setup, read the configured profile. Take the candidate's full name, email and location from `candidate`, salary target and currency from `compensation`, country and timezone from `location`, and the target roles from `target_roles.primary`. Ask only for required values that are missing. Combine those values with the portal answers in the JSON below. Use `--only portals` for a missing portal file. For an existing one, the automatic repair uses `--force --only portals` only after confirming the file still has no settings; a redo the user asked for and confirmed (see **Redoing setup**) uses it too.
 
