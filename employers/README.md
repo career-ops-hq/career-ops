@@ -126,7 +126,8 @@ set aside with their reason.
 What it would share is the board address only (`careers_url`), never a
 posting, a title, your tracker or which file it came from. `--out <file>`
 writes that list, one URL per line. Only `--send <file>`, run after you say
-yes, sends that list to career-ops.org; nothing else in the script sends anything.
+yes, sends that list to career-ops.org. The checks above ask each board's own
+system for its jobs and send nothing to career-ops.org.
 
 ## Picking boards
 
