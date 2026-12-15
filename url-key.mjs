@@ -374,6 +374,22 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // landing.jobs/at/{company}/{job}: the shape providers/landingjobs.mjs emits
+  // (its feed `url`). Neither segment alone names a posting: a company has many
+  // jobs and a job slug is only unique within its company, so the pair is the
+  // identity. Any other path stays UNKNOWN.
+  'landing.jobs': (u) => {
+    const m = /^\/at\/([^/]+)\/([^/]+)\/?$/.exec(u.pathname);
+    return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
+  },
+  // news.ycombinator.com/item?id={n}: providers/hackernews.mjs falls back to the
+  // "Who is hiring?" comment's own item URL when it links no job page. The item
+  // id names the comment, so two comments are two postings. Only the /item page
+  // with a numeric id counts; a bare host or /jobs listing stays UNKNOWN.
+  'news.ycombinator.com': (u) => {
+    const id = u.searchParams.get('id');
+    return u.pathname === '/item' && id && /^\d+$/.test(id) ? id : null;
+  },
 };
 
 /**
