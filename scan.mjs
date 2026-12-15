@@ -105,7 +105,7 @@ import {
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
-import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexStartDelayMs } from './providers/career-ops-index.mjs';
+import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexFailureKind, indexStartDelayMs } from './providers/career-ops-index.mjs';
 
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_ROOT = getCareerOpsRoot();
@@ -6144,7 +6144,7 @@ async function main() {
       // no portal-health row, no retry pass.
       if (company._index) {
         st.error = true;
-        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
+        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
         return;
       }
       failedTargets++;
@@ -6969,11 +6969,11 @@ async function main() {
   }
   console.log(`Duplicates:            ${totalDupes} skipped`);
   if (indexOutcome?.state === 'unavailable') {
-    console.log(indexUnavailableLine(indexOutcome.reason));
+    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind));
   } else if (indexOutcome?.state === 'partial') {
-    console.log(`⚠️  career-ops index: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
+    console.log(`⚠️  career-ops Map: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
   } else if (indexOutcome) {
-    console.log(`career-ops index:      ${indexOutcome.found} read (your portals win on duplicates)`);
+    console.log(`career-ops Map:        ${indexOutcome.found} read (your own list wins on duplicates)`);
   }
   // Searches with more than one scan reads: none of it is skipped.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;

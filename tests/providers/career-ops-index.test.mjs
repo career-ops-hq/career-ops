@@ -12,7 +12,7 @@ import { PassThrough } from 'node:stream';
 
 import provider, {
   INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_ENTRY_MARK, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
-  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexStartDelayMs,
+  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexFailureKind, indexStartDelayMs,
   parseSearchResponse,
 } from '../../providers/career-ops-index.mjs';
 import {
@@ -297,7 +297,20 @@ test('server down: a 5xx with no Retry-After ends the read at once, for the call
   assert.deepEqual(sleeps, []);
   const malformed = stubCtx(() => ({ hello: 'world' }));
   await assert.rejects(provider.fetch(entry(), malformed.ctx), /unexpected response/);
-  assert.equal(indexUnavailableLine('HTTP 503'), '⚠️  career-ops index: not reachable (HTTP 503); this scan used your portals only.');
+  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan used your own list only.');
+  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan used your own list only.');
+  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan used your own list only.');
+  // "not reachable" only when no reply came back.
+  assert.equal(indexFailureKind(Object.assign(new Error('x'), { status: 429 })), 'answered');
+  assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: The catalog is not available right now.'), { indexRefused: true })), 'answered');
+  assert.equal(indexFailureKind(new Error('career-ops index: server error -32000: busy')), 'answered');
+  assert.equal(indexFailureKind(new SyntaxError('Unexpected token')), 'answered');
+  assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: paused'), { indexStop: 'paused' })), 'paused');
+  assert.equal(indexFailureKind(new TypeError('fetch failed')), 'unreached');
+  assert.equal(indexFailureKind(Object.assign(new Error('timed out'), { timedOut: true })), 'unreached');
+  for (const line of [indexUnavailableLine('x'), indexUnavailableLine('x', 'answered'), indexUnavailableLine('x', 'paused')]) {
+    assert.doesNotMatch(line, /portals|career-ops index/, line);
+  }
 });
 
 test('a 5xx with a short Retry-After waits that long and retries once; a long one gives up', async () => {
@@ -433,7 +446,7 @@ test('decideIndexUse: the config wins over the stored answer; ask asks only with
 test('the three lines are word for word and use the same name as the question', () => {
   assert.equal(INDEX_ON_LINE, 'career-ops Map on. To turn it off, run `node scan.mjs --index-consent no` or set `index: off` in portals.yml.');
   assert.equal(INDEX_OFF_LINE, 'career-ops Map off. To turn it on later, tell your agent "use the career-ops Map" or run `node scan.mjs --index-consent yes`.');
-  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan used your portals only. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan used your own list only. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
   assert.equal(indexAnswerLine('yes'), INDEX_ON_LINE);
   assert.equal(indexAnswerLine('no'), INDEX_OFF_LINE);
   for (const line of [INDEX_CONSENT_QUESTION, INDEX_ON_LINE, INDEX_OFF_LINE, INDEX_UNASKED_LINE]) {
@@ -664,7 +677,7 @@ test('doctor: on checks /status with a short timeout, OK or a warning', async ()
   assert.ok(calls[0].opts.timeoutMs <= 5000);
   const down = await checkIndexServer({ setting: 'on', fetchJson: async () => { throw httpError(502); } });
   assert.equal(down.warn, true);
-  assert.equal(down.label, 'career-ops index: on, server not reachable (HTTP 502); scans use your portals only');
+  assert.equal(down.label, 'career-ops index: on, server not reachable (HTTP 502); scans use your own list only');
   const yes = await checkIndexServer({ setting: 'ask', stored: 'yes', fetchJson: async () => ({ catalog: {} }) });
   assert.equal(yes.label, 'career-ops index: on, server OK');
 });

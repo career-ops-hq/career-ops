@@ -266,6 +266,20 @@ export function describeIndexFailure(err) {
   return indexFailureText(err).replace(CONTROL_ALL, ' ').replace(/ {2,}/g, ' ').trim() || 'unknown error';
 }
 
+/**
+ * Whether the Map answered the failed request: 'paused' (its off switch),
+ * 'answered' (it replied, with a refusal or an error status), or 'unreached'
+ * (no reply: network, timeout). Pure.
+ * @param {any} err
+ * @returns {'paused' | 'answered' | 'unreached'}
+ */
+export function indexFailureKind(err) {
+  if (err?.indexStop === 'paused') return 'paused';
+  if (typeof err?.status === 'number' || err?.indexRefused === true || err instanceof SyntaxError) return 'answered';
+  if (/^career-ops index: (server error|unexpected response)/.test(String(err?.message))) return 'answered';
+  return 'unreached';
+}
+
 /** @param {any} err */
 function indexFailureText(err) {
   if (err?.indexReason) return err.indexReason;
