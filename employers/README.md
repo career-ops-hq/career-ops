@@ -8,6 +8,7 @@ username of whoever contributes, and the name of whoever grants the license
 (`contributor` and `signed_by`, see [the manifest](#the-contribution-manifest)).
 Postings are always read from the employer's own board, on your machine.
 
+- [Share a company you know](#share-a-company-you-know)
 - [What a row looks like](#a-row)
 - [Files](#files)
 - [Contributing boards](#contributing-boards)
@@ -15,6 +16,32 @@ Postings are always read from the employer's own board, on your machine.
 - [Validation](#validation)
 - [Removal at an employer's request](#removal-at-an-employers-request)
 - [License](#license)
+
+## Share a company you know
+
+Ask your agent: "I want to share a company with career-ops" and give it the
+link to the company's job page, or let it look for the boards in your own files
+that the registry does not have (`node employers-gap.mjs`). It writes the line
+for each board and checks it (`seeds/employers-import.mjs`, then
+`seeds/employers-validate.mjs`). You need a GitHub account; you do not need git.
+
+1. Open [`employers/`](https://github.com/career-ops-hq/career-ops/tree/main/employers)
+   on GitHub, choose **Add file**, then **Create new file**. GitHub makes a copy
+   of the repository in your account for the change.
+2. Name the file `inbox/<YYYY-MM-DD>-<github-username>.ndjson` and paste the
+   lines your agent wrote.
+3. Choose **Commit changes**, then **Propose changes**, then
+   **Create pull request**.
+
+Only the board's address and the company's name are shared (and its website,
+if you give one). The pull request is public: anyone can see your GitHub
+username next to the companies you added, and the commit carries the name and
+email your GitHub account uses for web commits. Your username is credited, and
+the lines are licensed under CC BY 4.0 (see [License](#license)). A maintainer
+reviews the pull request. Once it is merged and folded into the registry, the
+boards ship to everyone with the next career-ops release. When the Map starts
+reading them is a separate step, with no fixed date. The details are in
+[Contributing boards](#contributing-boards).
 
 ## A row
 

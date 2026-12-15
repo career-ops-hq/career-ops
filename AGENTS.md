@@ -181,7 +181,7 @@ language:
 | Asks about application status | `tracker` |
 | Fills out application form | `apply` |
 | Searches for new offers | `scan` |
-| Wants to turn company names into scannable ATS boards in `portals.yml` | `discover` |
+| Wants to turn company names into scannable ATS boards in `portals.yml`, or to share one with the registry | `discover` |
 | Processes pending URLs | `pipeline` |
 | Wants a fast first-pass filter before full evaluation | `triage` |
 | Batch processes offers | `batch` |
