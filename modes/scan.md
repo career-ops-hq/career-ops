@@ -138,6 +138,8 @@ Before you run `node scan.mjs --index-consent yes`, read `consent` in `data/.car
 
 If the command says `index: off` (or `on`) in `portals.yml` wins, tell the user; do not edit `portals.yml` without asking.
 
+Each scan keeps at most `index_per_company` new Map offers per company (default 5, set in `portals.yml`) and saves the rest in `data/career-ops-map-held.jsonl`; the summary line says how many and from which companies. When the user asks for them, `node scan.mjs --index-held` lists them and `node scan.mjs --index-held-add <company|all>` moves them to the pipeline. Do neither unless the user asks, and do not change `index_per_company` without asking.
+
 **Never call the career-ops Map server yourself (curl, fetch, any HTTP client). In career-ops, only `scan.mjs` searches it and `doctor.mjs` checks its status, both only after the user's yes.**
 
 ### Level 1 — Direct Playwright (PRIMARY)
