@@ -282,8 +282,10 @@ export function findGap(urls, { known, templateBoards = new Set(), aggregatorDom
 }
 
 /**
- * Settle the new boards: with checks (the default), keep the ones that list jobs now and set aside
- * the empty and the gone ones; a board no provider reads stays, marked unchecked. Offline (no checks),
+ * Settle the new boards: with checks (the default), keep only the ones that list jobs now. The empty,
+ * the gone and the unchecked ones are set aside: a board that could not be read today (no provider,
+ * a timeout, a 401 or 422) is not shared on a guess (a sandbox tenant came through that way in the
+ * 2026-12-15 trial over 70 public portals.yml). Offline (no checks),
  * set aside a board whose company key the registry already has on another system: the company moved
  * and the registry has its current board (doctolib, mistral, temporal… in the first trial).
  * @param {ReturnType<typeof findGap>} gap
@@ -298,6 +300,7 @@ export function settle(gap, { checks, slugs }) {
       if (c?.status === 'empty') why = 'lists no jobs now';
       else if (c?.name && NOT_PUBLIC_NAME.test(c.name)) why = `board's own name «${c.name}» marks a channel copy or a sourcing/internal board`;
       else if (c?.status === 'gone') why = `board is gone (${c.detail})`;
+      else if (c?.status !== 'live') why = `could not confirm it lists jobs now (${c?.detail ?? 'not checked'})`;
     } else if (slugs) {
       const other = [...(slugs.get(f.key) ?? [])].filter((a) => a !== f.ats);
       if (other.length) why = `the registry has this company on ${other.join(', ')}`;

@@ -124,7 +124,7 @@ test('a retired row still counts as known, so a board we took out is never propo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('with checks, only boards that list jobs are shared; empty and gone are set aside', async () => {
+test('with checks, only boards that list jobs are shared; empty, gone and unchecked are set aside', async () => {
   const { settle } = await import('../employers-gap.mjs');
   const gap = run(['https://jobs.lever.co/liveco', 'https://jobs.lever.co/emptyco', 'https://jobs.lever.co/goneco', 'https://jobs.lever.co/odd']);
   const checks = new Map([
@@ -134,8 +134,9 @@ test('with checks, only boards that list jobs are shared; empty and gone are set
     ['https://jobs.lever.co/odd', { status: 'unchecked', detail: 'timeout' }],
   ]);
   settle(gap, { checks });
-  assert.deepEqual(shareList(gap), ['https://jobs.lever.co/liveco', 'https://jobs.lever.co/odd']);
-  assert.equal(gap.setAside.size, 2);
+  assert.deepEqual(shareList(gap), ['https://jobs.lever.co/liveco']);
+  assert.equal(gap.setAside.size, 3);
+  assert.match(gap.setAside.get('https://jobs.lever.co/odd').why, /could not confirm.*timeout/);
 });
 
 test('offline, a company the registry has on another system is set aside (it moved)', async () => {
