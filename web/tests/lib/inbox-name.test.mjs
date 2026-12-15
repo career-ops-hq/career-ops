@@ -41,6 +41,38 @@ test("only the posting id is shown: no tracking, email, token, login or fragment
   assert.equal(urlName("https://x.test/job?id=" + "a".repeat(41)), "x.test/job");
 });
 
+test("a Greenhouse embed token names the posting there, and nowhere else", () => {
+  const embed = (t) => urlName(`https://boards.greenhouse.io/embed/job_app?for=acme&token=${t}`);
+  assert.equal(embed("4567"), "boards.greenhouse.io/embed/job_app?token=4567");
+  assert.notEqual(embed("4567"), embed("4568"));
+  assert.equal(embed("secret123"), "boards.greenhouse.io/embed/job_app", "a non-numeric token stays hidden");
+  assert.equal(urlName("https://boards.greenhouse.io/acme/apply?token=4567"), "boards.greenhouse.io/acme/apply");
+  assert.equal(urlName("https://x.test/embed/job_app?token=4567"), "x.test/embed/job_app");
+});
+
+test("an AppliTrack posting keeps its numeric AppliTrackJobId", () => {
+  const at = (id) => urlName(`https://www.applitrack.com/district/onlineapp/default.aspx?AppliTrackJobId=${id}&AppliTrackLayoutMode=detail&AppliTrackViewPosting=1`);
+  assert.equal(at("101"), "applitrack.com/district/onlineapp/default.aspx?AppliTrackJobId=101");
+  assert.notEqual(at("101"), at("102"));
+  assert.equal(at("abc"), "applitrack.com/district/onlineapp/default.aspx");
+});
+
+test("a trailing dot on the Microsoft careers host still shows the pid", () => {
+  assert.equal(urlName("https://apply.careers.microsoft.com./careers?pid=101"), "apply.careers.microsoft.com/careers?pid=101");
+  assert.notEqual(urlName("https://apply.careers.microsoft.com./careers?pid=101"), urlName("https://apply.careers.microsoft.com./careers?pid=102"));
+  assert.equal(urlName("https://x.test./job?pid=12345"), "x.test/job", "other hosts still hide pid");
+});
+
+test("a recognized posting fragment is shown; any other fragment is not", () => {
+  const moka = (id) => urlName(`https://app.mokahr.com/social-recruitment/acme/1234#/job/${id}`);
+  assert.equal(moka("abc-123"), "app.mokahr.com/social-recruitment/acme/1234#/job/abc-123");
+  assert.notEqual(moka("abc-123"), moka("abc-124"));
+  assert.equal(urlName("https://x.test/careers#!/jobs/77/"), "x.test/careers#/job/77");
+  assert.equal(urlName("https://x.test/careers#detail/job/88?lang=en"), "x.test/careers#/job/88");
+  assert.equal(urlName("https://x.test/careers#top"), "x.test/careers");
+  assert.equal(urlName("https://x.test/careers#/job/" + "a".repeat(41)), "x.test/careers");
+});
+
 test("text that is not a URL is shown as is", () => {
   assert.equal(urlName("not a url"), "not a url");
   assert.equal(urlName(""), "");
