@@ -187,7 +187,8 @@ export function parseItJobbankFeed(xml) {
     // The card HTML is escaped once inside the XML: decode it once to get HTML,
     // then decode each text node again.
     const card = decodeEntities(tagText(item, 'description'));
-    const tid = card.match(/\bdata-jobad-tid="([a-z])\d+"/i)?.[1]?.toLowerCase();
+    const tidValue = card.match(/\bdata-jobad-tid="([a-z]\d+)"/i)?.[1];
+    const tid = tidValue?.[0].toLowerCase();
     if (tid === 'r') {
       collected++;
       continue;
@@ -219,7 +220,16 @@ export function parseItJobbankFeed(xml) {
     }
     const location = classText(card, 'job-location');
     const postedAt = toEpochMs(clean(tagText(item, 'pubDate')));
-    jobs.push({ title, url, company, location, ...(postedAt !== undefined ? { postedAt } : {}) });
+    jobs.push({
+      title,
+      url,
+      company,
+      location,
+      ...(postedAt !== undefined ? { postedAt } : {}),
+      // The card's own id, kept whole (h<digits>), so one posting reached at two
+      // URLs is one row. The board is the one site, so its host is the namespace.
+      listingIdentity: { ats_provider: 'itjobbank', board_slug: 'it-jobbank.dk', posting_id: tidValue },
+    });
   }
   if (items.length && !jobs.length && !collected && !noEmployer) {
     throw new Error(`itjobbank: ${items.length} feed item(s) but none recognised — the feed format may have changed`);

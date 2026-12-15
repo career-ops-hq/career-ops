@@ -34,7 +34,7 @@ function page(n, offset = 0) {
   for (let i = 0; i < n; i++) {
     const id = offset + i;
     const link = `https://www.it-jobbank.dk/vis-job/h${id}`;
-    items.push(item({ title: `Engineer ${id}, Acme`, link, description: card({ href: link, title: `Engineer ${id}`, area: 'Aarhus', company: 'Acme' }) }));
+    items.push(item({ title: `Engineer ${id}, Acme`, link, description: card({ tid: `h${id}`, href: link, title: `Engineer ${id}`, area: 'Aarhus', company: 'Acme' }) }));
   }
   return feed(items);
 }
@@ -130,7 +130,7 @@ try {
     item({
       title: 'Data Analyst',
       link: 'https://www.it-jobbank.dk/vis-job/h103',
-      description: card({ href: 'https://www.it-jobbank.dk/vis-job/h103', title: 'Data Analyst', area: 'Aalborg', company: 'BigCo' }),
+      description: card({ tid: 'H103', href: 'https://www.it-jobbank.dk/vis-job/h103', title: 'Data Analyst', area: 'Aalborg', company: 'BigCo' }),
     }),
     item({ title: 'No link, Acme', link: '', description: card({ href: '', title: 'No link', area: 'x' }) }),
     item({ title: 'Off-host, Acme', link: 'https://evil.example.com/vis-job/h9', description: card({ href: '', title: 'Off-host', area: 'x' }) }),
@@ -158,6 +158,12 @@ try {
   }
   if (d.company === 'BigCo') pass('parseItJobbankFeed reads the employer from the card');
   else fail(`parseItJobbankFeed fourth row: ${JSON.stringify(d)}`);
+  const id = d.listingIdentity;
+  if (id && id.ats_provider === 'itjobbank' && id.board_slug === 'it-jobbank.dk' && id.posting_id === 'H103') {
+    pass('parseItJobbankFeed sets listingIdentity from the card id, kept whole and not case-folded');
+  } else {
+    fail(`parseItJobbankFeed listingIdentity: ${JSON.stringify(id)}`);
+  }
   if (a.postedAt === Date.parse('Mon, 23 Nov 2026 00:00:00 +0100') && !('description' in a)) {
     pass('parseItJobbankFeed sets postedAt and does not pass the teaser off as a description');
   } else {
