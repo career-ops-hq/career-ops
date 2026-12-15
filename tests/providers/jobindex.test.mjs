@@ -396,6 +396,8 @@ try {
     ['https://acme.teamtailor.com/jobs/1-engineer?promotion=123-jobindex', 'https://acme.teamtailor.com/jobs/1-engineer'],
     ['https://acme.teamtailor.com/jobs/1-engineer?promotion=123-jobindex&amp;lang=da', 'https://acme.teamtailor.com/jobs/1-engineer?lang=da'],
     ['https://acme.teamtailor.com/jobs/1-engineer?promotion=summer', 'https://acme.teamtailor.com/jobs/1-engineer?promotion=summer'],
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=9-jobindex&amp;promotion=summer&amp;lang=da', 'https://acme.teamtailor.com/jobs/1-engineer?lang=da&promotion=summer'],
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=summer&amp;promotion=9-jobindex', 'https://acme.teamtailor.com/jobs/1-engineer?promotion=summer'],
     ['https://candidate.hr-manager.net/ApplicationInit.aspx?cid=1&amp;ProjectId=2', 'https://candidate.hr-manager.net/ApplicationInit.aspx?cid=1&ProjectId=2'],
     ['https://www.jobindex.dk/jobannonce/h1/engineer', null],
     ['https://jobindex.dk/c?t=e1', null],

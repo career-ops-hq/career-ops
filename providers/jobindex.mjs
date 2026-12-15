@@ -53,8 +53,9 @@
 // a16z-speedrun-talent.mjs does with `apply.url`. A Jobindex `promotion`
 // tracking value (`?promotion=<n>-jobindex`) is removed. Otherwise, and when a
 // read fails, the Jobindex page stays. Click redirects (`/c?t=...`) are never
-// followed. Without a title filter there is nothing to narrow the reads to, so
-// none are made.
+// followed. A scan that does not filter on title (filter_on without "title")
+// passes no ctx.titleWanted, so none are made. With no title_filter set,
+// every title passes and the first detailLimit postings are read.
 
 import { fetchTextWithRetry, sleep, providerInfo } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
@@ -278,8 +279,11 @@ export function employerUrlOf(html) {
   const host = url.hostname.replace(/\.$/, '');
   const onJobindex = host === 'jobindex.dk' || host.endsWith('.jobindex.dk');
   if (url.protocol !== 'https:' || onJobindex || url.username || url.password) return null;
-  if (/-jobindex$/i.test(url.searchParams.get('promotion') || '')) {
+  const promotions = url.searchParams.getAll('promotion');
+  if (promotions.some((v) => /-jobindex$/i.test(v))) {
+    // Only the Jobindex values go: any other promotion value is the employer's.
     url.searchParams.delete('promotion');
+    for (const v of promotions) if (!/-jobindex$/i.test(v)) url.searchParams.append('promotion', v);
     if (!url.searchParams.size) url.search = '';
   }
   return url.href;
@@ -341,7 +345,7 @@ export default {
     const { fetchDetails, detailLimit } = parseDetailConfig(entry);
     const titleWanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted : null;
     if (fetchDetails && !probing && !titleWanted) {
-      providerInfo(ctx, `ℹ️  jobindex: ${entry?.name || 'entry'} has jobindex.fetchDetails but this scan has no title filter, so no posting pages were read`);
+      providerInfo(ctx, `ℹ️  jobindex: ${entry?.name || 'entry'} has jobindex.fetchDetails but this scan does not filter on title, so no posting pages were read`);
     } else if (fetchDetails && !probing) {
       const wanted = jobs.filter((j) => titleWanted(j.title));
       let attempted = 0;
