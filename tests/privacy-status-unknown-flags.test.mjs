@@ -30,9 +30,9 @@ function run(args) {
 }
 
 for (const bad of [['--josn'], ['--json=1'], ['json'], ['--json', '--verbose']]) {
-  test(`${bad.join(' ')} is rejected with exit 1 and no report`, () => {
+  test(`${bad.join(' ')} is rejected with exit 3 (usage) and no report`, () => {
     const r = run(bad);
-    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.status, 3, r.stderr);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /unrecognized flag|unexpected argument/);
   });

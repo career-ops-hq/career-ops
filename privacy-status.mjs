@@ -25,6 +25,7 @@
  *   0  guard active and usable (including the documented "no config" state)
  *   1  the guard could not be loaded (config present but unreadable/malformed)
  *   2  the guard is explicitly bypassed for this process
+ *   3  usage error: an unrecognized flag or argument (nothing was checked)
  */
 
 import { existsSync } from 'node:fs';
@@ -67,7 +68,7 @@ const USAGE = `Usage: node privacy-status.mjs [--json]
 
 // A mistyped flag (`--josn`) used to print the human table at exit 0, so a caller
 // piping the output to a JSON parser failed far from the cause.
-validateFlags(process.argv.slice(2), ['--json', '--help', '-h'], USAGE, { rejectPositionals: true });
+validateFlags(process.argv.slice(2), ['--json', '--help', '-h'], USAGE, { rejectPositionals: true, usageExitCode: 3 });
 
 const asJson = process.argv.includes('--json');
 
