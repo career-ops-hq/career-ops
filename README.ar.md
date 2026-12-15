@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>هذه الترجمة قد تتأخر عن ملف README الإنجليزي. عند الاختلاف، فإن <a href="README.md">النسخة الإنجليزية</a> هي الأحدث.</sub></p>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;أنشأه <a href="https://github.com/santifer"><strong>@santifer</strong></a>، بمشاركة&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ar.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.ar.md#builders">&#8294;900+&#8297; مساهم</a></p>
@@ -291,7 +294,7 @@ npm i -g @santifer/career-ops
 
 كتابة `/career-ops` وحدها تعرض قائمة الأوامر في الواجهات التي تستخدمه. واللغة العادية تعمل في كل واجهة مدعومة. عند استخدامه كإضافة لـ Claude Code يكون الأمر `/career-ops:career-ops`.
 
-تشترك كلها في موجّه واحد هو `.agents/skills/career-ops/SKILL.md` وفي ملفات `modes/*.md` نفسها، لذا تُوجِّه كل واجهة الطلب بالطريقة نفسها (وتحتاج الأوضاع التي تعتمد على المتصفح إلى أدوات Playwright أيضًا). أوامر الشرطة المائلة غير مضمونة في Codex: اطلب بلغة عادية، أو شغّل موجّهًا واحدًا دون واجهة عبر `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). وتجد كيفية التشغيل في كل واجهة مدعومة، وأوامر التشغيل دون واجهة حيث تتوفر، وملاحظات الإعداد الخاصة بكل واجهة، في [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+تشترك كلها في موجّه واحد هو `.agents/skills/career-ops/SKILL.md` وفي ملفات `modes/*.md` نفسها، لذا تُوجِّه كل واجهة الطلب بالطريقة نفسها (وتحتاج الأوضاع التي تعتمد على المتصفح إلى أدوات Playwright أيضًا). أوامر الشرطة المائلة غير مضمونة في Codex: اطلب بلغة عادية، أو شغّل موجّهًا واحدًا دون واجهة عبر `codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). وتجد كيفية التشغيل في كل واجهة مدعومة، وأوامر التشغيل دون واجهة حيث تتوفر، وملاحظات الإعداد الخاصة بكل واجهة، في [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### أوامر الاستخدام اليومي
 
@@ -407,7 +410,7 @@ npm i -g @santifer/career-ops
 **الأتمتة:** n8n, Zapier, Make.com
 **أوروبا:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**لوحات الوظائف التي يتم البحث فيها:** أكثر من 55 وحدة مزوّد تغطي واجهات ATS البرمجية، وتغذيات اللوحات الكاملة، وتغذيات XML/RSS، وتغذيات markdown، ومحللات محلية. انظر [لوحات الوظائف المدعومة](docs/SUPPORTED_JOB_BOARDS.md) للجدول الكامل.
+**لوحات الوظائف التي يتم البحث فيها:** أكثر من 190 وحدة مزوّد تغطي واجهات ATS البرمجية، وتغذيات اللوحات الكاملة، وتغذيات XML/RSS، وتغذيات markdown، ومحللات محلية. انظر [لوحات الوظائف المدعومة](docs/SUPPORTED_JOB_BOARDS.md) للجدول الكامل.
 
 افتراضيًا، يثق `node scan.mjs` (أي `npm run scan`) بما تعيده كل تغذية ATS. بعض الشركات تترك إعلانات قديمة في واجهتها البرمجية العامة حتى بعد إغلاق الوظيفة، فقد تتسرب تلك الإدخالات المنتهية إلى `pipeline.md`. مرّر `--verify` لتشغيل Playwright بعد المرور بالواجهة البرمجية وإسقاط الإعلانات المنتهية قبل وصولها إلى خط العمل:
 
