@@ -391,7 +391,7 @@ test('index_per_company: past the limit the Map offers are saved, listed and mov
   assert.equal(receipt.index.per_company, 1);
   // The Swiss copy of the Frontend role joined the kept offer; the ML role was held.
   assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
-  assert.match(result.stderr, /kept the best 1 new offer per company; 1 more saved in data\/career-ops-map-held\.jsonl: BigCo \(1\)\./);
+  assert.match(result.stderr, /kept 1 new offer per company; 1 more saved in data\/career-ops-map-held\.jsonl: BigCo \(1\)\./);
   const rows = held.trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(rows.length, 1);
   assert.deepEqual({ ...rows[0], held_on: 'd' }, { company: 'BigCo', title: 'ML Engineer', url: MORE_URL, location: 'Bern, BE, Schweiz, CHE', held_on: 'd' });

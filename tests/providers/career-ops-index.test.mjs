@@ -875,7 +875,7 @@ test('joinIndexLocations and formatIndexHeld', () => {
   assert.equal(joinIndexLocations('Berlin; Paris', 'paris; Rome'), 'Berlin; Paris; Rome');
   assert.deepEqual(formatIndexHeld([], 5), []);
   const [head, how, more] = formatIndexHeld([{ company: 'EY', offers: 28 }, { company: 'HCLTech', offers: 19 }], 5);
-  assert.equal(head, 'career-ops Map: kept the best 5 new offers per company; 47 more saved in data/career-ops-map-held.jsonl: EY (28), HCLTech (19).');
+  assert.equal(head, 'career-ops Map: kept 5 new offers per company; 47 more saved in data/career-ops-map-held.jsonl: EY (28), HCLTech (19).');
   assert.match(how, /--index-held-add all/);
   assert.match(more, /index_per_company in portals\.yml/);
   assert.match(formatIndexHeld([{ company: 'EY', offers: 1 }], 5, { saved: false })[0], /1 more would be saved in/);
