@@ -286,7 +286,10 @@ export function buildProfile(template, a) {
 
 function blockAfter(lines, header, nextHeader) {
   const start = lines.findIndex((l) => l === header);
-  const next = lines.findIndex((l, i) => i > start && l === nextHeader);
+  // The block ends at the named header, or else at the next sibling key or
+  // top-level line (the last block under its parent has no named successor).
+  const next = start < 0 ? -1 : lines.findIndex((l, i) => i > start
+    && (nextHeader ? l === nextHeader : (/^\S/.test(l) || /^ {2}[^\s#]/.test(l))));
   if (start < 0 || next < 0) throw new Error(`template has no "${header.trim()}" block`);
   return [start, next];
 }
@@ -302,7 +305,7 @@ export function buildPortals(template, a) {
     const matches = compileKeyword(negative);
     return p.positive.some((positive) => matches(foldTitle(positive)));
   }));
-  const [negStart, negEnd] = blockAfter(lines, '  negative:', '  seniority_boost:');
+  const [negStart, negEnd] = blockAfter(lines, '  negative:', null);
   for (let i = negEnd - 1; i > negStart; i--) {
     const match = lines[i].match(/^\s+-\s+(.+)$/);
     if (!match) continue;
@@ -310,7 +313,7 @@ export function buildPortals(template, a) {
     try { value = loadYaml(match[1]); } catch { continue; }
     if (typeof value === 'string' && conflicting.has(foldTitle(value))) lines.splice(i, 1);
   }
-  const [, filteredNegEnd] = blockAfter(lines, '  negative:', '  seniority_boost:');
+  const [, filteredNegEnd] = blockAfter(lines, '  negative:', null);
   let negInsert = filteredNegEnd;
   while (lines[negInsert - 1].trim() === '') negInsert--;
   const extra = [...new Set(p.negative)].filter((n) => !shippedNegatives.includes(foldTitle(n)));
