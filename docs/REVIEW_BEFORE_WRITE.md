@@ -152,7 +152,8 @@ result="$(jq -sr --arg rel "$rel" --arg root "${root%/}" '
 scope="$(printf '%s\n' "$result" | head -n 1)"
 answer="$(printf '%s\n' "$result" | tail -n +2 | tr '[:upper:]' '[:lower:]')"
 
-printf '%s' "$answer" | grep -Eq '(^|[^a-z])(approved?|go ahead|apply (it|them|all|both))([^a-z]|$)' || deny "$reason"
+approval='(^|[^a-z])(approved?|go ahead|apply (it|them|all|both))([^a-z]|$)'
+printf '%s' "$answer" | grep -Eq "$approval" || deny "$reason"
 # Any refusal fails closed: a wrong "no" costs one more prompt, a wrong "yes" costs your CV.
 # Covers not, no, never, cannot, every n't form with a straight or curly
 # apostrophe or none (can't, cant, don't, dont...), asks to rework the diff,
@@ -164,11 +165,20 @@ printf '%s' "$answer" | grep -Eq "(^|[^a-z])(not|no|nope|never|cannot|[a-z]+n('|
 # without the a/ or b/ prefix from the diff header (so data/career-profile.yml
 # does not approve config/profile.yml), or approve the set as a whole
 # ("approve all", "apply both", "approve all of them", "go ahead with both").
+# The answer is split into clauses at ; ! ? "but" and a full stop before a
+# space, and every clause that names this file must also approve it, so
+# "I approve config/profile.yml; cv.md needs more work" does not approve cv.md.
+# This is still a keyword check: it fails closed, it does not read meaning.
 if [ "$scope" = multi ]; then
   path="$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]' | sed 's/[][\.*^$+?(){}|]/\\&/g')"
-  printf '%s' "$answer" | grep -Eq "(^|[^a-z0-9_./-])([ab]/)?$path[.,;:!?)]?([^a-z0-9_./-]|\$)" \
-    || printf '%s' "$answer" | grep -Eq '(^|[^a-z])((approve[ds]?|apply|go ahead with) (them )?(all|both)|(all|both) (of it|of them|of these|of those|changes|diffs|files))([^a-z]|$)' \
-    || deny "$reason"
+  clauses="$(printf '%s\n' "$answer" | awk '{ gsub(/[;!?]|\.( |$)| but /, "\n"); print }')"
+  named="$(printf '%s\n' "$clauses" | grep -E "(^|[^a-z0-9_./-])([ab]/)?$path[.,:)]?([^a-z0-9_./-]|\$)" || true)"
+  if [ -n "$named" ]; then
+    printf '%s\n' "$named" | grep -Evq "$approval" && deny "$reason"
+  else
+    printf '%s' "$answer" | grep -Eq '(^|[^a-z])((approve[ds]?|apply|go ahead with) (them )?(all|both)|(all|both) (of it|of them|of these|of those|changes|diffs|files))([^a-z]|$)' \
+      || deny "$reason"
+  fi
 fi
 
 pass
@@ -187,7 +197,7 @@ Direct `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls from Claude Code to
 - **Shell commands.** `sed -i`, `>`, `cp`, `mv`, `rm` or `git checkout` through the Bash tool all bypass it. The instruction below is the only guard there.
 - **Scripts and generators** that write these files themselves.
 - **Other agent CLIs** (Codex, OpenCode, Gemini CLI and the rest), and edits from your editor or any other program.
-- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that it names this file's full path or approves them together. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
+- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that it names this file's full path in a clause that approves it, or approves them together. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
 
 Subagents were not tested.
 
