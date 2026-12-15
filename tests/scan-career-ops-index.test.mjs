@@ -323,7 +323,7 @@ test('after a scan the Map added offers to, one line suggests sharing the boards
   assert.match(run.result.stdout, SHARE);
   // The last line of the run: an agent reading a long scan with tail still sees it.
   assert.match(run.result.stdout.trimEnd().split('\n').at(-1), SHARE);
-  assert.ok(run.shareState.boards.includes('https://jobs.lever.co/zz-share-test-co'));
+  assert.ok(run.shareState.boards.some((board) => board === 'https://jobs.lever.co/zz-share-test-co'));
   // The next scan does not repeat it.
   assert.doesNotMatch(run.later[0].stdout, SHARE);
   // Never in a dry run, a scheduled run, or with the Map off.
