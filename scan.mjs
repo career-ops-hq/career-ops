@@ -6530,15 +6530,6 @@ async function main() {
     if (!failedBoards.has(company._targetId)) recoveredBoards.set(company._targetId, company.name);
   }
   if (indexDeferred) await indexDeferred();
-  // A read that reached its natural end, or its own page cap, moves the
-  // watermark: the next scan asks only for what the catalog saw since then.
-  if (!dryRun && indexOutcome?.state === 'read' && indexOutcome.builtAt) {
-    try {
-      writeIndexState(DATA_ROOT, { lastBuiltAt: indexOutcome.builtAt });
-    } catch (err) {
-      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
-    }
-  }
   // --dry-run leaves no trace, this cache included.
   if (!dryRun) {
     try {
@@ -6661,6 +6652,17 @@ async function main() {
   if (!dryRun && verifiedOffers.length > 0) {
     pipelined = await appendToPipeline(verifiedOffers);
     await appendToScanHistory(verifiedOffers, date);
+  }
+  // A read that reached its natural end, or its own page cap, moves the
+  // watermark: the next scan asks only for what the catalog saw since then.
+  // Only after the postings are written: a failed write keeps the old
+  // watermark, so the next scan asks for them again (dedup drops repeats).
+  if (!dryRun && indexOutcome?.state === 'read' && indexOutcome.builtAt) {
+    try {
+      writeIndexState(DATA_ROOT, { lastBuiltAt: indexOutcome.builtAt });
+    } catch (err) {
+      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
+    }
   }
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
