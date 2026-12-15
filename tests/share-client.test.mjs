@@ -92,6 +92,8 @@ for (const [label, reply, reason] of /** @type {const} */ ([
   ['not JSON', { body: '<html>' }, 'the answer was not JSON'],
   ['a board it was not sent', { body: { results: [{ board: 'https://jobs.lever.co/other', status: 'saved' }] } }, 'the answer did not follow the contract'],
   ['an unknown status', { body: { results: [{ board: 'https://jobs.lever.co/acme', status: 'maybe' }] } }, 'the answer did not follow the contract'],
+  ['no result for the board', { body: { results: [] } }, 'the answer did not follow the contract'],
+  ['the same board twice', { body: { results: [{ board: 'https://jobs.lever.co/acme', status: 'saved' }, { board: 'https://jobs.lever.co/acme', status: 'saved' }] } }, 'the answer did not follow the contract'],
 ])) {
   test(`${label}: nothing counted, not sent, and the receipt points to the local list and the pull request`, async () => {
     await withServer(() => reply, async (endpoint) => {
