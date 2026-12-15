@@ -402,7 +402,7 @@ test('index_per_company: past the limit the Map offers are saved, listed and mov
   assert.equal(add.status, 0, describeSpawn(add));
   assert.match(add.stdout, /Added 1 held offer\(s\) to .*; 0 still held\./);
   assert.equal(heldAfter, null, 'nothing left held, no file');
-  assert.match(pipeline, new RegExp(`${MORE_URL.replace(/[./]/g, '\\$&')} \\| BigCo \\| ML Engineer \\| Bern, BE, Schweiz, CHE`));
+  assert.ok(pipeline.includes(`${MORE_URL} | BigCo | ML Engineer | Bern, BE, Schweiz, CHE`), pipeline);
   assert.match(pipeline, /new-1 \| BigCo \| Frontend Engineer \| Remote; Bern, BE, Schweiz, CHE/);
 });
 
