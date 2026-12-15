@@ -347,7 +347,7 @@ test("claude is fenced by its own tool flags, so its argv passes through", () =>
 
 test("a CLI with no verified mechanism is passed through and reported honestly", () => {
   // Given the runtimes nobody has been able to verify a fencing mechanism for
-  for (const cliId of ["gemini", "opencode", "copilot", "qwen", "antigravity", "grok"]) {
+  for (const cliId of ["opencode", "copilot", "qwen", "antigravity", "grok"]) {
     const original = ["-p", "PROMPT"];
     const { args } = fenceArgs({ cliId, args: original, capabilities: CAPS.workspaceWrite });
 
@@ -510,7 +510,7 @@ test("each notice is detectable by the UI and names the runtime", () => {
   // Given the notice is emitted by API routes and detected by a client component,
   // a copied string literal would drift the first time the wording is edited — and
   // the failure would be silent: the warning simply stops rendering.
-  const unfenced = fencingReport({ cliId: "gemini", cliName: "Gemini CLI", capabilities: CAPS.localReadOnly });
+  const unfenced = fencingReport({ cliId: "qwen", cliName: "Qwen CLI", capabilities: CAPS.localReadOnly });
   const partial = fencingReport({ cliId: "codex", cliName: "Codex", capabilities: CAPS.networkReadOnly });
 
   // Then BOTH shapes are detectable — a predicate that knew only the first would
@@ -518,7 +518,7 @@ test("each notice is detectable by the UI and names the runtime", () => {
   for (const [name, report] of [["unfenced", unfenced], ["partial", partial]]) {
     assert.ok(isFencingNotice(report.notice), `${name} notice must be detectable`);
   }
-  assert.ok(unfenced.notice.includes("Gemini CLI"), "notice must name the runtime");
+  assert.ok(unfenced.notice.includes("Qwen CLI"), "notice must name the runtime");
   assert.ok(partial.notice.includes("Codex"), "notice must name the runtime");
   // And a plain step label is not mistaken for one.
   assert.equal(isFencingNotice("Reading your CV & profile"), false);
@@ -527,12 +527,12 @@ test("each notice is detectable by the UI and names the runtime", () => {
 
 test("fencingReport answers for the runtimes the routes actually ask about", () => {
   // Given the routes call it for every entry in clis.ts
-  for (const cliId of ["gemini", "opencode", "copilot", "qwen", "antigravity", "grok"]) {
+  for (const cliId of ["opencode", "copilot", "qwen", "antigravity", "grok"]) {
     // Then each unverified runtime reports honestly rather than defaulting to a
     // reassuring answer.
     assert.equal(fencingReport({ cliId, cliName: cliId, capabilities: CAPS.localReadOnly }).level, "none");
   }
-  for (const cliId of ["claude", "codex", "pi"]) {
+  for (const cliId of ["claude", "codex", "pi", "gemini"]) {
     assert.equal(fencingReport({ cliId, cliName: cliId, capabilities: CAPS.localReadOnly }).level, "full");
   }
 });

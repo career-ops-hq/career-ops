@@ -11,7 +11,7 @@
 // Ashby a longer timeout plus a backoff+jitter retry (the backoff spaces
 // requests out to dodge rate-limiting).
 // Diagnosis: https://github.com/career-ops-hq/career-ops/pull/755
-import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry, providerInfo } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
@@ -161,8 +161,9 @@ export function parseCompensation(job) {
   const rawCurrency = source.currencyCode ?? source.currency ?? comp.currency;
   const currency = typeof rawCurrency === 'string' ? rawCurrency.trim() : '';
 
-  // If neither min nor max is provided, no valid compensation
-  if (minValue == null && maxValue == null) return null;
+  // A { min: 0, max: 0 } range (seen live) is a placeholder, not a salary:
+  // emitting { min: 0, max: 0 } makes salary_filter drop the posting.
+  if ((minValue ?? 0) <= 0 && (maxValue ?? 0) <= 0) return null;
 
   // Annualize the values
   const min = minValue != null ? minValue * multiplier : null;
@@ -209,7 +210,9 @@ function assertAshbyUrl(url, hosts = ALLOWED_ASHBY_HOSTS) {
   } catch {
     throw new Error(`ashby: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`ashby: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`ashby: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!hosts.has(parsed.hostname))
     throw new Error(`ashby: untrusted hostname "${parsed.hostname}" — must be one of: ${[...hosts].join(', ')}`);
   return url;
@@ -220,11 +223,12 @@ function resolveApiUrl(entry) {
   // Explicit api: wins — lets an entry keep a human-facing corporate
   // careers_url (e.g. https://openai.com/careers) while still pinning the
   // Ashby posting-api board (mirrors greenhouse's api: precedence).
-  if (entry.api) {
-    assertAshbyUrl(entry.api);
-    return entry.api;
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  if (api) {
+    assertAshbyUrl(api);
+    return api;
   }
-  const slug = boardSlugFromCareersUrl(entry.careers_url || '');
+  const slug = boardSlugFromCareersUrl(entry?.careers_url || '');
   if (!slug) return null;
   return `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`;
 }
@@ -260,7 +264,17 @@ const EMBED_HOST = 'jobs.ashbyhq.com';
 function resolveBoardSlug(entry) {
   const explicit = /** @type {any} */ (entry).ashby?.board;
   if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
-  return boardSlugFromCareersUrl(entry.careers_url || '');
+  // The careers_url segment is still percent-encoded (jobs.ashbyhq.com/
+  // hippocratic%20ai), while every caller encodes the slug it gets back. Decode
+  // it here, as the oversize fallback in fetch() does, or the embed page is
+  // asked for the board "hippocratic%20ai" and answers that none exists.
+  const segment = boardSlugFromCareersUrl(entry.careers_url || '');
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -451,7 +465,7 @@ function formatLocation(j) {
   }
   const wt = typeof j.workplaceType === 'string' ? j.workplaceType.trim().toLowerCase() : '';
   const isRemote = wt ? wt === 'remote' : j.isRemote === true;
-  if (isRemote && !parts.some((p) => /remote/i.test(p))) parts.push('Remote');
+  if (isRemote && !parts.some((p) => containsWholeWord(p, 'remote'))) parts.push('Remote');
   return [...new Set(parts)].join(' · ');
 }
 
@@ -605,7 +619,7 @@ export default {
       );
     } catch (err) {
       if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
-      console.error(`ℹ️  ashby: ${entry.name} posting API body over ${Math.round((/** @type {any} */ (err).maxBytes || ASHBY_MAX_BYTES) / 1048576)} MB — read the embed listing instead (no descriptions or dates)`);
+      providerInfo(ctx, `ℹ️  ashby: ${entry.name} posting API body over ${Math.round((/** @type {any} */ (err).maxBytes || ASHBY_MAX_BYTES) / 1048576)} MB — read the embed listing instead (no descriptions or dates)`);
       // The fallback must read the SAME board the posting API was asked for.
       // That board is named in the validated apiUrl (from `api:` or derived
       // from careers_url), which may differ from careers_url when `api:` pins

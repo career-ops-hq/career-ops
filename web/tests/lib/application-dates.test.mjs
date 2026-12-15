@@ -67,3 +67,40 @@ test("a row number the ledger cannot key on resolves from notes alone", () => {
   const log = ledger("50\t2026-09-02\tEvaluated\tApplied\tset-status\t");
   assert.deepEqual(datesFor([row("—", "applied 2026-09-09")], log), { "—": "2026-09-09" });
 });
+
+import { lastStatusChangeByRow } from "../../src/lib/application-dates.mjs";
+
+const changesFor = (apps, log) => Object.fromEntries(lastStatusChangeByRow(apps, log, core));
+
+test("the last status change is the newest status-log date per row", () => {
+  const log = ledger(
+    "40\t2026-09-01\t-\tEvaluated\tset-status\t",
+    "40\t2026-09-03\tApplied\tResponded\tset-status\t",
+    "40\t2026-09-02\tEvaluated\tApplied\tset-status\t",
+    "41\t2026-08-01\t-\tEvaluated\tset-status\t",
+  );
+  assert.deepEqual(changesFor([row("40"), row("41"), row("42")], log), { 40: "2026-09-03", 41: "2026-08-01", 42: "" });
+  assert.deepEqual(changesFor([row("40")], null), { 40: "" });
+});
+
+test("a correction replaces the date of the move it corrects", () => {
+  const log = ledger(
+    "40\t2026-09-04\tEvaluated\tApplied\tset-status\t",
+    "40\t2026-09-02\tEvaluated\tApplied\tcorrection\t",
+  );
+  assert.deepEqual(changesFor([row("40")], log), { 40: "2026-09-02" });
+});
+
+test("a retraction removes the move it retracts", () => {
+  const log = ledger(
+    "40\t2026-09-01\t-\tEvaluated\tset-status\t",
+    "40\t2026-09-05\tEvaluated\tApplied\tset-status\t",
+    "40\t2026-09-06\tApplied\t-\tset-status\t",
+  );
+  assert.deepEqual(changesFor([row("40")], log), { 40: "2026-09-01" });
+});
+
+test("a zero-padded tracker row finds its ledger date", () => {
+  const log = ledger("7\t2026-09-05\tEvaluated\tApplied\tset-status\t");
+  assert.deepEqual(changesFor([row("007")], log), { "007": "2026-09-05" });
+});

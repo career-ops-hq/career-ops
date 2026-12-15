@@ -10,7 +10,6 @@
 import { ARCHIVE_MAX_KEYS } from "./pipeline-archive-view.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 
 export const ARCHIVE_FILE = path.join("data", "pipeline-archive.json");
 const MAX_KEYS = ARCHIVE_MAX_KEYS;
@@ -111,9 +110,11 @@ let queue = Promise.resolve();
  * @param {string} root data root
  * @param {unknown} keys
  * @param {boolean} archived
+ * @param {(file: string, content: string) => void} write the web's atomicWrite (lib/core/safe-write.ts),
+ *   passed in because a .mjs module cannot import the .ts one under node --test
  * @returns {Promise<{ ok: true, changed: number, archived: string[] } | { ok: false, error: "invalid-keys" }>}
  */
-export function setArchived(root, keys, archived) {
+export function setArchived(root, keys, archived, write) {
   if (!Array.isArray(keys) || keys.length === 0 || keys.length > MAX_KEYS || !keys.every(isArchiveKey)) {
     return Promise.resolve({ ok: false, error: "invalid-keys" });
   }
@@ -121,10 +122,7 @@ export function setArchived(root, keys, archived) {
     const file = path.join(root, ARCHIVE_FILE);
     const result = applyArchive(readArchivedKeys(root), /** @type {string[]} */ (keys), archived);
     if (result.changed > 0) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`;
-      fs.writeFileSync(tmp, serializeArchive(result.keys), "utf8");
-      fs.renameSync(tmp, file);
+      write(file, serializeArchive(result.keys));
     }
     return /** @type {const} */ ({ ok: true, changed: result.changed, archived: result.keys });
   };

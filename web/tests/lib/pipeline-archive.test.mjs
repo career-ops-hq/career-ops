@@ -7,6 +7,12 @@ import { applyArchive, isArchiveKey, parseArchive, readArchivedKeys, readArchive
 import { applicationKey } from "../../src/lib/pipeline-status.mjs";
 import { rowOnPipelineTab, pipelineTab } from "../../src/lib/pipeline-navigation.mjs";
 
+// Stands in for atomicWrite() from lib/core/safe-write.ts (TypeScript, so not importable here).
+const writeFile = (file, content) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content, "utf8");
+};
+
 const keyA = applicationKey({ n: "1", company: "Acme", role: "PM", date: "2026-11-01", report: "[1](reports/001-acme.md)" });
 const keyB = applicationKey({ n: "2", company: "Beta", role: "Eng", date: "2026-11-02", report: "—" });
 
@@ -32,11 +38,11 @@ test("applyArchive counts real changes only", () => {
 
 test("setArchived writes and restores under the data root", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "archive-"));
-  assert.deepEqual(await setArchived(root, ["bad"], true), { ok: false, error: "invalid-keys" });
-  const [a, b] = await Promise.all([setArchived(root, [keyA], true), setArchived(root, [keyB], true)]);
+  assert.deepEqual(await setArchived(root, ["bad"], true, writeFile), { ok: false, error: "invalid-keys" });
+  const [a, b] = await Promise.all([setArchived(root, [keyA], true, writeFile), setArchived(root, [keyB], true, writeFile)]);
   assert.equal(a.ok && b.ok, true);
   assert.deepEqual(readArchivedKeys(root).sort(), [keyA, keyB].sort());
-  await setArchived(root, [keyA], false);
+  await setArchived(root, [keyA], false, writeFile);
   assert.deepEqual(readArchivedKeys(root), [keyB]);
   assert.ok(fs.existsSync(path.join(root, ARCHIVE_FILE)));
 });
@@ -56,7 +62,7 @@ test("a malformed archive file is never overwritten by a write", async () => {
   assert.deepEqual(view.keys, []);
   assert.match(view.error ?? "", /not valid JSON/);
   assert.equal(readArchiveForView(fs.mkdtempSync(path.join(os.tmpdir(), "archive-ok-"))).error, null);
-  await assert.rejects(setArchived(root, [keyA], true), /not valid JSON/);
+  await assert.rejects(setArchived(root, [keyA], true, writeFile), /not valid JSON/);
   assert.equal(fs.readFileSync(file, "utf8"), "{broken");
 });
 

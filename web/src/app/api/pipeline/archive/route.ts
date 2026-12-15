@@ -1,6 +1,7 @@
 import { careerOpsRoot } from "@/lib/career-ops";
 import { readArchivedKeys, setArchived } from "@/lib/pipeline-archive.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { atomicWrite } from "@/lib/core/safe-write";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,7 +25,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "archived must be a boolean" }, { status: 400 });
   }
   try {
-    const result = await setArchived(careerOpsRoot(), body.keys, body.archived !== false);
+    const result = await setArchived(careerOpsRoot(), body.keys, body.archived !== false, atomicWrite);
     if (!result.ok) return Response.json({ error: "keys must be application keys" }, { status: 400 });
     return Response.json({ ok: true, changed: result.changed, archived: result.archived });
   } catch (e) {

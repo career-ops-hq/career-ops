@@ -14,7 +14,9 @@
  *
  * What it does:
  *   - copies the file into output/, named by the standard in lib/output-names.mjs
- *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf;
+ *     when the row has a report, else {company}-{kind}-{candidate}-{date}.pdf,
+ *     or {company}-{role}-{kind}-{candidate}-{date}.pdf when another row at the
+ *     same company already holds that name for the same day;
  *     it never overwrites an existing file;
  *   - records it in data/pdf-index.tsv under the row's report number, or under
  *     `tracker:<#>` when the row has none (find.mjs reads that key; readers that
@@ -30,12 +32,12 @@
  * import. Zero LLM, zero network.
  */
 
-import { copyFileSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
-import { basename, dirname, join, relative, sep } from 'path';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, unlinkSync } from 'fs';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
-import { resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
+import { pathIsInside, pathIsInsideCanonical, resolvePdfIndexPath, resolveWorkspaceRootFor, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { parseTrackerRows, parsePdfIndex } from './find.mjs';
+import { parseTrackerRows, parsePdfIndex, livePdfIndex } from './find.mjs';
 import { applyManifestRow } from './generate-pdf.mjs';
 import { buildOutputName, isRealDate, kebab, slugFromReport } from './lib/output-names.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -69,10 +71,13 @@ export function looksLikePdf(path) {
 /**
  * The output/ filename for an attached PDF.
  *
- * @param {{ trackerNum:number, company:string, reportNum:string|null }} row
- * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string }} opts
+ * `withRole` puts the role in a name without a report, for a second row at the
+ * same company on the same day: two roles, two different CVs, one plain name.
+ *
+ * @param {{ trackerNum:number, company:string, role?:string, reportNum:string|null }} row
+ * @param {{ kind:'cv'|'cover', date:string, candidate:string, reportsDir:string, withRole?:boolean }} opts
  */
-export function attachedName(row, { kind, date, candidate, reportsDir }) {
+export function attachedName(row, { kind, date, candidate, reportsDir, withRole = false }) {
   if (row.reportNum) {
     try {
       return buildOutputName({
@@ -84,14 +89,32 @@ export function attachedName(row, { kind, date, candidate, reportsDir }) {
       // No candidate name, or an ambiguous one: fall through to the legacy shape.
     }
   }
-  const parts = [kebab(row.company) || `row-${row.trackerNum}`, kind, kebab(candidate), date].filter(Boolean);
+  const parts = [kebab(row.company) || `row-${row.trackerNum}`, withRole ? kebab(row.role ?? '') : '', kind, kebab(candidate), date]
+    .filter(Boolean);
   return `${parts.join('-')}.pdf`;
 }
 
 /**
- * Tracker rows with no CV in the index. Checks the report number, then
- * `tracker:<#>`, as find.mjs does, so a row that gained a report after its CV
- * was attached still counts as having one.
+ * The index key that `pdf` is recorded under, other than `key`, or null. Every
+ * kind counts: a cover letter's file is as taken as a CV's.
+ */
+export function otherKeyFor(indexText, pdf, key) {
+  for (const line of String(indexText ?? '').split('\n')) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const [k, path] = line.split('\t');
+    if (path === pdf && k?.trim() && k.trim() !== key) return k.trim();
+  }
+  return null;
+}
+
+/**
+ * Tracker rows with no CV. Checks the report number, then `tracker:<#>`, as
+ * find.mjs does, so a row that gained a report after its CV was attached still
+ * counts as having one.
+ *
+ * Pass `livePdfIndex()` output, not the raw map: a manifest row records that a
+ * PDF was generated, not that it is still on disk (#4777), and a row whose file
+ * is gone needs one attached again.
  */
 export function rowsMissingCv(rows, pdfIndex) {
   return rows.filter((row) => !((row.reportNum !== null && row.reportNum !== undefined && pdfIndex.get(row.reportNum))
@@ -150,12 +173,17 @@ export async function main(argv = process.argv.slice(2)) {
   const readIndex = () => (existsSync(manifestPath) ? readFileSync(manifestPath, 'utf-8') : '');
 
   if (opts.missing) {
-    const missing = rowsMissingCv(rows, parsePdfIndex(readIndex()));
+    // Presence, not a manifest row: sync-pdf-flags and merge-tracker decide it
+    // from the file on disk (#4777), and a row whose PDF was deleted or never
+    // brought over is exactly one to attach again. A path that left the
+    // workspace cannot be handed to anyone either, and livePdfIndex() says so.
+    const live = livePdfIndex(parsePdfIndex(readIndex()), dataRoot, (message) => console.warn(`⚠️  ${message}`));
+    const missing = rowsMissingCv(rows, live);
     if (missing.length === 0) {
-      console.log('Every tracker row has a CV in data/pdf-index.tsv.');
+      console.log('Every tracker row has a CV on disk.');
       return 0;
     }
-    console.log(`${missing.length} tracker row(s) with no CV in data/pdf-index.tsv:`);
+    console.log(`${missing.length} tracker row(s) with no CV on disk:`);
     for (const row of missing) console.log(`  #${row.trackerNum}  ${row.date}  ${row.company} — ${row.role}  (${row.status})`);
     return 0;
   }
@@ -191,14 +219,40 @@ export async function main(argv = process.argv.slice(2)) {
 
   const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
   const outputDir = join(workspaceRoot, 'output');
+  if (lstatSync(outputDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error('❌ output/ is a symbolic link; refusing to attach PDF into it.');
+    return 1;
+  }
+  if (lstatSync(manifestPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    console.error(`❌ ${relative(workspaceRoot, manifestPath).split(sep).join('/')} is a symbolic link; refusing to modify it.`);
+    return 1;
+  }
   const date = opts.date || (isRealDate(row.date) ? row.date : localToday());
-  const name = attachedName(row, { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') });
-  const target = join(outputDir, name);
-  const relTarget = relative(workspaceRoot, target).split(sep).join('/');
   const key = indexKeyFor(row);
+  const nameOpts = { kind: opts.kind, date, candidate: candidateName(dataRoot), reportsDir: join(workspaceRoot, 'reports') };
+  const relOf = (name) => relative(workspaceRoot, join(outputDir, name)).split(sep).join('/');
+  let name = attachedName(row, nameOpts);
+  // Another row at the same company, attached the same day, holds the plain name:
+  // name this one by its role too. A row attaching again keeps the refusal below.
+  const firstCandidate = join(outputDir, name);
+  const owner = lstatSync(firstCandidate, { throwIfNoEntry: false }) ? otherKeyFor(readIndex(), relOf(name), key) : null;
+  if (owner && row.role) name = attachedName(row, { ...nameOpts, withRole: true });
+  const target = join(outputDir, name);
+  const relTarget = relOf(name);
 
-  if (existsSync(target)) {
-    console.error(`❌ ${relTarget} already exists; nothing was copied. Move it away or pass another --date.`);
+  const targetStat = lstatSync(target, { throwIfNoEntry: false });
+  if (targetStat?.isSymbolicLink()) {
+    console.error(`❌ ${relTarget} is a symbolic link; nothing was copied.`);
+    return 1;
+  }
+  if (!pathIsInside(resolve(target), resolve(outputDir)) || !pathIsInsideCanonical(target, workspaceRoot)) {
+    console.error(`❌ Refusing to write ${relTarget} outside ${workspaceRoot}.`);
+    return 1;
+  }
+  if (targetStat) {
+    const holder = otherKeyFor(readIndex(), relTarget, key);
+    console.error(`❌ ${relTarget} already exists${holder ? ` (indexed under ${holder})` : ''}; nothing was copied. `
+      + 'Move it away first, or attach under the row it belongs to.');
     return 1;
   }
   if (opts.dryRun) {
@@ -218,7 +272,9 @@ export async function main(argv = process.argv.slice(2)) {
   } catch (err) {
     // Not indexed: remove the copy made above, so running the command again is not
     // stopped by its own leftover file.
-    try { unlinkSync(target); } catch { /* already gone */ }
+    try {
+      if (!lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target);
+    } catch { /* already gone */ }
     console.error(`❌ Could not update ${relative(workspaceRoot, manifestPath).split(sep).join('/')}: ${err.message}. Nothing was attached.`);
     return 1;
   }

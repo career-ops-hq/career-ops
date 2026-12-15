@@ -32,3 +32,8 @@ test("inBatches splits a selection into API-sized batches", () => {
   assert.deepEqual(inBatches([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   assert.deepEqual(inBatches([], 2), []);
 });
+
+test("ARCHIVED never counts as an empty stage, so it is never folded away", async () => {
+  const { emptyStageTabs } = await import("../../src/lib/pipeline-legend.mjs");
+  assert.ok(!emptyStageTabs({}, "ALL").includes("ARCHIVED"));
+});

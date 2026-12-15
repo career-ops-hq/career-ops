@@ -299,9 +299,8 @@ section('parseCompensation — zero values');
   const bothZero = parseCompensation({
     compensation: { minValue: 0, maxValue: 0, currency: 'USD', interval: '1 YEAR' }
   });
-  assert(bothZero != null, 'both zero returns non-null');
-  assert(bothZero.min === 0, 'both zero: min = 0');
-  assert(bothZero.max === 0, 'both zero: max = 0');
+  // A { 0, 0 } range is a placeholder, not a salary: null, so salary_filter does not drop the posting.
+  assert(bothZero === null, 'both zero is a placeholder and returns null');
 }
 
 // ══════════════════════════════════════════════════════════════════════
