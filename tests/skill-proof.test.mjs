@@ -127,7 +127,11 @@ check(fileRole('docker-compose.prod.yml') === 'config' && fileRole('Dockerfile.d
 
   const pyDeps = [
     '[project]',
+    'description = """',
+    'A [cache comparison',
+    '# closing on a hash-prefixed line """',
     'dependencies = [',
+    '  "httpx; sys_platform == \'linux\'",',
     '  "redis>=5", # cache',
     '  "psycopg2-binary>=2.9",',
     ']',
@@ -144,9 +148,31 @@ check(fileRole('docker-compose.prod.yml') === 'config' && fileRole('Dockerfile.d
 
   const cargoProse = '[package]\nname = "kv"\ndescription = "A toy redis clone"\nkeywords = ["postgres"]\n\n[dependencies]\nserde = "1" # not redis\nmy-crate = { path = "../redis" }\n';
   check(manifestSignals(R, 'Cargo.toml', cargoProse).length === 0, 'Cargo.toml [package] prose, comments, and dependency paths produce no signal');
-  const cargoDeps = '[dependencies]\nredis = "0.25"\n\n[dev-dependencies]\ntonic = "0.12"\n\n[dependencies.tokio-postgres]\nversion = "0.7"\n';
+  const cargoDeps = [
+    '[package]',
+    'name = "kv"',
+    'description = \'\'\'',
+    'A [cache comparison',
+    '\'\'\'',
+    '',
+    '[dependencies]',
+    'cache = { package = "redis", version = "0.25" }',
+    'postgres = { package = "redis", version = "0.25" }',
+    'my-pg = {',
+    '  package = "tokio-postgres",',
+    '  version = "0.7",',
+    '}',
+    '',
+    '[dev-dependencies.my-grpc]',
+    'package = "tonic"',
+    'version = "0.12"',
+    '',
+    '[workspace.dependencies.mongodb]',
+    'version = "2.8"',
+  ].join('\n');
   const cargoSkills = new Set(manifestSignals(R, 'Cargo.toml', cargoDeps).map((x) => x.skill));
-  check(['Redis', 'gRPC', 'PostgreSQL'].every((k) => cargoSkills.has(k)), `Cargo.toml dependency tables still signal (got ${[...cargoSkills].join(',')})`);
+  check(['Redis', 'PostgreSQL', 'gRPC', 'MongoDB'].every((k) => cargoSkills.has(k)) && manifestSignals(R, 'Cargo.toml', 'postgres = { package = "redis", version = "0.25" }\n').length === 0, `Cargo.toml dependency tables and package overrides signal cleanly (got ${[...cargoSkills].join(',')})`);
+  check(manifestSignals(R, 'Cargo.toml', '[dependencies]\npostgres = { package = "redis", version = "0.25" }\n').map((x) => x.skill).join() === 'Redis', 'Cargo.toml package override replaces alias key');
 
   check(manifestSignals(R, 'Gemfile', 'gem "sinatra" # moved off rails\ngem "puma", git: "https://github.com/rails/puma"\n').length === 0, 'Gemfile inline comments and git URLs produce no signal');
   check(manifestSignals(R, 'Gemfile', 'gem "redis", "~> 5.0"\n').map((x) => x.skill).join() === 'Redis', 'Gemfile real gem declaration still signals');
