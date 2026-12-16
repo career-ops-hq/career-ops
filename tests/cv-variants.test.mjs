@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseCvExperience } from '../cv-title-check.mjs';
 import { resolveVariant, checkVariant, auditCvVariants, variantForArchetype, attributionProblems } from '../lib/cv-variants.mjs';
 
 const CV = `# Jane Doe
@@ -1223,9 +1224,56 @@ test('a comparative cv.md already has, or one beside a verb going the source way
     ['Reduced build times 30% for larger teams', 'Reduced build times 30% for larger teams'],
     ['Reduced build times 30% for larger teams', 'Delivered build times 30% better for larger teams'],
     ['Increased uptime with less than 5% errors', 'Increased uptime with less than 5% errors'],
-    ['Reduced costs by 30%', 'Reduced costs by more than 30%'],
     ['Reduced costs by 30% more than planned', 'Costs reduced by 30% more than planned'],
     ['Reduced build times by 30% with larger teams', 'Delivered 30% lower build times for larger teams'],
     ['Reduced latency by 30% at increased throughput', 'Delivered 30% lower latency at higher throughput'],
   ]) assert.deepEqual(attributionProblems(cv(variant), cv(source)), [], variant);
+});
+
+const acmeOnly = (...bullets) => `## Work Experience\n\n### Acme Corp\n**Engineer**\n2020-2024\n\n${bullets.map((b) => `- ${b}`).join('\n')}\n`;
+const typesOf = (variant, ...source) => attributionProblems(acmeOnly(variant), acmeOnly(...source)).map((p) => p.type);
+
+test('a verb that reverses a figure is a metric problem, and a same-direction verb is not (#6792)', () => {
+  assert.deepEqual(typesOf('Reduced latency 30%', 'Increased latency 30%'), ['metric']);
+  assert.deepEqual(typesOf('Reduced API latency by 30% for customers', 'Increased API latency by 30%'), ['metric']);
+  assert.deepEqual(typesOf('Decreased latency 30%', 'Reduced latency 30%'), []);
+  assert.deepEqual(typesOf('Increased infrastructure savings 30%', 'Reduced infrastructure costs 30%'), []);
+  assert.deepEqual(typesOf('Increased API throughput 30%', 'Reduced API latency 30%', 'Increased API throughput 30%'), []);
+});
+
+test('a bound cv.md does not give a figure is a metric problem (#6792)', () => {
+  assert.deepEqual(typesOf('Reduced costs by more than 30%', 'Reduced costs by 30%'), ['metric']);
+  assert.deepEqual(typesOf('Kept errors to less than 5%', 'Kept errors to 5%'), ['metric']);
+  for (const source of ['Reduced costs by more than 30%', 'Reduced costs by over 30%', 'Reduced costs by 30%+']) assert.deepEqual(typesOf('Reduced costs by more than 30%', source), [], source);
+});
+
+test('dropping a negation is not condensing (#6792)', () => {
+  assert.deepEqual(typesOf('Launched the billing dashboard', 'Never launched the billing dashboard'), ['negation']);
+  assert.deepEqual(typesOf('Launched the billing dashboard', 'Did not launch the billing dashboard'), ['negation']);
+  assert.deepEqual(typesOf('Launched the billing dashboard', "Didn't launch the billing dashboard"), ['negation']);
+  for (const [variant, ...source] of [
+    ['Never launched the billing dashboard', 'Never launched the billing dashboard'],
+    ['Cut costs 30%', 'Cut costs 30% without downtime'],
+    ['Cut costs', 'Cut costs, not quality'],
+    ['Migrated 12 services with zero downtime', 'Migrated 12 services with no downtime'],
+    ['Cut costs 30%', 'Not only cut costs 30% but also grew revenue'],
+    ['Launched the CRM', 'Never launched the billing dashboard', 'Launched the CRM'],
+  ]) assert.deepEqual(typesOf(variant, ...source), [], variant);
+});
+
+test('a job cv.md keeps in an HTML comment is added, and a visible copy still matches (#6792)', () => {
+  const beta = '### Beta Ltd\n**Analyst**\n2015-2019\n';
+  const variant = `${acmeOnly('Led work')}\n${beta}`;
+  const added = (cv) => checkVariant('v', { root: workspace({ 'v.md': variant }, cv) }).problems.filter((p) => p.type === 'added').length;
+  assert.equal(added(`${acmeOnly('Led work')}\n<!--\n${beta}-->\n`), 1);
+  assert.equal(added(`${acmeOnly('Led work')}\n<!--\n${beta}-->\n\n${beta}`), 0);
+});
+
+test('a later role dated in another language is its own role (#6792)', () => {
+  for (const dates of ['Enero 2018 - Actualidad', 'März 2018 – heute', 'Июнь 2018 - настоящее время', '(Enero 2018 - Marzo 2020)']) {
+    const role = `**Analyst**\n${dates}\n\n- Built tools\n`;
+    const root = workspace({ 'v.md': `## Work Experience\n\n### Acme Corp\n${role}` }, `${acmeOnly('Led work')}\n${role}`);
+    assert.deepEqual(checkVariant('v', { root }).problems.filter((p) => ['parse', 'added', 'attribution'].includes(p.type)), [], dates);
+  }
+  assert.equal(parseCvExperience(`${acmeOnly('Led work')}\n**Migration**\n2021 - Built the pipeline\n`).length, 1);
 });
