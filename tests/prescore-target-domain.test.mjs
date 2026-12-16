@@ -48,3 +48,10 @@ test('sharing a denylisted word does not exempt a different occupation', () => {
   const result = scoreDomain('Nurse Practitioner', { archetypes: ['Nurse Informatics Analyst'] });
   assert.equal(result.score, 1);
 });
+
+test('a plural occupation does not qualify for a distinct configured role', () => {
+  const targets = { primary: ['Warehouse Associate Trainer'] };
+  assert.equal(scoreDomain('Warehouse Associate', targets).score, 1);
+  assert.equal(scoreDomain('Warehouse Associates', targets).score, 1);
+  assert.equal(scoreDomain('Warehouse Associates', { primary: ['Warehouse Associate'] }).score, UNKNOWN_SCORE);
+});

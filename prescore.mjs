@@ -257,6 +257,10 @@ export function normalizeRoleTitle(title) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
   }
 
+  return { text: ` ${text} `, tokens: roleTitleContentTokens(text) };
+}
+
+function roleTitleContentTokens(text) {
   const tokens = text
     .split(' ')
     .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
@@ -264,7 +268,7 @@ export function normalizeRoleTitle(title) {
   // content; a leading one is the word itself ("IV Nurse").
   if (tokens.length > 1 && tokens[tokens.length - 1] === 'iv') tokens.pop();
 
-  return { text: ` ${text} `, tokens };
+  return tokens;
 }
 
 // ── Title detection ──────────────────────────────────────────────────
@@ -823,10 +827,8 @@ const DOMAIN_OCCUPATION_RE = new RegExp(`(?<= )(?:${[...DOMAIN_OCCUPATION_FORMS.
 
 function normalizeDomainOccupationPhrases(title) {
   // Apply the denylist's plural forms to the whole phrase before matching roles.
-  return {
-    ...title,
-    text: title.text.replace(DOMAIN_OCCUPATION_RE, (form) => DOMAIN_OCCUPATION_FORMS.get(form)),
-  };
+  const text = title.text.replace(DOMAIN_OCCUPATION_RE, (form) => DOMAIN_OCCUPATION_FORMS.get(form));
+  return { text, tokens: roleTitleContentTokens(text) };
 }
 
 /**
