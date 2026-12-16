@@ -1700,7 +1700,9 @@ function spellFrDates(value) {
 }
 
 export function dateEndpoints(value) {
-  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value)))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
+  // "(2019 – 2022)" on its own line is the same dates (#6792).
+  const bare = stripMarkup(value).trim().replace(/^[（(]\s*(.*?)\s*[)）]$/, '$1');
+  const clean = spellFrDates(spellZhDates(normalizeFact(bare))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;
   const dates = parts.map(part => {
@@ -1755,7 +1757,11 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
     // must never turn the intentionally advisory title check into a block.
     const candidates = matches;
     const byDate = dates ? candidates.filter(entry => datesSupported(dates, entry.dates) === true) : candidates;
-    jobContexts.push({ html: job, sources: (byDate.length ? byDate : byRole.length ? byRole : candidates).map(entry => entry.body) });
+    const dated = byDate.length ? byDate : byRole.length ? byRole : candidates;
+    // A variant run binds a bullet to its role, so the title tells concurrent roles apart (#6792).
+    const named = strictSource ? dated.filter(entry => byRole.includes(entry)) : [];
+    if (strictSource && dated.length > 1 && !named.length) gaps.add('Bullets could not be tied to one role: the source has several roles at this employer on these dates and none has this title.');
+    jobContexts.push({ html: job, sources: (named.length ? named : dated).map(entry => entry.body) });
     if (dates && !byDate.length) {
       const results = candidates.map(entry => datesSupported(dates, entry.dates));
       if (results.every(result => result === false)) add(blocked, 'employment-dates', `${company}: ${dates}`);
@@ -1787,7 +1793,9 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const stop = new Set(['with', 'from', 'into', 'over', 'have', 'that', 'were', 'while', 'about', 'their', 'there', 'which', 'through', 'across', 'within', 'after', 'before', 'during', 'being', 'been', 'each', 'every', 'other', 'than', 'then', 'them', 'they', 'when', 'where', 'what', 'more', 'most', 'some', 'such', 'only', 'also', 'just', 'like', 'very', 'used', 'using']);
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, ...sourceTexts, ...(config.allow_metrics || [])) };
-  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: sourceMetricClaims(line, metricOptions) })));
+  // Likewise a trailing euro ("50,000 €") is read on the strict path only.
+  const readMetrics = strictSource ? sourceMetricClaims : metricClaims;
+  const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: readMetrics(line, metricOptions) })));
   // A wrapped figure is one line on the strict path only: joined, it would add a warning to a plain run.
   const allSourceLines = linesWithMetrics(strictSource ? sourceTexts.map(joinSoftWraps) : sourceTexts);
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || [], metricOptions);
