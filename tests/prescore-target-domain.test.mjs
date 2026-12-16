@@ -55,3 +55,12 @@ test('a plural occupation does not qualify for a distinct configured role', () =
   assert.equal(scoreDomain('Warehouse Associates', targets).score, 1);
   assert.equal(scoreDomain('Warehouse Associates', { primary: ['Warehouse Associate'] }).score, UNKNOWN_SCORE);
 });
+
+test('a configured occupation noun matches singular and plural posting titles', () => {
+  for (const title of ['Truck Driver', 'Truck Drivers']) {
+    for (const role of ['Driver', 'Drivers']) {
+      assert.equal(scoreDomain(title, { primary: [role] }).score, UNKNOWN_SCORE, `${title} / ${role}`);
+    }
+  }
+  assert.equal(scoreDomain('Truck Drivers', { primary: ['Delivery Drivers'] }).score, 1);
+});

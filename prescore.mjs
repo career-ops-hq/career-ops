@@ -820,14 +820,17 @@ function occupationForms(term) {
   return forms;
 }
 
-const DOMAIN_OCCUPATION_FORMS = new Map(
-  NON_SOFTWARE_TITLE_TERMS.flatMap((term) => occupationForms(term).map((form) => [form, term])),
+const DOMAIN_OCCUPATION_NOUNS = new Set(
+  NON_SOFTWARE_TITLE_TERMS.map((term) => term.split(' ').at(-1)),
 );
-const DOMAIN_OCCUPATION_RE = new RegExp(`(?<= )(?:${[...DOMAIN_OCCUPATION_FORMS.keys()].join('|')})(?= )`, 'g');
+const DOMAIN_OCCUPATION_FORMS = new Map(
+  [...DOMAIN_OCCUPATION_NOUNS].flatMap((noun) => occupationForms(noun).map((form) => [form, noun])),
+);
 
 function normalizeDomainOccupationPhrases(title) {
-  // Apply the denylist's plural forms to the whole phrase before matching roles.
-  const text = title.text.replace(DOMAIN_OCCUPATION_RE, (form) => DOMAIN_OCCUPATION_FORMS.get(form));
+  // Normalize the occupation noun even without its qualifier: "Drivers" and
+  // "Truck Drivers" must compare with the same spelling of "driver".
+  const text = title.text.split(' ').map((word) => DOMAIN_OCCUPATION_FORMS.get(word) ?? word).join(' ');
   return { text, tokens: roleTitleContentTokens(text) };
 }
 
