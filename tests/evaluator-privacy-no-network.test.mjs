@@ -72,6 +72,13 @@ function runEval(root, markerFile) {
   delete env.OPENAI_API_KEY;
   delete env.OPENAI_BASE_URL;
   delete env.OPENAI_MODEL;
+  // Isolate the privacy configuration from the developer's own: an inherited
+  // config path, redact mode or bypass would change what the guard does and
+  // make this suite pass or fail for reasons outside its fixtures.
+  delete env.PRIVACY_REDACT;
+  delete env.PRIVACY_GUARD;
+  delete env.PRIVACY_BYPASS_TOKEN;
+  env.CAREER_OPS_PRIVACY = join(root, 'config', 'privacy.yml');
   mkdirSync(join(root, 'tmp'), { recursive: true });
   // Mutation note (verified during development): commenting out the explicit
   // assertLlmRequestAllowed call in openai-eval.mjs does NOT make this test
@@ -105,7 +112,10 @@ test('openai-eval refuses to call the network when the prompt carries a protecte
   try {
     const res = runEval(root, marker);
     assert.ok(exitedNonZero(res), describeSpawn(res, 'the guard must stop the run'));
-    assert.match(res.stderr + res.stdout, /privacy|protected|blocked|refusing/i);
+    // The guard's own diagnostic, not the unconditional startup banner (which
+    // also matches /privacy/i): a TypeError or another early crash must not
+    // be able to satisfy this assertion.
+    assert.match(res.stderr + res.stdout, /Privacy guard blocked an outbound LLM request/);
     assert.equal(existsSync(marker), false, 'fetch must never be called when the guard blocks the request');
   } finally {
     rmSync(root, { recursive: true, force: true });
