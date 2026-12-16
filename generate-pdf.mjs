@@ -1953,7 +1953,7 @@ function warnFactGateNotRun() {
  * @throws {Error} When the HTML names a fact policy.
  */
 function refuseUncheckedVariant(html) {
-  if (html.includes('career-ops-fact-policy')) {
+  if (/career-ops-fact-policy/i.test(html)) {
     throw new Error(`This CV was built from a content variant, so it needs cv.md to be checked against, and ${resolve(workspaceRoot, 'cv.md')} is missing or empty. Restore it and render again.`);
   }
 }

@@ -219,7 +219,9 @@ try {
       { input: 'inflated.html', output: `${state}/plain.pdf` },
       { input: 'digest-only-variant.html', output: `${state}/variant.pdf` },
     ]), 'utf-8');
-    const single = run(['digest-only-variant.html', `${state}/single.pdf`]);
+    // Upper case, which namesStrictSource reads too.
+    writeFileSync(join(sandbox, 'upper.html'), readFileSync(join(sandbox, 'digest-only-variant.html'), 'utf-8').replace('career-ops-fact-policy', 'CAREER-OPS-FACT-POLICY'), 'utf-8');
+    const single = run(['upper.html', `${state}/single.pdf`]);
     const both = run([`--batch=${policyManifest}`]);
     if (single.status === 1 && /needs cv\.md/.test(single.output) && !rendered(`${state}/single.pdf`)
         && both.status === 1 && rendered(`${state}/plain.pdf`) && !rendered(`${state}/variant.pdf`)) {
