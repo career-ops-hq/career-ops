@@ -1,5 +1,5 @@
 // tests/providers/beesite.test.mjs — moved verbatim from test-all.mjs (#1440).
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -61,6 +61,46 @@ try {
   const beeJobs = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, beeCtx);
   if (beeJobs.length === 102 && beeCalls === 2 && beeSeen[1].includes('"FirstItem":101')) pass('beesite.fetch() paginates via FirstItem and dedups across pages');
   else fail(`beesite.fetch() returned ${beeJobs.length} jobs after ${beeCalls} calls`);
+
+  // No page or job cap (old: 40 pages / 1,000 jobs): a 5,000-posting board is
+  // read whole and ends on its short last page.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const BIG = 5_050;
+  const bigPage = (first) => ({ SearchResult: { SearchResultCount: 0, SearchResultCountAll: BIG, SearchResultItems: Array.from({ length: Math.max(0, Math.min(100, BIG - first + 1)) }, (_, i) => mkItem(first + i, `Job ${first + i}`, `https://jobs.example.com/j-${first + i}`)) } });
+  const firstOf = (url) => JSON.parse(new URL(url).searchParams.get('data')).SearchParameters.FirstItem;
+  let bigCalls = 0;
+  const bigCtx = (over = {}) => ({ sleep: async () => {}, fetchJson: async (url) => { bigCalls++; return bigPage(firstOf(url)); }, ...over });
+  const { result: bigJobs, errors: bigErr } = await captureConsoleErrors(() => beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, bigCtx()));
+  if (bigJobs.length === BIG && new Set(bigJobs.map((j) => j.url)).size === BIG && bigCalls === 51 && bigErr.length === 0 && !boardTruncation(bigJobs)) pass('beesite.fetch() reads a 5,050-posting board whole (51 requests, no cap)');
+  else fail(`beesite big board: ${bigJobs.length} jobs, ${bigCalls} calls, t=${JSON.stringify(boardTruncation(bigJobs))}`);
+
+  // A page whose rows were all rejected is progress, not "nothing new".
+  bigCalls = 0;
+  const holeCtx = { sleep: async () => {}, fetchJson: async (url) => { bigCalls++; const f = firstOf(url); if (f === 1) return { SearchResult: { SearchResultCountAll: 150, SearchResultItems: Array.from({ length: 100 }, (_, i) => ({ MatchedObjectId: `bad${i}`, MatchedObjectDescriptor: { PositionTitle: 'x', PositionURI: '/rel' } })) } }; return bigPage(f).SearchResult.SearchResultItems.length ? { SearchResult: { SearchResultCountAll: 150, SearchResultItems: Array.from({ length: 50 }, (_, i) => mkItem(f + i, `Job ${f + i}`, `https://jobs.example.com/j-${f + i}`)) } } : bigPage(f); } };
+  const holes = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, holeCtx);
+  if (holes.length === 50 && bigCalls === 2) pass('beesite.fetch() walks past a page whose rows were all rejected');
+  else fail(`beesite holes: ${holes.length} jobs, ${bigCalls} calls`);
+
+  // A server ignoring FirstItem ends on the repeated page.
+  bigCalls = 0;
+  const loop = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, { sleep: async () => {}, fetchJson: async () => { bigCalls++; return bigPage(1); } });
+  if (loop.length === 100 && bigCalls === 2 && !boardTruncation(loop)) pass('beesite.fetch() ends on a page of ids already seen');
+  else fail(`beesite loop: ${loop.length} jobs, ${bigCalls} calls`);
+
+  // Probe: one page, silent.
+  bigCalls = 0;
+  const { result: probe, errors: probeErr } = await captureConsoleErrors(() => beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, bigCtx({ maxPages: 1 })));
+  if (probe.length === 100 && bigCalls === 1 && !boardTruncation(probe) && probeErr.length === 0) pass('beesite.fetch() under a probe (ctx.maxPages: 1) reads one page, silent');
+  else fail(`beesite probe: ${probe.length} jobs, ${bigCalls} calls`);
+
+  // Entry max_pages / max_jobs: an explicit sample, reported entry-limit.
+  bigCalls = 0;
+  const { result: limited, errors: limErr } = await captureConsoleErrors(() => beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de', max_pages: 3 }, bigCtx()));
+  if (limited.length === 300 && bigCalls === 3 && boardTruncation(limited)?.reason === 'entry-limit' && limErr.some((m) => /partly read/.test(String(m)))) pass('beesite.fetch() honours entry max_pages, reported entry-limit');
+  else fail(`beesite max_pages: ${limited.length} jobs, ${bigCalls} calls, t=${JSON.stringify(boardTruncation(limited))}`);
+  const { result: lj } = await captureConsoleErrors(() => beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de', max_jobs: 250 }, bigCtx()));
+  if (lj.length === 250 && boardTruncation(lj)?.reason === 'entry-limit') pass('beesite.fetch() honours entry max_jobs (newest first), reported entry-limit');
+  else fail(`beesite max_jobs: ${lj.length}, t=${JSON.stringify(boardTruncation(lj))}`);
 } catch (e) {
   fail(`beesite provider tests crashed: ${e.message}`);
 }
