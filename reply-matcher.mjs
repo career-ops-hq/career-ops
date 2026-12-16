@@ -14,6 +14,29 @@ export function extractDomain(emailStr) {
   return match ? match[1].toLowerCase() : null;
 }
 
+function withoutTrailingMailboxComments(from) {
+  let end = from.length;
+  while (from[end - 1] === ')') {
+    let depth = 0;
+    let index = end - 1;
+    for (; index >= 0; index--) {
+      const character = from[index];
+      let start = index;
+      while (from[start - 1] === '\\') start--;
+      const escaped = (index - start) % 2 !== 0;
+      if (escaped && index === end - 1) return from;
+      index = start;
+      if (escaped) continue;
+      if (character === ')') depth++;
+      if (character === '(' && --depth === 0) break;
+    }
+    if (depth !== 0) return from;
+    end = index;
+    while (end > 0 && /\s/.test(from[end - 1])) end--;
+  }
+  return from.slice(0, end);
+}
+
 /**
  * Parse an email "From:" header into {name, email}. Handles the three shapes
  * real mail clients produce: `"Name" <email>`, `Name <email>`, and a bare
@@ -25,9 +48,11 @@ export function extractDomain(emailStr) {
  */
 export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
   if (!from || !from.trim()) return { name: '', email: null };
+  const trimmed = from.trim();
+  const mailbox = decodeQuotedPairs ? withoutTrailingMailboxComments(trimmed) : trimmed;
   // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
-  const quoted = decodeQuotedPairs ? from.match(/^\s*"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>\s*$/) : null;
-  const angleMatch = quoted ?? from.match(/^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/);
+  const quoted = decodeQuotedPairs ? mailbox.match(/^"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>$/) : null;
+  const angleMatch = quoted ?? mailbox.match(/^"?([^"<]*?)"?\s*<([^<>]+)>$/);
   if (angleMatch) {
     const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
     const email = angleMatch[2].trim();
@@ -36,9 +61,8 @@ export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
       email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
     };
   }
-  const trimmed = from.trim();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    return { name: '', email: trimmed.toLowerCase() };
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailbox)) {
+    return { name: '', email: mailbox.toLowerCase() };
   }
   return { name: trimmed, email: null };
 }
@@ -222,7 +246,7 @@ const LATIN_WORD_RE = /^[\p{Script=Latin}\p{M}\p{N}]+$/u;
 // below any observed threshold rather than tuned to one.
 //
 // A role-title part above this ceiling falls through to its existing substring
-// test. A company cell above it does not supply a company-name signal.
+// test. Longer company names and bounded titles do not supply boundary-based evidence.
 const MAX_BOUNDARY_NEEDLE = 128;
 
 // A role title that reduces to a single word — whether that word is generic
@@ -255,7 +279,10 @@ export function checkRoleMatchExact(text, role, { bounded = false } = {}) {
   // entirely. isSingleWordRole doesn't catch this: splitting a whitespace-only
   // string on separators yields zero parts, not one.
   if (!rNorm) return false;
-  if (bounded) return matchesOnWordBoundary(text.replace(/\s+/g, ' '), role.trim().replace(/\s+/g, ' '));
+  if (bounded) {
+    const needle = role.trim().replace(/\s+/g, ' ');
+    return needle.length <= MAX_BOUNDARY_NEEDLE && matchesOnWordBoundary(text.replace(/\s+/g, ' '), needle);
+  }
   if (tNorm.includes(rNorm)) return true;
 
   // Handle Chinese role titles ignoring symbols
@@ -581,11 +608,10 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // An inferred company alone needs a bounded title in the message itself.
       const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
       const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
+      const namesRole = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
       const hasBoundedRole = usesInferredName && !hasDomainMatch
         && [cand.subject, cand.body_snippet].some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
-      const isRoleMatch = usesInferredName && !hasDomainMatch
-        ? hasBoundedRole
-        : isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
+      const isRoleMatch = usesInferredName && !hasDomainMatch ? hasBoundedRole : namesRole;
       if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
 
       // The tracker Date is an evaluation date. Only an explicit own submission
@@ -595,10 +621,9 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Calendar notes have no timezone: allow UTC+14 at submission and UTC-12
       // on a date-only receipt rather than turn an adjacent local day into proof.
       if (appRange && appRange.earliest - 14 * 3600000 > latestReceipt) {
-        // Its role remains evidence that this is not a role-less company reply.
-        // Partial role words need the same company/domain corroboration as
-        // ordinary candidates, so unrelated future rows cannot block a match.
-        if (isRoleMatch) {
+        // A named future role can rule out a fallback even when its mention
+        // is not strong enough to corroborate an inferred company.
+        if (namesRole || hasBoundedRole) {
           excludedRoles.push(app.role);
         }
         continue;
