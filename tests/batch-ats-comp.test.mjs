@@ -126,6 +126,13 @@ test('apply_ats_comp leaves conflicting advertised salary counts untouched', { s
   assert.ok(applyAtsComp(report('advertised_comp: DOE'), '120000-160000 USD'));
 });
 
+test('apply_ats_comp leaves unresolved mixed-currency counted pay untouched', { skip: !FN }, () => {
+  const name = '042-example-co-2026-01-01.md';
+  const disclosure = report('advertised_comp: "$4000–$5000 per month x14, €6000–€7000 per month (DOE)"\ncomp_source: none');
+  const out = runApply({ [name]: disclosure }, 'ats_comp=120000-160000 USD');
+  assert.equal(out[name], disclosure);
+});
+
 test('apply_ats_comp leaves the report alone without ats_comp in the notes', { skip: !FN }, () => {
   const blank = report('advertised_comp: null');
   const out = runApply({ '042-example-co-2026-01-01.md': blank }, 'note: curated');

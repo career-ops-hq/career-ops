@@ -83,6 +83,18 @@ test('a later monthly period applies to an ordinary band without sharing its cou
   assert.deepEqual(range('$200-$300; $6000-$7000 per month x14'), [2400, 98000, 'USD', 'year']);
 });
 
+test('bare and salary-labeled bands inherit currency and monthly pay without the count', () => {
+  for (const text of [
+    'CHF 4000-5000/month x14; 6000-7000',
+    'CHF 4000-5000/month x14, 6000-7000',
+    'CHF 4000-5000/month x14; 6k-7k',
+    'CHF 4000-5000 per month x14; senior salary band 6000-7000',
+    'CHF 4000-5000/month x14; 6000-7000 pro Monat',
+  ]) {
+    assert.deepEqual(range(text), [56000, 84000, 'CHF', 'year'], text);
+  }
+});
+
 test('suffix currencies keep their bands and counts after number normalization', () => {
   for (const text of [
     '4000 € - 5000 € per month; 6000 € - 7000 € per month (14 salaries)',
@@ -96,6 +108,9 @@ test('a date range cannot inherit counted pay context', () => {
   for (const text of [
     '$4000–$5000 per month x14; effective 2025-2026',
     '$4000–$5000 per month x14, effective 2025-2026',
+    '$4000–$5000 per month x14; effective 2025-2026 (monthly reporting)',
+    '$4000–$5000 per month x14; 2025-2026 (monthly reporting)',
+    '$4000–$5000 per month x14; 2025-2026 per contract (monthly reporting)',
   ]) {
     for (const bareAmounts of [false, true]) {
       const parsed = parseCompText(text, { bareAmounts });
@@ -156,6 +171,18 @@ test('an unresolved advertised count conflict outranks recorded none', () => {
     'company: X', 'role: Y',
     'advertised_comp: "CHF 4000-5000/month x14; CHF 6000-7000/month x13"',
     'comp_source: none', '```', '',
+  ].join('\n');
+  const result = compFromReport(report);
+  assert.equal(result.status, 'ambiguous');
+  assert.equal(result.fields, null);
+});
+
+test('DOE does not hide a mixed-currency counted disclosure', () => {
+  const text = '$4000–$5000 per month x14, €6000–€7000 per month (DOE)';
+  assert.equal(parseCompText(text), null);
+  const report = [
+    '## Machine Summary', '', '```yaml',
+    `advertised_comp: "${text}"`, 'comp_source: none', '```', '',
   ].join('\n');
   const result = compFromReport(report);
   assert.equal(result.status, 'ambiguous');
