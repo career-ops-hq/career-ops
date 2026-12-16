@@ -50,6 +50,8 @@ test('does not combine localized ranges that use different currencies', () => {
 test('reads the pay period after a descriptive parenthesis', () => {
   for (const [text, min, max] of [
     ['$3,500-$4,500 (gross) per month', 42000, 54000],
+    ['$3,500-$4,500 (40 hours) per month', 42000, 54000],
+    ['$3,500-$4,500 (40 hours per week) per month', 42000, 54000],
     ['€3.500 bis €4.500 (brutto) pro Monat', 42000, 54000],
     ['$3,500-$4,500 (gross) per month; $4,000-$5,000 per month', 42000, 60000],
   ]) {
@@ -59,6 +61,12 @@ test('reads the pay period after a descriptive parenthesis', () => {
   assert.equal(parseCompText('$3,500-$4,500 (gross) per month; $45,000-$60,000 per year'), null);
   assert.equal(parseCompText('$3,500-$4,500 (gross) per month ($45,000-$60,000 per year)'), null);
   assert.equal(parseCompText('$3,500-$4,500 (gross) per month or $45,000-$60,000 per year'), null);
+  const conflict = '€45.000 bis €60.000 per year (gross), or monthly salary of €3.750 bis €5.000';
+  assert.equal(parseCompText(conflict), null);
+  const report = `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${conflict}"\n\`\`\`\n`;
+  assert.equal(compFromReport(report).status, 'ambiguous');
+  const compatible = parseCompText('€3.500 bis €4.500 (gross), or monthly salary of €4.000 bis €5.000');
+  assert.deepEqual([compatible?.min, compatible?.max], [42000, 60000]);
 });
 
 test('uses an explicit currency label for unqualified dollar signs', () => {
@@ -82,6 +90,7 @@ test('combines English and localized ranges only when their currencies and perio
     'EUR 45,000 to EUR 60,000 per year (EUR 3.500 bis 4.500 per month)',
     'EUR 45,000 to EUR 60,000 per year (USD 50.000 bis 65.000 per year)',
     'EUR 45,000 to EUR 60,000 per year (monthly EUR 3.500 bis 4.500)',
+    'EUR 3,500 to EUR 4,500 per month (EUR 50k bis 65k pro Jahr)',
   ]) {
     assert.equal(parseCompText(text), null);
     const report = `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${text}"\n\`\`\`\n`;
@@ -105,13 +114,23 @@ test('uses the period from the pay ranges when annualising advertised pay', () =
 });
 
 test('discards review counters before comparing pay periods', () => {
-  const parsed = parseCompText('EUR 45,000 to EUR 60,000 per year (monthly reviews in months 1 to 2)');
-  assert.deepEqual([parsed?.min, parsed?.max, parsed?.bands], [45000, 60000, 1]);
+  for (const timing of ['monthly reviews in months 1 to 2', 'reviews on days 90 to 120, then weekly']) {
+    const parsed = parseCompText(`EUR 45,000 to EUR 60,000 per year (${timing})`);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.bands], [45000, 60000, 1]);
+  }
+  const pay = parseCompText('EUR 90 to 120 per day');
+  assert.deepEqual([pay?.min, pay?.max, pay?.bands], [23400, 31200, 1]);
 });
 
 test('Block D treats otherwise identical pay ranges in different currencies as alternatives', () => {
-  for (const [first, second] of [['EUR', 'USD'], ['USD', 'EUR'], ['EUR', 'EUR']]) {
-    const text = `The posting lists ${first} 45k bis 60k per year and also offers a separate ${second} 45k bis 60k per year.`;
+  for (const [first, second, range] of [
+    ['EUR', 'USD', '45k bis 60k'],
+    ['USD', 'EUR', '45k bis 60k'],
+    ['EUR', 'EUR', '45k bis 60k'],
+    ['CAD', 'USD', '$45k bis $60k'],
+    ['CAD', 'CAD', '$45k bis $60k'],
+  ]) {
+    const text = `The posting lists ${first} ${range} per year and also offers a separate ${second} ${range} per year.`;
     const { status, fields } = compFromReport(`## D) Compensation\n${text}\n## E) Other\n`);
     assert.equal(status, first === second ? 'parsed' : 'ambiguous');
     assert.equal(fields?.comp_currency, first === second ? first : undefined);
@@ -136,6 +155,13 @@ test('uses both bounds from advertised_comp and a posting-attributed Block D lin
     assert.equal(status, 'parsed');
     assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_currency, fields.comp_source], [45000, 60000, 'EUR', 'jd_stated']);
   }
+});
+
+test('Block D keeps a trailing pay period after a work schedule qualifier', () => {
+  const report = '## D) Compensation\nThe posting lists $3,500-$4,500 (40 hours per week) per month.\n## E) Other\n';
+  const { status, fields } = compFromReport(report);
+  assert.equal(status, 'parsed');
+  assert.deepEqual([fields.comp_min, fields.comp_max], [42000, 54000]);
 });
 
 test('Block D preserves a pay period stated before a localized range', () => {
