@@ -832,18 +832,17 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * file is cleaned up before the original error is rethrown.
  *
  * The replacement is a NEW file, so it takes the process umask rather than the
- * original's permissions. Pass `mode` to set the replacement's mode before the
- * rename. Pass `originalStat` to carry over that file's mode only if the
- * replacement has the same owner and group.
+ * original's permissions. Pass `mode` to carry them over: it is applied to the
+ * temporary file before the rename, so the destination is never observable with
+ * wider permissions than it had.
  *
  * @param {string} path - Final file path to replace.
  * @param {string} content - Complete file content to write.
- * @param {{mode?: number, originalStat?: {mode: number, uid: number, gid: number}}} [options]
+ * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode, originalStat } = {}) {
+export function writeFileAtomic(path, content, { mode } = {}) {
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
-  if (originalStat) mode = originalStat.mode & 0o7777;
   try {
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
@@ -851,15 +850,9 @@ export function writeFileAtomic(path, content, { mode, originalStat } = {}) {
     if (mode === undefined) {
       writeFileSync(tmpPath, content, { flush: true });
     } else {
-      // Keep the staged content private until its ownership has been checked.
-      const initialMode = originalStat ? mode & 0o600 : mode;
-      writeFileSync(tmpPath, content, { mode: initialMode, flush: true });
-      if (originalStat) {
-        const { uid, gid } = statSync(tmpPath);
-        if (uid !== originalStat.uid || gid !== originalStat.gid) {
-          throw new Error('Atomic replacement would change file ownership');
-        }
-      }
+      // Creation honours the umask, so it can only narrow `mode`; chmod then
+      // sets it exactly.
+      writeFileSync(tmpPath, content, { mode, flush: true });
       chmodSync(tmpPath, mode);
     }
     renameSyncWithRetry(tmpPath, path);
