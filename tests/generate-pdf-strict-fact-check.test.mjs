@@ -183,6 +183,32 @@ try {
   } else {
     fail(`contradictory flags: status=${contradiction.status} pdf=${rendered('out/contradiction.pdf')}\n${contradiction.output.trim()}`);
   }
+
+  // A variant run's HTML names its fact policy, so a later render (CV Studio,
+  // the dashboard, --batch) keeps cv.md as the only source (#6792).
+  writeFileSync(join(sandbox, 'article-digest.md'), '# Digest\n\n- Led a team of 40 engineers and cut p95 latency by 30%.\n', 'utf-8');
+  writeFileSync(join(sandbox, 'digest-only-variant.html'), cvDoc('Led a team of 40 engineers and cut p95 latency by 30%.')
+    .replace('<html>', '<html>\n  <head><meta name="career-ops-fact-policy" content="strict-source"></head>'), 'utf-8');
+  const plain = run(['inflated.html', 'out/digest-plain.pdf']);
+  const variant = run(['digest-only-variant.html', 'out/digest-variant.pdf']);
+  if (plain.status === 0 && rendered('out/digest-plain.pdf')
+      && variant.status === 1 && !rendered('out/digest-variant.pdf')
+      && /--strict-source accepts no config exceptions/.test(variant.output)) {
+    pass('HTML marked strict-source renders only what cv.md backs; unmarked HTML still reads article-digest.md (#6792)');
+  } else {
+    fail(`fact policy: plain=${plain.status} variant=${variant.status}\n${plain.output.trim()}\n${variant.output.trim()}`);
+  }
+  const policyManifest = join(sandbox, 'policy-manifest.json');
+  writeFileSync(policyManifest, JSON.stringify([
+    { input: 'inflated.html', output: 'policy/plain.pdf' },
+    { input: 'digest-only-variant.html', output: 'policy/variant.pdf' },
+  ]), 'utf-8');
+  const policyBatch = run([`--batch=${policyManifest}`]);
+  if (policyBatch.status === 1 && rendered('policy/plain.pdf') && !rendered('policy/variant.pdf')) {
+    pass('--batch keeps the fact policy of each entry (#6792)');
+  } else {
+    fail(`batch fact policy: status=${policyBatch.status}\n${policyBatch.output.trim()}`);
+  }
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

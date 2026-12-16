@@ -5830,6 +5830,9 @@ function parseCliArgs(args) {
   return { targetArg, sourcePaths, configPath, json, strictSource, help, allowAsk };
 }
 
+/** Whether HTML built by build-cv-html.mjs from a strict_source payload asks for the --strict-source check (#6792). */
+export const namesStrictSource = (html) => /<meta\s[^>]*name="career-ops-fact-policy"[^>]*content="strict-source"/i.test(html);
+
 /** Return the command-line usage text. */
 function usage() {
   return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--strict-source] [--allow-ask=<id>[,<id>]] [--json]
@@ -5851,7 +5854,8 @@ after the candidate agreed for this application. An id that names no ask-first e
 a hidden one, or more than one stops the check with an error.
 
 --strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
-support a claim; forbidden_phrases and warn_phrases still apply.`;
+support a claim; forbidden_phrases and warn_phrases still apply. An HTML target must be built
+from a payload with "strict_source": true, so later renders keep the same check.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -6619,7 +6623,11 @@ export function runCli(args = process.argv.slice(2)) {
     return 1;
   }
   try {
-    const result = verifyFacts(readFileSync(targetPath, 'utf-8'), {
+    const target = readFileSync(targetPath, 'utf-8');
+    if (parsed.strictSource && /\.html?$/i.test(targetPath) && !namesStrictSource(target)) {
+      throw new Error(`${basename(targetPath)} does not name its fact policy, so a later render would check it against article-digest.md too. Set "strict_source": true in the CV payload and rebuild the HTML with build-cv-html.mjs.`);
+    }
+    const result = verifyFacts(target, {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
       cwd: process.cwd(),
