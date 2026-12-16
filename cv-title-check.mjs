@@ -69,7 +69,7 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { resolveVariant, variantForArchetype, attributionProblems } from './lib/cv-variants.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
-  boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
+  boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES, inlineTitleDates,
 } from './lib/cv-markdown.mjs';
 import { dateEndpoints } from './verify-cv-facts.mjs';
 
@@ -117,11 +117,10 @@ function stripMarkdownLinks(text) {
 // A later role under one heading starts at a bold title line whose next non-blank
 // line is dates (the rule verify-cv-facts' sourceExperience reads), or at a
 // "**Title** (dates)" line, so "**Highlights**" over bullets never starts one.
-const INLINE_DATES = /^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/;
 const isDates = (s) => dateEndpoints(toPlainText(s).replace(/^[（(]\s*|\s*[)）]$/g, '')) !== null;
 function isLaterRoleTitle(lines, at) {
-  const inline = lines[at].match(INLINE_DATES);
-  if (inline) return isDates(inline[3]);
+  const inline = inlineTitleDates(lines[at]);
+  if (inline) return isDates(inline.dates);
   const title = boldLineText(lines[at]);
   if (!title || dateEndpoints(title)) return false;
   const next = lines.slice(at + 1).find((l) => l.trim() !== '');
@@ -136,8 +135,8 @@ function roleTitleDates(lines) {
   if (bold) return { title: bold, dates: second === undefined ? null : toPlainText(second) };
   // A cv.md entry may keep its dates on the title line instead of a
   // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
-  const inline = first?.match(INLINE_DATES);
-  if (inline) return { title: toPlainText(inline[2]), dates: toPlainText(inline[3]) };
+  const inline = inlineTitleDates(first);
+  if (inline) return { title: toPlainText(inline.title), dates: toPlainText(inline.dates) };
   return { title: null, dates: null };
 }
 

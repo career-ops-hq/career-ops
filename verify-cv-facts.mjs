@@ -19,7 +19,7 @@ import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading } from './lib/cv-markdown.mjs';
+import { findExperienceSections, headingText, headingTextWithoutLinks, boldLineText, toPlainText, normalizePandocLine, isExperienceHeading, inlineTitleDates } from './lib/cv-markdown.mjs';
 import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { metricNounIndex, isUnspacedScript, CJK_COUNTER_EXCLUSIONS } from './cv-lexicons.mjs';
 
@@ -1597,6 +1597,14 @@ export function skillToolClaims(text) {
   return claims;
 }
 
+// `**Title** (dates)` on one line: the title and dates of a role that starts
+// there. A bracket that is not dates (`**Engineer** (Contract)`) starts nothing (#6792).
+function inlineRoleDates(line) {
+  const inline = inlineTitleDates(line);
+  if (!inline || !dateEndpoints(toPlainText(inline.dates))) return null;
+  return { title: toPlainText(inline.title), dates: toPlainText(inline.dates) };
+}
+
 // Association checks compare bounded records, never the joined source bag.
 // Unsupported source conventions warn; explicit contradictions in recognized
 // records block. Titles and lexical metric context remain advisory.
@@ -1610,16 +1618,21 @@ function sourceExperience(text) {
       const company = headingTextWithoutLinks(block[0], 3).split(/\s+[-–—]+\s+/)[0];
       const body = block.slice(1).filter(line => line.trim());
       // Keep the first record even for an incomplete employer header. Later
-      // bold headings only start a new role when followed by employment dates.
+      // bold headings only start a new role when followed by employment dates,
+      // and so does a `**Title** (dates)` line (#6792).
       const roleStarts = [0];
-      for (let line = 1; line + 1 < body.length; line++) {
+      for (let line = 1; line < body.length; line++) {
         const title = boldLineText(body[line]);
-        if (title && !dateEndpoints(title) && dateEndpoints(toPlainText(body[line + 1]))) {
+        if (title && !dateEndpoints(title) && dateEndpoints(toPlainText(body[line + 1] ?? ''))) {
+          roleStarts.push(line);
+        } else if (inlineRoleDates(body[line])) {
           roleStarts.push(line);
         }
       }
       return roleStarts.map((from, index) => {
         const lines = body.slice(from, roleStarts[index + 1]);
+        const inline = inlineRoleDates(lines[0]);
+        if (inline) return { company, title: inline.title, dates: inline.dates, body: lines.join('\n') };
         const title = boldLineText(lines[0]) || '';
         return { company, title, dates: title ? toPlainText(lines[1]) : '', body: lines.join('\n') };
       });

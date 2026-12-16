@@ -224,3 +224,24 @@ test('comma-delimited education details cannot turn a truthful pair into a block
   assert.equal(result.unsupportedFacts.some(f => f.kind === 'education-association'), false);
   assert.ok(result.coverage?.message.includes('Education'));
 });
+
+// A later role written inline on its title line, `**Engineer** (2019 – 2022)`,
+// under the same employer heading as a first role dated on its own line (#6792).
+test('a kept inline-dated role under the same employer passes (#6792)', () => {
+  const source = CV.replace('2019 – 2024', '2022 – Present')
+    .replace('\n## Education', '\n**Engineer** (2019 – 2022)\n\n## Education');
+  const result = check({ role: 'Engineer', dates: '2019 – 2022', bullets: [] }, source);
+  assert.equal(result.verdict, 'pass', JSON.stringify(result));
+});
+test('dates contradicting every role, inline or not, still block (#6792)', () => {
+  const source = CV.replace('2019 – 2024', '2022 – Present')
+    .replace('\n## Education', '\n**Engineer** (2019 – 2022)\n\n## Education');
+  const result = check({ role: 'Engineer', dates: '2016 – 2019', bullets: [] }, source);
+  assert.ok(result.unsupportedFacts.some(f => f.kind === 'employment-dates'), JSON.stringify(result));
+});
+test('a bracket that is not dates does not start a role (#6792)', () => {
+  const source = CV.replace('2019 – 2024', '2022 – Present')
+    .replace('\n## Education', '\n**Engineer** (Contract)\n\n## Education');
+  const result = check({ role: 'Senior Software Engineer', dates: '2022 – Present', bullets: [] }, source);
+  assert.equal(result.verdict, 'pass', JSON.stringify(result));
+});
