@@ -1196,3 +1196,11 @@ test('a bullet inside a cv.md HTML comment is no source for a variant bullet (#6
   assert.deepEqual(attributionProblems(variant, cv('<!--\n- Built onboarding tooling for staff\n-->')), []);
   assert.deepEqual(attributionProblems(variant, cv('- Built onboarding tooling for staff')).map((x) => x.type), ['attribution']);
 });
+
+// A number word and its digits are one figure to the fact gate, so spelling a figure out is not a move (#6792).
+test('a number word and its digits are the same figure when a moved figure is checked (#6792)', () => {
+  const cv = twoJobs('Led three platform engineers', 'Mentored 3 design engineers');
+  assert.deepEqual(attributionProblems(cv.replace('Led three platform engineers', 'Led 3 platform engineers'), cv), []);
+  const only = twoJobs('Led three platform engineers', 'Mentored 12 design engineers');
+  assert.deepEqual(attributionProblems(only.replace('Led three platform engineers', 'Led 12 platform engineers'), only).map((x) => x.type), ['attribution']);
+});
