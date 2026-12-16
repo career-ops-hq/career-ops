@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
@@ -64,12 +64,14 @@ test('applyAtsComp ignores a cell with no figure and a report with no Machine Su
   assert.equal(applyAtsComp('# Evaluation\n\nno summary here\n', '120000-160000 USD'), null);
 });
 
-function runApply(files, notes) {
+function runApply(files, notes, { modesBefore = {}, modesAfter = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-ats-comp-'));
   try {
     for (const [name, body] of Object.entries(files)) writeFileSync(join(root, name), body);
+    for (const [name, mode] of Object.entries(modesBefore)) chmodSync(join(root, name), mode);
     const script = [
       'set -euo pipefail',
+      'umask 022',
       'REPORTS_DIR=$1',
       'PROJECT_DIR=$2',
       FN[0],
@@ -82,6 +84,9 @@ function runApply(files, notes) {
     assert.ifError(r.error);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(r.stdout.trim(), 'done');
+    for (const [name, mode] of Object.entries(modesAfter)) {
+      assert.equal(statSync(join(root, name)).mode & 0o777, mode, name);
+    }
     return Object.fromEntries(Object.keys(files).map((name) => [name, readFileSync(join(root, name), 'utf8')]));
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
@@ -97,6 +102,25 @@ test('apply_ats_comp writes the notes figure into the numbered report only', { s
   assert.equal(loadMachineSummary(out['042-example-co-2026-01-01.md']).comp_min, 120000);
   assert.equal(out['042-RESERVED.md'], '');
   assert.equal(out['043-other-2026-01-01.md'], blank);
+});
+
+test('apply_ats_comp preserves owner-only permissions when rewriting a report', {
+  skip: !FN || process.platform === 'win32',
+}, () => {
+  const name = '042-example-co-2026-01-01.md';
+  const blank = report('advertised_comp: null');
+  const out = runApply({ [name]: blank }, 'ats_comp=CHF 4000-5000/month; 6000-7000 (14 salaries)', {
+    modesBefore: { [name]: 0o600 },
+    modesAfter: { [name]: 0o600 },
+  });
+  assert.equal(loadMachineSummary(out[name]).comp_max, 98000);
+});
+
+test('apply_ats_comp leaves conflicting advertised salary counts untouched', { skip: !FN }, () => {
+  const name = '042-example-co-2026-01-01.md';
+  const conflict = report('advertised_comp: "CHF 4000-5000/month x14; CHF 6000-7000/month x13"\ncomp_source: none');
+  const out = runApply({ [name]: conflict }, 'ats_comp=120000-160000 USD');
+  assert.equal(out[name], conflict);
 });
 
 test('apply_ats_comp leaves the report alone without ats_comp in the notes', { skip: !FN }, () => {

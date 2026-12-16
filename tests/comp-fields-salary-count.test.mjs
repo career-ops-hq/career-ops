@@ -18,6 +18,7 @@ test('a stated count annualises monthly pay in 13 or 14 instalments', () => {
     ['4.000 € brutto/Monat (13 Monatsgehälter)', 52000, 'EUR'],
     ['9.000 CHF/Monat × 13', 117000, 'CHF'],
     ['€3,000 per month, 14 salaries', 42000, 'EUR'],
+    ['CHF 6000 (14 salaries)', 84000, 'CHF'],
     ['€4.000/Monat (14x annually)', 56000, 'EUR'],
     ['EUR 4.200 brutto x 14 (Vollzeit)', 58800, 'EUR'],
   ]) {
@@ -42,6 +43,10 @@ test('a counted band and an ordinary monthly band keep their own scales', () => 
   );
   assert.deepEqual(
     range('CHF 4000-5000/month; 6000-7000/month x14'),
+    [48000, 98000, 'CHF', 'year'],
+  );
+  assert.deepEqual(
+    range('CHF 4000-5000/month; 6000-7000 (14 salaries)'),
     [48000, 98000, 'CHF', 'year'],
   );
 });
