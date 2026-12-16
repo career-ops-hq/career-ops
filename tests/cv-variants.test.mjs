@@ -1239,6 +1239,7 @@ test('a verb that reverses a figure is a metric problem, and a same-direction ve
   assert.deepEqual(typesOf('Decreased latency 30%', 'Reduced latency 30%'), []);
   assert.deepEqual(typesOf('Increased infrastructure savings 30%', 'Reduced infrastructure costs 30%'), ['unverified']);
   assert.deepEqual(typesOf('Increased infrastructure savings by more than 30%', 'Reduced infrastructure costs by more than 30%'), ['unverified']);
+  assert.deepEqual(typesOf('Increased savings 30%', 'Reduced costs 30%'), ['unverified']);
   assert.deepEqual(typesOf('Saved 30% on infrastructure costs', 'Reduced infrastructure costs 30%'), []);
   assert.deepEqual(typesOf('Reduced latency by more than 30%', 'Increased latency by more than 30%'), ['metric']);
   assert.deepEqual(typesOf('Increased API throughput 30%', 'Reduced API latency 30%', 'Increased API throughput 30%'), []);
@@ -1270,6 +1271,7 @@ test('dropping a negation is not condensing (#6792)', () => {
     ['Never launched the billing dashboard', 'Never launched the billing dashboard'],
     ['Cut costs 30%', 'Cut costs 30% without downtime'],
     ['Cut costs', 'Cut costs, not quality'],
+    ['Launched the billing dashboard', 'Never launched the legacy billing dashboard for the finance operations team', 'Avoided downtime when we launched the billing dashboard'],
     ['Launched the billing dashboard', 'Never launched the legacy billing dashboard', 'Launched the billing dashboard for the new CRM operations team'],
     ['Launched the CRM', 'Never launched the billing dashboard but launched the CRM'],
     ['Reduced costs by more than **30%**', 'Reduced costs by more than **30%**'],
