@@ -14,13 +14,17 @@
 //   - 'empty'       a page came back with no rows;
 //   - 'no-new-ids'  a page held only ids already seen (the server ignored the
 //                   offset, or looped);
-//   - 'total'       the ids seen reached the board's reported total;
 //   - 'last-page'   the source says there is no next page (fetchPage returned
 //                   `next: null`: no next cursor, or a short page on an
 //                   offset API);
 //   - 'end'         the provider proved a deliberate early end it documents
 //                   (fetchPage returned `end: '<reason>'`, e.g. a --since
 //                   date bound on a newest-first board).
+//
+// A board's reported total is NOT an end: backends clamp it (Workday's facet
+// split, #3310) and overstate it, so it only sizes parallel prefetch
+// (providers/ADDING_A_PROVIDER.md, "Absolute page ceiling"). Only the walk's
+// own natural end is proof.
 //
 // Anything else that stops a walk is a partial read and is reported as one
 // (lib/board-truncation.mjs: the scan's "partly read" block and a `partial`
@@ -81,8 +85,9 @@ function posInt(v) {
  * @param {{ width: number, step: (cursor: C) => C }} [opts.parallel] - once the board
  *   has reported a total, fetch up to `width` pages at a time; `step` gives the
  *   cursor of the page after `cursor` (offset + page size, page + 1). Pages are
- *   still consumed in order under the same end rules, and no more pages are
- *   requested than the reported total needs.
+ *   still consumed in order under the same end rules; the total only sizes the
+ *   prefetch (no more than it says are left), and the walk goes on one page at
+ *   a time past it if the board keeps returning postings.
  * @param {number} [opts.ceiling] - test seam for SAFETY_CEILING_PAGES; never set by a provider.
  * @returns {Promise<{ items: T[], end: string, truncated: WalkTruncation | null, total: number | null, pages: number, error?: unknown }>}
  */
@@ -130,7 +135,6 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
       items.push(row);
     }
     if (fresh === 0) return { items, end: 'no-new-ids', truncated: null, total, pages };
-    if (total !== null && seen.size >= total) return { items, end: 'total', truncated: null, total, pages };
     if (page.end) return { items, end: String(page.end), truncated: null, total, pages };
     if (page.next === null || page.next === undefined) return { items, end: 'last-page', truncated: null, total, pages };
     if (limitJobs !== null && items.length >= limitJobs) {
@@ -143,7 +147,7 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
     if (parallel && parallel.width > 1 && total !== null && queue.length === 0) {
       // Prefetch only the pages the reported total still needs, and never past
       // a bound the loop would stop at anyway.
-      const left = Math.ceil((total - seen.size) / ids.length);
+      const left = Math.max(1, Math.ceil((total - seen.size) / ids.length));
       const bound = Math.min(
         left, parallel.width,
         probe === null ? Infinity : probe - pages,

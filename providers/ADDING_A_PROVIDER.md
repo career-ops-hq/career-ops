@@ -486,32 +486,44 @@ that (#1555, #1639 — a combined `decimal|hex` regex silently misparses one
 form as the other), and a source-level test fails on a re-introduced private
 decoder (#2902).
 
-### Absolute page ceiling (MUST)
+### Paginate with `providers/_paginate.mjs` (MUST)
 
-For a paginating provider, the page count must **never** come from what the
-source reports (`pagination.pageCount`, `total`) alone — that is untrusted
-third-party data, and a growing or tampered response would turn one
-`portals.yml` line into an unbounded request loop (there is no per-provider
-timeout, only a per-request one). Define your own constant, independent of
-`ctx.maxPages` and `entry.max_pages`:
+A paginating provider walks its board with `paginate()` from
+`providers/_paginate.mjs`, never with its own page or job count. A count
+cannot know how big a board is: a `MAX_PAGES = 40` loop silently cut every
+board past 40 pages (SuccessFactors stopped Celestica at 884 of 1,116
+postings), and raising it per entry only moved the cliff.
 
 ```js
-const DEFAULT_MAX_PAGES = 100;  // when the entry sets no max_pages
-const MAX_PAGES_CAP = 1500;     // hard ceiling even for a user override
-                               // — neither is tied to ctx.maxPages or to
-                               //   what the source reports
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
+import { paginate, reportWalks } from './_paginate.mjs';
+
+const walk = await paginate(ctx, entry, {
+  start: 0,
+  fetchPage: async (offset) => {
+    const json = await ctx.fetchJson(`${api}?offset=${offset}&limit=${PAGE_SIZE}`);
+    const rows = Array.isArray(json?.jobs) ? json.jobs : [];
+    return { items: rows.map(toJob), next: rows.length < PAGE_SIZE ? null : offset + rows.length, total: json?.total };
+  },
+  idOf: (job) => job.id,
+});
+return reportWalks(walk.items, 'myprovider', entry.name, [walk.truncated]);
 ```
 
-A source-reported value enters the formula only through `Math.min(...)` with
-this ceiling, never on its own. Reference: `providers/workday.mjs`
-(`DEFAULT_MAX_PAGES`, `MAX_PAGES_CAP`, `resolveMaxPages()`). When the ceiling
-truncated the list, warn the user (`raise max_pages on this entry`) so a
-partial list is not mistaken for a complete one.
+The walk ends only on proof the board is done: an empty page, a page of only
+already-seen ids (an offset the server ignores, or a board that wraps), or no
+next page (`next: null`: no next token, or a short page). `end: '<reason>'`
+ends it for a documented, deliberate early stop (`--since`). A reported
+`total` is not an end (see below); it only sizes `parallel` prefetch.
+
+Everything else that stops a walk is a partial read that `reportWalks()`
+marks on the result: the `SAFETY_CEILING_PAGES` (10,000 requests) guard
+against an endless source — a provider bug to fix, never a number to raise —,
+an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), and a
+mid-walk error with `onError: 'partial'`. The helper reads `ctx.maxPages`
+(the health probe) and `entry.max_pages` itself, so a provider never does.
+`tests/pagination-caps-guard.test.mjs` fails a provider that names a page or
+job cap; `tests/providers/{name}.test.mjs` must read a fake board bigger than
+any count you might have been tempted to pick.
 
 Also say it in the return value, so `scan.mjs` can act on it: set
 `jobs.truncated = { reason, fetched?, total? }` on the returned array

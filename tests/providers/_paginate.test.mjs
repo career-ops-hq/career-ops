@@ -25,7 +25,7 @@ try {
   {
     const calls = { n: 0 };
     const w = await paginate({}, {}, { start: 0, fetchPage: board(12_345, 25, { calls }), idOf });
-    if (w.items.length === 12_345 && new Set(w.items.map(idOf)).size === 12_345 && w.truncated === null && w.end === 'total' && calls.n === 494) pass('paginate reads a 12,345-posting board whole over 494 pages and ends on the reported total');
+    if (w.items.length === 12_345 && new Set(w.items.map(idOf)).size === 12_345 && w.truncated === null && w.end === 'last-page' && calls.n === 494) pass('paginate reads a 12,345-posting board whole over 494 pages and ends on the short last page');
     else fail(`paginate big board: ${w.items.length} items, end=${w.end}, calls=${calls.n}`);
   }
   {
@@ -109,8 +109,16 @@ try {
     const fetchPage = async (o) => { inFlight++; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 1)); inFlight--; return base(o); };
     const w = await paginate({}, {}, { start: 0, fetchPage, idOf, parallel: { width: 6, step: (o) => o + 10 } });
     const ordered = w.items.every((it, i) => it.id === `p${i}`);
-    if (w.items.length === 1234 && ordered && calls.n === 124 && peak === 6 && w.end === 'total') pass('paginate parallel: 6 in flight, in order, exactly the 124 pages the total needs');
+    if (w.items.length === 1234 && ordered && calls.n === 124 && peak === 6 && w.end === 'last-page') pass('paginate parallel: 6 in flight, in order, exactly the 124 pages the total needs');
     else fail(`paginate parallel: ${w.items.length}, ordered=${ordered}, calls=${calls.n}, peak=${peak}, end=${w.end}`);
+  }
+  // 9b. An understated (clamped) total is not an end: the walk goes on while the board serves postings.
+  {
+    const calls = { n: 0 };
+    const real = board(3000, 10, { calls });
+    const w = await paginate({}, {}, { start: 0, fetchPage: async (o) => ({ ...(await real(o)), total: 1000 }), idOf, parallel: { width: 6, step: (o) => o + 10 } });
+    if (w.items.length === 3000 && w.truncated === null && calls.n === 301) pass('paginate: a clamped total (1,000 of 3,000) does not end the walk');
+    else fail(`paginate clamped total: ${w.items.length}, calls=${calls.n}, end=${w.end}`);
   }
   // 10. A documented early end (e.g. --since) is the board's end for this walk, not a partial.
   {

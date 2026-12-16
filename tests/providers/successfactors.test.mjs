@@ -504,7 +504,7 @@ try {
       // CSB: 5,000 postings (old default stopped at 1,000) read whole, no warning.
       let calls = { n: 0 };
       let jobs = await sf.fetch({ name: 'BigCsb', careers_url: 'https://careers.bigcsb.example', sfVariant: 'csb' }, csbBoard(5000, calls));
-      if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && calls.n === 500 && warns.length === 0 && !boardTruncation(jobs)) pass('successfactors CSB reads a 5,000-posting board whole (ends on the reported total), no warning');
+      if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && calls.n === 501 && warns.length === 0 && !boardTruncation(jobs)) pass('successfactors CSB reads a 5,000-posting board whole (ends on the empty page past it), no warning');
       else fail(`successfactors CSB big board wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
       // CSB with no total: ends on the short last page.
       warns.length = 0; calls = { n: 0 };
