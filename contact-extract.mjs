@@ -66,7 +66,7 @@ import { localToday } from './lib/local-today.mjs';
 import { validateFlags, hasFlag, flagValue } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parseFileInput, collectInteractive } from './paste-reply.mjs';
-import { matchCandidates, classifyReply } from './reply-matcher.mjs';
+import { checkCompanyMatch, checkRoleMatchExact, matchCandidates, classifyReply } from './reply-matcher.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { parseFollowups } from './followup-cadence.mjs';
 import { escapeFormulaCell, unescapeFormulaCell } from './lib/tsv-formula-escape.mjs';
@@ -311,6 +311,7 @@ async function main() {
 
   const companyOverride = flagValue(args, '--company');
   const trackerOverride = flagValue(args, '--tracker');
+  const skipConfirm = hasFlag(args, '--yes');
   const apps = loadTrackerApps();
 
   let company;
@@ -366,6 +367,16 @@ async function main() {
     const followups = loadFollowups();
     const [match] = matchCandidates([candidate], candidateApps, followups);
     if (match && match.application_num != null) {
+      if (skipConfirm && !companyOverride && match.signals.includes('company-name')
+        && !match.signals.includes('sender-domain')) {
+        const text = `${candidate.from} ${candidate.subject} ${candidate.body_snippet}`;
+        if (!checkCompanyMatch(text, match.company_hint, { allowInferredSpelling: false })
+          && !(match.signals.includes('role-title') && checkRoleMatchExact(text, match.role_hint))) {
+          console.log('The company match depended on inferred spacing or an attached suffix. Nothing was written.');
+          console.log('Re-run without --yes to confirm the match, or specify an existing --tracker row.');
+          return;
+        }
+      }
       company = company || match.company_hint;
       trackerNum = trackerNum || String(match.application_num);
     }
@@ -410,7 +421,6 @@ async function main() {
     return;
   }
 
-  const skipConfirm = hasFlag(args, '--yes');
   if (!skipConfirm) {
     const proceed = await askYesNo('\nSave this contact to data/contacts.tsv? [y/N] ');
     if (!proceed) {

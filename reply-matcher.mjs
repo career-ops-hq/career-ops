@@ -63,7 +63,17 @@ function matchesOnWordBoundary(text, needle, allowCompactSpacing = false, suffix
   return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${pattern}${suffixPattern}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
 }
 
-export function checkCompanyMatch(text, company) {
+// All-uppercase tracker names lose any camel-case word break. Match a
+// two-word spelling only when both full words account for the stored name.
+function matchesSpacedUppercaseCompany(text, company) {
+  if (!/^[A-Z]{4,}$/.test(company)) return false;
+  for (const [, first, second] of text.matchAll(/(?<![\p{L}\p{M}\p{N}])([a-z]{2,})(?=[ \t]+([a-z]{2,})(?![\p{L}\p{M}\p{N}]))/giu)) {
+    if ((first + second).toUpperCase() === company) return true;
+  }
+  return false;
+}
+
+export function checkCompanyMatch(text, company, { allowInferredSpelling = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
   company = company.trim();
 
@@ -84,12 +94,15 @@ export function checkCompanyMatch(text, company) {
     // break with a capital (NorthStar). Keep the email intact so both
     // outer boundaries still distinguish real mentions from substrings.
     if (company.length > MAX_BOUNDARY_NEEDLE) return false;
-    const suffixPattern = COMPANY_SUFFIXES.find(([script]) => script.test(company))?.[1] ?? '';
+    const suffixPattern = allowInferredSpelling
+      ? COMPANY_SUFFIXES.find(([script]) => script.test(company))?.[1] ?? ''
+      : '';
     const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
     if (matchesOnWordBoundary(text, needle, !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
     // Full lowercasing also covers mappings such as İ to i + combining dot.
     if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
+    if (allowInferredSpelling && matchesSpacedUppercaseCompany(text, company)) return true;
   }
 
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".

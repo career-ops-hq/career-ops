@@ -96,6 +96,10 @@ try {
     checkCompanyMatch('Thanks for applying to North Star!', 'NorthStar'), true);
   check('the spaced spelling of an internally capitalized company retains both boundaries',
     checkCompanyMatch('From the North Startup team', 'NorthStar'), false);
+  check('a spaced spelling also matches an uppercase tracker name',
+    checkCompanyMatch('Thanks for applying to North Star!', 'NORTHSTAR'), true);
+  check('the spaced spelling of an uppercase company retains both boundaries',
+    checkCompanyMatch('From the North Startup team', 'NORTHSTAR'), false);
   const nestedCompanyReply = matchCandidates([{
     from: 'Alex Morgan <alex@provider.example>',
     subject: 'Interview invitation',
