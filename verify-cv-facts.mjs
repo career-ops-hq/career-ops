@@ -15,7 +15,7 @@
 import { createHash } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
 import { tmpdir } from 'os';
-import { isAbsolute, join, basename, dirname } from 'path';
+import { isAbsolute, join, basename, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -5298,7 +5298,7 @@ export function verifyFacts(targetText, {
   // strictSource narrows what counts as evidence, never what the candidate withheld:
   // the article-digest.md beside a source is read for its visibility markers alone (#6792).
   if (strictSource) {
-    const sources = sourcePaths.map(path => resolveInputPath(path, cwd));
+    const sources = sourcePaths.map(path => resolve(cwd, path));
     const digests = new Set(sources.map(path => join(dirname(path), 'article-digest.md')));
     for (const path of digests) if (!sources.includes(path)) withheld.push(...withheldEntries(readIfExists(path)));
   }

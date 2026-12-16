@@ -212,12 +212,12 @@ try {
 
   // A later render also keeps an entry hidden only in article-digest.md out.
   const savedCv = readFileSync(join(sandbox, 'cv.md'), 'utf-8');
-  const savedDigest = readFileSync(join(sandbox, 'article-digest.md'), 'utf-8');
   writeFileSync(join(sandbox, 'cv.md'), `${savedCv}- Built Project Falcon for billing.\n`, 'utf-8');
-  writeFileSync(join(sandbox, 'falcon.html'), readFileSync(join(sandbox, 'digest-only-variant.html'), 'utf-8')
-    .replace(/<p>.*<\/p>/, '<p>Built Project Falcon for billing.</p>'), 'utf-8');
+  writeFileSync(join(sandbox, 'falcon.html'), cvDoc('Built Project Falcon for billing.')
+    .replace('<html>', '<html>\n  <head><meta name="career-ops-fact-policy" content="strict-source"></head>'), 'utf-8');
+  rmSync(join(sandbox, 'article-digest.md'), { force: true });
   const shown = run(['falcon.html', 'out/falcon-shown.pdf']);
-  writeFileSync(join(sandbox, 'article-digest.md'), `${savedDigest}\n## Project Falcon\n<!-- visibility: hidden -->\n\n- Built Project Falcon.\n`, 'utf-8');
+  writeFileSync(join(sandbox, 'article-digest.md'), '# Digest\n\n## Project Falcon\n<!-- visibility: hidden -->\n\n- Built Project Falcon.\n', 'utf-8');
   const hidden = run(['falcon.html', 'out/falcon-hidden.pdf']);
   if (shown.status === 0 && rendered('out/falcon-shown.pdf')
       && hidden.status === 1 && !rendered('out/falcon-hidden.pdf') && /hidden=Project Falcon/.test(hidden.output)) {

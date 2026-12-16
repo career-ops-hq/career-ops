@@ -89,6 +89,9 @@ test('--strict-source honours hidden and ask-first entries in article-digest.md,
   digest('<!-- visibility: ask -->');
   assert.deepEqual(go(text).unsupportedFacts.map((c) => c.kind), ['ask-first']);
   assert.notEqual(go(text, ['project-falcon']).verdict, 'block');
+  // A digest that is itself a source is read once, however its path is spelt.
+  const spelt = verifyFacts(text, { sourcePaths: [cv, `${root}/./article-digest.md`], configPath: cfg({}), strictSource: true, allowAsk: ['project-falcon'] });
+  assert.notEqual(spelt.verdict, 'block');
   // Approved or unmarked, a figure only the digest holds is still unsupported.
   const inflated = '<ul><li>Built Project Falcon for billing and cut latency by 30%.</li></ul>';
   assert.ok(go(inflated, ['project-falcon']).invented.length > 0);
