@@ -83,6 +83,40 @@ test('a later monthly period applies to an ordinary band without sharing its cou
   assert.deepEqual(range('$200-$300; $6000-$7000 per month x14'), [2400, 98000, 'USD', 'year']);
 });
 
+test('suffix currencies keep their bands and counts after number normalization', () => {
+  for (const text of [
+    '4000 € - 5000 € per month; 6000 € - 7000 € per month (14 salaries)',
+    '4.000,00 € - 5.000,00 € per month, 6.000,00 € - 7.000,00 € per month (14 salaries)',
+  ]) {
+    assert.deepEqual(range(text), [48000, 98000, 'EUR', 'year'], text);
+  }
+});
+
+test('a date range cannot inherit counted pay context', () => {
+  for (const text of [
+    '$4000–$5000 per month x14; effective 2025-2026',
+    '$4000–$5000 per month x14, effective 2025-2026',
+  ]) {
+    for (const bareAmounts of [false, true]) {
+      const parsed = parseCompText(text, { bareAmounts });
+      assert.deepEqual([parsed?.min, parsed?.max, parsed?.currency, parsed?.bands], [56000, 70000, 'USD', 1], text);
+    }
+  }
+});
+
+test('an unusable band does not discard a valid counted band', () => {
+  const text = '$80–$82 per month; $6000–$7000 per month x14 (DOE)';
+  assert.deepEqual(range(text), [84000, 98000, 'USD', 'year']);
+  const report = [
+    '## Machine Summary', '', '```yaml',
+    `advertised_comp: "${text}"`, 'comp_source: none', '```', '',
+  ].join('\n');
+  const result = compFromReport(report);
+  assert.equal(result.status, 'parsed');
+  assert.equal(result.fields.comp_min, 84000);
+  assert.equal(result.fields.comp_max, 98000);
+});
+
 test('named salary counts can carry trailing qualifiers', () => {
   assert.deepEqual(range('CHF 6000/month (14 salaries guaranteed)'), [84000, 84000, 'CHF', 'year']);
   assert.equal(parseCompText('CHF 4000-5000/month (14 salaries), CHF 6000-7000/month (13 salaries guaranteed)'), null);
