@@ -512,11 +512,12 @@ try {
       const rmkCtx = (c) => ({ sleep: async () => {}, fetchText: async (u) => { c.n++; return tilePage(Number(new URL(u).searchParams.get('startrow'))); } });
       warns.length = 0; calls = { n: 0 };
       jobs = await sf.fetch({ name: 'RmkCo', careers_url: 'https://jobs.rmkco.example' }, rmkCtx(calls));
-      if (jobs.length === 1000 && calls.n === 40 && warns.length === 1 && /RmkCo truncated at max_pages=40, max_jobs=1000/.test(warns[0])) pass('successfactors RMK default cap warns when still receiving new postings');
+      // 40 tile pages and the /search/ page, which lists no locale here.
+      if (jobs.length === 1000 && calls.n === 41 && warns.length === 1 && /RmkCo truncated at max_pages=40, max_jobs=1000/.test(warns[0])) pass('successfactors RMK default cap warns when still receiving new postings');
       else fail(`successfactors RMK default cap wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
       warns.length = 0; calls = { n: 0 };
       jobs = await sf.fetch({ name: 'RmkCo', careers_url: 'https://jobs.rmkco.example', max_pages: 60, max_jobs: 1500 }, rmkCtx(calls));
-      if (jobs.length === 1500 && calls.n === 60 && warns.length === 1) pass('successfactors RMK opt-in raises the cap (and still warns when the new cap is hit)');
+      if (jobs.length === 1500 && calls.n === 61 && warns.length === 1) pass('successfactors RMK opt-in raises the cap (and still warns when the new cap is hit)');
       else fail(`successfactors RMK opt-in wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
       // A lower CSB max_pages still applies alongside a raised max_jobs; a probe (ctx.maxPages) stays at one page without a warning.
       warns.length = 0; calls = { n: 0 };
@@ -635,17 +636,32 @@ try {
       if (jobs.length === 30 && warns.length === 0 && !jobs.truncated) pass('successfactors RMK adds nothing on a tenant whose locales list the same postings');
       else fail(`successfactors RMK shared locales wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}`);
 
-      // Locale discovery fails: only the default set is read.
+      // Locale discovery fails: the default set is returned, marked partial, with a warning.
       warns.length = 0; log = [];
       jobs = await sf.fetch({ name: 'NoSwitcher', careers_url: 'https://jobs.noswitcher.example' }, localeCtx(partitioned, null, log));
-      if (jobs.length === 30 && warns.length === 0 && !jobs.truncated && log.filter((u) => /locale=/.test(u)).length === 0) pass('successfactors RMK falls back to the default set when locale discovery fails');
-      else fail(`successfactors RMK discovery failure wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}`);
+      if (jobs.length === 30 && jobs.truncated?.reason === 'fetch-error' && warns.length === 1 && /locale list not read/.test(warns[0]) && log.filter((u) => /locale=/.test(u)).length === 0) pass('successfactors RMK returns the default set marked partial when locale discovery fails');
+      else fail(`successfactors RMK discovery failure wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
 
       // One locale read fails: the postings read so far stay, the next locales are still read, and the result is marked partial.
       warns.length = 0; log = [];
       jobs = await sf.fetch({ name: 'OneDown', careers_url: 'https://jobs.onedown.example' }, localeCtx(partitioned, ['de_DE', 'fr_FR'], log, { failLocale: 'de_DE' }));
-      if (jobs.length === 33 && jobs.truncated?.reason === 'fetch-error' && warns.length === 0) pass('successfactors RMK keeps the other locales when one locale read fails and marks the result partial');
+      if (jobs.length === 33 && jobs.truncated?.reason === 'fetch-error' && warns.length === 1 && /de_DE failed/.test(warns[0])) pass('successfactors RMK keeps the other locales when one locale read fails, warns and marks the result partial');
       else fail(`successfactors RMK failing locale wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // A cap and a failed locale in one run: both are warned about, and the failure sets the marker.
+      warns.length = 0; log = [];
+      // de_DE is read first (priority order) and fails; fr_FR then passes max_jobs.
+      jobs = await sf.fetch({ name: 'CapAndFail', careers_url: 'https://jobs.capandfail.example', max_jobs: 32 }, localeCtx(partitioned, ['fr_FR', 'de_DE'], log, { failLocale: 'de_DE' }));
+      if (jobs.length === 32 && warns.length === 2 && warns.some((w) => /truncated/.test(w)) && warns.some((w) => /de_DE failed/.test(w)) && jobs.truncated?.reason === 'fetch-error') pass('successfactors RMK reports a failed locale next to a cap');
+      else fail(`successfactors RMK cap plus failure wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // More locales than the 16-locale limit: the first 16 are read, and the rest are named and mark the result partial.
+      warns.length = 0; log = [];
+      const many = Array.from({ length: 18 }, (_, i) => `x${String.fromCharCode(97 + i)}_XX`);
+      jobs = await sf.fetch({ name: 'ManyLocales', careers_url: 'https://jobs.manylocales.example' }, localeCtx({ '': range(1, 5) }, many, log));
+      const localeReads = new Set(log.map((u) => new URL(u).searchParams.get('locale')).filter(Boolean));
+      if (localeReads.size === 16 && jobs.truncated?.reason === 'fetch-error' && warns.length === 1 && /over the 16-locale limit: xq_XX, xr_XX/.test(warns[0])) pass('successfactors RMK names the locales over the 16-locale limit and marks the result partial');
+      else fail(`successfactors RMK locale limit wrong: ${localeReads.size} locales read, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
 
       // max_jobs bounds the whole board: once reached, later locales are not read, and the warning names them.
       warns.length = 0; log = [];
@@ -653,15 +669,17 @@ try {
       if (jobs.length === 35 && tileReads(log, 'fr_FR') === 0 && warns.length === 1 && /locales not read: fr_FR/.test(warns[0]) && jobs.truncated?.reason === 'job-cap') pass('successfactors RMK stops at max_jobs across locales and names the locales it did not read');
       else fail(`successfactors RMK cross-locale job cap wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}, log=${log.join(' ')}`);
 
-      // A default read that already reached max_jobs, and a bounded probe, skip locale discovery.
-      log = [];
-      await sf.fetch({ name: 'FullDefault', careers_url: 'https://jobs.fulldefault.example', max_jobs: 30 }, localeCtx(partitioned, ['de_DE'], log));
-      const skippedAtCap = !log.some((u) => /\/search\/$/.test(u));
+      // A default read that ends exactly at max_jobs on a short page reads no locale, but names the locales it skipped.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'FullDefault', careers_url: 'https://jobs.fulldefault.example', max_jobs: 30 }, localeCtx(partitioned, ['de_DE'], log));
+      if (jobs.length === 30 && tileReads(log, 'de_DE') === 0 && warns.length === 1 && /locales not read: de_DE/.test(warns[0]) && jobs.truncated?.reason === 'job-cap') pass('successfactors RMK names the locales it skipped when the default read reaches max_jobs');
+      else fail(`successfactors RMK default at max_jobs wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // A bounded probe reads one page and no locale.
       log = [];
       await sf.fetch({ name: 'Probe', careers_url: 'https://jobs.probe.example' }, { ...localeCtx(partitioned, ['de_DE'], log), maxPages: 1 });
-      const skippedOnProbe = log.length === 1;
-      if (skippedAtCap && skippedOnProbe) pass('successfactors RMK skips locale reads at max_jobs and on a bounded probe');
-      else fail(`successfactors RMK locale skip wrong: cap=${skippedAtCap} probe=${skippedOnProbe}`);
+      if (log.length === 1) pass('successfactors RMK probe reads no locale');
+      else fail(`successfactors RMK probe read locales: ${log.join(' ')}`);
     } finally {
       console.error = origErr;
     }

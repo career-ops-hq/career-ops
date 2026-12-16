@@ -3,6 +3,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { isClassicCareerUrl } from './successfactors-classic.mjs';
 import { boardTruncation, markTruncated } from '../lib/board-truncation.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 
 // SAP SuccessFactors provider — Recruiting Marketing (RMK, ex-jobs2web) career
 // sites (Career Site Builder's branded job boards). These are the portals big
@@ -265,9 +266,11 @@ export function parseTiles(htmlText, jobBase) {
 // both strategies). The language switcher renders them as
 // `/search/?q=&startrow=0&locale=xx_XX` links
 // (HTML-escaped, so `&amp;` — the regex just anchors on `locale=`). Returns a
-// de-duped, priority-ordered list; empty when the markup carries none.
+// de-duped, priority-ordered list of at most CSB_MAX_LOCALES; empty when the
+// markup carries none. listLocales returns the whole list, so a caller can tell
+// which locales the limit left out.
 /** @param {string} html */
-export function extractLocales(html) {
+export function listLocales(html) {
   const found = new Set();
   const re = /locale=([a-z]{2}_[A-Z]{2})\b/g;
   let m;
@@ -278,7 +281,12 @@ export function extractLocales(html) {
     return i === -1 ? CSB_LOCALE_PRIORITY.length : i;
   };
   all.sort((a, b) => prio(a) - prio(b) || a.localeCompare(b));
-  return all.slice(0, CSB_MAX_LOCALES);
+  return all;
+}
+
+/** @param {string} html */
+export function extractLocales(html) {
+  return listLocales(html).slice(0, CSB_MAX_LOCALES);
 }
 
 // CSB posting dates are rendered in the query locale's short format: en_US
@@ -544,8 +552,11 @@ function warnTruncated(entry, what, kind, maxPages, maxJobs) {
 // key do not depend on the read that found the posting. `max_pages` bounds
 // each read and `max_jobs` the whole board, as on CSB.
 //
-// The extra reads are skipped for a bounded probe (ctx.maxPages), for an empty
-// default read (the CSB empty-shell signature), and once max_jobs is reached.
+// The locale reads are skipped for a bounded probe (ctx.maxPages) and for an
+// empty default read (the CSB empty-shell signature). Every request goes through
+// fetchTextWithRetry. When the result may miss a locale (max_jobs reached before
+// it, the /search/ page failed, a locale read failed, or the page lists more
+// locales than CSB_MAX_LOCALES), the provider warns and marks the result.
 /** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx */
 async function fetchRmk(entry, cfg, ctx) {
   // A bounded probe (ctx.maxPages, e.g. verify-portals) never raises the cap, so
@@ -556,20 +567,23 @@ async function fetchRmk(entry, cfg, ctx) {
   const maxPages = probeLimit ? Math.min(cappedPages, probeLimit) : cappedPages;
   const jobs = [];
   const seen = new Set();
+  // Caps that stopped a read (raising max_pages / max_jobs helps), and locales
+  // that were not read for another reason (raising the limits does not help).
   const truncated = [];
+  const unread = [];
   // A failed default read fails the board; a failed locale read only marks the
   // result as partial.
   if (await readRmkPass(entry, cfg, ctx, { locale: null, maxPages, maxJobs, probeLimit, jobs, seen })) {
     truncated.push(`stopped at ${Math.min(jobs.length, maxJobs)} jobs, more were still being returned`);
   }
-  let fetchError = false;
-  if (!probeLimit && jobs.length > 0 && jobs.length < maxJobs) {
+  if (!probeLimit && jobs.length > 0) {
     let locales = [];
     try {
-      const html = await ctx.fetchText(cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } });
-      locales = extractLocales(html);
-    } catch {
-      // Discovery is best-effort: without it only the default set is read.
+      const all = listLocales(await fetchTextWithRetry(ctx, cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } }));
+      locales = all.slice(0, CSB_MAX_LOCALES);
+      if (all.length > locales.length) unread.push(`over the ${CSB_MAX_LOCALES}-locale limit: ${all.slice(locales.length).join(', ')}`);
+    } catch (err) {
+      unread.push(`locale list not read: ${err?.message || err}`);
     }
     for (let i = 0; i < locales.length; i++) {
       const locale = locales[i];
@@ -581,8 +595,8 @@ async function fetchRmk(entry, cfg, ctx) {
         if (await readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen })) {
           truncated.push(`${locale} stopped at a cap, more were still being returned`);
         }
-      } catch {
-        fetchError = true;
+      } catch (err) {
+        unread.push(`${locale} failed: ${err?.message || err}`);
       }
     }
   }
@@ -590,7 +604,11 @@ async function fetchRmk(entry, cfg, ctx) {
   if (truncated.length) {
     warnTruncated(entry, truncated.join('; '), 'rmk', maxPages, maxJobs);
     markTruncated(cappedResult, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: cappedResult.length });
-  } else if (fetchError) {
+  }
+  // A read that did not happen outranks a cap in the marker, as on CSB: raising
+  // the limits would not bring those postings back.
+  if (unread.length) {
+    console.error(`⚠️  successfactors: ${entry.name} read only part of its locales (${unread.join('; ')}) — the result may be partial`);
     markTruncated(cappedResult, 'fetch-error', { fetched: cappedResult.length });
   }
   // The cap is checked between pages, so the last page can overshoot it.
@@ -613,7 +631,7 @@ async function readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLi
   let capped = false;
   let pageSize = 0;
   for (let page = 0; page < maxPages; page++) {
-    const htmlText = await ctx.fetchText(`${cfg.tileApi}?startrow=${startrow}${localeParam}`, {
+    const htmlText = await fetchTextWithRetry(ctx, `${cfg.tileApi}?startrow=${startrow}${localeParam}`, {
       redirect: 'error',
       headers: { accept: 'text/html' },
     });
