@@ -126,7 +126,7 @@ function contactRowIndex(lines, contact, legacySender) {
   const legacyKey = legacySender && key(legacySender.name, contact.company);
   // The most recent canonical row wins. A legacy spelling must be unique
   // within the company and its address must agree with the incoming header.
-  let conflictingIndex = -1;
+  let canonicalAddressConflict = false;
   let legacyCount = 0;
   let legacyIndex = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -136,9 +136,9 @@ function contactRowIndex(lines, contact, legacySender) {
     if (rowKey !== canonicalKey && rowKey !== legacyKey) continue;
     const savedEmail = unescapeFormulaCell(email).trim().toLowerCase();
     if (rowKey === canonicalKey) {
-      if (conflictingIndex >= 0) continue;
+      if (canonicalAddressConflict) continue;
       if (!legacyKey || !savedEmail || savedEmail === contact.email) return i;
-      conflictingIndex = i;
+      canonicalAddressConflict = true;
     } else {
       legacyCount++;
       // The old parser sometimes put the entire From (including its address)
@@ -146,9 +146,9 @@ function contactRowIndex(lines, contact, legacySender) {
       if (savedEmail === contact.email || (!savedEmail && !legacySender.email)) legacyIndex = i;
     }
   }
-  if (conflictingIndex >= 0) {
+  if (canonicalAddressConflict) {
     if (legacyIndex >= 0) throw new Error('The decoded and previous sender names match contacts with conflicting email addresses. Review data/contacts.tsv before reimporting. Nothing was saved.');
-    return conflictingIndex;
+    throw new Error('A contact with the same name and company has a different email address. Resolve the contact in data/contacts.tsv before reimporting. Nothing was saved.');
   }
   return legacyCount === 1 ? legacyIndex : -1;
 }

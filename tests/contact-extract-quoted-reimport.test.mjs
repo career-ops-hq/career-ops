@@ -103,13 +103,21 @@ test('a decoded-name contact with a different address conflicts with a matching 
   assert.deepEqual(readFileSync(file), before);
 });
 
-test('a decoded-name contact can update its address when no old row matches', (t) => {
-  const existing = [row(decodedName, { address: 'other@example.test' })];
-  const saved = setup(t, sender, existing).importMessage();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].email, email);
-  assert.equal(saved[0].phone, '5550101');
-});
+for (const [label, from, name] of [
+  ['quoted display name', sender, decodedName],
+  ['mailbox comment', commentedHeader, 'Jordan'],
+]) {
+  test(`a different address for a canonicalized ${label} leaves the existing contact intact`, (t) => {
+    const { file, importMessage } = setup(t, from, [row(name, { address: 'other@example.test' })]);
+    const before = readFileSync(file);
+    assert.throws(importMessage, (error) => {
+      assert.equal(error.status, 1);
+      assert.match(error.stderr.toString(), /different email address/i);
+      return true;
+    });
+    assert.deepEqual(readFileSync(file), before);
+  });
+}
 
 for (const priorType of ['Interview', 'Need Action']) {
   test(`a generated ${priorType} note refreshes when a legacy row is renamed`, (t) => {

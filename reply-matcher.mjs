@@ -658,10 +658,10 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       // Cross-field mentions can make a competing attribution plausible.
       // Keep that evidence out of selection and unattended corroboration.
       if (!isCompanyMatch && checkCompanyMatch(messageText, app.company)) {
-        possibleMatches.push({ company: app.company, score: score + 2 });
+        possibleMatches.push({ applicationNum: app.num, score: score + 2 });
       } else if (usesInferredName && !isRoleMatch
         && checkRoleMatchExact(messageText, app.role, { bounded: true })) {
-        possibleMatches.push({ company: app.company, score: score + 1.5 });
+        possibleMatches.push({ applicationNum: app.num, score: score + 1.5 });
       }
 
       const postAppKeywords = ['interview', 'offer', 'rejection', '邀您面试', '简历通过', 'next steps', 'update on your application'];
@@ -707,14 +707,14 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       }
     }
     
-    const competingCompany = possibleMatches.some(possible => possible.score >= highestScore
-      && bestMatches.some(match => !sameCompany(possible.company, match.company_hint)));
+    const competingApplication = possibleMatches.some(possible => possible.score >= highestScore
+      && bestMatches.some(match => possible.applicationNum !== match.application_num));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';
     // A shorter title embedded in the excluded named role is not independent
     // evidence for the survivor. Equivalent titles still match both ways.
     const nestedExcludedRole = excludedRoles.some(role => checkRoleMatchExact(textContext, role)
       && checkRoleMatchExact(role, soleRole) && !checkRoleMatchExact(soleRole, role));
-    if (bestMatches.length === 1 && !competingCompany
+    if (bestMatches.length === 1 && !competingApplication
       && (!excludedRoles.length || (checkRoleMatchExact(textContext, soleRole) && !nestedExcludedRole))) {
       const match = bestMatches[0];
       delete match.score;
@@ -728,7 +728,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       const isRejection = classifyReply(cand).type === 'Rejected';
       const eligible = tiedApps.filter(app => companyWideEligible(app, emailRange));
 
-      if (isRejection && !competingCompany && !anyRoleMatch && tiedCompanyCount === 1 && eligible.length > 0) {
+      if (isRejection && !competingApplication && !anyRoleMatch && tiedCompanyCount === 1 && eligible.length > 0) {
         results.push({
           message_id: cand.message_id,
           company_hint: eligible[0].company,

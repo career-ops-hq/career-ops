@@ -84,6 +84,26 @@ test('a split title can preserve ambiguity when one company spelling is inferred
   assert.ok(corroborated.signals.includes('role-title'));
 });
 
+test('a split title preserves ambiguity between two applications at the same company', () => {
+  const apps = [
+    { num: 1, company: 'ORCHARDLAB', role: 'Cloud Architect' },
+    { num: 2, company: 'Orchard Lab', role: 'Systems Architect' },
+  ];
+  const candidate = {
+    ...reply,
+    subject: 'An update for Cloud',
+    body_snippet: 'Architect. Thank you from Orchard Lab.',
+  };
+  const [unresolved] = matchCandidates([candidate], apps, [], { includeContactConfirmation: true });
+  assert.equal(unresolved.application_num, null);
+  assert.deepEqual(unresolved.signals, ['ambiguous-match']);
+
+  const [single] = matchCandidates([candidate], [apps[0]], [], { includeContactConfirmation: true });
+  assert.equal(single.application_num, 1);
+  assert.equal(single.contact_needs_confirmation, true);
+  assert.ok(!single.signals.includes('role-title'));
+});
+
 test('a future title split across fields blocks attribution to an older role', () => {
   const result = matchCandidates([{
     ...reply,
