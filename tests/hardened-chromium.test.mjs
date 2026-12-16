@@ -65,7 +65,9 @@ try {
         globalThis.__hardenedChromiumCalls.launchPersistentContext.push({ userDataDir, options });
         return { launchedWith: options, userDataDir };
       },
-      connect(options) { return { connectedWith: options }; },
+      // Reads its own receiver on purpose: a destructured call must still
+      // receive the fake target, which only a bound pass-through gives it.
+      connect(options) { return { connectedWith: options, receiver: this }; },
     };
   `);
   const source = readFileSync(join(LIB_DIR, 'hardened-chromium.mjs'), 'utf8');
@@ -123,6 +125,9 @@ test('unguarded properties pass through bound to the target', async (t) => {
   const { connect } = chromium;
   const out = connect({ wsEndpoint: 'ws://127.0.0.1:1' });
   assert.equal(out.connectedWith.wsEndpoint, 'ws://127.0.0.1:1', 'a destructured method keeps its receiver');
+  // The proxy binds to the raw Playwright target, not to itself; the marker
+  // proves the receiver is that fake target rather than undefined.
+  assert.equal(out.receiver?.__marker, 'fake-playwright-chromium', 'the receiver must be the fake target, not undefined');
 });
 
 test.after(() => {
