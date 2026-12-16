@@ -154,6 +154,18 @@ try {
     check(`the matched Korean reply with a ${label} has high confidence`, koreanReply?.confidence, 'high');
   }
 
+  for (const { script, company, standalone, inflected, prefixed, extended } of [
+    { script: 'Devanagari', company: 'टाटा', standalone: 'टाटा कंपनी',
+      inflected: 'टाटामध्ये अर्ज', prefixed: 'महाटाटामध्ये अर्ज', extended: 'टाटामध्येकल्पना अर्ज' },
+    { script: 'Bengali', company: 'টাটা', standalone: 'টাটা কোম্পানি',
+      inflected: 'টাটাতে আবেদন', prefixed: 'নবটাটাতে আবেদন', extended: 'টাটাতেওয়ালা আবেদন' },
+  ]) {
+    check(`a standalone ${script} company name matches`, checkCompanyMatch(standalone, company), true);
+    check(`an attached ${script} suffix matches`, checkCompanyMatch(inflected, company), true);
+    check(`an attached ${script} suffix retains the left boundary`, checkCompanyMatch(prefixed, company), false);
+    check(`an attached ${script} suffix retains the right boundary`, checkCompanyMatch(extended, company), false);
+  }
+
   // ── 2c. Length is counted in CODE POINTS, not UTF-16 units ──
   // `String.length` counts units, so a three-character name built from
   // supplementary-plane characters reports 4 and slipped past SHORT_NAME_MAX

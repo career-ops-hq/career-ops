@@ -39,15 +39,17 @@ export function normalizeChinese(s) {
 
 const SHORT_NAME_MAX = 3;
 
-// Chinese and Japanese names can appear inside running text with no spaces.
-// Marathi and Bengali can attach grammatical suffixes to longer names.
-// Keep those matches alongside the whole-word rule used by spaced scripts.
+// Spaces do not consistently mark word boundaries in these scripts.
 const CJK_NAME_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const JOINED_NAME_RE = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
-const HANGUL_NAME_RE = /\p{Script=Hangul}/u;
-// Common particles and polite copular endings attach directly to Korean names.
-// The right boundary must still hold after the entire suffix.
-const KOREAN_COMPANY_SUFFIX = '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지|입니다|이에요|예요)?';
+const JOINED_NAME_RE = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+// Korean particles and copulas and Marathi and Bengali case suffixes can
+// attach directly to names. The right boundary still follows the whole suffix.
+const COMPANY_SUFFIXES = [
+  [/\p{Script=Hangul}/u, '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지|입니다|이에요|예요)?'],
+  [/\p{Script=Devanagari}/u, '(?:मध्ये|मधून|कडून|कडे|साठी|पासून|पर्यंत|चा|ची|चे|च्या|ला|ने)?'],
+  [/\p{Script=Bengali}/u, '(?:তে|কে|এর|র|এ|য়|য়)?'],
+];
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
 // as part of a word rather than as a boundary. Without it, "data" matches inside
@@ -81,7 +83,7 @@ export function checkCompanyMatch(text, company) {
     // Whitespace can vary where the company name already has a separator.
     // Leaving the email intact keeps both outer boundaries meaningful.
     if (company.length > MAX_BOUNDARY_NEEDLE) return false;
-    const suffixPattern = HANGUL_NAME_RE.test(company) ? KOREAN_COMPANY_SUFFIX : '';
+    const suffixPattern = COMPANY_SUFFIXES.find(([script]) => script.test(company))?.[1] ?? '';
     if (matchesOnWordBoundary(text, company, !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
     // Full lowercasing also covers mappings such as İ to i + combining dot.
