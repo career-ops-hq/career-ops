@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { ROOT } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
@@ -105,9 +105,11 @@ test('--posting-location-file accepts a system temp file (the documented agent f
 
 test('--posting-location-file refuses a path outside the data root and temp dir', () => {
   const root = setupRoot();
-  // A sibling of the temp dir, reached without the temp root itself: the
-  // parent of os.tmpdir() is outside both allowed roots.
-  const outside = mkdtempSync(join(dirname(tmpdir()), 'co-salary-gap-outside-'));
+  // Under the writable temp dir, but outside both roots the child accepts:
+  // runSalaryGap pins the child's TMP/TEMP/TMPDIR to <root>/tmp, so a sibling
+  // of <root> under os.tmpdir() is not in either allowed root. (dirname of
+  // tmpdir() is / on Linux, where a normal user cannot create a directory.)
+  const outside = mkdtempSync(join(tmpdir(), 'co-salary-gap-outside-'));
   try {
     const locFile = join(outside, 'location.txt');
     writeFileSync(locFile, 'Halifax, NS\n');
