@@ -647,6 +647,39 @@ eq('rejection language wins when both invite and rejection phrasing appear (refe
   eq('analyzeInvite exposes matchedPhrases for a rejection classification', Array.isArray(rejectionResult.matchedPhrases) && rejectionResult.matchedPhrases.length > 0, true);
 }
 
+{
+  const stripeRows = [{ num: 1, company: 'Stripe', role: 'Backend Engineer', status: 'Applied', date: '2026-06-01', notes: '' }];
+  const rejection = 'Unfortunately, we have decided not to move forward.';
+  const cases = [
+    ['interest in', 'Thank you for your interest in Stripe. After careful review, we have decided to move forward with other candidates.', 'rejection'],
+    ['applying to role', 'Thank you for applying to the Backend Engineer position at Stripe. Unfortunately, we will not be moving forward with your application.', 'rejection'],
+    ['subject application to', `Subject: Your application to Stripe\nHi Jane, ${rejection}`, 'rejection'],
+    ['past interview', `Thanks for taking the time to interview with Stripe. ${rejection}`, 'rejection'],
+    ['application at', `We have reviewed your application at Stripe. ${rejection}`, 'rejection'],
+    ['application with', `We have reviewed your application with Stripe. ${rejection}`, 'rejection'],
+    ['recruiting signature', `${rejection}\nThe Stripe Recruiting Team`, 'rejection'],
+    ['talent signature', `${rejection}\nThe Stripe Talent Team`, 'rejection'],
+    ['confirmed interview', 'Your interview with Stripe is confirmed for 12/22/2026', 'invite'],
+    ['interview has', 'Your interview with Stripe has been scheduled for 12/22/2026', 'invite'],
+    ['interview will', 'Your interview with Stripe will take place on 12/22/2026', 'invite'],
+    ['interview was', 'Your interview with Stripe was confirmed for 12/22/2026', 'invite'],
+  ];
+  for (const [label, text, classification] of cases) {
+    const result = analyzeInvite(text, stripeRows, { clarificationDraft: false });
+    eq(`${label}: classifies the email`, result.classification, classification);
+    eq(`${label}: extracts the company`, result.signals.company, 'Stripe');
+    eq(`${label}: finds one exact match`, result.candidates.map(({ appNumber, nameScore }) => [appNumber, nameScore]), [[1, 1]]);
+  }
+  const strong = analyzeInvite(cases[0][1], stripeRows, { clarificationDraft: false });
+  eq('strong rejection with an exact company: selects the tracker row', selectApplyTarget(strong, null).target?.appNumber, 1);
+  const weak = analyzeInvite(cases[1][1], stripeRows, { clarificationDraft: false });
+  eq('weak rejection with an exact company: still refuses auto-apply', selectApplyTarget(weak, null).code, 2);
+  const unnamed = analyzeInvite(`Thank you for your interest. ${rejection}`, stripeRows, { clarificationDraft: false });
+  eq('rejection with no company: extracts no company', unnamed.signals.company, null);
+  eq('rejection with no company: refuses auto-apply', selectApplyTarget(unnamed, null).code, 2);
+  eq('applying to: does not take a company from a separate sentence', extractCompany('Thank you for applying to our role. We work at Stripe.'), null);
+}
+
 // classifyEmail phraseStrength & demoted phrases
 eq('a strong rejection phrase reports phraseStrength "strong"', classifyEmail('We are sorry to inform you that we have decided not to move forward with your application.').phraseStrength, 'strong');
 eq('an interview-specific invite reports strong phraseStrength', classifyEmail('We would like to invite you to schedule your phone screen.').phraseStrength, 'strong');
