@@ -122,13 +122,48 @@ try {
     let n = 0;
     const urls = [];
     const many = { sleep: async () => {}, fetchText: async (u) => { n++; urls.push(u); return page([card(n * 10, `Role ${n}`)], 9999); } };
-    const { value, warnings } = await quiet(() => p.fetch({ ...ENTRY, max_pages: 3 }, many));
-    check(n === 3 && value.length === 3 && urls[1].endsWith('/positions?page=2'), 'max_pages stops the walk although the page reports more');
-    check(value.truncated?.reason === 'page-cap' && warnings.some((w) => w.includes('raise max_pages')), 'the cap marks the board truncated and warns');
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const quietAll = async (fn) => {
+      const err = console.error;
+      const errors = [];
+      console.error = (...a) => errors.push(a.join(' '));
+      try { const r = await quiet(fn); return { ...r, errors }; } finally { console.error = err; }
+    };
+    // (c) entry max_pages: an explicit sample, honoured and reported (entry-limit).
+    const { value, errors } = await quietAll(() => p.fetch({ ...ENTRY, max_pages: 3 }, many));
+    check(n === 3 && value.length === 3 && urls[1].endsWith('/positions?page=2'), 'entry max_pages stops the walk although the page reports more');
+    check(boardTruncation(value)?.reason === 'entry-limit' && errors.some((w) => /ExampleCo partly read \(entry-limit/.test(w)), 'entry max_pages is reported partial (entry-limit), never silent');
+
+    // (a) 600 pages of 10 = 6,000 postings: 30x the old 20-page default, 3x the old 200-page cap.
+    n = 0;
+    const delays = [];
+    const big = {
+      sleep: async (ms) => { delays.push(ms); },
+      fetchText: async (u) => {
+        n++;
+        const pg = Number(new URL(u).searchParams.get('page') || 1);
+        return page(Array.from({ length: 10 }, (_, i) => card(100000 + (pg - 1) * 10 + i, `Role ${pg}-${i}`)), 600);
+      },
+    };
+    const whole = await quietAll(() => p.fetch(ENTRY, big));
+    check(whole.value.length === 6000 && new Set(whole.value.map((j) => j.url)).size === 6000 && n === 600 && !boardTruncation(whole.value) && whole.errors.length === 0 && whole.warnings.length === 0,
+      `a 6,000-posting board (600 pages, 3x the old 200-page cap) is read whole and ends at totalPages, silently (got ${whole.value.length} jobs, ${n} requests)`);
+    check(delays.length === 599 && delays.every((d) => d === 500), 'keeps the 500 ms pause between pages');
+
+    // A server that ignores ?page= ends on the repeated page, not on a cap.
+    n = 0;
+    const stuck = await quietAll(() => p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => { n++; return page([card(7, 'Same')], 9999); } }));
+    check(n === 2 && stuck.value.length === 1 && !boardTruncation(stuck.value), 'a server ignoring ?page= ends on the repeated page');
+
+    // A later page that is not Workstream markup still fails the scan.
+    n = 0;
+    let reshaped = null;
+    try { await p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => (++n === 1 ? page([card(1, 'Cook')], 3) : '<html></html>') }); } catch (e) { reshaped = e; }
+    check(reshaped && /no position cards/.test(reshaped.message), 'a reshaped later page throws (not a partial read)');
 
     n = 0;
     const probe = await quiet(() => p.fetch(ENTRY, { ...many, maxPages: 1 }));
-    check(n === 1 && !probe.value.truncated && probe.warnings.length === 0, 'ctx.maxPages: 1 makes exactly one list request, with no truncation warning');
+    check(n === 1 && !probe.value.truncated && probe.warnings.length === 0, '(b) ctx.maxPages: 1 makes exactly one list request, with no truncation warning');
 
     n = 0;
     const two = await p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => { n++; return page([card(n * 10, `Role ${n}`)], 2); } });

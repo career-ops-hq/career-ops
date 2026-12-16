@@ -1,5 +1,5 @@
 // tests/providers/flowxtra.test.mjs
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -124,21 +124,68 @@ try {
   if (paged.length === 102) pass('flowxtra.fetch() aggregates valid jobs across pages (100 + 2, dropping the empty-title row)');
   else fail(`flowxtra.fetch() returned ${paged.length} jobs (expected 102)`);
 
-  // max_pages cap: only the first page is requested even though it is full.
-  const capRequested = [];
-  await flowxtra.fetch(
-    { name: 'Flowxtra', max_pages: 1 },
-    {
-      fetchJson: async url => {
-        capRequested.push(url);
-        return { success: true, data: { data: Array.from({ length: 100 }, (_, i) => mk(i)), next_page_url: 'https://app.flowxtra.com/api/central/jobs?page=2' } };
-      },
-    },
-  );
-  if (capRequested.length === 1 && capRequested[0] === 'https://app.flowxtra.com/api/central/jobs?status=Live&per_page=100&page=1') {
-    pass('flowxtra.fetch() honors max_pages (stops at the cap even when next_page_url is present)');
+  // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  // A fake board of `size` postings, 100 per page, with next_page_url until the last page.
+  const board = (size, calls) => async (url, opts) => {
+    calls.n++;
+    calls.redirect = opts?.redirect;
+    const page = Number(new URL(url).searchParams.get('page'));
+    const from = (page - 1) * 100;
+    const rows = [];
+    for (let i = from; i < Math.min(from + 100, size); i++) rows.push(mk(i));
+    const last = from + 100 >= size;
+    return { success: true, data: { data: rows, total: size, next_page_url: last ? null : `https://app.flowxtra.com/api/central/jobs?page=${page + 1}` } };
+  };
+
+  // (a) 5,050 postings = 51 pages, far past the old 3-page default (and the old 50-page hard cap).
+  let calls = { n: 0 };
+  let { result: whole, errors } = await captureConsoleErrors(() => flowxtra.fetch({ name: 'Flowxtra' }, { fetchJson: board(5050, calls) }));
+  if (whole.length === 5050 && new Set(whole.map(j => j.url)).size === 5050 && calls.n === 51 && errors.length === 0 && !boardTruncation(whole)) {
+    pass('flowxtra.fetch() reads a 5,050-posting board (51 pages, past the old 3-page default and 50-page cap) whole, silently');
   } else {
-    fail(`flowxtra.fetch() max_pages:1 requested ${JSON.stringify(capRequested)}`);
+    fail(`flowxtra big board: ${whole.length} jobs, ${calls.n} calls, errors=${JSON.stringify(errors)}, t=${JSON.stringify(boardTruncation(whole))}`);
+  }
+
+  // A page of title-less rows is still progress, not "no new ids".
+  calls = { n: 0 };
+  const dropFetch = async (url) => {
+    calls.n++;
+    const page = Number(new URL(url).searchParams.get('page'));
+    const rows = page === 1
+      ? Array.from({ length: 100 }, (_, i) => ({ title: '', urlJobApplay: `https://flowxtra.com/apply/E${i}` }))
+      : [mk(1)];
+    return { success: true, data: { data: rows, next_page_url: page === 1 ? 'x' : null } };
+  };
+  const afterDrops = await flowxtra.fetch({ name: 'Flowxtra' }, { fetchJson: dropFetch });
+  if (afterDrops.length === 1 && calls.n === 2 && !boardTruncation(afterDrops)) pass('flowxtra.fetch() walks past a full page of dropped rows');
+  else fail(`flowxtra dropped-row page: ${afterDrops.length} jobs, ${calls.n} calls`);
+
+  // A server that ignores ?page= ends on the repeated page, not a cap.
+  calls = { n: 0 };
+  const stuck = await flowxtra.fetch({ name: 'Flowxtra' }, {
+    fetchJson: async () => { calls.n++; return { success: true, data: { data: page1, next_page_url: 'x' } }; },
+  });
+  if (stuck.length === 100 && calls.n === 2 && !boardTruncation(stuck)) pass('flowxtra.fetch() ends on a page of already-seen rows (server ignoring page)');
+  else fail(`flowxtra repeated page: ${stuck.length} jobs, ${calls.n} calls`);
+
+  // (b) A health probe (ctx.maxPages: 1) is one page, silent, untagged.
+  calls = { n: 0 };
+  ({ result: whole, errors } = await captureConsoleErrors(() => flowxtra.fetch({ name: 'Flowxtra' }, { fetchJson: board(5050, calls), maxPages: 1 })));
+  if (whole.length === 100 && calls.n === 1 && errors.length === 0 && !boardTruncation(whole) && calls.redirect === 'error') {
+    pass('flowxtra.fetch() probe (ctx.maxPages: 1) is one request, silent, untagged');
+  } else {
+    fail(`flowxtra probe: ${whole.length} jobs, ${calls.n} calls, errors=${JSON.stringify(errors)}, t=${JSON.stringify(boardTruncation(whole))}`);
+  }
+
+  // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
+  calls = { n: 0 };
+  ({ result: whole, errors } = await captureConsoleErrors(() => flowxtra.fetch({ name: 'Flowxtra', max_pages: 2 }, { fetchJson: board(5050, calls) })));
+  const t = boardTruncation(whole);
+  if (whole.length === 200 && calls.n === 2 && t?.reason === 'entry-limit' && errors.some(e => /Flowxtra partly read \(entry-limit/.test(e))) {
+    pass('flowxtra.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+  } else {
+    fail(`flowxtra entry max_pages: ${whole.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, errors=${JSON.stringify(errors)}`);
   }
 
   // unexpected API response → throws.

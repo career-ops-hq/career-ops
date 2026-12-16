@@ -22,17 +22,19 @@
 // The walk also stops as soon as a page brings no new ids, so a parameter the
 // board ignores (re-serving page 1) ends the walk instead of repeating it.
 //
-// Crawl limits are deliberately tight, as the contributor asked: at most 3
-// pages and 15 postings per entry, with a random 2-5 s pause between pages.
+// The walk (providers/_paginate.mjs) reads the whole search and ends only on
+// the board's own proof: a page with no cards, or one that adds no new id. The
+// request rate is what keeps the crawl polite, not a count: a random 2-5 s
+// pause between pages, no retries during a health probe. There is no page or
+// posting cap (one silently cut every search at 3 pages / 15 postings); a
+// `max_pages` / `max_jobs` on the entry is an explicit sample, reported as a
+// partial read. Narrow the search URL to read less.
 
-import { boundedPositiveInt } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
-const MAX_PAGES = 3; // also the hard cap: a typo cannot turn one entry into a ban-prone crawl
-const DEFAULT_MAX_JOBS = 15;
-const OBSERVED_PAGE_SIZE = 20; // cards per page, measured 2026-10-23
 const REQUEST_TIMEOUT_MS = 20_000;
 
 /** A two-letter country host: co.computrabajo.com, mx.computrabajo.com, ... */
@@ -133,18 +135,12 @@ export default {
     // verify-portals' health probe sets ctx.maxPages: one page, no retries,
     // and a fetch rejection propagates unwrapped.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const entryMaxPages = boundedPositiveInt(entry.max_pages, MAX_PAGES, MAX_PAGES);
-    const maxPages = probing ? Math.min(entryMaxPages, ctx.maxPages) : entryMaxPages;
-    const maxJobs = boundedPositiveInt(entry.max_jobs, DEFAULT_MAX_JOBS, DEFAULT_MAX_JOBS);
+    let challengedOnPage = 0;
 
-    const jobs = [];
-    const seen = new Set();
-    /** @type {'complete'|'cap'|'fetch-error'|'challenge'} */
-    let stopReason = 'complete';
-
-    for (let page = 1; page <= maxPages; page++) {
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
       // Random 2-5 s pause between pages, never before the first one.
-      if (page > 1) await sleep(2000 + Math.random() * 3000, ctx);
+      if (index > 0) await sleep(2000 + Math.random() * 3000, ctx);
 
       const pageUrl = new URL(listUrl);
       // Newest first (the board's own "Fecha" sort). Employers can pay Computrabajo to
@@ -158,67 +154,48 @@ export default {
       }
       pageUrl.searchParams.set('p', String(page));
 
-      let html;
-      try {
-        html = await fetchTextWithRetry(ctx, pageUrl.href, {
-          timeoutMs: REQUEST_TIMEOUT_MS,
-          redirect: 'error',
-          headers: {
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'es-CO,es;q=0.9,en-US;q=0.8,en;q=0.7',
-            'Cache-Control': 'no-cache',
-            Pragma: 'no-cache',
-          },
-        }, probing ? { retries: 0 } : {});
-      } catch (err) {
-        if (probing || page === 1) throw err;
-        console.warn(`[computrabajo] ${entry.name}: page ${page} failed (${(err && err.message) || err}); keeping the ${jobs.length} posting(s) from earlier pages.`);
-        stopReason = 'fetch-error';
-        break;
-      }
+      const html = await fetchTextWithRetry(ctx, pageUrl.href, {
+        timeoutMs: REQUEST_TIMEOUT_MS,
+        redirect: 'error',
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'es-CO,es;q=0.9,en-US;q=0.8,en;q=0.7',
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache',
+        },
+      }, probing ? { retries: 0 } : {});
 
       const cards = parseCards(html, listUrl.origin);
       if (cards.length === 0) {
         const challenged = CHALLENGE_RE.test(html);
-        if (page === 1) {
-          if (challenged) throw new Error(`computrabajo: anti-bot challenge on ${pageUrl.href}, no postings readable`);
-          if (POSTING_HREF_RE.test(html)) throw new Error(`computrabajo: ${pageUrl.href} links postings but no card parsed (markup change?)`);
-          return []; // a search with no results
+        if (index === 0) {
+          if (challenged) throw Object.assign(new Error(`computrabajo: anti-bot challenge on ${pageUrl.href}, no postings readable`), { computrabajoHard: true });
+          if (POSTING_HREF_RE.test(html)) throw Object.assign(new Error(`computrabajo: ${pageUrl.href} links postings but no card parsed (markup change?)`), { computrabajoHard: true });
+        } else if (challenged) {
+          challengedOnPage = page;
         }
-        if (challenged) {
-          console.warn(`[computrabajo] ${entry.name}: anti-bot challenge on page ${page}; keeping the ${jobs.length} posting(s) from earlier pages.`);
-          stopReason = 'challenge';
-        }
-        break;
+        return { items: [], next: null }; // a search with no (more) results
       }
+      // No pager on the page and the page size is only measured on one host, so a
+      // short page is not taken as the end: the walk ends on an empty page or a
+      // page of ids already seen (a `?p=` the board ignores re-serves page 1).
+      return { items: cards, next: page + 1 };
+    };
 
-      let fresh = 0;
-      for (const card of cards) {
-        if (seen.has(card.id)) continue;
-        seen.add(card.id);
-        fresh++;
-        if (jobs.length >= maxJobs) {
-          stopReason = 'cap';
-          break;
-        }
-        jobs.push({ title: card.title, url: card.url, company: card.company, location: card.location });
-      }
-      // A full page that brought the walk to max_jobs is a cap stop even when its
-      // last cards repeat ids already seen (featured postings recur): the inner
-      // loop only sees the cap when another new id follows. As in magneto.mjs.
-      if (!probing && stopReason === 'complete' && cards.length >= OBSERVED_PAGE_SIZE && jobs.length >= maxJobs) stopReason = 'cap';
-      if (stopReason === 'cap' || fresh === 0 || jobs.length >= maxJobs) break;
-      if (page === maxPages && !probing && cards.length >= OBSERVED_PAGE_SIZE) stopReason = 'cap';
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (card) => card.id, onError: probing ? 'throw' : 'partial' });
+    const err = /** @type {any} */ (walk.error);
+    if (err?.computrabajoHard) throw err;
+    const jobs = walk.items.map((card) => ({ title: card.title, url: card.url, company: card.company, location: card.location }));
+    if (err) {
+      console.warn(`[computrabajo] ${entry.name}: page ${walk.pages + 1} failed (${err?.message ?? err}); keeping the ${jobs.length} posting(s) from earlier pages.`);
     }
-
-    if (stopReason === 'cap') {
-      console.warn(`[computrabajo] ${entry.name}: stopped at the provider's crawl limit (${maxPages} page(s), ${maxJobs} posting(s)); the search has more results. Narrow the search URL to see them.`);
-    }
-    // A partly read board says so in the return value, so scan.mjs logs it
-    // `partial` instead of `reachable` (lib/board-truncation.mjs). stopReason
-    // already says why the walk stopped; it drives the marker as themuse.mjs does.
-    if (!probing && stopReason !== 'complete') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: jobs.length });
+    if (challengedOnPage && !probing) {
+      // A partly read board says so in the return value, so scan.mjs logs it
+      // `partial` instead of `reachable` (lib/board-truncation.mjs).
+      console.warn(`[computrabajo] ${entry.name}: anti-bot challenge on page ${challengedOnPage}; keeping the ${jobs.length} posting(s) from earlier pages.`);
+      markTruncated(jobs, 'challenge', { fetched: jobs.length });
+    } else {
+      reportWalks(jobs, 'computrabajo', entry.name, [walk.truncated]);
     }
     return jobs;
   },

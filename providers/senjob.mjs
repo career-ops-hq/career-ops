@@ -36,17 +36,18 @@
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 export { visibleText } from './_html-to-text.mjs';
 
 const TRUSTED_HOST = 'senjob.com';
 const LIST_URL = 'https://senjob.com/offres-d-emploi.php';
 
-/** Pages are ~40 postings; 10 covers the live board with room to spare. */
-const DEFAULT_MAX_PAGES = 10;
-
-/** Hard ceiling on a configured `max_pages`, so one entry cannot sweep forever. */
-const MAX_PAGES_CAP = 50;
+// No page cap (pages are ~40 postings): the walk (providers/_paginate.mjs)
+// ends on the board's own proof — a page with no postings, or one that adds
+// nothing new (sticky postings repeat on every page). A `max_pages` /
+// `max_jobs` on the entry is an explicit sample, reported as a partial read;
+// the helper's safety ceiling, not a count here, stops a runaway source.
 
 /**
  * Pacing between pages of the SAME board. senjob.com is a single small Apache
@@ -168,23 +169,9 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    // `max_pages` on the portals entry is the user's setting; `ctx.maxPages` is a
-    // caller-side bound — verify-portals' health probe passes 1. Reading only the
-    // latter ignored the configuration entirely. Same shape as alibaba.mjs.
-    const entryMaxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
-      ? Math.min(entry.max_pages, MAX_PAGES_CAP)
-      : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(
-      entryMaxPages,
-      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
-    );
-
-    /** @type {any[]} */
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
+      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
 
       const url = assertSenjobUrl(buildListUrl(page));
       const html = await fetchTextWithRetry(ctx, url, {
@@ -193,24 +180,17 @@ export default {
       });
 
       const parsed = parseListingPage(html);
-      if (parsed.length === 0) {
-        // Page 1 parsing to nothing is a hard failure; a later page running dry
-        // is just the end of the board.
-        if (page === 1) assertParsedSomething(html, url);
-        break;
-      }
-
+      // Page 1 parsing to nothing is a hard failure; a later page running dry
+      // is just the end of the board (an empty page ends the walk).
+      if (parsed.length === 0 && index === 0) assertParsedSomething(html, url);
       // The board pins "sticky" postings to the top of every page, so a page
-      // that adds nothing new is the end of the run, not a reason to keep going.
-      const before = seen.size;
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (seen.size === before) break;
-    }
+      // that adds nothing new is the end of the run (the helper's no-new-ids).
+      return { items: parsed, next: page + 1 };
+    };
 
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const jobs = walk.items;
+    reportWalks(jobs, 'senjob', entry?.name ?? 'Senjob', [walk.truncated]);
     return jobs;
   },
 };
