@@ -37,26 +37,13 @@ export function normalizeChinese(s) {
 // Definition in lib/placeholder-cell.mjs — it lived here and in
 // process-quality.mjs, and a third reader of the same files had neither.
 
-// Short names must land on a word boundary. The normalized check further down
-// has always required more than two characters, but the two substring checks
-// above it had no floor at all, so `HP` matched the word `PHP`. A boundary
-// keeps the short names that are real — HP, 3M, IBM — while refusing the ones
-// that merely occur inside a longer word.
 const SHORT_NAME_MAX = 3;
 
-// ...but only where a word boundary can exist. Chinese and Japanese run without
-// separators, so every neighbour of a name is itself a letter and the boundary
-// NEVER holds — requiring one would refuse `腾讯` inside `我们是腾讯的招聘团队`,
-// and two-character names are the norm in those scripts. They keep the
-// substring path and the normalizeChinese() handling written for them below.
-//
-// Hangul is deliberately NOT here. Korean orthography separates words with
-// spaces (띄어쓰기), so the boundary holds for it exactly as it does for Latin —
-// listing it would have waived the guard for no gain, letting a short Korean
-// name match inside a longer word, which is the very bug this rule exists to
-// stop. Found because the test asked for it never failed when Hangul was
-// removed (CodeRabbit, #3001).
-const NO_WORD_SEPARATOR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+// Chinese and Japanese names can appear inside running text with no spaces.
+// Marathi and Bengali can attach grammatical suffixes to longer names.
+// Keep those matches alongside the whole-word rule used by spaced scripts.
+const CJK_NAME_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const JOINED_NAME_RE = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
 // as part of a word rather than as a boundary. Without it, "data" matches inside
@@ -64,55 +51,39 @@ const NO_WORD_SEPARATOR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Kataka
 // of a word, not the end of one. This has to agree with LATIN_WORD_RE: a needle
 // allowed to CONTAIN marks needs boundaries that treat marks as word material,
 // or the two halves of the rule disagree about where a word ends.
-function matchesOnWordBoundary(text, company) {
-  const escaped = company.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
+function matchesOnWordBoundary(text, needle, allowCompactSpacing = false) {
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = allowCompactSpacing ? escaped.replace(/\s+/g, '\\s*') : escaped;
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${pattern}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
 }
 
 export function checkCompanyMatch(text, company) {
-  if (!company || !text) return false;
-  if (isPlaceholderCompany(company)) return false;
+  if (!company || !text || isPlaceholderCompany(company)) return false;
+  company = company.trim();
 
-  // A short name is decided by the boundary test alone: falling through to the
-  // substring checks below would reinstate the very match it just refused.
-  // Length is counted in CODE POINTS — `String.length` counts UTF-16 units, so a
-  // three-character supplementary-plane name reported 4 and slipped past the
-  // threshold into the substring path its BMP equivalent was refused.
-  //
-  // \p{M} counts, for the same reason it counts in matchesOnWordBoundary's
-  // lookarounds: a combining mark is word material. This gate exists to measure
-  // how much distinctive material a needle carries, and stripping marks measures
-  // it in a unit whose size depends on the script. Devanagari and Bengali write
-  // most vowels as marks, so `विप्रो` (Wipro, 6 code points) counted 3 and
-  // `টাটা` (Tata, 4) counted 2 — both were handed the rule written for two- and
-  // three-letter Latin acronyms, while their own transliterations, `Wipro` and
-  // `Tata`, were long enough to skip it. See the fourth-predicate note below.
+  // Count marks and supplementary-plane characters as word material when
+  // deciding whether to allow spacing variants or an attached suffix.
   const wordMaterial = company.replace(/[^\p{L}\p{M}\p{N}]/gu, '');
   const isShortName = Array.from(wordMaterial).length <= SHORT_NAME_MAX;
-  if (isShortName && !NO_WORD_SEPARATOR_RE.test(company)) {
-    return matchesOnWordBoundary(text, company);
+  const isCjkName = CJK_NAME_RE.test(company);
+  if (isCjkName || (!isShortName && JOINED_NAME_RE.test(company))) {
+    if (text.toLowerCase().includes(company.toLowerCase())) return true;
+    const compactCompany = normalizeStr(company);
+    if (compactCompany.length > 2 && normalizeStr(text).includes(compactCompany)) return true;
+
+    const cjkStem = isCjkName ? normalizeChinese(company) : '';
+    if (cjkStem.length >= 2 && text.includes(cjkStem)) return true;
+  } else {
+    // Whitespace can vary where the company name already has a separator.
+    // Leaving the email intact keeps both outer boundaries meaningful.
+    if (company.length > MAX_BOUNDARY_NEEDLE) return false;
+    if (matchesOnWordBoundary(text, company, !isShortName)) return true;
+    if (isShortName) return false;
+    // Full lowercasing also covers mappings such as İ to i + combining dot.
+    if (matchesOnWordBoundary(text.toLowerCase(), company.toLowerCase(), true)) return true;
   }
 
-  // Exact substring
-  if (text.includes(company)) return true;
-  
-  const textLower = text.toLowerCase();
-  const compLower = company.toLowerCase();
-  
-  if (textLower.includes(compLower)) return true;
-
-  // Ignore spacing
-  const tNorm = normalizeStr(text);
-  const cNorm = normalizeStr(company);
-  if (cNorm.length > 2 && tNorm.includes(cNorm)) return true;
-
-  // Chinese names normalisation
-  const cChi = normalizeChinese(company);
-  if (cChi && cChi.length >= 2 && text.includes(cChi)) return true;
-
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".
-  // Every check above looks for the whole tracker cell in the text, so it
-  // matches the reverse direction only.
   return corporateFormStems(company).some(stem => textHasTokenRun(text, stem));
 }
 
@@ -189,7 +160,7 @@ const CJK_RE = /[一-鿿㐀-䶿]/;
 // fails on its base letters, which are not Script=Latin.
 const LATIN_WORD_RE = /^[\p{Script=Latin}\p{M}\p{N}]+$/u;
 
-// Ceiling on the needle handed to matchesOnWordBoundary() from checkRoleMatch().
+// Ceiling on the role or company needle handed to matchesOnWordBoundary().
 //
 // That helper builds `new RegExp(..., 'iu')`, and V8's compiler stack-overflows
 // on a case-insensitive Unicode pattern once the literal needle is long enough
@@ -199,22 +170,8 @@ const LATIN_WORD_RE = /^[\p{Script=Latin}\p{M}\p{N}]+$/u;
 // blows up well before a single repeated character does), so this is set far
 // below any observed threshold rather than tuned to one.
 //
-// checkCompanyMatch, the helper's only other caller, cannot reach this: it is
-// gated by isShortName to names of SHORT_NAME_MAX characters. A role-title part
-// has no such ceiling, which is what makes the ceiling explicit here.
-//
-// 128 is far longer than any real single role word — the longest in a job title
-// is a German compound in the 40s — so nothing legitimate is turned away. A
-// part above it is malformed data (a JD pasted into the role field, a merged
-// CSV column) and falls through to the substring test, exactly as on main.
-//
-// The check must be on `bare`, not on the part it came from: toLowerCase() can
-// LENGTHEN a string, so `bare` is not simply a shorter subset. "İ" (U+0130)
-// lowercases to "i" plus a combining dot, and a part of 100 of them yields a
-// bare of 199 — nearly 2x. The margin here absorbs that regardless (reaching a
-// crash-length needle would still need a part in the thousands, which this
-// rejects either way), but measuring the string that actually reaches the regex
-// is the property worth holding onto.
+// A role-title part above this ceiling falls through to its existing substring
+// test. A company cell above it does not supply a company-name signal.
 const MAX_BOUNDARY_NEEDLE = 128;
 
 // A role title that reduces to a single word — whether that word is generic

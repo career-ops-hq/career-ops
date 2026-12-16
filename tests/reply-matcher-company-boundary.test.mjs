@@ -69,6 +69,30 @@ try {
   check('case-insensitive matching survives',
     checkCompanyMatch('bienvenue chez ACME corp', 'Acme'), true);
 
+  for (const [company, word] of [
+    ['Meta', 'metadata'],
+    ['Snap', 'snapshot'],
+    ['Apple', 'pineapple'],
+    ['Stripe', 'striped'],
+    ['Ramp', 'ramping'],
+    ['Riva', 'Riva\u0301'],
+  ]) {
+    check(`"${company}" is refused inside "${word}"`,
+      checkCompanyMatch(`Please review the ${word} today.`, company), false);
+  }
+  check('a possessive still counts as a company mention',
+    checkCompanyMatch('A message from Meta’s team', 'Meta'), true);
+  check('a spaced company name can match a compact spelling',
+    checkCompanyMatch('Thanks for applying to Datadog!', 'Data Dog'), true);
+  check('whitespace between company words can vary',
+    checkCompanyMatch('Thanks for applying to Data\n  Dog!', 'Data Dog'), true);
+  check('a compact spelling still needs a boundary on both sides',
+    checkCompanyMatch('More like myDatadog today', 'Data Dog'), false);
+  check('a partial word after a name separator does not match',
+    checkCompanyMatch('More data dogfood arrived today', 'Data Dog'), false);
+  check('whitespace within a single company word does not manufacture a match',
+    checkCompanyMatch('Please send me task details', 'Meta'), false);
+
   // ── 2b. Scripts with no word separators keep the substring path ──
   // A word boundary can never hold in CJK: every neighbouring character is a
   // letter, so requiring one refuses names that are plainly present. Two-
@@ -85,10 +109,8 @@ try {
   // be passing because CJK matches everything.
   check('an absent Chinese name still fails',
     checkCompanyMatch('我们是阿里巴巴的招聘团队', '腾讯'), false);
-  // NO_WORD_SEPARATOR_RE lists four scripts, and 京東 above is Han despite its
-  // Japanese surroundings — so Hiragana, Katakana and Hangul were listed but
-  // never exercised, and dropping any of them would have failed no test
-  // (CodeRabbit, #3001). One short name per remaining script.
+  // 京東 above is Han despite its Japanese surroundings. Exercise Hiragana
+  // and Katakana separately.
   check('a short Hiragana name matches inside running text',
     checkCompanyMatch('あおの採用チームです', 'あお'), true);
   check('a short Katakana name matches inside running text',
@@ -98,9 +120,9 @@ try {
   // is refused inside a longer one. Listing Hangul as separator-less would have
   // waived the guard for no gain.
   check('a Korean name matches when spaced as a word',
-    checkCompanyMatch('네이버 채용팀입니다', '네이버'), true);
+    checkCompanyMatch('네이버랩스 채용팀입니다', '네이버랩스'), true);
   check('...and is refused inside a longer Hangul word',
-    checkCompanyMatch('앞네이버뒤 채용팀입니다', '네이버'), false);
+    checkCompanyMatch('앞네이버랩스뒤 채용팀입니다', '네이버랩스'), false);
 
   // ── 2c. Length is counted in CODE POINTS, not UTF-16 units ──
   // `String.length` counts units, so a three-character name built from
@@ -147,6 +169,25 @@ try {
   } else {
     fail(`real match regressed: ${JSON.stringify(realMatch)}`);
   }
+  const similarApps = [
+    { num: 3, company: 'Snap', role: 'Backend Engineer', status: 'Applied', date: '2026-11-01' },
+    { num: 4, company: 'Meta', role: 'Data Analyst', status: 'Applied', date: '2026-11-01' },
+    { num: 5, company: 'Meta', role: 'Product Designer', status: 'Applied', date: '2026-11-01' },
+  ];
+  check('interview wording does not turn a substring into a high-confidence match',
+    matchCandidates([{
+      from: 'recruiting@other.example',
+      subject: 'Next steps',
+      body_snippet: 'We would like to schedule an interview. Our product takes a snapshot of sales.',
+      received_at: '2026-12-10',
+    }], similarApps)[0]?.signals.join(','), 'no-match');
+  check('rejection wording does not turn a substring into a company-wide rejection',
+    matchCandidates([{
+      from: 'talent@other.example',
+      subject: 'Your application',
+      body_snippet: 'Thank you for your interest in our Metadata Platform team. Unfortunately, we have decided to move forward with other candidates.',
+      received_at: '2026-12-10',
+    }], similarApps)[0]?.signals.join(','), 'no-match');
 } catch (error) {
   fail(`reply-matcher tests could not run: ${error.message}`);
 }
