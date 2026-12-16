@@ -4,7 +4,6 @@
 import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Jobylon provider — a single-company ATS adapter for `tracked_companies:`
 // (Jobylon is a Swedish ATS; its customers also publish through "company
@@ -17,7 +16,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // JavaScript array literal (id, url, title, company, locations_text,
 // departments, employment_type, published_date, is_internal, ...); the widget
 // pages through that list in the browser, so one request holds the whole
-// board. No login, cookie or token is needed. The postings themselves live at
+// board. The server has no paging parameter: measured live 2026-12-16 on
+// companies/3156 (8 postings), `page_size=3`, `page_size=3&page=2` and
+// `page_size=1000` each returned the same 27,126-byte page with all 8 jobs.
+// So the request sends none, and nothing here bounds the list: its end is the
+// end of the array the page assigns. No login, cookie or token is needed. The postings themselves live at
 // `https://emp.jobylon.com/jobs/<id>-<slug>/`, which is the job URL.
 //
 // Config: the widget link or an `emp.jobylon.com/companies/<id>` /
@@ -37,7 +40,6 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 const CDN_ORIGIN = 'https://cdn.jobylon.com';
 const POSTING_ORIGIN = 'https://emp.jobylon.com';
 const ID_RE = /^[1-9]\d{0,11}$/;
-const PAGE_SIZE = 1000;
 const MARKER = "JBL.embed_v2['jobs']";
 
 const MONTHS = {
@@ -170,14 +172,10 @@ export default {
     if (!board) {
       throw new Error(`jobylon: no Jobylon widget or emp.jobylon.com/companies/<id> link in careers_url/api for ${entry?.name}`);
     }
-    const url = `${CDN_ORIGIN}/jobs/${board}/embed/v2/?target=jobylon-jobs-widget&page_size=${PAGE_SIZE}`;
+    const url = `${CDN_ORIGIN}/jobs/${board}/embed/v2/?target=jobylon-jobs-widget`;
     const html = await fetchTextWithRetry(ctx, url, { redirect: 'error', headers: { accept: 'text/html' } });
-    const { jobs, rawCount } = parseJobylonEmbed(html, board);
+    const { jobs } = parseJobylonEmbed(html, board);
     for (const job of jobs) job.company ||= entry.name;
-    if (rawCount >= PAGE_SIZE) {
-      console.warn(`jobylon: ${entry.name} lists ${rawCount} postings, the widget's page size; the board may be longer`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
     return jobs;
   },
 };
