@@ -135,7 +135,7 @@ export function TriageRow({
             </span>
           )}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
-          {ago && <span>{ago}</span>}
+          {ago && <span>{job.postedFromScan ? t("Found {when}", { when: ago }) : ago}</span>}
           {labels && (
             <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">
               <span>{labels.found}</span>
