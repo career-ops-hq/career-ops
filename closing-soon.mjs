@@ -14,13 +14,15 @@
  * Zero LLM. The report only reads. It writes nothing, and no tracker
  * column is added (issue #5412).
  *
- * Recognized dates, each introduced by `closes`, `closing date`, `closing`,
- * `deadline` or `apply by` (optionally followed by `:`, `on`, `by`, `is` and a
- * weekday name):
+ * Recognized dates, each introduced by `closes`, `close`, `closing date`,
+ * `closing`, `deadline`, `apply by`, `apply before`, `last date` (optionally
+ * `last date to apply`), `due by` or `open until` (optionally followed by `:`,
+ * `on`, `by`, `is` and a weekday name):
  *   - ISO              2026-10-22
  *   - Mon D, YYYY      Oct 22, 2026   (month names or 3-letter abbreviations)
  *   - Mon D            Oct 22         (this year, or next year when the date
- *                                      passed more than ROLLOVER_GRACE_DAYS ago)
+ *                                      passed more than ROLLOVER_GRACE_DAYS ago,
+ *                                      or last year when that one passed less)
  *   - MM/DD/YYYY       10/22/2026     (only when unambiguous: the second part
  *                                      is above 12, or both parts are equal)
  * Anything else after a marker (04/05/2026, 4 Nov 2026, "TBD") is reported as
@@ -42,7 +44,7 @@
  * `clashes` group. Without the flag the output is unchanged.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -55,6 +57,7 @@ import { parseDate } from './lib/parse-date.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
@@ -69,7 +72,7 @@ const TERMINAL_INTERVIEW_RE = /\b(?:rejected|declined|ghosted|done)\b/i;
 /**
  * A `Mon D` date (no year) that already passed by more than this many days is
  * read as next year's occurrence ("closes Jan 5" typed in December). Inside the
- * grace it stays this year and shows up as overdue.
+ * grace it shows up as overdue, last year's included ("Dec 30" read on Jan 10).
  */
 export const ROLLOVER_GRACE_DAYS = 60;
 
@@ -89,8 +92,46 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 
 // `closing date` is listed before `closing` so the longer form wins at the same
 // position; `closed` is deliberately not a marker (it states a past fact, with
-// no date a reader could act on).
-const MARKER_RE = /\b(closes|closing\s+date|closing|deadline|apply\s+by)\b/gi;
+// no date a reader could act on). A plural subject puts the verb in the plural
+// ("applications close"), and the same deadline is also written "apply before",
+// "last date to apply", "due by" and "open until", so those read too. Like
+// `closing`, a bare `close` with no date after it is not a marker ("close the
+// loop").
+const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply|\s+for\s+(?:applications?|submissions?|entries|roles?|consideration))?|due\s+by|open\s+until)\b/gi;
+
+// `close` is also ordinary prose, so it states a deadline only when the text
+// makes it one: a subject that pluralises the verb ("applications close"), or
+// a date-shaped tail ("close 4 Nov 2026", "close TBD"). Quantity prose such as
+// "close 3 positions" is neither, and reading it as an unreadable deadline
+// would hide the date a capture states. The tail is matched from its start, so
+// a month word inside prose ("close the loop, we may follow up") is not a date.
+const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
+const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
+// `last date` is ordinary prose as well ("last date of contact"), so it states a
+// deadline only when a deadline continuation follows the marker: a date shape is
+// handled by readDate above, and these are the phrasings that carry a claim with
+// no date in it. The continuations MARKER_RE consumes ("to apply", "for
+// applications") are spent by the match, so the date after them is read from
+// what follows the phrase, not from a tail still starting with it (#8960). Without this, "last date of contact" added an unreadable marker
+// that then kept the capture's own deadline from being read, the same failure the
+// bare `close` rule avoids (CodeRabbit on #8960).
+// A number after a marker can be a quantity, not a date: "open until 3 roles are
+// filled", "due by 2 rounds of interviews", "close 3-4 positions", "close 2/3 of
+// the roles". Read as a date claim they become an unreadable entry, and an entry
+// keeps the capture's own deadline from being read, so a quantity is prose. This
+// is what excludes them, not a narrower date shape: "close 10/22" is a two-field
+// date claim and stays one (CodeRabbit on #8960).
+const QUANTITY_PROSE_RE = /^\s*\d+(?:[.,]\d+)?(?:\s*[/-]\s*\d+(?:[.,]\d+)?)?\s+(?:of\s+(?:the\s+)?)?(?:roles?|rounds?|positions?|openings?|people|candidates?|applicants?|interviews?|weeks?|days?|hours?|months?|years?|spots?|places?|headcount|steps?)\b/i;
+const LAST_DATE_CLAIM_RE = new RegExp(
+  '^\\s*\\(?\\s*(?:(?:to\\s+(?:apply|submit|register|enter|send))'
+  + '|(?:for\\s+(?:applications?|submissions?|entries|roles?|consideration))'
+  + `|(?:TBD|DOE|ASAP)\\b)`,
+  'i',
+);
+// A recognised continuation is part of the deadline phrase, not the date:
+// "last date to submit 2026-12-20", "last date (to apply): 2026-12-20". Stripped
+// before the date is read, so the date behind it is read (CodeRabbit on #8960).
+const CONTINUATION_RE = /^\s*\(?\s*(?:to\s+(?:apply|submit|register|enter|send)|for\s+(?:applications?|submissions?|entries|roles?|consideration))\s*\)?/i;
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
@@ -155,7 +196,12 @@ function readDate(tail, today) {
     const year = today.getUTCFullYear();
     let date = makeDate(year, month, day);
     if (!date) return { unparsed: 'invalid calendar date' };
-    if (daysBetween(date, today) > ROLLOVER_GRACE_DAYS) {
+    // The grace runs across New Year too: "Dec 30" read on Jan 10 passed 11
+    // days ago and is overdue, not next December.
+    const lastYear = makeDate(year - 1, month, day);
+    if (lastYear && daysBetween(lastYear, today) <= ROLLOVER_GRACE_DAYS) {
+      date = lastYear;
+    } else if (daysBetween(date, today) > ROLLOVER_GRACE_DAYS) {
       date = makeDate(year + 1, month, day);
       if (!date) return { unparsed: 'invalid calendar date' };
     }
@@ -186,14 +232,25 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const marker = match[1].toLowerCase().replace(/\s+/g, ' ');
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
     const tail = after.replace(LEAD_IN_RE, '');
-    const read = readDate(tail, today);
+    // The date is read from behind a recognised continuation; the claim check
+    // still sees it, so an undated "last date to submit" stays a claim.
+    const read = readDate(after.replace(CONTINUATION_RE, '').replace(LEAD_IN_RE, ''), today);
+    // A bare `close` that names no subject and no date shape is prose.
+    const proseClose = marker === 'close'
+      && !CLOSE_SUBJECT_RE.test(source.slice(0, match.index))
+      && !CLOSE_DATE_CLAIM_RE.test(tail);
+    // Only a tail that is not a date at all can be prose: a date the reader
+    // could not parse is a claim that belongs in the report. A marker that
+    // consumed its own continuation ("last date to apply") is a claim by itself.
+    const proseLastDate = !read && marker === 'last date' && !LAST_DATE_CLAIM_RE.test(tail);
+    const prose = proseClose || proseLastDate || QUANTITY_PROSE_RE.test(tail);
 
     if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
-    } else if (strictMarkers && marker !== 'closing') {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
+      if (!prose) unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
+    } else if (strictMarkers && marker !== 'closing' && !prose) {
+      unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }
   return { dates, unparsed };
@@ -573,9 +630,13 @@ if (isMainModule(import.meta.url)) {
 
   const warnings = [];
   let trackerMd = '';
-  if (existsSync(trackerPath)) {
+  try {
+    if (!statSync(trackerPath).isFile()) {
+      fail(`Cannot read tracker at ${trackerPath}: expected a file.`);
+    }
     trackerMd = readFileSync(trackerPath, 'utf-8');
-  } else {
+  } catch (err) {
+    if (err.code !== 'ENOENT') fail(`Cannot read tracker at ${trackerPath} (${err.code || err.message}).`);
     warnings.push(`No tracker found at ${trackerPath}; nothing to check.`);
   }
 
