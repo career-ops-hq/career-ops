@@ -37,7 +37,28 @@ const STRING_LITERAL = /['"]([A-Za-z0-9_@./-]+\.[A-Za-z0-9]+)['"]/g;
 // A directory a loop joins onto a bare file name: `join(ROOT, 'lib', name)`.
 const DIR_LITERAL = /['"]([A-Za-z0-9_@-]+)['"]/g;
 const COPY_CALL = /\b(?:copyFileSync|cpSync)\s*\(/;
-const WHOLE_DIR_COPY = /cpSync\(\s*join\(\s*ROOT\s*,\s*['"]([^'"]+)['"]/g;
+
+/**
+ * Join the lines of a static import or export declaration, so a clause wrapped
+ * over several lines reads as the one statement it is (#8903 review).
+ */
+function joinDeclarations(src) {
+  const lines = src.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i];
+    if (/^[ \t]*(?:import|export)\b/.test(line)) {
+      // A declaration is complete once it ends with a quoted specifier
+      // (`from './x.mjs'`, or a bare `import './x.mjs'`) or a semicolon.
+      while (!/['"][^'"]*['"]\s*;?\s*$/.test(line) && i + 1 < lines.length) {
+        i += 1;
+        line = `${line} ${lines[i].trim()}`;
+      }
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
 
 /** Repo-relative path of an absolute one. */
 const rel = (abs) => abs.slice(ROOT.length + 1).split('\\').join('/');
@@ -46,7 +67,7 @@ const rel = (abs) => abs.slice(ROOT.length + 1).split('\\').join('/');
 function importsOf(file) {
   const abs = join(ROOT, file);
   if (!existsSync(abs)) return [];
-  const src = readFileSync(abs, 'utf8');
+  const src = joinDeclarations(readFileSync(abs, 'utf8'));
   const found = [];
   for (const re of [IMPORT_SPECIFIER, SIDE_EFFECT_IMPORT]) {
     for (const m of src.matchAll(re)) {
@@ -82,9 +103,14 @@ function rawLiterals(text) {
   return out;
 }
 
-/** Drop `//` comments so a path or a bracket quoted in prose is not read as code. */
+/**
+ * Drop `//` and block comments so a path quoted in prose, or an entry commented
+ * out whole, is not read as code (#8903 review).
+ */
 function stripComments(text) {
-  return text.replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
 }
 
 /**
@@ -238,23 +264,48 @@ function copyGroups(src) {
 /**
  * Directories a suite copies wholesale, including through a loop variable
  * (`for (const d of ['lib']) cpSync(join(ROOT, d), ...)`). A copy of the whole
- * directory carries its own closure, so nothing inside it can be missing.
+ * directory carries its own closure, so nothing inside it can be missing. The
+ * source has to be the directory itself and the call has to be recursive: a loop
+ * that copies three named files out of `batch/` is not a copy of `batch/`, and
+ * treating it as one hides a missing module (#8903 review).
  */
 function copiedDirs(src) {
-  const dirs = [...src.matchAll(WHOLE_DIR_COPY)].map((m) => m[1]);
-  for (const m of src.matchAll(/for\s*\(\s*const\s+([A-Za-z_$][\w$]*)\s+of\s+\[[^\]]*\]\s*\)[^;{]*cpSync\(\s*join\(\s*ROOT\s*,\s*\1/g)) {
-    const list = /\[([^\]]*)\]/.exec(m[0])?.[1] ?? '';
+  const dirs = [];
+  for (const m of src.matchAll(/cpSync\s*\(/g)) {
+    const call = bracketBody(src, m.index + m[0].length - 1, '(', ')');
+    if (!call || !/recursive\s*:\s*true/.test(call)) continue;
+    const arg = /join\(\s*ROOT\s*,\s*['"]([^'"]+)['"]\s*\)/.exec(call);
+    if (arg && existsSync(join(ROOT, arg[1]))) dirs.push(arg[1]);
+  }
+  for (const m of src.matchAll(/for\s*\(\s*const\s+([A-Za-z_$][\w$]*)\s+of\s+\[([^\]]*)\]\s*\)([^;{]*)/g)) {
+    const [, varName, list, stmt] = m;
+    const cp = /cpSync\s*\(/.exec(stmt);
+    if (!cp || !new RegExp(`join\\(\\s*ROOT\\s*,\\s*${varName}\\s*\\)`).test(stmt)) continue;
+    const open = m.index + m[0].length - stmt.length + cp.index + cp[0].length - 1;
+    const call = bracketBody(src, open, '(', ')');
+    if (!call || !/recursive\s*:\s*true/.test(call)) continue;
     for (const m2 of list.matchAll(DIR_LITERAL)) if (existsSync(join(ROOT, m2[1]))) dirs.push(m2[1]);
   }
   return dirs;
 }
 
-const suites = readdirSync(TESTS_DIR).filter((f) => f.endsWith('.test.mjs')).sort();
+/** Every suite under `tests/`, at any depth, the way the runner discovers them. */
+function testSuites(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...testSuites(abs));
+    else if (entry.name.endsWith('.test.mjs')) out.push(rel(abs));
+  }
+  return out.sort();
+}
+
+const suites = testSuites(TESTS_DIR);
 let checkedSuites = 0;
 let checkedModules = 0;
 
 for (const suite of suites) {
-  const src = readFileSync(join(TESTS_DIR, suite), 'utf8');
+  const src = readFileSync(join(ROOT, suite), 'utf8');
   if (!COPY_CALL.test(src)) continue;
   const wholeDirs = copiedDirs(src);
   let suiteModules = 0;
