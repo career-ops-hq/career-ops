@@ -44,6 +44,14 @@ test('trailing mailbox comments preserve the sender address', () => {
   assert.ok(result.signals.includes('sender-domain'));
 });
 
+test('a rejected mailbox keeps the previous sender spelling', () => {
+  for (const from of ['Taylor <taylor> (Recruiting)', String.raw`"Taylor \"TJ\" Jordan" <taylor>`]) {
+    assert.deepEqual(parseFromHeader(from), { name: from, email: null });
+  }
+  assert.deepEqual(parseFromHeader('Taylor <taylor>'), { name: 'Taylor', email: null });
+  assert.deepEqual(parseFromHeader('Taylor (Recruiting)'), { name: 'Taylor (Recruiting)', email: null });
+});
+
 test('a long title remains recognizable but cannot supply bounded corroboration', () => {
   const role = 'Senior Research Analyst for Worldwide Orchard Planning, Agricultural Forecasting and Regional Crop Research Coordination Programs';
   assert.equal(checkRoleMatchExact(role, role), true);
