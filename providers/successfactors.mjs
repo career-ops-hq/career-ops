@@ -21,6 +21,9 @@ import { boardTruncation, markTruncated } from '../lib/board-truncation.mjs';
 // each loop advances startrow by the number of tiles actually returned, and a
 // per-id dedup set guards against overlap or a server that ignores the offset.
 //
+// Without a `locale` param the endpoint lists only the tenant's default-locale
+// postings, so every locale the site advertises is read as well (see fetchRmk).
+//
 // Detection: branded RMK hosts (jobs.zf.com) contain no "successfactors" string,
 // so detect() only auto-claims literal *.successfactors.eu/.com and jobs2web
 // URLs. The branded portals are wired up with an explicit `provider:
@@ -59,7 +62,7 @@ import { boardTruncation, markTruncated } from '../lib/board-truncation.mjs';
 // otherwise the RMK tile path runs first and, only if it yields zero postings
 // (the empty-shell signature), we fall back to CSB automatically.
 
-const MAX_PAGES = 40; // default cap on request count (RMK tile pagination)
+const MAX_PAGES = 40; // default cap on tile pages per RMK read (the default set, or one locale)
 const MAX_JOBS = 1000; // default cap on total postings pulled per site (both strategies)
 // Opt-in ceilings. An entry may raise the defaults with `max_pages` / `max_jobs`
 // up to these bounds; without either key the defaults above apply unchanged.
@@ -258,8 +261,9 @@ export function parseTiles(htmlText, jobBase) {
 
 // ── CSB helpers ──────────────────────────────────────────────────────────────
 
-// Pull the tenant's advertised locales from the {origin}/search/ page. The CSB
-// language switcher renders them as `/search/?q=&startrow=0&locale=xx_XX` links
+// Pull the tenant's advertised locales from the {origin}/search/ page (read by
+// both strategies). The language switcher renders them as
+// `/search/?q=&startrow=0&locale=xx_XX` links
 // (HTML-escaped, so `&amp;` — the regex just anchors on `locale=`). Returns a
 // de-duped, priority-ordered list; empty when the markup carries none.
 /** @param {string} html */
@@ -529,6 +533,19 @@ function warnTruncated(entry, what, kind, maxPages, maxJobs) {
 }
 
 // RMK strategy: the original /tile-search-results/ HTML-fragment scraper.
+//
+// Locale gating applies here too: without a `locale` param the tile endpoint
+// returns only the tenant's default-locale set. On some tenants every locale
+// lists the same postings (one id, one URL); on others each locale lists
+// different postings, and the default set is only one of them. So after the
+// default read, every locale the /search/ language switcher advertises is read
+// with `&locale=xx_XX`, and postings are deduped by id. A posting URL carries
+// no locale, and the site opens it in its own locale, so the URL and the dedup
+// key do not depend on the read that found the posting. `max_pages` bounds
+// each read and `max_jobs` the whole board, as on CSB.
+//
+// The extra reads are skipped for a bounded probe (ctx.maxPages), for an empty
+// default read (the CSB empty-shell signature), and once max_jobs is reached.
 /** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx */
 async function fetchRmk(entry, cfg, ctx) {
   // A bounded probe (ctx.maxPages, e.g. verify-portals) never raises the cap, so
@@ -539,15 +556,64 @@ async function fetchRmk(entry, cfg, ctx) {
   const maxPages = probeLimit ? Math.min(cappedPages, probeLimit) : cappedPages;
   const jobs = [];
   const seen = new Set();
+  const truncated = [];
+  // A failed default read fails the board; a failed locale read only marks the
+  // result as partial.
+  if (await readRmkPass(entry, cfg, ctx, { locale: null, maxPages, maxJobs, probeLimit, jobs, seen })) {
+    truncated.push(`stopped at ${Math.min(jobs.length, maxJobs)} jobs, more were still being returned`);
+  }
+  let fetchError = false;
+  if (!probeLimit && jobs.length > 0 && jobs.length < maxJobs) {
+    let locales = [];
+    try {
+      const html = await ctx.fetchText(cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } });
+      locales = extractLocales(html);
+    } catch {
+      // Discovery is best-effort: without it only the default set is read.
+    }
+    for (let i = 0; i < locales.length; i++) {
+      const locale = locales[i];
+      if (jobs.length >= maxJobs) {
+        truncated.push(`locales not read: ${locales.slice(i).join(', ')}`);
+        break;
+      }
+      try {
+        if (await readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen })) {
+          truncated.push(`${locale} stopped at a cap, more were still being returned`);
+        }
+      } catch {
+        fetchError = true;
+      }
+    }
+  }
+  const cappedResult = jobs.slice(0, maxJobs);
+  if (truncated.length) {
+    warnTruncated(entry, truncated.join('; '), 'rmk', maxPages, maxJobs);
+    markTruncated(cappedResult, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: cappedResult.length });
+  } else if (fetchError) {
+    markTruncated(cappedResult, 'fetch-error', { fetched: cappedResult.length });
+  }
+  // The cap is checked between pages, so the last page can overshoot it.
+  return cappedResult;
+}
+
+// One paginated read of the tile endpoint, for one locale or (null) the default
+// set. New postings go into the shared `jobs`/`seen`. Returns true when a cap
+// ended the read while the last page was still delivering new rows — i.e. the
+// board very likely has more. The RMK fragment carries no total, so the warning
+// can only say "at least".
+/**
+ * @param {any} entry @param {any} cfg @param {import('./_types.js').Context} ctx
+ * @param {{ locale: string|null, maxPages: number, maxJobs: number, probeLimit: number|null, jobs: any[], seen: Set<string> }} opts
+ */
+async function readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen }) {
   const seenRaw = new Set();
+  const localeParam = locale ? `&locale=${encodeURIComponent(locale)}` : '';
   let startrow = 0;
-  // True when the loop ended on a cap while the last page was still delivering
-  // new postings — i.e. the board very likely has more. The RMK fragment carries
-  // no total, so the warning can only say "at least".
   let capped = false;
   let pageSize = 0;
   for (let page = 0; page < maxPages; page++) {
-    const htmlText = await ctx.fetchText(`${cfg.tileApi}?startrow=${startrow}`, {
+    const htmlText = await ctx.fetchText(`${cfg.tileApi}?startrow=${startrow}${localeParam}`, {
       redirect: 'error',
       headers: { accept: 'text/html' },
     });
@@ -574,6 +640,8 @@ async function fetchRmk(entry, cfg, ctx) {
       });
     }
     // No new ids this page → server ignored the offset (or we've looped). Stop.
+    // Counted per read: a locale that lists postings already read under another
+    // locale is still walked to its end.
     if (fresh === 0) break;
     startrow += rawTiles;
     if (jobs.length >= maxJobs || page === maxPages - 1) {
@@ -585,13 +653,7 @@ async function fetchRmk(entry, cfg, ctx) {
       break;
     }
   }
-  const cappedResult = jobs.slice(0, maxJobs);
-  if (capped) {
-    warnTruncated(entry, `stopped at ${cappedResult.length} jobs, more were still being returned`, 'rmk', maxPages, maxJobs);
-    markTruncated(cappedResult, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: cappedResult.length });
-  }
-  // The cap is checked between pages, so the last page can overshoot it.
-  return cappedResult;
+  return capped;
 }
 
 /** @type {Provider} */
