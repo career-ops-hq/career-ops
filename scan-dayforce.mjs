@@ -55,6 +55,9 @@
  * every tenant this session — if a tenant's detail fetches all 404, set
  * `jobBoardId` explicitly in portals.yml for that entry.
  *
+ * An entry may carry its own `title_filter:` block, which replaces the global
+ * one for that board as it does for a tracked_companies entry in scan.mjs.
+ *
  * Usage:
  *   node scan-dayforce.mjs
  *   node scan-dayforce.mjs --dry-run
@@ -79,6 +82,7 @@ import {
   buildLocationFilter,
   buildContentFilterOrExit,
   buildTitleGate,
+  entryTitleFilterConfig,
   buildCountryEligibilityFilter,
   buildVisaFilter,
   loadCandidateCountry,
@@ -211,7 +215,7 @@ export function validateJobPostingId(v) {
  * abort the whole scan — the caller logs and skips it.
  *
  * @param {any} entry
- * @returns {{ name: string, tenant: string, board: string, culture: string, jobBoardId: string } | null}
+ * @returns {{ name: string, tenant: string, board: string, culture: string, jobBoardId: string, title_filter?: object } | null}
  */
 export function normalizeBoardEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
@@ -229,7 +233,9 @@ export function normalizeBoardEntry(entry) {
   if (!validateCulture(culture)) return null;
   if (!validateJobBoardId(jobBoardId)) return null;
 
-  return { name, tenant, board, culture, jobBoardId };
+  // #7244. An entry's own title_filter replaces the global one for that board.
+  const hasOwnTitleFilter = entry.title_filter && typeof entry.title_filter === 'object' && !Array.isArray(entry.title_filter);
+  return { name, tenant, board, culture, jobBoardId, ...(hasOwnTitleFilter ? { title_filter: entry.title_filter } : {}) };
 }
 
 /**
@@ -418,8 +424,27 @@ export function loadConfig(portalsPath = PORTALS_PATH, singleTenant = null) {
     matchedTitleKeywords: (title) => matchedTitleKeywords(title, config.title_filter),
   };
 
+  // #7244. A board carrying its own title_filter gets its own title decision,
+  // built the way scan.mjs builds it for a tracked company.
+  const boardFilters = new WeakMap();
+  const filtersForBoard = (board) => {
+    if (!board?.title_filter) return filters;
+    const cached = boardFilters.get(board.title_filter);
+    if (cached) return cached;
+    const raw = entryTitleFilterConfig(board.title_filter, config.title_filter);
+    const entryTitleFilter = buildTitleFilter(raw);
+    const compiled = {
+      ...filters,
+      titleFilter: entryTitleFilter,
+      titleGate: buildTitleGate(raw, contentFilter, entryTitleFilter),
+      matchedTitleKeywords: (title) => matchedTitleKeywords(title, raw),
+    };
+    boardFilters.set(board.title_filter, compiled);
+    return compiled;
+  };
+
   // The recheck window scan.mjs applies to the same seen set.
-  return { boards, invalidCount, filters, historyPolicy: scanHistoryPolicy(config) };
+  return { boards, invalidCount, filters, filtersForBoard, historyPolicy: scanHistoryPolicy(config) };
 }
 
 // ── Fetch helpers (all run through page.request — same context, same cookies) ──
@@ -675,7 +700,7 @@ export async function scanBoardWithRetry(boardCfg, filters, {
 async function main() {
   const { dryRun, debug, singleTenant } = parseArgs();
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
-  const { boards, invalidCount, filters, historyPolicy } = loadConfig(PORTALS_PATH, singleTenant);
+  const { boards, invalidCount, filtersForBoard, historyPolicy } = loadConfig(PORTALS_PATH, singleTenant);
 
   if (invalidCount > 0) {
     console.log(`  Skipping ${invalidCount} malformed dayforce_boards entr${invalidCount === 1 ? 'y' : 'ies'} (bad tenant/board/culture/jobBoardId)`);
@@ -703,7 +728,7 @@ async function main() {
   for (const boardCfg of boards) {
     process.stdout.write(`  Scanning ${boardCfg.tenant}/${boardCfg.board}... `);
 
-    const { result, error } = await scanBoardWithRetry(boardCfg, filters, { debug });
+    const { result, error } = await scanBoardWithRetry(boardCfg, filtersForBoard(boardCfg), { debug });
 
     if (!result) {
       errors.push({ tenant: boardCfg.tenant, error: error?.message ?? String(error) });

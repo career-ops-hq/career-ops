@@ -12,6 +12,9 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   validateTenant,
@@ -30,6 +33,7 @@ import {
   joinLocations,
   buildJobDescriptionText,
   parseArgs,
+  loadConfig,
   scanBoard,
   scanBoardWithRetry,
   detectChallenge,
@@ -484,4 +488,58 @@ test('buildJobDescriptionText — header/body/footer concatenation with any piec
     buildJobDescriptionText({ jobDescriptionFooter: 'Equal opportunity employer.' }),
     'Equal opportunity employer.'
   );
+});
+
+// ── Per-entry title_filter (#7244 for dayforce_boards) ───────────────
+
+test('normalizeBoardEntry keeps an entry title_filter object and drops other shapes', () => {
+  const filter = { positive: ['Project Coordinator'], negative: ['Director'] };
+  assert.deepStrictEqual(
+    normalizeBoardEntry({ name: 'Example Health', tenant: 'examplehealth', title_filter: filter }).title_filter,
+    filter,
+  );
+  assert.strictEqual('title_filter' in normalizeBoardEntry({ name: 'Example Health', tenant: 'examplehealth' }), false);
+  for (const bad of ['Project Coordinator', ['Project Coordinator'], null, 7]) {
+    assert.strictEqual('title_filter' in normalizeBoardEntry({ name: 'Example Health', tenant: 'examplehealth', title_filter: bad }), false);
+  }
+});
+
+test('loadConfig gives a board with its own title_filter its own title decision', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dayforce-entry-filter-'));
+  const portals = join(dir, 'portals.yml');
+  writeFileSync(portals, [
+    'title_filter:',
+    '  positive: ["Project Manager"]',
+    '  negative: ["Associate"]',
+    'dayforce_boards:',
+    '  - name: Plain Co',
+    '    tenant: plainco',
+    '  - name: Example Health',
+    '    tenant: examplehealth',
+    '    title_filter:',
+    '      positive: ["Project Coordinator", "Associate Project Manager"]',
+    '      negative: ["Director"]',
+    '  - name: Negatives Only Co',
+    '    tenant: negonly',
+    '    title_filter:',
+    '      negative: ["Contract"]',
+    '',
+  ].join('\n'));
+  const { boards, filtersForBoard } = loadConfig(portals);
+  const byTenant = Object.fromEntries(boards.map(b => [b.tenant, filtersForBoard(b)]));
+
+  assert.strictEqual(byTenant.plainco.titleGate('Project Manager'), 'match');
+  assert.strictEqual(byTenant.plainco.titleGate('Project Coordinator'), 'reject');
+  assert.strictEqual(byTenant.plainco.titleGate('Associate Project Manager'), 'reject');
+
+  assert.strictEqual(byTenant.examplehealth.titleGate('Project Coordinator'), 'match');
+  assert.strictEqual(byTenant.examplehealth.titleGate('Associate Project Manager'), 'match');
+  assert.strictEqual(byTenant.examplehealth.titleGate('Project Manager'), 'reject');
+  assert.strictEqual(byTenant.examplehealth.titleGate('Director, Project Coordinator'), 'reject');
+  assert.deepStrictEqual(byTenant.examplehealth.matchedTitleKeywords('Project Coordinator'), ['Project Coordinator']);
+
+  // An entry block with no positives keeps the global positives.
+  assert.strictEqual(byTenant.negonly.titleGate('Project Manager'), 'match');
+  assert.strictEqual(byTenant.negonly.titleGate('Contract Project Manager'), 'reject');
+  assert.strictEqual(byTenant.negonly.titleGate('Associate Project Manager'), 'match');
 });
