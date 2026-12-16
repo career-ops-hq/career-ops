@@ -1359,7 +1359,7 @@ apply_ats_comp() {
       const { applyAtsComp } = await import(pathToFileURL(`${project}/lib/comp-fields.mjs`).href);
       const { writeFileAtomic } = await import(pathToFileURL(`${project}/tracker-utils.mjs`).href);
       const next = applyAtsComp(readFileSync(file, "utf8"), ats);
-      if (next !== null) writeFileAtomic(file, next, { mode: statSync(file).mode & 0o7777 });
+      if (next !== null) writeFileAtomic(file, next, { originalStat: statSync(file) });
     ' "$PROJECT_DIR" "$f" "$ats" >/dev/null 2>&1 || true
   done
   return 0
