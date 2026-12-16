@@ -23,6 +23,17 @@ test('a configured non-software primary role proceeds without a domain penalty',
   assert.notEqual(accountant.dominantNegative?.signal, 'domain');
 });
 
+test('domain matching distinguishes a leadership role from its non-leadership counterpart', () => {
+  for (const [leader, other] of [
+    ['Chief Nursing Officer', 'Nursing Officer'],
+    ['Head Warehouse Associate', 'Warehouse Associate'],
+  ]) {
+    assert.equal(scoreDomain(leader, { primary: [other] }).score, 1);
+    assert.equal(scoreDomain(other, { primary: [leader] }).score, 1);
+    assert.equal(scoreDomain(leader, { primary: [leader] }).score, UNKNOWN_SCORE);
+  }
+});
+
 test('the domain signal recognizes plural and hyphenated configured archetypes', () => {
   const result = prescore({
     title: 'Truck Driver',

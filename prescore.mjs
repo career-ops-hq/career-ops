@@ -836,7 +836,8 @@ function normalizeDomainOccupationPhrases(title) {
 
 function domainOccupationWithoutSeniority({ text }) {
   const words = text.trim().split(' ');
-  const start = words.findIndex((word) => !SENIORITY_TOKENS.has(word));
+  // Head and chief describe leadership scope, so retain them as part of the role.
+  const start = words.findIndex((word) => !SENIORITY_TOKENS.has(word) || word === 'head' || word === 'chief');
   // Keep the reverse-containment guard for a generic one-word occupation.
   return start !== -1 && words.length - start >= 2 ? words.slice(start).join(' ') : '';
 }
