@@ -141,8 +141,8 @@ function contactRowIndex(lines, contact, legacySender) {
       canonicalAddressConflict = true;
     } else {
       legacyCount++;
-      // The old parser sometimes put the entire From (including its address)
-      // in the name field. Only that form can corroborate an empty email cell.
+      // The old parser could save a previous spelling without an address.
+      // An empty saved address is eligible only when that parser found none.
       if (savedEmail === contact.email || (!savedEmail && !legacySender.email)) legacyIndex = i;
     }
   }
@@ -398,7 +398,7 @@ async function main() {
   }
 
   const oldSender = parseFromHeader(input.from, { decodeQuotedPairs: false });
-  const legacySender = email && oldSender.name && oldSender.name !== name ? oldSender : null;
+  const legacySender = oldSender.name && oldSender.name !== name ? oldSender : null;
   const total = await appendContact(contact, CONTACTS_PATH, legacySender);
   console.log(`\nSaved. data/contacts.tsv now has ${total} contact row(s).`);
 }

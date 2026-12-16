@@ -60,6 +60,34 @@ for (const [label, from, oldRow, name] of [
   });
 }
 
+test('an empty display name with a rejected mailbox leaves the contacts file untouched', (t) => {
+  const { file, importMessage } = setup(t, '"" <team>', [row('Existing person')]);
+  const before = readFileSync(file);
+  importMessage();
+  assert.deepEqual(readFileSync(file), before);
+});
+
+for (const [from, name] of [
+  [String.raw`"Alex \"AJ\" Morgan" <team>`, 'Alex "AJ" Morgan'],
+  ['Jordan <team> (Recruiting)', 'Jordan'],
+]) {
+  for (const savedName of [name, from]) {
+    test(`reimporting a rejected mailbox updates the existing ${savedName} contact`, (t) => {
+      const { importMessage } = setup(t, from, [row(savedName, { address: '', tracker: '13' })]);
+      for (let n = 0; n < 2; n++) {
+        const contacts = importMessage();
+        assert.equal(contacts.length, 1);
+        const [contact] = contacts;
+        assert.equal(contact.name, name);
+        assert.equal(contact.email, '');
+        assert.equal(contact.tracker, '12');
+        assert.equal(contact.phone, '5550101');
+        assert.equal(contact.notes, note);
+      }
+    });
+  }
+}
+
 for (const [reason, oldRow] of [
   ['a shared mailbox alone', row('Other recruiter')],
   ['a matching sender at another company', row(oldName, { company: 'Other company' })],

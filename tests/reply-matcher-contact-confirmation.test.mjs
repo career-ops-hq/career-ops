@@ -44,10 +44,12 @@ test('trailing mailbox comments preserve the sender address', () => {
   assert.ok(result.signals.includes('sender-domain'));
 });
 
-test('a rejected mailbox keeps the previous sender spelling', () => {
-  for (const from of ['Taylor <taylor> (Recruiting)', String.raw`"Taylor \"TJ\" Jordan" <taylor>`]) {
-    assert.deepEqual(parseFromHeader(from), { name: from, email: null });
-  }
+test('a rejected mailbox preserves the parsed display name', () => {
+  const quoted = String.raw`"Taylor \"TJ\" Jordan" <taylor>`;
+  assert.deepEqual(parseFromHeader(quoted), { name: 'Taylor "TJ" Jordan', email: null });
+  assert.deepEqual(parseFromHeader('"" <taylor>'), { name: '', email: null });
+  assert.deepEqual(parseFromHeader('"   " <taylor> (Recruiting)'), { name: '', email: null });
+  assert.deepEqual(parseFromHeader('Taylor <taylor> (Recruiting)'), { name: 'Taylor', email: null });
   assert.deepEqual(parseFromHeader('Taylor <taylor>'), { name: 'Taylor', email: null });
   assert.deepEqual(parseFromHeader('Taylor (Recruiting)'), { name: 'Taylor (Recruiting)', email: null });
 });

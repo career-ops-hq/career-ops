@@ -56,15 +56,10 @@ export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
   if (angleMatch) {
     const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
     const email = angleMatch[2].trim();
-    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return { name: name.trim(), email: email.toLowerCase() };
-    }
-    if (decodeQuotedPairs && (quoted || mailbox !== trimmed)) {
-      // Canonicalize a sender name only when its mailbox can corroborate it.
-      const previous = parseFromHeader(trimmed, { decodeQuotedPairs: false });
-      return { name: previous.name || trimmed, email: null };
-    }
-    return { name: name.trim(), email: null };
+    return {
+      name: name.trim(),
+      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
+    };
   }
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailbox)) {
     return { name: '', email: mailbox.toLowerCase() };
