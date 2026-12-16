@@ -196,7 +196,7 @@ try {
     const warnings = [];
     const { warn: origWarn, error: origError } = console;
     console.warn = (msg) => warnings.push(String(msg));
-    console.error = () => {}; // reportWalks' partly-read line; the mark is asserted below
+    console.error = (msg) => warnings.push(String(msg)); // reportWalks' partly-read line carries the provider's detail
     try {
       let calls = 0;
       const ctx = { sleep: async () => {}, fetchText: async () => (++calls === 1 ? fullPage(['630365', '631112']) : secondPage) };
@@ -208,10 +208,10 @@ try {
     }
   };
   const truncated = await laterEmpty(`<html>${countHtml('3.596')}</html>`);
-  if (truncated.jobs.length === 2 && truncated.warnings.length === 1 && truncated.warnings[0].includes('3596 postings reported')) pass('deutschebahn.fetch() keeps partials and warns when a page inside the reported total is empty');
+  if (truncated.jobs.length === 2 && truncated.warnings.length === 1 && truncated.warnings[0].includes('3596 postings reported') && !truncated.warnings[0].includes('provider bug')) pass('deutschebahn.fetch() keeps partials and warns when a page inside the reported total is empty');
   else fail(`deutschebahn.fetch() truncated walk wrong: ${JSON.stringify(truncated)}`);
   // Each warned stop is also marked, so scan.mjs logs the board partial, not reachable.
-  if (truncated.jobs.truncated?.reason === 'fetch-error' && truncated.jobs.truncated.fetched === 2) pass('deutschebahn.fetch() marks the board partial when a page inside the reported total is empty');
+  if (truncated.jobs.truncated?.reason === 'source-reports-more' && truncated.jobs.truncated.fetched === 2) pass('deutschebahn.fetch() marks the board partial when a page inside the reported total is empty');
   else fail(`deutschebahn.fetch() empty page inside the total: truncated = ${JSON.stringify(truncated.jobs.truncated)}`);
   const endOfBoard = await laterEmpty(`<html>${countHtml('2')}</html>`);
   if (endOfBoard.jobs.length === 2 && endOfBoard.warnings.length === 0) pass('deutschebahn.fetch() ends silently when the offset reached the reported total');
@@ -222,7 +222,7 @@ try {
   // a page holding a posting it can't render) is not the end of the board:
   // that page's postings went unread, so the walk is kept and reported partial.
   const noCount = await laterEmpty('<html><h1>Suche</h1></html>');
-  if (noCount.jobs.length === 2 && noCount.warnings.length === 1 && noCount.warnings[0].includes('results shell') && boardTruncation(noCount.jobs)?.reason === 'fetch-error') pass('deutschebahn.fetch() keeps partials and reports a blanked (shell) later page as a partial read');
+  if (noCount.jobs.length === 2 && noCount.warnings.length === 1 && noCount.warnings[0].includes('results shell') && !noCount.warnings[0].includes('provider bug') && boardTruncation(noCount.jobs)?.reason === 'unrendered-page') pass('deutschebahn.fetch() keeps partials and reports a blanked (shell) later page as a partial read');
   else fail(`deutschebahn.fetch() shell page wrong: ${JSON.stringify({ jobs: noCount.jobs.length, warnings: noCount.warnings, t: boardTruncation(noCount.jobs) })}`);
 
   // An entry max_pages is an explicit sample: it stops the walk even though

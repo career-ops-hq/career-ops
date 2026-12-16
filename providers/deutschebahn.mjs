@@ -237,12 +237,16 @@ export default {
         // total means postings went unread: the walk is kept and reported
         // partial, never passed off as the whole board.
         if (count === null) {
-          console.warn(`deutschebahn: ${entry.name}: page ${page} came back as the results shell (no hits, no count) — keeping the postings collected so far`);
-          throw new Error(`deutschebahn: page ${page} rendered the results shell`);
+          throw Object.assign(new Error(`deutschebahn: page ${page} rendered the results shell`), {
+            walkReason: 'unrendered-page',
+            walkDetail: `page ${page} came back as the results shell (no hits, no count): db.jobs blanks a page holding a posting it can't render, so that page's postings went unread`,
+          });
         }
         if (page * ITEMS_PER_PAGE < count) {
-          console.warn(`deutschebahn: ${entry.name}: page ${page} came back empty with ${count} postings reported — keeping the postings collected so far`);
-          throw new Error(`deutschebahn: page ${page} empty inside the reported total ${count}`);
+          throw Object.assign(new Error(`deutschebahn: page ${page} empty inside the reported total ${count}`), {
+            walkReason: 'source-reports-more',
+            walkDetail: `page ${page} came back empty with ${count} postings reported`,
+          });
         }
         return { items: [], next: null }; // past the last page
       }
@@ -261,7 +265,8 @@ export default {
 
     // A failed first page is a dead board and propagates; a later page that
     // exhausts its retries (or comes back blanked) keeps the pages already
-    // collected, reported partial (fetch-error) so scan.mjs logs it `partial`
+    // collected, reported partial (fetch-error, unrendered-page or
+    // source-reports-more) so scan.mjs logs it `partial`
     // instead of `reachable` (lib/board-truncation.mjs). Under a probe any
     // failure propagates unwrapped.
     const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (row) => row.id, onError: probing ? 'throw' : 'partial' });

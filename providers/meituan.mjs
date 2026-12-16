@@ -164,8 +164,10 @@ export default {
         if (total && (pageNo - 1) * PAGE_SIZE < total) {
           // Still empty after the retries while the total reports more: the rest
           // of this keyword went unread, for a different reason than a failed request.
-          console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} still empty after ${EMPTY_RETRIES} retries — keeping the ${seen.size} jobs collected so far`);
-          throw Object.assign(new Error(`meituan: page ${pageNo} empty under totalCount ${total}`), { walkReason: 'source-reports-more' });
+          throw Object.assign(new Error(`meituan: page ${pageNo} empty under totalCount ${total}`), {
+            walkReason: 'source-reports-more',
+            walkDetail: `keyword "${keyword}" page ${pageNo} still empty after ${EMPTY_RETRIES} retries while totalCount ${total} reports more`,
+          });
         }
         return { items: [], total: total || null, next: null };
       };
