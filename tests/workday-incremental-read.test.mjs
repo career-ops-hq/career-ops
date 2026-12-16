@@ -32,6 +32,11 @@ const entry = {
   careers_url: `https://${HOST}/careers`,
 };
 const PAGE = 20;
+// A full read ends on the board's own proof (providers/_paginate.mjs), never
+// on the reported total: Workday clamps `total` at the offset ceiling. A board
+// that is an exact multiple of the page size therefore costs one more request,
+// the empty page past its last posting. board(200) = 10 full pages + 1 empty.
+const FULL_200 = 11;
 
 const reqId = (n) => `R${String(n).padStart(7, '0')}`;
 // Newest first: posting `total` is the newest, posting 1 the oldest.
@@ -113,24 +118,24 @@ test('a new posting below the first all-known page is left for the full-read day
   const { offsets } = await read(postings, { isKnownPosting });
   assert.deepEqual(offsets, [0]);
   const { offsets: full } = await read(postings, { isKnownPosting, fullRead: true });
-  assert.deepEqual(full, [0, 20, 40]);
+  assert.deepEqual(full, [0, 20, 40, 60]); // 3 full pages + the empty page that proves the end
 });
 
 test('the full-read day reads every page', async () => {
   const { pages } = await read(board(200), { isKnownPosting: knownUpTo(200), fullRead: true });
-  assert.equal(pages, 10);
+  assert.equal(pages, FULL_200);
 });
 
 test('a caller with no predicate (scan-ats-full, verify-portals) keeps the full read', async () => {
   const { jobs, pages } = await read(board(200), {});
-  assert.equal(pages, 10);
+  assert.equal(pages, FULL_200);
   assert.equal(jobs.length, 200);
   assert.equal(jobs.incrementalRead, undefined);
 });
 
 test('a first scan of a board (nothing known) reads it all', async () => {
   const { pages } = await read(board(200), { isKnownPosting: knownUpTo(0) });
-  assert.equal(pages, 10);
+  assert.equal(pages, FULL_200);
 });
 
 test('the known key is the stable requisition id, not the URL slug', () => {

@@ -25,6 +25,10 @@ import { localToday } from '../lib/local-today.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOTAL = 200; // 10 pages of 20
+// A full read ends on the board's own proof (providers/_paginate.mjs), never on
+// the reported total (Workday clamps it), so an exact multiple of the page
+// size costs one more request: the empty page past the last posting.
+const FULL_READ_REQUESTS = TOTAL / 20 + 1;
 
 // A tenant whose full-read day is neither today nor tomorrow (a run that
 // crosses midnight), so the default run is an incremental one.
@@ -123,11 +127,11 @@ test('25 new postings: the read stops right after them, and all 25 reach the sca
 test('--full-read reads every page', () => {
   const { out, status, offsets } = runScan({ knownCount: TOTAL, extraArgs: ['--full-read'] });
   assert.equal(status, 0, out);
-  assert.equal(offsets.length, 10, out);
+  assert.equal(offsets.length, FULL_READ_REQUESTS, out);
 });
 
 test('an empty scan-history reads the whole board', () => {
   const { out, status, offsets } = runScan({ knownCount: 0 });
   assert.equal(status, 0, out);
-  assert.equal(offsets.length, 10, out);
+  assert.equal(offsets.length, FULL_READ_REQUESTS, out);
 });

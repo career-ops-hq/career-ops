@@ -30,7 +30,7 @@ const NOT_YET_MIGRATED = new Set([ 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs',
   'kariyer.mjs', 'manatal.mjs',
   'meituan.mjs', 'netempregos.mjs', 'occ.mjs', 'odoo.mjs', 'onlyfy.mjs', 'pageup.mjs', 'polymer.mjs', 'pracecz.mjs',
   'prospective.mjs', 'recman.mjs', 'rheinmetall.mjs', 'softgarden.mjs', 'solidjobs.mjs', 'teamtailor.mjs',
-  'techinasia.mjs', 'tiktok.mjs', 'traffit.mjs', 'trakstar.mjs', 'umantis.mjs', 'vdab.mjs', 'wellfound.mjs', 'workday.mjs', 'wp-job-manager.mjs',
+  'techinasia.mjs', 'tiktok.mjs', 'traffit.mjs', 'trakstar.mjs', 'umantis.mjs', 'vdab.mjs', 'wellfound.mjs', 'wp-job-manager.mjs',
   'yobber.mjs',
 ]);
 
