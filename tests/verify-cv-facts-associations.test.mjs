@@ -196,6 +196,26 @@ test('an unchanged bullet cv.md soft-wraps raises no metric-context, with or wit
     assert.equal([...result.unsupportedFacts, ...result.advisoryFacts].some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
   }
 });
+test('a later role with bracketed dates on their own line keeps its own dates (#6792)', () => {
+  const source = CV.replace('## Education', '**Engineer**\n(2010 – 2012)\n- Built tools.\n\n## Education');
+  assert.equal(check({ role: 'Engineer', dates: '2010 – 2012', bullets: ['Built tools.'] }, source).unsupportedFacts.some(f => f.kind === 'employment-dates'), false);
+  assert.equal(check({ role: 'Engineer', dates: '2011 – 2012', bullets: ['Built tools.'] }, source).unsupportedFacts.some(f => f.kind === 'employment-dates'), true);
+});
+test('a plain run reads a trailing euro as main does; --strict-source reads it as the global check (#6792)', () => {
+  const source = CV.replace('## Education', GLOBEX('- Cut costs by 50,000 €'));
+  const kinds = (strict) => { const r = check({ bullets: ['Cut costs by EUR 50,000'] }, source, {}, strict); return [...r.unsupportedFacts, ...r.advisoryFacts].map(f => f.kind); };
+  assert.equal(kinds(false).includes('metric-context'), false);
+  assert.equal(kinds(true).includes('metric-context'), true);
+});
+test('--strict-source keeps concurrent roles at one employer apart by title (#6792)', () => {
+  const period = CV.match(/\*\*\n([^\n]+)\n/)[1];
+  const source = CV.replace('- Led a team of 4 engineers.\n', '').replace('## Education', `**Support Engineer**\n${period}\n- Led a team of 4 engineers.\n\n## Education`);
+  const run = (change, strict) => check({ bullets: ['Led a team of 4 engineers.'], ...change }, source, {}, strict);
+  assert.ok(run({}, true).unsupportedFacts.some(f => f.kind === 'metric-context'));
+  assert.equal(run({ role: 'Support Engineer' }, true).unsupportedFacts.some(f => f.kind === 'metric-context'), false);
+  assert.ok(run({ role: 'Reframed Title' }, true).coverage?.message.includes('could not be tied to one role'));
+  assert.equal([...run({}, false).unsupportedFacts, ...run({}, false).advisoryFacts].some(f => f.kind === 'metric-context'), false);
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
