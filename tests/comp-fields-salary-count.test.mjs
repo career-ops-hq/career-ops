@@ -40,6 +40,10 @@ test('a counted band and an ordinary monthly band keep their own scales', () => 
     range('$4000–$5000 per month; $6000–$7000 per month x14'),
     [48000, 98000, 'USD', 'year'],
   );
+  assert.deepEqual(
+    range('CHF 4000-5000/month; 6000-7000/month x14'),
+    [48000, 98000, 'CHF', 'year'],
+  );
 });
 
 test('annual and hourly pay, and counts unrelated to salary, keep their original units', () => {
