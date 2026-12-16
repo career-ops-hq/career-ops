@@ -98,6 +98,37 @@ test('uses an explicit currency label for unqualified dollar signs', () => {
   }
 });
 
+test('preserves an explicit currency label followed by a qualifier', () => {
+  for (const [salary, currency] of [
+    ['Salary in CAD (gross): $90,000-$120,000 per year', 'CAD'],
+    ['Salary in AUD (gross, before tax): $90,000 bis $120,000 per year', 'AUD'],
+    ['Salary in CAD (gross): US$90,000-US$120,000 per year', 'USD'],
+  ]) {
+    const parsed = parseCompText(salary);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.currency], [90000, 120000, currency], salary);
+    const { status, fields } = compFromReport(`## D) Compensation\nThe posting lists ${salary}.\n## E) Other\n`);
+    assert.equal(status, 'parsed', salary);
+    assert.equal(fields.comp_currency, currency, salary);
+    const updated = applyAtsComp('## Machine Summary\n```yaml\nscore: 4\n```\n', salary);
+    const atsFields = compFromReport(updated ?? '').fields;
+    assert.deepEqual([atsFields?.comp_currency, atsFields?.comp_source], [currency, 'jd_stated'], salary);
+  }
+});
+
+test('uses a stated localized salary unit ahead of payroll frequency', () => {
+  for (const [salary, min, max] of [
+    ['€45.000 bis €60.000 pro Jahr, paid monthly', 45000, 60000],
+    ['€3.500 bis €4.500 pro Monat, payable weekly', 42000, 54000],
+    ['€3.500 bis €4.500, paid monthly', 42000, 54000],
+  ]) {
+    const parsed = parseCompText(salary);
+    assert.deepEqual([parsed?.min, parsed?.max], [min, max], salary);
+    const { status, fields } = compFromReport(`## D) Compensation\nThe posting lists ${salary}.\n## E) Other\n`);
+    assert.equal(status, 'parsed', salary);
+    assert.deepEqual([fields.comp_min, fields.comp_max], [min, max], salary);
+  }
+});
+
 test('combines English and localized ranges only when their currencies and periods agree', () => {
   for (const text of [
     'EUR 45,000 to EUR 60,000 per year (USD 3.500 bis 4.500 per month)',
@@ -192,10 +223,16 @@ test('Block D keeps a trailing pay period after a work schedule qualifier', () =
 });
 
 test('Block D preserves a pay period stated before a localized range', () => {
-  const report = '## D) Compensation\nThe posting lists a monthly salary of EUR 3.500 bis 4.500.\n## E) Other\n';
-  const { status, fields } = compFromReport(report);
-  assert.equal(status, 'parsed');
-  assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year']);
+  for (const salary of [
+    'a monthly salary of EUR 3.500 bis 4.500',
+    'monthly pay, salary range EUR 3.500 bis 4.500',
+    'monthly compensation, the salary range is $3,500-$4,500',
+  ]) {
+    const report = `## D) Compensation\nThe posting lists ${salary}.\n## E) Other\n`;
+    const { status, fields } = compFromReport(report);
+    assert.equal(status, 'parsed', salary);
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year'], salary);
+  }
 });
 
 test('Block D does not inherit a period from an earlier clause', () => {
@@ -243,6 +280,8 @@ test('Block D uses the salary clause’s period when another benefit has its own
   for (const [salary, min, max] of [
     ['a monthly stipend and a salary of $90,000-$120,000', 90000, 120000],
     ['a monthly stipend and a salary of EUR 90.000 bis 120.000', 90000, 120000],
+    ['a monthly stipend, salary range EUR 90.000 bis 120.000', 90000, 120000],
+    ['monthly pay, annual salary range EUR 90.000 bis 120.000', 90000, 120000],
     ['annual benefits plus a monthly salary of EUR 3.500 bis 4.500', 42000, 54000],
   ]) {
     const report = `## D) Compensation\nThe posting offers ${salary}.\n## E) Other\n`;
