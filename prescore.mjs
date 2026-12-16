@@ -828,25 +828,24 @@ const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)
  *
  * 5 = the title names a software/data occupation.
  * 1 = the title names a non-software occupation.
- * 4 = neither: no evidence either way, and unknown when there is no title.
+ * 4 = no domain penalty when the occupation is targeted or there is no
+ *     evidence either way. Unknown when there is no title.
  *
  * @param {string|null} title
+ * @param {{primary?: string[], archetypes?: string[]}} [targets]
  * @returns {{score: number, evidence: string, unknown: boolean}}
  */
-export function scoreDomain(title) {
+export function scoreDomain(title, targets) {
   if (!title) {
     return { score: UNKNOWN_SCORE, evidence: 'no title to classify', unknown: true };
   }
-  const findTerm = (padded) => {
-    for (const term of NON_SOFTWARE_TITLE_TERMS) {
-      const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-      if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-      if (forms.some((f) => padded.includes(f))) return term;
-    }
-    return null;
+  const hasTerm = (padded, term) => {
+    const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+    if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+    return forms.some((form) => padded.includes(form));
   };
   const { text } = normalizeRoleTitle(title);
-  const nonSoftwareTerm = findTerm(text);
+  const nonSoftwareTerm = NON_SOFTWARE_TITLE_TERMS.find((term) => hasTerm(text, term));
   if (TECH_ROLE_RE.test(title)) {
     // A denylisted occupation enumerated alongside the generic "engineer(s)",
     // in either order and with qualifiers, is a trade posting, not a software
@@ -923,11 +922,7 @@ export function scoreDomain(title) {
     const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(occupationCore(item));
     const tradeItem = (item) => {
       const padded = ` ${foldForCompare(item)} `;
-      return NON_SOFTWARE_TITLE_TERMS.some((term) => {
-        const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-        if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-        return forms.some((f) => padded.includes(f));
-      });
+      return NON_SOFTWARE_TITLE_TERMS.some((term) => hasTerm(padded, term));
     };
     const tradeAlongside = items.some((item) => engineerItem(item) && !tradeItem(item))
       && items.some((item) => tradeItem(item) && !engineerItem(item));
@@ -935,7 +930,16 @@ export function scoreDomain(title) {
       return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
     }
   }
-  if (nonSoftwareTerm !== null) {
+  if (nonSoftwareTerm) {
+    const roles = [...(targets?.primary ?? []), ...(targets?.archetypes ?? [])];
+    const targetsOccupation = roles.some((role) => hasTerm(normalizeRoleTitle(role).text, nonSoftwareTerm));
+    if (targetsOccupation) {
+      return {
+        score: UNKNOWN_SCORE,
+        evidence: `title names "${nonSoftwareTerm}", which config/profile.yml targets`,
+        unknown: false,
+      };
+    }
     return {
       score: 1,
       evidence: `title names a non-software occupation ("${nonSoftwareTerm}")`,
@@ -2206,21 +2210,19 @@ export function prescore({
     notes.push(`the posting title could not be detected (${err?.message ?? err}), so title and domain scored as unknown`);
   }
 
-  let hasTargets = false;
+  let targets;
   const signals = {
-    // profileTargets() is read INSIDE the guard, not hoisted above it: a profile
-    // whose shape surprises us must degrade this one signal to unknown, not take
-    // the whole run down.
+    // Read the profile inside the title guard. The domain signal below can
+    // still classify the title if the profile could not be read.
     title: {
       ...safeSignal('title', () => {
-        const targets = profileTargets(profile);
-        hasTargets = targets.primary.length + targets.archetypes.length > 0;
+        targets = profileTargets(profile);
         return scoreTitle(confidentTitle ? detected : null, targets);
       }, notes),
       weight: WEIGHTS.title,
     },
     requirements: { ...safeSignal('requirements', () => scoreRequirements(jdText, cvText), notes), weight: WEIGHTS.requirements },
-    domain: { ...safeSignal('domain', () => scoreDomain(confidentTitle ? detected : null), notes), weight: WEIGHTS.domain },
+    domain: { ...safeSignal('domain', () => scoreDomain(confidentTitle ? detected : null, targets), notes), weight: WEIGHTS.domain },
     comp: {
       ...safeSignal('comp', () => scoreComp(extractJdComp(jdText), profileFloor(profile)), notes),
       weight: WEIGHTS.comp,
@@ -2272,7 +2274,9 @@ export function prescore({
   if (!profile) missingInputs.push('config/profile.yml');
   // Targeting can live in modes/_profile.md instead. This gate has no parser
   // for that prose, so an empty YAML target list cannot authorize a skip.
-  else if (!hasTargets) missingInputs.push('target_roles in config/profile.yml');
+  else if (!targets || targets.primary.length + targets.archetypes.length === 0) {
+    missingInputs.push('target_roles in config/profile.yml');
+  }
   if (!String(cvText ?? '').trim()) missingInputs.push('cv.md');
 
   let verdict;

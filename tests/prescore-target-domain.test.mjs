@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { prescore, scoreDomain, UNKNOWN_SCORE } from '../prescore.mjs';
+
+test('a configured non-software primary role proceeds without a domain penalty', () => {
+  const score = (title) => prescore({
+    jdText: `${title}\nAcme Corp\n\nRequirements:\n- Kubernetes\n- Terraform\n- Go\n- Rust\n- Python\n\nSalary: $88,000 - $95,000 per year`,
+    cvText: 'Senior accountant. IFRS consolidation, SAP FI, audit for 6 years. Python.',
+    profile: {
+      pipeline: { prescore: { enabled: true } },
+      compensation: { minimum: 100000, currency: 'USD' },
+      target_roles: { primary: [title] },
+    },
+  });
+  const accountant = score('Senior Accountant');
+  const analyst = score('Senior Data Analyst');
+  assert.equal(accountant.signals.title.score, 5);
+  assert.equal(accountant.signals.domain.score, UNKNOWN_SCORE);
+  assert.match(accountant.signals.domain.evidence, /accountant/);
+  assert.equal(accountant.score, analyst.score);
+  assert.equal(accountant.verdict, 'proceed');
+  assert.equal(analyst.verdict, 'proceed');
+  assert.notEqual(accountant.dominantNegative?.signal, 'domain');
+});
+
+test('the domain signal recognizes plural and hyphenated configured archetypes', () => {
+  const result = prescore({
+    title: 'Truck Driver',
+    jdText: 'Truck Driver\nAcme Corp',
+    cvText: 'Commercial truck driver.',
+    profile: { target_roles: { archetypes: [{ name: 'Regional Truck-Drivers' }] } },
+  });
+  assert.equal(result.signals.domain.score, UNKNOWN_SCORE);
+  assert.match(result.signals.domain.evidence, /truck driver/);
+});
+
+test('unrelated occupations still reduce the domain score', () => {
+  assert.equal(scoreDomain('Cashier', { primary: ['Software Engineer', 'Senior Accountant'] }).score, 1);
+});
