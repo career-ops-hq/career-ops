@@ -594,9 +594,8 @@ rejection **unwrapped**. In a real scan (no `ctx.maxPages`) the recall-first
 "swallow and keep the pages so far" behavior is still fine — `vdab.mjs` shows
 both branches.
 
-Keep the "raise `max_pages`" warning tied to the
-`entry.max_pages` / `DEFAULT_MAX_PAGES` stop — never to a `ctx.maxPages` cap
-or a probe-budget cut-off.
+`paginate()` treats a `ctx.maxPages` stop as a silent probe bound, never as
+a partial read; a probe-budget cut-off is not one either.
 
 ### Pacing and retry (paginating providers)
 
@@ -647,9 +646,8 @@ per-posting detail fetches:
 error carries `.attempts` (the real request count). Decide per provider: keep
 the pages already collected and `warn` (`workday.mjs`), or fail loud rather
 than hand back a silent partial board (`a16z-speedrun-talent.mjs`). Either
-way, the "raise `max_pages`" warning must **not** fire when pagination
-stopped on a fetch error — that message means the ceiling truncated a
-healthy board, not that the board broke.
+way, a fetch-error stop is reported as `fetch-error` (`paginate()` with
+`onError: 'partial'` does this), never as a ceiling.
 
 The same distinction carries to any incomplete marker a provider puts on the
 returned array: track *why* the walk stopped — ceiling, fetch error,
@@ -786,16 +784,16 @@ went through them. Must cover:
   `scan.mjs`). Pick a second URL that URL dedup alone would treat as new;
   a variation it already normalizes away proves nothing about the identity
   (`tests/providers/join.test.mjs`).
-- Pagination (if any): the provider's own `DEFAULT_MAX_PAGES` stops it even
-  when the source reports more pages; `ctx.maxPages` stops it earlier. For a
+- Pagination (if any): a fake board bigger than any plausible cap (thousands
+  of postings over many pages) is read whole and unmarked; `ctx.maxPages`
+  stops it silently; an entry `max_pages` gives a reported `entry-limit`. For a
   provider that fans out over several query/category passes behind one shared
   `seen` set: a pass whose first page fully overlaps an earlier pass still
   walks its deeper pages and returns their unique postings — a
   "nothing new, stop" shortcut would drop them.
 - Pagination + transient failure (if any): a 429 / 5xx on page 2 that retry
   can't clear either keeps pages 1..N and warns, or fails loud — whichever
-  your provider chose — and the "raise `max_pages`" warning does *not* fire
-  on that fetch-error stop.
+  your provider chose — and that stop is reported as `fetch-error`.
 - `fetchDetails` + a failed detail fetch (if any): a detail fetch that
   exhausts retry is caught, the listing row comes back intact, and the sweep
   finishes — enrichment failure is never fatal to the target
@@ -938,8 +936,8 @@ provider whose tuning needs differ from the shared default
       `listingIdentity` (provider id, resolved board namespace, payload
       posting id, all strings, never trimmed or case-folded), and omits it when any part is
       missing or unusable — never parsed out of a URL, never a requisition id.
-- [ ] Pagination has its own `DEFAULT_MAX_PAGES` — the page count is never
-      decided by the source alone (`pageCount` / `total`).
+- [ ] Pagination goes through `paginate()` (`providers/_paginate.mjs`): no
+      page or job count of its own, and no end on a source `total`.
 - [ ] Pagination honors `ctx.maxPages` when present, skips `fetchDetails`
       enrichment while it is set, and a per-page `catch` propagates a
       `ctx.fetch*` rejection **unwrapped** during a probe (so
@@ -947,7 +945,7 @@ provider whose tuning needs differ from the shared default
 - [ ] Paginating: an inter-page delay via the shared `sleep` (pages past the
       first only); page fetches wrapped in `fetchJsonWithRetry` /
       `fetchTextWithRetry`; a stated exhaustion policy (keep-partial + warn,
-      or fail loud) that doesn't misfire the "raise `max_pages`" warning.
+      or fail loud) reported as `fetch-error`, never as a ceiling.
 - [ ] A `fetchDetails` detail-fetch loop is paced and retry-wrapped the
       same way, even when the provider does not paginate.
 - [ ] No `enrichDate` unless `scan-ats-full.mjs` reaches the provider

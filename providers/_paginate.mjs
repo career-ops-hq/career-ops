@@ -23,7 +23,7 @@
 //
 // A board's reported total is NOT an end: backends clamp it (Workday's facet
 // split, #3310) and overstate it, so it only sizes parallel prefetch
-// (providers/ADDING_A_PROVIDER.md, "Absolute page ceiling"). Only the walk's
+// (providers/ADDING_A_PROVIDER.md, "Paginate with providers/_paginate.mjs"). Only the walk's
 // own natural end is proof.
 //
 // Anything else that stops a walk is a partial read and is reported as one
