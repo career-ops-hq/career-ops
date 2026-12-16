@@ -1187,3 +1187,12 @@ test('a comparative in the source direction is not a metric problem (#6792)', ()
 test('a source verb outside the verb groups is not read as a direction (#6792)', () => {
   assert.deepEqual(attributionProblems(...variantOf('Improved latency by 30%', 'Achieved 30% lower latency')), []);
 });
+
+// A bullet cv.md keeps inside an HTML comment is retired, not evidence (#6792).
+test('a bullet inside a cv.md HTML comment is no source for a variant bullet (#6792)', () => {
+  const acme = (b) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- ${b}\n`;
+  const cv = (beta) => `${acme('Built onboarding tools for staff')}\n### Beta Ltd -- Remote\n\n**Engineer**\n2015-2019\n\n${beta}\n`;
+  const variant = acme('Built onboarding tooling for staff');
+  assert.deepEqual(attributionProblems(variant, cv('<!--\n- Built onboarding tooling for staff\n-->')), []);
+  assert.deepEqual(attributionProblems(variant, cv('- Built onboarding tooling for staff')).map((x) => x.type), ['attribution']);
+});

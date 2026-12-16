@@ -5213,7 +5213,7 @@ export function withheldClaimAdvice({ kind, id }) {
 }
 
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
-function maskMarkdownComments(text) {
+export function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
   // Scan in source order: an open comment owns its contents, as do fenced
   // blocks and matched inline code spans. An unmatched backtick owns nothing.
