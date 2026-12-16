@@ -66,7 +66,7 @@ import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 // Cyclic with lib/cv-variants.mjs (which imports this module); safe, both use the other's exports only when called.
-import { resolveVariant, variantForArchetype, attributionProblems } from './lib/cv-variants.mjs';
+import { resolveVariant, variantForArchetype, attributionProblems, readVisible } from './lib/cv-variants.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES, inlineTitleDates,
@@ -108,7 +108,12 @@ function stripMarkdownLinks(text) {
 // A later role under one heading starts at a bold title line whose next non-blank
 // line is dates (the rule verify-cv-facts' sourceExperience reads), or at a
 // "**Title** (dates)" line, so "**Highlights**" over bullets never starts one.
-const isDates = (s) => dateEndpoints(toPlainText(s).replace(/^[（(]\s*|\s*[)）]$/g, '')) !== null;
+// dateEndpoints reads English, French and Chinese. A range in another language
+// ("Enero 2018 - Actualidad") is dates when both ends are, as normalizeDates
+// spells them: a year with at most a month before it, or "present". "2021 -
+// Built the pipeline" is not.
+const DATE_RANGE = /^[（(]?\s*(?:\p{L}[\p{L}\d]*\.? |\d{1,2}[/.])?(?:19|20)\d{2}-(?:(?:\p{L}[\p{L}\d]*\.? |\d{1,2}[/.])?(?:19|20)\d{2}|present|настоящее время)\s*[)）]?$/u;
+const isDates = (s) => dateEndpoints(toPlainText(s)) !== null || DATE_RANGE.test(normalizeDates(toPlainText(s)));
 function isLaterRoleTitle(lines, at) {
   const inline = inlineTitleDates(lines[at]);
   if (inline) return isDates(inline.dates);
@@ -916,14 +921,16 @@ if (isMainModule(import.meta.url)) {
       }
     }
 
-    const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
+    // A variant run compares with the visible cv.md: a commented-out job is retired.
+    const cvText = variantName ? readVisible(CV_PATH) : readFileSync(CV_PATH, 'utf-8');
+    const cvEntries = parseCvExperience(cvText);
     let tailoredEntries;
     let attribution = [];
     try {
       if (variantName) {
         const variantText = readFileSync(resolveVariant(variantName), 'utf-8');
         tailoredEntries = parseCvExperience(variantText);
-        attribution = attributionProblems(variantText, readFileSync(CV_PATH, 'utf-8'));
+        attribution = attributionProblems(variantText, cvText);
       } else {
         tailoredEntries = parseTailoredExperience(payload);
       }
@@ -961,7 +968,7 @@ if (isMainModule(import.meta.url)) {
           console.log(`    tailored CV titles:  ${a.tailoredTitles.map(t => `"${t}"`).join(', ')}`);
         }
       }
-      for (const a of attribution) console.log(a.type === 'unverified' ? `\n⚠️  Unverified, review before tailoring: ${a.detail}` : `\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : 'Moved to another employer'}: ${a.detail}`);
+      for (const a of attribution) console.log(a.type === 'unverified' ? `\n⚠️  Unverified, review before tailoring: ${a.detail}` : `\n❌ ${a.type === 'metric' ? 'Metric paired with another outcome' : a.type === 'negation' ? 'Negation dropped' : 'Moved to another employer'}: ${a.detail}`);
       if (variantName) for (const e of result.unmatchedTailored) console.log(`\n❌ Not in cv.md: ${e.company} (${e.dates})`);
       else if (result.unmatchedTailored.length > 0) {
         console.log(`\n  (${result.unmatchedTailored.length} tailored entr${result.unmatchedTailored.length === 1 ? 'y has' : 'ies have'} no matching {company, dates} in cv.md — not checked)`);
