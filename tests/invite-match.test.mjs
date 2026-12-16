@@ -680,6 +680,27 @@ eq('rejection language wins when both invite and rejection phrasing appear (refe
   eq('applying to: does not take a company from a separate sentence', extractCompany('Thank you for applying to our role. We work at Stripe.'), null);
 }
 
+{
+  const start = performance.now();
+  const company = extractCompany(`applying to ${' '.repeat(2000)}x`);
+  const elapsed = performance.now() - start;
+  eq('applying to: no company without at', company, null);
+  eq('applying to: long whitespace without at fails within one second', elapsed < 1_000, true);
+}
+
+{
+  const company = 'Smith, Jones & Co';
+  const row = { num: 1, company, status: 'Applied' };
+  for (const phrase of ['your interest in', 'applying to the Backend Engineer position at']) {
+    const text = `Thank you for ${phrase} ${company}. Unfortunately, we have decided not to move forward.`;
+    const full = analyzeInvite(text, [row], { clarificationDraft: false });
+    eq(`${phrase}: preserves the comma in the company name`, full.signals.company, company);
+    eq(`${phrase}: selects the full company name`, selectApplyTarget(full, null).target?.appNumber, 1);
+    const partial = analyzeInvite(text, [{ ...row, company: 'Smith' }], { clarificationDraft: false });
+    eq(`${phrase}: refuses auto-apply to a sole first-segment match`, selectApplyTarget(partial, null).code, 2);
+  }
+}
+
 // classifyEmail phraseStrength & demoted phrases
 eq('a strong rejection phrase reports phraseStrength "strong"', classifyEmail('We are sorry to inform you that we have decided not to move forward with your application.').phraseStrength, 'strong');
 eq('an interview-specific invite reports strong phraseStrength', classifyEmail('We would like to invite you to schedule your phone screen.').phraseStrength, 'strong');

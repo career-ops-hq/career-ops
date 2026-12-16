@@ -381,8 +381,8 @@ const COMPANY_LINE_PATTERNS = [
   /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
   /(?:phone screen|screening|interview)\s*[-–—:]\s*([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\s+opportunity)?(?:[.,\n]|$)/iu,
   /schedule your (?:phone screen|interview)\s*(?:[-–—:]\s*)?([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)\s*opportunity/iu,
-  /\bapplying[ \t]+to[ \t]+[^\r\n.!?]+?[ \t]+at[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[,!?;:\r\n]|$)/iu,
-  /\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[,!?;:\r\n]|$)/iu,
+  /\bapplying[ \t]+to[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[!?;:\r\n]|$)/iu,
+  /\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[!?;:\r\n]|$)/iu,
   /\bthe[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)[ \t]+(?:recruiting|talent)[ \t]+team\b/iu,
 ];
 
