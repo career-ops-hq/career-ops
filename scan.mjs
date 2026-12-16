@@ -33,6 +33,7 @@
  *   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
+ *   node scan.mjs --full-read                  # read every board in full (no incremental stop)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --help                       # print this usage block and exit
  */
@@ -140,6 +141,7 @@ import { locationNameVariants, localizedTitleSignalsRemote } from './providers/_
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
+import { boardRotationKey, isFullReadDay, knownPostingPredicate, observedKeyFn, resolveFullReadEveryDays } from './lib/incremental-read.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
@@ -4291,13 +4293,17 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   records, from any status.
  * - `historyDates` (with `ageCutoff`): earliestHistoryDates' map, from any
  *   status, for the posting-age filter (#8748).
+ * - `observedKeys` (with `observedKeyOf`): the stable posting key of every row,
+ *   any status, for incremental board reads (lib/incremental-read.mjs). Only
+ *   URLs `observedKeyOf` keys (incremental providers' postings) are kept.
  *
  * @param {(fn: (line: string) => void) => void} eachLine - Line source:
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
- * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
+ * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null, observedKeyOf?: ((url: string) => string|null)|null}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, observedKeyOf = null } = {}) {
   const historyRows = [];
+  const observedKeys = new Set();
   const postingAttributes = new Map();
   const fingerprintHistory = [];
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
@@ -4305,6 +4311,10 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
   eachLine((line) => {
     if (!line.trim()) return;
     if (ages) ages.add(line);
+    if (observedKeyOf) {
+      const key = observedKeyOf(scanHistoryCell(line, 'url').trim());
+      if (key) observedKeys.add(key);
+    }
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
@@ -4319,7 +4329,7 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
+  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map(), observedKeys };
 }
 
 /**
@@ -4349,15 +4359,16 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   applicationsPath = APPLICATIONS_PATH,
   includeLocation = false,
   ageCutoff = null,
+  observedKeyOf = null,
 } = {}) {
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, historyDates, observedKeys } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, ageCutoff, observedKeyOf, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
@@ -4383,7 +4394,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     resolveLocalRef: localJdPostingUrl,
     postingAttributes,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates };
+  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates, observedKeys };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -5354,7 +5365,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h', '--full-read',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5415,6 +5426,7 @@ const USAGE = `Usage:
   node scan.mjs --since 7                    # postings from the last 7 days
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
+  node scan.mjs --full-read                  # read every board in full (no incremental stop)
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
@@ -6015,10 +6027,20 @@ async function main() {
   const dedupIncludeLanguage = resolveDedupIncludeLanguage(config);
   const preferredLanguages = resolvePreferredLanguages(config);
   const preferredLanguageRank = preferredLanguages.length ? preferredLanguageRanker(preferredLanguages) : null;
+  // Incremental reads (lib/incremental-read.mjs): the stable key of every
+  // posting scan-history has seen on an incremental provider's boards, read in
+  // the same pass as the dedup sets. Each board still gets a full read once
+  // every scan_history.full_read_every_days days; --full-read forces one now.
+  const incrementalKeyOf = observedKeyFn(providers);
+  const fullReadEveryDays = args.includes('--full-read') ? 1 : resolveFullReadEveryDays(config);
   const dedupSnapshot = loadDedupSnapshot(historyPolicy, canonicalizeCompany, {
     includeLocation: dedupIncludeLocation,
     ageCutoff: postingAgeFilter.cutoff,
+    observedKeyOf: fullReadEveryDays > 1 ? incrementalKeyOf : null,
   });
+  const isKnownPosting = fullReadEveryDays > 1 && incrementalKeyOf
+    ? knownPostingPredicate(dedupSnapshot.observedKeys ?? new Set(), incrementalKeyOf)
+    : null;
   // #8748: the earliest date scan-history knows for a URL, for the age filter.
   const historyDates = dedupSnapshot.historyDates ?? new Map();
   const seenUrls = dedupSnapshot.seen;
@@ -6103,6 +6125,10 @@ async function main() {
   // company: see lib/board-truncation.mjs. Logged `partial`, never `reachable`.
   /** @type {Map<string, import('./lib/board-truncation.mjs').BoardTruncation>} */
   const partialTargets = new Map();
+  // Boards an incremental provider read only down to known postings, and the
+  // ones on their full-read day.
+  let incrementalBoards = 0;
+  let fullReadBoards = 0;
   const queryScopedTargets = new Map();
 
   // Arm the failure-path row (#2643) now that the sweep is about to start and
@@ -6219,6 +6245,11 @@ async function main() {
       // leaves the title out, since then no title is dropped.
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
       idCache: idCaches.forProvider(provider.id),
+      // Incremental read: stop at the first page of postings scan-history
+      // already has, except on this board's full-read day (rotation by date).
+      ...(isKnownPosting && provider.incremental === true
+        ? { isKnownPosting, fullRead: isFullReadDay(boardRotationKey(company, provider.id), date, fullReadEveryDays) }
+        : {}),
     };
     applyEntryResponseCap(ctx, company);
     applyEntryTimeout(ctx, company);
@@ -6284,6 +6315,8 @@ async function main() {
       st.source += sourceDroppedTotal;
       for (const [reason, n] of Object.entries(sourceDropped)) st.sourceDetail[reason] = (st.sourceDetail[reason] || 0) + n;
       const truncation = boardTruncation(jobs);
+      if (/** @type {any} */ (jobs).incrementalRead) incrementalBoards++;
+      else if (ctx.fullRead === true) fullReadBoards++;
       if (jobs.queryScope) {
         queryScopedTargets.set(company, { company: company.name, provider: provider.id, ...jobs.queryScope });
       }
@@ -7343,6 +7376,9 @@ async function main() {
       const reasons = repeated.map((c) => partialTargets.get(c)?.reason);
       for (const line of partialRepeatHints(reasons)) console.log(`   ${line}`);
     }
+  }
+  if (incrementalBoards > 0 || fullReadBoards > 0) {
+    console.log(`\nℹ️  Incremental reads: ${incrementalBoards} board(s) read down to postings already in scan-history; ${fullReadBoards} read in full on their rotation day (every ${fullReadEveryDays} days; --full-read reads all).`);
   }
   const queryScoped = targets.flatMap(target => queryScopedTargets.has(target) ? [queryScopedTargets.get(target)] : []);
   if (queryScoped.length > 0) {
