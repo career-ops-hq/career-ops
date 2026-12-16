@@ -26,29 +26,29 @@ const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS
 // each to providers/_paginate.mjs, with a fake board bigger than its old cap).
 const NOT_YET_MIGRATED = new Set([
   '4dayweek.mjs', 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs', 'adp-workforcenow.mjs',
-  'aldi-nord.mjs', 'alibaba.mjs', 'amazon.mjs', 'apple.mjs', 'applicantpro.mjs',
-  'applicantstack.mjs', 'arbeitnow.mjs', 'arbeitsagentur.mjs', 'avature.mjs', 'beesite.mjs',
-  'bite.mjs', 'bizneo.mjs', 'builtin.mjs', 'bulldogjob.mjs', 'bwi.mjs', 'candidateportal.mjs',
+  'aldi-nord.mjs', 'alibaba.mjs', 'amazon.mjs', 'apple.mjs',
+  'applicantstack.mjs', 'arbeitnow.mjs', 'avature.mjs', 'beesite.mjs',
+  'bite.mjs', 'bizneo.mjs', 'builtin.mjs', 'bulldogjob.mjs', 'candidateportal.mjs',
   'careerplug.mjs', 'careerviet.mjs', 'clearcompany.mjs', 'computrabajo.mjs', 'concludis.mjs',
   'consider.mjs', 'csod.mjs', 'darwinbox.mjs', 'dassault.mjs', 'deutschebahn.mjs', 'dover.mjs',
-  'eightfold.mjs', 'empfehlungsbund.mjs', 'epam.mjs', 'eploy.mjs', 'feishu-jobs.mjs',
+  'eightfold.mjs', 'empfehlungsbund.mjs', 'epam.mjs', 'feishu-jobs.mjs',
   'flowxtra.mjs', 'getonbrd.mjs', 'getro.mjs', 'glints.mjs', 'goldman.mjs', 'google.mjs',
-  'greenhouse.mjs', 'gupy.mjs', 'harri.mjs', 'hecklerkoch.mjs', 'higherme.mjs', 'himalayas.mjs',
-  'hirehive.mjs', 'hrlab.mjs', 'ibm.mjs', 'icims.mjs', 'inrecruiting.mjs', 'instahyre.mjs',
+  'gupy.mjs', 'harri.mjs', 'hecklerkoch.mjs', 'higherme.mjs', 'himalayas.mjs',
+  'hirehive.mjs', 'ibm.mjs', 'icims.mjs', 'inrecruiting.mjs', 'instahyre.mjs',
   'internshala.mjs', 'itviec.mjs', 'jazzhr.mjs', 'jibeapply.mjs', 'jobbankca.mjs', 'jobicy.mjs',
   'jobindex.mjs', 'jobscz.mjs', 'jobstreet.mjs', 'join.mjs', 'justjoin.mjs', 'kalibrr.mjs',
-  'kariyer.mjs', 'landingjobs.mjs', 'level.mjs', 'lever.mjs', 'magneto.mjs', 'manatal.mjs',
+  'kariyer.mjs', 'landingjobs.mjs', 'lever.mjs', 'magneto.mjs', 'manatal.mjs',
   'meituan.mjs', 'mokahr.mjs', 'mycareersfuture.mjs', 'neogov.mjs', 'netempregos.mjs',
   'nofluffjobs.mjs', 'occ.mjs', 'odoo.mjs', 'onlyfy.mjs', 'oraclecloud.mjs', 'pageup.mjs',
-  'peoplesoft.mjs', 'personio.mjs', 'phenom.mjs', 'platsbanken.mjs', 'polymer.mjs', 'pracecz.mjs',
+  'peoplesoft.mjs', 'phenom.mjs', 'platsbanken.mjs', 'polymer.mjs', 'pracecz.mjs',
   'prospective.mjs', 'radancy.mjs', 'recman.mjs', 'remotli.mjs', 'rexx.mjs', 'rheinmetall.mjs',
-  'ripplehire.mjs', 'rippling.mjs', 'schoolspring.mjs', 'senjob.mjs', 'sitemap.mjs',
+  'ripplehire.mjs', 'rippling.mjs', 'schoolspring.mjs', 'senjob.mjs',
   'smartrecruiters.mjs', 'softgarden.mjs', 'solidjobs.mjs', 'successfactors-classic.mjs',
   'talentlink.mjs', 'talents-connect.mjs', 'taleo.mjs', 'taleobe.mjs', 'teamtailor.mjs',
   'techinasia.mjs', 'telegram-channel.mjs', 'tencent.mjs', 'tes.mjs', 'thehub.mjs', 'tiktok.mjs',
   'tkms.mjs', 'traffit.mjs', 'trakstar.mjs', 'ultipro.mjs', 'umantis.mjs', 'vdab.mjs',
   'velorahr.mjs', 'wellfound.mjs', 'workday.mjs', 'workstream.mjs', 'wp-job-manager.mjs',
-  'yobber.mjs', 'yourator.mjs', 'zoho-recruit.mjs',
+  'yobber.mjs', 'yourator.mjs',
 ]);
 
 const dir = join(ROOT, 'providers');
@@ -56,7 +56,9 @@ const offenders = [];
 const stale = [];
 for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {
   const code = readFileSync(join(dir, file), 'utf8').split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l));
-  const hit = code.find((l) => CAP_RE.test(l));
+  // ctx.maxPages is the health-probe hint (verify-portals asks for one page),
+  // not a cap; the helper reads it, and a provider may check it to skip extras.
+  const hit = code.find((l) => CAP_RE.test(l.replace(/\bctx\??\.maxPages\b/g, '')));
   if (hit && !NOT_YET_MIGRATED.has(file)) offenders.push(`${file}: ${hit.trim()}`);
   if (!hit && NOT_YET_MIGRATED.has(file)) stale.push(file);
 }
