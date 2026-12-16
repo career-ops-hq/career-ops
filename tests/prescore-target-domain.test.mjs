@@ -64,3 +64,11 @@ test('a configured occupation noun matches singular and plural posting titles', 
   }
   assert.equal(scoreDomain('Truck Drivers', { primary: ['Delivery Drivers'] }).score, 1);
 });
+
+test('a configured occupation matches across a leading seniority qualifier', () => {
+  for (const title of ['Nursing Associate', 'Nursing Associates']) {
+    assert.equal(scoreDomain(title, { primary: ['Senior Nursing Associates'] }).score, UNKNOWN_SCORE);
+    assert.equal(scoreDomain(title, { primary: ['Senior Nursing Associates Trainer'] }).score, 1);
+  }
+  assert.equal(scoreDomain('Cashiers', { primary: ['Senior Night Cashiers'] }).score, 1);
+});

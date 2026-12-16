@@ -84,7 +84,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
 import { parseAmount, compensationCurrency, compensationPeriod } from './providers/_salary-text.mjs';
-import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
+import { ROLE_STOPWORDS, BASELINE_TOKENS, SENIORITY_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -834,6 +834,13 @@ function normalizeDomainOccupationPhrases(title) {
   return { text, tokens: roleTitleContentTokens(text) };
 }
 
+function domainOccupationWithoutSeniority({ text }) {
+  const words = text.trim().split(' ');
+  const start = words.findIndex((word) => !SENIORITY_TOKENS.has(word));
+  // Keep the reverse-containment guard for a generic one-word occupation.
+  return start !== -1 && words.length - start >= 2 ? words.slice(start).join(' ') : '';
+}
+
 /**
  * Occupation nouns that make a posting a software/data role whatever else the
  * title says. When one of these appears the denylist is not consulted at all:
@@ -953,8 +960,13 @@ export function scoreDomain(title, targets) {
   if (nonSoftwareTerm) {
     const roles = [...(targets?.primary ?? []), ...(targets?.archetypes ?? [])];
     const posting = normalizeDomainOccupationPhrases(normalizedTitle);
-    const matchingRole = roles.find((role) => typeof role === 'string'
-      && titlesOverlapAsPhrase(posting, normalizeDomainOccupationPhrases(normalizeRoleTitle(role))));
+    const postingOccupation = domainOccupationWithoutSeniority(posting);
+    const matchingRole = roles.find((role) => {
+      if (typeof role !== 'string') return false;
+      const target = normalizeDomainOccupationPhrases(normalizeRoleTitle(role));
+      return titlesOverlapAsPhrase(posting, target)
+        || (postingOccupation && postingOccupation === domainOccupationWithoutSeniority(target));
+    });
     if (matchingRole) {
       return {
         score: UNKNOWN_SCORE,
