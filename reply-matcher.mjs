@@ -45,9 +45,9 @@ const SHORT_NAME_MAX = 3;
 const CJK_NAME_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const JOINED_NAME_RE = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const HANGUL_NAME_RE = /\p{Script=Hangul}/u;
-// Common particles attach directly to company names in Korean running text.
-// The right boundary must still hold after the entire particle.
-const KOREAN_COMPANY_PARTICLE = '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지)?';
+// Common particles and polite copular endings attach directly to Korean names.
+// The right boundary must still hold after the entire suffix.
+const KOREAN_COMPANY_SUFFIX = '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지|입니다|이에요|예요)?';
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
 // as part of a word rather than as a boundary. Without it, "data" matches inside
@@ -81,7 +81,7 @@ export function checkCompanyMatch(text, company) {
     // Whitespace can vary where the company name already has a separator.
     // Leaving the email intact keeps both outer boundaries meaningful.
     if (company.length > MAX_BOUNDARY_NEEDLE) return false;
-    const suffixPattern = HANGUL_NAME_RE.test(company) ? KOREAN_COMPANY_PARTICLE : '';
+    const suffixPattern = HANGUL_NAME_RE.test(company) ? KOREAN_COMPANY_SUFFIX : '';
     if (matchesOnWordBoundary(text, company, !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
     // Full lowercasing also covers mappings such as İ to i + combining dot.

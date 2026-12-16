@@ -130,14 +130,29 @@ try {
     checkCompanyMatch('네이버랩스의자 채용팀입니다', '네이버랩스'), false);
   check('an attached particle does not remove the left boundary',
     checkCompanyMatch('앞네이버랩스의 채용팀입니다', '네이버랩스'), false);
-  const koreanReply = matchCandidates([{
-    from: 'recruiting@other.example',
-    subject: 'Interview invitation',
-    body_snippet: '네이버랩스의 채용팀입니다',
-  }], [{ num: 6, company: '네이버랩스', role: 'Backend Engineer' }], [])[0];
-  check('a Korean company mention with a particle identifies the tracked application',
-    koreanReply?.application_num, 6);
-  check('the matched Korean reply has high confidence', koreanReply?.confidence, 'high');
+  check('a Korean name matches with a formal copular ending',
+    checkCompanyMatch('안녕하세요, 네이버랩스입니다.', '네이버랩스'), true);
+  check('a consonant-ending Korean name matches with a polite copular ending',
+    checkCompanyMatch('안녕하세요, 네이버랩스이에요.', '네이버랩스'), true);
+  check('a vowel-ending Korean name matches with a contracted polite copular ending',
+    checkCompanyMatch('안녕하세요, 카카오예요.', '카카오'), true);
+  check('a copular ending does not remove the right boundary',
+    checkCompanyMatch('네이버랩스입니다팀', '네이버랩스'), false);
+  check('a copular ending does not remove the left boundary',
+    checkCompanyMatch('앞네이버랩스입니다.', '네이버랩스'), false);
+  for (const [label, body] of [
+    ['particle', '네이버랩스의 채용팀입니다'],
+    ['copular ending', '네이버랩스입니다'],
+  ]) {
+    const koreanReply = matchCandidates([{
+      from: 'recruiting@other.example',
+      subject: 'Interview invitation',
+      body_snippet: body,
+    }], [{ num: 6, company: '네이버랩스', role: 'Backend Engineer' }], [])[0];
+    check(`a Korean company mention with a ${label} identifies the tracked application`,
+      koreanReply?.application_num, 6);
+    check(`the matched Korean reply with a ${label} has high confidence`, koreanReply?.confidence, 'high');
+  }
 
   // ── 2c. Length is counted in CODE POINTS, not UTF-16 units ──
   // `String.length` counts units, so a three-character name built from
