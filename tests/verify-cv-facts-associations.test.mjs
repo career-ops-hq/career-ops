@@ -189,6 +189,13 @@ test('a plain run reads the same wrapped bullet as main does, so it adds no metr
   const context = [...plain.unsupportedFacts, ...plain.advisoryFacts].filter(f => f.kind === 'metric-context');
   assert.deepEqual(context, [], JSON.stringify(plain));
 });
+test('an unchanged bullet cv.md soft-wraps raises no metric-context, with or without --strict-source (#6792)', () => {
+  const source = CV.replace('- Cut onboarding time 30% for new hires.', '- Cut onboarding\n  time 30%.');
+  for (const strict of [false, true]) {
+    const result = check({ bullets: ['Cut onboarding time 30%.'] }, source, {}, strict);
+    assert.equal([...result.unsupportedFacts, ...result.advisoryFacts].some(f => f.kind === 'metric-context'), false, JSON.stringify(result));
+  }
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });
