@@ -60,7 +60,7 @@ export const SAFETY_CEILING_PAGES = 10_000;
  */
 
 /**
- * @typedef {{ reason: string, fetched: number, total?: number }} WalkTruncation
+ * @typedef {{ reason: string, fetched: number, total?: number, detail?: string }} WalkTruncation
  */
 
 /** @param {unknown} v */
@@ -106,9 +106,9 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
   /** @type {Promise<Page<T, C>>[]} prefetched pages, in order, starting at `cursor` */
   const queue = [];
   /** @param {string} reason */
-  const partial = (reason) => ({
+  const partial = (reason, detail) => ({
     items, end: reason, total, pages,
-    truncated: /** @type {WalkTruncation} */ ({ reason, fetched: items.length, ...(total === null ? {} : { total }) }),
+    truncated: /** @type {WalkTruncation} */ ({ reason, fetched: items.length, ...(total === null ? {} : { total }), ...(detail ? { detail } : {}) }),
   });
   for (;;) {
     if (probe !== null && pages >= probe) return { items, end: 'probe', truncated: null, total, pages };
@@ -141,7 +141,10 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
       // A provider names a known refusal (e.g. 'source-window': the API will not
       // serve past offset N) with `error.walkReason`, so it is reported as what it is.
       const reason = typeof (/** @type {any} */ (error))?.walkReason === 'string' ? /** @type {any} */ (error).walkReason : 'fetch-error';
-      return { ...partial(reason), error };
+      // A provider-named reason may say what happened in its own words
+      // (`error.walkDetail`); reportWalks prints it instead of a generic line.
+      const detail = typeof (/** @type {any} */ (error))?.walkDetail === 'string' ? /** @type {any} */ (error).walkDetail : undefined;
+      return { ...partial(reason, detail), error };
     }
     pages++;
     const rows = Array.isArray(page?.items) ? page.items : [];
@@ -209,7 +212,11 @@ export function reportWalks(jobs, provider, name, walks) {
       ? 'a page request failed mid-walk'
       : t.reason === 'source-window'
         ? 'the source refuses to page past its result window; split the entry into narrower queries (facets) to read the rest'
-      : `no proof of the board's end after ${SAFETY_CEILING_PAGES} requests; this is a provider bug, not a cap to raise`;
+      : t.reason === 'safety-ceiling'
+        ? `no proof of the board's end after ${SAFETY_CEILING_PAGES} requests; this is a provider bug, not a cap to raise`
+        // Any other reason is one a provider named itself (error.walkReason):
+        // print its own detail, never the ceiling text.
+        : (t.detail ?? 'the provider stopped this walk before the board\'s end');
   console.error(`⚠️  ${provider}: ${name ?? '(unnamed)'} partly read (${t.reason}, ${counts}): ${why}`);
   return markTruncated(jobs, t.reason, { fetched: jobs.length, ...(t.total === undefined ? {} : { total: t.total }) });
 }

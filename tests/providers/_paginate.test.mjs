@@ -146,6 +146,21 @@ try {
     if (w.items.length === 10 && w.end === 'since-bound' && w.truncated === null) pass('paginate: a provider-proved early end (since-bound) ends the walk unreported');
     else fail(`paginate early end: ${w.items.length}, end=${w.end}`);
   }
+  // 11. A provider-named reason prints its own detail, never the safety-ceiling text.
+  {
+    const lines = [];
+    const prev = console.error; console.error = (m) => lines.push(String(m));
+    const w = await paginate({}, {}, { start: 0, onError: 'partial', idOf, fetchPage: async (o) => {
+      if (o === 3) throw Object.assign(new Error('shell'), { walkReason: 'unrecognised-page', walkDetail: 'page 4 came back as an empty results shell' });
+      return { items: [{ id: `u${o}` }], next: o + 1 };
+    } });
+    const jobs = reportWalks(w.items.slice(), 'fake', 'Named', [w.truncated]);
+    console.error = prev;
+    const line = lines.join('\n');
+    if (jobs.truncated?.reason === 'unrecognised-page' && line.includes('empty results shell') && !line.includes('provider bug'))
+      pass('reportWalks: a provider-named reason prints its own detail, not the ceiling text');
+    else fail(`reportWalks named reason: ${JSON.stringify(jobs.truncated)} / ${line}`);
+  }
 } finally {
   console.error = origErr;
 }
