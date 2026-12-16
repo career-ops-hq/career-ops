@@ -249,6 +249,22 @@ console.log('4. CLI: no auto-match and no override writes nothing, exits 0');
   check('contacts.tsv NOT created', !existsSync(contactsFile));
 }
 
+console.log('CLI: a spaced name shared by two employers stays ambiguous with --yes');
+{
+  const { dir, trackerFile, contactsFile } = setupWorkspaceTwoRows();
+  writeFileSync(trackerFile, readFileSync(trackerFile, 'utf8')
+    .replace('Acme Inc', 'NorthStar').replace('Globex', 'Star'));
+  const emailFile = writeEmail(dir, {
+    subject: 'Interview invitation',
+    from: 'Alex Morgan <alex@provider.example>',
+    body: 'This is the North Star team.',
+  });
+  const res = run(trackerFile, contactsFile, ['--file', emailFile, '--yes']);
+  check('ambiguous employer leaves a manual match choice', res.status === 0
+    && res.stdout.includes('Could not match this reply to a single tracker row'), res.stdout || res.stderr);
+  check('ambiguous employer writes no contact', !existsSync(contactsFile));
+}
+
 // ---------------------------------------------------------------------------
 console.log('5. CLI: --company/--tracker override bypasses auto-match');
 {

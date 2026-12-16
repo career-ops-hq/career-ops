@@ -92,6 +92,20 @@ try {
     checkCompanyMatch('More data dogfood arrived today', 'Data Dog'), false);
   check('whitespace within a single company word does not manufacture a match',
     checkCompanyMatch('Please send me task details', 'Meta'), false);
+  check('a company with an internal capital can also be spelled with a space',
+    checkCompanyMatch('Thanks for applying to North Star!', 'NorthStar'), true);
+  check('the spaced spelling of an internally capitalized company retains both boundaries',
+    checkCompanyMatch('From the North Startup team', 'NorthStar'), false);
+  const nestedCompanyReply = matchCandidates([{
+    from: 'Alex Morgan <alex@provider.example>',
+    subject: 'Interview invitation',
+    body_snippet: 'This is the North Star team.',
+  }], [
+    { num: 7, company: 'NorthStar', role: 'Product Analyst' },
+    { num: 8, company: 'Star', role: 'Accountant' },
+  ])[0];
+  check('a shorter company name inside a spaced spelling leaves the employer ambiguous',
+    nestedCompanyReply?.signals.join(','), 'ambiguous-match');
 
   // ── 2b. Scripts with no word separators keep the substring path ──
   // A word boundary can never hold in CJK: every neighbouring character is a
@@ -165,6 +179,14 @@ try {
     check(`an attached ${script} suffix retains the left boundary`, checkCompanyMatch(prefixed, company), false);
     check(`an attached ${script} suffix retains the right boundary`, checkCompanyMatch(extended, company), false);
   }
+  check('a Bengali company matches with a dependent-vowel genitive ending',
+    checkCompanyMatch('গুগলের নিয়োগ দল', 'গুগল'), true);
+  check('a Bengali company matches with a dependent-vowel locative ending',
+    checkCompanyMatch('গুগলে আবেদন করুন', 'গুগল'), true);
+  check('a dependent Bengali ending retains the left boundary',
+    checkCompanyMatch('নবগুগলের নিয়োগ দল', 'গুগল'), false);
+  check('a dependent Bengali ending retains the right boundary',
+    checkCompanyMatch('গুগলেরও আবেদন করুন', 'গুগল'), false);
 
   // ── 2c. Length is counted in CODE POINTS, not UTF-16 units ──
   // `String.length` counts units, so a three-character name built from

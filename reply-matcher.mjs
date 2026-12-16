@@ -48,7 +48,7 @@ const JOINED_NAME_RE = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=
 const COMPANY_SUFFIXES = [
   [/\p{Script=Hangul}/u, '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지|입니다|이에요|예요)?'],
   [/\p{Script=Devanagari}/u, '(?:मध्ये|मधून|कडून|कडे|साठी|पासून|पर्यंत|चा|ची|चे|च्या|ला|ने)?'],
-  [/\p{Script=Bengali}/u, '(?:তে|কে|এর|র|এ|য়|য়)?'],
+  [/\p{Script=Bengali}/u, '(?:তে|কে|এর|ের|র|এ|ে|য়|য়)?'],
 ];
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
@@ -80,14 +80,16 @@ export function checkCompanyMatch(text, company) {
     const cjkStem = isCjkName ? normalizeChinese(company) : '';
     if (cjkStem.length >= 2 && text.includes(cjkStem)) return true;
   } else {
-    // Whitespace can vary where the company name already has a separator.
-    // Leaving the email intact keeps both outer boundaries meaningful.
+    // Whitespace can vary where the name has a separator or marks a word
+    // break with a capital (NorthStar). Keep the email intact so both
+    // outer boundaries still distinguish real mentions from substrings.
     if (company.length > MAX_BOUNDARY_NEEDLE) return false;
     const suffixPattern = COMPANY_SUFFIXES.find(([script]) => script.test(company))?.[1] ?? '';
-    if (matchesOnWordBoundary(text, company, !isShortName, suffixPattern)) return true;
+    const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
+    if (matchesOnWordBoundary(text, needle, !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
     // Full lowercasing also covers mappings such as İ to i + combining dot.
-    if (matchesOnWordBoundary(text.toLowerCase(), company.toLowerCase(), true, suffixPattern)) return true;
+    if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
   }
 
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".
