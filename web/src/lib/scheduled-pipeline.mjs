@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { loadYaml } from "../../../lib/yaml-document.mjs";
 
 // The optional steps a scheduled job runs after its scan succeeds, in the
 // order a cron or systemd pipeline ran them before this existed: find reposts,
@@ -55,6 +56,16 @@ export function pipelineScanArgs(job) {
   ];
 }
 
+/** @param {string} root the user's data root */
+function hasDayforceBoards(root) {
+  try {
+    const config = loadYaml(fs.readFileSync(path.join(root, "portals.yml"), "utf8"));
+    return Array.isArray(config?.dayforce_boards) && config.dayforce_boards.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The commands to run after a successful scan. `optional` steps may fail
  * without failing the run; `scanLock` steps reach job boards and share the
@@ -62,13 +73,18 @@ export function pipelineScanArgs(job) {
  *
  * @param {object} job
  * @param {string} codeRoot
+ * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
  * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean }[]}
  */
-export function postScanSteps(job, codeRoot) {
+export function postScanSteps(job, codeRoot, root) {
   const pipeline = job.pipeline;
-  if (!pipeline) return [];
   const node = process.execPath;
   const steps = [];
+  // scan.mjs has no Dayforce provider, so scan-dayforce.mjs reads those boards.
+  if (job.engine === "portals" && root && hasDayforceBoards(root)) {
+    steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true });
+  }
+  if (!pipeline) return steps;
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }

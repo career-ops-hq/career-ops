@@ -185,3 +185,51 @@ test("a new job with no pipeline gets repost detection and an explicit false sta
   assert.equal(cleanPipeline(null, undefined, { create: true }), undefined);
   assert.equal(cleanPipeline(undefined, undefined), undefined);
 });
+
+test("a saved-company scan also reads the Dayforce boards portals.yml lists", () => {
+  const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-dayforce-code-"));
+  const withBoards = tempRoot("career-ops-dayforce-boards-");
+  const withoutBoards = tempRoot("career-ops-dayforce-none-");
+  try {
+    fs.appendFileSync(path.join(withBoards, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    fs.appendFileSync(path.join(withoutBoards, "portals.yml"), "dayforce_boards: []\n", "utf8");
+    const pipeline = cleanPipeline({ detectReposts: true });
+    const names = (job, root) => postScanSteps(job, codeRoot, root).map((step) => step.name);
+
+    assert.deepEqual(names({ engine: "portals" }, withBoards), ["dayforce"]);
+    assert.deepEqual(names({ engine: "portals", pipeline }, withBoards), ["dayforce", "reposts"]);
+    const [step] = postScanSteps({ engine: "portals" }, codeRoot, withBoards);
+    assert.deepEqual(step.args, ["scan-dayforce.mjs"]);
+    assert.equal(step.optional, true);
+    assert.equal(step.scanLock, true);
+
+    assert.deepEqual(names({ engine: "portals", pipeline }, withoutBoards), ["reposts"]);
+    assert.deepEqual(names({ engine: "full", pipeline }, withBoards), ["reposts"]);
+    assert.deepEqual(names({ engine: "portals" }), []);
+    assert.deepEqual(names({ engine: "portals" }, path.join(withBoards, "missing")), []);
+  } finally {
+    for (const dir of [codeRoot, withBoards, withoutBoards]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed Dayforce read does not fail the scheduled run", () => {
+  const temp = tempRoot("career-ops-dayforce-run-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const calls = [];
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        calls.push(args[0]);
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        return { status: args[0] === "scan-dayforce.mjs" ? 2 : 0 };
+      },
+    });
+    assert.deepEqual(calls, ["scan.mjs", "scan-dayforce.mjs"]);
+    assert.equal(result.state, "success");
+    assert.match(result.message, /Follow-up step failed: dayforce\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
