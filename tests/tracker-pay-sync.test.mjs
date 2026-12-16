@@ -141,6 +141,25 @@ test('a report with only advertised_comp is read by the report parser', () => {
   assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
 });
 
+test('the Tracker pay record uses the salary unit returned by the parser', () => {
+  const annual = '€45.000 bis €60.000 pro Jahr, paid monthly';
+  const monthly = '€3.500 bis €4.500 pro Monat, paid weekly';
+  const ws = workspace('localized-pay-period', { reports: {
+    '001-advertised.md': summary(`"${annual}"`),
+    '002-block-d.md': summary('null').replace('Nothing posted beyond the summary.', `The posting lists ${monthly}.`),
+    '003-structured.md': summary(`"${annual}"`, 'comp_source: jd_stated\ncomp_min: 45000\ncomp_max: 60000\ncomp_currency: EUR\ncomp_period: year\ncomp_type: base\n'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  for (const [file, min, max, period] of [
+    ['001-advertised.md', 45000, 60000, 'year'],
+    ['002-block-d.md', 42000, 54000, 'month'],
+    ['003-structured.md', 45000, 60000, 'year'],
+  ]) {
+    const pay = payOf(payForReport(`[1](../reports/${file})`, { mdPath: ws.mdPath }));
+    assert.deepEqual([pay.pay_min, pay.pay_max, pay.period_original], [min, max, period], file);
+  }
+});
+
 test('sync honours the CAREER_OPS_PROFILE override', async () => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('override', { reports: { '001-acme.md': body }, profile: 'compensation:\n  currency: USD\n' });

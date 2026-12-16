@@ -355,18 +355,20 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   const ms = md ? loadMachineSummary(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  let originalPeriod;
   // The scorer writes advertised_comp but not always comp_source: read the
   // posted figure with the report parser. Market figures never become pay.
   if (md && !(fields && isPosted(fields.comp_source))) {
     const found = compFromReport(md);
     if (found.status === 'parsed' && found.fields) {
       fields = found.fields;
+      originalPeriod = found.periodOriginal;
       text = text || found.evidence?.[0] || '';
     }
   }
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
-  const pay = (fields && payRecord(fields, { text, derivedOn: localToday() })) || NO_PAY;
+  const pay = (fields && payRecord(fields, { text, originalPeriod, derivedOn: localToday() })) || NO_PAY;
   return [
     ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
     salary ? salary.min : null,

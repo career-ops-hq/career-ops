@@ -300,3 +300,28 @@ test('Block D preserves benchmark attribution through punctuation on the same li
     assert.deepEqual([fields?.comp_min, fields?.comp_max, fields?.comp_source], [120000, 140000, 'jd_stated']);
   }
 });
+
+test('payroll words in the salary clause cannot give an earlier bonus control of the pay period', () => {
+  for (const [advertised, min, max] of [
+    ['Bonus $5,000 a year; salary paid $3,500-$4,500 per month', 42000, 54000],
+    ['Annual bonus and monthly salary paid €3.500 bis €4.500', 42000, 54000],
+    ['€3.500 bis €4.500 pro Monat, paid weekly', 42000, 54000],
+  ]) {
+    const report = `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${advertised}"\n\`\`\`\n`;
+    const { status, fields } = compFromReport(report);
+    assert.equal(status, 'parsed', advertised);
+    assert.deepEqual([fields.comp_min, fields.comp_max], [min, max], advertised);
+  }
+});
+
+test('Block D skips benefit bands before determining posted pay or ATS eligibility', () => {
+  const blockD = (text) => `## Machine Summary\n\`\`\`yaml\nscore: 4\n\`\`\`\n## D) Compensation\n${text}\n## E) Other\n`;
+  const benefit = 'The posting offers a relocation allowance of €5.000 bis €10.000';
+  const report = blockD(`${benefit}.`);
+  assert.equal(compFromReport(report).fields?.comp_source, 'none');
+  const updated = applyAtsComp(report, 'EUR 45000-60000');
+  const { fields } = compFromReport(updated ?? '');
+  assert.deepEqual([fields?.comp_min, fields?.comp_max, fields?.comp_source], [45000, 60000, 'jd_stated']);
+  const mixed = compFromReport(blockD(`${benefit} and a salary of €45.000 bis €60.000.`));
+  assert.deepEqual([mixed.fields?.comp_min, mixed.fields?.comp_max], [45000, 60000]);
+});
