@@ -563,7 +563,8 @@ try {
       warns.length = 0;
       let n = 0;
       jobs = await sf.fetch({ name: 'Flaky', careers_url: 'https://careers.flaky.example', sfVariant: 'csb' }, { sleep: async () => {}, fetchText: async () => '', fetchJson: async (_u, o) => { n++; const pn = JSON.parse(o.body).pageNumber; if (pn === 2) throw new Error('boom'); return { totalJobs: 100, jobSearchResult: Array.from({ length: 10 }, (_, i) => rec(String(pn * 10 + i))) }; } });
-      if (jobs.length === 20 && boardTruncation(jobs)?.reason === 'fetch-error' && warns.length === 1) pass('successfactors a mid-walk failure keeps the pages read and reports fetch-error');
+      // Page 2 fails; pages 0-1 and the in-flight siblings 3-6 are kept.
+      if (jobs.length === 60 && boardTruncation(jobs)?.reason === 'fetch-error' && warns.length === 1) pass('successfactors a mid-walk failure keeps the pages read (and their fetched siblings) and reports fetch-error');
       else fail(`successfactors mid-walk failure wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, warns=${JSON.stringify(warns)}`);
       // The same CSB id under two locales is one posting.
       let m = 0;

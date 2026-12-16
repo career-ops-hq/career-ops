@@ -120,6 +120,24 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
       page = await (queue.shift() ?? fetchPage(cursor, pages));
     } catch (error) {
       if (onError !== 'partial' || pages === 0) throw error;
+      // Pages already in flight were requested before the failure; one that
+      // came back is a real part of the board, so keep it (the walk is still
+      // reported partial: the failed page's postings were not read).
+      for (const pending of queue.splice(0)) {
+        try {
+          const sibling = await pending;
+          const rows = Array.isArray(sibling?.items) ? sibling.items : [];
+          for (const row of rows) {
+            const id = String(idOf(row));
+            if (kept.has(id)) continue;
+            kept.add(id);
+            items.push(row);
+          }
+          pages++;
+        } catch {
+          // a failed sibling adds nothing
+        }
+      }
       // A provider names a known refusal (e.g. 'source-window': the API will not
       // serve past offset N) with `error.walkReason`, so it is reported as what it is.
       const reason = typeof (/** @type {any} */ (error))?.walkReason === 'string' ? /** @type {any} */ (error).walkReason : 'fetch-error';

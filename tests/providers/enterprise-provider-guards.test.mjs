@@ -181,7 +181,7 @@ test('phenom: guards blank/credentials config, urlPrefix="/", whitespace jobId, 
     const capped = await phenom.fetch(
       { name: 'PhenomCo', careers_url: 'https://careers.example.com', max_pages: 1 },
       {
-        maxPages: 5,
+        // no ctx.maxPages: a probe never reports an entry limit (#7180)
         sleep: async () => {},
         fetchJson: async () => ({
           refineSearch: {

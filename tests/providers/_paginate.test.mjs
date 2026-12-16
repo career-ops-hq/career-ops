@@ -125,6 +125,13 @@ try {
     if (w.items.length === 1234 && ordered && calls.n === 124 && peak === 6 && w.end === 'last-page') pass('paginate parallel: 6 in flight, in order, exactly the 124 pages the total needs');
     else fail(`paginate parallel: ${w.items.length}, ordered=${ordered}, calls=${calls.n}, peak=${peak}, end=${w.end}`);
   }
+  // 9a. A failed page in parallel mode keeps its already-fetched siblings, and is still partial.
+  {
+    const fetchPage = async (o) => { if (o === 10) throw new Error('503'); return { items: Array.from({ length: 10 }, (_, i) => ({ id: `s${o + i}` })), next: o + 10, total: 30 }; };
+    const w = await paginate({}, {}, { start: 0, fetchPage, idOf, onError: 'partial', parallel: { width: 6, step: (o) => o + 10 } });
+    if (w.items.length === 20 && w.truncated?.reason === 'fetch-error') pass('paginate parallel: a failed page keeps its fetched siblings and reports fetch-error');
+    else fail(`paginate sibling: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+  }
   // 9b. An understated (clamped) total is not an end: the walk goes on while the board serves postings.
   {
     const calls = { n: 0 };
