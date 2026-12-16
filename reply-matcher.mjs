@@ -44,6 +44,10 @@ const SHORT_NAME_MAX = 3;
 // Keep those matches alongside the whole-word rule used by spaced scripts.
 const CJK_NAME_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const JOINED_NAME_RE = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const HANGUL_NAME_RE = /\p{Script=Hangul}/u;
+// Common particles attach directly to company names in Korean running text.
+// The right boundary must still hold after the entire particle.
+const KOREAN_COMPANY_PARTICLE = '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지)?';
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
 // as part of a word rather than as a boundary. Without it, "data" matches inside
@@ -51,10 +55,10 @@ const JOINED_NAME_RE = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\
 // of a word, not the end of one. This has to agree with LATIN_WORD_RE: a needle
 // allowed to CONTAIN marks needs boundaries that treat marks as word material,
 // or the two halves of the rule disagree about where a word ends.
-function matchesOnWordBoundary(text, needle, allowCompactSpacing = false) {
+function matchesOnWordBoundary(text, needle, allowCompactSpacing = false, suffixPattern = '') {
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = allowCompactSpacing ? escaped.replace(/\s+/g, '\\s*') : escaped;
-  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${pattern}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${pattern}${suffixPattern}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
 }
 
 export function checkCompanyMatch(text, company) {
@@ -77,10 +81,11 @@ export function checkCompanyMatch(text, company) {
     // Whitespace can vary where the company name already has a separator.
     // Leaving the email intact keeps both outer boundaries meaningful.
     if (company.length > MAX_BOUNDARY_NEEDLE) return false;
-    if (matchesOnWordBoundary(text, company, !isShortName)) return true;
+    const suffixPattern = HANGUL_NAME_RE.test(company) ? KOREAN_COMPANY_PARTICLE : '';
+    if (matchesOnWordBoundary(text, company, !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
     // Full lowercasing also covers mappings such as İ to i + combining dot.
-    if (matchesOnWordBoundary(text.toLowerCase(), company.toLowerCase(), true)) return true;
+    if (matchesOnWordBoundary(text.toLowerCase(), company.toLowerCase(), true, suffixPattern)) return true;
   }
 
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".

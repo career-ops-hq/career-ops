@@ -115,14 +115,29 @@ try {
     checkCompanyMatch('あおの採用チームです', 'あお'), true);
   check('a short Katakana name matches inside running text',
     checkCompanyMatch('テクの採用チームです', 'テク'), true);
-  // Korean is NOT on the substring path: 띄어쓰기 separates words, so the
-  // boundary rule applies to it as it does to Latin — it matches as a word, and
-  // is refused inside a longer one. Listing Hangul as separator-less would have
-  // waived the guard for no gain.
+  // Korean separates words but attaches particles directly to names.
   check('a Korean name matches when spaced as a word',
     checkCompanyMatch('네이버랩스 채용팀입니다', '네이버랩스'), true);
+  check('a Korean name matches with an attached possessive particle',
+    checkCompanyMatch('네이버랩스의 채용팀입니다', '네이버랩스'), true);
+  check('a short Korean name matches with an attached subject particle',
+    checkCompanyMatch('카카오가 알려드립니다', '카카오'), true);
+  check('a Korean name matches with an attached multi-character particle',
+    checkCompanyMatch('네이버랩스에서 연락드립니다', '네이버랩스'), true);
   check('...and is refused inside a longer Hangul word',
     checkCompanyMatch('앞네이버랩스뒤 채용팀입니다', '네이버랩스'), false);
+  check('a particle cannot match inside a longer suffix',
+    checkCompanyMatch('네이버랩스의자 채용팀입니다', '네이버랩스'), false);
+  check('an attached particle does not remove the left boundary',
+    checkCompanyMatch('앞네이버랩스의 채용팀입니다', '네이버랩스'), false);
+  const koreanReply = matchCandidates([{
+    from: 'recruiting@other.example',
+    subject: 'Interview invitation',
+    body_snippet: '네이버랩스의 채용팀입니다',
+  }], [{ num: 6, company: '네이버랩스', role: 'Backend Engineer' }], [])[0];
+  check('a Korean company mention with a particle identifies the tracked application',
+    koreanReply?.application_num, 6);
+  check('the matched Korean reply has high confidence', koreanReply?.confidence, 'high');
 
   // ── 2c. Length is counted in CODE POINTS, not UTF-16 units ──
   // `String.length` counts units, so a three-character name built from
