@@ -36,6 +36,20 @@ test('different counts on Unicode-dash bands are not combined', () => {
   assert.equal(parseCompText('CHF 4000–5000/month x14; CHF 6000–7000/month x13'), null);
 });
 
+test('comma-separated bands reject conflicting counts and retain equal counts', () => {
+  assert.equal(parseCompText('EUR 4000-5000 (13 salaries), EUR 6000-7000 (14 salaries)'), null);
+  assert.equal(parseCompText('CHF 4000-5000/month (14 salaries), CHF 6000-7000/month (13 salaries)'), null);
+  assert.deepEqual(
+    range('EUR 4000-5000 (14 salaries), EUR 6000-7000 (14 salaries)'),
+    [56000, 98000, 'EUR', 'year'],
+  );
+  const report = [
+    '## Machine Summary', '', '```yaml',
+    'advertised_comp: "EUR 4000-5000 (13 salaries), EUR 6000-7000 (14 salaries)"', '```', '',
+  ].join('\n');
+  assert.equal(compFromReport(report).status, 'ambiguous');
+});
+
 test('a counted band and an ordinary monthly band keep their own scales', () => {
   assert.deepEqual(
     range('$4000–$5000 per month; $6000–$7000 per month x14'),
