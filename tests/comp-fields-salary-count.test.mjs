@@ -1,0 +1,59 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { compFromReport, parseCompText } from '../lib/comp-fields.mjs';
+
+function range(text) {
+  const parsed = parseCompText(text);
+  return parsed && [parsed.min, parsed.max, parsed.currency, parsed.period];
+}
+
+test('a stated count annualises monthly pay in 13 or 14 instalments', () => {
+  for (const [text, annual, currency] of [
+    ['EUR 4.200 brutto x 14', 58800, 'EUR'],
+    ['CHF 9,000 x 13', 117000, 'CHF'],
+    ['€4.000 x 14', 56000, 'EUR'],
+    ['€ 3.500 brutto/Monat (14x jährlich)', 49000, 'EUR'],
+    ['€4.000 brutto/Monat, 14 Gehälter', 56000, 'EUR'],
+    ['4.000 € brutto/Monat (13 Monatsgehälter)', 52000, 'EUR'],
+    ['9.000 CHF/Monat × 13', 117000, 'CHF'],
+    ['€3,000 per month, 14 salaries', 42000, 'EUR'],
+    ['€4.000/Monat (14x annually)', 56000, 'EUR'],
+  ]) {
+    assert.deepEqual(range(text), [annual, annual, currency, 'year'], text);
+  }
+});
+
+test('a count applies to both ends of a band and preserves one-sided pay', () => {
+  assert.deepEqual(range('CHF 8’000–9’000 ×13'), [104000, 117000, 'CHF', 'year']);
+  assert.deepEqual(range('up to €4.000 per month (14 salaries)'), [null, 56000, 'EUR', 'year']);
+  assert.deepEqual(range('from 4.000 € x14'), [56000, null, 'EUR', 'year']);
+});
+
+test('annual and hourly pay, and counts unrelated to salary, keep their original units', () => {
+  assert.deepEqual(range('€56.000 per year, paid monthly in 14 salaries'), [56000, 56000, 'EUR', 'year']);
+  assert.deepEqual(range('€56.000 jährlich, paid monthly in 14 salaries'), [56000, 56000, 'EUR', 'year']);
+  assert.deepEqual(range('€56.000 brutto jährlich (14x jährlich)'), [56000, 56000, 'EUR', 'year']);
+  assert.deepEqual(range('€56.000, 20 hrs x14'), [56000, 56000, 'EUR', 'year']);
+  assert.deepEqual(range('€30 per hour x14'), [30, 30, 'EUR', 'hour']);
+  assert.deepEqual(range('€4.000 brutto/Monat'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('€4.000 brutto/Monat, 14 vacation days'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('€4.000 brutto/Monat x 14 months on contract'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('€4.000 brutto/Monat (14% bonus)'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('€4.000 brutto/Monat plus 13. Monatsgehalt'), [48000, 48000, 'EUR', 'year']);
+  assert.deepEqual(range('€4.000 brutto/Monat x 14,5'), [48000, 48000, 'EUR', 'year']);
+});
+
+test('the Machine Summary preserves stated salary counts in structured pay', () => {
+  const report = [
+    '# Eval', '', '## Machine Summary', '', '```yaml',
+    'company: X', 'role: Y', 'score: 4.0',
+    'advertised_comp: "EUR 4.200 brutto x 14"', '```', '',
+  ].join('\n');
+  const result = compFromReport(report);
+  assert.equal(result.status, 'parsed');
+  assert.deepEqual(result.fields, {
+    comp_min: 58800, comp_max: 58800, comp_currency: 'EUR',
+    comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated',
+  });
+});
