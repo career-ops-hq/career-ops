@@ -41,6 +41,12 @@ test('does not combine local ranges that use different periods', () => {
   assert.deepEqual([samePeriod?.min, samePeriod?.max], [45000, 65000]);
 });
 
+test('does not combine localized ranges that use different currencies', () => {
+  assert.equal(parseCompText('€45000 bis €60000 ($50000 bis $65000)'), null);
+  const sameCurrency = parseCompText('€45000 bis €60000 (€50000 bis €65000)');
+  assert.deepEqual([sameCurrency?.min, sameCurrency?.max, sameCurrency?.currency], [45000, 65000, 'EUR']);
+});
+
 test('does not treat a work schedule as the upper end of a bare a range', () => {
   const parsed = parseCompText('$25 a 40-hour week, paid hourly');
   assert.deepEqual([parsed?.min, parsed?.max, parsed?.period], [25, 25, 'hour']);
@@ -59,4 +65,11 @@ test('uses both bounds from advertised_comp and a posting-attributed Block D lin
     assert.equal(status, 'parsed');
     assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_currency, fields.comp_source], [45000, 60000, 'EUR', 'jd_stated']);
   }
+});
+
+test('Block D preserves a pay period stated before a localized range', () => {
+  const report = '## D) Compensation\nThe posting lists a monthly salary of EUR 3.500 bis 4.500.\n## E) Other\n';
+  const { status, fields } = compFromReport(report);
+  assert.equal(status, 'parsed');
+  assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year']);
 });
