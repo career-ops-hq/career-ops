@@ -124,6 +124,53 @@ try {
   if (fetched.every(j => !('_id' in j))) pass('dassault.fetch() strips the internal _id from returned jobs');
   else fail('dassault.fetch() leaked _id into returned jobs');
 
+  // Pagination ends only on proof of the end (providers/_paginate.mjs): no page
+  // or job cap. The old code stopped at 60 pages / 1,000 jobs.
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const warns = [];
+    const origErr = console.error;
+    console.error = (...a) => warns.push(a.join(' '));
+    const board = (TOTAL, c) => async (u) => {
+      c.n++;
+      const start = Number(new URL(u).searchParams.get('start'));
+      const n = Math.max(0, Math.min(10, TOTAL - start));
+      return `<Answer><hits>${Array.from({ length: n }, (_, i) => mkHit({ id: `j${start + i}`, title: `Role ${start + i}`, cta1: `https://www.3ds.com/careers/jobs/r-${start + i}` })).join('')}</hits></Answer>`;
+    };
+    try {
+      let c = { n: 0 };
+      let jobs = await dassault.fetch({ name: 'Big' }, { fetchText: board(5000, c) });
+      if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && c.n === 501 && !boardTruncation(jobs) && warns.length === 0) pass('dassault.fetch() reads a 5,000-posting result set whole (old cap 60 pages / 1,000 jobs), ends on the empty page');
+      else fail(`dassault big board wrong: ${jobs.length} jobs, ${c.n} calls, warns=${JSON.stringify(warns)}`);
+
+      // A page whose hits were all rejected (off-3ds.com URLs) does not end the walk.
+      c = { n: 0 };
+      const mixed = [
+        `<Answer><hits>${mkHit({ id: 'x1', title: 'Foreign', cta1: 'https://evil.example/x1' })}</hits></Answer>`,
+        `<Answer><hits>${mkHit({ id: 'k1', title: 'Kept', cta1: 'https://www.3ds.com/careers/jobs/k1' })}</hits></Answer>`,
+        '<Answer><hits></hits></Answer>',
+      ];
+      jobs = await dassault.fetch({ name: 'Mixed' }, { fetchText: async () => mixed[c.n++] });
+      if (jobs.length === 1 && c.n === 3) pass('dassault.fetch() walks past a page whose hits were all rejected');
+      else fail(`dassault rejected-page walk wrong: ${jobs.length} jobs, ${c.n} calls`);
+
+      // A health probe (ctx.maxPages) reads one page, silently.
+      c = { n: 0 };
+      jobs = await dassault.fetch({ name: 'Probe' }, { fetchText: board(5000, c), maxPages: 1 });
+      if (jobs.length === 10 && c.n === 1 && !boardTruncation(jobs) && warns.length === 0) pass('dassault.fetch() probe (ctx.maxPages: 1) reads one page, silent');
+      else fail(`dassault probe wrong: ${jobs.length} jobs, ${c.n} calls, warns=${JSON.stringify(warns)}`);
+
+      // Entry max_pages is an explicit sample, reported as a partial read.
+      c = { n: 0 };
+      jobs = await dassault.fetch({ name: 'Sampled', max_pages: 3 }, { fetchText: board(5000, c) });
+      const t = boardTruncation(jobs);
+      if (jobs.length === 30 && c.n === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /Sampled partly read \(entry-limit/.test(warns[0])) pass('dassault entry max_pages is a reported partial read (entry-limit)');
+      else fail(`dassault entry limit wrong: ${jobs.length} jobs, ${c.n} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+    } finally {
+      console.error = origErr;
+    }
+  }
+
   // Regression (#1639 lineage) — a numeric entity above U+10FFFF must not throw
   // RangeError out of the whole parse. The local decodeEntities copy guarded
   // only with Number.isFinite (no `<= 0x10FFFF` / surrogate check), so ONE

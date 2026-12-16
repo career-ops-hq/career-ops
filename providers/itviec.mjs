@@ -33,6 +33,7 @@ import { citySlug } from './_city-slug.mjs';
 // `assertParsedSomething` below.
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { relativeAgeMs } from '../lib/relative-age.mjs';
@@ -42,11 +43,9 @@ export { visibleText } from './_html-to-text.mjs';
 const TRUSTED_HOST = 'itviec.com';
 const LIST_URL = 'https://itviec.com/it-jobs';
 
-/** Pages are 20 postings; 10 covers the freshest slice of the board. */
-const DEFAULT_MAX_PAGES = 10;
-
-/** Hard ceiling on a configured `max_pages`, so one entry cannot sweep forever. */
-const MAX_PAGES_CAP = 50;
+/* The listing is read to its proven end (providers/_paginate.mjs): a page that
+ * parses to no cards, or a page of only already-seen postings. No page count
+ * ends the walk; `max_pages` on the entry is an explicit, reported sample. */
 
 /**
  * Pacing between pages of the SAME board. Unlike senjob.com, throttling here
@@ -230,22 +229,11 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    // `max_pages` on the portals entry is the user's setting; `ctx.maxPages` is a
-    // caller-side bound — verify-portals' health probe passes 1. Same shape as senjob.mjs.
-    const entryMaxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
-      ? Math.min(entry.max_pages, MAX_PAGES_CAP)
-      : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(
-      entryMaxPages,
-      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
-    );
-
-    /** @type {any[]} */
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    // `ctx.maxPages` is verify-portals' health probe (it passes 1): paginate()
+    // bounds it silently. `max_pages` on the entry is a reported sample.
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
+      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
 
       const url = assertItviecUrl(buildListUrl(entry, page));
       const html = await fetchTextWithRetry(ctx, url, {
@@ -254,22 +242,12 @@ export default {
       });
 
       const parsed = parseListingPage(html);
-      if (parsed.length === 0) {
-        // Page 1 parsing to nothing is a hard failure; a later page running dry
-        // is just the end of the board.
-        if (page === 1) assertParsedSomething(html, url);
-        break;
-      }
-
-      const before = seen.size;
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (seen.size === before) break;
-    }
-
-    return jobs;
+      // Page 1 parsing to nothing is a hard failure; a later page running dry
+      // is the end of the board.
+      if (parsed.length === 0 && page === 1) assertParsedSomething(html, url);
+      return { items: parsed, next: page + 1 };
+    };
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    return reportWalks(walk.items, 'itviec', entry?.name, [walk.truncated]);
   },
 };

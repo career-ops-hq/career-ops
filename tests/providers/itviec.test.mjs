@@ -344,7 +344,9 @@ try {
       sleep: async () => {},
       fetchText: async (url) => { asked.push(url); return wide.get(url) ?? '<html>No jobs.</html>'; },
     };
-    await itviec.fetch({ max_pages: 2 }, cappedCtx);
+    const origErr2 = console.error;
+    console.error = () => {};
+    try { await itviec.fetch({ max_pages: 2 }, cappedCtx); } finally { console.error = origErr2; }
     if (asked.length === 2) {
       pass('fetch() honours entry.max_pages when ctx carries no hint');
     } else {
@@ -360,25 +362,45 @@ try {
     }
   }
 
-  // The MAX_PAGES_CAP boundary: a configured max_pages above the ceiling is
-  // clamped, so one misconfigured entry cannot sweep the board forever. Every
-  // page below yields a NEW posting, so nothing but the cap can stop the run.
+  // No page cap (old: 10 pages by default, 50 at most): a 150-page board (3x the
+  // old ceiling) is read whole, and the walk ends on the first page with no cards.
   {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
     /** @type {string[]} */
     const asked = [];
-    const endlessCtx = {
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    const boardCtx = {
       sleep: async () => {},
       fetchText: async (url) => {
         asked.push(url);
         const page = Number(new URL(url).searchParams.get('page') || '1');
-        return CARD_MINIMAL.replace(/mb-bank-0508/g, String(700000 + page));
+        return page <= 150 ? CARD_MINIMAL.replace(/mb-bank-0508/g, String(700000 + page)) : '<html><body>No jobs match your search.</body></html>';
       },
     };
-    await itviec.fetch({ max_pages: 999 }, endlessCtx);
-    if (asked.length === 50) {
-      pass('fetch() clamps an over-large max_pages to the 50-page cap');
-    } else {
-      fail(`MAX_PAGES_CAP not enforced: requested ${asked.length} pages`);
+    try {
+      const big = await itviec.fetch({ name: 'Big' }, boardCtx);
+      if (asked.length === 151 && big.length === 150 && new Set(big.map((j) => j.url)).size === 150 && !boardTruncation(big) && errs.length === 0) {
+        pass('fetch() reads a 150-page board whole (old cap 10 / max 50) and ends on the empty page');
+      } else {
+        fail(`big board: requested ${asked.length} pages, ${big.length} jobs, ${JSON.stringify(errs)}`);
+      }
+      asked.length = 0;
+      const sampled = await itviec.fetch({ name: 'Sampled', max_pages: 4 }, boardCtx);
+      const t = boardTruncation(sampled);
+      if (asked.length === 4 && sampled.length === 4 && t?.reason === 'entry-limit' && errs.length === 1 && /Sampled partly read \(entry-limit/.test(errs[0])) {
+        pass('entry max_pages is an explicit sample, reported partial (entry-limit)');
+      } else {
+        fail(`entry limit: requested ${asked.length}, t=${JSON.stringify(t)}, ${JSON.stringify(errs)}`);
+      }
+      errs.length = 0;
+      asked.length = 0;
+      const probed = await itviec.fetch({ name: 'Probe' }, { ...boardCtx, maxPages: 1 });
+      if (asked.length === 1 && probed.length === 1 && !boardTruncation(probed) && errs.length === 0) pass('a health probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`probe: requested ${asked.length}, ${JSON.stringify(errs)}`);
+    } finally {
+      console.error = origErr;
     }
   }
 

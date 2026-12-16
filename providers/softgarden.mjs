@@ -24,7 +24,8 @@ import { decodeEntities } from './_html-entities.mjs';
 // The date is the locale's short form (de: D.M.YY with dots; en variants use
 // slashes M/D/YY) — same heuristic as the successfactors CSB parser.
 
-const MAX_JOBS = 1000; // cap postings taken from one widget page
+// The widget page lists every posting in one document, so the page itself is
+// the board's end: every parsed posting is kept, never a first-N slice.
 
 /** @param {string} s */
 function clean(s) {
@@ -149,7 +150,6 @@ export default {
       const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
       if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
       jobs.push(job);
-      if (jobs.length >= MAX_JOBS) break;
     }
     return jobs;
   },
