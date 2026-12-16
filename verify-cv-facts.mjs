@@ -5217,8 +5217,8 @@ function withheldNames(title, employment = false) {
 /** Why a hidden or ask-first claim blocked, and what to do about it. */
 export function withheldClaimAdvice({ kind, id }) {
   return kind === 'hidden'
-    ? 'cv.md marks this entry hidden: it never goes in a generated document'
-    : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
+    ? 'your source files mark this entry hidden: it never goes in a generated document'
+    : `your source files mark this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
 }
 
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
@@ -5862,7 +5862,7 @@ a hidden one, or more than one stops the check with an error.
 
 --strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
 support a claim; forbidden_phrases and warn_phrases still apply. Hidden and ask-first entries in
-the article-digest.md beside a source still apply, but nothing there is evidence. An HTML target must be built
+the article-digest.md beside a source still apply; it is evidence only if it is a source itself. An HTML target must be built
 from a payload with "strict_source": true, so later renders keep the same check.`;
 }
 
