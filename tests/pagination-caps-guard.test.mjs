@@ -20,7 +20,8 @@
 //
 // What it does not catch: a cap under another name (`for (let i = 0; i < 40;
 // i++)`, `LIMIT`, `while (offset < 5000)`) that is either silent or labelled
-// with a reason outside CAP_REASON_RE (e.g. 'item-cap', 'first-page-only'), a
+// with a reason outside CAP_REASON_RE (e.g. joinup's 'first-page-only': it
+// reads only the server-rendered first page because no paging route is known), a
 // reason built at run time, or a migrated provider that ends a walk on its
 // own count inside fetchPage. tests/providers/_paginate.test.mjs
 // pins the helper's end rules; each migrated provider's own test pins a fake
@@ -31,7 +32,7 @@ import { pass, fail, ROOT } from './helpers.mjs';
 
 const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS)[A-Z_]*|max_?pages|max_?jobs|maxPages|maxJobs)\b/;
 // A truncation reason that names a count the provider chose to stop at.
-const CAP_REASON_RE = /(['"`])(?:page-cap|job-cap|page-budget)\1/;
+const CAP_REASON_RE = /(['"`])(?:page-cap|job-cap|item-cap|page-budget)\1/;
 
 // Providers that still end pagination on a count (tracked follow-up: migrate
 // each to providers/_paginate.mjs, with a fake board bigger than its old cap).
