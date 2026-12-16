@@ -3,7 +3,8 @@
 // most of this suite exercises decryptMokaHrEnvelope() and parseMokaHrJobs()
 // with a synthetic AES round-trip that uses the observed production envelope
 // shape, fixed IV, and key size.
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { createCipheriv } from 'crypto';
@@ -377,21 +378,35 @@ try {
     fail(`mokahr.fetch() cross-keyword: ${overlapJobs.length} jobs, ${overlap.calls.length} requests, sleeps ${JSON.stringify(overlap.sleeps)}`);
   }
 
-  const capped = mkCtx(() => ({ success: true, data: { jobStats: { total: 0 }, jobs: Array.from({ length: 50 }, (_, i) => mkJob(`c${i}`, `岗位C${i}`)) } }));
-  await mokahr.fetch({ name: 'Example Labs', careers_url: MOKA_URL, keywords: ['AI'], max_pages: 1 }, capped.ctx);
-  if (capped.calls.length === 1) {
-    pass('mokahr.fetch() honors entry.max_pages');
+  // No page cap (the old walk silently stopped at 10 pages = 500 postings per
+  // keyword): a 5,000-posting board (100 pages) is read whole and ends on the
+  // empty page past it, unreported.
+  const TOTAL = 5000;
+  const bigBoard = () => mkCtx(({ offset }) => ({ success: true, data: { jobStats: { total: 0 }, jobs: Array.from({ length: Math.max(0, Math.min(50, TOTAL - offset)) }, (_, i) => mkJob(`b${offset + i}`, `岗位B${offset + i}`)) } }));
+  const big = bigBoard();
+  const { result: bigJobs, errors: bigErrors } = await captureConsoleErrors(() => mokahr.fetch({ name: 'Example Labs', careers_url: MOKA_URL }, big.ctx));
+  if (bigJobs.length === TOTAL && new Set(bigJobs.map((j) => j.url)).size === TOTAL && big.calls.length === TOTAL / 50 + 1 && !boardTruncation(bigJobs) && bigErrors.length === 0) {
+    pass('mokahr.fetch() reads a 5,000-posting board (100 pages, past the old 10-page default) whole, unreported');
   } else {
-    fail(`mokahr.fetch() entry.max_pages=1 made ${capped.calls.length} requests`);
+    fail(`mokahr.fetch() big board: ${bigJobs.length} jobs, ${big.calls.length} requests, errors ${JSON.stringify(bigErrors)}`);
   }
 
-  const probe = mkCtx(() => ({ success: true, data: { jobStats: { total: 0 }, jobs: Array.from({ length: 50 }, (_, i) => mkJob(`d${i}`, `岗位D${i}`)) } }));
-  probe.ctx.maxPages = 1;
-  const probeJobs = await mokahr.fetch({ name: 'Example Labs', careers_url: MOKA_URL }, probe.ctx);
-  if (probe.calls.length === 1 && !probe.calls[0].keyword && probeJobs.length === 50) {
-    pass('mokahr.fetch() honors the ctx.maxPages probe hint and defaults to a whole-board (no keyword) query');
+  const capped = bigBoard();
+  const { result: cappedJobs, errors: cappedErrors } = await captureConsoleErrors(() => mokahr.fetch({ name: 'Example Labs', careers_url: MOKA_URL, keywords: ['AI'], max_pages: 1 }, capped.ctx));
+  if (capped.calls.length === 1 && cappedJobs.length === 50 && boardTruncation(cappedJobs)?.reason === 'entry-limit'
+      && cappedErrors.some((m) => /mokahr: Example Labs partly read \(entry-limit/.test(String(m)))) {
+    pass('mokahr.fetch() honors entry.max_pages as a reported partial read (entry-limit)');
   } else {
-    fail(`mokahr.fetch() ctx.maxPages=1: ${probe.calls.length} requests, keyword=${JSON.stringify(probe.calls[0] && probe.calls[0].keyword)}`);
+    fail(`mokahr.fetch() entry.max_pages=1 made ${capped.calls.length} requests, truncated=${JSON.stringify(cappedJobs.truncated)}, errors ${JSON.stringify(cappedErrors)}`);
+  }
+
+  const probe = bigBoard();
+  probe.ctx.maxPages = 1;
+  const { result: probeJobs, errors: probeErrors } = await captureConsoleErrors(() => mokahr.fetch({ name: 'Example Labs', careers_url: MOKA_URL }, probe.ctx));
+  if (probe.calls.length === 1 && !probe.calls[0].keyword && probeJobs.length === 50 && !boardTruncation(probeJobs) && probeErrors.length === 0) {
+    pass('mokahr.fetch() honors the ctx.maxPages probe hint silently and defaults to a whole-board (no keyword) query');
+  } else {
+    fail(`mokahr.fetch() ctx.maxPages=1: ${probe.calls.length} requests, keyword=${JSON.stringify(probe.calls[0] && probe.calls[0].keyword)}, errors ${JSON.stringify(probeErrors)}`);
   }
 
   const blip = mkCtx(({ keyword }) => {

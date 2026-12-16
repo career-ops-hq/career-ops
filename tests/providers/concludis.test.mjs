@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — concludis');
 
@@ -94,7 +95,7 @@ const makeCtx = (pages, log = []) => ({
   const log = [];
   const pages = new Map([[U, page([row(1, 'One')], 3)], [`${U}?page=2`, page([row(1, 'One')], 3)], [`${U}?page=3`, page([row(3, 'Three')], 3)]]);
   const jobs = await concludis.fetch(entry, makeCtx(pages, log));
-  check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'a page repeating page 1 does not end the walk while the pager advertises more pages');
+  check(jobs.length === 1 && log.length === 2 && !jobs.truncated, 'a page of only already-seen postings proves the server ignored ?page= and ends the walk (no-new-ids)');
 }
 check(parseListPage(`<script>cJobboard.init();</script><select NAME="page">${Array.from({ length: 200000 }, (_, i) => `<option value="${i + 1}">`).join('')}</select>`, HOST, 'X').pages === 200000, 'a pager with 200000 options is read without spreading');
 {
@@ -102,29 +103,42 @@ check(parseListPage(`<script>cJobboard.init();</script><select NAME="page">${Arr
   const jobs = await concludis.fetch(entry, makeCtx(new Map([[U, page([row(1, 'One')])]]), log));
   check(jobs.length === 1 && log.length === 1 && !jobs.truncated, 'a board with no pager is read in one request');
 }
+// ── Pagination ends only on proof (providers/_paginate.mjs): no page cap ──
 {
+  // A 5,000-posting board over 200 pages (the old default stopped at 20 pages = 500,
+  // the hard ceiling at 100 pages = 2,500) is read whole and ends on the pager's last page.
+  const TOTAL = 5000, PER = 25, PAGES = TOTAL / PER;
   const log = [];
-  const endless = {
-    fetchText: async (url) => { log.push(url); const n = Number(new URL(url).searchParams.get('page') || 1); return page([row(n, `Job ${n}`)], 100000); },
+  const big = {
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      return page(Array.from({ length: PER }, (_, i) => row((n - 1) * PER + i + 1, `Job ${(n - 1) * PER + i + 1}`)), PAGES);
+    },
     sleep: async () => {},
   };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let three, huge, afterThree;
+  const err = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let whole, sampled, probe;
   try {
-    three = await concludis.fetch({ ...entry, max_pages: 3 }, endless);
-    afterThree = log.length;
+    whole = await concludis.fetch(entry, big);
+    const wholeCalls = log.length;
+    check(whole.length === TOTAL && new Set(whole.map((j) => j.url)).size === TOTAL && wholeCalls === PAGES && !boardTruncation(whole) && warned.length === 0,
+      `a 5,000-posting board (200 pages) is read whole in 200 requests, unreported (got ${whole.length} jobs, ${wholeCalls} requests)`);
     log.length = 0;
-    huge = await concludis.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally { console.warn = warn; }
-  check(afterThree === 3 && three.length === 3, 'entry max_pages stops the walk although the pager claims 100000 pages');
-  check(three.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 100 && huge.length === 100, 'max_pages is clamped to the hard ceiling (100)');
-  log.length = 0;
-  const probe = await concludis.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
-  log.length = 0;
-  const dflt = await concludis.fetch(entry, endless);
-  check(log.length === 20 && dflt.length === 20, 'the default ceiling is 20 pages');
+    probe = await concludis.fetch(entry, { ...big, maxPages: 1 });
+    check(log.length === 1 && probe.length === PER && !boardTruncation(probe) && warned.length === 0, 'ctx.maxPages: 1 issues exactly one list request, silently');
+    log.length = 0;
+    sampled = await concludis.fetch({ ...entry, max_pages: 3 }, big);
+    check(log.length === 3 && sampled.length === 3 * PER && boardTruncation(sampled)?.reason === 'entry-limit' && warned.some((m) => /concludis: ExampleCo partly read \(entry-limit/.test(m)),
+      'entry max_pages is an explicit sample, reported as a partial read (entry-limit)');
+  } finally { console.error = err; }
+}
+{
+  // A pager that lies (100000 pages) on a server that ignores ?page= ends on the
+  // repeated page, not on a count.
+  const log = [];
+  const jobs = await concludis.fetch(entry, { fetchText: async (url) => { log.push(url); return page([row(1, 'One')], 100000); }, sleep: async () => {} });
+  check(jobs.length === 1 && log.length === 2 && !jobs.truncated, 'a server ignoring ?page= under a lying pager ends after one repeated page');
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });

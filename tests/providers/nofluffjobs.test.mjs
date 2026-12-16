@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — nofluffjobs');
 
@@ -163,6 +164,44 @@ try {
   ] });
   if (noRef.length === 2) pass('nofluffjobs rows without a reference stay separate');
   else fail(`nofluffjobs rows without a reference returned ${noRef.length}, expected 2`);
+
+  // ── Pagination ends only on proof (providers/_paginate.mjs): no page cap ──
+  // The old provider stopped at 5 pages (100 postings) unless max_pages was set.
+  {
+    const TOTAL = 5000, PER = 20, PAGES = TOTAL / PER;
+    const board = (calls, { reportPages = true } = {}) => ({
+      transport: 'http',
+      fetchText: async () => '',
+      fetchJson: async (url) => {
+        calls.n++;
+        const p = Number(new URL(url).searchParams.get('pageTo'));
+        const n = Math.max(0, Math.min(PER, TOTAL - (p - 1) * PER));
+        const postings = Array.from({ length: n }, (_, i) => ({ title: `Role ${(p - 1) * PER + i}`, name: 'X', url: `role-${(p - 1) * PER + i}`, reference: `R${(p - 1) * PER + i}` }));
+        return reportPages ? { postings, totalPages: PAGES } : { postings };
+      },
+    });
+    const warns = [];
+    const origErr = console.error;
+    console.error = (...a) => warns.push(a.join(' '));
+    try {
+      let calls = { n: 0 };
+      let jobs = await nfj.fetch({ name: 'Big', careers_url: 'https://nofluffjobs.com/pl' }, board(calls));
+      if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && calls.n === PAGES && !boardTruncation(jobs) && warns.length === 0) pass('nofluffjobs reads a 5,000-posting search (250 pages) whole, ending on totalPages, unreported');
+      else fail(`nofluffjobs big board wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+      calls = { n: 0 };
+      jobs = await nfj.fetch({ name: 'NoTotal', careers_url: 'https://nofluffjobs.com/pl' }, board(calls, { reportPages: false }));
+      if (jobs.length === TOTAL && calls.n === PAGES + 1 && !boardTruncation(jobs)) pass('nofluffjobs without totalPages ends on the empty page past the end');
+      else fail(`nofluffjobs no-total wrong: ${jobs.length} jobs, ${calls.n} calls`);
+      calls = { n: 0 };
+      jobs = await nfj.fetch({ name: 'Probe', careers_url: 'https://nofluffjobs.com/pl' }, { ...board(calls), maxPages: 1 });
+      if (jobs.length === PER && calls.n === 1 && !boardTruncation(jobs) && warns.length === 0) pass('nofluffjobs probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`nofluffjobs probe wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+      calls = { n: 0 };
+      jobs = await nfj.fetch({ name: 'Sampled', careers_url: 'https://nofluffjobs.com/pl', max_pages: 3 }, board(calls));
+      if (jobs.length === 3 * PER && calls.n === 3 && boardTruncation(jobs)?.reason === 'entry-limit' && warns.some((w) => /nofluffjobs: Sampled partly read \(entry-limit/.test(w))) pass('nofluffjobs entry max_pages is a reported partial read (entry-limit)');
+      else fail(`nofluffjobs entry limit wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+    } finally { console.error = origErr; }
+  }
 } catch (e) {
   fail(`nofluffjobs provider tests crashed: ${e.message}`);
 }

@@ -1,5 +1,6 @@
 // tests/providers/csod.test.mjs — moved verbatim from test-all.mjs (#1549).
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -80,8 +81,8 @@ try {
   if (reqs[0]?.postedAt === Date.UTC(2026, 6, 3) && reqs[0]?.location === 'Bremen, DE') pass('csod.parseRequisitions() maps postedAt and location');
   else fail(`csod.parseRequisitions() fields wrong: ${JSON.stringify(reqs[0])}`);
 
-  // fetch — token from page 1, then paginates the search API; totalCount stops
-  // the loop; dedup across pages. Pages are full-size (25) like the live API —
+  // fetch — token from page 1, then paginates the search API; the short last
+  // page ends the loop; dedup across pages. Pages are full-size (25) like the live API —
   // a short page legitimately means "last page" to the provider.
   const mkReq = (id, title) => ({ requisitionId: id, displayJobTitle: title, postingEffectiveDate: '7/3/2026', locations: [] });
   const fullPage = Array.from({ length: 25 }, (_, i) => mkReq(i + 1, `Job ${i + 1}`));
@@ -102,7 +103,7 @@ try {
     },
   };
   const fetched = await csod.fetch({ name: 'OHB', api: 'https://career-ohb.csod.com/ux/ats/careersite/4/home?c=career-ohb' }, mockCtx);
-  if (fetched.length === 27 && new Set(fetched.map((j) => j.url)).size === 27 && searchCalls === 2) pass('csod.fetch() paginates via totalCount and dedups across pages');
+  if (fetched.length === 27 && new Set(fetched.map((j) => j.url)).size === 27 && searchCalls === 2) pass('csod.fetch() paginates to the short last page and dedups across pages');
   else fail(`csod.fetch() returned ${fetched.length} jobs after ${searchCalls} calls`);
   if (sawAuth === 'Bearer tok.abc') pass('csod.fetch() sends the extracted anonymous bearer token');
   else fail(`csod.fetch() auth header wrong: ${JSON.stringify(sawAuth)}`);
@@ -136,6 +137,50 @@ try {
   const untitledNoTotalJobs = await csod.fetch(pagedEntry, untitledNoTotalCtx);
   if (untitledNoTotalJobs.length === 52 && untitledNoTotalCtx.calls.search === 3) pass('csod.fetch() keeps paging past a full page that carries an untitled requisition (no totalCount)');
   else fail(`csod.fetch() returned ${untitledNoTotalJobs.length} jobs after ${untitledNoTotalCtx.calls.search} calls, expected 52 after 3`);
+
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // the old walk stopped at 40 pages / 1,000 postings. A 5,000-posting board
+  // (200 pages) is read whole and ends on the empty page past it, unreported.
+  {
+    const TOTAL = 5000;
+    const bigCtx = (extra = {}) => {
+      const calls = { search: 0 };
+      return {
+        calls,
+        sleep: async () => {},
+        fetchText: async () => '{"token":"tok.abc"}',
+        fetchJson: async (_url, opts) => {
+          calls.search++;
+          const p = JSON.parse(opts.body).pageNumber;
+          const n = Math.max(0, Math.min(25, TOTAL - (p - 1) * 25));
+          return { data: { totalCount: TOTAL, requisitions: Array.from({ length: n }, (_, i) => mkReq((p - 1) * 25 + i + 1, `Job ${(p - 1) * 25 + i + 1}`)) } };
+        },
+        ...extra,
+      };
+    };
+    let ctx = bigCtx();
+    let { result: jobs, errors } = await captureConsoleErrors(() => csod.fetch(pagedEntry, ctx));
+    if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && ctx.calls.search === TOTAL / 25 + 1 && !boardTruncation(jobs) && errors.length === 0) {
+      pass('csod.fetch() reads a 5,000-posting board (past the old 40-page / 1,000-job caps) whole, unreported');
+    } else {
+      fail(`csod.fetch() big board: ${jobs.length} jobs, ${ctx.calls.search} calls, errors ${JSON.stringify(errors)}`);
+    }
+    ctx = bigCtx({ maxPages: 1 });
+    ({ result: jobs, errors } = await captureConsoleErrors(() => csod.fetch(pagedEntry, ctx)));
+    if (jobs.length === 25 && ctx.calls.search === 1 && !boardTruncation(jobs) && errors.length === 0) pass('csod.fetch() probe (ctx.maxPages: 1) reads one page, silently');
+    else fail(`csod.fetch() probe: ${jobs.length} jobs, ${ctx.calls.search} calls, errors ${JSON.stringify(errors)}`);
+    ctx = bigCtx();
+    ({ result: jobs, errors } = await captureConsoleErrors(() => csod.fetch({ ...pagedEntry, max_pages: 3 }, ctx)));
+    if (jobs.length === 75 && ctx.calls.search === 3 && boardTruncation(jobs)?.reason === 'entry-limit' && errors.some((m) => /csod: P partly read \(entry-limit, 75 of 5000\)/.test(String(m)))) {
+      pass('csod.fetch() entry max_pages is a reported partial read (entry-limit)');
+    } else {
+      fail(`csod.fetch() entry limit: ${jobs.length} jobs, ${ctx.calls.search} calls, truncated=${JSON.stringify(jobs.truncated)}, errors ${JSON.stringify(errors)}`);
+    }
+    ctx = bigCtx();
+    ({ result: jobs, errors } = await captureConsoleErrors(() => csod.fetch({ ...pagedEntry, max_jobs: 1000 }, ctx)));
+    if (jobs.length === 1000 && boardTruncation(jobs)?.reason === 'entry-limit') pass('csod.fetch() entry max_jobs is a reported partial read (entry-limit)');
+    else fail(`csod.fetch() entry max_jobs: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}`);
+  }
 
   // Control: a genuinely short last page still ends the walk, even when one of
   // its rows is dropped by the parser.

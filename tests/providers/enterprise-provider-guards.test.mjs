@@ -117,7 +117,7 @@ test('csod: rejects credentials/ports, skips blank api override, encodes requisi
   assert.equal(probeJobs.length, 25);
   assert.equal(boardTruncation(probeJobs), null);
 
-  // Bounded entry max_pages truncates and marks canonical jobs.truncated.
+  // An entry max_pages is an explicit sample: honoured, and marked as a partial read (entry-limit).
   let cappedCalls = 0;
   const cappedJobs = await csod.fetch(
     { name: 'Acme', api: 'https://acme.csod.com/ux/ats/careersite/4/home?c=acme', max_pages: 1 },
@@ -140,7 +140,7 @@ test('csod: rejects credentials/ports, skips blank api override, encodes requisi
   );
   assert.equal(cappedCalls, 1);
   assert.deepEqual(boardTruncation(cappedJobs), {
-    reason: 'page-cap',
+    reason: 'entry-limit',
     fetched: 25,
     total: 100,
     source: 'truncated',
