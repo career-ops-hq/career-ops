@@ -69,6 +69,20 @@ test('reads the pay period after a descriptive parenthesis', () => {
   assert.deepEqual([compatible?.min, compatible?.max], [42000, 60000]);
 });
 
+test('keeps comma-delimited payroll wording with the preceding range', () => {
+  for (const text of [
+    '$3,500-$4,500, paid monthly, or $45,000-$60,000 per year',
+    '$3,500-$4,500 (gross), paid monthly, or $45,000-$60,000 per year',
+    '€3.500 bis €4.500, paid monthly, or €45.000 bis €60.000 per year',
+    '€3.500 bis €4.500, paid monthly, €45.000 bis €60.000 per year',
+    '€3.500 bis €4.500, monthly, or €45.000 bis €60.000 per year',
+  ]) {
+    assert.equal(parseCompText(text), null, text);
+  }
+  const parsed = parseCompText('€3.500 bis €4.500, paid monthly, or €4.000 bis €5.000 per month');
+  assert.deepEqual([parsed?.min, parsed?.max], [42000, 60000]);
+});
+
 test('uses an explicit currency label for unqualified dollar signs', () => {
   const salary = 'CAD: $45,000-$60,000 per year';
   assert.equal(parseCompText(salary)?.currency, 'CAD');
@@ -120,6 +134,19 @@ test('discards review counters before comparing pay periods', () => {
   }
   const pay = parseCompText('EUR 90 to 120 per day');
   assert.deepEqual([pay?.min, pay?.max, pay?.bands], [23400, 31200, 1]);
+});
+
+test('keeps a pay period alongside review wording in the same qualifier', () => {
+  for (const text of [
+    '$3,500-$4,500 (per month, with performance reviews)',
+    '$3,500-$4,500 (per month with performance reviews)',
+    '$3,500-$4,500 (with annual reviews, per month)',
+  ]) {
+    const report = `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${text}"\n\`\`\`\n`;
+    const { status, fields } = compFromReport(report);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max], [42000, 54000], text);
+  }
 });
 
 test('Block D treats otherwise identical pay ranges in different currencies as alternatives', () => {
@@ -209,6 +236,19 @@ test('Block D keeps an earlier bonus period separate from the salary', () => {
     const { status, fields } = compFromReport(`## D) Compensation\n${salary}\n## E) Other\n`);
     assert.equal(status, 'parsed');
     assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year']);
+  }
+});
+
+test('Block D uses the salary clause’s period when another benefit has its own period', () => {
+  for (const [salary, min, max] of [
+    ['a monthly stipend and a salary of $90,000-$120,000', 90000, 120000],
+    ['a monthly stipend and a salary of EUR 90.000 bis 120.000', 90000, 120000],
+    ['annual benefits plus a monthly salary of EUR 3.500 bis 4.500', 42000, 54000],
+  ]) {
+    const report = `## D) Compensation\nThe posting offers ${salary}.\n## E) Other\n`;
+    const { status, fields } = compFromReport(report);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period, fields.comp_source], [min, max, 'year', 'jd_stated']);
   }
 });
 
