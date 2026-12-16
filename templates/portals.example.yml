@@ -31,6 +31,17 @@
 # scan_history:
 #   recheck_after_days: 30
 
+# -- Incremental board reads (Workday) --
+# Workday boards list postings newest-first. By default a scan reads each such
+# board only down to the first page made entirely of postings scan-history
+# already has, so an unchanged board costs one request instead of every page.
+# Every board is still read in full once every full_read_every_days days (each
+# board on its own day of the cycle), and `node scan.mjs --full-read` reads all
+# of them in full now. Set it to 1 to read every board in full on every run.
+#
+# scan_history:
+#   full_read_every_days: 7
+
 # -- Location-aware duplicate roles (optional, opt-in) --
 # By default two postings that share a company and a title are ONE role, however
 # many cities they name: an employer that opens one req per city would otherwise
