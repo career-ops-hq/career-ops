@@ -78,24 +78,48 @@ await check('Himalayas health probe does not retry a status-less failure', async
   assert.equal(calls, 1);
 });
 
-await check('Himalayas enforces the configured page budget and its absolute ceiling', async () => {
+await check('Himalayas has no page cap: a 6,000-posting feed (300 cursors, 6x the old 50-page ceiling) is read whole', async () => {
+  // The old walk stopped at 10 pages by default and 50 at most.
   const originalError = console.error;
   const warnings = [];
   console.error = (message) => { warnings.push(message); };
   try {
-    for (const [max_pages, expectedCalls] of [[2, 2], [1000, 50]]) {
-      let calls = 0;
-      const jobs = await himalayas.fetch({ ...entry, max_pages }, {
-        sleep: async () => {},
-        fetchJson: async () => { calls++; return { jobs: [job(calls)], nextCursor: `page-${calls}` }; },
-      });
-      assert.equal(calls, expectedCalls);
-      assert.equal(jobs.length, expectedCalls);
-      // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-      assert.deepEqual(jobs.truncated, { fetched: expectedCalls, reason: 'page-cap' });
-    }
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0], /truncated/);
+    const TOTAL = 6000;
+    let calls = 0;
+    const jobs = await himalayas.fetch(entry, {
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        calls++;
+        const page = Number(new URL(url).searchParams.get('cursor') ?? 0);
+        const rows = Array.from({ length: 20 }, (_, i) => job(page * 20 + i));
+        return (page + 1) * 20 < TOTAL ? { jobs: rows, nextCursor: String(page + 1) } : { jobs: rows };
+      },
+    });
+    assert.equal(jobs.length, TOTAL);
+    assert.equal(new Set(jobs.map((j) => j.url)).size, TOTAL);
+    assert.equal(calls, TOTAL / 20);
+    assert.equal(jobs.truncated, undefined);
+    assert.deepEqual(warnings, []);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+await check('Himalayas reports an entry max_pages as a partial read (entry-limit), never silently', async () => {
+  const originalError = console.error;
+  const warnings = [];
+  console.error = (message) => { warnings.push(message); };
+  try {
+    let calls = 0;
+    const jobs = await himalayas.fetch({ ...entry, max_pages: 2 }, {
+      sleep: async () => {},
+      fetchJson: async () => { calls++; return { jobs: [job(calls)], nextCursor: `page-${calls}` }; },
+    });
+    assert.equal(calls, 2);
+    assert.equal(jobs.length, 2);
+    assert.deepEqual(jobs.truncated, { fetched: 2, reason: 'entry-limit' });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Fixture partly read \(entry-limit/);
   } finally {
     console.error = originalError;
   }

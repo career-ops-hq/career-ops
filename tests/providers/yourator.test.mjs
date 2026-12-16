@@ -1,5 +1,6 @@
 // tests/providers/yourator.test.mjs — mirrors the remotli/arbeitnow board-wide provider tests.
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -174,7 +175,44 @@ try {
     fail(`yourator.fetch short-page walk = ${JSON.stringify({ pages: shortRequested.length, jobs: shortJobs.length })}`);
   }
 
-  // ctx.maxPages (health probe) wins over max_pages on the entry.
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs).
+  // The old default stopped at 120 pages (cap 500); a 400-page board (3x+ the
+  // default, 8,000 postings) is read whole and ends on hasMore:false.
+  const big = (PAGES, calls) => ({
+    transport: 'http',
+    sleep: async () => {},
+    fetchJson: async (url) => {
+      calls.n++;
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page > PAGES) return { payload: { hasMore: false, jobs: [] } };
+      return { payload: { hasMore: page < PAGES, jobs: Array.from({ length: 20 }, (_, i) => mk((page - 1) * 20 + i)) } };
+    },
+  });
+  {
+    let calls = { n: 0 };
+    const whole = await captureConsoleErrors(() => yourator.fetch({ name: 'Big' }, big(400, calls)));
+    if (whole.result.length === 8000 && new Set(whole.result.map((j) => j.url)).size === 8000 && calls.n === 400 && whole.errors.length === 0 && !boardTruncation(whole.result)) {
+      pass('yourator.fetch reads a 400-page (8,000-posting) board whole, ending on hasMore:false');
+    } else fail(`yourator big board: ${whole.result.length} jobs, ${calls.n} calls, errors=${JSON.stringify(whole.errors)}`);
+
+    // An entry max_pages is an explicit sample: honoured, and reported partial (entry-limit).
+    calls = { n: 0 };
+    const sample = await captureConsoleErrors(() => yourator.fetch({ name: 'Sampled', max_pages: 3 }, big(400, calls)));
+    const t = boardTruncation(sample.result);
+    if (sample.result.length === 60 && calls.n === 3 && t?.reason === 'entry-limit' && sample.errors.length === 1 && /Sampled partly read \(entry-limit/.test(sample.errors[0])) {
+      pass('yourator.fetch entry max_pages is a reported partial read (entry-limit), never silent');
+    } else fail(`yourator entry max_pages: ${sample.result.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, errors=${JSON.stringify(sample.errors)}`);
+
+    // Two postings sharing one employer URL stay two postings (no URL dedup).
+    const shared = await yourator.fetch({ name: 'Shared' }, { transport: 'http', sleep: async () => {}, fetchJson: async () => ({ payload: { hasMore: false, jobs: [
+      { id: 1, name: 'A', thirdPartyUrl: 'https://ats.example/careers', path: '/companies/co/jobs/1' },
+      { id: 2, name: 'B', thirdPartyUrl: 'https://ats.example/careers', path: '/companies/co/jobs/2' },
+    ] } }) });
+    if (shared.length === 2) pass('yourator.fetch keeps two postings that share an employer URL');
+    else fail(`yourator shared-url postings collapsed: ${shared.length}`);
+  }
+
+  // ctx.maxPages (health probe) wins over max_pages on the entry, silently.
   const probed = [];
   await yourator.fetch(
     { name: 'Yourator', max_pages: 50 },
@@ -190,6 +228,9 @@ try {
   );
   if (probed.length === 1) pass('yourator.fetch honors ctx.maxPages over the entry max_pages');
   else fail(`yourator.fetch probe requests = ${JSON.stringify(probed)}`);
+  const probeOut = await captureConsoleErrors(() => yourator.fetch({ name: 'Probe' }, { transport: 'http', maxPages: 1, sleep: async () => {}, fetchJson: async (url) => pages[Number(new URL(url).searchParams.get('page'))] }));
+  if (probeOut.result.length === 20 && probeOut.errors.length === 0 && !boardTruncation(probeOut.result)) pass('yourator.fetch probe (ctx.maxPages: 1) reads one page, unreported');
+  else fail(`yourator probe reported: ${probeOut.result.length} jobs, errors=${JSON.stringify(probeOut.errors)}`);
 
   // A malformed payload must throw, not silently return [].
   let threw = false;

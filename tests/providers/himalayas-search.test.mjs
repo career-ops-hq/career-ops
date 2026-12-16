@@ -106,7 +106,7 @@ await check('fetch() walks /jobs/api/search pages until empty and deduplicates s
   assert.equal(calls[0].options.redirect, 'error');
 });
 
-await check('fetch() marks search results truncated when max_pages is hit with more results available', async () => {
+await check('fetch() reports an entry max_pages as a partial read (entry-limit) when the search has more results', async () => {
   const originalError = console.error;
   const warnings = [];
   console.error = (msg) => { warnings.push(msg); };
@@ -124,14 +124,14 @@ await check('fetch() marks search results truncated when max_pages is hit with m
     );
     assert.equal(calls, 2);
     assert.equal(jobs.length, 2);
-    assert.deepEqual(jobs.truncated, { fetched: 2, reason: 'page-cap' });
+    assert.deepEqual(jobs.truncated, { fetched: 2, reason: 'entry-limit' });
     assert.equal(warnings.length, 1);
   } finally {
     console.error = originalError;
   }
 });
 
-await check('fetch() still marks truncated at max_pages even when totalCount <= offset + limit', async () => {
+await check('fetch() still reports an entry max_pages even when totalCount <= offset + limit (a cached estimate is no proof of the end)', async () => {
   const originalError = console.error;
   const warnings = [];
   console.error = (...args) => warnings.push(args.join(' '));
@@ -144,7 +144,7 @@ await check('fetch() still marks truncated at max_pages even when totalCount <= 
       },
     );
     assert.equal(jobs.length, 1);
-    assert.deepEqual(jobs.truncated, { fetched: 1, reason: 'page-cap' });
+    assert.deepEqual(jobs.truncated, { fetched: 1, reason: 'entry-limit' });
     assert.equal(warnings.length, 1);
   } finally {
     console.error = originalError;

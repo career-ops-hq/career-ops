@@ -24,16 +24,14 @@ const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS
 
 // Providers that still end pagination on a count (tracked follow-up: migrate
 // each to providers/_paginate.mjs, with a fake board bigger than its old cap).
-const NOT_YET_MIGRATED = new Set([ 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs', 'adp-workforcenow.mjs', 'arbeitnow.mjs', 'bizneo.mjs', 'careerviet.mjs', 'dassault.mjs', 'deutschebahn.mjs', 'feishu-jobs.mjs', 'getonbrd.mjs', 'getro.mjs',
-  'gupy.mjs', 'higherme.mjs', 'himalayas.mjs',
-  'internshala.mjs', 'itviec.mjs', 'jobbankca.mjs',
+const NOT_YET_MIGRATED = new Set([ 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs', 'bizneo.mjs', 'careerviet.mjs', 'dassault.mjs', 'feishu-jobs.mjs', 'getonbrd.mjs', 'getro.mjs',
+  'gupy.mjs', 'itviec.mjs',
   'jobindex.mjs', 'join.mjs', 'justjoin.mjs', 'kalibrr.mjs',
-  'kariyer.mjs', 'magneto.mjs', 'manatal.mjs',
-  'meituan.mjs', 'mycareersfuture.mjs', 'netempregos.mjs', 'occ.mjs', 'odoo.mjs', 'onlyfy.mjs', 'pageup.mjs', 'polymer.mjs', 'pracecz.mjs',
-  'prospective.mjs', 'recman.mjs', 'rheinmetall.mjs', 'softgarden.mjs', 'solidjobs.mjs', 'successfactors-classic.mjs', 'teamtailor.mjs',
-  'techinasia.mjs', 'tencent.mjs', 'tiktok.mjs',
-  'tkms.mjs', 'traffit.mjs', 'trakstar.mjs', 'umantis.mjs', 'vdab.mjs', 'wellfound.mjs', 'workday.mjs', 'wp-job-manager.mjs',
-  'yobber.mjs', 'yourator.mjs',
+  'kariyer.mjs', 'manatal.mjs',
+  'meituan.mjs', 'netempregos.mjs', 'occ.mjs', 'odoo.mjs', 'onlyfy.mjs', 'pageup.mjs', 'polymer.mjs', 'pracecz.mjs',
+  'prospective.mjs', 'recman.mjs', 'rheinmetall.mjs', 'softgarden.mjs', 'solidjobs.mjs', 'teamtailor.mjs',
+  'techinasia.mjs', 'tiktok.mjs', 'traffit.mjs', 'trakstar.mjs', 'umantis.mjs', 'vdab.mjs', 'wellfound.mjs', 'workday.mjs', 'wp-job-manager.mjs',
+  'yobber.mjs',
 ]);
 
 const dir = join(ROOT, 'providers');

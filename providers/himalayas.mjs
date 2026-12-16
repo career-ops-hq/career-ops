@@ -14,18 +14,20 @@
 //      `company`, `timezone`, `sort`) and walks 1-based `page` parameters until
 //      an empty page, deduplicating on normalized job URL.
 //
+// Both walks end only on proof the board is done (providers/_paginate.mjs): no
+// next cursor, an empty page, or a page of postings already seen. No page cap:
+// an entry `max_pages` is an explicit sample, reported as a partial read.
+//
 // Wire in via a `job_boards:` entry with `provider: himalayas`.
 
 import { hasControlChar } from './_config-utils.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { normalizeEmploymentType } from './_employment-type.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const FEED_URL = 'https://himalayas.app/jobs/api?limit=20';
 const SEARCH_URL = 'https://himalayas.app/jobs/api/search';
 const TRUSTED_HOST = 'himalayas.app';
-const DEFAULT_MAX_PAGES = 10;
-const MAX_PAGES_CAP = 50;
 const INTER_PAGE_DELAY_MS = 200;
 const MAX_FILTER_LENGTH = 200;
 const VALID_SORTS = new Set([
@@ -266,89 +268,72 @@ export default {
    * Fetches and normalizes postings from the Himalayas public API:
    * `/jobs/api/search` (1-based `page`) when any search filter is set on the entry,
    * otherwise the board-wide `/jobs/api?limit=20` cursor feed.
-   * @param {{ provider?: string, name?: string, max_pages?: number, q?: string, country?: string, worldwide?: boolean, exclude_worldwide?: boolean, seniority?: string|string[], employment_type?: string|string[], company?: string|string[], timezone?: string|number, sort?: string }} entry - The job_boards entry being processed.
+   * @param {{ provider?: string, name?: string, q?: string, country?: string, worldwide?: boolean, exclude_worldwide?: boolean, seniority?: string|string[], employment_type?: string|string[], company?: string|string[], timezone?: string|number, sort?: string }} entry - The job_boards entry being processed.
    * @param {import('./_types.js').Context} ctx - HTTP context.
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
   async fetch(entry, ctx) {
     const filters = himalayasFilters(entry);
-    const maxPages = Number.isInteger(entry.max_pages) && entry.max_pages > 0
-      ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeCap = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pageLimit = Math.min(maxPages, probeCap);
-    const retryOpts = probeCap === Infinity ? {} : { retries: 0 };
+    const probing = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0;
+    // No retry while probing: a probe-budget rejection has no status, so
+    // the retry helper would read it as a transport error and spend the
+    // probe's remaining requests on it. A normal scan keeps the default policy.
+    const retryOpts = probing ? { retries: 0 } : {};
+    const name = entry.name || 'Himalayas';
+    /** @param {any} json */
+    const assertShape = (json) => {
+      if (!json || !Array.isArray(json.jobs)) {
+        throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
+      }
+    };
+    // Progress counts every row the API returned, kept or not.
+    /** @param {any[]} rows @param {string} tag */
+    const rawIds = (rows, tag) => rows.map((item, i) => String(cleanText(item?.applicationLink) || cleanText(item?.guid) || `${tag}:${i}`));
 
     if (Object.keys(filters).length > 0) {
-      const jobs = [];
-      const seen = new Set();
-      for (let page = 1; page <= pageLimit; page++) {
+      /** @param {number} page */
+      const fetchPage = async (page) => {
         if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const searchUrl = buildHimalayasSearchUrl(filters, page);
         let json;
         try {
           json = await fetchJsonWithRetry(ctx, searchUrl, { redirect: 'error' }, retryOpts);
         } catch (err) {
-          if (probeCap !== Infinity) throw err;
+          if (probing) throw err;
           const rejection = himalayasRejection(err);
-          if (rejection) throw new Error(`himalayas: ${entry.name || 'Himalayas'}: ${rejection}`, { cause: err });
+          if (rejection) throw new Error(`himalayas: ${name}: ${rejection}`, { cause: err });
           throw err;
         }
-        if (!json || !Array.isArray(json.jobs)) {
-          throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
-        }
-        if (json.jobs.length === 0) return jobs;
-        for (const job of parseHimalayasResponse(json)) {
-          if (seen.has(job.url)) continue;
-          seen.add(job.url);
-          jobs.push(job);
-        }
-      }
-      // Himalayas totalCount is a cached estimate and pages can hold fewer than 20 jobs
-      // before the end, so only an empty page proves exhaustion; stopping on a nonempty
-      // cap page must remain marked truncated.
-      if (probeCap === Infinity) {
-        console.error(`⚠️  himalayas: ${entry.name || 'Himalayas'} truncated at max_pages=${maxPages} (${jobs.length} jobs)`);
-        markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-      }
-      return jobs;
+        assertShape(json);
+        // Himalayas totalCount is a cached estimate and pages can hold fewer
+        // than 20 jobs before the end, so only an empty page proves exhaustion.
+        return { items: parseHimalayasResponse(json), ids: rawIds(json.jobs, `s${page}`), next: page + 1 };
+      };
+      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+      return reportWalks(walk.items, 'himalayas', name, [walk.truncated]);
     }
 
-    const jobs = [];
     const cursors = new Set();
-    let cursor = null;
-    for (let page = 0; page < pageLimit; page++) {
+    /** @param {string | null} cursor @param {number} page */
+    const fetchPage = async (cursor, page) => {
       if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = new URL(FEED_URL);
       // A cursor is an opaque token, never a URL to follow. Encoding it as a
       // query value keeps every request on the same pinned endpoint.
       if (cursor !== null) url.searchParams.set('cursor', cursor);
       const feedUrl = assertHimalayasUrl(url.href);
-      // No retry while probing: a probe-budget rejection has no status, so
-      // the retry helper would read it as a transport error and spend the
-      // probe's remaining requests on it. A normal scan keeps the default policy.
-      const json = await fetchJsonWithRetry(
-        ctx,
-        feedUrl,
-        { redirect: 'error' },
-        retryOpts,
-      );
-      if (!json || !Array.isArray(json.jobs)) {
-        throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
+      const json = await fetchJsonWithRetry(ctx, feedUrl, { redirect: 'error' }, retryOpts);
+      assertShape(json);
+      const next = json.nextCursor;
+      if (next !== undefined && next !== null && next !== '') {
+        if (typeof next !== 'string') throw new Error('himalayas: nextCursor must be a string');
+        if (cursors.has(next)) throw new Error('himalayas: repeated cursor in API response');
+        cursors.add(next);
       }
-      jobs.push(...parseHimalayasResponse(json));
-      cursor = json.nextCursor;
-      if (cursor === undefined || cursor === null || cursor === '') return jobs;
-      if (typeof cursor !== 'string') throw new Error('himalayas: nextCursor must be a string');
-      if (cursors.has(cursor)) throw new Error('himalayas: repeated cursor in API response');
-      cursors.add(cursor);
-    }
-    if (probeCap === Infinity) {
-      console.error(`⚠️  himalayas: ${entry.name || 'Himalayas'} truncated at max_pages=${maxPages} (${jobs.length} jobs)`);
-      // A cursor was left when max_pages ran out: the result says so too, so
-      // scan.mjs logs the board partial instead of reachable (lib/board-truncation.mjs).
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      return { items: parseHimalayasResponse(json), ids: rawIds(json.jobs, `f${page}`), next: next === '' ? null : next };
+    };
+    const walk = await paginate(ctx, entry, { start: /** @type {string | null} */ (null), fetchPage, idOf: (job) => job.url });
+    return reportWalks(walk.items, 'himalayas', name, [walk.truncated]);
   },
 };
 
