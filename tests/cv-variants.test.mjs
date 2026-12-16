@@ -1224,5 +1224,6 @@ test('a comparative cv.md already has, or one beside a verb going the source way
     ['Reduced build times 30% for larger teams', 'Delivered build times 30% better for larger teams'],
     ['Increased uptime with less than 5% errors', 'Increased uptime with less than 5% errors'],
     ['Reduced costs by 30%', 'Reduced costs by more than 30%'],
+    ['Reduced build times by 30% with larger teams', 'Delivered 30% lower build times for larger teams'],
   ]) assert.deepEqual(attributionProblems(cv(variant), cv(source)), [], variant);
 });
