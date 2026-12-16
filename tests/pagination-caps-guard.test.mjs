@@ -25,11 +25,6 @@ const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS
 // Providers that still end pagination on a count (tracked follow-up: migrate
 // each to providers/_paginate.mjs, with a fake board bigger than its old cap).
 const NOT_YET_MIGRATED = new Set([
-  'jobindex.mjs', 'join.mjs',
-  'kariyer.mjs', 'manatal.mjs',
-  'meituan.mjs', 'occ.mjs', 'odoo.mjs', 'onlyfy.mjs', 'solidjobs.mjs',
-  'techinasia.mjs', 'trakstar.mjs', 'vdab.mjs',
-  'yobber.mjs',
 ]);
 
 const dir = join(ROOT, 'providers');

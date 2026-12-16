@@ -22,7 +22,10 @@
 // actually advances is:
 //   https://www.occ.com.mx/empleos/de-{keyword-slug}-pagina-{N}/
 // Getting this wrong looks like success (HTTP 200, 20 cards) while re-reading
-// page 1 forever, so the loop below stops as soon as a page yields no new ids.
+// page 1 forever. Each query/state walk ends only on proof its results are done
+// (providers/_paginate.mjs): a page with no cards, or a page of postings that
+// walk already read (OCC answers an out-of-range page with page 1). An entry
+// `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
 //
 // Card shape (one per posting):
 //   <div class="card-job-offer ..." data-id='21319670' id="jobcard-21319670">
@@ -40,7 +43,6 @@
 //     provider: occ
 //     queries: ["automatizacion", "robotica"] # REQUIRED — see below
 //     states: ["nuevo-leon", "jalisco"]       # optional; omit for nationwide
-//     max_pages: 3                            # optional, default 3, hard cap 10
 //
 // `queries` is required and has no default. OCC is a keyword-search board with
 // no browsable "all jobs" listing, so a built-in default would not be a board
@@ -68,11 +70,9 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const ORIGIN = 'https://www.occ.com.mx';
-const DEFAULT_MAX_PAGES = 3;
-const HARD_PAGE_CAP = 10;
 
 /** Pacing between page requests, matching the parser providers (jobbankca, careerviet). */
 const INTER_REQUEST_DELAY_MS = 750;
@@ -187,87 +187,84 @@ export default {
       ? entry.states : [null];
 
     // verify-portals.mjs's health probe sets ctx.maxPages (1): it only needs the
-    // first page to tell a live board from a broken one and must not walk the
-    // whole board. Honour it as a ceiling over the entry's own cap.
+    // first page to tell a live board from a broken one; paginate() reads it.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const entryMaxPages = Math.min(
-      Number.isInteger(entry.max_pages) && entry.max_pages > 0 ? entry.max_pages : DEFAULT_MAX_PAGES,
-      HARD_PAGE_CAP,
-    );
-    const maxPages = probing ? Math.min(entryMaxPages, ctx.maxPages) : entryMaxPages;
 
     const seen = new Set();
     const jobs = [];
     const errors = [];
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
     let succeeded = 0; // query/state pairs whose first request the board answered
-    let laterPageFailed = false; // a page after the first failed: that pair is only partly read
 
     for (const query of queries) {
       for (const state of states) {
-        let answered = false;
-        for (let page = 1; page <= maxPages; page++) {
-          await sleep(INTER_REQUEST_DELAY_MS, ctx);
-
-          const url = buildSearchUrl(query, state, page);
-          let html;
-          try {
-            html = await fetchTextWithRetry(ctx, url, {
-              headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
-              redirect: 'error',
-            // isRetryableError() treats a status-less rejection as retryable, and
-            // verify-portals.mjs's budget sentinel is status-less: retrying it
-            // would burn the probe's remaining budget re-raising the same stop
-            // signal. The probe wants one page, so it gets one request.
-            }, probing ? { retries: 0 } : {});
-            answered = true;
-          } catch (err) {
-            // While probing, propagate unwrapped so verify-portals.mjs's
-            // error-identity checks (e.g. ProbePageBudgetReached) still work —
-            // flattening it here would turn the sentinel into an empty board.
-            if (probing) throw err;
-            // Otherwise recall-first: one bad keyword/state/page must not kill
-            // the whole board, but record it for the outage guard below.
-            if (page === 1) errors.push(`"${query}"${state ? `/${state}` : ''}: ${(err && err.message) || err}`);
-            else laterPageFailed = true; // the pages already read are kept
-            break;
-          }
-
-          const cards = parseCards(html);
-          if (!cards.length) {
-            // A first page that parses to nothing is only "no matches" when the
-            // board says so. Anything else — a challenge interstitial, an error
-            // page, a markup change — is a scraper break, and must not count as
-            // a page the board answered, or it would slip past the outage guard
-            // below on a 200 the way it used to slip past on a 403.
-            if (page === 1 && !isEmptyResultPage(html)) {
-              answered = false;
-              errors.push(`"${query}"${state ? `/${state}` : ''}: page 1 parsed to zero cards and is not OCC's empty-result page (challenge or markup change) — ${url}`);
-            }
-            break;
-          }
-
-          // OCC answers an out-of-range page with page 1 rather than an empty
-          // result, so "no new ids on this page" is the real end-of-results
-          // signal. Without this the loop would re-add page 1 max_pages times.
-          let fresh = 0;
-          for (const c of cards) {
-            if (seen.has(c.id)) continue;
-            seen.add(c.id);
-            fresh++;
-            jobs.push({
-              title: c.title,
-              url: c.url,
-              // Never substitute the board's own name for a missing employer:
-              // source-policy rule 1. parseCards already emits the '?' marker
-              // for OCC's "Empresa confidencial" placeholder; an unparsed row
-              // gets the same marker rather than a fabricated company.
-              company: c.company || '?',
-              location: c.location,
-            });
-          }
-          if (fresh === 0) break;
+        const label = `"${query}"${state ? `/${state}` : ''}`;
+        let walk;
+        try {
+          walk = await paginate(ctx, entry, {
+            start: 1,
+            idOf: (job) => job.url,
+            // A later page failing keeps the pages already read (reported
+            // partial); while probing, any error propagates unwrapped.
+            onError: probing ? 'throw' : 'partial',
+            fetchPage: async (page) => {
+              await sleep(INTER_REQUEST_DELAY_MS, ctx);
+              const url = buildSearchUrl(query, state, page);
+              const html = await fetchTextWithRetry(ctx, url, {
+                headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
+                redirect: 'error',
+              // isRetryableError() treats a status-less rejection as retryable, and
+              // verify-portals.mjs's budget sentinel is status-less: retrying it
+              // would burn the probe's remaining budget re-raising the same stop
+              // signal. The probe wants one page, so it gets one request.
+              }, probing ? { retries: 0 } : {});
+              const cards = parseCards(html);
+              if (!cards.length) {
+                // A first page that parses to nothing is only "no matches" when the
+                // board says so. Anything else — a challenge interstitial, an error
+                // page, a markup change — is a scraper break, and must not count as
+                // a page the board answered, or it would slip past the outage guard
+                // below on a 200 the way it used to slip past on a 403.
+                if (page === 1 && !isEmptyResultPage(html)) {
+                  throw new Error(`page 1 parsed to zero cards and is not OCC's empty-result page (challenge or markup change) — ${url}`);
+                }
+                return { items: [], next: null };
+              }
+              const items = cards.map((c) => ({
+                title: c.title,
+                url: c.url,
+                // Never substitute the board's own name for a missing employer:
+                // source-policy rule 1. parseCards already emits the '?' marker
+                // for OCC's "Empresa confidencial" placeholder; an unparsed row
+                // gets the same marker rather than a fabricated company.
+                company: c.company || '?',
+                location: c.location,
+              }));
+              // No short-page rule: OCC's page size varies. An out-of-range page
+              // re-serves page 1, which reads as "no new ids" and ends the walk.
+              return { items, next: page + 1 };
+            },
+          });
+        } catch (err) {
+          // While probing, propagate unwrapped so verify-portals.mjs's
+          // error-identity checks (e.g. ProbePageBudgetReached) still work —
+          // flattening it here would turn the sentinel into an empty board.
+          if (probing) throw err;
+          // Otherwise recall-first: one bad keyword/state must not kill the
+          // whole board, but record it for the outage guard below. paginate()
+          // throws only on a first-page failure.
+          errors.push(`${label}: ${(err && err.message) || err}`);
+          walks.push({ reason: 'fetch-error', fetched: 0 });
+          continue;
         }
-        if (answered) succeeded++;
+        succeeded++;
+        walks.push(walk.truncated);
+        for (const job of walk.items) {
+          if (seen.has(job.url)) continue;
+          seen.add(job.url);
+          jobs.push(job);
+        }
       }
     }
 
@@ -279,10 +276,10 @@ export default {
     }
 
     // Part of the board was never read: a query/state pair failed or served an
-    // unreadable page 1 while another answered, or a later page failed.
-    // scan.mjs takes a board's health from the returned array, so the result
-    // says so; unmarked, the board is logged reachable as if fully read.
-    if (errors.length || laterPageFailed) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    return jobs;
+    // unreadable page 1 while another answered, a later page failed, or an entry
+    // max_pages cut a walk. scan.mjs takes a board's health from the returned
+    // array, so the result says so; unmarked, the board is logged reachable as if
+    // fully read.
+    return reportWalks(jobs, 'occ', entry.name || 'OCC', walks);
   },
 };

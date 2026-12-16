@@ -3,7 +3,8 @@
 
 import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
+import { markKeywordScope } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Meituan careers provider — posts to the public zhaopin.meituan.com JSON API
 // (no auth, no browser, no special headers). Verified 2026-07 by capturing the
@@ -20,14 +21,19 @@ import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 //     careers_url: https://zhaopin.meituan.com/web/social   # auto-detected
 //     keywords: ["AI", "大模型"]   # each keyword is a separate server-side query, results deduped;
 //                                  # omit to pull the whole board (~2500 postings)
-//     max_pages: 100               # per keyword, pageSize 100
+//
+// Each keyword walk (pageSize 100) ends only on proof it is done
+// (providers/_paginate.mjs): a short page, an empty page the total agrees with,
+// or a page of postings already seen. The reported totalCount is not an end; it
+// only decides whether an empty page is a rate-limit flake worth retrying. An
+// entry `max_pages` (per keyword) is an explicit, reported sample; ctx.maxPages a
+// silent probe bound.
 
 const API_HOST = 'zhaopin.meituan.com';
 const API = `https://${API_HOST}/api/official/job/getJobList`;
 const DETAIL = `https://${API_HOST}/web/position/detail?jobUnionId=`;
 const PAGE_SIZE = 100;
 const DEFAULT_KEYWORDS = [''];  // empty keyword = the whole board, no topical bias
-const DEFAULT_MAX_PAGES = 100;
 // Every request after the first pays it — across pages and keyword switches
 // (same idiom as avature/workday); 400ms instead of their 150 because this
 // board rate-limits harder (see EMPTY_RETRIES below).
@@ -123,85 +129,72 @@ export default {
     const keywords = Array.isArray(entry.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryLimit = Number(entry.max_pages);
-    const probeLimit = Number(ctx?.maxPages);
-    const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0 ? entryLimit : DEFAULT_MAX_PAGES;
-    // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
-    const maxPages = Math.min(entryMaxPages, probeMaxPages);
-
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
     let firstRequest = true;
     let succeededOnce = false;
-    // Why part of the board went unread, first cause first; null while it is whole.
-    /** @type {'source-reports-more' | 'page-cap' | null} */
-    let partialReason = null;
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
+    const finish = (/** @type {unknown[]} */ reached) => markKeywordScope(
+      reportWalks([...seen.values()], 'meituan', entry.name || '美团', walks), 'keywords', reached);
 
     for (const [keywordIndex, keyword] of keywords.entries()) {
-      let total = 0;
-
-      for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
-        /** @type {import('./_types.js').Job[]|null} */
-        let jobs = null;
-        let rawCount = 0;
-
+      /** @param {number} pageNo */
+      const fetchPage = async (pageNo) => {
+        let total = 0;
         for (let attempt = 0; attempt <= EMPTY_RETRIES; attempt++) {
           if (firstRequest) firstRequest = false;
           else await sleep(attempt > 0 ? RETRY_BACKOFF_MS * attempt : INTER_PAGE_DELAY_MS, ctx);
 
-          let json;
-          try {
-            json = await ctx.fetchJson(API, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: buildBody(keyword, pageNo),
-              redirect: 'error',
-            });
-          } catch (err) {
-            // A dead board should still read as a failure, but a mid-run blip
-            // must not discard what's already collected (same idiom as
-            // workday/jobstreet/glints). Track successes directly — a keyword
-            // can legitimately match 0 jobs, so seen.size is not the signal.
-            if (!succeededOnce) throw err;
-            console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
-            // The rest of the board was never read: the result says so, so scan.mjs
-            // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
-          }
+          const json = await ctx.fetchJson(API, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: buildBody(keyword, pageNo),
+            redirect: 'error',
+          });
           const parsed = parseMeituanResponse(json, entry.name || '美团');
           succeededOnce = true;
           if (parsed.total) total = parsed.total;
-          if (parsed.jobs.length > 0) { jobs = parsed.jobs; rawCount = parsed.rawCount; break; }
-          if (total && (pageNo - 1) * PAGE_SIZE >= total) break; // legitimately past the end
-        }
-
-        if (!jobs) {
-          if (total && (pageNo - 1) * PAGE_SIZE < total) {
-            console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} still empty after ${EMPTY_RETRIES} retries — keeping the ${seen.size} jobs collected so far`);
-            partialReason ??= 'source-reports-more';
+          if (parsed.jobs.length > 0) {
+            // A short page (by the source's own row count) is the keyword's end.
+            return { items: parsed.jobs, total: total || null, next: (parsed.rawCount ?? 0) < PAGE_SIZE ? null : pageNo + 1 };
           }
-          break;
+          if (!total || (pageNo - 1) * PAGE_SIZE >= total) break; // legitimately past the end
         }
+        if (total && (pageNo - 1) * PAGE_SIZE < total) {
+          // Still empty after the retries while the total reports more: the rest
+          // of this keyword went unread, for a different reason than a failed request.
+          console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} still empty after ${EMPTY_RETRIES} retries — keeping the ${seen.size} jobs collected so far`);
+          throw Object.assign(new Error(`meituan: page ${pageNo} empty under totalCount ${total}`), { walkReason: 'source-reports-more' });
+        }
+        return { items: [], total: total || null, next: null };
+      };
 
-        for (const job of jobs) {
-          if (!seen.has(job.url)) seen.set(job.url, job);
-        }
-
-        if (total && pageNo * PAGE_SIZE >= total) break;
-        // The page cap, not the board, ended this keyword. Stay quiet when the
-        // cap is the health probe's, not max_pages.
-        // A short page is the board's natural end, even at the cap and with no
-        // totalCount: the cut needs a full page by the source's own row count.
-        if (pageNo === maxPages && rawCount >= PAGE_SIZE && probeMaxPages > entryMaxPages) {
-          console.error(`  ⚠ meituan: keyword "${keyword}" truncated at ${pageNo * PAGE_SIZE}${total ? ` of ${total}` : ''} postings — raise max_pages on this entry for complete coverage`);
-          partialReason ??= 'page-cap';
-        }
+      let walk;
+      try {
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
+      } catch (err) {
+        // paginate() rethrows only a first-page failure. A dead board should still
+        // read as a failure, but a mid-run blip must not discard what's already
+        // collected (same idiom as workday/jobstreet/glints). Track successes
+        // directly — a keyword can legitimately match 0 jobs, so seen.size is not
+        // the signal.
+        if (!succeededOnce) throw err;
+        walk = { items: [], error: err, truncated: { reason: /** @type {any} */ (err)?.walkReason ?? 'fetch-error', fetched: 0 } };
+      }
+      for (const job of walk.items) {
+        if (!seen.has(job.url)) seen.set(job.url, job);
+      }
+      walks.push(walk.truncated);
+      if (walk.error && /** @type {any} */ (walk.error)?.walkReason !== 'source-reports-more') {
+        const message = walk.error instanceof Error ? walk.error.message : String(walk.error);
+        console.error(`  ⚠ meituan: keyword "${keyword}" failed (${message}) — keeping the ${seen.size} jobs collected so far`);
+        // The rest of the board was never read: the result says so, and names
+        // only the keywords the run reached.
+        return finish(keywords.slice(0, keywordIndex + 1));
       }
     }
 
-    const result = [...seen.values()];
-    if (partialReason) markTruncated(result, partialReason, { fetched: result.length });
-    return markKeywordScope(result, 'keywords', keywords);
+    return finish(keywords);
   },
 };

@@ -4,6 +4,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — occ');
 
@@ -167,7 +168,7 @@ try {
       return FIXTURE;
     },
   };
-  const partial = await occ.fetch({ name: 'OCC', queries: ['dead', 'alive'], max_pages: 1 }, partialCtx);
+  const partial = await occ.fetch({ name: 'OCC', queries: ['dead', 'alive'] }, partialCtx);
   if (Array.isArray(partial) && partial.length === 2) {
     pass('fetch() tolerates one failed keyword when another answers');
   } else {
@@ -249,7 +250,7 @@ try {
     async sleep() {},
     async fetchText(url) { return url.includes('de-roto') ? CHALLENGE_PAGE : FIXTURE; },
   };
-  const mixed = await occ.fetch({ name: 'OCC', queries: ['roto', 'bueno'], max_pages: 1 }, mixedCtx);
+  const mixed = await occ.fetch({ name: 'OCC', queries: ['roto', 'bueno'] }, mixedCtx);
   if (Array.isArray(mixed) && mixed.length === 2) {
     pass('fetch() tolerates one challenged keyword when another parses');
   } else {
@@ -321,25 +322,50 @@ try {
       <div class="no-alter-loc-text"><span></span><p>Monterrey</p></div>
     </div>`;
   const anonCtx = { async sleep() {}, async fetchText() { return NO_COMPANY; } };
-  const anon = await occ.fetch({ name: 'OCC Mundial', queries: ['x'], max_pages: 1 }, anonCtx);
+  const anon = await occ.fetch({ name: 'OCC Mundial', queries: ['x'] }, anonCtx);
   if (anon[0]?.company === '?') {
     pass('fetch() emits the "?" marker for an unparsed employer, not the board name');
   } else {
     fail(`unparsed company = ${JSON.stringify(anon[0]?.company)}`);
   }
 
-  // max_pages is bounded so a bad config cannot hammer the site.
-  const manyPages = [];
-  const countingCtx = {
-    async sleep() {},
-    async fetchText(url) { manyPages.push(url); return FIXTURE.replace(/21319670/g, String(manyPages.length)); },
-  };
-  await occ.fetch({ name: 'OCC', queries: ['x'], max_pages: 999 }, countingCtx);
-  // Exactly 10, not "<= 10": the fixture yields a fresh id on every page, so a
-  // provider that stopped at 1 or at the default 3 would also satisfy <= 10 and
-  // the cap would be untested.
-  if (manyPages.length === 10) pass('fetch() caps max_pages at exactly 10 regardless of config');
-  else fail(`fetch() requested ${manyPages.length} pages with max_pages: 999, expected exactly 10`);
+  // No page cap (the old default was 3 pages, hard cap 10): a 60-page keyword
+  // is read whole, ending where OCC re-serves page 1 (no new ids).
+  {
+    const manyPages = [];
+    const countingCtx = {
+      async sleep() {},
+      async fetchText(url) {
+        manyPages.push(url);
+        const n = Number(/-pagina-(\d+)/.exec(url)?.[1] ?? 1);
+        return FIXTURE.replace(/21319670/g, String(n > 60 ? 1 : n));
+      },
+    };
+    const origError = console.error;
+    const errs = [];
+    console.error = (m) => errs.push(String(m));
+    let big;
+    try { big = await occ.fetch({ name: 'OCC', queries: ['x'] }, countingCtx); } finally { console.error = origError; }
+    if (manyPages.length === 61 && big.length === 61 && big.truncated === undefined && errs.length === 0) {
+      pass('fetch() reads a 60-page keyword whole (61 requests, ends on the re-served page 1), no truncation');
+    } else fail(`fetch() big keyword: ${manyPages.length} requests, ${big?.length} jobs, truncated ${JSON.stringify(big?.truncated)}`);
+
+    // An entry max_pages is an explicit sample, reported as entry-limit.
+    manyPages.length = 0;
+    errs.length = 0;
+    console.error = (m) => errs.push(String(m));
+    let sampled;
+    try { sampled = await occ.fetch({ name: 'OCC', queries: ['x'], max_pages: 3 }, countingCtx); } finally { console.error = origError; }
+    if (manyPages.length === 3 && boardTruncation(sampled)?.reason === 'entry-limit' && errs.some((m) => /max_pages/.test(m))) {
+      pass('fetch() honours an entry max_pages as a reported entry-limit sample');
+    } else fail(`fetch() entry max_pages: ${manyPages.length} requests, truncated ${JSON.stringify(sampled?.truncated)}`);
+
+    // A probe stays one page and silent.
+    manyPages.length = 0;
+    const probed = await occ.fetch({ name: 'OCC', queries: ['x'] }, { ...countingCtx, maxPages: 1 });
+    if (manyPages.length === 1 && boardTruncation(probed) === null) pass('fetch() under ctx.maxPages: 1 reads one page and marks nothing');
+    else fail(`fetch() probe: ${manyPages.length} requests, truncated ${JSON.stringify(probed?.truncated)}`);
+  }
 
 } catch (err) {
   fail(`occ provider test threw: ${err.message}`);

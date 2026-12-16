@@ -463,82 +463,139 @@ try {
   if (probeErr === sentinel) pass('fetch() propagates a probe fetch rejection unwrapped');
   else fail(`fetch() probe rejection = ${probeErr === undefined ? 'swallowed' : String(probeErr?.message)}`);
 
-  // max_pages caps a never-ending feed and warns.
   const fullPage = envelope(Array.from({ length: 2000 }, (_, i) => mkItem(i)), 1);
+  // A distinct full page per currentPage (2,000 rows each), for walks that must advance.
+  const pageOf = (n, total = 22936) => envelope(Array.from({ length: 2000 }, (_, i) => mkItem(n * 10000 + i)), n, total);
+
+  // No page cap (the old default was 50 pages, the old hard cap 100): a 120,042-posting
+  // board (61 pages of 2,000, the last short) is read whole, ending on its short page.
+  {
+    const N_PAGES = 61;
+    const bigWarnings = [];
+    let bigCalls = 0;
+    let big;
+    try {
+      console.error = (...args) => bigWarnings.push(args.join(' '));
+      big = await kariyer.fetch({ name: 'Kariyer.net' }, {
+        transport: 'http',
+        sleep: noSleep,
+        fetchJson: async (url, opts) => {
+          bigCalls++;
+          const n = JSON.parse(opts.body).currentPage;
+          return n < N_PAGES
+            ? pageOf(n, 120042)
+            : envelope(Array.from({ length: 42 }, (_, i) => mkItem(n * 10000 + i)), n, 120042);
+        },
+      });
+    } finally {
+      console.error = realConsoleError;
+    }
+    if (big.length === 120042 && new Set(big.map((j) => j.url)).size === 120042 && bigCalls === N_PAGES
+        && bigWarnings.length === 0 && boardTruncation(big) === null) {
+      pass('fetch() reads a 120,042-posting board whole in 61 requests, unmarked');
+    } else {
+      fail(`fetch() big board = ${JSON.stringify({ jobs: big?.length, calls: bigCalls, warnings: bigWarnings, marker: boardTruncation(big) })}`);
+    }
+  }
+
+  // An entry max_pages is an explicit sample: honoured, warned and marked entry-limit.
   const capWarnings = [];
   let capped;
+  let capCalls = 0;
   try {
     console.error = (...args) => capWarnings.push(args.join(' '));
     capped = await kariyer.fetch({ name: 'Kariyer.net', max_pages: 2 }, {
       transport: 'http',
       sleep: noSleep,
-      fetchJson: async () => fullPage,
+      fetchJson: async (url, opts) => { capCalls++; return pageOf(JSON.parse(opts.body).currentPage); },
     });
   } finally {
     console.error = realConsoleError;
   }
-  if (capped.length === 2000 && capWarnings.length === 1 && capWarnings[0].includes('truncated at max_pages=2') && capWarnings[0].includes('raise max_pages')) {
-    pass('fetch() stops a never-ending board at max_pages and tells the user to raise it');
+  if (capped.length === 4000 && capCalls === 2 && capWarnings.length === 1 && capWarnings[0].includes('entry-limit') && capWarnings[0].includes('max_pages')) {
+    pass('fetch() stops at an entry max_pages and says it was a max_pages sample');
   } else {
-    fail(`fetch() cap = ${JSON.stringify({ jobs: capped?.length, warnings: capWarnings })}`);
+    fail(`fetch() entry max_pages = ${JSON.stringify({ jobs: capped?.length, calls: capCalls, warnings: capWarnings })}`);
   }
   const capMarker = boardTruncation(capped);
-  if (capMarker && capMarker.reason === 'page-cap' && capMarker.fetched === 2000 && capMarker.total === 22936 && capMarker.source === 'truncated') {
-    pass('fetch() marks a cap-truncated walk partial with reason/fetched/total');
+  if (capMarker && capMarker.reason === 'entry-limit' && capMarker.fetched === 4000 && capMarker.total === 22936 && capMarker.source === 'truncated') {
+    pass('fetch() marks an entry-limit walk partial with reason/fetched/total');
   } else {
-    fail(`fetch() cap marker = ${JSON.stringify(capMarker)}`);
+    fail(`fetch() entry-limit marker = ${JSON.stringify(capMarker)}`);
   }
 
-  // A full page at the ceiling is only a truncation when the source's own
-  // total says more exist. When the collected rows reach that total, the whole
-  // board was read and the boundary page just happened to be full: complete,
-  // no marker, no "raise max_pages" advice.
-  const completeWarnings = [];
-  let completeAtCap;
-  try {
-    console.error = (...args) => completeWarnings.push(args.join(' '));
-    completeAtCap = await kariyer.fetch({ name: 'Kariyer.net', max_pages: 1 }, {
+  // An entry max_pages the board exactly fills is still reported (the helper cannot
+  // tell "exactly full" from "more" without another request).
+  {
+    let exactAtLimit;
+    const exactWarnings = [];
+    try {
+      console.error = (...args) => exactWarnings.push(args.join(' '));
+      exactAtLimit = await kariyer.fetch({ name: 'Kariyer.net', max_pages: 1 }, {
+        transport: 'http',
+        sleep: noSleep,
+        fetchJson: async () => envelope(Array.from({ length: 2000 }, (_, i) => mkItem(i)), 1, 2000),
+      });
+    } finally {
+      console.error = realConsoleError;
+    }
+    if (exactAtLimit.length === 2000 && boardTruncation(exactAtLimit)?.reason === 'entry-limit') {
+      pass('fetch() reports an entry max_pages the board exactly fills as entry-limit');
+    } else {
+      fail(`fetch() exact entry limit = ${JSON.stringify({ jobs: exactAtLimit?.length, marker: boardTruncation(exactAtLimit) })}`);
+    }
+  }
+
+  // Without max_pages, a board that is an exact multiple of the page size costs one
+  // more (empty) request and is whole.
+  {
+    let calls = 0;
+    const exact = await kariyer.fetch({ name: 'Kariyer.net' }, {
       transport: 'http',
       sleep: noSleep,
-      fetchJson: async () => envelope(Array.from({ length: 2000 }, (_, i) => mkItem(i)), 1, 2000),
+      fetchJson: async (url, opts) => { calls++; const n = JSON.parse(opts.body).currentPage; return n <= 2 ? pageOf(n, 4000) : envelope([], n, 4000); },
     });
-  } finally {
-    console.error = realConsoleError;
-  }
-  if (completeAtCap.length === 2000 && completeWarnings.length === 0) {
-    pass('fetch() reads a full boundary page as complete when it reaches the reported total');
-  } else {
-    fail(`fetch() full-boundary completion = ${JSON.stringify({ jobs: completeAtCap?.length, warnings: completeWarnings })}`);
-  }
-  if (boardTruncation(completeAtCap) === null) {
-    pass('fetch() does not mark a full boundary page that completed the board as partial');
-  } else {
-    fail(`fetch() full-boundary marker = ${JSON.stringify(boardTruncation(completeAtCap))}`);
+    if (exact.length === 4000 && calls === 3 && boardTruncation(exact) === null) pass('fetch() ends an exact-multiple board on the empty page past it, unmarked');
+    else fail(`fetch() exact multiple = ${JSON.stringify({ jobs: exact.length, calls, marker: boardTruncation(exact) })}`);
   }
 
-  // The gateway clamps currentPage at 100, so past that the advice must not be
-  // "raise max_pages" — it cannot buy anything.
+  // The gateway clamps currentPage (live: above 100): past the clamp it re-serves the
+  // last page it allows. A page with nothing new while totalJobCount reports more is
+  // that refusal: reported as source-window, never returned as the whole board.
   const deepWarnings = [];
   let deep;
+  let deepCalls = 0;
   try {
     console.error = (...args) => deepWarnings.push(args.join(' '));
-    deep = await kariyer.fetch({ name: 'Kariyer.net', max_pages: 500 }, {
+    deep = await kariyer.fetch({ name: 'Kariyer.net' }, {
       transport: 'http',
       sleep: noSleep,
-      fetchJson: async () => fullPage,
+      fetchJson: async (url, opts) => { deepCalls++; return pageOf(Math.min(JSON.parse(opts.body).currentPage, 3)); },
     });
   } finally {
     console.error = realConsoleError;
   }
-  if (deep.length === 2000 && deepWarnings.length === 1 && deepWarnings[0].includes('truncated at max_pages=100') && !deepWarnings[0].includes('raise max_pages')) {
-    pass('fetch() caps max_pages at the gateway\'s 100-page ceiling and does not suggest raising it');
+  if (deep.length === 6000 && deepCalls === 4 && deepWarnings.some((w) => w.includes('source-window'))) {
+    pass('fetch() reports the gateway\'s currentPage clamp as a source-window partial read');
   } else {
-    fail(`fetch() page ceiling = ${JSON.stringify({ jobs: deep?.length, warnings: deepWarnings })}`);
+    fail(`fetch() gateway clamp = ${JSON.stringify({ jobs: deep?.length, calls: deepCalls, warnings: deepWarnings })}`);
   }
-  if (boardTruncation(deep)?.reason === 'page-cap') {
-    pass('fetch() marks a walk stopped at the gateway ceiling as page-cap too');
+  if (boardTruncation(deep)?.reason === 'source-window' && boardTruncation(deep)?.total === 22936) {
+    pass('fetch() marks a walk stopped by the gateway clamp as source-window, with the reported total');
   } else {
-    fail(`fetch() ceiling marker = ${JSON.stringify(boardTruncation(deep))}`);
+    fail(`fetch() clamp marker = ${JSON.stringify(boardTruncation(deep))}`);
+  }
+
+  // A page that repeats rows already read once the total is reached is the board's end, unmarked.
+  {
+    let calls = 0;
+    const done = await kariyer.fetch({ name: 'Kariyer.net' }, {
+      transport: 'http',
+      sleep: noSleep,
+      fetchJson: async () => { calls++; return envelope(Array.from({ length: 2000 }, (_, i) => mkItem(i)), 1, 2000); },
+    });
+    if (done.length === 2000 && calls === 2 && boardTruncation(done) === null) pass('fetch() ends unmarked on a repeated page once the reported total is read');
+    else fail(`fetch() repeat at total = ${JSON.stringify({ jobs: done.length, calls, marker: boardTruncation(done) })}`);
   }
 
   // A page that cannot be fetched after retries keeps the pages so far and
@@ -563,7 +620,7 @@ try {
   } finally {
     console.error = realConsoleError;
   }
-  if (partial.length === 2000 && partialWarnings.length === 1 && partialWarnings[0].includes('page 2') && !partialWarnings[0].includes('raise max_pages')) {
+  if (partial.length === 2000 && partialWarnings.some((w) => w.includes('page 2') && w.includes('HTTP 500')) && partialWarnings.some((w) => w.includes('fetch-error')) && !partialWarnings.some((w) => w.includes('max_pages'))) {
     pass('fetch() keeps the pages already collected on a fetch-error stop, without blaming max_pages');
   } else {
     fail(`fetch() partial = ${JSON.stringify({ jobs: partial?.length, warnings: partialWarnings })}`);

@@ -202,20 +202,66 @@ try {
   if (paged.length === 3) pass('vdab.fetch() paginates until a short page is returned');
   else fail(`vdab.fetch() pagination returned ${JSON.stringify(paged)}`);
 
-  // fetch() — a real scan (no ctx.maxPages) still terminates even if the API
-  // keeps returning full pages forever (a bug, or a pathologically broad
-  // keyword) — the MAX_PAGES_PER_KEYWORD safety cap must stop the loop
-  // rather than trusting the short-page heuristic alone.
+  // fetch() — no page cap (the old MAX_PAGES_PER_KEYWORD was 50): a 5,042-posting
+  // keyword at 100 per page (51 pages) is read whole, ending on the short last page.
+  {
+    const N = 5042;
+    let pageRequests = 0;
+    const errs = [];
+    const origError = console.error;
+    console.error = (m) => errs.push(String(m));
+    let big;
+    try {
+      big = await vdab.fetch(
+        { name: 'VDAB', vdab: { keywords: ['python'], size: 100 } },
+        { fetchJson: async (_url, opts) => {
+          pageRequests++;
+          const { pagina } = JSON.parse(opts.body);
+          const from = pagina * 100;
+          const rows = [];
+          for (let i = from; i < Math.min(from + 100, N); i++) rows.push(job(i + 1, `Job ${i + 1}`));
+          return { resultaten: rows };
+        } },
+      );
+    } finally { console.error = origError; }
+    if (pageRequests === 51 && big.length === N && new Set(big.map((j) => j.url)).size === N && big.truncated === undefined && errs.length === 0) {
+      pass(`vdab.fetch() reads a ${N}-posting keyword whole in 51 requests, no truncation`);
+    } else {
+      fail(`vdab.fetch() big keyword: pageRequests=${pageRequests}, results=${big?.length}, truncated=${JSON.stringify(big?.truncated)}`);
+    }
+  }
+
+  // fetch() — an entry max_pages is an explicit per-keyword sample, reported as entry-limit.
   {
     let pageRequests = 0;
-    const neverEndingPage = await vdab.fetch(
-      { name: 'VDAB', vdab: { keywords: ['python'], size: 1 } },
-      { fetchJson: async () => { pageRequests++; return { resultaten: [job(pageRequests, `Job ${pageRequests}`)] }; } }, // always a "full" page (length === size)
-    );
-    if (pageRequests === 50 && neverEndingPage.length === 50) {
-      pass('vdab.fetch() caps real-scan pagination at MAX_PAGES_PER_KEYWORD even when every page is full');
+    const errs = [];
+    const origError = console.error;
+    console.error = (m) => errs.push(String(m));
+    let sampled;
+    try {
+      sampled = await vdab.fetch(
+        { name: 'VDAB', max_pages: 3, vdab: { keywords: ['python'], size: 1 } },
+        { fetchJson: async () => { pageRequests++; return { resultaten: [job(pageRequests, `Job ${pageRequests}`)] }; } },
+      );
+    } finally { console.error = origError; }
+    if (pageRequests === 3 && sampled.length === 3 && sampled.truncated?.reason === 'entry-limit' && errs.some((m) => /max_pages/.test(m))) {
+      pass('vdab.fetch() honours an entry max_pages as a reported entry-limit sample');
     } else {
-      fail(`vdab.fetch() unbounded-pagination guard: pageRequests=${pageRequests}, results=${neverEndingPage.length}`);
+      fail(`vdab.fetch() entry max_pages: pageRequests=${pageRequests}, truncated=${JSON.stringify(sampled?.truncated)}`);
+    }
+  }
+
+  // fetch() — a page of postings already seen (the API ignored pagina) ends the walk, unmarked.
+  {
+    let pageRequests = 0;
+    const repeated = await vdab.fetch(
+      { name: 'VDAB', vdab: { keywords: ['python'], size: 1 } },
+      { fetchJson: async () => { pageRequests++; return { resultaten: [job(1, 'Same')] }; } },
+    );
+    if (pageRequests === 2 && repeated.length === 1 && repeated.truncated === undefined) {
+      pass('vdab.fetch() ends a keyword on a page of postings already seen');
+    } else {
+      fail(`vdab.fetch() repeat page: pageRequests=${pageRequests}, results=${repeated.length}`);
     }
   }
 
