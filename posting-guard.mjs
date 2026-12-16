@@ -2033,9 +2033,14 @@ export function main(argv = process.argv.slice(2)) {
   // compare misses the alias and the write below would overwrite the source
   // with cleaned text. Every spelling of one file must be refused.
   const sameFile = (a, b) => {
+    // Identical spellings are always refused, unconditionally: a concurrent
+    // retarget between the two identity reads could otherwise make the two
+    // canonical results differ while both name the same file, and the write
+    // would overwrite the source. This check cannot be raced into open.
+    if (resolve(a) === resolve(b)) return true;
     const ca = canonicalIdentity(a);
     const cb = canonicalIdentity(b);
-    return ca !== null && cb !== null ? ca === cb : resolve(a) === resolve(b);
+    return ca !== null && cb !== null && ca === cb;
   };
   if (inPath && outPath && sameFile(inPath, outPath)) {
     process.stderr.write('❌ --out must not be the --in file: the guard never rewrites its source\n');
