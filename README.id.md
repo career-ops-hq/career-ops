@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Cari bersama kita semua.</strong> Map dibangun dari <a href="employers/">sebuah registri</a> yang bisa ditambahi perusahaan oleh siapa&nbsp;saja.<br>
+<strong>Cari bersama kita semua.</strong> Map dibangun dari <a href="employers/">sebuah registri</a> yang bisa ditambahi perusahaan oleh siapa saja: <a href="https://career-ops.org/map">dari web</a> atau <a href="employers/README.md">lewat <em>pull request</em></a>. Setiap perusahaan ditinjau sebelum&nbsp;masuk.<br>
 <strong>Lebih hemat token.</strong> Lowongan dari Map sampai ke Anda lewat skrip pemindaian, bukan lewat agen Anda yang mencari di&nbsp;web.<br>
 <strong>CV Anda tidak pernah dikirim ke&nbsp;Map.</strong>
 </p>
@@ -192,7 +192,7 @@ Peta bersama tentang siapa yang sedang merekrut, dibangun oleh mereka yang sedan
 - **Cari bersama kita semua.** Saat pertama kali Anda memindai, career-ops bertanya: "Cari juga di career-ops Map? Hanya filter pencarian Anda yang dikirim, tidak pernah CV Anda." Dengan Map, pemindaian Anda menjangkau lebih jauh dari perusahaan yang ada di daftar Anda. Lihat [Apa yang keluar dari komputer Anda](#apa-yang-keluar-dari-komputer-anda).
 - **Lebih hemat token.** Lowongan dari Map sampai ke Anda lewat skrip pemindaian, bukan lewat agen Anda yang mencari di web.
 - **Pilih perusahaan untuk daftar Anda sendiri.** `node employers-pick.mjs --name telefonica` menampilkan papan lowongan yang cocok di registri bawaan career-ops. Tambahkan `--write` untuk memasukkannya ke `portals.yml` Anda. Perintah ini tidak memakai jaringan maupun AI.
-- **Dibangun dari registri terbuka.** Map dibangun dari [sebuah registri](employers/) yang bisa ditambahi perusahaan oleh siapa saja, [lewat *pull request*](employers/README.md).
+- **Dibangun dari registri terbuka.** Map dibangun dari [sebuah registri](employers/) yang bisa ditambahi perusahaan oleh siapa saja: [dari web](https://career-ops.org/map) atau [lewat *pull request*](employers/README.md). Setiap perusahaan ditinjau sebelum masuk.
 
 Lihat di [career-ops.org/map](https://career-ops.org/map).
 

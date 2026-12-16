@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>ابحث معنا جميعًا.</strong> تُبنى Map من <a href="employers/">سجلّ</a> يمكن لأي شخص أن يضيف إليه&nbsp;شركات.<br>
+<strong>ابحث معنا جميعًا.</strong> تُبنى Map من <a href="employers/">سجلّ</a> يمكن لأي شخص أن يضيف إليه شركات: <a href="https://career-ops.org/map">من الويب</a> أو <a href="employers/README.md">عبر pull request</a>. وتُراجَع كل شركة قبل&nbsp;إضافتها.<br>
 <strong>رموز أقل.</strong> تصلك وظائف Map عبر سكربت الفحص، لا عبر بحث وكيلك في&nbsp;الويب.<br>
 <strong>لا تُرسل سيرتك الذاتية أبدًا إلى&nbsp;Map.</strong>
 </p>
@@ -192,7 +192,7 @@ career-ops مجاني للمرشحين، إلى الأبد. هذه الشركا�
 - **ابحث معنا جميعًا.** في أول مرة تُجري فيها فحصًا، يسألك career-ops: "هل تبحث في career-ops Map أيضًا؟ تُرسل فلاتر بحثك فقط، ولا تُرسل سيرتك الذاتية أبدًا." مع Map، ينظر فحصك إلى ما هو أبعد من الشركات الموجودة في قائمتك. راجع [ما الذي يغادر حاسوبك](#ما-الذي-يغادر-حاسوبك).
 - **رموز أقل.** تصلك وظائف Map عبر سكربت الفحص، لا عبر بحث وكيلك في الويب.
 - **اختر شركات لقائمتك الخاصة.** يعرض `node employers-pick.mjs --name telefonica` صفحات التوظيف المطابقة في السجل المرفق مع career-ops. أضف `--write` لوضعها في ملف `portals.yml` الخاص بك. لا يستخدم الشبكة ولا الذكاء الاصطناعي.
-- **مبنية من سجل مفتوح.** تُبنى Map من [سجل](employers/) يمكن لأي شخص أن يضيف إليه شركات، [عبر pull request](employers/README.md).
+- **مبنية من سجل مفتوح.** تُبنى Map من [سجل](employers/) يمكن لأي شخص أن يضيف إليه شركات: [من الويب](https://career-ops.org/map) أو [عبر pull request](employers/README.md). وتُراجَع كل شركة قبل إضافتها.
 
 شاهدها على [career-ops.org/map](https://career-ops.org/map).
 

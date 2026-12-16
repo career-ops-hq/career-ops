@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Søk sammen med oss alle.</strong> Map bygges fra <a href="employers/">et register</a> som alle kan legge til selskaper&nbsp;i.<br>
+<strong>Søk sammen med oss alle.</strong> Map bygges fra <a href="employers/">et register</a> som alle kan legge til selskaper i: <a href="https://career-ops.org/map">fra nettet</a> eller <a href="employers/README.md">via pull request</a>. Hvert selskap blir gjennomgått før det kommer&nbsp;med.<br>
 <strong>Færre tokens.</strong> Stillingene fra Map kommer til deg via skanneskriptet, ikke ved at agenten din søker på&nbsp;nettet.<br>
 <strong>CV-en din sendes aldri til&nbsp;Map.</strong>
 </p>
@@ -192,7 +192,7 @@ Det delte kartet over hvem som ansetter, bygget av dem som leter. Millioner av s
 - **Søk sammen med oss alle.** Første gang du skanner, spør career-ops: «Søke i career-ops Map også? Bare søkefiltrene dine sendes, aldri CV-en din.» Med Map ser skanningen din lenger enn selskapene på listen din. Se [Hva som forlater datamaskinen din](#hva-som-forlater-datamaskinen-din).
 - **Færre tokens.** Stillingene fra Map kommer til deg via skanneskriptet, ikke ved at agenten din søker på nettet.
 - **Velg selskaper til din egen liste.** `node employers-pick.mjs --name telefonica` viser de matchende jobbportalene i registeret som følger med career-ops. Legg til `--write` for å sette dem inn i `portals.yml`. Den bruker verken nettverk eller AI.
-- **Bygget fra et åpent register.** Map bygges fra [et register](employers/) som alle kan legge til selskaper i, [via pull request](employers/README.md).
+- **Bygget fra et åpent register.** Map bygges fra [et register](employers/) som alle kan legge til selskaper i: [fra nettet](https://career-ops.org/map) eller [via pull request](employers/README.md). Hvert selskap blir gjennomgått før det kommer med.
 
 Se det på [career-ops.org/map](https://career-ops.org/map).
 

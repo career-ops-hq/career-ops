@@ -34,7 +34,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Such mit uns allen.</strong> Die Map entsteht aus <a href="employers/">einem Register</a>, in das alle Unternehmen eintragen&nbsp;können.<br>
+<strong>Such mit uns allen.</strong> Die Map entsteht aus <a href="employers/">einem Register</a>, in das alle Unternehmen eintragen können: <a href="https://career-ops.org/map">über die Website</a> oder <a href="employers/README.md">per Pull Request</a>. Jedes Unternehmen wird geprüft, bevor es aufgenommen&nbsp;wird.<br>
 <strong>Weniger Tokens.</strong> Die Stellen der Map erreichen dich über das Scan-Skript, nicht dadurch, dass dein Agent das Web&nbsp;durchsucht.<br>
 <strong>Dein Lebenslauf wird nie an die Map&nbsp;gesendet.</strong>
 </p>
@@ -194,7 +194,7 @@ Die gemeinsame Karte, wer gerade einstellt, gebaut von den Menschen, die suchen.
 - **Such mit uns allen.** Beim ersten Scan fragt career-ops: „Auch die career-ops Map durchsuchen? Gesendet werden nur deine Suchfilter, nie dein Lebenslauf.“ Mit der Map schaut dein Scan über die Unternehmen auf deiner Liste hinaus. Siehe [Was deinen Rechner verlässt](#was-deinen-rechner-verlässt).
 - **Weniger Tokens.** Die Stellen der Map erreichen dich über das Scan-Skript, nicht dadurch, dass dein Agent das Web durchsucht.
 - **Wähle Unternehmen für deine eigene Liste.** `node employers-pick.mjs --name telefonica` zeigt die passenden Jobbörsen im Register, das mit career-ops kommt. Mit `--write` landen sie in deiner `portals.yml`. Es nutzt kein Netzwerk und keine KI.
-- **Gebaut aus einem offenen Register.** Die Map entsteht aus [einem Register](employers/), in das alle Unternehmen eintragen können, [per Pull Request](employers/README.md).
+- **Gebaut aus einem offenen Register.** Die Map entsteht aus [einem Register](employers/), in das alle Unternehmen eintragen können: [über die Website](https://career-ops.org/map) oder [per Pull Request](employers/README.md). Jedes Unternehmen wird geprüft, bevor es aufgenommen wird.
 
 Sieh sie dir an unter [career-ops.org/map](https://career-ops.org/map).
 

@@ -34,7 +34,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Busque com todos nós.</strong> O Map é construído a partir de <a href="employers/">um registro</a> ao qual qualquer pessoa pode adicionar&nbsp;empresas.<br>
+<strong>Busque com todos nós.</strong> O Map é construído a partir de <a href="employers/">um registro</a> ao qual qualquer pessoa pode adicionar empresas: <a href="https://career-ops.org/map">pela web</a> ou <a href="employers/README.md">por pull request</a>. Cada uma é revisada antes de&nbsp;entrar.<br>
 <strong>Menos tokens.</strong> As vagas do Map chegam até você pelo script de scan, não pelo seu agente buscando na&nbsp;web.<br>
 <strong>Seu currículo nunca é enviado ao&nbsp;Map.</strong>
 </p>
@@ -194,7 +194,7 @@ O mapa compartilhado de quem está contratando, feito por quem está procurando.
 - **Busque com todos nós.** Na primeira vez que você escaneia, o career-ops pergunta: "Buscar também no career-ops Map? Só os seus filtros de busca são enviados, nunca o seu currículo." Com o Map, o seu scan olha além das empresas da sua lista. Veja [O que sai do seu computador](#o-que-sai-do-seu-computador).
 - **Menos tokens.** As vagas do Map chegam até você pelo script de scan, não pelo seu agente buscando na web.
 - **Escolha empresas para a sua própria lista.** `node employers-pick.mjs --name telefonica` mostra os sites de vagas correspondentes no registro que vem com o career-ops. Adicione `--write` para colocá-los no seu `portals.yml`. Não usa rede nem IA.
-- **Feito a partir de um registro aberto.** O Map é construído a partir de [um registro](employers/) ao qual qualquer pessoa pode adicionar empresas, [por pull request](employers/README.md).
+- **Feito a partir de um registro aberto.** O Map é construído a partir de [um registro](employers/) ao qual qualquer pessoa pode adicionar empresas: [pela web](https://career-ops.org/map) ou [por pull request](employers/README.md). Cada uma é revisada antes de entrar.
 
 Veja em [career-ops.org/map](https://career-ops.org/map).
 

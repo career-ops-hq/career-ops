@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Szukaj razem z nami wszystkimi.</strong> Map powstaje z <a href="employers/">rejestru</a>, do którego każdy może dodawać&nbsp;firmy.<br>
+<strong>Szukaj razem z nami wszystkimi.</strong> Map powstaje z <a href="employers/">rejestru</a>, do którego każdy może dodawać firmy: <a href="https://career-ops.org/map">przez stronę internetową</a> lub <a href="employers/README.md">przez pull request</a>. Każda firma jest sprawdzana, zanim do niego&nbsp;trafi.<br>
 <strong>Mniej tokenów.</strong> Oferty z Map trafiają do ciebie przez skrypt skanowania, a nie przez twojego agenta przeszukującego&nbsp;sieć.<br>
 <strong>Twoje CV nigdy nie jest wysyłane do&nbsp;Map.</strong>
 </p>
@@ -192,7 +192,7 @@ Wspólna mapa tego, kto zatrudnia, tworzona przez tych, którzy szukają. Milion
 - **Szukaj razem z nami wszystkimi.** Przy pierwszym skanie career-ops pyta: „Przeszukać też career-ops Map? Wysyłane są tylko twoje filtry wyszukiwania, nigdy twoje CV”. Z Map twój skan sięga poza firmy z twojej listy. Zobacz [Co opuszcza twój komputer](#co-opuszcza-twój-komputer).
 - **Mniej tokenów.** Oferty z Map trafiają do ciebie przez skrypt skanowania, a nie przez twojego agenta przeszukującego sieć.
 - **Wybierz firmy do własnej listy.** `node employers-pick.mjs --name telefonica` pokazuje pasujące portale kariery w rejestrze dołączonym do career-ops. Dodaj `--write`, żeby wpisać je do swojego `portals.yml`. Nie używa sieci ani AI.
-- **Powstaje z otwartego rejestru.** Map powstaje z [rejestru](employers/), do którego każdy może dodawać firmy, [przez pull request](employers/README.md).
+- **Powstaje z otwartego rejestru.** Map powstaje z [rejestru](employers/), do którego każdy może dodawać firmy: [przez stronę internetową](https://career-ops.org/map) lub [przez pull request](employers/README.md). Każda firma jest sprawdzana, zanim do niego trafi.
 
 Zobacz na [career-ops.org/map](https://career-ops.org/map).
 

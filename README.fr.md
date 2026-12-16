@@ -34,7 +34,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Cherche avec nous tous.</strong> Le Map est construit à partir d'<a href="employers/">un registre</a> auquel tout le monde peut ajouter des&nbsp;entreprises.<br>
+<strong>Cherche avec nous tous.</strong> Le Map est construit à partir d'<a href="employers/">un registre</a> auquel tout le monde peut ajouter des entreprises : <a href="https://career-ops.org/map">depuis le web</a> ou <a href="employers/README.md">par pull request</a>. Chacune est examinée avant d'être&nbsp;ajoutée.<br>
 <strong>Moins de tokens.</strong> Les offres du Map t'arrivent par le script de scan, pas par ton agent qui cherche sur le&nbsp;web.<br>
 <strong>Ton CV n'est jamais envoyé à la&nbsp;Map.</strong>
 </p>
@@ -194,7 +194,7 @@ La carte partagée de qui recrute, construite par celles et ceux qui cherchent. 
 - **Cherche avec nous tous.** La première fois que tu lances un scan, career-ops te demande : « Chercher aussi dans le career-ops Map ? Seuls tes filtres de recherche sont envoyés, jamais ton CV. » Avec le Map, ton scan regarde au-delà des entreprises de ta liste. Voir [Ce qui quitte ton ordinateur](#ce-qui-quitte-ton-ordinateur).
 - **Moins de tokens.** Les offres du Map t'arrivent par le script de scan, pas par ton agent qui cherche sur le web.
 - **Choisis des entreprises pour ta propre liste.** `node employers-pick.mjs --name telefonica` affiche les pages emploi correspondantes dans le registre fourni avec career-ops. Ajoute `--write` pour les mettre dans ton `portals.yml`. Il n'utilise ni le réseau ni l'IA.
-- **Construite à partir d'un registre ouvert.** Le Map est construit à partir d'[un registre](employers/) auquel tout le monde peut ajouter des entreprises, [par pull request](employers/README.md).
+- **Construite à partir d'un registre ouvert.** Le Map est construit à partir d'[un registre](employers/) auquel tout le monde peut ajouter des entreprises : [depuis le web](https://career-ops.org/map) ou [par pull request](employers/README.md). Chacune est examinée avant d'être ajoutée.
 
 Vois-la sur [career-ops.org/map](https://career-ops.org/map).
 

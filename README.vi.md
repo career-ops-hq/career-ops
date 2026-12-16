@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Cùng tìm với tất cả chúng ta.</strong> Map được xây từ <a href="employers/">một danh mục</a> mà ai cũng có thể thêm công&nbsp;ty.<br>
+<strong>Cùng tìm với tất cả chúng ta.</strong> Map được xây từ <a href="employers/">một danh mục</a> mà ai cũng có thể thêm công ty vào: <a href="https://career-ops.org/map">từ trang web</a> hoặc <a href="employers/README.md">bằng pull request</a>. Mỗi công ty đều được xem xét trước khi được&nbsp;thêm.<br>
 <strong>Ít token hơn.</strong> Việc làm của Map đến với bạn qua script quét, không phải qua việc agent của bạn tìm trên&nbsp;web.<br>
 <strong>CV của bạn không bao giờ được gửi tới&nbsp;Map.</strong>
 </p>
@@ -192,7 +192,7 @@ Bản đồ chung về những nơi đang tuyển, do chính những người đ
 - **Cùng tìm với tất cả chúng ta.** Lần đầu bạn quét, career-ops hỏi: "Tìm cả trong career-ops Map? Chỉ bộ lọc tìm kiếm của bạn được gửi đi, không bao giờ là CV của bạn." Với Map, lượt quét của bạn nhìn xa hơn các công ty trong danh sách của bạn. Xem [Những gì rời khỏi máy tính của bạn](#những-gì-rời-khỏi-máy-tính-của-bạn).
 - **Ít token hơn.** Việc làm của Map đến với bạn qua script quét, không phải qua việc agent của bạn tìm trên web.
 - **Chọn công ty cho danh sách của riêng bạn.** `node employers-pick.mjs --name telefonica` hiển thị các trang tuyển dụng khớp trong danh mục đi kèm career-ops. Thêm `--write` để đưa chúng vào `portals.yml` của bạn. Không dùng mạng, không dùng AI.
-- **Xây từ một danh mục mở.** Map được xây từ [một danh mục](employers/) mà ai cũng có thể thêm công ty vào, [bằng pull request](employers/README.md).
+- **Xây từ một danh mục mở.** Map được xây từ [một danh mục](employers/) mà ai cũng có thể thêm công ty vào: [từ trang web](https://career-ops.org/map) hoặc [bằng pull request](employers/README.md). Mỗi công ty đều được xem xét trước khi được thêm.
 
 Xem tại [career-ops.org/map](https://career-ops.org/map).
 

@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>みんなで一緒に探す。</strong>Map は、誰でも企業を追加できる<a href="employers/">レジストリ</a>から作られて&nbsp;います。<br>
+<strong>みんなで一緒に探す。</strong>Map は、誰でも企業を追加できる<a href="employers/">レジストリ</a>から作られています。追加は<a href="https://career-ops.org/map">Web から</a>でも<a href="employers/README.md">プルリクエストで</a>もできます。どの企業も、追加される前に確認されます。<br>
 <strong>トークンを節約。</strong>Map の求人は、エージェントによる Web 検索ではなく、スキャンスクリプトを通じて&nbsp;届きます。<br>
 <strong>あなたの履歴書が&nbsp;Map&nbsp;に送られることはありません。</strong>
 </p>
@@ -192,7 +192,7 @@ career-ops は求職者にとって永久に無料。以下の企業がこのプ
 - **みんなで一緒に探す。** 初めてスキャンするとき、career-ops はこう尋ねます：「career-ops Map でも検索しますか？送られるのは検索フィルターだけで、履歴書は決して送られません。」Map を使うと、スキャンはあなたのリストにある企業の外まで探します。[あなたのコンピューターから出ていくもの](#あなたのコンピューターから出ていくもの) を参照。
 - **トークンを節約。** Map の求人は、エージェントによる Web 検索ではなく、スキャンスクリプトを通じて届きます。
 - **自分のリストに入れる企業を選ぶ。** `node employers-pick.mjs --name telefonica` は、career-ops に付属するレジストリから一致する求人ボードを表示します。`--write` を付けると、それらを `portals.yml` に追加します。ネットワークも AI も使いません。
-- **オープンなレジストリから作られている。** Map は、誰でも[プルリクエストで](employers/README.md)企業を追加できる[レジストリ](employers/)から作られています。
+- **オープンなレジストリから作られている。** Map は、誰でも企業を追加できる[レジストリ](employers/)から作られています。追加は[Web から](https://career-ops.org/map)でも[プルリクエストで](employers/README.md)もできます。どの企業も、追加される前に確認されます。
 
 [career-ops.org/map](https://career-ops.org/map) で見られます。
 

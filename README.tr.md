@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>Hepimizle birlikte ara.</strong> Map, herkesin şirket ekleyebildiği <a href="employers/">bir kayıt defteri</a> üzerine&nbsp;kurulu.<br>
+<strong>Hepimizle birlikte ara.</strong> Map, herkesin <a href="https://career-ops.org/map">web'den</a> ya da <a href="employers/README.md">pull request ile</a> şirket ekleyebildiği <a href="employers/">bir kayıt defteri</a> üzerine kurulu. Her şirket eklenmeden önce&nbsp;incelenir.<br>
 <strong>Daha az token.</strong> Map'in ilanları sana ajanının web'de araması yoluyla değil, tarama betiği yoluyla&nbsp;ulaşır.<br>
 <strong>CV'n asla Map'e&nbsp;gönderilmez.</strong>
 </p>
@@ -192,7 +192,7 @@ Kimin işe aldığının ortak haritası, arayanlar tarafından yapıldı. On bi
 - **Hepimizle birlikte ara.** İlk taramanda career-ops sorar: "career-ops Map'te de aransın mı? Yalnızca arama filtrelerin gönderilir, CV'n asla." Map ile taraman listendeki şirketlerin ötesine bakar. Bkz. [Bilgisayarından ne çıkar](#bilgisayarından-ne-çıkar).
 - **Daha az token.** Map'in ilanları sana ajanının web'de araması yoluyla değil, tarama betiği yoluyla ulaşır.
 - **Kendi listen için şirket seç.** `node employers-pick.mjs --name telefonica`, career-ops ile gelen kayıt defterindeki eşleşen iş panolarını gösterir. Bunları `portals.yml` dosyana yazmak için `--write` ekle. Ağ kullanmaz, yapay zekâ kullanmaz.
-- **Açık bir kayıt defteri üzerine kurulu.** Map, herkesin [pull request ile](employers/README.md) şirket ekleyebildiği [bir kayıt defteri](employers/) üzerine kuruludur.
+- **Açık bir kayıt defteri üzerine kurulu.** Map, herkesin [web'den](https://career-ops.org/map) ya da [pull request ile](employers/README.md) şirket ekleyebildiği [bir kayıt defteri](employers/) üzerine kuruludur. Her şirket eklenmeden önce incelenir.
 
 [career-ops.org/map](https://career-ops.org/map) adresinde gör.
 

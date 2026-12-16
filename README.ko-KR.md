@@ -32,7 +32,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>우리 모두와 함께 검색하세요.</strong> Map은 누구나 기업을 추가할 수 있는 <a href="employers/">레지스트리</a>로&nbsp;만들어집니다.<br>
+<strong>우리 모두와 함께 검색하세요.</strong> Map은 누구나 기업을 추가할 수 있는 <a href="employers/">레지스트리</a>로 만들어집니다. <a href="https://career-ops.org/map">웹에서</a> 또는 <a href="employers/README.md">풀 리퀘스트로</a> 추가할 수 있습니다. 모든 기업은 추가되기 전에&nbsp;검토됩니다.<br>
 <strong>토큰 절약.</strong> Map의 공고는 에이전트의 웹 검색이 아니라 스캔 스크립트를 통해&nbsp;전달됩니다.<br>
 <strong>이력서는 절대 Map으로&nbsp;전송되지 않습니다.</strong>
 </p>
@@ -192,7 +192,7 @@ career-ops는 구직자에게 영원히 무료입니다. 다음 기업들이 이
 - **우리 모두와 함께 검색하세요.** 처음 스캔할 때 career-ops가 묻습니다: "career-ops Map에서도 검색할까요? 검색 필터만 전송되며, 이력서는 절대 전송되지 않습니다." Map을 사용하면 스캔이 당신의 목록에 있는 기업 너머까지 살펴봅니다. [당신의 컴퓨터를 떠나는 것](#당신의-컴퓨터를-떠나는-것)을 참고하세요.
 - **토큰 절약.** Map의 공고는 에이전트의 웹 검색이 아니라 스캔 스크립트를 통해 전달됩니다.
 - **내 목록에 넣을 기업 고르기.** `node employers-pick.mjs --name telefonica`는 career-ops에 포함된 레지스트리에서 일치하는 채용 게시판을 보여 줍니다. `--write`를 추가하면 그것들을 `portals.yml`에 넣습니다. 네트워크도 AI도 사용하지 않습니다.
-- **오픈 레지스트리로 만들어집니다.** Map은 누구나 [풀 리퀘스트로](employers/README.md) 기업을 추가할 수 있는 [레지스트리](employers/)로 만들어집니다.
+- **오픈 레지스트리로 만들어집니다.** Map은 누구나 기업을 추가할 수 있는 [레지스트리](employers/)로 만들어집니다. [웹에서](https://career-ops.org/map) 또는 [풀 리퀘스트로](employers/README.md) 추가할 수 있습니다. 모든 기업은 추가되기 전에 검토됩니다.
 
 [career-ops.org/map](https://career-ops.org/map)에서 확인하세요.
 

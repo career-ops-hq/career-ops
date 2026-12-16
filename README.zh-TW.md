@@ -34,7 +34,7 @@
 https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <p align="center">
-<strong>和我們所有人一起搜尋。</strong>Map 建立在<a href="employers/">一份名錄</a>之上，任何人都能往裡面新增企業。<br>
+<strong>和我們所有人一起搜尋。</strong>Map 建立在<a href="employers/">一份名錄</a>之上，任何人都能往裡面新增企業：<a href="https://career-ops.org/map">從網頁</a>或<a href="employers/README.md">透過 pull request</a>。每家企業都會先經過審核才會加入。<br>
 <strong>更少 token。</strong>Map 的職缺透過掃描腳本送到你手上，而不是靠你的 AI 代理上網搜尋。<br>
 <strong>你的履歷絕不會送到&nbsp;Map。</strong>
 </p>
@@ -194,7 +194,7 @@ career-ops 對求職者永久免費。這些公司贊助了本專案：
 - **和我們所有人一起搜尋。** 第一次掃描時，career-ops 會問：「也要搜尋 career-ops Map 嗎？只會送出你的搜尋篩選條件，絕不送出你的履歷。」有了 Map，你的掃描會看到清單以外的企業。見[哪些資料會離開你的電腦](#哪些資料會離開你的電腦)。
 - **更少 token。** Map 的職缺透過掃描腳本送到你手上，而不是靠你的 AI 代理上網搜尋。
 - **為自己的清單挑選企業。** `node employers-pick.mjs --name telefonica` 會列出 career-ops 內建名錄中符合的求職頁面。加上 `--write` 就會寫進你的 `portals.yml`。不連網，也不用 AI。
-- **建立在開放名錄之上。** Map 建立在[一份名錄](employers/)之上，任何人都能[透過 pull request](employers/README.md) 往裡面新增企業。
+- **建立在開放名錄之上。** Map 建立在[一份名錄](employers/)之上，任何人都能往裡面新增企業：[從網頁](https://career-ops.org/map)或[透過 pull request](employers/README.md)。每家企業都會先經過審核才會加入。
 
 在 [career-ops.org/map](https://career-ops.org/map) 查看。
 
