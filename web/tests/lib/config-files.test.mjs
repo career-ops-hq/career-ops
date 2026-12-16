@@ -107,6 +107,20 @@ test("readConfigFile refuses files outside the data folder, symlinks included", 
   }
 });
 
+test("readConfigFile reads a comment-only file as an empty config", () => {
+  const { base, root } = makeRoot();
+  try {
+    writeFileSync(join(root, "portals.yml"), "# Filters for Riverbend Labs\n# title_filter:\n#   positive: []\n");
+    const r = readConfigFile(root, join(root, "portals.yml"));
+    assert.equal(r.status, "ok");
+    assert.deepEqual(r.doc, {});
+    writeFileSync(join(root, "portals.yml"), "# header\ntitle_filter: [unclosed\n");
+    assert.equal(readConfigFile(root, join(root, "portals.yml")).status, "error", "malformed YAML still fails");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("readConfigFile shows only the picked key of the scheduled-jobs store", () => {
   const { base, root } = makeRoot();
   try {

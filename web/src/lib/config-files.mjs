@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 import { realInside, resolveInside } from "./safe-path.mjs";
 
 export const REDACTED = "[redacted]";
@@ -64,7 +65,7 @@ export function readConfigFile(root, file, { format = "yaml", pick } = {}) {
   let doc;
   try {
     const text = fs.readFileSync(real, "utf8");
-    doc = format === "json" ? JSON.parse(text) : yaml.load(text);
+    doc = format === "json" ? JSON.parse(text) : loadYaml(text);
   } catch (e) {
     return { status: "error", error: e instanceof Error ? e.message.split("\n")[0] : String(e) };
   }
