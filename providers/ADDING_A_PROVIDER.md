@@ -536,7 +536,7 @@ any count you might have been tempted to pick.
 Also say it in the return value, so `scan.mjs` can act on it: set
 `jobs.truncated = { reason, fetched?, total? }` on the returned array
 (`markTruncated()` in `lib/board-truncation.mjs` does this), with a short
-machine-readable `reason` such as `'page-cap'` or `'rate-limited'`. A board
+machine-readable `reason` such as `'source-window'` or `'rate-limited'`. A board
 marked this way is logged `partial` in `data/portal-health.tsv` instead of
 `reachable` and listed in the run summary and the `--json` receipt (Google
 AIP-217: a partly successful read must say what it did not reach). It does
@@ -577,12 +577,12 @@ When `ctx.maxPages` is set, `verify-portals` is running a liveness probe
 
 **Cap the walk (SHOULD).** Stop after `ctx.maxPages` pages, and skip any
 per-posting `fetchDetails` / detail enrichment (`eploy`, `peoplesoft`) —
-the probe has no use for it. Reference `providers/workday.mjs`:
+the probe has no use for it. A walk through `paginate()` gets the first half
+for free: the helper reads `ctx.maxPages` and stops there silently. The
+provider only checks it to skip its extras (`providers/workday.mjs`):
 
 ```js
-const ctxMaxPages = Number(ctx?.maxPages);
-const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
-const pagesToFetch = Math.min(resolveMaxPages(entry), ctxCap);
+const probe = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 ```
 
 A provider that ignores the hint is not *incorrect* — the probe wraps
@@ -662,26 +662,21 @@ returned array: track *why* the walk stopped — ceiling, fetch error,
 unrecognised page — as one value, and drive both the warning and the marker's
 `reason` from it, so a consumer can tell "truncated a healthy board" from
 "the board broke". Reference: `workday.mjs`'s `stopReason`
-(`complete` / `cap` / `fetch-error` / …); `providers/phenom.mjs` is the
-compact version. Keep that reason independent of whether the source ever
-reported a `total`: a walk that hits its own ceiling — or breaks on a fetch
-error — with no `total` in hand still has to carry the stop reason and still
-warn. Deriving the incomplete marker and the warning only from a
-`total`-based "did we reach the count" check drops the signal on exactly the
-tenants that omit the count.
+(`complete` / `entry-limit` / `source-window` / `fetch-error` / …), read off
+the `paginate()` walk's `end`; `reportWalks()` is the compact version. Keep
+that reason independent of whether the source ever reported a `total`: a
+walk that stops on an entry sample or breaks on a fetch error with no
+`total` in hand still has to carry the stop reason and still warn. Deriving
+the incomplete marker and the warning only from a `total`-based "did we
+reach the count" check drops the signal on exactly the tenants that omit
+the count.
 
-A short final page wins over the ceiling. "Hit the ceiling" means the loop
-ran out of page budget *and* the last page it fetched was full: count the
-rows the **source** returned for that page (the raw count from the
-short-page stop above, before malformed rows are dropped), and if it is
-below the page size the board ended on its own — stop reason `complete`,
-not `cap`, and nothing warns. Only a full page at the cap boundary is a
-`cap` stop; a source-reported `total` disambiguates a full boundary page
-too. Gating the incomplete marker on the page index alone
-(`page === lastAllowedPage`) tags a naturally-short final page as
-truncated. Reference: `eightfold.mjs` ("a short page has to win");
-`jobbankca.mjs` keys the stop off `rawEntryCount`, the feed's own
-`<entry>` count.
+A short final page is the board's own end. Decide "short" on the rows the
+**source** returned for that page (the raw count, before malformed rows are
+dropped), and return `next: null` for it; `paginate()` then ends the walk
+as `last-page`, unmarked, even when an entry `max_pages` would have stopped
+it on the next request. Pass the raw ids as `ids` too, so a page whose rows
+all parse away is not read as a page of nothing new.
 
 A paginating JSON API can also hit a hard, source-side result-window
 ceiling that looks nothing like a short page: every page up to some round
@@ -693,8 +688,13 @@ an Elasticsearch/Solr-style backend, not a bug in the walk, and — unlike
 the clamped-`total` case above, which a facet-style query split can
 sometimes recover — a hard result-window ceiling generally has no
 client-side workaround unless the source exposes a documented alternate
-access path. Treat it exactly like any other natural stop (an empty page
-ends the walk, stop reason `complete`) and don't let `max_pages` /
+access path. When the source documents or announces the window (an in-band
+refusal, a known offset limit, a page that re-serves earlier rows while the
+total says more), throw from `fetchPage` with `walkReason: 'source-window'`
+so the walk is reported partial with that reason and the user is told to
+narrow the entry (`amazon.mjs`, `instahyre.mjs`, `platsbanken.mjs`,
+`kariyer.mjs`). An empty page past a window the provider cannot recognise
+still ends the walk as the board's end. Either way, don't let `max_pages` /
 `max_jobs` take the blame for a ceiling that was never local.
 
 ### Health-check coverage (`verify-portals`)
