@@ -810,6 +810,25 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
   'police officer', 'social worker', 'teacher', 'preschool',
 ]);
 
+function occupationForms(term) {
+  const forms = [term, `${term}s`, `${term}es`];
+  if (term.endsWith('y')) forms.push(`${term.slice(0, -1)}ies`);
+  return forms;
+}
+
+const DOMAIN_OCCUPATION_FORMS = new Map(
+  NON_SOFTWARE_TITLE_TERMS.flatMap((term) => occupationForms(term).map((form) => [form, term])),
+);
+const DOMAIN_OCCUPATION_RE = new RegExp(`(?<= )(?:${[...DOMAIN_OCCUPATION_FORMS.keys()].join('|')})(?= )`, 'g');
+
+function normalizeDomainOccupationPhrases(title) {
+  // Apply the denylist's plural forms to the whole phrase before matching roles.
+  return {
+    ...title,
+    text: title.text.replace(DOMAIN_OCCUPATION_RE, (form) => DOMAIN_OCCUPATION_FORMS.get(form)),
+  };
+}
+
 /**
  * Occupation nouns that make a posting a software/data role whatever else the
  * title says. When one of these appears the denylist is not consulted at all:
@@ -839,13 +858,9 @@ export function scoreDomain(title, targets) {
   if (!title) {
     return { score: UNKNOWN_SCORE, evidence: 'no title to classify', unknown: true };
   }
-  const hasTerm = (padded, term) => {
-    const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-    if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-    return forms.some((form) => padded.includes(form));
-  };
-  const { text } = normalizeRoleTitle(title);
-  const nonSoftwareTerm = NON_SOFTWARE_TITLE_TERMS.find((term) => hasTerm(text, term));
+  const hasTerm = (padded, term) => occupationForms(term).some((form) => padded.includes(` ${form} `));
+  const normalizedTitle = normalizeRoleTitle(title);
+  const nonSoftwareTerm = NON_SOFTWARE_TITLE_TERMS.find((term) => hasTerm(normalizedTitle.text, term));
   if (TECH_ROLE_RE.test(title)) {
     // A denylisted occupation enumerated alongside the generic "engineer(s)",
     // in either order and with qualifiers, is a trade posting, not a software
@@ -932,11 +947,13 @@ export function scoreDomain(title, targets) {
   }
   if (nonSoftwareTerm) {
     const roles = [...(targets?.primary ?? []), ...(targets?.archetypes ?? [])];
-    const targetsOccupation = roles.some((role) => hasTerm(normalizeRoleTitle(role).text, nonSoftwareTerm));
-    if (targetsOccupation) {
+    const posting = normalizeDomainOccupationPhrases(normalizedTitle);
+    const matchingRole = roles.find((role) => typeof role === 'string'
+      && titlesOverlapAsPhrase(posting, normalizeDomainOccupationPhrases(normalizeRoleTitle(role))));
+    if (matchingRole) {
       return {
         score: UNKNOWN_SCORE,
-        evidence: `title names "${nonSoftwareTerm}", which config/profile.yml targets`,
+        evidence: `title matches configured target role "${matchingRole}" (non-software term: "${nonSoftwareTerm}")`,
         unknown: false,
       };
     }

@@ -37,3 +37,14 @@ test('the domain signal recognizes plural and hyphenated configured archetypes',
 test('unrelated occupations still reduce the domain score', () => {
   assert.equal(scoreDomain('Cashier', { primary: ['Software Engineer', 'Senior Accountant'] }).score, 1);
 });
+
+test('a configured occupation still matches with an unrelated denylisted title modifier', () => {
+  const result = scoreDomain('Accountant (Nursing)', { primary: ['Accountant'] });
+  assert.equal(result.score, UNKNOWN_SCORE);
+  assert.match(result.evidence, /Accountant/);
+});
+
+test('sharing a denylisted word does not exempt a different occupation', () => {
+  const result = scoreDomain('Nurse Practitioner', { archetypes: ['Nurse Informatics Analyst'] });
+  assert.equal(result.score, 1);
+});
