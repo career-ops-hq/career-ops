@@ -1244,17 +1244,26 @@ test('a verb that reverses a figure is a metric problem, and a same-direction ve
 test('a bound cv.md does not give a figure is a metric problem (#6792)', () => {
   assert.deepEqual(typesOf('Reduced costs by more than 30%', 'Reduced costs by 30%'), ['metric']);
   assert.deepEqual(typesOf('Kept errors to less than 5%', 'Kept errors to 5%'), ['metric']);
+  assert.deepEqual(typesOf('Reduced costs by more than 30%', 'Reduced costs by less than 30%'), ['metric']);
+  assert.deepEqual(typesOf('Reduced costs by less than 30%', 'Reduced costs by more than 30%'), ['metric']);
   for (const source of ['Reduced costs by more than 30%', 'Reduced costs by over 30%', 'Reduced costs by 30%+']) assert.deepEqual(typesOf('Reduced costs by more than 30%', source), [], source);
 });
 
 test('dropping a negation is not condensing (#6792)', () => {
   assert.deepEqual(typesOf('Launched the billing dashboard', 'Never launched the billing dashboard'), ['negation']);
   assert.deepEqual(typesOf('Launched the billing dashboard', 'Did not launch the billing dashboard'), ['negation']);
+  // Another claim with the same verb does not cancel the denial.
+  assert.deepEqual(typesOf('Launched the billing dashboard', 'Never launched the billing dashboard', 'Launched the CRM'), ['negation']);
+  assert.deepEqual(typesOf('Delivered downtime deployments', 'Delivered zero-downtime deployments'), ['negation']);
   assert.deepEqual(typesOf('Launched the billing dashboard', "Didn't launch the billing dashboard"), ['negation']);
   for (const [variant, ...source] of [
     ['Never launched the billing dashboard', 'Never launched the billing dashboard'],
     ['Cut costs 30%', 'Cut costs 30% without downtime'],
     ['Cut costs', 'Cut costs, not quality'],
+    ['Delivered zero-downtime deployments', 'Delivered deployments with zero downtime'],
+    ['Delivered a not-for-profit portal for 3 charities', 'Delivered a not-for-profit portal for 3 charities'],
+    ['Migrated 12 services and cut downtime 30%', 'Migrated 12 services with no data loss', 'Cut downtime 30%'],
+    ['Migrated 12 services and cut downtime 30%', 'Migrated 12 services with no downtime', 'Cut downtime 30%'],
     ['Migrated 12 services with zero downtime', 'Migrated 12 services with no downtime'],
     ['Cut costs 30%', 'Not only cut costs 30% but also grew revenue'],
     ['Launched the CRM', 'Never launched the billing dashboard', 'Launched the CRM'],
