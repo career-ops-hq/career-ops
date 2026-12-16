@@ -1238,6 +1238,8 @@ test('a verb that reverses a figure is a metric problem, and a same-direction ve
   assert.deepEqual(typesOf('Reduced API latency by 30% for customers', 'Increased API latency by 30%'), ['metric']);
   assert.deepEqual(typesOf('Decreased latency 30%', 'Reduced latency 30%'), []);
   assert.deepEqual(typesOf('Increased infrastructure savings 30%', 'Reduced infrastructure costs 30%'), []);
+  assert.deepEqual(typesOf('Increased infrastructure savings by more than 30%', 'Reduced infrastructure costs by more than 30%'), []);
+  assert.deepEqual(typesOf('Reduced latency by more than 30%', 'Increased latency by more than 30%'), ['metric']);
   assert.deepEqual(typesOf('Increased API throughput 30%', 'Reduced API latency 30%', 'Increased API throughput 30%'), []);
 });
 
@@ -1254,12 +1256,17 @@ test('dropping a negation is not condensing (#6792)', () => {
   assert.deepEqual(typesOf('Launched the billing dashboard', 'Did not launch the billing dashboard'), ['negation']);
   // Another claim with the same verb does not cancel the denial.
   assert.deepEqual(typesOf('Launched the billing dashboard', 'Never launched the billing dashboard', 'Launched the CRM'), ['negation']);
+  assert.deepEqual(typesOf('Launched the billing dashboard', 'Never launched the billing dashboard. Launched the CRM.'), ['negation']);
+  assert.deepEqual(typesOf('Launched the billing dashboard without delay', 'Never launched the billing dashboard'), ['negation']);
   assert.deepEqual(typesOf('Delivered downtime deployments', 'Delivered zero-downtime deployments'), ['negation']);
   assert.deepEqual(typesOf('Launched the billing dashboard', "Didn't launch the billing dashboard"), ['negation']);
   for (const [variant, ...source] of [
     ['Never launched the billing dashboard', 'Never launched the billing dashboard'],
     ['Cut costs 30%', 'Cut costs 30% without downtime'],
     ['Cut costs', 'Cut costs, not quality'],
+    ['Migrated 12 services without losing data', 'Migrated 12 services with no data loss'],
+    ['Delivered 12 deployments and avoided downtime', 'Delivered 12 deployments with no downtime'],
+    ['Launched the billing dashboard', 'Never launched the CRM. Launched the billing dashboard.'],
     ['Delivered zero-downtime deployments', 'Delivered deployments with zero downtime'],
     ['Delivered a not-for-profit portal for 3 charities', 'Delivered a not-for-profit portal for 3 charities'],
     ['Migrated 12 services and cut downtime 30%', 'Migrated 12 services with no data loss', 'Cut downtime 30%'],
