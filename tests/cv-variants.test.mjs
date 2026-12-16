@@ -1214,3 +1214,15 @@ test('a variant with no cv.md is one source problem and is not compared (#6792)'
   assert.match(problems[0].detail, /cv\.md/);
   assert.ok(!existsSync(join(root, 'cv.md')));
 });
+
+test('a comparative cv.md already has, or one beside a verb going the source way, reverses nothing (#6792)', () => {
+  const cv = (bullet) => `## Work Experience\n\n### Acme Corp\n**Engineer**\n2020-2024\n\n- ${bullet}\n`;
+  for (const [source, variant] of [
+    ['Cut costs by more than 30%', 'Cut costs by more than 30%'],
+    ['Cut cloud costs by more than 30% across teams', 'Cut cloud costs more than 30%'],
+    ['Reduced build times 30% for larger teams', 'Reduced build times 30% for larger teams'],
+    ['Reduced build times 30% for larger teams', 'Delivered build times 30% better for larger teams'],
+    ['Increased uptime with less than 5% errors', 'Increased uptime with less than 5% errors'],
+    ['Reduced costs by 30%', 'Reduced costs by more than 30%'],
+  ]) assert.deepEqual(attributionProblems(cv(variant), cv(source)), [], variant);
+});
