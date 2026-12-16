@@ -116,6 +116,23 @@ test('a retired row under a different name still counts (the collision is the si
   }
 });
 
+test('a non-string name on a colliding row is reported by its own check, not a crash', () => {
+  const root = copyFixture();
+  try {
+    // The row's name is an object, which its own name check reports; the
+    // collision grouping must skip it rather than stringify it.
+    appendRow(root, 'employers/boards/ashby/a.ndjson', {
+      ats: 'ashby', board: 'acme',
+      careers_url: 'https://jobs.ashbyhq.com/acme',
+      name: { toString: null }, source: 'community', contribution: '2026-11-01-fixture', added: '2026-11-01',
+    });
+    const { errors } = validateRegistry({ root });
+    assert.ok(errors.some((e) => /name must be/.test(e.message)), JSON.stringify(errors, null, 2));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the same slug twice on the SAME ats is an identity error, not a slug warning', () => {
   const root = copyFixture();
   try {

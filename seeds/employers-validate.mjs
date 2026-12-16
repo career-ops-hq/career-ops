@@ -1117,6 +1117,12 @@ export function validateRegistry({
   const bySlug = new Map();
   for (const rec of head.rows) {
     if (typeof rec.row.board !== 'string' || !rec.row.board) continue;
+    // A row with a non-string name or ats already carries its own error
+    // (nameProblem, the ats check) and must not reach this grouping: the
+    // collision key would stringify an object (`{"toString":null}` throws),
+    // and the example text below interpolates the ats value. Skipping it here
+    // cannot hide anything — its error was recorded in the main loop.
+    if (typeof rec.row.name !== 'string' || typeof rec.row.ats !== 'string') continue;
     const slug = rec.row.board.toLowerCase();
     const group = bySlug.get(slug);
     if (group) group.push(rec);
