@@ -73,3 +73,10 @@ test('Block D preserves a pay period stated before a localized range', () => {
   assert.equal(status, 'parsed');
   assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year']);
 });
+
+test('Block D does not inherit a period from an earlier clause', () => {
+  const report = '## D) Compensation\nThe posting includes monthly reviews; salary $90,000-$120,000 per year.\n## E) Other\n';
+  const { status, fields } = compFromReport(report);
+  assert.equal(status, 'parsed');
+  assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [90000, 120000, 'year']);
+});
