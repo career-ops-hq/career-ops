@@ -558,8 +558,8 @@ const content = trackerTransaction
   ? trackerTransaction.read()
   : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
-// Header-aware column map (tolerates an inserted Location column, etc.).
-COLMAP = resolveColumns(lines);
+// Only the header can use a legacy layout. This writer still rebuilds pipe rows.
+COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
 
 // Parse all entries
 const entries = [];
