@@ -79,6 +79,9 @@ function runEval(root, markerFile) {
   delete env.PRIVACY_GUARD;
   delete env.PRIVACY_BYPASS_TOKEN;
   env.CAREER_OPS_PRIVACY = join(root, 'config', 'privacy.yml');
+  // Same for the profile: getProfilePath() prefers CAREER_OPS_PROFILE, and an
+  // inherited override would feed the developer's own profile to the prompt.
+  env.CAREER_OPS_PROFILE = join(root, 'config', 'profile.yml');
   mkdirSync(join(root, 'tmp'), { recursive: true });
   // Mutation note (verified during development): commenting out the explicit
   // assertLlmRequestAllowed call in openai-eval.mjs does NOT make this test
