@@ -32,7 +32,11 @@
 // with no cards, which is where the walk stops (as does a page that serves
 // the same postings as the one before it, in case a board ignores `page`).
 // The stop is decided from what the page returned, never from how many of its
-// postings are new. Every page must look like a Bizneo career site
+// postings are new (the page number counts as progress next to the posting
+// urls, so a page of only already-seen postings does not end the walk). There
+// is no page count (providers/_paginate.mjs): an entry `max_pages`/`max_jobs`
+// is an explicit, reported sample, and a source that never ends hits the
+// helper's reported safety ceiling. Every page must look like a Bizneo career site
 // (`career-site` body class; a page past the end still carries it): one that
 // does not, such as an error or maintenance page answered with 200, throws
 // instead of ending the walk as if the board were complete. On every page,
@@ -46,10 +50,8 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
-const DEFAULT_MAX_PAGES = 30;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 
 /** Any link to a single posting page (`/jobs/<slug>`), a card or not. */
@@ -97,12 +99,6 @@ function boardHost(raw) {
     throw new Error(`bizneo: careers_url must be a public named https host (no credentials, port, IP address or local name): ${raw}`);
   }
   return parsed.hostname;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -177,18 +173,11 @@ export default {
   async fetch(entry, ctx) {
     const host = boardHost(entry?.careers_url);
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
-
-    /** @type {any[]} */
-    const jobs = [];
-    const seen = new Set();
-    let capped = false;
     let lastUrls = '';
 
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
+      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = `https://${host}/jobs${page > 1 ? `?page=${page}` : ''}`;
       const html = await fetchTextWithRetry(ctx, url, {
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, 'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8' },
@@ -209,26 +198,20 @@ export default {
         if (POSTING_LINK_RE.test(html)) {
           throw new Error(`bizneo: ${url} links to postings but has no job cards — the listing markup changed`);
         }
-        break; // a page past the end
-      }
-
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
+        return { items: [], next: null }; // a page past the end
       }
       // A board that ignores `page` serves the same list again: that page is the end.
       const urls = parsed.map((j) => j.url).join('\n');
-      if (urls === lastUrls) break;
+      const repeat = urls === lastUrls;
       lastUrls = urls;
-      // The page still had postings and the entry's own ceiling stops the walk here.
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-
-    if (capped) {
-      console.warn(`bizneo: ${entry?.name || host}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      return {
+        items: parsed,
+        ids: [`page:${page}`, ...parsed.map((j) => j.url)],
+        next: page + 1,
+        ...(repeat ? { end: 'repeat-page' } : {}),
+      };
+    };
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    return reportWalks(walk.items, 'bizneo', entry?.name || host, [walk.truncated]);
   },
 };

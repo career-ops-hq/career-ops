@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — gupy');
 
@@ -384,7 +385,36 @@ try {
   if (entryCapped.truncated === undefined) pass('fetch() leaves an entry-capped probe unmarked (#7180)');
   else fail(`entry-capped probe was marked: ${JSON.stringify(entryCapped.truncated)}`);
 
-  // max_pages caps the sweep and warns.
+  // Pagination ends only on proof of a sweep's end (providers/_paginate.mjs):
+  // the old code read DEFAULT_MAX_PAGES = 5 pages (500 postings) per keyword.
+  // A 3,050-posting keyword (31 pages, 6x the old default) is read whole and
+  // ends on its short last page, with no warning and no mark.
+  {
+    const bigOffsets = [];
+    const bigWarnings = [];
+    let big;
+    const beforeBig = console.error;
+    try {
+      console.error = (...args) => bigWarnings.push(args.join(' '));
+      big = await provider.fetch({ gupy: { keywords: ['X'] } }, {
+        sleep: noSleep, fetchJson: async (url) => {
+          const offset = Number(new URL(url).searchParams.get('offset'));
+          bigOffsets.push(offset);
+          const n = Math.max(0, Math.min(100, 3050 - offset));
+          return { data: Array.from({ length: n }, (_, i) => mk(50_000 + offset + i)), pagination: { total: 100 } };
+        },
+      });
+    } finally {
+      console.error = beforeBig;
+    }
+    if (big.length === 3050 && new Set(big.map((j) => j.url)).size === 3050 && bigOffsets.length === 31 && !boardTruncation(big) && bigWarnings.length === 0) {
+      pass('fetch() reads a 3,050-posting keyword whole (6x the old 5-page default), ending on the short page');
+    } else {
+      fail(`fetch() big sweep = ${JSON.stringify({ calls: bigOffsets.length, jobs: big?.length, warnings: bigWarnings })}`);
+    }
+  }
+
+  // An entry max_pages is an explicit per-keyword sample: honoured, and reported.
   const capCalls = [];
   const capCtx = {
     sleep: noSleep, fetchJson: async (url) => {
@@ -401,27 +431,27 @@ try {
   } finally {
     console.error = realConsoleError;
   }
-  if (capCalls.length === 2 && capped.length === 200) pass('fetch() stops a never-ending feed at max_pages');
+  if (capCalls.length === 2 && capped.length === 200) pass('fetch() stops at an entry max_pages');
   else fail(`fetch() cap = ${JSON.stringify({ calls: capCalls.length, jobs: capped?.length })}`);
-  if (capWarnings.some((w) => w.includes('truncated at max_pages=2') && w.includes('raise max_pages'))) {
-    pass('fetch() warns when max_pages truncates a keyword sweep');
+  if (capWarnings.length === 1 && capWarnings[0].includes('partly read (entry-limit, 200 read)')) {
+    pass('fetch() warns that the entry max_pages sampled the board (entry-limit)');
   } else {
     fail(`truncation warning missing; captured = ${JSON.stringify(capWarnings)}`);
   }
-  // Each warned stop is also marked, so scan.mjs logs the board partial, not reachable.
-  if (capped.truncated?.reason === 'page-cap' && capped.truncated.fetched === 200) pass('fetch() marks the board partial when max_pages truncates a sweep');
+  // The sample is also marked, so scan.mjs logs the board partial, not reachable.
+  if (capped.truncated?.reason === 'entry-limit' && capped.truncated.fetched === 200) pass('fetch() marks the board partial (entry-limit) when max_pages samples a sweep');
   else fail(`max_pages cut: truncated = ${JSON.stringify(capped.truncated)}`);
 
-  // The API answers offset 10,000 and beyond with a 400, so no max_pages takes
-  // a sweep past 100 pages, and at that ceiling the warning must not tell the
-  // user to raise max_pages.
+  // The API answers offset 10,000 and beyond with a 400: a sweep that reaches
+  // that window is not requested past it, and is reported partial
+  // ('source-window') with the remedy (narrower keywords), never cut silently.
   const deepOffsets = [];
   const deepWarnings = [];
   let deep;
   const beforeDeep = console.error;
   try {
     console.error = (...args) => deepWarnings.push(args.join(' '));
-    deep = await provider.fetch({ gupy: { keywords: ['X'] }, max_pages: 500 }, {
+    deep = await provider.fetch({ gupy: { keywords: ['X'] } }, {
       sleep: noSleep, fetchJson: async (url) => {
         const offset = Number(new URL(url).searchParams.get('offset'));
         deepOffsets.push(offset);
@@ -432,17 +462,17 @@ try {
     console.error = beforeDeep;
   }
   if (deepOffsets.length === 100 && deepOffsets.at(-1) === 9900 && deep.length === 10_000) {
-    pass('fetch() caps max_pages at 100, the deepest page the API serves');
+    pass('fetch() reads to offset 9,900, the deepest page the API serves, and requests no further');
   } else {
     fail(`fetch() page ceiling = ${JSON.stringify({ calls: deepOffsets.length, last: deepOffsets.at(-1), jobs: deep?.length })}`);
   }
-  if (deepWarnings.length === 1 && deepWarnings[0].includes('truncated at max_pages=100')
-      && !deepWarnings[0].includes('raise max_pages')) {
-    pass('fetch() does not suggest raising max_pages once the API ceiling is what truncated the sweep');
+  if (deepWarnings.some((w) => w.includes('"X" reached the API\'s offset window') && w.includes('narrower keywords'))
+      && !deepWarnings.some((w) => w.includes('raise max_pages'))) {
+    pass('fetch() names the keyword and the remedy (narrower keywords) when the API window ends a sweep');
   } else {
     fail(`ceiling warning = ${JSON.stringify(deepWarnings)}`);
   }
-  if (deep.truncated?.reason === 'page-cap' && deep.truncated.fetched === 10_000) pass('fetch() marks the board partial when the API ceiling truncates a sweep');
+  if (deep.truncated?.reason === 'source-window' && deep.truncated.fetched === 10_000) pass('fetch() marks the board partial (source-window) when the API window ends a sweep');
   else fail(`API ceiling cut: truncated = ${JSON.stringify(deep.truncated)}`);
 
   // Optional filters ride along comma-joined under the names the API reads,

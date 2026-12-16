@@ -9,6 +9,9 @@
 // disabled, and the HTML listing is usually filled in by JavaScript. The feed
 // returns 10 items by default; `posts_per_page` raises that and `paged` walks
 // the rest, so this provider asks for 100 per page and stops on a short page.
+// The walk ends only on proof the feed is done (providers/_paginate.mjs): a
+// short page, an empty page, or a page of already-seen postings. There is no
+// page count: an entry `max_pages`/`max_jobs` is an explicit, reported sample.
 // Item parsing is shared with providers/jobspresso.mjs (providers/_wp-job-feed.mjs).
 //
 // No detect(): a WordPress site has no host pattern to recognize, so a board
@@ -32,15 +35,11 @@
 
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { parseWpJobFeedItems, wpJobFeedItems } from './_wp-job-feed.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 /** The most the provider asks for per request; the plugin honours it. */
 const PAGE_SIZE = 100;
-
-/** 20 pages of 100 covers a large board; raise with `max_pages`. */
-const DEFAULT_MAX_PAGES = 20;
-
-/** Hard ceiling on a configured `max_pages`. */
-const MAX_PAGES_CAP = 100;
 
 /**
  * A page of 100 items with full post bodies is close to 1 MB, and these are
@@ -48,13 +47,6 @@ const MAX_PAGES_CAP = 100;
  * measured rate limit.
  */
 const INTER_PAGE_DELAY_MS = 1000;
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * The board's hostname from `careers_url` (or `api`), or null. https only, no
@@ -144,62 +136,37 @@ export default {
       throw new Error(`wp-job-manager: ${entry?.name ?? 'entry'} needs an https careers_url (the board's address)`);
     }
 
-    const maxPages = resolveMaxPages(entry);
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
-
-    /** @type {any[]} */
-    const jobs = [];
-    const seen = new Set();
-    // complete | cap | fetch-error | no-progress — drives the warning and the
-    // marker below.
-    let stopReason = 'complete';
     let lastRawCount = 0;
-    let page = 1;
-    for (; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let pageJobs;
-      let rawCount;
-      try {
-        const xml = await fetchTextWithRetry(ctx, buildFeedUrl(host, page), { redirect: 'error', timeoutMs: 20_000 });
-        ({ jobs: pageJobs, rawCount } = parseWpJobManagerFeed(xml, host));
-      } catch (err) {
-        // The first page failing is a broken board, and a probe needs the
-        // error unwrapped (ProbePageBudgetReached). A later page that fails
-        // to fetch or parse keeps what was already collected.
-        if (page === 1 || probing) throw err;
-        console.error(`⚠️  wp-job-manager: ${entry.name} stopped at page ${page} (${jobs.length} jobs kept): ${/** @type {Error} */ (err).message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      lastRawCount = rawCount;
-      // New posts shift WordPress paging, so a posting can repeat on the
-      // next page; keep the first.
-      const before = jobs.length;
-      for (const job of pageJobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // A full later page with nothing new means the board (or a cache in
-      // front of it) ignores `paged` and serves page 1 again. Walking on would
-      // repeat it up to max_pages and then blame the cap.
-      if (page > 1 && rawCount >= PAGE_SIZE && jobs.length === before) {
-        console.error(`⚠️  wp-job-manager: ${entry.name} page ${page} repeated earlier pages, so the board may ignore paged= (${jobs.length} jobs kept)`);
-        stopReason = 'no-progress';
-        break;
-      }
-      // Stop on the feed's own item count, not on what survived parsing.
-      if (rawCount < PAGE_SIZE) break;
-    }
-    // Ran out of page budget on a full page: the entry's cap truncated a
-    // healthy board. A probe's cap is not worth a warning.
-    if (stopReason === 'complete' && page > pagesToFetch && lastRawCount >= PAGE_SIZE && !probing) {
-      stopReason = 'cap';
-      console.error(`⚠️  wp-job-manager: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
-    }
-    if (stopReason !== 'complete') /** @type {any} */ (jobs).wpJobManagerTruncated = true;
 
-    return jobs;
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
+      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      const xml = await fetchTextWithRetry(ctx, buildFeedUrl(host, page), { redirect: 'error', timeoutMs: 20_000 });
+      const { jobs: pageJobs, rawCount } = parseWpJobManagerFeed(xml, host);
+      lastRawCount = rawCount;
+      // New posts shift WordPress paging, so a posting can repeat on the next
+      // page; the helper keeps the first. Stop on the feed's own item count,
+      // not on what survived parsing.
+      return { items: pageJobs, next: rawCount < PAGE_SIZE ? null : page + 1 };
+    };
+    // The first page failing is a broken board, and a probe needs the error
+    // unwrapped (ProbePageBudgetReached). A later page that fails to fetch or
+    // parse keeps what was already collected, reported as a partial read.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+    });
+    const jobs = walk.items;
+    if (walk.error) {
+      console.error(`⚠️  wp-job-manager: ${entry.name} stopped at page ${walk.pages + 1} (${jobs.length} jobs kept): ${/** @type {Error} */ (walk.error).message}`);
+    }
+    // A full later page with nothing new means the board (or a cache in front
+    // of it) ignores `paged` and serves page 1 again: the rest of the board
+    // was never reached, so this is a partial read, not the board's end.
+    if (walk.end === 'no-new-ids' && lastRawCount >= PAGE_SIZE) {
+      console.error(`⚠️  wp-job-manager: ${entry.name} page ${walk.pages} repeated earlier pages, so the board may ignore paged= (${jobs.length} jobs kept)`);
+      markTruncated(jobs, 'offset-ignored', { fetched: jobs.length });
+    }
+    return reportWalks(jobs, 'wp-job-manager', entry.name, [walk.truncated]);
   },
 };
