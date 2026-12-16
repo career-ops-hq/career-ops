@@ -159,7 +159,7 @@ test('uses the period from the pay ranges when annualising advertised pay', () =
 });
 
 test('discards review counters before comparing pay periods', () => {
-  for (const timing of ['monthly reviews in months 1 to 2', 'reviews on days 90 to 120, then weekly']) {
+  for (const timing of ['monthly reviews in months 1 to 2', 'reviews on days 90 to 120, then weekly', 'reviews at 90 to 120 days, then weekly']) {
     const parsed = parseCompText(`EUR 45,000 to EUR 60,000 per year (${timing})`);
     assert.deepEqual([parsed?.min, parsed?.max, parsed?.bands], [45000, 60000, 1]);
   }
@@ -324,4 +324,53 @@ test('Block D skips benefit bands before determining posted pay or ATS eligibili
   assert.deepEqual([fields?.comp_min, fields?.comp_max, fields?.comp_source], [45000, 60000, 'jd_stated']);
   const mixed = compFromReport(blockD(`${benefit} and a salary of €45.000 bis €60.000.`));
   assert.deepEqual([mixed.fields?.comp_min, mixed.fields?.comp_max], [45000, 60000]);
+});
+
+test('salary bounds retain their unit after min. and max. without joining separate sentences', () => {
+  for (const limit of ['min.', 'max.']) {
+    for (const range of ['$3,500-$4,500', 'EUR 3.500 bis 4.500']) {
+      const salary = `Monthly salary ${limit} ${range}`;
+      const parsed = parseCompText(salary);
+      assert.deepEqual([parsed?.min, parsed?.max], [42000, 54000], salary);
+      const block = compFromReport(`## D) Compensation\nThe posting lists ${salary}.\n## E) Other\n`);
+      assert.deepEqual([block.fields?.comp_min, block.fields?.comp_max], [42000, 54000], salary);
+    }
+    const separate = parseCompText(`Monthly bonus of 500 ${limit} Annual salary $90,000-$120,000`);
+    assert.deepEqual([separate?.min, separate?.max], [90000, 120000], limit);
+  }
+});
+
+test('salary range context distinguishes pay labels from adjacent wording', () => {
+  for (const [salary, min, max, currency] of [
+    ['Salary in CAD is $90,000-$120,000 per year', 90000, 120000, 'CAD'],
+    ['Salary in CAD is US$90,000-US$120,000 per year', 90000, 120000, 'USD'],
+    ['€45.000 bis €60.000 pro Jahr, with monthly payments', 45000, 60000, 'EUR'],
+    ['$3,500-$4,500 (40 hours (full time)) per month', 42000, 54000, 'USD'],
+  ]) {
+    const parsed = parseCompText(salary);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.currency], [min, max, currency], salary);
+    const report = compFromReport(`## D) Compensation\nThe posting lists ${salary}.\n## E) Other\n`);
+    assert.deepEqual([report.fields?.comp_min, report.fields?.comp_max, report.fields?.comp_currency], [min, max, currency], salary);
+  }
+});
+
+test('Block D excludes benefit-only ranges and preserves salary stated alongside benefits', () => {
+  const blockD = (text) => `## Machine Summary\n\`\`\`yaml\nscore: 4\n\`\`\`\n## D) Compensation\nThe posting ${text}.\n## E) Other\n`;
+  for (const text of [
+    'offers a signing bonus of €5.000 bis €10.000',
+    'offers a relocation allowance set at €5.000 bis €10.000',
+  ]) {
+    const report = blockD(text);
+    assert.equal(compFromReport(report).fields?.comp_source, 'none', text);
+    assert.equal(compFromReport(applyAtsComp(report, 'EUR 45000-60000')).fields?.comp_min, 45000, text);
+  }
+  for (const text of [
+    'offers a monthly stipend in addition to a salary of $90,000-$120,000',
+    'lists base salary excluding bonuses: $90,000-$120,000',
+  ]) {
+    const report = blockD(text);
+    const { fields } = compFromReport(report);
+    assert.deepEqual([fields?.comp_min, fields?.comp_max], [90000, 120000], text);
+    assert.equal(applyAtsComp(report, '120000-140000 USD'), null, text);
+  }
 });

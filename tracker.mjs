@@ -72,7 +72,7 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
+  COMP_FIELDS, compFromReport, compOriginalPeriod, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
@@ -355,7 +355,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   const ms = md ? loadMachineSummary(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
-  let originalPeriod;
+  let originalPeriod = compOriginalPeriod(ms) ?? undefined;
   // The scorer writes advertised_comp but not always comp_source: read the
   // posted figure with the report parser. Market figures never become pay.
   if (md && !(fields && isPosted(fields.comp_source))) {
