@@ -698,6 +698,17 @@ eq('rejection language wins when both invite and rejection phrasing appear (refe
     eq(`${phrase}: selects the full company name`, selectApplyTarget(full, null).target?.appNumber, 1);
     const partial = analyzeInvite(text, [{ ...row, company: 'Smith' }], { clarificationDraft: false });
     eq(`${phrase}: refuses auto-apply to a sole first-segment match`, selectApplyTarget(partial, null).code, 2);
+    eq(`${phrase}: keeps a conjunction inside a company name`, extractCompany(`Thank you for ${phrase} Smith, And Jones & Co.`), 'Smith, And Jones & Co');
+
+    for (const starter of ['and we', 'but we', 'we', 'unfortunately we', 'however, we', 'Unfortunately, we']) {
+      const clause = analyzeInvite(
+        `Thank you for ${phrase} Acme, ${starter} have decided not to move forward.`,
+        [{ ...row, company: 'Acme' }],
+        { clarificationDraft: false },
+      );
+      eq(`${phrase}: stops before the comma-led clause (${starter})`, clause.signals.company, 'Acme');
+      eq(`${phrase}: selects the exact company before a clause (${starter})`, selectApplyTarget(clause, null).target?.appNumber, 1);
+    }
   }
 }
 
