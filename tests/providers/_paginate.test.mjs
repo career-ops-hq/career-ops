@@ -81,6 +81,12 @@ try {
     if (w.items.length === 25 && w.truncated === null && w.end === 'probe') pass('paginate: a health probe reads ctx.maxPages pages, unreported');
     else fail(`paginate probe: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
   }
+  // 6b. A probe never reports an entry limit, even one below ctx.maxPages.
+  {
+    const w = await paginate({ maxPages: 3 }, { max_pages: 2 }, { start: 0, fetchPage: board(5000, 25), idOf });
+    if (w.items.length === 50 && w.truncated === null) pass('paginate: under a probe an entry max_pages below ctx.maxPages is silent');
+    else fail(`paginate probe+limit: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+  }
   // 7. max_pages / max_jobs on the entry are a deliberate sample, reported as partial.
   {
     const w = await paginate({}, { max_pages: 4 }, { start: 0, fetchPage: board(5000, 25), idOf });

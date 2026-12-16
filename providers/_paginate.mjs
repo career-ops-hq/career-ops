@@ -112,7 +112,8 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
   });
   for (;;) {
     if (probe !== null && pages >= probe) return { items, end: 'probe', truncated: null, total, pages };
-    if (limitPages !== null && pages >= limitPages) return partial('entry-limit');
+    // A probe only asks whether the board answers: no bound it meets is a partial read (#7180).
+    if (limitPages !== null && pages >= limitPages) return probe !== null ? { items, end: 'probe', truncated: null, total, pages } : partial('entry-limit');
     if (pages >= ceiling) return partial('safety-ceiling');
     let page;
     try {
@@ -140,7 +141,7 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
     if (fresh === 0) return { items, end: 'no-new-ids', truncated: null, total, pages };
     if (page.end) return { items, end: String(page.end), truncated: null, total, pages };
     if (page.next === null || page.next === undefined) return { items, end: 'last-page', truncated: null, total, pages };
-    if (limitJobs !== null && items.length >= limitJobs) {
+    if (limitJobs !== null && items.length >= limitJobs && probe === null) {
       const r = partial('entry-limit');
       r.items = items.slice(0, limitJobs);
       r.truncated.fetched = r.items.length;
