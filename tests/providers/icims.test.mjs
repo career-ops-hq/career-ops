@@ -123,19 +123,58 @@ const mkCtx = (pages) => ({
   else fail(`complete board flagged truncated (${jobs.length} jobs)`);
 }
 
-// A board deeper than the page cap is flagged instead of silently truncated:
-// every page holds distinct jobs, so neither natural stop condition fires.
+// Pagination ends only on proof (providers/_paginate.mjs). The old 30-page cap
+// (~600 postings) cut every bigger tenant. A 5,000-posting tenant of 20-card
+// pages (250 pages, 8x the old cap) is read whole.
 {
-  mkCtx.calls = [];
-  const deep = {};
-  for (let i = 0; i < 60; i++) deep[i] = page(mkCard(100 + i, `Role ${i}`));
-  const ctx = mkCtx(deep);
-  const jobs = await icims.fetch({ name: 'bigtenant', careers_url: `${ORIGIN}/jobs/search?ss=1` }, ctx);
-  if (jobs.icimsTruncated === true && jobs.length === mkCtx.calls.length) {
-    pass(`fetch flags truncation at the page cap (${mkCtx.calls.length} pages)`);
-  } else {
-    fail(`icimsTruncated=${jobs.icimsTruncated} jobs=${jobs.length} pages=${mkCtx.calls.length}`);
-  }
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const warns = [];
+  const origErr = console.error;
+  console.error = (...a) => warns.push(a.join(' '));
+  const bigCtx = (TOTAL, calls, extra = {}) => ({
+    transport: 'http',
+    sleep: async () => {},
+    fetchText: async (url) => {
+      const pr = Number(new URL(url).searchParams.get('pr'));
+      calls.push(pr);
+      const from = pr * 20;
+      const n = Math.max(0, Math.min(20, TOTAL - from));
+      return page(...Array.from({ length: n }, (_, i) => mkCard(1000 + from + i, `Role ${from + i}`)));
+    },
+    ...extra,
+  });
+  try {
+    let calls = [];
+    let jobs = await icims.fetch({ name: 'bigtenant', careers_url: `${ORIGIN}/jobs/search?ss=1` }, bigCtx(5000, calls));
+    // 250 full pages + the empty page that proves the end.
+    if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && calls.length === 251 && warns.length === 0 && !boardTruncation(jobs) && jobs.icimsTruncated === undefined) pass('fetch reads a 5,000-posting tenant (250 pages, 8x the old 30-page cap) whole, no warning');
+    else fail(`big tenant wrong: ${jobs.length} jobs, ${calls.length} pages, warns=${JSON.stringify(warns)}, t=${JSON.stringify(boardTruncation(jobs))}`);
+
+    calls = []; warns.length = 0;
+    jobs = await icims.fetch({ name: 'probe', careers_url: `${ORIGIN}/jobs/search?ss=1` }, bigCtx(5000, calls, { maxPages: 1 }));
+    if (jobs.length === 20 && calls.length === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('probe (ctx.maxPages: 1) reads one page, silently');
+    else fail(`probe wrong: ${jobs.length} jobs, ${calls.length} pages, warns=${JSON.stringify(warns)}`);
+
+    calls = []; warns.length = 0;
+    jobs = await icims.fetch({ name: 'sampled', careers_url: `${ORIGIN}/jobs/search?ss=1`, max_pages: 3 }, bigCtx(5000, calls));
+    const t = boardTruncation(jobs);
+    if (jobs.length === 60 && calls.length === 3 && t?.reason === 'entry-limit' && jobs.icimsTruncated === 'entry-limit' && warns.length === 1 && /sampled partly read \(entry-limit/.test(warns[0])) pass('entry max_pages is a reported partial read (entry-limit, also on the icimsTruncated tag scan-ats-full reads)');
+    else fail(`entry limit wrong: ${jobs.length} jobs, ${calls.length} pages, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+    // A page whose cards are all dropped by the parser (no title) is not the end.
+    calls = []; warns.length = 0;
+    const untitled = (id) => `<li class="iCIMS_JobCardItem"><a href="${ORIGIN}/jobs/${id}/x/job" class="iCIMS_Anchor"><h3> </h3></a></li>`;
+    jobs = await icims.fetch({ name: 'gappy', careers_url: `${ORIGIN}/jobs/search?ss=1` }, {
+      transport: 'http', sleep: async () => {},
+      fetchText: async (url) => {
+        const pr = Number(new URL(url).searchParams.get('pr'));
+        calls.push(pr);
+        return [page(mkCard(1, 'A')), page(untitled(2)), page(mkCard(3, 'C'))][pr] ?? page();
+      },
+    });
+    if (jobs.length === 2 && calls.join(',') === '0,1,2,3') pass('a page of only parser-dropped cards does not end the walk');
+    else fail(`dropped-card page ended the walk: ${jobs.length} jobs, pages ${calls.join(',')}`);
+  } finally { console.error = origErr; }
 }
 
 // ── enrichDate(): detail-page JSON-LD ───────────────────────────────
