@@ -1172,3 +1172,18 @@ test('concurrent roles with the same dates keep their bullets apart (#6792)', ()
   const both = doc(platform, role('Support Engineer', 'Managed 4 engineers'));
   assert.deepEqual(types(doc(role('Support Engineer', 'Managed 4 engineers')), both), []);
 });
+
+// A comparative on the variant side must agree with the verb cv.md gives the same figure (#6792).
+test('a comparative that reverses the source direction is a metric problem, with no other employer (#6792)', () => {
+  const solo = (b) => `# Jane Doe\n\n## Work Experience\n\n### Acme Corp -- Sydney\n\n**Senior Engineer**\n2020-2024\n\n- ${b}\n`;
+  assert.deepEqual(attributionProblems(solo('Achieved 30% lower latency'), solo('Increased latency by 30%')).map((x) => x.type), ['metric']);
+  assert.deepEqual(attributionProblems(...variantOf('Increased latency by 30%', 'Achieved 30% lower latency')).map((x) => x.type), ['metric']);
+});
+
+test('a comparative in the source direction is not a metric problem (#6792)', () => {
+  assert.deepEqual(attributionProblems(...variantOf('Reduced latency by 30%', 'Achieved 30% lower latency')), []);
+});
+
+test('a source verb outside the verb groups is not read as a direction (#6792)', () => {
+  assert.deepEqual(attributionProblems(...variantOf('Improved latency by 30%', 'Achieved 30% lower latency')), []);
+});
