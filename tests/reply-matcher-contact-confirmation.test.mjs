@@ -34,6 +34,12 @@ test('the parsed contact mailbox supplies the sender-domain match', () => {
   assert.equal(result.contact_needs_confirmation, false);
 });
 
+test('a valid sender subdomain supplies the sender-domain match', () => {
+  const result = match({ ...reply, from: 'Taylor <taylor@recruiting-west.blueorchard.example>' });
+  assert.ok(result.signals.includes('sender-domain'));
+  assert.equal(result.contact_needs_confirmation, false);
+});
+
 test('trailing mailbox comments preserve the sender address', () => {
   const from = String.raw`"Taylor, Recruiting" <Taylor@BlueOrchard.example> (Recruiting (West)) (Team \) A)`;
   assert.deepEqual(parseFromHeader(from), { name: 'Taylor, Recruiting', email: 'taylor@blueorchard.example' });

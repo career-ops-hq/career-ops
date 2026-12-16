@@ -414,7 +414,7 @@ const SHARED_DOMAINS = [
 // Dot-separated labels ending in a letters-only TLD. Rejects the shapes tracker
 // prose produces: sentence-final words ("gaps."), bare numerics ("3.34.5."), and
 // paths or filenames ("output/cv-2026-06-23.pdf").
-const DOMAIN_SHAPE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
+const DOMAIN_SHAPE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,63}$/;
 
 // Extensions of the artifacts career-ops writes into tracker notes. Several parse
 // as a valid TLD, so shape alone cannot tell a filename from a hostname: "cv.md"
@@ -588,6 +588,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     const textContext = textFields.join(' ');
     const { email } = parseFromHeader(cand.from);
     const fromDomain = email?.split('@')[1];
+    const hasValidSenderDomain = fromDomain && DOMAIN_SHAPE.test(fromDomain);
     const receivedAt = cand.received_at ?? cand.receivedAt ?? cand.email_date ?? cand.date;
     const emailRange = CALENDAR_DATE_SHAPE.test(String(receivedAt ?? '').trim()) ? candidateReceivedAt(cand) : null;
     const latestReceipt = emailRange && emailRange.latest
@@ -601,7 +602,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     
     for (const app of apps) {
       const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
-      const hasDomainMatch = fromDomain
+      const hasDomainMatch = hasValidSenderDomain
         && getAppDomains(app, followups).some(d => fromDomain === d || fromDomain.endsWith(`.${d}`));
       const usesAttachedSuffix = isCompanyMatch
         && !textFields.some(text => checkCompanyMatch(text, app.company, { allowAttachedSuffix: false }));

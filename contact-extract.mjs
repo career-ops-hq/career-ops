@@ -127,30 +127,43 @@ function contactRowIndex(lines, contact, legacySender) {
   // The most recent canonical row wins. A legacy spelling must be unique
   // within the company and its address must agree with the incoming header.
   let canonicalAddressConflict = false;
+  let legacyAddressConflict = false;
+  let legacyNeedsAddress = false;
   let legacyCount = 0;
   let legacyIndex = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].trim() || lines[i].trimStart().startsWith('#')) continue;
-    const [name, company, , , , email] = lines[i].split('\t');
+    const [name, company, type, , , email, , tracker] = lines[i].split('\t');
     const rowKey = key(name, company, true);
     if (rowKey !== canonicalKey && rowKey !== legacyKey) continue;
     const savedEmail = unescapeFormulaCell(email).trim().toLowerCase();
     if (rowKey === canonicalKey) {
       if (canonicalAddressConflict) continue;
-      if (!legacyKey || !savedEmail || savedEmail === contact.email) return i;
+      if (legacyKey && !contact.email) {
+        if ((contact.type && sanitizeCell(contact.type) !== type)
+          || (contact.tracker && sanitizeCell(contact.tracker) !== tracker)) {
+          throw new Error('A contact with the same name and company already exists. A valid sender email is required to change its application or type. Nothing was saved.');
+        }
+        return { index: i, unchanged: true };
+      }
+      if (!legacyKey || !savedEmail || savedEmail === contact.email) return { index: i };
       canonicalAddressConflict = true;
     } else {
       legacyCount++;
       // The old parser could save a previous spelling without an address.
       // An empty saved address is eligible only when that parser found none.
       if (savedEmail === contact.email || (!savedEmail && !legacySender.email)) legacyIndex = i;
+      if (savedEmail && contact.email && savedEmail !== contact.email) legacyAddressConflict = true;
+      if (savedEmail && !contact.email) legacyNeedsAddress = true;
     }
   }
   if (canonicalAddressConflict) {
     if (legacyIndex >= 0) throw new Error('The decoded and previous sender names match contacts with conflicting email addresses. Review data/contacts.tsv before reimporting. Nothing was saved.');
     throw new Error('A contact with the same name and company has a different email address. Resolve the contact in data/contacts.tsv before reimporting. Nothing was saved.');
   }
-  return legacyCount === 1 ? legacyIndex : -1;
+  if (legacyAddressConflict) throw new Error('A contact saved under the previous sender name has a different email address. Resolve the contact in data/contacts.tsv before reimporting. Nothing was saved.');
+  if (legacyNeedsAddress) throw new Error('The previous sender name matches a saved contact. A valid sender email is required to reimport it. Nothing was saved.');
+  return { index: legacyCount === 1 ? legacyIndex : -1 };
 }
 
 /**
@@ -174,7 +187,8 @@ export async function appendContact(contact, contactsPath = CONTACTS_PATH, legac
       fs.mkdirSync(path.dirname(contactsPath), { recursive: true });
     }
 
-    const existingIndex = contactRowIndex(lines, contact, legacySender);
+    const { index: existingIndex, unchanged } = contactRowIndex(lines, contact, legacySender);
+    if (unchanged) return lines.filter((line) => line.trim() && !line.trim().startsWith('#')).length;
     const previous = existingIndex >= 0
       ? lines[existingIndex].split('\t').map(unescapeFormulaCell)
       : [];
@@ -400,7 +414,7 @@ async function main() {
   const oldSender = parseFromHeader(input.from, { decodeQuotedPairs: false });
   const legacySender = oldSender.name && oldSender.name !== name ? oldSender : null;
   const total = await appendContact(contact, CONTACTS_PATH, legacySender);
-  console.log(`\nSaved. data/contacts.tsv now has ${total} contact row(s).`);
+  console.log(`\ndata/contacts.tsv has ${total} contact row(s) after import.`);
 }
 
 if (isMainModule(import.meta.url)) {
