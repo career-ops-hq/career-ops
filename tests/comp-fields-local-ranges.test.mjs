@@ -62,6 +62,33 @@ test('combines English and localized ranges only when their currencies and perio
   assert.deepEqual([parsed?.min, parsed?.max, parsed?.currency], [45000, 65000, 'EUR']);
 });
 
+test('uses the period from the pay ranges when annualising advertised pay', () => {
+  for (const [text, expected] of [
+    ['€45000 bis €60000; monthly reviews; €50000 bis €65000 per year', [45000, 65000]],
+    ['€4500 bis €6000; annual reviews; €5000 bis €6500 per month', [54000, 78000]],
+    ['€4500 bis €6000 (monthly)', [54000, 72000]],
+  ]) {
+    const report = `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${text}"\n\`\`\`\n`;
+    const { status, fields } = compFromReport(report);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max], expected);
+  }
+});
+
+test('discards review counters before comparing pay periods', () => {
+  const parsed = parseCompText('EUR 45,000 to EUR 60,000 per year (monthly reviews in months 1 to 2)');
+  assert.deepEqual([parsed?.min, parsed?.max, parsed?.bands], [45000, 60000, 1]);
+});
+
+test('Block D treats otherwise identical pay ranges in different currencies as alternatives', () => {
+  for (const [first, second] of [['EUR', 'USD'], ['USD', 'EUR'], ['EUR', 'EUR']]) {
+    const text = `The posting lists ${first} 45k bis 60k per year and also offers a separate ${second} 45k bis 60k per year.`;
+    const { status, fields } = compFromReport(`## D) Compensation\n${text}\n## E) Other\n`);
+    assert.equal(status, first === second ? 'parsed' : 'ambiguous');
+    assert.equal(fields?.comp_currency, first === second ? first : undefined);
+  }
+});
+
 test('does not treat a work schedule as the upper end of a bare a range', () => {
   const parsed = parseCompText('$25 a 40-hour week, paid hourly');
   assert.deepEqual([parsed?.min, parsed?.max, parsed?.period], [25, 25, 'hour']);
