@@ -47,6 +47,35 @@ test('does not combine localized ranges that use different currencies', () => {
   assert.deepEqual([sameCurrency?.min, sameCurrency?.max, sameCurrency?.currency], [45000, 65000, 'EUR']);
 });
 
+test('reads the pay period after a descriptive parenthesis', () => {
+  for (const [text, min, max] of [
+    ['$3,500-$4,500 (gross) per month', 42000, 54000],
+    ['€3.500 bis €4.500 (brutto) pro Monat', 42000, 54000],
+    ['$3,500-$4,500 (gross) per month; $4,000-$5,000 per month', 42000, 60000],
+  ]) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max], [min, max]);
+  }
+  assert.equal(parseCompText('$3,500-$4,500 (gross) per month; $45,000-$60,000 per year'), null);
+  assert.equal(parseCompText('$3,500-$4,500 (gross) per month ($45,000-$60,000 per year)'), null);
+  assert.equal(parseCompText('$3,500-$4,500 (gross) per month or $45,000-$60,000 per year'), null);
+});
+
+test('uses an explicit currency label for unqualified dollar signs', () => {
+  const salary = 'CAD: $45,000-$60,000 per year';
+  assert.equal(parseCompText(salary)?.currency, 'CAD');
+  assert.equal(parseCompText('$45,000-$60,000 per year')?.currency, 'USD');
+  assert.equal(parseCompText('CAD: US$45,000-US$60,000')?.currency, 'USD');
+  assert.equal(parseCompText('CAD: $45,000-$60,000; AUD: $50,000-$65,000'), null);
+  assert.equal(parseCompText('CAD: $45,000-$60,000; US$50,000-US$65,000'), null);
+  for (const report of [
+    `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${salary}"\n\`\`\`\n`,
+    `## D) Compensation\nThe posting lists a salary in ${salary}.\n## E) Other\n`,
+  ]) {
+    assert.equal(compFromReport(report).fields?.comp_currency, 'CAD');
+  }
+});
+
 test('combines English and localized ranges only when their currencies and periods agree', () => {
   for (const text of [
     'EUR 45,000 to EUR 60,000 per year (USD 3.500 bis 4.500 per month)',
