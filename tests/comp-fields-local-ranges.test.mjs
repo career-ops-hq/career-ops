@@ -36,6 +36,16 @@ test('keeps ordinary conjunctions between unrelated figures out of pay bands', (
 
 test('does not combine local ranges that use different periods', () => {
   assert.equal(parseCompText('45.000 bis 60.000 € per year; 3.500 bis 4.500 € per month'), null);
+  assert.equal(parseCompText('45.000 bis 60.000 € per year (3.750 bis 5.000 € per month)'), null);
+  const samePeriod = parseCompText('45.000 bis 60.000 € per year (50.000 bis 65.000 € per year)');
+  assert.deepEqual([samePeriod?.min, samePeriod?.max], [45000, 65000]);
+});
+
+test('does not treat a work schedule as the upper end of a bare a range', () => {
+  const parsed = parseCompText('$25 a 40-hour week, paid hourly');
+  assert.deepEqual([parsed?.min, parsed?.max, parsed?.period], [25, 25, 'hour']);
+  const suffixCurrency = parseCompText('45000 a 60000 €');
+  assert.deepEqual([suffixCurrency?.min, suffixCurrency?.max], [45000, 60000]);
 });
 
 test('uses both bounds from advertised_comp and a posting-attributed Block D line', () => {
