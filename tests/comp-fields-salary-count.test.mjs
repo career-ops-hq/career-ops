@@ -35,6 +35,13 @@ test('different counts on Unicode-dash bands are not combined', () => {
   assert.equal(parseCompText('CHF 4000–5000/month x14; CHF 6000–7000/month x13'), null);
 });
 
+test('a counted band and an ordinary monthly band keep their own scales', () => {
+  assert.deepEqual(
+    range('$4000–$5000 per month; $6000–$7000 per month x14'),
+    [48000, 98000, 'USD', 'year'],
+  );
+});
+
 test('annual and hourly pay, and counts unrelated to salary, keep their original units', () => {
   assert.deepEqual(range('€56.000 per year, paid monthly in 14 salaries'), [56000, 56000, 'EUR', 'year']);
   assert.deepEqual(range('€56.000 jährlich, paid monthly in 14 salaries'), [56000, 56000, 'EUR', 'year']);
@@ -61,4 +68,16 @@ test('the Machine Summary preserves stated salary counts in structured pay', () 
     comp_min: 58800, comp_max: 58800, comp_currency: 'EUR',
     comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated',
   });
+});
+
+test('an unresolved advertised count conflict outranks recorded none', () => {
+  const report = [
+    '# Eval', '', '## Machine Summary', '', '```yaml',
+    'company: X', 'role: Y',
+    'advertised_comp: "CHF 4000-5000/month x14; CHF 6000-7000/month x13"',
+    'comp_source: none', '```', '',
+  ].join('\n');
+  const result = compFromReport(report);
+  assert.equal(result.status, 'ambiguous');
+  assert.equal(result.fields, null);
 });
