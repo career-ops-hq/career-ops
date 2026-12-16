@@ -582,7 +582,9 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
   const results = [];
   
   for (const cand of candidates) {
-    const textFields = [cand.from || '', cand.subject || '', cand.body_snippet || ''];
+    const messageFields = [cand.subject || '', cand.body_snippet || ''];
+    const messageText = messageFields.join(' ');
+    const textFields = [cand.from || '', ...messageFields];
     const textContext = textFields.join(' ');
     const { email } = parseFromHeader(cand.from);
     const fromDomain = email?.split('@')[1];
@@ -595,6 +597,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
     let highestScore = -1;
     let anyRoleMatch = false;
     const excludedRoles = [];
+    const possibleMatches = [];
     
     for (const app of apps) {
       const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
@@ -610,7 +613,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
       const namesRole = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
       const hasBoundedRole = usesInferredName && !hasDomainMatch
-        && [cand.subject, cand.body_snippet].some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
+        && messageFields.some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
       const isRoleMatch = usesInferredName && !hasDomainMatch ? hasBoundedRole : namesRole;
       if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
 
@@ -650,6 +653,15 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
         score += 1.5;
         signals.push('role-title');
         roleHint = app.role;
+      }
+
+      // Cross-field mentions can make a competing attribution plausible.
+      // Keep that evidence out of selection and unattended corroboration.
+      if (!isCompanyMatch && checkCompanyMatch(messageText, app.company)) {
+        possibleMatches.push({ company: app.company, score: score + 2 });
+      } else if (usesInferredName && !isRoleMatch
+        && checkRoleMatchExact(messageText, app.role, { bounded: true })) {
+        possibleMatches.push({ company: app.company, score: score + 1.5 });
       }
 
       const postAppKeywords = ['interview', 'offer', 'rejection', '邀您面试', '简历通过', 'next steps', 'update on your application'];
@@ -695,12 +707,15 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       }
     }
     
+    const competingCompany = possibleMatches.some(possible => possible.score >= highestScore
+      && bestMatches.some(match => !sameCompany(possible.company, match.company_hint)));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';
     // A shorter title embedded in the excluded named role is not independent
     // evidence for the survivor. Equivalent titles still match both ways.
     const nestedExcludedRole = excludedRoles.some(role => checkRoleMatchExact(textContext, role)
       && checkRoleMatchExact(role, soleRole) && !checkRoleMatchExact(soleRole, role));
-    if (bestMatches.length === 1 && (!excludedRoles.length || (checkRoleMatchExact(textContext, soleRole) && !nestedExcludedRole))) {
+    if (bestMatches.length === 1 && !competingCompany
+      && (!excludedRoles.length || (checkRoleMatchExact(textContext, soleRole) && !nestedExcludedRole))) {
       const match = bestMatches[0];
       delete match.score;
       results.push(match);
@@ -713,7 +728,7 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
       const isRejection = classifyReply(cand).type === 'Rejected';
       const eligible = tiedApps.filter(app => companyWideEligible(app, emailRange));
 
-      if (isRejection && !anyRoleMatch && tiedCompanyCount === 1 && eligible.length > 0) {
+      if (isRejection && !competingCompany && !anyRoleMatch && tiedCompanyCount === 1 && eligible.length > 0) {
         results.push({
           message_id: cand.message_id,
           company_hint: eligible[0].company,

@@ -50,6 +50,40 @@ test('a long title remains recognizable but cannot supply bounded corroboration'
   assert.equal(checkRoleMatchExact(role, role, { bounded: true }), false);
 });
 
+test('a company name split across message fields can preserve ambiguity', () => {
+  const companies = [
+    { num: 1, company: 'CopperField', role: 'Research Analyst', notes: 'jobs@copperfield.example' },
+    { num: 2, company: 'Field', role: 'Product Designer', notes: 'jobs@field.example' },
+  ];
+  const candidate = { ...reply, subject: 'An update from Copper', body_snippet: 'Field is reviewing your application.' };
+  const [unresolved, corroborated, splitOnly] = [
+    matchCandidates([candidate], companies)[0],
+    matchCandidates([{ ...candidate, from: 'Taylor <taylor@field.example>' }], companies)[0],
+    matchCandidates([candidate], [companies[0]])[0],
+  ];
+  assert.equal(unresolved.application_num, null);
+  assert.deepEqual(unresolved.signals, ['ambiguous-match']);
+  assert.equal(corroborated.application_num, 2);
+  assert.ok(corroborated.signals.includes('sender-domain'));
+  assert.equal(splitOnly.application_num, null);
+  assert.deepEqual(splitOnly.signals, ['no-match']);
+});
+
+test('a split title can preserve ambiguity when one company spelling is inferred', () => {
+  const companies = [
+    { ...app, company: '푸른정원' },
+    { num: 2, company: 'Cedar Grove', role: 'Product Designer' },
+  ];
+  const candidate = { ...reply, subject: 'Application for Research', body_snippet: 'Analyst. 푸른정원의 채용팀입니다. Cedar Grove is also mentioned.' };
+  const [unresolved] = matchCandidates([candidate], companies, [], { includeContactConfirmation: true });
+  assert.equal(unresolved.application_num, null);
+  assert.deepEqual(unresolved.signals, ['ambiguous-match']);
+
+  const [corroborated] = matchCandidates([{ ...candidate, subject: 'Application for Research Analyst' }], companies);
+  assert.equal(corroborated.application_num, 1);
+  assert.ok(corroborated.signals.includes('role-title'));
+});
+
 test('a future title split across fields blocks attribution to an older role', () => {
   const result = matchCandidates([{
     ...reply,

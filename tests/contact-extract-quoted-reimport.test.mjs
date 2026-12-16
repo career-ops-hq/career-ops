@@ -39,9 +39,11 @@ function setup(t, from, saved) {
 }
 
 const nicknameHeader = String.raw`"Alex \"AJ\" Morgan" <team@example.test>`;
+const commentedHeader = `Jordan <${email}> (Recruiting)`;
 for (const [label, from, oldRow, name] of [
   ['escaped backslash', sender, row(oldName), decodedName],
   ['escaped nickname', nicknameHeader, row(nicknameHeader, { address: '' }), 'Alex "AJ" Morgan'],
+  ['mailbox comment', commentedHeader, row(commentedHeader, { address: '' }), 'Jordan'],
 ]) {
   test(`reimporting a pre-upgrade ${label} preserves one contact and its saved details`, (t) => {
     const { importMessage } = setup(t, from, [oldRow]);
