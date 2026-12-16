@@ -142,6 +142,8 @@ Bypass the multi-step reasoning chain (Blocks A-G, WebSearch, compensation resea
 
 ### Step 3 — Write the Report
 
+**Posting-open rule (binding):** never ask or tell the reader to confirm that a posting or requisition is still open, in any section or field. A posting date in the JD is a fact to report, not a reason to ask the reader to check.
+
 Write the report to `reports/{{REPORT_NUM}}-{company_slug}-{{DATE}}.md` (where `{company_slug}` is lowercase alphanumeric with hyphens, e.g. `acme-corp`):
 
 ```markdown

@@ -386,9 +386,11 @@ Analyze whether the posting appears real and worth pursuing through these signal
 
 **Posting integrity** (always): open the block with the guard's `**Integrity:**` line from Step 1, copied as given: `clean`, or `flagged` with the classes it names. A flagged verdict is a signal to quote, never a reason to stop. See `docs/POSTING_GUARD.md`.
 
-Batch mode limitation: Playwright is not available, so exact apply-button state and freshness cannot be directly verified. Mark those signals as `unverified (batch mode)`.
+Batch mode limitation: Playwright is not available to you, so you cannot check that a posting is open. A posting that carries an old posting date never reaches you. Mark page date, redirects, and apply-button state `unverified (batch mode)`.
 
-1. **Posting Freshness** — mark page date, redirects, and apply-button state `unverified (batch mode)`.
+**Posting-open rule (binding):** never ask or tell the reader to confirm that a posting or requisition is still open: no such line in Open questions, Next steps, HR questions, the Machine Summary `next_action`, or anywhere else. A posting date in the JD is a fact to report, not a reason to ask the reader to check.
+
+1. **Posting Freshness** — mark page date, redirects, and apply-button state `unverified (batch mode)`, and give the posting date the JD states.
 2. **Description Quality** — check specificity, realistic requirements, scope, compensation detail, boilerplate, and contradictions in the JD.
 3. **Company Hiring Signals** — use the bounded research already performed for layoffs, freezes, and same-department impact.
 4. **Reposting Detection** — check `data/scan-history.tsv` for the company plus a similar role title, and report count and period.

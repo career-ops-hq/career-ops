@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { postingDate, postingAgeDays } from '../posting-age.mjs';
+
+// A requisition posted years ago is a dead posting that an aggregator or an ATS
+// kept online, and its page still reads as active. The batch runner skips it
+// whatever the page says, and a report never tells the reader to confirm that a
+// posting is open.
+
+const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
+
+test('postingDate reads the labelled posting date in each common form', () => {
+  assert.equal(postingDate('Job ID 12882\nPosted: 2020-05-28\nChicago'), '2020-05-28');
+  assert.equal(postingDate('{"@type":"JobPosting","datePosted":"2020-05-28T10:00:00Z"}'), '2020-05-28');
+  assert.equal(postingDate('Date posted: May 28, 2020'), '2020-05-28');
+  assert.equal(postingDate('Posted on 5/28/2020 by recruiting'), '2020-05-28');
+  assert.equal(postingDate('Posted 28 May 2020'), '2020-05-28');
+});
+
+test('postingDate ignores dates that are not the posting date', () => {
+  assert.equal(postingDate('Application deadline: 2020-05-28'), null);
+  assert.equal(postingDate('Founded in 1998. Copyright 2020.'), null);
+  assert.equal(postingDate('Posted: soon'), null);
+  assert.equal(postingDate('Posted: 2020-02-31'), null);
+  assert.equal(postingDate(''), null);
+});
+
+test('postingAgeDays counts whole days to the given today', () => {
+  assert.equal(postingAgeDays('Posted: 2026-12-01', '2026-12-15'), 14);
+  assert.equal(postingAgeDays('no date here', '2026-12-15'), null);
+  assert.equal(postingAgeDays('Posted: 2027-01-01', '2026-12-15'), 0);
+});
+
+function runnerFunction(name) {
+  const m = SRC.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm'));
+  assert.ok(m, `${name} is missing from batch-runner.sh`);
+  return m[0];
+}
+
+function inTempDir(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'stale-req-'));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runStale({ jd, days = 180, today = '2026-12-15' }) {
+  return inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    writeFileSync(jdFile, jd);
+    const script = [
+      `PROJECT_DIR=${JSON.stringify(ROOT)}`,
+      `STALE_REQ_DAYS=${days}`,
+      `CAREER_OPS_TODAY=${today}`,
+      runnerFunction('stale_requisition_reason'),
+      `stale_requisition_reason "https://example.com/job/1" ${JSON.stringify(jdFile)}`,
+      'echo "|rc=$?"',
+    ].join('\n');
+    return spawnSync(getBash(), ['-c', script], { encoding: 'utf8' }).stdout.trimEnd();
+  });
+}
+
+test('an old requisition is skipped as stale', () => {
+  const out = runStale({ jd: 'Posted: 2020-05-28\nResearch Technician' });
+  assert.match(out, /^stale requisition \(posted 2020-05-28, \d+ days old\)\|rc=3$/);
+});
+
+test('an old requisition is skipped even when its page still reads as active', () => {
+  const out = runStale({ jd: 'Posted: 2020-05-28\nStatus: active, Apply for this job online' });
+  assert.match(out, /^stale requisition \(posted 2020-05-28, \d+ days old\)\|rc=3$/);
+});
+
+test('stale_requisition_reason never asks the liveness check', () => {
+  assert.doesNotMatch(runnerFunction('stale_requisition_reason'), /liveness/);
+});
+
+test('a recent posting is not skipped', () => {
+  assert.equal(runStale({ jd: 'Posted: 2026-12-01' }), '|rc=0');
+});
+
+test('a posting with no date is never called stale', () => {
+  assert.equal(runStale({ jd: 'Research Technician, no dates' }), '|rc=0');
+});
+
+test('STALE_REQ_DAYS=0 turns the stale check off', () => {
+  assert.equal(runStale({ jd: 'Posted: 2020-05-28', days: 0 }), '|rc=0');
+});
+
+test('the age threshold is inclusive', () => {
+  assert.match(runStale({ jd: 'Posted: 2026-06-18', today: '2026-12-15', days: 180 }), /rc=3$/);
+  assert.match(runStale({ jd: 'Posted: 2026-06-19', today: '2026-12-15', days: 180 }), /rc=0$/);
+});
+
+test('--stale-days is parsed, defaults to 180, and is in --help', () => {
+  assert.match(SRC, /^STALE_REQ_DAYS=180\b/m);
+  assert.match(SRC, /--stale-days\)/);
+  assert.match(SRC.split('USAGE\n}')[0], /--stale-days N/);
+  const r = spawnSync(getBash(), [join(ROOT, 'batch/batch-runner.sh'), '--stale-days', 'abc'], { encoding: 'utf8' });
+  assert.match(r.stdout, /--stale-days must be a non-negative integer/);
+  assert.notEqual(r.status, 0);
+});
+
+test('process_offer skips a stale requisition before the prompt is built and releases its report number', () => {
+  const guardAt = SRC.indexOf('Posting guard: $jd_guard_verdict');
+  const gateAt = SRC.indexOf('stale_requisition_reason "$url" "$jd_file"');
+  const promptAt = SRC.indexOf('Build the prompt with placeholders replaced');
+  assert.ok(guardAt > 0 && guardAt < gateAt && gateAt < promptAt, 'stale gate sits between the posting guard and the prompt');
+  const block = SRC.slice(gateAt, promptAt);
+  assert.match(block, /update_state_retrying "\$id" "\$url" "skipped"[^\n]*"\$stale_out"/);
+  assert.match(block, /log_discard "\$id" "\$url" "\$stale_out"/);
+  assert.match(block, /release_report_num "\$report_num"/);
+  assert.match(block, /return 0/);
+});
+
+test('the runner no longer passes a Posting liveness line to the worker', () => {
+  assert.doesNotMatch(SRC, /Posting liveness:/);
+  assert.doesNotMatch(SRC, /liveness_verified/);
+});
+
+test('the worker prompts never ask the reader to confirm a posting is open', () => {
+  for (const file of ['batch/batch-prompt.md', 'batch/batch-prompt-match.md']) {
+    const text = readFileSync(join(ROOT, file), 'utf8');
+    assert.match(text, /never ask or tell the (reader|user) to confirm/i, `${file} carries the no-confirm rule`);
+    assert.doesNotMatch(text, /Posting liveness:/, `${file} has no liveness line to copy`);
+  }
+  const full = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
+  assert.doesNotMatch(full, /Mark those signals as `unverified \(batch mode\)`/);
+});
