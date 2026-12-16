@@ -118,9 +118,12 @@ test('apply_ats_comp preserves owner-only permissions when rewriting a report', 
 
 test('apply_ats_comp leaves conflicting advertised salary counts untouched', { skip: !FN }, () => {
   const name = '042-example-co-2026-01-01.md';
-  const conflict = report('advertised_comp: "CHF 4000-5000/month x14; CHF 6000-7000/month x13"\ncomp_source: none');
-  const out = runApply({ [name]: conflict }, 'ats_comp=120000-160000 USD');
-  assert.equal(out[name], conflict);
+  for (const qualifier of ['', ' (DOE)']) {
+    const conflict = report(`advertised_comp: "CHF 4000-5000/month x14; CHF 6000-7000/month x13${qualifier}"\ncomp_source: none`);
+    const out = runApply({ [name]: conflict }, 'ats_comp=120000-160000 USD');
+    assert.equal(out[name], conflict);
+  }
+  assert.ok(applyAtsComp(report('advertised_comp: DOE'), '120000-160000 USD'));
 });
 
 test('apply_ats_comp leaves the report alone without ats_comp in the notes', { skip: !FN }, () => {

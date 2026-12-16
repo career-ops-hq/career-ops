@@ -65,6 +65,29 @@ test('a counted band and an ordinary monthly band keep their own scales', () => 
   );
 });
 
+test('comma-separated monthly bands keep their own scales and salary suffixes', () => {
+  for (const text of [
+    'CHF 4000-5000/month (14 salaries), CHF 6000-7000/month',
+    'CHF 4000-5000/month, 14 salaries, CHF 6000-7000/month',
+    'CHF 4,000-5,000/month (14 salaries), CHF 6,000-7,000/month',
+  ]) {
+    assert.deepEqual(range(text), [56000, 84000, 'CHF', 'year'], text);
+  }
+  assert.deepEqual(
+    range('CHF 6000-7000/month, CHF 4000-5000/month (14 salaries)'),
+    [56000, 84000, 'CHF', 'year'],
+  );
+});
+
+test('a later monthly period applies to an ordinary band without sharing its count', () => {
+  assert.deepEqual(range('$200-$300; $6000-$7000 per month x14'), [2400, 98000, 'USD', 'year']);
+});
+
+test('named salary counts can carry trailing qualifiers', () => {
+  assert.deepEqual(range('CHF 6000/month (14 salaries guaranteed)'), [84000, 84000, 'CHF', 'year']);
+  assert.equal(parseCompText('CHF 4000-5000/month (14 salaries), CHF 6000-7000/month (13 salaries guaranteed)'), null);
+});
+
 test('annual and hourly pay, and counts unrelated to salary, keep their original units', () => {
   assert.deepEqual(range('€56.000 per year, paid monthly in 14 salaries'), [56000, 56000, 'EUR', 'year']);
   assert.deepEqual(range('€56.000 jährlich, paid monthly in 14 salaries'), [56000, 56000, 'EUR', 'year']);
