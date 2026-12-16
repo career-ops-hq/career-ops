@@ -90,14 +90,14 @@ test("companySlug: a folded company name resolves its CV under either layout", (
   assert.ok(!matchesCompanyKeys(matchesTailoredCv, "042-vestas-cv-hakarrr-2026-12-09.pdf", keys));
 });
 
-test("companySlug: a spelling that is a kind word is not a key", () => {
-  // Given a name whose folded spelling is the artifact words themselves ("Cøver"
-  // -> "cover", "CVé" -> "cv"). Such a key matches every *-cover.pdf and
-  // cv-*.pdf in output/, whatever the company, which is the empty-key failure
-  // again one spelling further in, so only the standard layout's own spelling may
-  // be that short.
-  assert.deepEqual(companySlug("Cøver")?.keys, ["c-ver"]);
-  assert.deepEqual(companySlug("CVé")?.keys, ["cve"]);
+test("companySlug: a legacy spelling that is a kind word is not a key", () => {
+  // Given the pre-fold spelling can be the artifact words themselves ("Cvé" ->
+  // "cv"), and such a key matches every cv-*.pdf in output/, whatever the
+  // company: that is the empty-key failure one spelling further in, so a legacy
+  // key is dropped when it is only a kind word. The folded spelling is the
+  // standard one, so it stays whatever it is.
+  assert.deepEqual(companySlug("Cvé")?.keys, ["cve"]);
+  assert.deepEqual(companySlug("Cøver")?.keys, ["cover", "c-ver"]);
   assert.deepEqual(companySlug("Coveré")?.keys, ["covere"]);
 });
 
