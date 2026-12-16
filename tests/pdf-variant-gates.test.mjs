@@ -3,13 +3,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { transformPayload } from '../ats-payload.mjs';
-import { parseBlocks, renderBlocks } from '../web/src/lib/cv-studio/html-blocks.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PDF_MODE = readFileSync(join(ROOT, 'modes', 'pdf.md'), 'utf-8').replace(/\r\n/g, '\n');
@@ -115,7 +114,8 @@ test('a template with no <head> cannot drop the policy in silence (#6792)', () =
   assert.match(strict.out, /<head>/);
 });
 
-test('a CV Studio edit keeps the fact policy of the CV it edits (#6792)', () => {
+test('a CV Studio edit keeps the fact policy of the CV it edits (#6792)', { skip: !existsSync(join(ROOT, 'web', 'src')) && 'no web/ in this checkout' }, async () => {
+  const { parseBlocks, renderBlocks } = await import('../web/src/lib/cv-studio/html-blocks.mjs');
   const tree = parseBlocks(build({ strict_source: true }).html);
   const bullet = tree.sections.flatMap((s) => s.items).flatMap((i) => i.bullets)[0];
   const edited = renderBlocks(tree, { text: { [bullet.id]: 'Led 40 engineers.' }, order: {}, hidden: new Set() });
