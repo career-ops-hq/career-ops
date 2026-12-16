@@ -26,15 +26,15 @@ const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS
 // each to providers/_paginate.mjs, with a fake board bigger than its old cap).
 const NOT_YET_MIGRATED = new Set([
   '4dayweek.mjs', 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs', 'adp-workforcenow.mjs',
-  'aldi-nord.mjs', 'alibaba.mjs', 'amazon.mjs', 'apple.mjs',
+  'aldi-nord.mjs', 'alibaba.mjs', 'apple.mjs',
   'applicantstack.mjs', 'arbeitnow.mjs', 'avature.mjs', 'beesite.mjs',
   'bite.mjs', 'bizneo.mjs', 'builtin.mjs', 'bulldogjob.mjs', 'candidateportal.mjs',
   'careerplug.mjs', 'careerviet.mjs', 'clearcompany.mjs', 'computrabajo.mjs', 'concludis.mjs',
   'consider.mjs', 'csod.mjs', 'darwinbox.mjs', 'dassault.mjs', 'deutschebahn.mjs', 'dover.mjs',
   'eightfold.mjs', 'empfehlungsbund.mjs', 'epam.mjs', 'feishu-jobs.mjs',
-  'flowxtra.mjs', 'getonbrd.mjs', 'getro.mjs', 'glints.mjs', 'goldman.mjs', 'google.mjs',
+  'flowxtra.mjs', 'getonbrd.mjs', 'getro.mjs', 'glints.mjs', 'google.mjs',
   'gupy.mjs', 'harri.mjs', 'hecklerkoch.mjs', 'higherme.mjs', 'himalayas.mjs',
-  'hirehive.mjs', 'ibm.mjs', 'inrecruiting.mjs', 'instahyre.mjs',
+  'hirehive.mjs', 'inrecruiting.mjs', 'instahyre.mjs',
   'internshala.mjs', 'itviec.mjs', 'jazzhr.mjs', 'jobbankca.mjs', 'jobicy.mjs',
   'jobindex.mjs', 'jobscz.mjs', 'jobstreet.mjs', 'join.mjs', 'justjoin.mjs', 'kalibrr.mjs',
   'kariyer.mjs', 'landingjobs.mjs', 'magneto.mjs', 'manatal.mjs',

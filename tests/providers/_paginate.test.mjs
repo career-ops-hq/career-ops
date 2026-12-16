@@ -101,6 +101,13 @@ try {
     if (threw === 2 && w.items.length === 50 && w.truncated?.reason === 'fetch-error' && w.error instanceof Error) pass('paginate: a first-page error throws; a later one throws by default or is a reported partial with onError:"partial"');
     else fail(`paginate errors: threw=${threw}, ${w.items.length}, ${JSON.stringify(w.truncated)}`);
   }
+  // 8b. A named refusal is reported under its own reason.
+  {
+    const windowed = async (o) => { if (o >= 100) throw Object.assign(new Error('window'), { walkReason: 'source-window' }); return { items: [{ id: `w${o}` }], next: o + 1 }; };
+    const w = await paginate({}, {}, { start: 0, fetchPage: windowed, idOf, onError: 'partial' });
+    if (w.items.length === 100 && w.truncated?.reason === 'source-window') pass('paginate: an error carrying walkReason is reported under that reason (source-window)');
+    else fail(`paginate walkReason: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+  }
   // 9. Parallel prefetch: in order, whole, and never past the reported total.
   {
     const calls = { n: 0 };

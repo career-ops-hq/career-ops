@@ -119,7 +119,10 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
       page = await (queue.shift() ?? fetchPage(cursor, pages));
     } catch (error) {
       if (onError !== 'partial' || pages === 0) throw error;
-      return { ...partial('fetch-error'), error };
+      // A provider names a known refusal (e.g. 'source-window': the API will not
+      // serve past offset N) with `error.walkReason`, so it is reported as what it is.
+      const reason = typeof (/** @type {any} */ (error))?.walkReason === 'string' ? /** @type {any} */ (error).walkReason : 'fetch-error';
+      return { ...partial(reason), error };
     }
     pages++;
     const rows = Array.isArray(page?.items) ? page.items : [];
@@ -185,6 +188,8 @@ export function reportWalks(jobs, provider, name, walks) {
     ? 'stopped at the max_pages/max_jobs set on this entry; remove them to read the whole board'
     : t.reason === 'fetch-error'
       ? 'a page request failed mid-walk'
+      : t.reason === 'source-window'
+        ? 'the source refuses to page past its result window; split the entry into narrower queries (facets) to read the rest'
       : `no proof of the board's end after ${SAFETY_CEILING_PAGES} requests; this is a provider bug, not a cap to raise`;
   console.error(`⚠️  ${provider}: ${name ?? '(unnamed)'} partly read (${t.reason}, ${counts}): ${why}`);
   return markTruncated(jobs, t.reason, { fetched: jobs.length, ...(t.total === undefined ? {} : { total: t.total }) });
