@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compFromReport, parseCompText } from '../lib/comp-fields.mjs';
+import { applyAtsComp, compFromReport, parseCompText } from '../lib/comp-fields.mjs';
 
 const bands = [
   ['45.000 bis 60.000 €', 45000, 60000],
@@ -45,6 +45,21 @@ test('does not combine localized ranges that use different currencies', () => {
   assert.equal(parseCompText('€45000 bis €60000 ($50000 bis $65000)'), null);
   const sameCurrency = parseCompText('€45000 bis €60000 (€50000 bis €65000)');
   assert.deepEqual([sameCurrency?.min, sameCurrency?.max, sameCurrency?.currency], [45000, 65000, 'EUR']);
+});
+
+test('combines English and localized ranges only when their currencies and periods agree', () => {
+  for (const text of [
+    'EUR 45,000 to EUR 60,000 per year (USD 3.500 bis 4.500 per month)',
+    'EUR 45,000 to EUR 60,000 per year (EUR 3.500 bis 4.500 per month)',
+    'EUR 45,000 to EUR 60,000 per year (USD 50.000 bis 65.000 per year)',
+    'EUR 45,000 to EUR 60,000 per year (monthly EUR 3.500 bis 4.500)',
+  ]) {
+    assert.equal(parseCompText(text), null);
+    const report = `## Machine Summary\n\`\`\`yaml\nadvertised_comp: "${text}"\n\`\`\`\n`;
+    assert.equal(compFromReport(report).status, 'ambiguous');
+  }
+  const parsed = parseCompText('EUR 45,000 to EUR 60,000 per year (EUR 50.000 bis 65.000 per year)');
+  assert.deepEqual([parsed?.min, parsed?.max, parsed?.currency], [45000, 65000, 'EUR']);
 });
 
 test('does not treat a work schedule as the upper end of a bare a range', () => {
@@ -103,5 +118,24 @@ test('Block D distinguishes the salary period from payroll frequency', () => {
     const { status, fields } = compFromReport(`## D) Compensation\n${salary}\n## E) Other\n`);
     assert.equal(status, 'parsed');
     assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [45000, 60000, 'year']);
+  }
+});
+
+test('Block D keeps an earlier bonus period separate from the salary', () => {
+  for (const range of ['EUR 3.500 bis 4.500', '$3,500-$4,500']) {
+    const salary = `The posting offers an annual bonus and a salary of ${range} paid monthly.`;
+    const { status, fields } = compFromReport(`## D) Compensation\n${salary}\n## E) Other\n`);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year']);
+  }
+});
+
+test('Block D preserves benchmark attribution through punctuation on the same line', () => {
+  for (const separator of ['!', '?']) {
+    const report = `## D) Compensation\nMarket benchmark only${separator} Base salary: $90,000-$110,000.\n## E) Other\n## Machine Summary\n\`\`\`yaml\nscore: 4\n\`\`\`\n`;
+    assert.equal(compFromReport(report).fields?.comp_source, 'none');
+    const updated = applyAtsComp(report, '120000-140000 USD');
+    const { fields } = compFromReport(updated ?? '');
+    assert.deepEqual([fields?.comp_min, fields?.comp_max, fields?.comp_source], [120000, 140000, 'jd_stated']);
   }
 });
