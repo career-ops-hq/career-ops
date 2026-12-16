@@ -2,7 +2,7 @@
 // condense or omit what cv.md says, and never add a claim.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveVariant, checkVariant, auditCvVariants, variantForArchetype, attributionProblems } from '../lib/cv-variants.mjs';
@@ -1203,4 +1203,14 @@ test('a number word and its digits are the same figure when a moved figure is ch
   assert.deepEqual(attributionProblems(cv.replace('Led three platform engineers', 'Led 3 platform engineers'), cv), []);
   const only = twoJobs('Led three platform engineers', 'Mentored 12 design engineers');
   assert.deepEqual(attributionProblems(only.replace('Led three platform engineers', 'Led 12 platform engineers'), only).map((x) => x.type), ['attribution']);
+});
+
+// With no cv.md there is nothing to compare against: one source problem, not every role as added (#6792).
+test('a variant with no cv.md is one source problem and is not compared (#6792)', () => {
+  const root = workspace({ 'a.md': OMIT_AND_REORDER });
+  rmSync(join(root, 'cv.md'));
+  const problems = checkVariant('a', { root }).problems;
+  assert.deepEqual(problems.map((p) => p.type), ['source'], JSON.stringify(problems));
+  assert.match(problems[0].detail, /cv\.md/);
+  assert.ok(!existsSync(join(root, 'cv.md')));
 });
