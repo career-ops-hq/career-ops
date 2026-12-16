@@ -8,7 +8,7 @@ console.log('\nProvider — google');
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/google.mjs')).href);
   const provider = mod.default;
-  const { resolveMaxPages } = mod;
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   const PAGE_SIZE = 20; // must match providers/google.mjs
 
   if (provider.id === 'google') pass('google.id is "google"');
@@ -111,41 +111,57 @@ try {
       : fail(`google re-serve stop: ${calls.length} requests, ${jobs.length} jobs`);
   }
 
-  // ── max_pages caps the per-query walk and warns; raising it adds pages ──
+  // ── pagination ends only on proof of the end (providers/_paginate.mjs) ──
+  // No page cap: the old default stopped every query at 10 pages (200
+  // postings) and clamped max_pages at 50 (1,000). These boards are bigger.
   {
-    const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(1000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
+    // 5,010 postings for one query = 250 full pages + one short page of 10.
+    const TOTAL = 5010;
+    const sized = (c) => {
+      const page = Number(pageOf(c.url) || '1');
+      const start = (page - 1) * PAGE_SIZE;
+      return linkPage(Array.from({ length: Math.max(0, Math.min(PAGE_SIZE, TOTAL - start)) }, (_, i) => String(10_000_000 + start + i)));
+    };
+    let { ctx, calls } = recordingCtx(sized);
+    let jobs;
+    let logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy'] } }, ctx); });
+    jobs.length === TOTAL && new Set(jobs.map((j) => j.externalId)).size === TOTAL && calls.length === 251
+      && !boardTruncation(jobs) && !logged.some((l) => /partly read|cap/.test(l))
+      ? pass('google.fetch() reads a 5,010-posting query whole (251 pages, past the old 10/50-page caps) and ends on the short page')
+      : fail(`google big query: ${calls.length} requests, ${jobs?.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(logged)}`);
+
+    // An exact page multiple (5,000 = 250 full pages) ends on the following empty page.
+    const exact = (c) => (Number(pageOf(c.url) || '1') > 250 ? '<!doctype html><p>No more results</p>' : sized(c));
+    ({ ctx, calls } = recordingCtx(exact));
+    logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy'] } }, ctx); });
+    jobs.length === 5000 && calls.length === 251 && !boardTruncation(jobs)
+      ? pass('google.fetch() reads an exact-page-multiple query whole, ending on the empty page')
+      : fail(`google exact multiple: ${calls.length} requests, ${jobs?.length} jobs`);
+
+    // max_pages on the entry is an explicit sample: honoured per query, reported (entry-limit).
+    ({ ctx, calls } = recordingCtx(sized));
+    logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy'] }, max_pages: 2 }, ctx); });
+    calls.length === 2 && jobs.length === PAGE_SIZE * 2 && boardTruncation(jobs)?.reason === 'entry-limit'
+      && logged.some((l) => /Google partly read \(entry-limit/.test(l))
+      ? pass('google.fetch() entry max_pages is a reported partial read (entry-limit), never silent')
+      : fail(`google entry max_pages: ${calls.length} requests, ${jobs?.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(logged)}`);
+
+    // A health probe (ctx.maxPages: 1) is one request, silent.
+    ({ ctx, calls } = recordingCtx(sized));
+    logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy', 'ops'] } }, { ...ctx, maxPages: 1 }); });
+    calls.length === 1 && jobs.length === PAGE_SIZE && !boardTruncation(jobs) && !logged.some((l) => /partly read/.test(l))
+      ? pass('google.fetch() probe (ctx.maxPages: 1) is one request, silent, untagged')
+      : fail(`google probe: ${calls.length} requests, ${jobs?.length} jobs, ${JSON.stringify(logged)}`);
+  }
+  {
+    // A short page is the end of the results, not a truncation: nothing warns.
+    const { ctx, calls } = recordingCtx((c) => (Number(pageOf(c.url) || '1') === 1 ? linkPage(fullPageIds(3000)) : linkPage(['3100', '3101'])));
     let jobs;
     const logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { queries: ['strategy'] }, max_pages: 2 }, ctx); });
-    calls.length === 2 && jobs.length === PAGE_SIZE * 2 && jobs.truncated?.reason === 'page-cap' && jobs.truncated?.fetched === PAGE_SIZE * 2
-      ? pass('google.fetch() stops at max_pages when every page is full and marks page-cap')
-      : fail(`google max_pages cap: ${calls.length} requests, ${jobs?.length} jobs, truncated=${JSON.stringify(jobs?.truncated)}`);
-    logged.some((l) => /hit the 2-page cap on at least one query — raise max_pages/.test(l))
-      ? pass('google.fetch() warns when the page cap truncated a query')
-      : fail(`google cap warning: ${JSON.stringify(logged)}`);
+    calls.length === 2 && !boardTruncation(jobs) && !logged.some((l) => /partly read/.test(l))
+      ? pass('google.fetch() does not report a partial read when the last page allowed is a short one')
+      : fail(`google short page at the limit: ${calls.length} requests, ${JSON.stringify(logged)}`);
   }
-  {
-    const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(2000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
-    await provider.fetch({ name: 'Google', google: { queries: ['strategy'] }, max_pages: 4 }, ctx);
-    calls.length === 4
-      ? pass('google.fetch() walks more pages when max_pages is raised')
-      : fail(`google raised max_pages made ${calls.length} requests`);
-  }
-  {
-    // A short page that lands exactly on the cap is the end of the results,
-    // not a truncation: no cap warning.
-    const { ctx, calls } = recordingCtx((c) => (Number(pageOf(c.url) || '1') === 1 ? linkPage(fullPageIds(3000)) : linkPage(['3100', '3101'])));
-    const logged = await captureErrors(() => provider.fetch({ name: 'Google', google: { queries: ['strategy'] }, max_pages: 2 }, ctx));
-    calls.length === 2 && !logged.some((l) => /-page cap/.test(l))
-      ? pass('google.fetch() does not warn when the last page allowed is a short one')
-      : fail(`google short page at the cap: ${calls.length} requests, ${JSON.stringify(logged)}`);
-  }
-
-  // resolveMaxPages(): positive integer up to the hard ceiling, else the default.
-  resolveMaxPages({}) === 10 && resolveMaxPages({ max_pages: 3 }) === 3
-    && resolveMaxPages({ max_pages: 99999 }) === 50
-    && resolveMaxPages({ max_pages: 0 }) === 10 && resolveMaxPages({ max_pages: 'many' }) === 10
-    ? pass('resolveMaxPages() honours a positive integer up to the 50-page ceiling')
-    : fail('resolveMaxPages() wrong');
 
   // A later query whose first page overlaps an earlier query still walks its own
   // deeper pages (cross-query overlap must not shortcut the walk).
@@ -336,7 +352,7 @@ try {
       ? pass('full_board requests the listing with no q, keeps location and sort_by=date, redirect:"error" throughout')
       : fail(`full_board request URLs: ${calls.slice(0, 3).map((c) => c.url).join(' ')}`);
     calls.length === lastPage
-      ? pass('full_board walks one listing past the 50-page query cap to its short last page, and ignores queries')
+      ? pass('full_board walks one listing to its short last page, and ignores queries')
       : fail(`full_board made ${calls.length} requests, expected ${lastPage}`);
     jobs.truncated === undefined && !logged.some((l) => /cap/.test(l))
       ? pass('full_board that reaches the end of the listing is not marked partial')
@@ -352,21 +368,14 @@ try {
       : fail(`locations = ${JSON.stringify(yt?.locations)}`);
   }
   {
-    // The full-board budget: 200 pages by default, max_pages overrides up to 300.
-    resolveMaxPages({ google: { full_board: true } }) === 200
-      && resolveMaxPages({ google: { full_board: true }, max_pages: 120 }) === 120
-      && resolveMaxPages({ google: { full_board: true }, max_pages: 9999 }) === 300
-      && resolveMaxPages({ google: { queries: ['x'] }, max_pages: 9999 }) === 50
-      && resolveMaxPages({ google: {} }) === 10
-      ? pass('resolveMaxPages() gives full_board its own budget (default 200, cap 300) and leaves query mode at 10/50')
-      : fail('resolveMaxPages() full_board budget wrong');
+    // full_board has no page budget either; max_pages on the entry is a reported sample.
     const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(5000000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
     let jobs;
     const logged = await captureErrors(async () => { jobs = await provider.fetch({ name: 'Google', google: { full_board: true }, max_pages: 3 }, ctx); });
-    calls.length === 3 && jobs.truncated?.reason === 'page-cap' && jobs.truncated?.fetched === PAGE_SIZE * 3
-      && logged.some((l) => /3-page cap on the full board \(60 postings read\) — raise max_pages on this entry for more \(up to 300\)/.test(l))
-      ? pass('full_board at its page cap marks page-cap and names the full-board budget')
-      : fail(`full_board cap: ${calls.length} calls, truncated=${JSON.stringify(jobs?.truncated)}, logged ${JSON.stringify(logged)}`);
+    calls.length === 3 && jobs.truncated?.reason === 'entry-limit' && jobs.truncated?.fetched === PAGE_SIZE * 3
+      && logged.some((l) => /Google partly read \(entry-limit, 60 read\)/.test(l))
+      ? pass('full_board with an entry max_pages is a reported partial read (entry-limit)')
+      : fail(`full_board entry limit: ${calls.length} calls, truncated=${JSON.stringify(jobs?.truncated)}, logged ${JSON.stringify(logged)}`);
   }
   {
     const { ctx, calls } = recordingCtx((c) => linkPage(fullPageIds(6000000 + Number(pageOf(c.url) || '1') * PAGE_SIZE)));
