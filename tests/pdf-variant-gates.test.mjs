@@ -93,7 +93,11 @@ const POLICY = '<meta name="career-ops-fact-policy" content="strict-source">';
 function build(extra, template) {
   const dir = mkdtempSync(join(tmpdir(), 'co-policy-'));
   writeFileSync(join(dir, 'p.json'), JSON.stringify({ candidate: { name: 'Jane Doe' }, summary: 'Engineer.', experience: [{ company: 'Acme', role: 'Engineer', dates: '2020 - 2024', bullets: ['Led 4 engineers.', 'Cut costs 30%.'] }], ...extra }));
-  const r = spawnSync(process.execPath, [join(ROOT, 'build-cv-html.mjs'), join(dir, 'p.json'), join(dir, 'o.html'), ...(template ? [template] : [])], { encoding: 'utf-8' });
+  const r = spawnSync(process.execPath, [join(ROOT, 'build-cv-html.mjs'), join(dir, 'p.json'), join(dir, 'o.html'), ...(template ? [template] : [])], {
+    encoding: 'utf-8',
+    // Never the developer's own profile or data root.
+    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '', CAREER_OPS_TRACKER: '' },
+  });
   return { status: r.status, out: `${r.stdout}${r.stderr}`, html: r.status === 0 ? readFileSync(join(dir, 'o.html'), 'utf-8') : '' };
 }
 

@@ -209,6 +209,25 @@ try {
   } else {
     fail(`batch fact policy: status=${policyBatch.status}\n${policyBatch.output.trim()}`);
   }
+
+  // With no cv.md there is nothing to check a variant against. An ordinary CV
+  // renders with a warning; a marked one must not render (#6792).
+  for (const state of ['empty', 'missing']) {
+    if (state === 'empty') writeFileSync(join(sandbox, 'cv.md'), '', 'utf-8');
+    else rmSync(join(sandbox, 'cv.md'));
+    writeFileSync(policyManifest, JSON.stringify([
+      { input: 'inflated.html', output: `${state}/plain.pdf` },
+      { input: 'digest-only-variant.html', output: `${state}/variant.pdf` },
+    ]), 'utf-8');
+    const single = run(['digest-only-variant.html', `${state}/single.pdf`]);
+    const both = run([`--batch=${policyManifest}`]);
+    if (single.status === 1 && /needs cv\.md/.test(single.output) && !rendered(`${state}/single.pdf`)
+        && both.status === 1 && rendered(`${state}/plain.pdf`) && !rendered(`${state}/variant.pdf`)) {
+      pass(`with cv.md ${state}, marked HTML is refused and unmarked HTML still renders (#6792)`);
+    } else {
+      fail(`cv.md ${state}: single=${single.status} batch=${both.status}\n${single.output.trim()}\n${both.output.trim()}`);
+    }
+  }
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

@@ -1945,6 +1945,20 @@ function warnFactGateNotRun() {
 }
 
 /**
+ * With no cv.md the gate cannot run, and a variant run's HTML is never printed
+ * unchecked (#6792). A plain name match, not verify-cv-facts' namesStrictSource:
+ * a workspace with no cv.md never loads that module (see runFactGate).
+ *
+ * @param {string} html - HTML before ATS normalization.
+ * @throws {Error} When the HTML names a fact policy.
+ */
+function refuseUncheckedVariant(html) {
+  if (html.includes('career-ops-fact-policy')) {
+    throw new Error(`This CV was built from a content variant, so it needs cv.md to be checked against, and ${resolve(workspaceRoot, 'cv.md')} is missing or empty. Restore it and render again.`);
+  }
+}
+
+/**
  * CLI entrypoint that reads an HTML file, applies ATS-safe normalization, and
  * renders the PDF while preserving report/source metadata for the manifest.
  *
@@ -2271,7 +2285,10 @@ async function generatePDF() {
   // Fact gate, on the normalized HTML: the document that actually prints.
   if (!skipFactCheck) {
     if (cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk });
-    else warnFactGateNotRun();
+    else {
+      refuseUncheckedVariant(rawHtml);
+      warnFactGateNotRun();
+    }
   }
 
   const result = await renderHtmlToPdf(html, outputPath, {
@@ -2485,6 +2502,7 @@ async function runBatchFromManifest(manifestPath, globals) {
       // Same gate, same guard and same place as the single render. A blocked
       // entry throws into the catch below: it is recorded as failed and never
       // reaches Chromium, and the rest of the batch still renders.
+      if (!globals.skipFactCheck && !cvMarkdown) refuseUncheckedVariant(rawHtml);
       if (!globals.skipFactCheck && cvMarkdown) await runFactGate(html, basename(entryInput), rawHtml, { strictFactCheck: globals.strictFactCheck === true, allowAsk: globals.allowAsk ?? [] });
       const entryBudget = pageBudgetFor(resolveArtifactKind(entryKind, entryOutput).kind, globals.flagBudget, globals.profileBudget);
 
