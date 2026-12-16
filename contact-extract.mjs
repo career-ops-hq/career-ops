@@ -66,7 +66,7 @@ import { localToday } from './lib/local-today.mjs';
 import { validateFlags, hasFlag, flagValue } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parseFileInput, collectInteractive } from './paste-reply.mjs';
-import { checkCompanyMatch, checkRoleMatchExact, matchCandidates, classifyReply } from './reply-matcher.mjs';
+import { matchCandidates, classifyReply, parseFromHeader } from './reply-matcher.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { parseFollowups } from './followup-cadence.mjs';
 import { escapeFormulaCell, unescapeFormulaCell } from './lib/tsv-formula-escape.mjs';
@@ -92,34 +92,7 @@ const USAGE = `Usage:
   node contact-extract.mjs --file <path> --type interviewer   override the inferred contact type
   node contact-extract.mjs --help`;
 
-/**
- * Parse an email "From:" header into {name, email}. Handles the three shapes
- * real mail clients produce: `"Name" <email>`, `Name <email>`, and a bare
- * address with no display name. A value that is neither is treated as a bare
- * name with no email (still useful — a contact can be saved without one, just
- * not looked up for a follow-up draft later).
- *
- * With decodeQuotedPairs disabled, the result is the identity older imports saved.
- */
-export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
-  if (!from || !from.trim()) return { name: '', email: null };
-  // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
-  const quoted = decodeQuotedPairs ? from.match(/^\s*"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>\s*$/) : null;
-  const angleMatch = quoted ?? from.match(/^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/);
-  if (angleMatch) {
-    const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
-    const email = angleMatch[2].trim();
-    return {
-      name: name.trim(),
-      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
-    };
-  }
-  const trimmed = from.trim();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    return { name: '', email: trimmed.toLowerCase() };
-  }
-  return { name: trimmed, email: null };
-}
+export { parseFromHeader };
 
 /**
  * Infer a contacts.tsv `type` value from the reply text. Defaults to
@@ -365,17 +338,12 @@ async function main() {
 
   if (!company || !trackerNum) {
     const followups = loadFollowups();
-    const [match] = matchCandidates([candidate], candidateApps, followups);
+    const [match] = matchCandidates([candidate], candidateApps, followups, { includeContactConfirmation: skipConfirm });
     if (match && match.application_num != null) {
-      if (skipConfirm && !companyOverride && match.signals.includes('company-name')
-        && !match.signals.includes('sender-domain')) {
-        const text = `${candidate.from} ${candidate.subject} ${candidate.body_snippet}`;
-        if (!checkCompanyMatch(text, match.company_hint, { allowInferredSpelling: false })
-          && !(match.signals.includes('role-title') && checkRoleMatchExact(text, match.role_hint))) {
-          console.log('The company match depended on inferred spacing or an attached suffix. Nothing was written.');
-          console.log('Re-run without --yes to confirm the match, or specify an existing --tracker row.');
-          return;
-        }
+      if (!companyOverride && match.contact_needs_confirmation) {
+        console.log('The company match depended on inferred spacing or an attached suffix. Nothing was written.');
+        console.log('Re-run without --yes to confirm the match, or specify an existing --tracker row.');
+        return;
       }
       company = company || match.company_hint;
       trackerNum = trackerNum || String(match.application_num);

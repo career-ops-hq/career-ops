@@ -14,6 +14,35 @@ export function extractDomain(emailStr) {
   return match ? match[1].toLowerCase() : null;
 }
 
+/**
+ * Parse an email "From:" header into {name, email}. Handles the three shapes
+ * real mail clients produce: `"Name" <email>`, `Name <email>`, and a bare
+ * address with no display name. A value that is neither is treated as a bare
+ * name with no email (still useful — a contact can be saved without one, just
+ * not looked up for a follow-up draft later).
+ *
+ * With decodeQuotedPairs disabled, the result is the identity older imports saved.
+ */
+export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
+  if (!from || !from.trim()) return { name: '', email: null };
+  // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
+  const quoted = decodeQuotedPairs ? from.match(/^\s*"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>\s*$/) : null;
+  const angleMatch = quoted ?? from.match(/^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/);
+  if (angleMatch) {
+    const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
+    const email = angleMatch[2].trim();
+    return {
+      name: name.trim(),
+      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
+    };
+  }
+  const trimmed = from.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return { name: '', email: trimmed.toLowerCase() };
+  }
+  return { name: trimmed, email: null };
+}
+
 export function normalizeStr(s) {
   return (s || '').toLowerCase().replace(/\s+/g, '');
 }
@@ -67,13 +96,13 @@ function matchesOnWordBoundary(text, needle, allowCompactSpacing = false, suffix
 // two-word spelling only when both full words account for the stored name.
 function matchesSpacedUppercaseCompany(text, company) {
   if (!/^[A-Z]{4,}$/.test(company)) return false;
-  for (const [, first, second] of text.matchAll(/(?<![\p{L}\p{M}\p{N}])([a-z]{2,})(?=[ \t]+([a-z]{2,})(?![\p{L}\p{M}\p{N}]))/giu)) {
+  for (const [, first, second] of text.matchAll(/(?<![\p{L}\p{M}\p{N}])([a-z]{2,})(?=\s+([a-z]{2,})(?![\p{L}\p{M}\p{N}]))/giu)) {
     if ((first + second).toUpperCase() === company) return true;
   }
   return false;
 }
 
-export function checkCompanyMatch(text, company, { allowInferredSpelling = true } = {}) {
+export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
   company = company.trim();
 
@@ -94,7 +123,7 @@ export function checkCompanyMatch(text, company, { allowInferredSpelling = true 
     // break with a capital (NorthStar). Keep the email intact so both
     // outer boundaries still distinguish real mentions from substrings.
     if (company.length > MAX_BOUNDARY_NEEDLE) return false;
-    const suffixPattern = allowInferredSpelling
+    const suffixPattern = allowAttachedSuffix
       ? COMPANY_SUFFIXES.find(([script]) => script.test(company))?.[1] ?? ''
       : '';
     const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
@@ -102,7 +131,7 @@ export function checkCompanyMatch(text, company, { allowInferredSpelling = true 
     if (isShortName) return false;
     // Full lowercasing also covers mappings such as İ to i + combining dot.
     if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
-    if (allowInferredSpelling && matchesSpacedUppercaseCompany(text, company)) return true;
+    if (allowUppercaseSpacing && matchesSpacedUppercaseCompany(text, company)) return true;
   }
 
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".
@@ -214,7 +243,7 @@ function isSingleWordRole(role) {
 // appears in the text as one contiguous substring. This is specific enough to
 // stand on its own, with no need for a corroborating company/domain signal —
 // unless the role is nothing but a single word (see isSingleWordRole).
-export function checkRoleMatchExact(text, role) {
+export function checkRoleMatchExact(text, role, { bounded = false } = {}) {
   if (!role || !text) return false;
   if (isSingleWordRole(role)) return false;
 
@@ -226,6 +255,7 @@ export function checkRoleMatchExact(text, role) {
   // entirely. isSingleWordRole doesn't catch this: splitting a whitespace-only
   // string on separators yields zero parts, not one.
   if (!rNorm) return false;
+  if (bounded) return matchesOnWordBoundary(text.replace(/\s+/g, ' '), role.trim().replace(/\s+/g, ' '));
   if (tNorm.includes(rNorm)) return true;
 
   // Handle Chinese role titles ignoring symbols
@@ -521,12 +551,14 @@ function companyWideEligible(app, emailRange) {
   return appliedRange.latest <= emailRange.earliest;
 }
 
-export function matchCandidates(candidates, apps, followups = []) {
+export function matchCandidates(candidates, apps, followups = [], { includeContactConfirmation = false } = {}) {
   const results = [];
   
   for (const cand of candidates) {
-    const textContext = `${cand.from || ''} ${cand.subject || ''} ${cand.body_snippet || ''}`;
-    const fromDomain = extractDomain(cand.from);
+    const textFields = [cand.from || '', cand.subject || '', cand.body_snippet || ''];
+    const textContext = textFields.join(' ');
+    const { email } = parseFromHeader(cand.from);
+    const fromDomain = email?.split('@')[1];
     const receivedAt = cand.received_at ?? cand.receivedAt ?? cand.email_date ?? cand.date;
     const emailRange = CALENDAR_DATE_SHAPE.test(String(receivedAt ?? '').trim()) ? candidateReceivedAt(cand) : null;
     const latestReceipt = emailRange && emailRange.latest
@@ -538,6 +570,24 @@ export function matchCandidates(candidates, apps, followups = []) {
     const excludedRoles = [];
     
     for (const app of apps) {
+      const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
+      const hasDomainMatch = fromDomain
+        && getAppDomains(app, followups).some(d => fromDomain === d || fromDomain.endsWith(`.${d}`));
+      const usesAttachedSuffix = isCompanyMatch
+        && !textFields.some(text => checkCompanyMatch(text, app.company, { allowAttachedSuffix: false }));
+      const usesInferredName = isCompanyMatch && (usesAttachedSuffix || !textFields.some(text =>
+        checkCompanyMatch(text, app.company, { allowAttachedSuffix: false, allowUppercaseSpacing: false })));
+      // Partial role matches need company or domain evidence (#2671).
+      // An inferred company alone needs a bounded title in the message itself.
+      const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
+      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
+      const hasBoundedRole = usesInferredName && !hasDomainMatch
+        && [cand.subject, cand.body_snippet].some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
+      const isRoleMatch = usesInferredName && !hasDomainMatch
+        ? hasBoundedRole
+        : isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
+      if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
+
       // The tracker Date is an evaluation date. Only an explicit own submission
       // note can establish when this application actually went out.
       const appliedDate = emailRange && parseAppliedDate(app.notes, { requireValidCalendarDate: true, requireExactDate: true, requireUnambiguousDate: true });
@@ -548,13 +598,7 @@ export function matchCandidates(candidates, apps, followups = []) {
         // Its role remains evidence that this is not a role-less company reply.
         // Partial role words need the same company/domain corroboration as
         // ordinary candidates, so unrelated future rows cannot block a match.
-        const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-        const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
-        const isCompanyMatch = checkCompanyMatch(textContext, app.company);
-        const hasDomainMatch = fromDomain
-          && getAppDomains(app, followups).some(d => fromDomain === d || fromDomain.endsWith(`.${d}`));
-        if (isRoleExactMatch || isRolePartialMatch) anyRoleMatch = true;
-        if (isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch))) {
+        if (isRoleMatch) {
           excludedRoles.push(app.role);
         }
         continue;
@@ -564,35 +608,19 @@ export function matchCandidates(candidates, apps, followups = []) {
       let companyHint = '';
       let roleHint = '';
       
-      const isCompanyMatch = checkCompanyMatch(textContext, app.company);
       if (isCompanyMatch) {
-        score += 2;
+        // A literal employer mention outranks an otherwise equal suffix match.
+        score += usesAttachedSuffix ? 1.75 : 2;
         signals.push('company-name');
         companyHint = app.company;
       }
 
-      let hasDomainMatch = false;
-      if (fromDomain) {
-        const appDomains = getAppDomains(app, followups);
-        if (appDomains.some(d => fromDomain === d || fromDomain.endsWith(`.${d}`))) {
-          hasDomainMatch = true;
-          score += 2;
-          signals.push('sender-domain');
-          companyHint = companyHint || app.company;
-        }
+      if (hasDomainMatch) {
+        score += 2;
+        signals.push('sender-domain');
+        companyHint = companyHint || app.company;
       }
 
-      // A role match on the *entire* role title is specific enough to stand on
-      // its own. A match on just one "significant word" of the role (e.g. the
-      // role split into descriptor parts) is not — those partial matches must be
-      // corroborated by a company-name or sender-domain signal, otherwise a
-      // generic multi-word title (e.g. "Talent Acquisition Specialist") lets any
-      // unrelated email that happens to contain one of those words falsely
-      // attribute itself to this application (#2671).
-      const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
-      if (isRoleExactMatch || isRolePartialMatch) anyRoleMatch = true;
-      const isRoleMatch = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
       if (isRoleMatch) {
         score += 1.5;
         signals.push('role-title');
@@ -629,6 +657,9 @@ export function matchCandidates(candidates, apps, followups = []) {
           signals: Array.from(new Set(signals)),
           score
         };
+        if (includeContactConfirmation) {
+          matchInfo.contact_needs_confirmation = usesInferredName && !hasDomainMatch && !hasBoundedRole;
+        }
         
         if (score > highestScore) {
           highestScore = score;
