@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { compFromReport, parseCompText } from '../lib/comp-fields.mjs';
+import { compFromAts, compFromReport, parseCompText } from '../lib/comp-fields.mjs';
 
 function range(text) {
   const parsed = parseCompText(text);
@@ -89,10 +89,37 @@ test('bare and salary-labeled bands inherit currency and monthly pay without the
     'CHF 4000-5000/month x14, 6000-7000',
     'CHF 4000-5000/month x14; 6k-7k',
     'CHF 4000-5000 per month x14; senior salary band 6000-7000',
+    'CHF 4000-5000 per month x14; senior (L2) salary band 6000-7000',
     'CHF 4000-5000/month x14; 6000-7000 pro Monat',
   ]) {
     assert.deepEqual(range(text), [56000, 84000, 'CHF', 'year'], text);
   }
+});
+
+test('gross qualifiers and salary review timing preserve the two monthly bands', () => {
+  for (const text of [
+    'CHF 4000-5000/month x14; 6000-7000 brutto per month',
+    'CHF 4000-5000/month x14; 6000-7000 gross/Monat',
+    'CHF 4000-5000/month x14; 6000-7000 per month gross',
+    'CHF 4000-5000 per month x14, senior salary band 6000-7000 (annual review)',
+    'CHF 4000-5000 per month x14, CHF 6000-7000 (annual review) per month',
+  ]) {
+    assert.deepEqual(range(text), [56000, 84000, 'CHF', 'year'], text);
+    const report = [
+      '## Machine Summary', '', '```yaml',
+      `advertised_comp: "${text}"`, '```', '',
+    ].join('\n');
+    const expected = {
+      comp_min: 56000, comp_max: 84000, comp_currency: 'CHF',
+      comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated',
+    };
+    assert.deepEqual(compFromReport(report).fields, expected, text);
+    assert.deepEqual(compFromAts(text), expected, text);
+  }
+  assert.deepEqual(
+    range('CHF 4000-5000 per month x14, senior salary band 6000-7000 per year'),
+    [6000, 70000, 'CHF', 'year'],
+  );
 });
 
 test('suffix currencies keep their bands and counts after number normalization', () => {
@@ -111,12 +138,16 @@ test('a date range cannot inherit counted pay context', () => {
     '$4000–$5000 per month x14; effective 2025-2026 (monthly reporting)',
     '$4000–$5000 per month x14; 2025-2026 (monthly reporting)',
     '$4000–$5000 per month x14; 2025-2026 per contract (monthly reporting)',
+    '$4000–$5000 per month x14; 2025–2026',
+    '$4000–$5000 per month x14, 2025–2026',
   ]) {
     for (const bareAmounts of [false, true]) {
       const parsed = parseCompText(text, { bareAmounts });
       assert.deepEqual([parsed?.min, parsed?.max, parsed?.currency, parsed?.bands], [56000, 70000, 'USD', 1], text);
     }
   }
+  assert.deepEqual(range('$4000–$5000 per month x14; 2025–2026 per month'), [24300, 70000, 'USD', 'year']);
+  assert.deepEqual(range('$4000–$5000 per month x14; salary band 2025–2026'), [24300, 70000, 'USD', 'year']);
 });
 
 test('an unusable band does not discard a valid counted band', () => {
