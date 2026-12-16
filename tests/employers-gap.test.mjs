@@ -3,14 +3,14 @@
 // and shares board addresses only.
 //
 // Run:  node --test tests/employers-gap.test.mjs
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectInstanceUrls, findGap, notPublicReason, shareList, boardsIn, loadRegistryIdentities } from '../employers-gap.mjs';
+import { collectInstanceUrls, findGap, notPublicReason, shareList, boardsIn, loadRegistryIdentities, shareSuggestion } from '../employers-gap.mjs';
 
 const known = new Set(['https://job-boards.greenhouse.io/vercel']);
 const run = (urls, extra = {}) => findGap(urls.map((url) => ({ source: 's', url })), { known, aggregatorDomains: new Set(), ...extra });
@@ -19,6 +19,21 @@ test('a posting link counts as its board, and a board in the registry is not new
   const gap = run(['https://job-boards.greenhouse.io/vercel/jobs/123', 'https://jobs.lever.co/newco/abc-def']);
   assert.equal(gap.inRegistry.size, 1);
   assert.deepEqual(shareList(gap), ['https://jobs.lever.co/newco']);
+});
+
+test('a Greenhouse or Personio board the registry has on the other host is not new (stabilityai, 2026-12-15)', () => {
+  // The US API serves EU-hosted Greenhouse boards, and their postings link to job-boards.eu:
+  // the registry row and a posting link name one board on two hosts.
+  const k = new Set(['https://job-boards.greenhouse.io/stabilityai', 'https://job-boards.eu.greenhouse.io/bitpanda', 'https://acme.jobs.personio.de']);
+  const gap = run([
+    'https://job-boards.eu.greenhouse.io/stabilityai/jobs/5046773101',
+    'https://job-boards.greenhouse.io/bitpanda',
+    'https://acme.jobs.personio.com/job/1',
+    'https://jobs.eu.lever.co/frontier',
+  ], { known: k });
+  assert.equal(gap.inRegistry.size, 3);
+  // Lever's EU and US hosts are two boards: an EU board is not on the US API.
+  assert.deepEqual(shareList(gap), ['https://jobs.eu.lever.co/frontier']);
 });
 
 test('the same board through several links and files is one new board with every source', () => {
@@ -109,7 +124,7 @@ test('a retired row still counts as known, so a board we took out is never propo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('with checks, only boards that list jobs are shared; empty and gone are set aside', async () => {
+test('with checks, only boards that list jobs are shared; empty, gone and unchecked are set aside', async () => {
   const { settle } = await import('../employers-gap.mjs');
   const gap = run(['https://jobs.lever.co/liveco', 'https://jobs.lever.co/emptyco', 'https://jobs.lever.co/goneco', 'https://jobs.lever.co/odd']);
   const checks = new Map([
@@ -119,8 +134,9 @@ test('with checks, only boards that list jobs are shared; empty and gone are set
     ['https://jobs.lever.co/odd', { status: 'unchecked', detail: 'timeout' }],
   ]);
   settle(gap, { checks });
-  assert.deepEqual(shareList(gap), ['https://jobs.lever.co/liveco', 'https://jobs.lever.co/odd']);
-  assert.equal(gap.setAside.size, 2);
+  assert.deepEqual(shareList(gap), ['https://jobs.lever.co/liveco']);
+  assert.equal(gap.setAside.size, 3);
+  assert.match(gap.setAside.get('https://jobs.lever.co/odd').why, /could not confirm.*timeout/);
 });
 
 test('offline, a company the registry has on another system is set aside (it moved)', async () => {
@@ -218,4 +234,65 @@ test('unknown flags reject with USAGE before provider checks while plain --help 
   const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 30_000 });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /Usage: node employers-gap\.mjs/);
+});
+
+describe('the share suggestion at the end of a scan', () => {
+  const DAY = 86_400_000;
+  /** A user's root with these tracked boards, and a one-row registry. */
+  const setup = (boards) => {
+    const root = mkdtempSync(join(tmpdir(), 'co-share-'));
+    mkdirSync(join(root, 'data'));
+    writeFileSync(join(root, 'portals.yml'), ['tracked_companies:', ...boards.map((u, i) => `  - name: Co${i}\n    careers_url: ${u}`)].join('\n') + '\n');
+    const boardsDir = join(root, 'registry', 'lever');
+    mkdirSync(boardsDir, { recursive: true });
+    writeFileSync(join(boardsDir, 'k.ndjson'), JSON.stringify({ ats: 'lever', board: 'knownco', name: 'KnownCo', careers_url: 'https://jobs.lever.co/knownco' }) + '\n');
+    const opts = { root, boardsDir: join(root, 'registry'), templatePath: join(root, 'none.yml') };
+    return { root, opts, state: () => JSON.parse(readFileSync(join(root, 'data', 'share-companies.json'), 'utf8')) };
+  };
+
+  test('it counts the boards the registry lacks, records that it was shown, and stays quiet for 30 days', () => {
+    const { root, opts, state } = setup(['https://jobs.lever.co/knownco', 'https://jobs.lever.co/newco', 'https://jobs.ashbyhq.com/otherco']);
+    const t0 = new Date('2026-12-16T10:00:00Z');
+    const first = shareSuggestion({ ...opts, now: t0 });
+    assert.equal(first?.count, 2);
+    assert.match(first.line, /^🤝 Share: you track 2 job boards the career-ops registry doesn't have yet\. How to share them: employers\/README\.md#share-a-company-you-know$/);
+    assert.equal(state().shown_at, t0.toISOString());
+    assert.equal(shareSuggestion({ ...opts, now: new Date(t0.getTime() + 29 * DAY) }), null);
+    // Past 30 days, the same boards are not suggested again.
+    assert.equal(shareSuggestion({ ...opts, now: new Date(t0.getTime() + 31 * DAY) }), null);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test('past 30 days it comes back only when there are boards it did not count before', () => {
+    const { root, opts } = setup(['https://jobs.lever.co/newco']);
+    const t0 = new Date('2026-12-16T10:00:00Z');
+    assert.equal(shareSuggestion({ ...opts, now: t0 })?.count, 1);
+    writeFileSync(join(root, 'portals.yml'), 'tracked_companies:\n  - name: A\n    careers_url: https://jobs.lever.co/newco\n  - name: B\n    careers_url: https://jobs.lever.co/laterco\n');
+    assert.equal(shareSuggestion({ ...opts, now: new Date(t0.getTime() + 10 * DAY) }), null);
+    const again = shareSuggestion({ ...opts, now: new Date(t0.getTime() + 31 * DAY) });
+    assert.match(again?.line ?? '', /you track 2 job boards/);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test('nothing new, or no registry on disk: no line and no file', () => {
+    const { root, opts } = setup(['https://jobs.lever.co/knownco']);
+    assert.equal(shareSuggestion(opts), null);
+    assert.equal(shareSuggestion({ ...opts, boardsDir: join(root, 'missing') }), null);
+    assert.equal(existsSync(join(root, 'data', 'share-companies.json')), false);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test('--answer records yes or no next to what was shown, and refuses anything else', () => {
+    const { root, opts, state } = setup(['https://jobs.lever.co/newco']);
+    shareSuggestion(opts);
+    const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' };
+    const no = spawnSync(process.execPath, [fileURLToPath(new URL('../employers-gap.mjs', import.meta.url)), '--answer', 'no'], { encoding: 'utf8', env });
+    assert.equal(no.status, 0, no.stderr);
+    assert.equal(state().answer, 'no');
+    assert.deepEqual(state().boards, ['https://jobs.lever.co/newco']);
+    const bad = spawnSync(process.execPath, [fileURLToPath(new URL('../employers-gap.mjs', import.meta.url)), '--answer', 'maybe'], { encoding: 'utf8', env });
+    assert.equal(bad.status, 1);
+    assert.equal(state().answer, 'no');
+    rmSync(root, { recursive: true, force: true });
+  });
 });

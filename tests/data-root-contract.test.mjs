@@ -76,10 +76,10 @@ const OWNED = /^(CAREER_OPS_|GEMINI_|OPENAI_|OLLAMA_|OPENROUTER_|ANTHROPIC_)/;
  * Runs `script` with `data` as CAREER_OPS_ROOT and `cwd` as the working
  * directory. Returns the spawn result with `out` holding stdout and stderr.
  */
-function runIn({ data, cwd }, script, args = [], env = {}, input = '') {
+function runIn({ data, cwd }, script, args = [], env = {}) {
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !OWNED.test(k)));
   const r = spawnSync(process.execPath, [join(ROOT, script), ...args], {
-    cwd, encoding: 'utf-8', input, timeout: 60_000,
+    cwd, encoding: 'utf-8', timeout: 60_000,
     env: { ...base, CAREER_OPS_ROOT: data, ...env },
   });
   assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
@@ -91,11 +91,11 @@ function runIn({ data, cwd }, script, args = [], env = {}, input = '') {
  * directory (a decoy the script must not read). `args` and `env` may be
  * functions of the two roots. The run must exit with `status`; null accepts any exit.
  */
-const cli = (script, { args = [], files = {}, cwdFiles = {}, env = {}, input = '', status = 0 } = {}) => (t) => {
+const cli = (script, { args = [], files = {}, cwdFiles = {}, env = {}, status = 0 } = {}) => (t) => {
   const data = sandbox(t, 'data', files);
   const cwd = sandbox(t, 'cwd', cwdFiles);
   const roots = { data, cwd, cwdSeeded: listing(cwd) };
-  const r = runIn(roots, script, typeof args === 'function' ? args(roots) : args, typeof env === 'function' ? env(roots) : env, input);
+  const r = runIn(roots, script, typeof args === 'function' ? args(roots) : args, typeof env === 'function' ? env(roots) : env);
   if (status !== null) assert.equal(r.status, status, describeSpawn(r, `${script} exited ${r.status}, expected ${status}\n\n`));
   return { ...r, ...roots, read: (rel) => readFileSync(join(data, rel), 'utf-8') };
 };
