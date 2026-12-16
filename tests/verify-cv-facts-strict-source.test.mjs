@@ -76,6 +76,29 @@ test('CLI: --strict-source refuses HTML that does not name the policy, so a late
   assert.match(strict.out, /"strict_source": true/);
 });
 
+test('--strict-source honours hidden and ask-first entries in article-digest.md, and never reads it as evidence (#6792)', () => {
+  const root = mkdtempSync(join(dir, 'digest-'));
+  const cv = join(root, 'cv.md');
+  writeFileSync(cv, '# CV\n\n## Experience\n\n### Acme\n\n- Built Project Falcon for billing.\n');
+  const digest = (marker) => writeFileSync(join(root, 'article-digest.md'), `# Digest\n\n## Project Falcon\n${marker}\n\n- Built Project Falcon for billing and cut latency by 30%.\n`);
+  const go = (text, allowAsk) => verifyFacts(text, { sourcePaths: [cv], configPath: cfg({}), strictSource: true, allowAsk });
+  const text = '<ul><li>Built Project Falcon for billing.</li></ul>';
+  digest('<!-- visibility: hidden -->');
+  assert.deepEqual(go(text).unsupportedFacts.map((c) => c.kind), ['hidden']);
+  assert.throws(() => go(text, ['project-falcon']), /names a hidden entry/);
+  digest('<!-- visibility: ask -->');
+  assert.deepEqual(go(text).unsupportedFacts.map((c) => c.kind), ['ask-first']);
+  assert.notEqual(go(text, ['project-falcon']).verdict, 'block');
+  // Approved or unmarked, a figure only the digest holds is still unsupported.
+  const inflated = '<ul><li>Built Project Falcon for billing and cut latency by 30%.</li></ul>';
+  assert.ok(go(inflated, ['project-falcon']).invented.length > 0);
+  digest('');
+  assert.ok(go(inflated).invented.length > 0);
+  assert.notEqual(go(text).verdict, 'block');
+  rmSync(join(root, 'article-digest.md'));
+  assert.notEqual(go(text).verdict, 'block');
+});
+
 test('CLI: forbidden phrase blocks under --strict-source', () => {
   const config = cfg({ forbidden_phrases: ['rockstar'] });
   assert.equal(cli(doc('Led a team of 4 engineers, a rockstar.'), config, '--strict-source').status, 1);
