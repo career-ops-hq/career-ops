@@ -56,7 +56,7 @@
  *   CAREER_OPS_OWNERLESS_GRACE_MS          ownerless-lock floor (lib/dir-lock.mjs; shared, not per-script)
  */
 
-import { readFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, realpathSync, statSync } from 'fs';
 import { join, dirname, basename, resolve, isAbsolute, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'crypto';
@@ -304,6 +304,28 @@ function acquireFollowupsLock(lockDir, followupsPath, options = {}) {
   });
 }
 
+/**
+ * The mode an existing follow-ups file carries, or undefined when it does not
+ * exist yet.
+ *
+ * writeFileAtomic applies a mode only when one is passed, and creates the
+ * temp file with the umask default otherwise. Without this, replacing a
+ * user's 0600 follow-ups.md with a fresh write would relax it to 0644 under
+ * umask 022 and expose the follow-up history to other local users. A file
+ * that does not exist yet keeps the umask default, which is right for a new
+ * user file.
+ *
+ * @param {string} filePath
+ * @returns {number|undefined}
+ */
+function existingMode(filePath) {
+  try {
+    return statSync(filePath).mode & 0o7777;
+  } catch {
+    return undefined;
+  }
+}
+
 function eolOf(content) {
   return /\r\n/.test(content ?? '') ? '\r\n' : '\n';
 }
@@ -454,7 +476,7 @@ export async function replaceNextPin(appNum, options = {}) {
       return { changed: false, date: options.date, setDate: current.setDate };
     }
     mkdirSync(dirname(followupsPath), { recursive: true });
-    writeFileAtomic(followupsPath, appendPinLine(existing, appNum, pinText(appNum, options.date, setDate, why)));
+    writeFileAtomic(followupsPath, appendPinLine(existing, appNum, pinText(appNum, options.date, setDate, why)), { mode: existingMode(followupsPath) });
     return { changed: true, date: options.date, setDate };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -520,7 +542,7 @@ export async function recordFollowupRedirects(moves, options = {}) {
       added.push(`- moved #${from} → #${to} (${setDate})`);
     }
     if (added.length === 0) return { moved: 0 };
-    writeFileAtomic(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`);
+    writeFileAtomic(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`, { mode: existingMode(followupsPath) });
     return { moved: added.length };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -535,7 +557,7 @@ export async function clearNextPin(appNum, options = {}) {
     const existing = readFileSync(followupsPath, 'utf8');
     const next = withoutPins(existing, appNum);
     if (next === existing) return { cleared: false };
-    writeFileAtomic(followupsPath, next);
+    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
     return { cleared: true };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -601,7 +623,7 @@ export async function seedFollowup(appNum, options = {}) {
     }
 
     mkdirSync(dirname(followupsPath), { recursive: true });
-    writeFileAtomic(followupsPath, appendPins(existingContent, [pin]));
+    writeFileAtomic(followupsPath, appendPins(existingContent, [pin]), { mode: existingMode(followupsPath) });
     return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate };
   } finally {
     releaseOrWarn(lock);
@@ -693,7 +715,7 @@ export async function seedBackfill(options = {}) {
 
     if (newPins.length > 0) {
       mkdirSync(dirname(followupsPath), { recursive: true });
-      writeFileAtomic(followupsPath, appendPins(existingContent, newPins));
+      writeFileAtomic(followupsPath, appendPins(existingContent, newPins), { mode: existingMode(followupsPath) });
     }
 
     return { seeded, skipped };

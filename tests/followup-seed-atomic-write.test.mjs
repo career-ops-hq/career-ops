@@ -36,6 +36,15 @@ test('followup-seed imports the canonical writeFileAtomic from tracker-utils', (
   );
 });
 
+test('every follow-up write passes the existing file mode through', () => {
+  // A replacement created with the umask default would relax a user's 0600
+  // follow-ups.md to 0644 under umask 022. Each writeFileAtomic call site must
+  // read the existing mode and hand it to the helper.
+  const calls = source.split('\n').filter((l) => l.includes('writeFileAtomic(followupsPath,'));
+  assert.equal(calls.length, 5, JSON.stringify(calls, null, 2));
+  for (const line of calls) assert.match(line, /\{\s*mode:\s*existingMode\(followupsPath\)\s*\}/, line);
+});
+
 test('the canonical writer fsyncs before renaming', () => {
   // Behavioural anchor for the contract the mirror dropped: the import above
   // only means something while tracker-utils keeps flush-before-rename.
