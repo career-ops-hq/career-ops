@@ -3,9 +3,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transformPayload } from '../ats-payload.mjs';
+import { parseBlocks, renderBlocks } from '../web/src/lib/cv-studio/html-blocks.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PDF_MODE = readFileSync(join(ROOT, 'modes', 'pdf.md'), 'utf-8').replace(/\r\n/g, '\n');
@@ -84,4 +88,52 @@ test('the ATS gate gets the advisory metric-context review, and a confirmed find
 
 test('a payload fix re-runs the ATS fold, so a removed claim cannot come back from the old fold (#6792)', () => {
   assert.match(STEP_21A, /fix the Step 17 payload \(not either HTML file\), re-run the fold above/);
+});
+
+const POLICY = '<meta name="career-ops-fact-policy" content="strict-source">';
+function build(extra, template) {
+  const dir = mkdtempSync(join(tmpdir(), 'co-policy-'));
+  writeFileSync(join(dir, 'p.json'), JSON.stringify({ candidate: { name: 'Jane Doe' }, summary: 'Engineer.', experience: [{ company: 'Acme', role: 'Engineer', dates: '2020 - 2024', bullets: ['Led 4 engineers.', 'Cut costs 30%.'] }], ...extra }));
+  const r = spawnSync(process.execPath, [join(ROOT, 'build-cv-html.mjs'), join(dir, 'p.json'), join(dir, 'o.html'), ...(template ? [template] : [])], { encoding: 'utf-8' });
+  return { status: r.status, out: `${r.stdout}${r.stderr}`, html: r.status === 0 ? readFileSync(join(dir, 'o.html'), 'utf-8') : '' };
+}
+
+test('a payload with strict_source builds HTML that names its fact policy, and no other does (#6792)', () => {
+  const strict = build({ strict_source: true });
+  assert.equal(strict.status, 0, strict.out);
+  assert.equal(strict.html.split(POLICY).length, 2);
+  assert.doesNotMatch(strict.out, /strict_source/, 'a known root key raises no warning');
+  assert.equal(strict.html.replace(`\n${POLICY}`, ''), build({}).html);
+});
+
+test('a template with no <head> cannot drop the policy in silence (#6792)', () => {
+  const template = join(mkdtempSync(join(tmpdir(), 'co-policy-')), 't.html');
+  writeFileSync(template, '<html><body>{{NAME}}</body></html>');
+  assert.equal(build({}, template).status, 0);
+  const strict = build({ strict_source: true }, template);
+  assert.notEqual(strict.status, 0);
+  assert.match(strict.out, /<head>/);
+});
+
+test('a CV Studio edit keeps the fact policy of the CV it edits (#6792)', () => {
+  const tree = parseBlocks(build({ strict_source: true }).html);
+  const bullet = tree.sections.flatMap((s) => s.items).flatMap((i) => i.bullets)[0];
+  const edited = renderBlocks(tree, { text: { [bullet.id]: 'Led 40 engineers.' }, order: {}, hidden: new Set() });
+  assert.match(edited, /Led 40 engineers\./);
+  assert.ok(edited.includes(POLICY));
+});
+
+test('Step 17 marks the payload of a variant run (#6792)', () => {
+  const step17 = PDF_MODE.split('\n').find((l) => l.startsWith('17. ')) ?? '';
+  assert.match(step17, /variant run[^.]*`"strict_source": true`/);
+});
+
+test('every shipped CV template records the policy, and the ATS fold keeps it (#6792)', () => {
+  for (const dir of ['templates', 'templates/ats']) {
+    for (const f of readdirSync(join(ROOT, dir)).filter((n) => /^cv-template.*\.html$/.test(n))) {
+      const r = build({ strict_source: true }, join(ROOT, dir, f));
+      assert.ok(r.html.replace(/<!--[\s\S]*?-->/g, '').includes(POLICY), `${f}: ${r.out}`);
+    }
+  }
+  assert.equal(transformPayload({ strict_source: true, competencies: ['Kafka'], skills: [] }).payload.strict_source, true);
 });

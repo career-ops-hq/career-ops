@@ -14,7 +14,8 @@ const dir = mkdtempSync(join(tmpdir(), 'vcf-strict-'));
 const source = join(dir, 'cv.md');
 writeFileSync(source, '# CV\n\n- Led a team of 4 engineers.\n');
 const cfg = (obj) => { const p = join(dir, `c${Math.random()}.json`); writeFileSync(p, JSON.stringify(obj)); return p; };
-const doc = (text) => { const p = join(dir, `t${Math.random()}.html`); writeFileSync(p, `<html><body><p>${text}</p></body></html>`); return p; };
+const META = '<meta name="career-ops-fact-policy" content="strict-source">';
+const doc = (text, meta = META) => { const p = join(dir, `t${Math.random()}.html`); writeFileSync(p, `<html><head>${meta}</head><body><p>${text}</p></body></html>`); return p; };
 const cli = (target, config, ...extra) => {
   const r = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), target, '--source', source, '--config', config, ...extra], { encoding: 'utf-8', timeout: 30000 });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
@@ -65,6 +66,14 @@ test('CLI: an allowances-only config with --strict-source is not reported as mis
   assert.equal(r.status, 0, r.out);
   assert.doesNotMatch(r.out, /did not run|config not found/);
   assert.equal(run('Led a team of 4 engineers.', config, true).configMissing, false);
+});
+
+test('CLI: --strict-source refuses HTML that does not name the policy, so a later render cannot loosen it (#6792)', () => {
+  const target = doc('Led a team of 4 engineers.', '');
+  assert.equal(cli(target, cfg({})).status, 0);
+  const strict = cli(target, cfg({}), '--strict-source');
+  assert.equal(strict.status, 1);
+  assert.match(strict.out, /"strict_source": true/);
 });
 
 test('CLI: forbidden phrase blocks under --strict-source', () => {

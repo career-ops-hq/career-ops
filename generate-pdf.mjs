@@ -1866,7 +1866,7 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   // fixtures also ship no cv.md, so the gate is never entered there. If the
   // module is genuinely missing in a real workspace this throws and the render
   // fails, which is the correct direction to fail for a fact gate.
-  const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
+  const { assertFacts, printFactWarnings, namesStrictSource } = await import('./verify-cv-facts.mjs');
   const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
   const inputs = factGateInputs();
   // The voice check allows wording the CV, voice-dna.md, and the cv-facts
@@ -1878,7 +1878,9 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   if (voiceError) throw new Error(voiceError);
   const dashWarning = voiceDashWarning(found, label);
   if (dashWarning) console.warn(`⚠️  ${dashWarning}`);
-  const factCheck = assertFacts(html, { label, ...inputs, allowAsk });
+  // A variant run's HTML says cv.md is its only source: the check `verify-cv-facts --source cv.md --strict-source` runs (#6792).
+  const policy = namesStrictSource(rawHtml) ? { sourcePaths: [cvPath], strictSource: true } : {};
+  const factCheck = assertFacts(html, { label, ...inputs, ...policy, allowAsk });
   // Ahead of the verdict, because it qualifies it: with no config the phrase
   // lists are empty, so a "passed" below covers metrics and facts only.
   if (factCheck.configMissing) {
@@ -1886,7 +1888,7 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   }
   if (factCheck.verdict === 'warn') {
     console.warn(`⚠️  CV fact check warning: ${label}`);
-    printFactWarnings(factCheck, console.warn);
+    printFactWarnings(factCheck, console.warn, policy);
     // Same output either way; only the exit differs. Thrown AFTER the warnings
     // print, so a CI log carries the reason the render stopped.
     if (strictFactCheck) {
