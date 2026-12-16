@@ -75,8 +75,33 @@ test('Block D preserves a pay period stated before a localized range', () => {
 });
 
 test('Block D does not inherit a period from an earlier clause', () => {
-  const report = '## D) Compensation\nThe posting includes monthly reviews; salary $90,000-$120,000 per year.\n## E) Other\n';
-  const { status, fields } = compFromReport(report);
-  assert.equal(status, 'parsed');
-  assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [90000, 120000, 'year']);
+  for (const ending of ['salary $90,000-$120,000 per year.', 'salary $90,000-$120,000.']) {
+    const report = `## D) Compensation\nThe posting includes monthly reviews; ${ending}\n## E) Other\n`;
+    const { status, fields } = compFromReport(report);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [90000, 120000, 'year']);
+  }
+});
+
+test('Block D preserves the salary period across an abbreviation', () => {
+  for (const salary of [
+    'The posting lists a monthly salary incl. allowances of EUR 3.500 bis 4.500.',
+    'The posting lists a monthly salary incl. EUR 3.500 bis 4.500.',
+  ]) {
+    const { status, fields } = compFromReport(`## D) Compensation\n${salary}\n## E) Other\n`);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [42000, 54000, 'year']);
+  }
+});
+
+test('Block D distinguishes the salary period from payroll frequency', () => {
+  for (const salary of [
+    'The posting lists an annual salary of EUR 45.000 bis 60.000, paid monthly.',
+    'The posting lists an annual salary of EUR 45.000 bis 60.000 paid monthly.',
+    'The posting lists an annual salary of EUR 45.000 bis 60.000 per year, paid monthly.',
+  ]) {
+    const { status, fields } = compFromReport(`## D) Compensation\n${salary}\n## E) Other\n`);
+    assert.equal(status, 'parsed');
+    assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_period], [45000, 60000, 'year']);
+  }
 });
