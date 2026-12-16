@@ -35,7 +35,7 @@ import {
 } from './tracker-utils.mjs';
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
-  extractTrackerReportLinks, markedNotesReportLinks, parseScore, normalizeTextKey,
+  extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
 } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
@@ -771,7 +771,7 @@ for (const [company, companyEntries] of groups) {
     // not substrings: a removed note "contact: ana" is not already present just
     // because the keeper says "contact: anastasia".
     const hasNoteSegment = (notes, segment) =>
-      String(notes).split('; ').some((part) => part.trim() === segment);
+      splitNoteSegments(notes).some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
     const reports = COLMAP.report == null ? markedNotesReportLinks(mergedNotes) : [];
@@ -791,8 +791,7 @@ for (const [company, companyEntries] of groups) {
         // The removed row's notes may hold several `; `-separated entries, so
         // compare each one: when both rows say "a; b", neither entry is missing
         // and nothing is appended.
-        let additions = dupNotes
-          .split('; ')
+        let additions = splitNoteSegments(dupNotes)
           .map((part) => part.trim())
           .filter(Boolean)
           .filter((segment) => !hasNoteSegment(mergedNotes, segment));

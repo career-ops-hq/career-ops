@@ -61,6 +61,27 @@ test('an unmatched bracket in prose cannot hide a later report from dedup', t =>
   assert.equal(notes, `Report: ${first}.; [draft; also evaluated in ${second}`);
 });
 
+test('Report: inside a link title does not truncate the removed report or hide a later field', t => {
+  const titled = '[2](../reports/002-acme.md "see Report: [draft]")';
+  const third = '[3](../reports/003-acme.md)';
+  const notes = dedup(t, `Report: ${first}.`, `Report: ${titled}. Report: ${third}.`);
+  assert.equal(notes, `Report: ${first}.; also evaluated in ${titled}; also evaluated in ${third}`);
+});
+
+test('a marker inside a link label stays part of the original Markdown', t => {
+  const labelled = String.raw`[see Report: [draft\]](../reports/002-acme.md)`;
+  // The reader can still see the inner marker in the history link, so the
+  // retained report must follow it just as it follows unrelated report prose.
+  assert.equal(dedup(t, `Report: ${first}.`, `Report: ${labelled}.`),
+    `also evaluated in ${labelled}; Report: ${first}.`);
+});
+
+test('a note separator inside a title does not break the link on repeated imports', t => {
+  const titled = '[2](../reports/002-acme.md "review; see Report: [draft]")';
+  const notes = dedup(t, `Report: ${first}.`, `Report: ${titled}.; Remote`, `Report: ${titled}.`);
+  assert.equal(notes, `Report: ${first}.; also evaluated in ${titled}; Remote`);
+});
+
 test('a later run can add new prose without duplicating an existing history link', t => {
   const prior = `Report: ${first}.; also evaluated in ${second}`;
   assert.equal(dedup(t, prior, `Reposted Report: ${second}.`), `${prior}; Reposted`);

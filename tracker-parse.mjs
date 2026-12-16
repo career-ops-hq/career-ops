@@ -585,16 +585,41 @@ function scanMarkdownLinks(value) {
   return links;
 }
 
+// A semicolon in a Markdown link title belongs to the link, not the list.
+export function splitNoteSegments(notes) {
+  if (!notes.includes('; ') || !notes.includes('](')) return notes.split('; ');
+  const parts = [];
+  const links = scanMarkdownLinks(notes);
+  let start = 0, i = 0;
+  for (const { index } of notes.matchAll(/; /g)) {
+    while (i < links.length && links[i].end <= index) i++;
+    if (links[i]?.start < index) continue;
+    parts.push(notes.slice(start, index));
+    start = index + 2;
+  }
+  parts.push(notes.slice(start));
+  return parts;
+}
+
 // Spans of merge-tracker's "Report: <link>." fields inside free-form Notes.
 // Keep the original Markdown, including escaped or balanced parentheses.
 export function markedNotesReportLinks(notes) {
   const fields = [];
   const markers = [...notes.matchAll(/(?:^|\s)(Report:\s*)(?=\[)/gi)];
-  for (const [i, marker] of markers.entries()) {
+  if (!markers.length) return fields;
+  const links = scanMarkdownLinks(notes);
+  let i = 0;
+  for (const marker of markers) {
     const from = marker.index + marker[0].length;
-    const link = scanMarkdownLinks(notes.slice(from, markers[i + 1]?.index))[0];
-    if (link?.start !== 0) continue;
-    const end = from + link.end;
+    while (i < links.length && links[i].end <= from) i++;
+    const link = links[i];
+    if (!link) break;
+    // An unmatched '[' in earlier prose can make the scanned label start
+    // before the marker. Never take a marker from the destination or title.
+    if (from < link.start || from > link.start + link.label.length) continue;
+    // Consume the complete link once, including any "Report: [" in its label.
+    i++;
+    const end = link.end;
     // Only the last field in the cell can omit the writer's period.
     if (end !== notes.length && !/^\.(?=;?(?:\s|$))/.test(notes.slice(end))) continue;
     fields.push({
