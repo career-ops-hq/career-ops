@@ -24,26 +24,20 @@ const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS
 
 // Providers that still end pagination on a count (tracked follow-up: migrate
 // each to providers/_paginate.mjs, with a fake board bigger than its old cap).
-const NOT_YET_MIGRATED = new Set([
-  '4dayweek.mjs', 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs', 'adp-workforcenow.mjs',
-  'aldi-nord.mjs', 'alibaba.mjs', 'arbeitnow.mjs',
-  'bite.mjs', 'bizneo.mjs', 'builtin.mjs', 'bulldogjob.mjs', 'candidateportal.mjs',
+const NOT_YET_MIGRATED = new Set([ 'a16z-speedrun-talent.mjs', 'adp-myjobs.mjs', 'adp-workforcenow.mjs', 'alibaba.mjs', 'arbeitnow.mjs', 'bizneo.mjs', 'builtin.mjs', 'bulldogjob.mjs', 'candidateportal.mjs',
   'careerplug.mjs', 'careerviet.mjs', 'computrabajo.mjs', 'concludis.mjs',
   'consider.mjs', 'csod.mjs', 'dassault.mjs', 'deutschebahn.mjs', 'dover.mjs', 'empfehlungsbund.mjs', 'epam.mjs', 'feishu-jobs.mjs',
-  'flowxtra.mjs', 'getonbrd.mjs', 'getro.mjs', 'glints.mjs',
-  'gupy.mjs', 'higherme.mjs', 'himalayas.mjs',
-  'hirehive.mjs', 'instahyre.mjs',
+  'flowxtra.mjs', 'getonbrd.mjs', 'getro.mjs',
+  'gupy.mjs', 'higherme.mjs', 'himalayas.mjs', 'instahyre.mjs',
   'internshala.mjs', 'itviec.mjs', 'jobbankca.mjs', 'jobicy.mjs',
   'jobindex.mjs', 'jobscz.mjs', 'jobstreet.mjs', 'join.mjs', 'justjoin.mjs', 'kalibrr.mjs',
   'kariyer.mjs', 'magneto.mjs', 'manatal.mjs',
-  'meituan.mjs', 'mokahr.mjs', 'mycareersfuture.mjs', 'neogov.mjs', 'netempregos.mjs',
+  'meituan.mjs', 'mokahr.mjs', 'mycareersfuture.mjs', 'netempregos.mjs',
   'nofluffjobs.mjs', 'occ.mjs', 'odoo.mjs', 'onlyfy.mjs', 'pageup.mjs',
   'peoplesoft.mjs', 'polymer.mjs', 'pracecz.mjs',
-  'prospective.mjs', 'recman.mjs', 'rexx.mjs', 'rheinmetall.mjs',
-  'ripplehire.mjs', 'schoolspring.mjs', 'senjob.mjs', 'softgarden.mjs', 'solidjobs.mjs', 'successfactors-classic.mjs', 'talents-connect.mjs', 'taleobe.mjs', 'teamtailor.mjs',
-  'techinasia.mjs', 'telegram-channel.mjs', 'tencent.mjs', 'tes.mjs', 'thehub.mjs', 'tiktok.mjs',
-  'tkms.mjs', 'traffit.mjs', 'trakstar.mjs', 'umantis.mjs', 'vdab.mjs',
-  'velorahr.mjs', 'wellfound.mjs', 'workday.mjs', 'workstream.mjs', 'wp-job-manager.mjs',
+  'prospective.mjs', 'recman.mjs', 'rheinmetall.mjs', 'schoolspring.mjs', 'senjob.mjs', 'softgarden.mjs', 'solidjobs.mjs', 'successfactors-classic.mjs', 'talents-connect.mjs', 'teamtailor.mjs',
+  'techinasia.mjs', 'tencent.mjs', 'thehub.mjs', 'tiktok.mjs',
+  'tkms.mjs', 'traffit.mjs', 'trakstar.mjs', 'umantis.mjs', 'vdab.mjs', 'wellfound.mjs', 'workday.mjs', 'workstream.mjs', 'wp-job-manager.mjs',
   'yobber.mjs', 'yourator.mjs',
 ]);
 

@@ -5,8 +5,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import provider, {
-  SITES, buildQueryBody, formatLocation, parseQueryResponse, resolveConfig, resolveMaxPages, resolveSiteHost,
+  SITES, buildQueryBody, formatLocation, parseQueryResponse, resolveConfig, resolveSiteHost,
 } from '../../providers/aldi-nord.mjs';
+import * as aldiNordModule from '../../providers/aldi-nord.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 const DE = 'https://www.aldi-nord.de/karriere/jobs.html';
 
@@ -144,12 +146,8 @@ test('resolveConfig: host locales by default, validated overrides, ids as string
   assert.deepEqual(resolveConfig({ aldi_nord: null }, 'www.aldi-nord.de'), { locales: ['de-DE'], categories: [] });
 });
 
-test('resolveMaxPages: default, override, ceiling', () => {
-  assert.equal(resolveMaxPages({}), 500);
-  assert.equal(resolveMaxPages({ max_pages: 3 }), 3);
-  assert.equal(resolveMaxPages({ max_pages: 99999 }), 1000);
-  assert.equal(resolveMaxPages({ max_pages: 0 }), 500);
-  assert.equal(resolveMaxPages({ max_pages: '7' }), 500);
+test('no page-cap resolver: the walk ends only on proof (providers/_paginate.mjs)', () => {
+  assert.equal('resolveMaxPages' in aldiNordModule, false);
 });
 
 test('buildQueryBody is the shape the site sends', () => {
@@ -249,60 +247,66 @@ test('ctx.maxPages: 1 makes exactly one list request and does not warn', async (
   assert.deepEqual(lines, []);
 });
 
-test('DEFAULT_MAX_PAGES stops the walk even when the source reports more, and warns', async () => {
-  const { ctx, calls } = makeCtx(source(6000));
+// Pagination ends only on proof (providers/_paginate.mjs). The old walk
+// stopped at page 500 by default (1,000 at most = 10,000 postings) and called
+// the rest a 'cap'.
+test('a 30,005-posting list (3x the old 1,000-page clamp) is read whole: page 1, then the covering page', async () => {
+  const { ctx, calls } = makeCtx(source(30_005));
   const { result, lines } = await captureErrors(() => provider.fetch(entry(), ctx));
-  assert.deepEqual(calls.map((c) => c.body.page), [1, 500]);
-  assert.equal(result.length, 5000);
-  assert.equal(result.aldiNordTruncated, 'cap');
-  assert.equal(lines.length, 1);
-  assert.match(lines[0], /truncated at max_pages=500 \(5000 of 6000 postings\) — narrow aldi_nord.categories or raise max_pages/);
+  assert.deepEqual(calls.map((c) => c.body.page), [1, 3001]);
+  assert.equal(result.length, 30_005);
+  assert.equal(new Set(result.map((j) => j.url)).size, 30_005);
+  assert.equal(boardTruncation(result), null);
+  assert.deepEqual(lines, []);
 });
 
-test('entry max_pages caps the covering page; a short final page wins over the cap', async () => {
+test('an entry max_pages is a reported sample of list requests (entry-limit); a final page inside it wins', async () => {
   const capped = makeCtx(source(35));
-  const c1 = await captureErrors(() => provider.fetch(entry({ max_pages: 2 }), capped.ctx));
-  assert.deepEqual(capped.calls.map((c) => c.body.page), [1, 2]);
-  assert.equal(c1.result.length, 20);
-  assert.match(c1.lines.join('\n'), /truncated at max_pages=2/);
+  const c1 = await captureErrors(() => provider.fetch(entry({ max_pages: 1 }), capped.ctx));
+  assert.deepEqual(capped.calls.map((c) => c.body.page), [1]);
+  assert.equal(c1.result.length, 10);
+  assert.equal(boardTruncation(c1.result)?.reason, 'entry-limit');
+  assert.equal(c1.lines.length, 1);
+  assert.match(c1.lines[0], /ExampleCo partly read \(entry-limit/);
 
   const exact = makeCtx(source(35));
-  const c2 = await captureErrors(() => provider.fetch(entry({ max_pages: 4 }), exact.ctx));
+  const c2 = await captureErrors(() => provider.fetch(entry({ max_pages: 2 }), exact.ctx));
   assert.equal(c2.result.length, 35);
   assert.deepEqual(c2.lines, []);
-  assert.equal(c2.result.aldiNordTruncated, undefined);
+  assert.equal(boardTruncation(c2.result), null);
 });
 
-test('a failed covering page keeps page 1 and warns, without the max_pages warning', async () => {
+test('a failed covering page keeps page 1, warns, and is reported fetch-error', async () => {
   const err = Object.assign(new Error('HTTP 503'), { status: 503 });
   const { ctx, calls } = makeCtx((body) => (body.page === 1 ? source(35)(body) : err));
   const { result, lines } = await captureErrors(() => provider.fetch(entry(), ctx));
   // Page 1, then the covering page and its two retries.
   assert.deepEqual(calls.map((c) => c.body.page), [1, 4, 4, 4]);
   assert.equal(result.length, 10);
-  assert.equal(result.aldiNordTruncated, 'fetch-error');
-  assert.equal(lines.length, 1);
+  assert.equal(boardTruncation(result)?.reason, 'fetch-error');
+  assert.equal(lines.length, 2);
   assert.match(lines[0], /kept the first 10 of 35 postings: HTTP 503/);
-  assert.doesNotMatch(lines[0], /max_pages/);
+  assert.match(lines[1], /partly read \(fetch-error/);
+  assert.doesNotMatch(lines.join('\n'), /max_pages/);
 });
 
-test('a fetch error in one locale takes precedence over a cap in the other, in either order', async () => {
+test('a fetch error in one locale takes precedence over an entry limit in the other, in either order', async () => {
   const err = Object.assign(new Error('HTTP 503'), { status: 503 });
   for (const locales of [['nl-BE', 'fr-BE'], ['fr-BE', 'nl-BE']]) {
     const { ctx } = makeCtx((body) => {
       if (body.locale === 'nl-BE') return body.page === 1 ? source(35, { locale: 'nl-BE' })(body) : err;
-      return source(35, { locale: 'fr-BE' })(body);
+      return { ...source(2000, { locale: 'fr-BE' })(body), total: 10 }; // understated: two requests still leave more
     });
     const { result, lines } = await captureErrors(() => provider.fetch({ name: 'ExampleCo BE', careers_url: 'https://www.aldi.be/', max_pages: 2, aldi_nord: { locales } }, ctx));
-    assert.equal(result.aldiNordTruncated, 'fetch-error', locales.join());
+    assert.equal(boardTruncation(result)?.reason, 'fetch-error', locales.join());
     assert.equal(lines.length, 2, locales.join());
   }
 });
 
-test('two capped locales keep the cap reason', async () => {
+test('two limited locales keep the entry-limit reason', async () => {
   const { ctx } = makeCtx((body) => source(35, { locale: body.locale })(body));
-  const { result } = await captureErrors(() => provider.fetch({ name: 'ExampleCo BE', careers_url: 'https://www.aldi.be/', max_pages: 2 }, ctx));
-  assert.equal(result.aldiNordTruncated, 'cap');
+  const { result } = await captureErrors(() => provider.fetch({ name: 'ExampleCo BE', careers_url: 'https://www.aldi.be/', max_pages: 1 }, ctx));
+  assert.equal(boardTruncation(result)?.reason, 'entry-limit');
 });
 
 test('a covering page over the body cap points at max_response_mb', async () => {
@@ -330,69 +334,75 @@ const growing = (locale = 'de-DE') => (body) => {
   return body.page === 1 ? { ...page, total: 35 } : page;
 };
 
-test('a list that grows between the two requests keeps the covering page, makes no third request, and warns', async () => {
+test('a list that grows between the two requests is followed to its end, unmarked', async () => {
   const { ctx, calls } = makeCtx(growing());
   const { result, lines } = await captureErrors(() => provider.fetch(entry(), ctx));
-  assert.deepEqual(calls.map((c) => c.body.page), [1, 4]);
-  assert.equal(result.length, 40);
-  assert.equal(result.aldiNordTruncated, 'source-reports-more');
-  assert.equal(lines.length, 1);
-  assert.match(lines[0], /incomplete: page 4 returned 40 postings \(total 45\) and the source reports more/);
-  assert.doesNotMatch(lines[0], /max_pages/);
+  assert.deepEqual(calls.map((c) => c.body.page), [1, 4, 8]);
+  assert.equal(result.length, 45);
+  assert.equal(boardTruncation(result), null);
+  assert.deepEqual(lines, []);
 });
 
-test('a total that stays too low is marked incomplete on the covering page', async () => {
-  const { ctx } = makeCtx((body) => ({ ...source(45)(body), total: 35 }));
+test('a total that stays too low does not end the walk: the source\'s hasNextPage does', async () => {
+  const { ctx, calls } = makeCtx((body) => ({ ...source(45)(body), total: 35 }));
   const { result, lines } = await captureErrors(() => provider.fetch(entry(), ctx));
-  assert.equal(result.length, 40);
-  assert.equal(result.aldiNordTruncated, 'source-reports-more');
-  assert.match(lines[0], /page 4 returned 40 postings \(total 35\) and the source reports more/);
+  assert.deepEqual(calls.map((c) => c.body.page), [1, 4, 8]);
+  assert.equal(result.length, 45);
+  assert.equal(boardTruncation(result), null);
+  assert.deepEqual(lines, []);
 });
 
-test('a covering page that reaches max_pages stays a cap stop when the source reports more', async () => {
-  const { ctx } = makeCtx(growing());
-  const { result, lines } = await captureErrors(() => provider.fetch(entry({ max_pages: 4 }), ctx));
-  assert.equal(result.aldiNordTruncated, 'cap');
+/** Reports more rows forever but never adds any past the 35th. */
+const stuck = (locale = 'de-DE') => (body) => ({ ...source(35, { locale })(body), hasNextPage: true });
+
+test('a source that reports more but adds nothing is marked incomplete (source-reports-more)', async () => {
+  const { ctx, calls } = makeCtx(stuck());
+  const { result, lines } = await captureErrors(() => provider.fetch(entry(), ctx));
+  assert.deepEqual(calls.map((c) => c.body.page), [1, 4, 8]);
+  assert.equal(result.length, 35);
+  assert.equal(boardTruncation(result)?.reason, 'source-reports-more');
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /truncated at max_pages=4/);
+  assert.match(lines[0], /incomplete: page 8 returned 35 postings \(total 35\) and the source reports more/);
 });
 
 test('a probe does not warn about a covering page that reports more', async () => {
   const { ctx } = makeCtx(growing(), { maxPages: 4 });
   const { result, lines } = await captureErrors(() => provider.fetch(entry({ max_pages: 10 }), ctx));
-  assert.equal(result.aldiNordTruncated, undefined);
+  assert.equal(boardTruncation(result), null);
   assert.deepEqual(lines, []);
 });
 
-test('across locales the marker keeps fetch-error over source-reports-more over cap, in either order', async () => {
+test('across locales the marker keeps fetch-error over source-reports-more over entry-limit, in either order', async () => {
   const err = Object.assign(new Error('HTTP 503'), { status: 503 });
   const broken = (body) => (body.page === 1 ? source(35, { locale: body.locale })(body) : err);
-  const capped = (body) => source(200, { locale: body.locale })(body);
-  for (const [other, expected] of [[broken, 'fetch-error'], [capped, 'source-reports-more']]) {
+  // Understates its total, so three requests (1, 2, 4) still leave more.
+  const limited = (body) => ({ ...source(2000, { locale: body.locale })(body), total: 10 });
+  for (const [other, expected] of [[broken, 'fetch-error'], [limited, 'source-reports-more']]) {
     for (const locales of [['nl-BE', 'fr-BE'], ['fr-BE', 'nl-BE']]) {
-      const { ctx } = makeCtx((body) => (body.locale === 'nl-BE' ? growing('nl-BE')(body) : other(body)));
-      const { result } = await captureErrors(() => provider.fetch({ name: 'ExampleCo BE', careers_url: 'https://www.aldi.be/', max_pages: 10, aldi_nord: { locales } }, ctx));
-      assert.equal(result.aldiNordTruncated, expected, locales.join());
+      const { ctx } = makeCtx((body) => (body.locale === 'nl-BE' ? stuck('nl-BE')(body) : other(body)));
+      const { result } = await captureErrors(() => provider.fetch({ name: 'ExampleCo BE', careers_url: 'https://www.aldi.be/', max_pages: 3, aldi_nord: { locales } }, ctx));
+      assert.equal(boardTruncation(result)?.reason, expected, locales.join());
     }
   }
 });
 
-test('with no total the walk asks for the page budget, and the cap still warns', async () => {
+test('with no total the walk doubles the page until the source says it is done', async () => {
   const noTotal = (size) => (body) => {
     const { total: _total, ...rest } = source(size)(body);
     return rest;
   };
-  const whole = makeCtx(noTotal(35));
-  const c1 = await captureErrors(() => provider.fetch(entry({ max_pages: 5 }), whole.ctx));
-  assert.deepEqual(whole.calls.map((c) => c.body.page), [1, 5]);
+  const small = makeCtx(noTotal(35));
+  const c1 = await captureErrors(() => provider.fetch(entry(), small.ctx));
+  assert.deepEqual(small.calls.map((c) => c.body.page), [1, 2, 4]);
   assert.equal(c1.result.length, 35);
   assert.deepEqual(c1.lines, []);
 
-  const capped = makeCtx(noTotal(100));
-  const c2 = await captureErrors(() => provider.fetch(entry({ max_pages: 5 }), capped.ctx));
-  assert.equal(c2.result.length, 50);
-  assert.equal(c2.result.aldiNordTruncated, 'cap');
-  assert.match(c2.lines.join('\n'), /truncated at max_pages=5 \(50 of \? postings\)/);
+  const big = makeCtx(noTotal(30_005));
+  const c2 = await captureErrors(() => provider.fetch(entry(), big.ctx));
+  assert.equal(c2.result.length, 30_005);
+  assert.equal(big.calls.length, 13); // pages 1, 2, 4, ... 4096
+  assert.equal(boardTruncation(c2.result), null);
+  assert.deepEqual(c2.lines, []);
 });
 
 test('while probing, a fetch rejection propagates unchanged', async () => {
@@ -406,7 +416,7 @@ test('while probing, a fetch rejection propagates unchanged', async () => {
   await assert.rejects(provider.fetch(entry(), p2.ctx), (e) => e === second);
   // The shared retry wrapper re-attempts a status-less error, then rethrows
   // the same instance.
-  assert.deepEqual(p2.calls.map((c) => c.body.page), [1, 2, 2, 2]);
+  assert.deepEqual(p2.calls.map((c) => c.body.page), [1, 4, 4, 4]);
 });
 
 test('a non-cumulative covering page keeps page 1 and says why', async () => {
@@ -417,7 +427,7 @@ test('a non-cumulative covering page keeps page 1 and says why', async () => {
   }));
   const { result, lines } = await captureErrors(() => provider.fetch(entry(), ctx));
   assert.equal(result.length, 10);
-  assert.equal(result.aldiNordTruncated, 'not-cumulative');
+  assert.equal(boardTruncation(result)?.reason, 'not-cumulative');
   assert.match(lines.join('\n'), /page 4 returned no more rows than page 1 — the API no longer treats page as cumulative/);
 });
 

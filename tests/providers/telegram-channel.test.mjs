@@ -513,23 +513,28 @@ try {
   } finally { console.error = origError; }
   if (probeAtCap.length === 1 && probeAtCapErrs.length === 0) pass('a probe on a max_pages: 1 entry gives no truncation warning');
   else fail(`probe at max_pages: 1 made ${probeAtCap.length} requests, warnings=${JSON.stringify(probeAtCapErrs)}`);
+  // Pagination ends only on proof (providers/_paginate.mjs). The old walk
+  // stopped at 10 pages (MAX_PAGES_CAP) and only warned; an entry max_pages
+  // is now an explicit sample, reported as a partial read.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   const scanAtCapErrs = [];
   console.error = (...a) => { scanAtCapErrs.push(a.join(' ')); };
+  let scanAtCap;
   try {
-    await tg.fetch({ channel: 'devjobs', max_pages: 1, since_days: 36500 }, { ...quiet, fetchText: async () => page(P_LABEL, P_AT) });
+    scanAtCap = await tg.fetch({ channel: 'devjobs', max_pages: 1, since_days: 36500 }, { ...quiet, fetchText: async () => page(P_LABEL, P_AT) });
   } finally { console.error = origError; }
-  if (scanAtCapErrs.length === 1 && /raise max_pages/.test(scanAtCapErrs[0])) pass('a real scan of a max_pages: 1 entry still warns that the inventory is a prefix');
-  else fail(`scan at max_pages: 1 warnings=${JSON.stringify(scanAtCapErrs)}`);
+  if (scanAtCapErrs.length === 1 && /partly read \(entry-limit/.test(scanAtCapErrs[0]) && boardTruncation(scanAtCap)?.reason === 'entry-limit') pass('a real scan of a max_pages: 1 entry reports the inventory as a partial read (entry-limit)');
+  else fail(`scan at max_pages: 1 warnings=${JSON.stringify(scanAtCapErrs)}, t=${JSON.stringify(boardTruncation(scanAtCap))}`);
 
-  // Rule 3: the entry's own cap reached before the window is a loud prefix.
+  // Rule 3: the entry's own limit reached before the window is a loud, reported prefix.
   const warned = [];
   console.error = (...a) => { warned.push(a.join(' ')); };
   let truncated;
   try {
     truncated = await tg.fetch({ name: 'TG devjobs', channel: 'devjobs', max_pages: 2, since_days: 36500 }, { ...quiet, fetchText: async (url) => (url.includes('before=12508') ? page(P_PIPE, P_LINE2) : url.includes('before') ? page(P_OLD) : page(P_LABEL, P_AT)) });
   } finally { console.error = origError; }
-  if (truncated.length === 4 && warned.length === 1 && /truncated at max_pages=2/.test(warned[0]) && /TG devjobs/.test(warned[0]) && /raise max_pages/.test(warned[0])) {
-    pass('reaching the entry\'s max_pages before since_days warns that the inventory is a prefix (rule 3), naming the fix');
+  if (truncated.length === 4 && warned.length === 1 && /TG devjobs partly read \(entry-limit/.test(warned[0]) && boardTruncation(truncated)?.reason === 'entry-limit') {
+    pass('reaching the entry\'s max_pages before since_days is a reported partial read (rule 3), naming the fix');
   } else {
     fail(`truncation: jobs=${truncated?.length} warnings=${JSON.stringify(warned)}`);
   }
@@ -537,8 +542,32 @@ try {
   // Default paging walks to the window, not one page.
   const walked = [];
   const deep = await tg.fetch({ name: 'TG', channel: 'devjobs', since_days: 36500 }, { ...quiet, fetchText: async (url) => { walked.push(url); return url.includes('before=12508') ? page(P_OLD) : url.includes('before') ? page() : page(P_LABEL, P_AT); } });
-  if (walked.length === 3 && deep.length === 3) pass('without max_pages the provider keeps paging until the window or an empty page (cap 10)');
+  if (walked.length === 3 && deep.length === 3) pass('without max_pages the provider keeps paging until the window or an empty page');
   else fail(`default paging: requests=${walked.length} jobs=${deep.length}`);
+
+  // A busy channel: 3,000 attributable posts in the window over 150 pages
+  // (15x the old 10-page cap) are read whole, ending on the window.
+  {
+    const now = Date.now();
+    const TOP = 100_000;
+    const N = 3_000;
+    const at = (id) => new Date(now - (TOP - id) * 60_000).toISOString(); // one post a minute
+    const busyPage = (before) => {
+      const hi = (before ?? TOP + 1) - 1;
+      const ids = Array.from({ length: 20 }, (_, i) => hi - i);
+      return page(...ids.map((id) => post(id, id > TOP - N ? at(id) : '1900-01-01T00:00:00+00:00', `Engineer ${id} в Acme : ${A(`https://acme.example/jobs/${id}`)}`)));
+    };
+    const busyCalls = [];
+    const busyErrs = [];
+    console.error = (...a) => { busyErrs.push(a.join(' ')); };
+    let busy;
+    try {
+      busy = await tg.fetch({ name: 'TG busy', channel: 'devjobs', since_days: 36500 }, { ...quiet, fetchText: async (url) => { busyCalls.push(url); const m = url.match(/before=(\d+)/); return busyPage(m ? Number(m[1]) : null); } });
+    } finally { console.error = origError; }
+    if (busy.length === N && new Set(busy.map((j) => j.url)).size === N && busyCalls.length === 151 && !boardTruncation(busy) && busyErrs.length === 0) {
+      pass('a channel with 3,000 posts in the window (150 pages, 15x the old 10-page cap) is read whole, ending on the window');
+    } else fail(`busy channel: ${busy?.length} jobs, ${busyCalls.length} requests, t=${JSON.stringify(boardTruncation(busy))}, warnings=${JSON.stringify(busyErrs)}`);
+  }
 
   // since_days: an old post is dropped and paging stops there; a leading @ is tolerated.
   const ctx2 = { ...quiet, fetchText: async (url) => (url.includes('before') ? page(P_OLD) : page(P_LABEL, P_AT)) };
@@ -626,8 +655,8 @@ try {
   else fail(`empty page → ${JSON.stringify(empty)}`);
 
   // A page-2 failure that retry cannot clear fails loud (no silent partial
-  // board), and the "raise max_pages" warning stays quiet: that message means
-  // the cap truncated a healthy board, not that the board broke.
+  // board), and no partial-read warning fires: that message means a limit
+  // cut a healthy board, not that the board broke.
   {
     const errs = [];
     const origErr = console.error;
@@ -637,7 +666,7 @@ try {
     try {
       await tg.fetch({ name: 'TG', channel: 'devjobs', max_pages: 3, since_days: 36500 }, { ...quiet, fetchText: async (url) => { calls++; if (url.includes('before')) { const e = new Error('503'); e.status = 503; throw e; } return page(P_LABEL, P_AT); } });
     } catch (e) { thrown = e; } finally { console.error = origErr; }
-    if (thrown && thrown.status === 503 && calls > 2 && errs.length === 0) pass('a 5xx on page 2 that retry cannot clear fails loud, and the "raise max_pages" warning does not fire');
+    if (thrown && thrown.status === 503 && calls > 2 && errs.length === 0) pass('a 5xx on page 2 that retry cannot clear fails loud, and no partial-read warning fires');
     else fail(`page-2 5xx: thrown=${thrown && thrown.message} calls=${calls} warnings=${JSON.stringify(errs)}`);
   }
 

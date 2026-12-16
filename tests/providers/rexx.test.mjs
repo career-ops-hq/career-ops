@@ -11,7 +11,7 @@ console.log('\nProvider — rexx (rexx systems job portal)');
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/rexx.mjs')).href);
   const rexx = mod.default;
-  const { resolveListUrl, resolveMaxPages, parseListPage, assertListPage, findFeedUrl, parseFeedDates } = mod;
+  const { resolveListUrl, parseListPage, assertListPage, findFeedUrl, parseFeedDates } = mod;
   const { loadProviders, resolveProvider } = await import(pathToFileURL(join(ROOT, 'providers/_registry.mjs')).href);
   const { buildTitleFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
@@ -101,11 +101,8 @@ try {
     else fail(`rexx.resolveListUrl() accepted junk: ${JSON.stringify(rejected.map((e) => resolveListUrl(e)))}`);
   }
 
-  if (resolveMaxPages({}) === 30 && resolveMaxPages({ max_pages: 5 }) === 5 && resolveMaxPages({ max_pages: 99999 }) === 200 && resolveMaxPages({ max_pages: -1 }) === 30) {
-    pass('rexx.resolveMaxPages(): default 30, entry override, hard cap 200');
-  } else {
-    fail('rexx.resolveMaxPages() wrong');
-  }
+  if (!('resolveMaxPages' in mod)) pass('rexx has no page-cap resolver: the walk ends only on proof (providers/_paginate.mjs)');
+  else fail('rexx still exports resolveMaxPages');
 
   // ── parseListPage ─────────────────────────────────────────────────
   {
@@ -312,7 +309,7 @@ try {
     const { result: jobs, errors } = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, ctx));
     if (ctx.calls.length === 1 && jobs.length === 2) pass('rexx.fetch() under ctx.maxPages: 1 issues exactly one list request and no feed request');
     else fail(`rexx.fetch() probe issued ${ctx.calls.length} requests: ${JSON.stringify(ctx.calls.map((c) => c.url))}`);
-    if (errors.length === 0 && jobs.truncated === undefined) pass('rexx.fetch() probe cap neither warns about max_pages nor marks the board truncated');
+    if (errors.length === 0 && jobs.truncated === undefined) pass('rexx.fetch() probe neither warns nor marks the board truncated');
     else fail(`rexx.fetch() probe warned/marked: ${JSON.stringify(errors)} ${JSON.stringify(jobs.truncated)}`);
 
     class ProbePageBudgetReached extends Error {}
@@ -334,47 +331,67 @@ try {
     else fail(`rexx.fetch() swallowed a later-page probe rejection: ${caught}`);
   }
 
-  // ── page cap ──────────────────────────────────────────────────────
+  // ── pagination ends only on proof (providers/_paginate.mjs) ──────
+  // The old walk stopped at 30 pages by default (200 at most) and called the
+  // rest 'page-cap'.
   {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const N = 6_005; // 601 pages of 10: 3x the old MAX_PAGES_CAP, 20x the old default
+    const big = () => {
+      const calls = [];
+      return {
+        calls,
+        sleep: async () => {},
+        fetchText: async (url) => {
+          calls.push(url);
+          const start = Number(new URL(url).searchParams.get('start') ?? 0);
+          const n = Math.max(0, Math.min(10, N - start));
+          return listPage(Array.from({ length: n }, (_, i) => newCard(start + i + 1, `Role ${start + i + 1}`, 'X')), { allCount: N });
+        },
+      };
+    };
+    const ctx = big();
+    const { result: jobs, errors } = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, ctx));
+    if (jobs.length === N && new Set(jobs.map((j) => j.url)).size === N && ctx.calls.length === 601 && !boardTruncation(jobs) && errors.length === 0) {
+      pass('rexx.fetch() reads a 6,005-posting list (601 pages, 3x the old 200-page clamp) whole, ending on the short last page');
+    } else fail(`rexx.fetch() big list: ${jobs.length} jobs, ${ctx.calls.length} requests, ${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(errors)}`);
+
     const routes = {
       [LIST]: listPage([newCard(1, 'A', 'X'), newCard(2, 'B', 'X')]),
       [`${LIST}?start=2`]: listPage([newCard(3, 'C', 'X'), newCard(4, 'D', 'X')]),
       [`${LIST}?start=4`]: listPage([newCard(5, 'E', 'X'), newCard(6, 'F', 'X')]),
     };
-    const ctx = makeCtx(routes);
-    const { result: jobs, errors } = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST, max_pages: 2 }, ctx));
-    if (jobs.length === 4 && ctx.calls.length === 2) pass('rexx.fetch() stops at the entry\'s max_pages');
-    else fail(`rexx.fetch() cap wrong: ${jobs.length} jobs / ${ctx.calls.length} calls`);
-    if (errors.some((e) => /raise max_pages/.test(e)) && jobs.truncated?.reason === 'page-cap') pass('rexx.fetch() warns "raise max_pages" and marks the board truncated (page-cap) when the cap cut a full page');
-    else fail(`rexx.fetch() cap signal wrong: ${JSON.stringify(errors)} ${JSON.stringify(jobs.truncated)}`);
+    const limitCtx = makeCtx(routes);
+    const limited = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST, max_pages: 2 }, limitCtx));
+    if (limited.result.length === 4 && limitCtx.calls.length === 2 && boardTruncation(limited.result)?.reason === 'entry-limit'
+      && limited.errors.length === 1 && /Acme partly read \(entry-limit/.test(limited.errors[0])) {
+      pass('rexx.fetch() treats an entry max_pages as a reported partial read (entry-limit)');
+    } else fail(`rexx.fetch() entry limit: ${limited.result.length} jobs / ${limitCtx.calls.length} calls, ${JSON.stringify(limited.result.truncated)} ${JSON.stringify(limited.errors)}`);
 
     // max_pages: 1 on the entry: a probe's one page is also the entry's last.
     // It is still a probe, so nothing warns and nothing is marked (#7180).
     const probeCtx = makeCtx(routes, { maxPages: 1 });
     const probed = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST, max_pages: 1 }, probeCtx));
-    if (probeCtx.calls.length === 1 && !probed.errors.some((e) => /raise max_pages/.test(e)) && probed.result.truncated === undefined) pass('rexx.fetch() warns nothing and marks nothing for a probe on a max_pages: 1 entry');
+    if (probeCtx.calls.length === 1 && probed.errors.length === 0 && probed.result.truncated === undefined) pass('rexx.fetch() warns nothing and marks nothing for a probe on a max_pages: 1 entry');
     else fail(`rexx.fetch() probe at max_pages: 1: truncated=${JSON.stringify(probed.result.truncated)}, errors ${JSON.stringify(probed.errors)}`);
-    const scanned = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST, max_pages: 1 }, makeCtx(routes)));
-    if (scanned.errors.some((e) => /raise max_pages/.test(e)) && scanned.result.truncated?.reason === 'page-cap') pass('rexx.fetch() still warns and marks page-cap for a real scan of a max_pages: 1 entry');
-    else fail(`rexx.fetch() scan at max_pages: 1: truncated=${JSON.stringify(scanned.result.truncated)}, errors ${JSON.stringify(scanned.errors)}`);
 
-    // A short final page at the cap boundary is a natural end.
+    // A short final page inside the entry limit is a natural end.
     const shortCtx = makeCtx({ [LIST]: routes[LIST], [`${LIST}?start=2`]: listPage([newCard(3, 'C', 'X')]) });
     const short = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST, max_pages: 2 }, shortCtx));
-    if (short.errors.length === 0 && short.result.truncated === undefined && short.result.length === 3) pass('rexx.fetch() treats a short page at the cap boundary as complete (no warning, no marker)');
-    else fail(`rexx.fetch() short boundary page misread as cap: ${JSON.stringify(short.errors)}`);
+    if (short.errors.length === 0 && short.result.truncated === undefined && short.result.length === 3) pass('rexx.fetch() treats a short page at the entry limit as complete (no warning, no marker)');
+    else fail(`rexx.fetch() short boundary page misread as a limit: ${JSON.stringify(short.errors)}`);
 
-    // A full boundary page stays truncated even when data-all-count says it
-    // was the last one: the count can be wrong, and here a third page exists.
+    // data-all-count is never an end: a full page at the stated count asks once more.
     const totalCtx = makeCtx({
       [LIST]: listPage([newCard(1, 'A', 'X'), newCard(2, 'B', 'X')], { allCount: 4 }),
       [`${LIST}?start=2`]: listPage([newCard(3, 'C', 'X'), newCard(4, 'D', 'X')], { allCount: 4 }),
       [`${LIST}?start=4`]: listPage([newCard(5, 'E', 'X'), newCard(6, 'F', 'X')], { allCount: 4 }),
+      [`${LIST}?start=6`]: listPage([newCard(7, 'G', 'X')], { allCount: 4 }),
     });
-    const tot = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST, max_pages: 2 }, totalCtx));
-    if (tot.result.length === 4 && totalCtx.calls.length === 2 && tot.result.truncated?.reason === 'page-cap' && tot.errors.some((e) => /raise max_pages/.test(e))) {
-      pass('rexx.fetch() keeps a full boundary page truncated (page-cap) even when data-all-count is reached');
-    } else fail(`rexx.fetch() trusted data-all-count as proof of completion: ${JSON.stringify(tot.result.truncated)} ${JSON.stringify(tot.errors)}`);
+    const tot = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, totalCtx));
+    if (tot.result.length === 7 && totalCtx.calls.length === 4 && tot.result.truncated === undefined) {
+      pass('rexx.fetch() reads past an understated data-all-count while the portal keeps serving postings');
+    } else fail(`rexx.fetch() trusted data-all-count as an end: ${tot.result.length} jobs, ${totalCtx.calls.length} calls`);
   }
 
   // ── later-page fetch error: keep partial, never blame max_pages ───
@@ -387,8 +404,8 @@ try {
     const { result: jobs, errors } = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, ctx));
     if (jobs.length === 2 && p2 === 3) pass('rexx.fetch() retries a failing page (fetchTextWithRetry), then keeps the pages already read');
     else fail(`rexx.fetch() partial handling wrong: ${jobs.length} jobs, page-2 attempts ${p2}`);
-    if (!errors.some((e) => /raise max_pages/.test(e)) && errors.some((e) => /stopped at page 2/.test(e)) && jobs.truncated?.reason === 'fetch-error') {
-      pass('rexx.fetch() warns about the fetch error (not max_pages) and marks the board truncated (fetch-error)');
+    if (!errors.some((e) => /entry-limit/.test(e)) && errors.some((e) => /stopped at page 2/.test(e)) && jobs.truncated?.reason === 'fetch-error') {
+      pass('rexx.fetch() warns about the fetch error (not an entry limit) and marks the board truncated (fetch-error)');
     } else {
       fail(`rexx.fetch() fetch-error signal wrong: ${JSON.stringify(errors)} ${JSON.stringify(jobs.truncated)}`);
     }
