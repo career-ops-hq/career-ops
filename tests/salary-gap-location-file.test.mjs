@@ -139,7 +139,12 @@ test('--posting-location-file refuses a symlink escaping the data root', (t) => 
     }
     const res = runSalaryGap(root, relocationArgs(link));
     assert.equal(res.status, 1, describeSpawn(res));
-    assert.match(res.stderr, /data root|symlink/i);
+    // Either rule may be the one that fires: an lstat of a symlink reports
+    // "not a regular file" on some platforms, and the canonical containment
+    // check reports the escape on others. Both are a refusal; a successful
+    // read is the only wrong outcome.
+    assert.match(res.stderr, /data root|symlink|not a regular file/i);
+    assert.doesNotMatch(res.stdout, /CA-NS/);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });

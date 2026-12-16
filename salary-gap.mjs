@@ -72,7 +72,7 @@
  */
 
 import { readFileSync, existsSync, readdirSync, lstatSync, realpathSync } from 'fs';
-import { join, dirname, relative, resolve, sep } from 'path';
+import { join, dirname, relative, resolve, sep, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-resolver.mjs';
@@ -124,16 +124,23 @@ export function readPostingLocationFile(filePath, dataRoot = CAREER_OPS, systemT
     throw new Error(`--posting-location-file '${filePath}' is not a regular file`);
   }
   let realFile;
-  let allowedRoots;
   try {
     realFile = realpathSync(filePath);
-    allowedRoots = [dataRoot, systemTempDir].map((r) => realpathSync(r));
   } catch (err) {
     throw new Error(`could not read --posting-location-file '${filePath}': ${err.message}`);
   }
+  // Resolve each allowed root independently: a data root that does not exist
+  // (a split-root setup mid-move) must not reject a temp file that does, and
+  // vice versa. A root that cannot be resolved simply cannot contain the file.
+  const allowedRoots = [dataRoot, systemTempDir]
+    .map((r) => { try { return realpathSync(r); } catch { return null; } })
+    .filter(Boolean);
   const inside = allowedRoots.some((root) => {
     const rel = relative(root, realFile);
-    return rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..';
+    // isAbsolute: on Windows, relative() of a file on another drive returns
+    // that absolute path (D:\outside\x), which would otherwise pass every
+    // lexical check below. A containment test must reject it.
+    return rel !== '' && !isAbsolute(rel) && !rel.startsWith(`..${sep}`) && rel !== '..';
   });
   if (!inside) {
     throw new Error(`--posting-location-file '${filePath}' resolves outside the data root and the system temp directory`);
