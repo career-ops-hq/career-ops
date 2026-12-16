@@ -19,6 +19,7 @@ test('a stated count annualises monthly pay in 13 or 14 instalments', () => {
     ['9.000 CHF/Monat × 13', 117000, 'CHF'],
     ['€3,000 per month, 14 salaries', 42000, 'EUR'],
     ['€4.000/Monat (14x annually)', 56000, 'EUR'],
+    ['EUR 4.200 brutto x 14 (Vollzeit)', 58800, 'EUR'],
   ]) {
     assert.deepEqual(range(text), [annual, annual, currency, 'year'], text);
   }
@@ -28,6 +29,10 @@ test('a count applies to both ends of a band and preserves one-sided pay', () =>
   assert.deepEqual(range('CHF 8’000–9’000 ×13'), [104000, 117000, 'CHF', 'year']);
   assert.deepEqual(range('up to €4.000 per month (14 salaries)'), [null, 56000, 'EUR', 'year']);
   assert.deepEqual(range('from 4.000 € x14'), [56000, null, 'EUR', 'year']);
+});
+
+test('different counts on Unicode-dash bands are not combined', () => {
+  assert.equal(parseCompText('CHF 4000–5000/month x14; CHF 6000–7000/month x13'), null);
 });
 
 test('annual and hourly pay, and counts unrelated to salary, keep their original units', () => {
