@@ -1428,6 +1428,18 @@ blacklist_hold_line() {
   ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
 }
 
+# Print the host of a posting URL that sits on a job aggregator, or nothing.
+# The URL reaches node as argv, never as code. A job is scored only from an
+# employer or ATS URL; the list is url-key.mjs's isAggregatorUrl.
+aggregator_host() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [, project, url] = process.argv;
+    const { isAggregatorUrl } = await import(pathToFileURL(`${project}/url-key.mjs`).href);
+    if (isAggregatorUrl(url)) process.stdout.write(new URL(url).hostname);
+  ' "$PROJECT_DIR" "$1"
+}
+
 # Process a single offer
 process_offer() {
   local id="$1" url="$2" source="$3" notes="$4"
@@ -1436,6 +1448,29 @@ process_offer() {
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local retries
   retries=$(get_retries "$id")
+
+  # Aggregator gate: an aggregator row is never reserved or scored. It is
+  # recorded as skipped before a report number, a worker or any artifact
+  # exists. A check that cannot run leaves the offer pending. Skipped only
+  # when url-key.mjs is not shipped alongside this script (minimal fixtures).
+  local aggregator_site=""
+  if [[ "$url" != local:jds/* && -f "$PROJECT_DIR/url-key.mjs" ]] && ! aggregator_site=$(aggregator_host "$url"); then
+    echo "    ❌ Aggregator check failed for offer id=$id — leaving it pending for next run." >&2
+    return 1
+  fi
+  if [[ -n "$aggregator_site" ]]; then
+    local aggregator_reason="aggregator: no employer posting" aggregator_rc=0
+    update_state_retrying "$id" "$url" "skipped" "$started_at" "$started_at" "-" "-" "$aggregator_reason" "$retries" || aggregator_rc=$?
+    if (( aggregator_rc != 2 )); then
+      log_discard "$id" "$url" "$aggregator_reason"
+    fi
+    echo "    Skipped: $url — $aggregator_reason ($aggregator_site)"
+    if (( aggregator_rc == 2 )); then
+      echo "    ERROR: aggregator skip could not be persisted; stop and repair state before rerunning this posting." >&2
+      return 2
+    fi
+    return 0
+  fi
 
   # Blacklist gate (#8735, the batch side of #1742). A posting on the
   # candidate's data/blacklist.md is held before a report number, a worker or
