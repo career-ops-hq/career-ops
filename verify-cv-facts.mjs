@@ -15,7 +15,7 @@
 import { createHash } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
 import { tmpdir } from 'os';
-import { isAbsolute, join, basename } from 'path';
+import { isAbsolute, join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -5295,6 +5295,13 @@ export function verifyFacts(targetText, {
   // exactly one ask-first entry and nothing hidden; any other id throws.
   const allowedAsk = [];
   const withheld = [];
+  // strictSource narrows what counts as evidence, never what the candidate withheld:
+  // the article-digest.md beside a source is read for its visibility markers alone (#6792).
+  if (strictSource) {
+    const sources = sourcePaths.map(path => resolveInputPath(path, cwd));
+    const digests = new Set(sources.map(path => join(dirname(path), 'article-digest.md')));
+    for (const path of digests) if (!sources.includes(path)) withheld.push(...withheldEntries(readIfExists(path)));
+  }
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
   // ahead of a .tex one as if it were that document's preamble.
@@ -5854,7 +5861,8 @@ after the candidate agreed for this application. An id that names no ask-first e
 a hidden one, or more than one stops the check with an error.
 
 --strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
-support a claim; forbidden_phrases and warn_phrases still apply. An HTML target must be built
+support a claim; forbidden_phrases and warn_phrases still apply. Hidden and ask-first entries in
+the article-digest.md beside a source still apply, but nothing there is evidence. An HTML target must be built
 from a payload with "strict_source": true, so later renders keep the same check.`;
 }
 

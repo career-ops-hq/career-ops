@@ -210,6 +210,22 @@ try {
     fail(`batch fact policy: status=${policyBatch.status}\n${policyBatch.output.trim()}`);
   }
 
+  // A later render also keeps an entry hidden only in article-digest.md out.
+  const savedCv = readFileSync(join(sandbox, 'cv.md'), 'utf-8');
+  const savedDigest = readFileSync(join(sandbox, 'article-digest.md'), 'utf-8');
+  writeFileSync(join(sandbox, 'cv.md'), `${savedCv}- Built Project Falcon for billing.\n`, 'utf-8');
+  writeFileSync(join(sandbox, 'falcon.html'), readFileSync(join(sandbox, 'digest-only-variant.html'), 'utf-8')
+    .replace(/<p>.*<\/p>/, '<p>Built Project Falcon for billing.</p>'), 'utf-8');
+  const shown = run(['falcon.html', 'out/falcon-shown.pdf']);
+  writeFileSync(join(sandbox, 'article-digest.md'), `${savedDigest}\n## Project Falcon\n<!-- visibility: hidden -->\n\n- Built Project Falcon.\n`, 'utf-8');
+  const hidden = run(['falcon.html', 'out/falcon-hidden.pdf']);
+  if (shown.status === 0 && rendered('out/falcon-shown.pdf')
+      && hidden.status === 1 && !rendered('out/falcon-hidden.pdf') && /hidden=Project Falcon/.test(hidden.output)) {
+    pass('marked HTML naming an entry hidden in article-digest.md is refused (#6792)');
+  } else {
+    fail(`hidden digest entry: shown=${shown.status} hidden=${hidden.status}\n${shown.output.trim()}\n${hidden.output.trim()}`);
+  }
+
   // With no cv.md there is nothing to check a variant against. An ordinary CV
   // renders with a warning; a marked one must not render (#6792).
   for (const state of ['empty', 'missing']) {
