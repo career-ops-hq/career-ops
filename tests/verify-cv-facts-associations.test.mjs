@@ -182,6 +182,13 @@ test('--strict-source finds a figure a wrapped source bullet holds elsewhere, so
   const result = check({ bullets: ['Managed 4 engineers.'] }, source, {}, true);
   assert.ok(result.unsupportedFacts.some(f => f.kind === 'metric-context'), JSON.stringify(result));
 });
+test('a plain run reads the same wrapped bullet as main does, so it adds no metric-context (#6792)', () => {
+  const source = CV.replace('- Led a team of 4 engineers.\n', '')
+    .replace('## Education', GLOBEX('- Managed 4\n  engineers.'));
+  const plain = check({ bullets: ['Managed 4 engineers.'] }, source);
+  const context = [...plain.unsupportedFacts, ...plain.advisoryFacts].filter(f => f.kind === 'metric-context');
+  assert.deepEqual(context, [], JSON.stringify(plain));
+});
 test('a declared metric waiver also waives its uncertain context', () => {
   assert.equal(check({ bullets: ['Cut cloud spend 30% across the platform.'] }, CV, { allow_metrics: ['30%'] }).verdict, 'pass');
 });

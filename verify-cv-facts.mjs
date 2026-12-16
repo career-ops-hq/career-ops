@@ -1788,12 +1788,14 @@ export function structuredAssociationClaims(targetText, sourceTexts, config = {}
   const words = text => new Set(norm(text).match(/\p{L}{4,}/gu)?.filter(word => !stop.has(word)) || []);
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, ...sourceTexts, ...(config.allow_metrics || [])) };
   const linesWithMetrics = texts => texts.flatMap(text => text.split(/\r?\n/).map(line => ({ line, metrics: sourceMetricClaims(line, metricOptions) })));
-  const allSourceLines = linesWithMetrics(sourceTexts.map(joinSoftWraps)); // a wrapped figure is one line, as for the job lookup
+  // A wrapped figure is one line on the strict path only; the plain run reads sources as main does.
+  const softWraps = strictSource ? joinSoftWraps : text => text;
+  const allSourceLines = linesWithMetrics(sourceTexts.map(softWraps)); // a wrapped figure is one line, as for the job lookup
   const explicitlyAllowed = allowedMetricSet('', config.allow_metrics || [], metricOptions);
   const metricContexts = jobContexts.map(context => ({
     lines: findBalancedElements(context.html, /<(li)\b[^>]*>/gi)
       .map(el => stripMarkup(context.html.slice(el.contentStart, el.contentEnd))),
-    sources: context.sources.map(joinSoftWraps), // a wrapped bullet is one line, as on the prose path
+    sources: context.sources.map(softWraps), // a wrapped bullet is one line, as on the prose path
   }));
   // Cover prose has no job classes. Reuse the employer reader rather than
   // treating the addressed company or a future plan as employment evidence.
