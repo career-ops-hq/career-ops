@@ -20,13 +20,14 @@ import { coerceId, identityId } from './_ids.mjs';
 // https://www.atlassian.com/company/careers/details/<id>. It renders the JD on
 // the server, so a JD fetch can read it. It does not show whether the posting
 // is still open: a posting that is no longer in the list can still answer 200
-// with the full page. applyUrl is the fallback.
+// with the full page and its Apply button. So liveness-api.mjs checks such a
+// URL against the jobs list (classifyAtlassianBoard). applyUrl is the fallback.
 //
 // Wire up with `provider: atlassian` in portals.yml (careers_url is only used
 // for the human-facing link). detect() also claims any www.atlassian.com
 // careers URL so auto-detection works without the explicit field.
 
-const BOARD_URL = 'https://www.atlassian.com/company/careers/all-jobs';
+export const BOARD_URL = 'https://www.atlassian.com/company/careers/all-jobs';
 const DETAILS_URL = 'https://www.atlassian.com/company/careers/details/';
 const ALLOWED_HOST = 'www.atlassian.com';
 const COMPOSITION_MARKER = '_uniformPreloadedComposition=';

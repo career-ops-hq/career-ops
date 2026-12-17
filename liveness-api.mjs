@@ -42,6 +42,7 @@ import { parseWwrFeed } from './providers/weworkremotely.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { ZOHO_HOST_RE, isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
 import { HOST_RE as ULTIPRO_HOST_RE, extractCandidateOpportunityDetail } from './providers/ultipro.mjs';
+import { BOARD_URL as ATLASSIAN_BOARD_URL, parseListings as parseAtlassianListings } from './providers/atlassian.mjs';
 import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
 import { PATH_BREAKING_CHAR, PATH_BREAKING_CHAR_ENCODED_ONCE } from './providers/arbeitsagentur.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
@@ -438,6 +439,31 @@ const ATS_PROVIDERS = [
       let html;
       try { html = await res.text(); } catch { return null; }
       return classifyUltiproDetailPage(html, id);
+    },
+  },
+  {
+    id: 'atlassian',
+    // www.atlassian.com/company/careers/details/{id}, the URL providers/atlassian.mjs
+    // writes. The details page answers 200 with the full posting and its Apply
+    // button even after the posting has left the jobs list, so neither the
+    // status nor the browser can tell. The jobs list page is the source of
+    // truth: `api` is that fixed page, and `interpret` checks whether {id} is
+    // in it. {id} never reaches the request URL.
+    match(u) {
+      if (u.hostname !== 'www.atlassian.com') return null;
+      const m = u.pathname.match(/^\/company\/careers\/details\/(\d+)\/?$/);
+      return m ? { id: m[1] } : null;
+    },
+    api: () => ATLASSIAN_BOARD_URL,
+    accept: 'text/html',
+    // The list page is about 2 MB.
+    timeoutMs: 20_000,
+    // A 404 on the list page says nothing about this posting.
+    api404Authoritative: false,
+    async interpret(res, { id }) {
+      let html;
+      try { html = await res.text(); } catch { return null; }
+      return classifyAtlassianBoard(html, id);
     },
   },
   {
@@ -1110,6 +1136,42 @@ export function classifyUltiproDetailPage(html, id) {
   return html.includes(ULTIPRO_UNAVAILABLE_NOTICE)
     ? { result: 'expired', code: 'ultipro_api_unavailable', reason: 'UKG shows "This opportunity is currently not available."' }
     : null;
+}
+
+/**
+ * Decide liveness for one Atlassian posting from the jobs list page.
+ * Pure + deterministic (no I/O), mirroring classifyAshbyBoard.
+ *
+ * The list page embeds every open posting (see providers/atlassian.mjs). If
+ * {id} is in the list, the posting is live. If the list parsed, is not empty
+ * and does not contain {id}, the posting is closed. A page that does not parse
+ * (a markup change, an error page) or an empty list is uncertain, not null:
+ * the browser rung would read the details page, which shows an Apply button
+ * for a closed posting too. An empty list more likely means a broken page than
+ * a closed board.
+ *
+ * @param {any} html - the jobs list page's body
+ * @param {string} id - the numeric posting id from the details URL
+ * @returns {{ result: 'active' | 'expired' | 'uncertain', code: string, reason: string }}
+ */
+export function classifyAtlassianBoard(html, id) {
+  const unreadable = { result: 'uncertain', code: 'atlassian_board_unreadable', reason: 'Atlassian jobs list page has no readable list of postings' };
+  let items;
+  try {
+    items = parseAtlassianListings(html);
+  } catch {
+    return unreadable;
+  }
+  const ids = new Set();
+  for (const item of items) {
+    const raw = item && typeof item === 'object' ? /** @type {any} */ (item).fields?.id : undefined;
+    const value = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+    if (value) ids.add(value);
+  }
+  if (ids.size === 0) return unreadable;
+  return ids.has(String(id))
+    ? { result: 'active', code: 'atlassian_board_listed', reason: 'Atlassian jobs list includes the posting (live)' }
+    : { result: 'expired', code: 'atlassian_board_unlisted', reason: 'Atlassian jobs list no longer includes the posting' };
 }
 
 /**
