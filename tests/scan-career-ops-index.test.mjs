@@ -597,6 +597,32 @@ test('with a place filter, Map offers that say where they are go first, keep the
   assert.match(result.stderr, /The career-ops Map found \d+ of these new offers, from .*\. \d+ match(es)? where you can work; the Map has no location for 1 more\./);
 });
 
+test('a remote region never drops a Map offer: one that is not the user\'s place marks it as not confirmed', () => {
+  const at = (slug) => `https://jobs.example.com/${slug}/1`;
+  const region = (n, employer, slug, regions, locations = []) => ({ ...card(`jc_${String(n).padStart(24, '0')}`, 'Cloud Engineer', employer, at(slug), locations), remote_regions: regions });
+  const extraCards = [
+    region(31, 'EuropeCo', 'europeco', ['Europe']),
+    region(32, 'SpainCo', 'spainco', ['Spain']),
+    region(33, 'ParisCo', 'parisco', ['Spain'], ['Paris, France']),
+  ];
+  const lists = [
+    [['  allow:', '    - "Spain"'], 'place not confirmed: remote, open to Europe'],
+    [['  allow:', '    - "Spain"', '  block:', '    - "Europe"', '    - "France"'], 'place not confirmed: remote, open to Europe'],
+    [['  block_hard:', '    - "Europe"', '    - "France"'], 'remote, open to Europe'],
+  ];
+  for (const [list, note] of lists) {
+    const { result, receipt, pipeline } = runScan({ index: 'on', portalsExtra: ['location_filter:', ...list], extraCards, args: ['--json'] });
+    assert.equal(result.status, 0, describeSpawn(result));
+    const added = new Set(receipt.added_urls);
+    assert.ok(added.has(at('europeco')), `${list}: the region alone does not drop it`);
+    assert.ok(added.has(at('spainco')), `${list}`);
+    assert.ok(!added.has(at('parisco')), `${list}: a stated place outside the filter still drops`);
+    assert.ok(pipeline.includes(`${at('europeco')} | EuropeCo | Cloud Engineer | note: ${note}; first seen`), pipeline);
+    assert.ok(pipeline.includes(`${at('spainco')} | SpainCo | Cloud Engineer | note: remote, open to Spain; first seen`), pipeline);
+    if (list[0] === '  allow:') assert.match(result.stderr, / 1 matches where you can work; the Map has no location for 1 more\./);
+  }
+});
+
 test('--verify: a kept Map offer found dead hands over to its live copy in another country', () => {
   const DEAD = 'https://boards.greenhouse.io/bigco/jobs/101';
   const LIVE = 'https://boards.greenhouse.io/bigco/jobs/102';

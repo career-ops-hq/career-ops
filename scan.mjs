@@ -935,6 +935,22 @@ export function buildLocationFilter(locationFilter) {
   });
 }
 
+/**
+ * Whether a career-ops Map offer's remote regions name one of the user's
+ * places (allow or always_allow), with the location filter's own matching.
+ * It only words and orders the offer: a region never drops one, so `block`
+ * is not read here. "Worldwide" names no place.
+ * @param {any} locationFilter
+ * @returns {(regions: unknown) => boolean}
+ */
+export function buildRegionMatcher(locationFilter) {
+  const alwaysAllow = locationFilter?.always_allow;
+  const allow = [locationFilter?.allow, alwaysAllow].flatMap((v) => (Array.isArray(v) ? v : []));
+  if (allow.length === 0) return () => false;
+  const names = buildLocationFilter({ allow, always_allow: alwaysAllow, strict: true, remote_title_fallback: false });
+  return (regions) => Array.isArray(regions) && regions.some((region) => names(region));
+}
+
 // ── Posting-age filter ──────────────────────────────────────────────
 // Optional opt-in. If `max_posting_age_days` is absent (or not a positive
 // integer) in portals.yml, every offer passes. An offer is skipped only when
@@ -6536,6 +6552,8 @@ async function main() {
         // first and the per-company limit holds back the ones with no place.
         // A stable sort: the order inside each group stays the Map's.
         if (locationFilterNamesPlaces(config.location_filter)) {
+          const regionNamesPlace = buildRegionMatcher(config.location_filter);
+          for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
         indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };

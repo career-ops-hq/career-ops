@@ -13,7 +13,7 @@ import { PassThrough } from 'node:stream';
 import provider, {
   INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_ENTRY_MARK, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
   INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexFailureKind, indexStartDelayMs,
-  parseSearchResponse,
+  parseSearchResponse, placeHintField,
 } from '../../providers/career-ops-index.mjs';
 import {
   INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
@@ -29,7 +29,7 @@ import {
   INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, isRemoteWithoutCountry,
 } from '../../lib/career-ops-index.mjs';
 import { normalizeCompanyName } from '../../invite-match.mjs';
-import { buildCompanyCanonicalizer, isOfferSeen, markOfferSeen } from '../../scan.mjs';
+import { buildCompanyCanonicalizer, buildLocationFilter, buildRegionMatcher, isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
 const SINCE = '2026-11-24T00:00:00Z';
 const BUILT = '2026-12-01T00:51:18Z';
@@ -918,6 +918,72 @@ test('remote without a country, and the note a kept Map offer carries', () => {
   assert.equal(indexOfferNote({ location: 'Remote', firstSeenAt: seen }, { placeFilter: false }), 'first seen by the Map 2026-12-10', 'no place asked, no remote mark');
   assert.equal(indexOfferNote({ location: 'Remote', postedAt: seen, firstSeenAt: seen }, { placeFilter: false }), '', 'a posting date: no first-seen note');
   assert.doesNotMatch(indexOfferNote({ firstSeenAt: seen }, { placeFilter: true }), /posted|published/i);
+});
+
+test('a card with no place: its remote regions, never as its location, else a hint from headquarters or the site\'s country', () => {
+  const regions = cardToJob(card(20, { locations: [], remote_regions: ['EMEA', ' ', 'Europe'], hq_country: 'DE' }));
+  assert.equal(regions.location, '');
+  assert.equal(regions.locations, undefined);
+  assert.deepEqual(regions.remoteRegions, ['EMEA', 'Europe']);
+  assert.equal(regions.placeHint, undefined, 'what the posting says wins over a guess');
+  assert.equal(cardToJob(card(25, { locations: ['Madrid'], remote_regions: ['Europe'] })).remoteRegions, undefined, 'a stated place decides alone');
+  const hq = cardToJob(card(21, { locations: [], hq_country: 'de', url: 'https://acme.io/jobs/21' }));
+  assert.equal(hq.location, '');
+  assert.deepEqual([hq.placeHint, hq.placeHintFrom], ['Germany', 'hq']);
+  const site = cardToJob(card(22, { locations: [], url: 'https://careers.nus.edu.sg/job/22' }));
+  assert.deepEqual([site.placeHint, site.placeHintFrom], ['Singapore', 'site']);
+  assert.equal(cardToJob(card(23, { locations: ['Madrid'], url: 'https://careers.nus.edu.sg/job/23' })).placeHint, undefined, 'a stated place needs no hint');
+  for (const url of ['https://acme.io/j', 'https://acme.ai/j', 'https://acme.co/j', 'https://acme.eu/j', 'https://jobs.example.com/j']) assert.deepEqual(placeHintField({}, url), {}, url);
+  assert.deepEqual(placeHintField({}, 'https://jobs.acme.co.uk/1'), { placeHint: 'United Kingdom', placeHintFrom: 'site' });
+  assert.deepEqual(placeHintField({ hq_country: 'not a code' }, 'https://x.test/1'), {});
+});
+
+test('remote regions: confirmed only when one is the user\'s place, and no filter drops the offer on them', () => {
+  const job = (regions) => cardToJob(card(26, { locations: [], remote_regions: regions }));
+  const names = (filter, regions) => buildRegionMatcher(filter)(regions);
+  assert.equal(names({ allow: ['Spain'] }, ['Europe']), false);
+  assert.equal(names({ allow: ['Spain', 'Remote'] }, ['Europe']), false, 'a remote word is not a place');
+  assert.equal(names({ allow: ['Spain'] }, ['Worldwide']), false);
+  assert.equal(names({ always_allow: ['Spain'] }, ['Europe']), false);
+  assert.equal(names({ always_allow: ['Spain'] }, ['Portugal', 'Spain']), true);
+  assert.equal(names({ allow: ['Spain', 'Europe'] }, ['Europe']), true);
+  assert.equal(names({ block: ['Europe'] }, ['Europe']), false, 'no place named');
+  assert.equal(names(undefined, ['Europe']), false);
+  assert.equal(names({ allow: ['Spain'] }, undefined), false);
+
+  const europe = job(['Europe']);
+  for (const f of [{ allow: ['Spain'] }, { block: ['Europe'] }, { block_hard: ['Europe'] }, { allow: ['Spain'], block: ['Europe'] }]) {
+    assert.equal(buildLocationFilter(f)(europe.location, europe.url, europe.title, europe), true, JSON.stringify(f));
+  }
+  assert.equal(indexOfferNote({ ...europe, firstSeenAt: undefined }, { placeFilter: true }), 'place not confirmed: remote, open to Europe');
+  assert.equal(indexOfferNote({ ...europe, firstSeenAt: undefined, regionNamesPlace: true }, { placeFilter: true }), 'remote, open to Europe');
+  assert.equal(indexOfferNote({ ...europe, firstSeenAt: undefined }, { placeFilter: false }), 'remote, open to Europe', 'no place asked, nothing to confirm');
+  assert.match(indexValueLine([{ company: 'A', ...europe }], [], (s) => s, { placeFilter: true }), /The Map has no location for any of them\./);
+
+  // Set aside by --verify, or held past the limit, and read again: still no
+  // location, so the filter has nothing to drop it on.
+  const [row] = nextIndexRecheck([], [europe], '2026-12-17');
+  const [again] = indexRecheckJobs([row], []);
+  assert.equal(buildLocationFilter({ allow: ['Spain'], block: ['Europe'] })(again.location, again.url, again.title, again), true);
+  assert.equal(mergeIndexHeld([], [europe], '2026-12-17')[0].location, '');
+});
+
+test('a board on its vendor\'s domain says nothing about where the employer is', () => {
+  for (const url of ['https://acme.jobs.personio.de/job/1', 'https://acme.breezy.hr/p/1', 'https://recruiting.ultipro.ca/acme/1']) assert.deepEqual(placeHintField({}, url), {}, url);
+  assert.deepEqual(placeHintField({ hq_country: 'ES' }, 'https://acme.jobs.personio.de/job/1'), { placeHint: 'Spain', placeHintFrom: 'hq' });
+});
+
+test('an inferred place marks the offer and never drops it', () => {
+  const job = cardToJob(card(24, { locations: [], url: 'https://careers.nus.edu.sg/job/24' }));
+  for (const filter of [buildLocationFilter({ allow: ['Spain'] }), buildLocationFilter({ block: ['Singapore'] })]) {
+    assert.equal(filter(job.location, job.url, job.title, job), true, 'a guess does not drop');
+  }
+  assert.equal(buildLocationFilter({ allow: ['Spain'] })('Singapore', 'https://x.test/1', 'ML Engineer', { placeHint: 'Spain' }), false, 'a stated place still decides');
+  const seen = Date.parse('2026-12-10T08:00:00Z');
+  assert.equal(indexOfferNote({ ...job, firstSeenAt: seen }, { placeFilter: true }),
+    'place inferred: Singapore, from the career site; first seen by the Map 2026-12-10');
+  assert.equal(indexOfferNote({ location: '', placeHint: 'Germany', placeHintFrom: 'hq' }, { placeFilter: false }), "place inferred: Germany, from the employer's headquarters");
+  assert.equal(indexOfferNote({ ...job, location: 'Bern', firstSeenAt: undefined }, { placeFilter: true }), '', 'a copy brought a place: no guess');
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {

@@ -21,6 +21,8 @@ import { isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
 import { DEFAULT_USER_AGENT } from '../user-agent.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { workplaceField } from './_workplace-type.mjs';
+import { countryName } from './_country.mjs';
+import { isOwnDomainHost } from '../lib/ats-board-url.mjs';
 
 export const INDEX_PROVIDER_ID = 'career-ops-index';
 /**
@@ -198,6 +200,33 @@ export function parseSearchResponse(json) {
   return { results: structured.results, nextCursor, builtAt };
 }
 
+// Two-letter domains that name no country here: sold as brand names (.io, .ai,
+// .co...) or handed out free, and .eu, which is many.
+const NO_COUNTRY_TLDS = new Set(['ac', 'ag', 'ai', 'am', 'bz', 'cc', 'cf', 'co', 'cx', 'eu', 'fm', 'ga', 'gd', 'gg', 'gq', 'im', 'io', 'la', 'ly', 'me', 'ml', 'ms', 'nu', 'sc', 'sh', 'so', 'tk', 'to', 'tv', 'vc', 'ws']);
+
+/**
+ * Where a card with no place most likely is, as a note on the offer's line
+ * only: never its place, and never a reason to drop it. The country of the
+ * employer's headquarters when the card states it (hq_country, ISO 3166-1
+ * alpha-2), else the country of the career site's domain
+ * (careers.nus.edu.sg -> Singapore). A board on its vendor's domain
+ * (acme.jobs.personio.de, acme.breezy.hr) says where the vendor is, not the
+ * employer. {} when nothing says anything.
+ * @param {any} card
+ * @param {string} url
+ * @returns {{ placeHint?: string, placeHintFrom?: 'hq' | 'site' }}
+ */
+export function placeHintField(card, url) {
+  const hq = countryName(text(card?.hq_country));
+  if (hq) return { placeHint: hq, placeHintFrom: 'hq' };
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return {}; }
+  const tld = host.split('.').pop() ?? '';
+  if (tld.length !== 2 || NO_COUNTRY_TLDS.has(tld) || !isOwnDomainHost(host)) return {};
+  const site = countryName(tld === 'uk' ? 'GB' : tld);
+  return site ? { placeHint: site, placeHintFrom: 'site' } : {};
+}
+
 /**
  * One short card as a scanner Job, or null when a required field is missing.
  * @param {unknown} card
@@ -220,6 +249,11 @@ export function cardToJob(card) {
   const locations = Array.isArray(card.locations)
     ? card.locations.map(text).filter((s) => s !== '')
     : [];
+  // The regions a remote role is open to, for a card with no place. Never its
+  // location: a location_filter that names a country would drop "Europe".
+  const remoteRegions = Array.isArray(card.remote_regions)
+    ? card.remote_regions.map(text).filter((s) => s !== '').slice(0, 10)
+    : [];
   /** @type {any} */
   const job = {
     title,
@@ -228,6 +262,8 @@ export function cardToJob(card) {
     location: locations.join('; '),
   };
   if (locations.length > 0) job.locations = locations;
+  else if (remoteRegions.length > 0) job.remoteRegions = remoteRegions;
+  else Object.assign(job, placeHintField(card, url));
   const countries = Array.isArray(card.countries) ? card.countries.filter((c) => typeof c === 'string' && /^[A-Z]{2}$/.test(c)) : [];
   if (countries.length === 1) job.country = countries[0];
   Object.assign(job, workplaceField(card.workplace));
