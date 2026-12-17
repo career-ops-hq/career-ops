@@ -11,8 +11,9 @@ export const dynamic = "force-dynamic";
 
 // The CLI tab's terminal. Every request already passed src/proxy.ts's
 // same-origin + loopback guard; on top of that the terminal refuses to exist on
-// a server opened to the network (see terminalAvailability). The shell and Open
-// are opt-in on top of that (CAREER_OPS_WEB_TERMINAL=1).
+// a server opened to the network (see terminalAvailability). The shell, Open and
+// any Log in that would open a CLI's own session are opt-in on top of that
+// (CAREER_OPS_WEB_TERMINAL=1).
 
 export async function GET() {
   const avail = availability();
@@ -45,6 +46,9 @@ export async function POST(req: Request) {
     shell: process.env.SHELL || (os.userInfo().shell ?? undefined),
   });
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 400 });
+  // Read off the resolved command, not the preset name: Log in on a CLI with no
+  // login subcommand starts that CLI's own session, the same as Open.
+  if (resolved.free && !freeEnabled()) return NextResponse.json({ error: FREE_TERMINAL_OFF_REASON }, { status: 403 });
 
   const command = buildPtyCommand({ platform: process.platform, argv: resolved.argv, cols: body.cols, rows: body.rows });
   if (!command) return NextResponse.json({ error: "No terminal on this platform." }, { status: 400 });

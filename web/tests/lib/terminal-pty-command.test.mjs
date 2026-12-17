@@ -6,7 +6,8 @@
 import { test } from "node:test";
 import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
-import { buildPtyCommand, freeTerminalEnabled, isFreePreset, resolvePreset, shellQuote, terminalAvailability } from "../../src/lib/terminal/pty-command.mjs";
+import { HOST_FLAG_ENV, buildPtyCommand, freeTerminalEnabled, isFreePreset, resolvePreset, shellQuote, terminalAvailability } from "../../src/lib/terminal/pty-command.mjs";
+import { HOST_FLAG_ENV as LAUNCHER_HOST_FLAG_ENV } from "../../src/lib/bind-host.mjs";
 import { closeSession, createSession, replay, subscribe, writeInput } from "../../src/lib/terminal/sessions.mjs";
 
 test("terminal is available on loopback macOS and Linux", () => {
@@ -18,6 +19,23 @@ test("terminal refuses when the server is opened to a non-loopback host", () => 
   const r = terminalAvailability({ platform: "darwin", env: { CAREER_OPS_WEB_ALLOWED_HOSTS: "192.168.1.20" } });
   assert.equal(r.ok, false);
   assert.match(r.reason, /192\.168\.1\.20/);
+});
+
+test("terminal refuses when the run carried its own -H/--hostname", () => {
+  // The launcher marks such a run: the flag moves the bind and the allow-list
+  // stays empty, so nothing else here would notice a LAN-reachable server.
+  const r = terminalAvailability({ platform: "darwin", env: { [HOST_FLAG_ENV]: "1" } });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /-H\/--hostname/);
+  // Any other value is not the launcher's mark.
+  assert.deepEqual(terminalAvailability({ platform: "darwin", env: { [HOST_FLAG_ENV]: "0" } }), { ok: true });
+  assert.deepEqual(terminalAvailability({ platform: "darwin", env: { [HOST_FLAG_ENV]: "" } }), { ok: true });
+  // And it stays refused even when the allow-list is loopback only.
+  assert.equal(terminalAvailability({ platform: "linux", env: { CAREER_OPS_WEB_ALLOWED_HOSTS: "localhost", [HOST_FLAG_ENV]: "1" } }).ok, false);
+});
+
+test("the launcher and the terminal gate spell the host-flag variable the same way", () => {
+  assert.equal(HOST_FLAG_ENV, LAUNCHER_HOST_FLAG_ENV);
 });
 
 test("terminal is unsupported on Windows", () => {
@@ -45,6 +63,19 @@ test("presets map to fixed argv; unknown presets are refused", () => {
   assert.equal(resolvePreset({ preset: "rm -rf /" }).ok, false);
   assert.deepEqual(resolvePreset({ preset: "shell", shell: "/bin/bash" }).argv, ["/bin/bash", "-l"]);
   assert.deepEqual(resolvePreset({ preset: "shell", shell: "bash; evil" }).argv, ["/bin/zsh", "-l"]);
+});
+
+test("every result that starts an open-ended session is marked free, including the login fallback", () => {
+  assert.equal(resolvePreset({ preset: "shell" }).free, true);
+  assert.equal(resolvePreset({ preset: "open", cliId: "claude", cliBin: "/x/claude" }).free, true);
+  // A CLI with no login subcommand: Log in runs its own interactive session, as Open does.
+  const fallback = resolvePreset({ preset: "login", cliId: "gemini", cliBin: "/x/gemini" });
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.free, true);
+  // Fixed commands are not free.
+  for (const [preset, cliId] of [["login", "claude"], ["status", "claude"], ["logout", "claude"], ["login", "codex"], ["status", "codex"]]) {
+    assert.equal(resolvePreset({ preset, cliId, cliBin: `/x/${cliId}` }).free, false, `${cliId} ${preset}`);
+  }
 });
 
 test("argv travels as positional parameters, never in the script text", () => {

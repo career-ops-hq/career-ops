@@ -16,13 +16,22 @@
 import { isLoopbackHost, parseAllowedHosts } from "../origin-guard.mjs";
 
 /**
+ * Set to "1" by the launcher (server.mjs, through bind-host.mjs nextChildEnv)
+ * when the run carried its own -H/--hostname. Spelled out here rather than
+ * imported: this file stays free of node imports, and bind-host.mjs pulls in
+ * node:net. A test keeps the two spellings equal.
+ */
+export const HOST_FLAG_ENV = "CAREER_OPS_WEB_HOST_FLAG";
+
+/**
  * May this server run a terminal at all?
  *
  * A terminal is command execution as the user. The request guard
  * (origin-guard.mjs) stops browser-borne attacks, but it cannot stop a LAN
  * client that spells `Host: localhost` — only a loopback bind does that. So the
  * terminal refuses outright whenever CAREER_OPS_WEB_ALLOWED_HOSTS opens the
- * server to any non-loopback host.
+ * server to any non-loopback host, or the run supplied its own -H/--hostname
+ * (whose value this layer cannot see).
  *
  * This is the gate for the login and status presets. The free-form presets
  * (a shell, or a CLI's own session) need `freeTerminalEnabled` as well.
@@ -38,6 +47,17 @@ export function terminalAvailability({ platform, env }) {
       reason:
         `The terminal is only available when the dashboard is reachable from this computer alone. ` +
         `CAREER_OPS_WEB_ALLOWED_HOSTS opens it to ${exposed.join(", ")}.`,
+    };
+  }
+  // A caller's own -H/--hostname moves the bind without touching the allow-list,
+  // and nothing here can read the value back (see bind-host.mjs hasHostFlag). The
+  // launcher marks the run, and the terminal stays off rather than guess.
+  if ((env[HOST_FLAG_ENV] || "").trim() === "1") {
+    return {
+      ok: false,
+      reason:
+        `The terminal is off because the dashboard was started with -H/--hostname, so it may be reachable ` +
+        `from your network. Start it without that flag; CAREER_OPS_WEB_ALLOWED_HOSTS is how to open it up.`,
     };
   }
   if (platform !== "darwin" && platform !== "linux") {
@@ -56,7 +76,9 @@ export function isFreePreset(preset) {
 
 /**
  * Opt-in for the open-ended presets: a shell and a CLI's own session. Off unless
- * CAREER_OPS_WEB_TERMINAL=1. Log in and Status do not need it.
+ * CAREER_OPS_WEB_TERMINAL=1. Log in and Status do not need it, except where a CLI
+ * has no login subcommand and Log in would open its own session (`resolvePreset`
+ * marks that result `free`).
  *
  * @param {Record<string, string|undefined>} env
  * @returns {boolean}
@@ -66,7 +88,8 @@ export function freeTerminalEnabled(env) {
 }
 
 export const FREE_TERMINAL_OFF_REASON =
-  "The shell and Open are off by default. Set CAREER_OPS_WEB_TERMINAL=1 and restart the dashboard to turn them on.";
+  "The shell, Open and a CLI's own login session are off by default. " +
+  "Set CAREER_OPS_WEB_TERMINAL=1 and restart the dashboard to turn them on.";
 
 /** Login / status commands for the CLIs that have a non-interactive spelling. */
 const CLI_COMMANDS = {
@@ -78,25 +101,32 @@ const CLI_COMMANDS = {
  * Turn a preset the page asks for into an argv. The page never sends an argv of
  * its own: it names a preset, and an unknown preset is refused.
  *
+ * `free` marks a result that starts an open-ended session (a shell, a CLI's own
+ * session) rather than one fixed command. It is the caller's cue to require
+ * `freeTerminalEnabled`, and it is read off the resolved command rather than the
+ * preset name: the login fallback below is named `login` but runs a bare
+ * interactive CLI, exactly what `open` runs.
+ *
  * @param {{preset: string, cliBin?: string|null, cliId?: string, shell?: string}} input
- * @returns {{ok: true, argv: string[], label: string} | {ok: false, error: string}}
+ * @returns {{ok: true, argv: string[], label: string, free: boolean} | {ok: false, error: string}}
  */
 export function resolvePreset({ preset, cliBin, cliId, shell }) {
   if (preset === "shell") {
     const sh = shell && shell.startsWith("/") ? shell : "/bin/zsh";
-    return { ok: true, argv: [sh, "-l"], label: "Shell" };
+    return { ok: true, argv: [sh, "-l"], label: "Shell", free: true };
   }
   if (preset === "login" || preset === "status" || preset === "logout" || preset === "open") {
     if (!cliBin) return { ok: false, error: `${cliId || "That CLI"} is not installed.` };
-    if (preset === "open") return { ok: true, argv: [cliBin], label: cliId || "cli" };
+    if (preset === "open") return { ok: true, argv: [cliBin], label: cliId || "cli", free: true };
     const sub = CLI_COMMANDS[cliId || ""]?.[preset];
     // CLIs with no login subcommand log in from their own interactive session.
+    // That is the same open-ended session Open starts, so it is `free` too.
     if (!sub) {
       return preset === "login"
-        ? { ok: true, argv: [cliBin], label: `${cliId} login` }
+        ? { ok: true, argv: [cliBin], label: `${cliId} login`, free: true }
         : { ok: false, error: `${cliId} has no ${preset} command.` };
     }
-    return { ok: true, argv: [cliBin, ...sub], label: `${cliId} ${preset}` };
+    return { ok: true, argv: [cliBin, ...sub], label: `${cliId} ${preset}`, free: false };
   }
   return { ok: false, error: `Unknown preset: ${String(preset)}` };
 }
