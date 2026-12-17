@@ -5792,6 +5792,22 @@ if (fileExists('templates/blacklist.example.md') && readFile('templates/blacklis
   fail('templates/blacklist.example.md missing or lacks the table header');
 }
 
+if (readFile('DATA_CONTRACT.md').includes('data/references.md')) {
+  pass('DATA_CONTRACT.md registers data/references.md as user layer');
+} else {
+  fail('DATA_CONTRACT.md does not register data/references.md');
+}
+
+if (
+  fileExists('templates/references.example.md') &&
+  readFile('templates/references.example.md').includes('| Name | Relationship | Organization and dates | Contact | Consent | Notes |') &&
+  readFile('modes/apply.md').includes('## Step 6a — Reference fields (opt-in)')
+) {
+  pass('templates/references.example.md ships the references table seed and apply.md has Step 6a');
+} else {
+  fail('templates/references.example.md or apply.md Step 6a missing');
+}
+
 const scanMode = fileExists('modes/scan.md') ? readFile('modes/scan.md') : '';
 if (
   scanMode.includes('local_parser_ok') &&
