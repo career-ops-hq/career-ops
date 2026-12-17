@@ -33,6 +33,7 @@ test('aggregator hosts a search query or a state job bank surfaces are on the li
     'https://www.simplyhired.com/job/x',
     'https://www.google.com/search?q=lab+jobs&ibp=htl;jobs',
     'https://www.google.com/search?q=lab+jobs&udm=8',
+    'https://www.google.co.uk/search?q=lab+jobs&udm=8',
   ]) assert.equal(isAggregatorUrl(url), true, url);
 });
 
@@ -45,6 +46,7 @@ test('an employer or ATS URL is not an aggregator, lookalike hosts included', ()
     'https://www.google.com/search?q=weather',
     'https://notrandstadusa.com/jobs/1',
     'https://passwp.com.example.org/jobs/1',
+    'https://google.com.example.org/search?q=lab+jobs&udm=8',
   ]) assert.equal(isAggregatorUrl(url), false, url);
 });
 
