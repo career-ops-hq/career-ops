@@ -194,6 +194,54 @@ test('early_stale_check reads a guarded copy and leaves the JD file alone', () =
   });
 });
 
+test('early_stale_check decides on the guarded copy, not the raw file', () => {
+  inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    const stub = join(dir, 'guard-stub.mjs');
+    const raw = 'Posted: 2020-05-28\nResearch Technician\n';
+    writeFileSync(jdFile, raw);
+    writeFileSync(stub, [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "const a = process.argv;",
+      "const text = readFileSync(a[a.indexOf('--in') + 1], 'utf8').replace('2020-05-28', '2026-12-10');",
+      "writeFileSync(a[a.indexOf('--out') + 1], text);",
+      "console.log('**Integrity:** clean');",
+    ].join('\n'));
+    const script = [
+      runnerFunction('guard_jd_file'),
+      runnerFunction('stale_requisition_reason'),
+      runnerFunction('early_stale_check'),
+      'out=$(early_stale_check "https://example.com/job/1" "$1"); rc=$?',
+      'echo "$out|rc=$rc"',
+    ].join('\n');
+    const env = { ...process.env, PROJECT_DIR: ROOT, POSTING_GUARD_SCRIPT: stub, STALE_REQ_DAYS: '180', CAREER_OPS_TODAY: '2026-12-15' };
+    const out = spawnSync(getBash(), ['-c', script, 'bash', jdFile], { encoding: 'utf8', env }).stdout.trimEnd();
+    assert.equal(out, '|rc=0');
+    assert.equal(readFileSync(jdFile, 'utf8'), raw);
+  });
+});
+
+test('early_stale_check refuses to clean the working directory when mktemp fails', () => {
+  inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    const cwd = join(dir, 'cwd');
+    mkdirSync(cwd);
+    writeFileSync(jdFile, 'Posted: 2020-05-28\nResearch Technician\n');
+    writeFileSync(join(cwd, '.verdict'), 'keep');
+    writeFileSync(join(cwd, '.clean'), 'keep');
+    const script = [
+      runnerFunction('guard_jd_file'),
+      runnerFunction('stale_requisition_reason'),
+      runnerFunction('early_stale_check'),
+      'early_stale_check "https://example.com/job/1" "$1" || true',
+    ].join('\n');
+    const env = { ...process.env, PROJECT_DIR: ROOT, TMPDIR: join(dir, 'missing'), STALE_REQ_DAYS: '180', CAREER_OPS_TODAY: '2026-12-15' };
+    spawnSync(getBash(), ['-c', script, 'bash', jdFile], { encoding: 'utf8', env, cwd });
+    assert.equal(readFileSync(join(cwd, '.verdict'), 'utf8'), 'keep');
+    assert.equal(readFileSync(join(cwd, '.clean'), 'utf8'), 'keep');
+  });
+});
+
 test('the full worker prompt says an old posting can still reach the worker', () => {
   const text = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
   assert.doesNotMatch(text, /never reaches you/);

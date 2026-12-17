@@ -934,7 +934,7 @@ stale_requisition_reason() {
 early_stale_check() {
   local jd_file="$2" copy rc=0 out=""
   [[ -s "$jd_file" ]] || return 0
-  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")"
+  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")" || return 0
   if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
     out=$(stale_requisition_reason "$1" "$copy") || rc=$?
   fi
