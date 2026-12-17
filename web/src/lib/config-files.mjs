@@ -26,22 +26,41 @@ export function isSecretKey(key) {
 
 const ENV_REF = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|^\$[A-Z_][A-Z0-9_]*$|^env:/;
 
+function secretQueryName(name) {
+  if (isSecretKey(name)) return true;
+  try {
+    return isSecretKey(decodeURIComponent(name));
+  } catch {
+    return true; // a malformed escape hides what the name is
+  }
+}
+
 function redactString(value) {
   if (ENV_REF.test(value)) return FROM_ENV;
+  // Credentials in the user part of a URL (`https://user:pass@host/`).
+  let out = value.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/?#\s@]+@/gi, `$1${REDACTED}@`);
   // A secret can ride in a URL query string (`?token=...`).
-  return value.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (m, sep, name) =>
-    isSecretKey(name) ? `${sep}${name}=${REDACTED}` : m,
+  out = out.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (m, sep, name) =>
+    secretQueryName(name) ? `${sep}${name}=${REDACTED}` : m,
   );
+  return out;
 }
 
 /** Deep copy of `value` with secret-named keys and env references redacted. */
-export function redactConfig(value) {
-  if (Array.isArray(value)) return value.map(redactConfig);
-  if (value && typeof value === "object" && !(value instanceof Date)) {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = isSecretKey(k) && v !== null && v !== "" ? REDACTED : redactConfig(v);
+export function redactConfig(value, seen = new Set()) {
+  if (Array.isArray(value) || (value && typeof value === "object" && !(value instanceof Date))) {
+    if (seen.has(value)) throw new RangeError("config contains a self-referencing alias");
+    seen.add(value);
+    let out;
+    if (Array.isArray(value)) {
+      out = value.map((v) => redactConfig(v, seen));
+    } else {
+      out = {};
+      for (const [k, v] of Object.entries(value)) {
+        out[k] = isSecretKey(k) && v !== null && v !== "" ? REDACTED : redactConfig(v, seen);
+      }
     }
+    seen.delete(value);
     return out;
   }
   if (typeof value === "string") return redactString(value);
@@ -62,16 +81,25 @@ export function readConfigFile(root, file, { format = "yaml", pick } = {}) {
   if (!fs.existsSync(path.resolve(root, file))) return { status: "missing" };
   const real = realInside(root, file);
   if (!real) return { status: "outside" };
-  let doc;
+  let safe;
   try {
     const text = fs.readFileSync(real, "utf8");
-    doc = format === "json" ? JSON.parse(text) : loadYaml(text);
+    let doc = format === "json" ? JSON.parse(text) : loadYaml(text);
+    if (pick && doc && typeof doc === "object") doc = { [pick]: doc[pick] ?? [] };
+    safe = redactConfig(doc ?? {});
   } catch (e) {
-    return { status: "error", error: e instanceof Error ? e.message.split("\n")[0] : String(e) };
+    // A parser message can quote a piece of the file, so only the line number is kept.
+    const line = Number.isInteger(e?.mark?.line) ? e.mark.line + 1 : null;
+    return { status: "error", error: `Could not parse this file.${line ? ` Check line ${line}.` : ""}` };
   }
-  if (pick && doc && typeof doc === "object") doc = { [pick]: doc[pick] ?? [] };
-  const safe = redactConfig(doc ?? {});
   return { status: "ok", text: yaml.dump(safe, { lineWidth: 120, noRefs: true }), doc: safe };
+}
+
+/** Path of config/privacy.yml for a data root, as lib/privacy-guard.mjs resolves it. */
+export function privacyConfigPath(root, env = process.env) {
+  const override = env.CAREER_OPS_PRIVACY?.trim();
+  if (!override) return path.join(root, "config", "privacy.yml");
+  return path.isAbsolute(override) ? override : path.resolve(root, override);
 }
 
 /** Names of the CAREER_OPS_* environment flags that are set; values never leave the server. */

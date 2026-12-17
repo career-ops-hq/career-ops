@@ -2,7 +2,7 @@ import path from "node:path";
 import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { scheduledStorePath } from "@/lib/scheduled-runner-path.mjs";
-import { careerOpsEnvFlags, FROM_ENV, readConfigFile } from "@/lib/config-files.mjs";
+import { careerOpsEnvFlags, FROM_ENV, privacyConfigPath, readConfigFile } from "@/lib/config-files.mjs";
 import { getT } from "@/lib/i18n/server";
 import { configNode } from "@/lib/config-view.mjs";
 import { ConfigValueView } from "@/components/config-value-view";
@@ -23,7 +23,7 @@ export async function ConfigFilesSection() {
     { label: "config/profile.yml", abs: getProfilePath(root) },
     { label: "portals.yml", abs: portalsConfigPath(root) },
     { label: "config/plugins.yml", abs: path.join(root, "config", "plugins.yml") },
-    { label: "config/privacy.yml", abs: process.env.CAREER_OPS_PRIVACY?.trim() ? path.resolve(root, process.env.CAREER_OPS_PRIVACY.trim()) : path.join(root, "config", "privacy.yml") },
+    { label: "config/privacy.yml", abs: privacyConfigPath(root) },
     { label: "data/scheduled-jobs.json", abs: scheduledStorePath(root), format: "json", pick: "jobs" },
   ];
   const env = careerOpsEnvFlags();

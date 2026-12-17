@@ -143,3 +143,70 @@ test("careerOpsEnvFlags lists set CAREER_OPS_* names only", () => {
   const flags = careerOpsEnvFlags({ CAREER_OPS_DATA_DIR: "/app/userdata", CAREER_OPS_EMPTY: "", HOME: "/h", APIFY_TOKEN: "x" });
   assert.deepEqual(flags, ["CAREER_OPS_DATA_DIR"]);
 });
+
+test("redactConfig hides the user and password part of a URL", () => {
+  const out = redactConfig({
+    a: "https://alice:hunter2@example.com/feed?q=sre",
+    b: "https://token-only@example.com/x",
+    c: "https://example.com/plain",
+  });
+  assert.equal(out.a, `https://${REDACTED}@example.com/feed?q=sre`);
+  assert.equal(out.b, `https://${REDACTED}@example.com/x`);
+  assert.equal(out.c, "https://example.com/plain");
+});
+
+test("redactConfig reads percent-encoded query names before the secret check", () => {
+  const out = redactConfig({ u: "https://x.example/?%74oken=sk-demo&q=1&%E0=zzz" });
+  assert.ok(!out.u.includes("sk-demo"), out.u);
+  assert.ok(!out.u.includes("zzz"), out.u);
+  assert.ok(out.u.includes("q=1"), out.u);
+});
+
+test("readConfigFile shows fixed parse-error text with no file content", () => {
+  const { base, root } = makeRoot();
+  try {
+    writeFileSync(join(root, "a.json"), '{"password": "hunter2-leak" oops}');
+    const j = readConfigFile(root, join(root, "a.json"), { format: "json" });
+    assert.equal(j.status, "error");
+    assert.ok(!String(j.error).includes("hunter2-leak"), j.error);
+    assert.match(j.error, /^Could not parse this file\./);
+    writeFileSync(join(root, "portals.yml"), "password: hunter2-leak\nbad: [unclosed\n");
+    const y = readConfigFile(root, join(root, "portals.yml"));
+    assert.equal(y.status, "error");
+    assert.ok(!String(y.error).includes("hunter2-leak"), y.error);
+    assert.ok(!String(y.error).includes("unclosed"), y.error);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("readConfigFile returns an error status for a YAML alias that contains itself", () => {
+  const { base, root } = makeRoot();
+  try {
+    writeFileSync(join(root, "portals.yml"), "a: &x\n  self: *x\n");
+    const r = readConfigFile(root, join(root, "portals.yml"));
+    assert.equal(r.status, "error");
+    assert.equal(r.text, undefined);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("privacyConfigPath matches getPrivacyConfigPath for default, relative, absolute and blank overrides", async () => {
+  const { getPrivacyConfigPath } = await import("../../../lib/privacy-guard.mjs");
+  const { privacyConfigPath } = await import("../../src/lib/config-files.mjs");
+  const { base, root } = makeRoot();
+  const saved = { root: process.env.CAREER_OPS_ROOT, priv: process.env.CAREER_OPS_PRIVACY };
+  try {
+    process.env.CAREER_OPS_ROOT = root;
+    for (const v of [undefined, "", "   ", "alt/privacy.yml", join(base, "abs.yml")]) {
+      if (v === undefined) delete process.env.CAREER_OPS_PRIVACY; else process.env.CAREER_OPS_PRIVACY = v;
+      assert.equal(privacyConfigPath(root), getPrivacyConfigPath(), JSON.stringify(v));
+    }
+  } finally {
+    for (const [k, v] of [["CAREER_OPS_ROOT", saved.root], ["CAREER_OPS_PRIVACY", saved.priv]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    rmSync(base, { recursive: true, force: true });
+  }
+});
