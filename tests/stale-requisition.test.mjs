@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
@@ -137,4 +137,27 @@ test('--stale-days refuses a value that overflows Bash arithmetic', () => {
   const r = spawnSync(getBash(), [join(ROOT, 'batch/batch-runner.sh'), '--stale-days', '18446744073709551617'], { encoding: 'utf8' });
   assert.match(r.stdout, /--stale-days must be at most 9223372036854775807/);
   assert.ok(exitedNonZero(r), describeSpawn(r, 'an overflowing --stale-days must fail'));
+});
+
+test('posting-age.mjs reads --today=YYYY-MM-DD the same as --today YYYY-MM-DD', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'posting-age-eq-'));
+  try {
+    const jd = join(dir, 'jd.txt');
+    writeFileSync(jd, 'Posted: 2026-12-01\nRole');
+    const a = spawnSync('node', [join(ROOT, 'posting-age.mjs'), jd, '--today', '2026-12-15'], { encoding: 'utf8' });
+    const b = spawnSync('node', [join(ROOT, 'posting-age.mjs'), jd, '--today=2026-12-15'], { encoding: 'utf8' });
+    assert.equal(a.stdout.trim(), '14\t2026-12-01');
+    assert.equal(b.stdout.trim(), a.stdout.trim());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('posting-age.mjs resolves a relative JD path under the data root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'posting-age-root-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'posting-age-cwd-'));
+  try {
+    mkdirSync(join(root, 'jds'));
+    writeFileSync(join(root, 'jds', 'x.md'), 'Posted: 2026-12-01\nRole');
+    const r = spawnSync('node', [join(ROOT, 'posting-age.mjs'), 'jds/x.md', '--today', '2026-12-15'], { encoding: 'utf8', cwd, env: { ...process.env, CAREER_OPS_ROOT: root } });
+    assert.equal(r.stdout.trim(), '14\t2026-12-01');
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(cwd, { recursive: true, force: true }); }
 });

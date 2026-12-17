@@ -9,7 +9,8 @@
 // read as the posting date.
 import { readFileSync } from 'node:fs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 
 const MONTHS = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
@@ -57,11 +58,10 @@ if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, ['--today', '--help', '-h'], 'Usage: node posting-age.mjs <jd-file> [--today YYYY-MM-DD]', { valueFlags: ['--today'], requireOperand: true });
   const file = args.find((a) => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--today');
-  const todayAt = args.indexOf('--today');
-  const today = todayAt >= 0 ? args[todayAt + 1] : undefined;
+  const today = flagValue(args, '--today');
   if (file) {
     let text = '';
-    try { text = readFileSync(file, 'utf8'); } catch { /* an unreadable file has no date */ }
+    try { text = readFileSync(resolveUserPath(file, getCareerOpsRoot()), 'utf8'); } catch { /* an unreadable file has no date */ }
     const date = postingDate(text);
     if (date) console.log(`${postingAgeDays(text, today)}\t${date}`);
   }
