@@ -6739,11 +6739,13 @@ async function main() {
         indexDeferred = async () => {
           try { await processJobs(); } catch (err) { recordError(err); }
         };
-      } else if (company._isBoard) {
+      } else if (company._isBoard || company._isWebsearch) {
         // Never await an employer barrier inside a fetch worker: enough fast
         // boards could occupy every worker before the employer can start.
+        // A search hit waits too, so a native employer result claims a shared
+        // URL or company-and-role key first.
         deferredBoards.push(async () => {
-          try { await processJobs(); } catch (err) { recordError(err); }
+          try { await processJobs(); } catch (err) { recordError(err, { retryable: !company._isWebsearch }); }
         });
       } else {
         await processJobs();
