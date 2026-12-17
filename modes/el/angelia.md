@@ -8,7 +8,7 @@
 
 Αυτό το αρχείο είναι το στρώμα της ελληνικής αγοράς: λεξιλόγιο, έλεγχοι αγοράς και το πρότυπο της αναφοράς. Η διαδικασία είναι η κανονική του `modes/oferta.md`. Διάβασε εκείνο το αρχείο πριν από το Block A και εφάρμοσε αυτές τις ενότητες όπως είναι γραμμένες εκεί:
 
-- **Unattended runs**, **Liveness gate** (για URL του LinkedIn πρώτα AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** και **Agency confirmation gate**, όλα πριν από το Block A. Ένα gate που σταματά, σταματά και εδώ.
+- **Unattended runs**, **Integrity gate** (πάντα: το Block A διαβάζει το καθαρό `jd.clean.txt` του `posting-guard.mjs`, ποτέ το ακατέργαστο κείμενο), **Liveness gate** (για URL του LinkedIn πρώτα AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** και **Agency confirmation gate**, όλα πριν από το Block A. Ένα gate που σταματά, σταματά και εδώ.
 - **GitHub evidence freshness**: μετά τα gates και πριν από το Block A, τρέξε μία φορά `node evidence-freshness.mjs`. Ένας batch worker δεν το τρέχει: διαβάζει το αποτέλεσμα του runner (`batch/batch-prompt.md` -> Step 1.7). Με `"stale": true`, μετάφρασε το αγγλικό `notice` του script στη γλώσσα `language.output` και βάλ' το ως πρώτη γραμμή της απάντησης, ακολουθούμενο από το ισοδύναμο του "Να τρέξω το `expand` και μετά να αξιολογήσω ξανά;" στη γλώσσα `language.output`, και συνέχισε την αξιολόγηση χωρίς να περιμένεις (σε unattended run μη ρωτάς). Με οποιοδήποτε άλλο αποτέλεσμα μην πεις τίποτα. Από εδώ ποτέ μην τρέξεις το `expand` ή το `github-evidence.mjs`, και ποτέ μην αλλάξεις score, block ή απόφαση εξαιτίας αυτού του ελέγχου. Κατάγραψε το αποτέλεσμα στο πεδίο `evidence_freshness` της Machine Summary· μόνο αν είναι stale, πρόσθεσε τη γραμμή `**GitHub evidence:**` στην κεφαλίδα της αναφοράς.
 - **Bounded Research Budget**: το πολύ 5 αναζητήσεις WebSearch για τα Blocks D και G μαζί, χωρίς `deep`, χωρίς subagent.
 - Οι αναλυτικοί κανόνες του Block 0 και των Blocks A-G (σημειώνονται σε κάθε block παρακάτω), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** και **Post-evaluation**.
@@ -128,6 +128,8 @@
 
 Αξιολόγησε αν η αγγελία αντιστοιχεί σε πραγματική, ανοιχτή θέση. **Ηθικό πλαίσιο:** παρατηρήσεις, όχι κατηγορίες. Κάθε σήμα έχει θεμιτές εξηγήσεις· το βάρος το αποφασίζει ο χρήστης.
 
+**Integrity:** πάντα, από το **Integrity gate**: γράψε στην αρχή αυτού του block `**Integrity:** clean` ή `**Integrity:** flagged` με τις κλάσεις που επισημάνθηκαν (η ετικέτα μένει στα αγγλικά). Μόνο ενημερωτικό· ποτέ δεν σταματά την αξιολόγηση (`docs/POSTING_GUARD.md`).
+
 Σήματα (λεπτομέρειες στο `modes/oferta.md` -> Block G):
 1. **Επικαιρότητα** (από το snapshot του liveness gate): ημερομηνία δημοσίευσης, κατάσταση του κουμπιού αίτησης, ανακατεύθυνση σε γενική σελίδα καριέρας.
 2. **Ποιότητα της περιγραφής:** συγκεκριμένες τεχνολογίες, ομάδα και πλαίσιο, ρεαλιστικές απαιτήσεις, σαφές αντικείμενο για 6-12 μήνες, δηλωμένη αμοιβή, ποσότητα γενικόλογου κειμένου, εσωτερικές αντιφάσεις.
@@ -193,7 +195,7 @@
 - `{YYYY-MM-DD}` = σημερινή ημερομηνία
 - Μέσω γραφείου χωρίς γνωστό εργοδότη (#1596): slug `confidential-{agency-slug}`. Το αρχείο δεν μετονομάζεται ποτέ όταν ο εργοδότης γίνει γνωστός.
 
-Τα ονόματα των πεδίων της κεφαλίδας (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) και τα `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` και `## Job Description (archived verbatim)` μένουν στα αγγλικά: τα scripts και η web εφαρμογή τα διαβάζουν με το όνομά τους.
+Τα ονόματα των πεδίων της κεφαλίδας (`Date`, `URL`, `Official employer posting`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) και τα `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` και `## Job Description (archived verbatim)` μένουν στα αγγλικά: τα scripts και η web εφαρμογή τα διαβάζουν με το όνομά τους.
 
 **Μορφή της αναφοράς:**
 
@@ -202,6 +204,7 @@
 
 **Date:** {YYYY-MM-DD}
 **URL:** {URL της αγγελίας}
+**Official employer posting:** {επιβεβαιωμένο URL του εργοδότη ή του ATS για την ίδια θέση· παράλειψε τη γραμμή αν δεν είναι γνωστό}
 **Via:** {γραφείο ευρέσεως εργασίας ή εταιρεία επιλογής, ή — για απευθείας αίτηση}
 **Archetype:** {που εντοπίστηκε}
 **Score:** {X/5}
