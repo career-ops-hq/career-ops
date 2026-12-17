@@ -14,7 +14,7 @@
       "source": {
         "source": "github",
         "repo": "career-ops-hq/career-ops",
-        "ref": "career-ops-v1.41.0"
+        "ref": "career-ops-v2.0.0"
       },
       "description": "Open-source AI job search that runs locally in your AI coding CLI: scan job portals, evaluate listings into a structured A-H report with a 1-5 score, tailor your CV, track applications",
       "category": "productivity",
