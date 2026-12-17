@@ -54,6 +54,22 @@ function canonicalizeSeparators(numStr) {
   return numStr.replace(grouped, '$1').replace(sep, '.');
 }
 
+/**
+ * The text with every hyphen look-alike a posting may carry between two bounds
+ * written as an ASCII hyphen: the Unicode hyphen (U+2010), the non-breaking
+ * hyphen (U+2011) that word processors insert, the figure dash (U+2012), the
+ * minus sign (U+2212) and the small and full-width hyphen-minus. The range
+ * patterns accept only "-", the en dash and the em dash, so "80k" + U+2011 +
+ * "90k" read as nothing. Each character maps to one, so every offset into the
+ * text stays valid.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function unifyRangeDashes(raw) {
+  return String(raw ?? '').replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-');
+}
+
 const ISO_4217_CODES = new Set(Intl.supportedValuesOf('currency'));
 
 /**
@@ -173,7 +189,7 @@ function parseChineseAmount(raw) {
  * @returns {{min: number, max: number, mid: number} | null}
  */
 export function parseAmount(raw) {
-  let s = String(raw ?? '').trim();
+  let s = unifyRangeDashes(raw).trim();
   if (!s || s === '?' || s === '-' || /^(n\/?a|null)$/i.test(s)) return null;
   if (ZH_HINT_RE.test(s)) return parseChineseAmount(s);
   // Decided on the whole string, before any label, bullet suffix or note is

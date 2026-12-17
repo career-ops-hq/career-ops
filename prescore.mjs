@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1642,7 +1642,7 @@ function parseWithWan(text) {
  */
 export function extractJdComp(jdText) {
   const original = String(jdText ?? '');
-  const text = joinBetweenBounds(original);
+  const text = joinBetweenBounds(unifyRangeDashes(original));
   // Matches are read on the joined text; the figure shows the words as written.
   const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
