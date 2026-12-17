@@ -10,7 +10,7 @@ Before the agent changes a protected file, it:
 
 1. Reads the current file, or confirms it does not exist.
 2. Shows the exact current-versus-proposed diff in a ```` ```diff ```` block with `--- a/<path>` and `+++ b/<path>` headers naming the file.
-3. Stops and waits for your next message to approve that diff. When several files are proposed at once, your approval names each file by the path in its diff headers, or approves them together ("approve all", "approve both").
+3. Stops and waits for your next message to approve that diff. When several files are proposed at once, reply in one of two forms and nothing else: "approve all" (or "approve both"), or "approve" followed by the paths from the diff headers ("approve cv.md and config/profile.yml"). Any other reply to a multi-file proposal is treated as not approved, and the agent asks again.
 4. Applies only the approved change, then shows the resulting diff of what it actually wrote.
 5. Shows a new diff and asks again if the change or the files involved change.
 
@@ -54,9 +54,10 @@ Save this as `.claude/hooks/review-before-write.sh` and run `chmod +x` on it. It
 # Denies a direct Claude Code edit to a protected file unless, in this session:
 #   1. an assistant message showed a diff whose ---/+++ headers name the file,
 #   2. the latest user message came after the most recent such diff,
-#      approves it, and contains no refusal or deferral, and
-#   3. if that turn proposed more than one file, the approval names this
-#      file's full path or approves them together ("approve all", "approve both").
+#      approves it, and contains no refusal, deferral or question, and
+#   3. if that turn proposed more than one file, every line of the reply is
+#      "approve all"/"approve both" or "approve <path>, <path> and <path>",
+#      and this file's full path is listed (or the set is approved).
 # Otherwise it stays silent and Claude Code's normal permission flow applies.
 # It reads the transcript but never writes or logs it.
 set -eu
@@ -88,8 +89,11 @@ target="$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.not
 [ -n "$target" ] || pass
 
 root="${CLAUDE_PROJECT_DIR:-$(printf '%s' "$input" | jq -r '.cwd // ""')}"
+# Windows sends C:\project\cv.md; compare with forward slashes on both sides.
+root="$(printf '%s' "$root" | tr '\\' '/')"
+target="$(printf '%s' "$target" | tr '\\' '/')"
 case "$target" in
-  /*) rel="${target#"${root%/}"/}" ;;
+  /*|[A-Za-z]:/*) rel="${target#"${root%/}"/}" ;;
   *) rel="${target#./}" ;;
 esac
 
@@ -159,25 +163,28 @@ printf '%s' "$answer" | grep -Eq "$approval" || deny "$reason"
 # apostrophe or none (can't, cant, don't, dont...), asks to rework the diff,
 # and approvals put off or made conditional ("apply both after I review them",
 # "approve config/profile.yml; change cv.md first", "approved if it builds").
+# A question is not an approval: "should I approve this?" asks again.
+printf '%s' "$answer" | grep -q '?' && deny "$reason"
 printf '%s' "$answer" | grep -Eq "(^|[^a-z])(not|no|nope|never|cannot|[a-z]+n('|’)t|(do|ca|wo|did|does|is|are|was|were|should|could|would)nt|wait|hold|stop|cancel|reject(ed)?|decline[ds]?|den(y|ied)|revise[ds]?|redo|instead|except|first|after|before|until|once|later|when|if|unless|pending|tomorrow)([^a-z]|$)" && deny "$reason"
-# When one turn proposed several files, approving one of them is not approving
-# the rest. The answer must name this file's full path as a whole word, with or
-# without the a/ or b/ prefix from the diff header (so data/career-profile.yml
-# does not approve config/profile.yml), or approve the set as a whole
-# ("approve all", "apply both", "approve all of them", "go ahead with both").
-# The answer is split into clauses at ; ! ? "but" and a full stop before a
-# space, and every clause that names this file must also approve it, so
-# "I approve config/profile.yml; cv.md needs more work" does not approve cv.md.
-# This is still a keyword check: it fails closed, it does not read meaning.
+# When one turn proposed several files, free text is too easy to misread
+# ("I approve config/profile.yml and cv.md needs more work"), so the reply must
+# use a fixed form. Every non-empty line has to be either
+#   approve all | approve both | go ahead with both | apply all ...
+# or
+#   approve <path>, <path> and <path>     (a/ or b/ prefixes allowed)
+# and this file's full path must be listed, unless the set was approved.
+# Anything else denies and asks again.
 if [ "$scope" = multi ]; then
   path="$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]' | sed 's/[][\.*^$+?(){}|]/\\&/g')"
-  clauses="$(printf '%s\n' "$answer" | awk '{ gsub(/[;!?]|\.( |$)| but /, "\n"); print }')"
-  named="$(printf '%s\n' "$clauses" | grep -E "(^|[^a-z0-9_./-])([ab]/)?$path[.,:)]?([^a-z0-9_./-]|\$)" || true)"
-  if [ -n "$named" ]; then
-    printf '%s\n' "$named" | grep -Evq "$approval" && deny "$reason"
-  else
-    printf '%s' "$answer" | grep -Eq '(^|[^a-z])((approve[ds]?|apply|go ahead with) (them )?(all|both)|(all|both) (of it|of them|of these|of those|changes|diffs|files))([^a-z]|$)' \
-      || deny "$reason"
+  lead='^((yes|ok|okay),? )?(i )?'
+  setform="${lead}(approved?|approves|apply|go ahead with),? (them )?(all|both)( of (it|them|these|those))?( (changes|diffs|files))?\$"
+  item='([ab]/)?[a-z0-9_][a-z0-9_./-]*'
+  listform="${lead}(approved?|approves|apply):? (the )?$item((,| and|, and) $item)*( (change|changes|diff|diffs))?\$"
+  lines="$(printf '%s\n' "$answer" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; s/[.!]+$//' | grep -v '^$' || true)"
+  [ -n "$lines" ] || deny "$reason"
+  printf '%s\n' "$lines" | grep -Evq -e "$setform" -e "$listform" && deny "$reason"
+  if ! printf '%s\n' "$lines" | grep -Eq "$setform"; then
+    printf '%s\n' "$lines" | grep -Eq "[ :,]([ab]/)?$path(,| |\$)" || deny "$reason"
   fi
 fi
 
@@ -197,7 +204,8 @@ Direct `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls from Claude Code to
 - **Shell commands.** `sed -i`, `>`, `cp`, `mv`, `rm` or `git checkout` through the Bash tool all bypass it. The instruction below is the only guard there.
 - **Scripts and generators** that write these files themselves.
 - **Other agent CLIs** (Codex, OpenCode, Gemini CLI and the rest), and edits from your editor or any other program.
-- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that it names this file's full path in a clause that approves it, or approves them together. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
+- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no question mark, no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that the reply uses only the fixed forms from step 3 and lists this file's full path or approves them all. For a single file it is still a keyword check on free text: it denies when it sees a refusal or a question, and anything it does not recognise as approval also denies, but it does not read meaning. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
+- **Windows.** Backslash paths and drive letters (`C:\project\cv.md`) are converted before matching. This was tested with simulated Windows input, not on a Windows machine.
 
 Subagents were not tested.
 
