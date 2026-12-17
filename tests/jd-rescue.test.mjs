@@ -554,6 +554,17 @@ console.log('\njd-rescue.mjs — JD recovery from structured page data');
   const street = fromLdJson(ldJson(jobPosting({ jobLocation: { '@type': 'Place', address: { streetAddress: '251 E. Huron', addressLocality: 'Chicago', addressRegion: 'IL' } } })));
   if (street?.text.includes('**Location:** 251 E. Huron, Chicago, IL')) pass('fromLdJson keeps jobLocation.address.streetAddress in the Location line');
   else fail(`fromLdJson street => ${JSON.stringify(street?.text.split('\n').slice(0, 4))}`);
+  // A line break inside the street must not cut the city off the Location line.
+  const { structuredLocationLines } = await import(pathToFileURL(join(ROOT, 'batch/jd-rescue.mjs')).href);
+  for (const br of ['\n', '\r\n', ' \n\n ']) {
+    const broken = fromLdJson(ldJson(jobPosting({ jobLocation: { '@type': 'Place', address: { streetAddress: `251 E. Huron${br}Suite 100`, addressLocality: 'Chicago', addressRegion: 'IL' } } })));
+    const lines = structuredLocationLines([broken]);
+    if (JSON.stringify(lines) === '["Location: 251 E. Huron Suite 100, Chicago, IL"]') pass(`a street with ${JSON.stringify(br)} inside keeps its city in the Location line`);
+    else fail(`street with ${JSON.stringify(br)} => ${JSON.stringify(lines)}`);
+  }
+  const blank = fromLdJson(ldJson(jobPosting({ jobLocation: { '@type': 'Place', address: { streetAddress: ' \n ', addressLocality: 'Chicago', addressRegion: 'IL' } } })));
+  if (blank?.text.includes('**Location:** Chicago, IL')) pass('a blank street adds no empty part to the Location line');
+  else fail(`blank street => ${JSON.stringify(blank?.text.split('\n').slice(0, 4))}`);
   const { jobLocation: _drop, ...noLoc } = jobPosting();
   const none = fromLdJson(ldJson(noLoc));
   if (none && !/Location/.test(none.text)) pass('fromLdJson writes no Location line when the posting has no jobLocation');
