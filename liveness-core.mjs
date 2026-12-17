@@ -1,19 +1,157 @@
+import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
+import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
+import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
+
+// Portals write closure banners with typographic punctuation and accents:
+// WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
+// A pattern spelled with a plain apostrophe silently never matches, so a clearly
+// expired posting fell through to `no_apply_control` → uncertain → never filtered.
+// Normalize once at the entry point and spell every pattern below in the
+// normalized alphabet: ASCII quotes, no diacritics, collapsed whitespace.
+//
+// keepLineBreaks collapses a run of whitespace that held a line break to "\n"
+// instead of " ". Every run becomes one character either way, so the two forms
+// of a text line up index for index.
+function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/[‘’ʼ′´`]/g, "'")
+    .replace(/[“”″]/g, '"')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
+}
+
 const HARD_EXPIRED_PATTERNS = [
   /job (is )?no longer available/i,
-  /job.*no longer open/i,
-  /position has been filled/i,
+  // "is no longer open" must stay on one sentence of the job copy. "no longer
+  // open to relocation only" is prose about who may apply, not a closed posting,
+  // but "no longer open to applicants" is a closure unless a qualifier narrows it
+  // ("to candidates outside Canada").
+  /\bjob\b[^.!?\n]{0,120}?\b(?:is|was) no longer open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))\b/i,
+  // Generalized "filled" signal. The old /position has been filled/ missed the
+  // phrasing SPA ATSs (Phenom, e.g. careers.icf.com) inject on a filled req —
+  // "the job you are trying to apply for has been filled" — so those pages
+  // returned HTTP 200 with a generic Apply control and were classified active.
+  // A job noun within 60 chars, then "has been filled" — but NOT when the thing
+  // filled is an application/form (the lookbehind) or "filled out" (the
+  // lookahead). Both guards avoid the worse error: reading a LIVE posting whose
+  // copy says "once the application form has been filled…" as expired.
+  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)/i,
   /this job has expired/i,
   /job posting has expired/i,
-  /no longer accepting applications/i,
-  /this (position|role|job) (is )?no longer/i,
-  /this job (listing )?is closed/i,
+  // "no longer accepting applications from staffing agencies / via email" is
+  // live copy about how to apply, not a closed posting.
+  /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
+  // Closure wording only. The bare /this role no longer/ also read live copy
+  // such as "This role no longer requires on-call" as expired.
+  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|you\b|your\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
+  // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
+  // writes "This role is closed" (111 of 111 uncertain postings measured in
+  // one run, #4175), and other boards use "position". The three nouns are
+  // interchangeable in JD copy.
+  //
+  // The trailing \b(?!-) is a compound-adjective guard. Without it,
+  // "This role is closed-loop control of the platform" (real prose in a
+  // control-systems JD, per santifer's review on #4194) matches the "is
+  // closed" fragment and returns expired. \b requires end-of-word after
+  // "closed"; (?!-) additionally rejects the hyphen case that \b alone
+  // allows (d->- is word->non-word, so \b matches; the lookahead is what
+  // catches closed-loop / closed-form / closed-source). "closedown" is
+  // rejected by \b alone (d->o is word->word).
+  //
+  // "now" is optional for NHS Jobs (jobs.nhs.uk), which keeps a closed advert's
+  // whole page, attachments included, under "This job is now closed". An
+  // attachment named "HOW TO APPLY.pdf" reads as an Apply control, so a closed
+  // advert read active when it had one and uncertain when it did not.
+  //
+  // "Closed to" takes the same guard as "no longer open to" above. "This role
+  // is now closed to external applicants; internal candidates can still apply"
+  // closes the posting to one group of applicants and leaves it open to the
+  // other, so it is not a closure. "Closed to new applicants" is.
+  /this (?:job|role|position)(?: listing)? is (?:now )?closed\b(?!-)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))/i,
+  // Apply for a public appointment (apply-for-public-appointment.service.gov.uk)
+  // keeps a closed role's whole page under a banner: "You can't apply for this
+  // appointment" over "The application deadline has passed or the appointment
+  // has been closed for applications." Every role page, open or closed, links
+  // the service's name, "Apply for a public appointment", outside its <nav>
+  // and has a "How to apply" accordion button. Both read as Apply controls, so
+  // a closed role read active. Either pattern decides it, so a reworded clause
+  // leaves the other. The heading counts only with the deadline clause after
+  // it: a department's eligibility copy can say "you can't apply for this
+  // appointment if you are a serving civil servant".
+  /\byou (?:can't|cannot) apply for this appointment\W+the application deadline has passed\b/i,
+  /\bthe appointment has been closed for applications\b/i,
   /job (listing )?not found/i,
+  // Built In keeps a removed posting's full JD and its APPLY control, and says
+  // it is gone only in a banner under the title: "Sorry, this job was removed
+  // at 08:47 p.m. (UTC) on Wednesday, Oct 14, 2026" (#6327). The "sorry"
+  // keeps a sibling listing's "Job removed" badge from matching.
+  /\bsorry,? this job was removed\b/i,
+  // A closure page whose only content is the sentence itself (#5000 defect 3):
+  // "You can't view this job because it's not available at this time". It sits
+  // in the hard tier because the sentence is a statement about THIS posting,
+  // like "job not found" above, and it is often the only thing a closed page
+  // renders. Spelled in the normalized alphabet like every pattern here.
+  /can't view this job because it's not available/i,
   /the page you are looking for doesn.t exist/i,
-  /applications?\s+(?:(?:have|are|is)\s+)?closed/i,
-  /closed on \d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i,
-  /closed on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}/i,
+  // Eightfold career sites (e.g. netapp.eightfold.ai) render a closed req as a
+  // near-empty page whose only body is "The job you are looking for may have
+  // closed." Without this it read as insufficient_content (uncertain). Anchored
+  // on the subject "the job you are looking for" plus a closed verb, so prose
+  // that merely contains the word "closed" never matches.
+  /\bthe job you(?:'re| are) (?:looking|searching) for (?:may |might |could )?(?:have |has )?closed\b/i,
+  // A trailing "?" makes it a question, not a statement about this posting:
+  // Phenom career sites (Truist) put "Applications closed? Don't see what you're
+  // looking for?" on every search page, so the question form is boilerplate.
+  /applications?\s+(?:(?:have|are|is)\s+)?closed(?!\s*\?)/i,
+  // "Was closed on 15 December" is a closure. "Will be closed on", "is to be
+  // closed on" and "may be closed on" give a date still ahead, on a posting
+  // that is open until then.
+  /(?<!\bbe\s)closed on \d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i,
+  /(?<!\bbe\s)closed on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}/i,
   /diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
-  /offre (expirée|n'est plus disponible)/i,
+  // VDAB keeps a closed vacancy's page, "Solliciteer nu" button and all, under
+  // this banner.
+  /deze vacature is niet meer gepubliceerd/i,
+  // getManfred keeps a closed posting's page up without its Apply button and
+  // dates the closure above the title. Postings written in English often have
+  // an FAQ button such as "Can I apply from anywhere?", which reads as an Apply
+  // control, so this has to be a hard pattern.
+  /\boferta cerrada el \d{1,2}\/\d{1,2}\/\d{4}/i,
+  // French closure banners. Spelled accent-free on purpose: normalizeForMatch
+  // strips diacritics, so "expiree" here matches "expirée" on the page.
+  /offre (expiree|n'est plus disponible)/i,
+  /(cette )?offre n'est plus (disponible|en ligne|active)/i,
+  /(offre|poste|annonce) (deja )?pourvu(e)?/i,
+  /offre (cloturee|desactivee|terminee)/i,
+  /ce poste n'est plus (disponible|a pourvoir|ouvert)/i,
+  /recrutement (termine|cloture)/i,
+  /candidatures (closes|cloturees)/i,
+  // Polish (pracuj.pl and boards on the same layout keep an archived offer
+  // online, "Aplikuj" button included, and say it is closed only in a banner).
+  // Spelled in the normalized alphabet: normalizeForMatch() folds ą/ń/ż but
+  // not ł, which NFD does not decompose, hence the [łl] classes.
+  /og[łl]oszenie wygas[łl]o/i,
+  /pracodawca zakonczy[łl] zbieranie zg[łl]oszen/i,
+  /oferta (jest )?nieaktualna/i,
+  /oferta archiwalna/i,
+  /kandydaci nie sa juz akceptowani/i,
+  // Norwegian closure banners. arbeidsplassen.no, Jobbnorge and employer
+  // career sites can keep a closed posting's "Søk her" link, so this has to be
+  // a hard pattern (#6620). normalizeForMatch() folds å to a but not ø, hence
+  // [øo] and "gatt". Only the past tense and statements that the post is gone
+  // match: a deadline still ahead ("Søknadsfrist: 20.11.2026", "Søknadsfristen
+  // utløper 20. november") and "Stillingen vil bli besatt" never do.
+  /s[øo]knadsfristen (?:er utl[øo]pt|har gatt ut)/i,
+  /\b(?:stillingen|annonsen) er (?:ikke lenger (?:ledig|aktiv|tilgjengelig)|besatt|utl[øo]pt)\b/i,
+  // Portuguese closure banner. ITJobs.pt answers a closed ad with HTTP 200 and
+  // a page headed "Anúncio inactivo" that says "O anúncio que procura expirou
+  // ou terá já sido removido", followed by related live ads. Without this it
+  // read no_apply_control (uncertain), so scan --verify never dropped it.
+  // Spelled in the normalized alphabet (ú -> u).
+  /\bo anuncio que procura expirou\b/i,
 ];
 
 const LISTING_PAGE_PATTERNS = [
@@ -21,8 +159,75 @@ const LISTING_PAGE_PATTERNS = [
   /search for jobs page is loaded/i,
 ];
 
+// Weak expiry signals: real when nothing else on the page contradicts them,
+// but too broad to override a visible apply control. The tier distinction
+// exists because HARD_EXPIRED_PATTERNS is checked BEFORE hasApplyControl —
+// anything placed there wins over a live Apply button on the page.
+//
+// /\bjob expired\b/i lived in HARD_EXPIRED_PATTERNS in the first cut of #4175
+// and false-fired on four live-posting shapes santifer measured in the #4194
+// review: a "Similar jobs" carousel with a "Job Expired" entry, a "Hide job
+// expired" filter chip, a footer FAQ asking "what happens when a job
+// expired?", and — before the closed-loop guard on the closed pattern above —
+// "This role is closed-loop control of the platform" prose. liveness-browser
+// hands classifyLiveness the whole page innerText plus same-origin iframe
+// text (`readPage` in liveness-browser.mjs), so those elements are in scope.
+//
+// Moved down here so the same phrase in a dead-page scenario (nodesk.co's
+// bare "JOB EXPIRED" banner, no apply control, per #4175) still fires. The
+// pre-existing comments on the 5xx and 429 guards spell out the underlying
+// rule: a false `expired` is written to scan-history as skipped_expired and
+// dedup-filters a real job out of every later scan (indefinitely, unless
+// scan_history.recheck_after_days is set), so this direction of error is
+// always the more expensive one.
+const SOFT_EXPIRED_PATTERNS = [
+  /\bjob expired\b/i,
+];
+
+// Anti-bot interstitials (Cloudflare "Just a moment...", hCaptcha walls, etc.)
+// render a tiny challenge page instead of the posting. Headless Playwright trips
+// these on portals like pracuj.pl. They must NOT be read as expired: the body is
+// short and lacks an apply control, so without this guard they fell through to
+// `insufficient_content`, which then read as expired, and scan --verify wrote
+// live jobs to scan-history and permanently filtered them out. Treat as
+// uncertain, with a code that names the wall.
+// Exported so browser scanners (scan-dayforce.mjs) recognise the same walls.
+export const BOT_CHALLENGE_PATTERNS = [
+  /just a moment/i,
+  /performing security verification/i,
+  /checking your browser before/i,
+  /verify you are (a |not a )?human/i,
+  /enable javascript and cookies to continue/i,
+  /attention required.*cloudflare/i,
+  /\bray id\b/i,
+  /\bcf-ray\b/i,
+  /please complete the security check/i,
+];
+
+// Cloudflare titles its own interstitials, whatever the site's branding in the
+// body: "Just a moment..." for a managed challenge, "Attention Required! |
+// Cloudflare" for a block. A site-branded challenge body can be long, and a
+// reader that keeps a long page does not judge it by phrases a real posting may
+// quote, so it matches the title of the page that settled instead (#6713).
+// Callers check it only on an HTTP error: a challenge the browser passes
+// reloads the real posting under its own title.
+const CLOUDFLARE_INTERSTITIAL_TITLES = [
+  { re: /^just a moment\.{0,3}(?:…)?$/i, kind: 'challenge page' },
+  { re: /^attention required!?\s*\|\s*cloudflare$/i, kind: 'block page' },
+];
+
+/**
+ * @param {string} title - the rendered page title
+ * @returns {string|null} the interstitial kind, or null
+ */
+export function cloudflareInterstitial(title) {
+  const text = String(title ?? '').trim();
+  return CLOUDFLARE_INTERSTITIAL_TITLES.find(({ re }) => re.test(text))?.kind ?? null;
+}
+
 const EXPIRED_URL_PATTERNS = [
   /[?&]error=true/i,
+  /recruiting\.paylocity\.com\/recruiting\/jobs\/jobnotfound(?:\/|\?|#|$)/i,
 ];
 
 const APPLY_PATTERNS = [
@@ -34,45 +239,745 @@ const APPLY_PATTERNS = [
   /easy apply/i,
   /start application/i,
   /ich bewerbe mich/i,
+  // Polish (pracuj.pl, justjoin.it, bulldogjob.pl): "Aplikuj" / "Aplikuj teraz" /
+  // "Wyślij CV" / "Przejdź do panelu aplikowania". Without these, a fully-loaded
+  // Polish posting has no recognized apply control and falls to no_apply_control.
+  /\baplikuj\b/i,
+  /panelu aplikowania/i,
+  // Accent-free: apply controls go through normalizeForMatch too ("wyślij" → "wyslij").
+  /wyslij (cv|aplikacj)/i,
+  // Dutch (VDAB, Recruitee career sites in Dutch): "Solliciteer nu", "Solliciteren".
+  /\bsollicit(?:eer|eren)\b/i,
+  // Spanish (getManfred): "¡Apúntame!", "sign me up". Not the verb "aplicar":
+  // most getManfred postings, closed ones too, have an FAQ button such as
+  // "¿Puedo aplicar si vivo fuera de España?".
+  /\bapuntame\b/i,
+  // Spanish (HiringRoom): "Postularse". The label, not the verb: every HiringRoom
+  // posting also links a help article, "¿Cómo me postulo?" ("how do I apply?").
+  /\bpostularse\b/i,
+  // Spanish (Computrabajo): "Postularme". Only at the start of the label, like the
+  // Bulgarian noun below: a help link such as "¿Cómo postularme?" is not Apply.
+  // Without it every live Computrabajo posting read no_apply_control and
+  // scan --verify dropped it (16 of 83 on 2026-11-18, most of them infrastructure
+  // roles in Argentina).
+  /^postularme\b/i,
+  // Chinese MokaHR and Feishu Jobs detail pages use these exact control texts.
+  // Keep them narrow: bare “申请” appears in descriptive prose, while longer
+  // labels containing “投递” can be status/history controls rather than Apply.
+  /^申请职位$/,
+  /^投递$/,
+  // Vietnamese (CareerViet): "NỘP ĐƠN ỨNG TUYỂN". NFD leaves Đ/đ as is, so the
+  // first letter of "đơn" is matched explicitly. This label alone proves
+  // nothing: a closed CareerViet posting keeps its whole page and this button,
+  // which is why the deadline check in classifyLiveness runs before the apply
+  // control is read.
+  /\bnop [dđ]on ung tuyen\b/i,
+  // Bulgarian (dev.bg, zaplata.bg, wherewework.bg): "Кандидатствай" /
+  // "Кандидатствайте сега". normalizeForMatch strips the breve, so "й" arrives
+  // as "и". \b only knows ASCII word characters, so Cyrillic edges use
+  // lookarounds instead.
+  /^кандидатства[ий](?:те)?(?![\p{L}\p{M}])/iu,
+  // jobtiger.bg labels Apply with the noun, wherewework.bg's external link with
+  // "Външно кандидатстване". Only at the start of the label: the noun also ends
+  // advice-article links ("…писмо за кандидатстване"), which are not Apply.
+  /^(?:външно )?кандидатстване(?![\p{L}\p{M}])/iu,
+  // Norwegian (arbeidsplassen.no, Jobbnorge, employer career sites): "Gå til
+  // søknad", "Send søknad", "Søk på stillingen", "Søk nå". normalizeForMatch
+  // turns "å" into "a" but leaves "ø" alone, so both are spelled here as they
+  // arrive. Bare "Søk" is not Apply: it is also every Norwegian site's search
+  // button ("Søk", "Søk etter stillinger"), so only the qualified labels count,
+  // and only at the start of the label.
+  /^(?:ga til|send) s[øo]knad(?:en)?(?![\p{L}\p{M}])/iu,
+  /^s[øo]k (?:pa (?:denne |den )?(?:stillingen|jobben)|stillingen|her|na)(?![\p{L}\p{M}])/iu,
 ];
 
+// CareerViet prints the application deadline in the posting's info block as
+// "Hết hạn nộp 30/11/2026" and shows nothing else once it has passed (#4832).
+// After normalizeForMatch: "het han nop 30/11/2026". Day first, in Vietnam's
+// calendar. Only the first occurrence counts: it is the posting's own block,
+// and a later one could belong to a related-jobs card.
+const DEADLINE_PATTERN = /\bhet han nop\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\b/i;
+const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
+// True when the posting's stated deadline is before today. The deadline day
+// itself is still open, and an impossible date (31/02) says nothing, so it is
+// not read as a closure: a false `expired` costs the posting every later scan.
+function deadlinePassed(bodyText, now) {
+  const match = DEADLINE_PATTERN.exec(bodyText);
+  if (!match) return null;
+  const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const deadline = new Date(Date.UTC(year, month - 1, day));
+  if (deadline.getUTCFullYear() !== year || deadline.getUTCMonth() !== month - 1 || deadline.getUTCDate() !== day) return null;
+  // Built from formatToParts: the field order of a formatted date is locale
+  // data, and en-CA has rendered MM/DD/YYYY on some ICU builds.
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: DEADLINE_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const part = (type) => parts.find((p) => p.type === type).value;
+  const today = `${part('year')}-${part('month')}-${part('day')}`;
+  const isoDeadline = deadline.toISOString().slice(0, 10);
+  return isoDeadline < today ? match[0] : null;
+}
+
 const MIN_CONTENT_CHARS = 300;
+
+// A job-detail URL almost always carries the posting's identity: a numeric req id
+// (Greenhouse, Workday pid, Microsoft) or a UUID (Lever, Ashby). If the requested
+// URL had one and the final URL lost it, the browser landed somewhere else.
+// liveness-browser.mjs reads the same id to tell the posting's own Apply link
+// from the site's links in the page chrome.
+const JOB_ID_TOKEN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{5,}/gi;
+// Its source, for the control walk, which runs in the page and cannot import it.
+export const JOB_ID_PATTERN = JOB_ID_TOKEN.source;
+
+export function jobIdToken(url = '') {
+  const matches = url.match(JOB_ID_TOKEN);
+  return matches ? matches[matches.length - 1].toLowerCase() : null;
+}
+
+const UUID_ONLY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NUMERIC_ID_ONLY = /^\d{5,}$/;
+
+// A board that moves its postings to a new id scheme redirects the old
+// address to the new one: one board sends /careers/{uuid} to
+// /careers/{number}/{slug} (measured 2026-12-04 on a live posting with a
+// Submit Application button). The requested id is gone from the final URL, so
+// the redirect guard below read it as off the posting. The redirect is the
+// same posting when it stays on the same host, the new id sits in the same
+// path segment under the same path, and the id changed kind (a UUID for a
+// number or the reverse). A redirect to a search or listing page has no id in
+// that segment, and a redirect to ANOTHER posting of the same board keeps the
+// board's id kind, so both still read as off the posting. A redirect to a
+// sign-in path under the new id (/careers/12345/login) is the board's sign-in,
+// not the posting, so it keeps the sign_in_required verdict.
+export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
+  if (!jobId || !finalUrl) return false;
+  let from;
+  let to;
+  try {
+    from = new URL(requestedUrl);
+    to = new URL(finalUrl);
+  } catch {
+    return false;
+  }
+  // Only the path, or a hash route (#/login, #!/login), names a sign-in page:
+  // a return address in a query (?returnUrl=/login, #/apply?next=/login) does
+  // not make the posting one.
+  const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
+  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute)) return false;
+  if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
+  // Paths are case-sensitive, so the part before the id is compared as
+  // written (/careers/Openings is not /careers/openings); only the id itself,
+  // whose hex digits a board may print in either case, is matched without it.
+  const fromSegments = from.pathname.split('/');
+  const toSegments = to.pathname.split('/');
+  const at = fromSegments.findIndex((segment) => segment.toLowerCase() === jobId);
+  if (at < 1 || at >= toSegments.length) return false;
+  if (fromSegments.slice(0, at).join('/') !== toSegments.slice(0, at).join('/')) return false;
+  const reissued = toSegments[at].toLowerCase();
+  return (UUID_ONLY.test(jobId) && NUMERIC_ID_ONLY.test(reissued))
+    || (NUMERIC_ID_ONLY.test(jobId) && UUID_ONLY.test(reissued));
+}
 
 function firstMatch(patterns, text = '') {
   return patterns.find((pattern) => pattern.test(text));
 }
 
-function hasApplyControl(controls = []) {
-  return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
+// A hard pattern names a closure; it cannot tell whether the closure has
+// happened. A live posting often says how it will end: "applications will be
+// accepted until the position has been filled", "we will contact shortlisted
+// candidates once applications have closed". Both read as banners, and hard
+// patterns are checked before the apply control, so scan --verify recorded the
+// live posting as skipped_expired and every later scan skipped it.
+//
+// So an occurrence counts only when no time or condition word opens its clause:
+// none within ten words of the end of the match, with no clause punctuation and
+// no line break in between. The line break matters because a banner sits on a
+// line of its own, under page chrome that often ends without punctuation ("Sign
+// in if you already have a profile"). With the lines joined, that "if" opened
+// the banner's clause and the closed posting read as open. Every occurrence is
+// checked, since a page can carry the closing line in its copy and a real
+// banner above it.
+//
+// Words are separated by a single space because normalizeForMatch() leaves one
+// character per run of whitespace; "\n" is not a space, so the clause stops there.
+// The Norwegian openers are spelled as normalizeForMatch() leaves them (når →
+// "nar", så → "sa"; ø is kept): public-sector postings routinely say "Når
+// søknadsfristen er utløpt, blir søkerlisten offentliggjort", which describes
+// what happens after the deadline, not a closed posting (#6620). "for" and "til"
+// are left out because they are also prepositions in both languages. So is
+// "etter" ("Søk etter stillinger"); see ETTER_BEFORE_MATCH for the one place a
+// bare "etter" opens the clause.
+const CONDITION_MARKER = /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)/iu;
+const TIME_OR_CONDITION_CLAUSE = new RegExp(
+  String.raw`${CONDITION_MARKER.source} (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+);
+const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the |this )?$`, 'iu');
+
+// A bare "etter" opens the clause only when the match itself starts at the
+// deadline noun right after it: "Søknader behandles etter søknadsfristen er
+// utløpt". A lookahead for the noun anywhere after "etter" also caught a sort
+// control: "Sorter etter søknadsfrist Stillingen er besatt", with the control
+// and the banner joined on one line, read the banner as part of a time clause
+// and the filled position as active (#6788).
+const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
+const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
+
+function opensTimeOrConditionClause(lines, match) {
+  const end = match.index + match[0].length;
+  if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
+  // A wrapped condition can introduce a filled role directly ("once the
+  // position has been filled"). Never join a completed clause to a banner.
+  if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
+    const prefix = lines.slice(0, match.index).replace(/\n/g, ' ');
+    if (DIRECT_CONDITION.test(prefix)) return true;
+  }
+  return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
 }
 
-export function classifyLiveness({ status = 0, finalUrl = '', bodyText = '', applyControls = [] } = {}) {
+// `lines` keeps its line breaks (normalizeForMatch with keepLineBreaks). The
+// patterns match on the joined text, as every other check here does, so a
+// banner broken over two lines still matches; only the clause test sees the
+// breaks.
+function firstStatedMatch(patterns, lines = '') {
+  const text = lines.replace(/\n/g, ' ');
+  return patterns.find((pattern) => {
+    for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
+      if (!opensTimeOrConditionClause(lines, match)) return true;
+    }
+    return false;
+  });
+}
+
+// Labels that mean Apply on one host only. Elsewhere "Submit Resume" can be a
+// talent-pool button, so it says nothing about the posting.
+const HOST_APPLY_PATTERNS = new Map([
+  // Apple labels Apply "Submit Resume". Without this a live Apple posting read
+  // no_apply_control. Only at the start of the label, so a link that merely
+  // mentions submitting a resume is not Apply. Accent-free: controls go through
+  // normalizeForMatch, so "Résumé" arrives as "Resume".
+  ['jobs.apple.com', [/^submit resume\b/i]],
+]);
+
+function hostApplyPatterns(url) {
+  try {
+    return HOST_APPLY_PATTERNS.get(new URL(url).hostname) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function hasApplyControl(controls = [], url = '') {
+  const patterns = [...APPLY_PATTERNS, ...hostApplyPatterns(url)];
+  return controls.some((control) => patterns.some((pattern) => pattern.test(control)));
+}
+
+// A stored title can carry a trailing location tag ("Engineer - Remote United
+// States", "Engineer (Berlin)") that a migrated page does not repeat. Only a
+// bracket group or a dash/pipe suffix that reads as a location is dropped; a
+// department suffix ("Director - Engineering") is part of the role.
+const LOCATION_SUFFIX = /^(?:remote|hybrid|on[- ]?site|work from home|anywhere|[^,]+,\s*[A-Za-z]{2,}\b)/i;
+function roleWithoutLocationTag(normalizedTitle) {
+  const bracket = normalizedTitle.search(/\s*[([]/);
+  const head = bracket === -1 ? normalizedTitle : normalizedTitle.slice(0, bracket);
+  const dash = /\s[-\u2013\u2014|]\s/.exec(head);
+  if (dash && LOCATION_SUFFIX.test(head.slice(dash.index + dash[0].length).trim())) {
+    return head.slice(0, dash.index).trim();
+  }
+  return head.trim();
+}
+
+function squashWords(text) {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+// True when the page text names the role: the whole normalized title, or at
+// least 60% of its distinct words (a search hit may abbreviate the title).
+// A location tag in the title is ignored when it is the only thing missing.
+function pageNamesTitle(bodyText, title) {
+  const wanted = squashWords(normalizeForMatch(title));
+  if (!wanted) return true;
+  const haystack = ` ${squashWords(bodyText)} `;
+  if (haystack.includes(` ${wanted} `)) return true;
+  const role = squashWords(roleWithoutLocationTag(normalizeForMatch(title))) || wanted;
+  if (role !== wanted && haystack.includes(` ${role} `)) return true;
+  const words = [...new Set(role.split(' '))];
+  const found = words.filter((w) => haystack.includes(` ${w} `)).length;
+  return found / words.length >= 0.6;
+}
+
+// A sign-in page is a refusal of the request, not evidence the posting closed.
+// The body test needs a sentence that asks for sign-in, so a "Sign in" link in a
+// landing page's navigation does not match.
+const SIGN_IN_URL_PATTERNS = [
+  /\/(?:log|sign)[-_]?in(?:[/?#.]|$)/i,
+  /\/(?:sso|oauth2?|authorize|accounts?\/login|session\/new)(?:[/?#.]|$)/i,
+];
+const SIGN_IN_BODY_PATTERNS = [
+  /\b(?:sign|log) in to (?:continue|view|apply|access|your)\b/i,
+  /\bplease (?:sign|log) in\b/i,
+  /\byou (?:must|need to) (?:be )?(?:signed|logged) in\b|\byou (?:must|need to) (?:sign|log) in\b/i,
+  /\bforgot (?:your )?password\b/i,
+];
+
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
+  const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
+  const bodyText = bodyLines.replace(/\n/g, ' ');
+  const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
+
   if (status === 404 || status === 410) {
-    return { result: 'expired', reason: `HTTP ${status}` };
+    return { result: 'expired', code: 'http_gone', reason: `HTTP ${status}` };
+  }
+
+  // Bot/anti-scraping walls — never expired. Check before the content-length and
+  // listing-page heuristics, which would otherwise misread the short challenge
+  // body as a dead posting. 403/503 are access-blocked signals, not "gone"
+  // (a genuinely removed posting returns 404/410 or a hard-expired banner).
+  const botChallenge = firstMatch(BOT_CHALLENGE_PATTERNS, bodyText);
+  if (botChallenge) {
+    return { result: 'uncertain', code: 'bot_challenge', reason: `anti-bot challenge: ${botChallenge.source}` };
+  }
+  // 429 belongs with 403/503: rate limiting is the board throttling US, never
+  // evidence the posting is gone. Its body is a short "Too Many Requests", well
+  // under MIN_CONTENT_CHARS, so without this it fell through to
+  // insufficient_content, which then read as `expired` — and an expired result is
+  // written to scan-history as skipped_expired, whose URL every later scan
+  // dedup-skips (indefinitely, unless scan_history.recheck_after_days is set).
+  // Scanning harder is exactly what earns a 429, so this compounds.
+  if (status === 403 || status === 429 || status === 503) {
+    return { result: 'uncertain', code: 'access_blocked', reason: `HTTP ${status} (access blocked, likely anti-bot)` };
+  }
+  // 401 and 451 refuse the REQUEST, not the posting: a sign-in wall, and a
+  // posting withheld for legal reasons, usually by region. AGENTS.md: "a
+  // login/error page is unconfirmed, not closed". Both bodies are short error
+  // pages, so they fell through to insufficient_content and read as expired,
+  // which scan --verify writes as skipped_expired and later scans dedup-skip.
+  if (status === 401 || status === 451) {
+    const why = status === 401 ? 'sign-in required' : 'unavailable for legal reasons, usually by region';
+    return { result: 'uncertain', code: 'access_blocked', reason: `HTTP ${status} (${why})` };
+  }
+  // Any other 5xx is a transient origin error (502/504 gateway hiccups, 500s
+  // during deploys), not evidence the posting is gone. Without this guard the
+  // short error body ("502 Bad Gateway / nginx") falls through to the
+  // insufficient-content heuristic and reads as expired — and a false
+  // "expired" permanently dedup-filters a real job out of future scans.
+  if (status >= 500) {
+    return { result: 'uncertain', code: 'server_error', reason: `HTTP ${status} (transient server error)` };
   }
 
   const expiredUrl = firstMatch(EXPIRED_URL_PATTERNS, finalUrl);
   if (expiredUrl) {
-    return { result: 'expired', reason: `redirect to ${finalUrl}` };
+    return { result: 'expired', code: 'expired_url', reason: `redirect to ${finalUrl}` };
   }
 
-  const expiredBody = firstMatch(HARD_EXPIRED_PATTERNS, bodyText);
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, bodyLines);
   if (expiredBody) {
-    return { result: 'expired', reason: `pattern matched: ${expiredBody.source}` };
+    return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }
 
-  if (hasApplyControl(applyControls)) {
-    return { result: 'active', reason: 'visible apply control detected' };
+  // A dead permalink that 301s to a generic search/listing page still shows
+  // "Apply" buttons — on OTHER jobs' cards (seen when jobs.careers.microsoft.com
+  // permalinks migrated to apply.careers.microsoft.com). When the requested URL
+  // carried a job identifier and the final URL lost it, the page being read is
+  // not the posting, so apply controls are not evidence of liveness. Uncertain,
+  // not expired: a portal migration can 301 live postings too, and a false
+  // "expired" permanently filters a real job out of scans.
+  const jobId = jobIdToken(requestedUrl);
+  const leftPostingId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
+  const reissued = leftPostingId && reissuedPostingId(requestedUrl, finalUrl, jobId);
+  if (leftPostingId && !reissued) {
+    // With the role title in hand the landing page can be judged: a generic
+    // careers page that never names the role is the dead posting's redirect
+    // (a 302 to the careers home), not a migrated copy of it. A migrated
+    // posting keeps its title, so a page that shows the title stays uncertain.
+    if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl) || firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
+      return {
+        result: 'uncertain',
+        code: 'sign_in_required',
+        reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
+      };
+    }
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+      return {
+        result: 'expired',
+        code: 'redirected_to_landing',
+        reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL and the page does not name "${expectedTitle}"`,
+      };
+    }
+    return {
+      result: 'uncertain',
+      code: 'redirected_off_posting',
+      reason: `redirected to ${finalUrl} — job id "${jobId}" missing from final URL`,
+    };
+  }
+  // A reissued-id redirect still went somewhere the requested URL did not
+  // name, so a page that asks the reader to sign in is the board's sign-in,
+  // whatever Apply-shaped button it shows ("Apply with LinkedIn"). Only these
+  // redirects are read for sign-in text: an open posting can carry it too.
+  if (reissued && firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
+    return {
+      result: 'uncertain',
+      code: 'sign_in_required',
+      reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
+    };
+  }
+
+  // A stated deadline in the past closes the posting even though the page and
+  // its Apply button are intact (CareerViet, #4832). Read after the redirect
+  // guard: on a listing page the date belongs to some other job's card.
+  const pastDeadline = deadlinePassed(bodyText, now);
+  if (pastDeadline) {
+    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
+  }
+
+  if (hasApplyControl(applyControls, finalUrl)) {
+    return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
+  }
+
+  // Weak expiry signals — see SOFT_EXPIRED_PATTERNS above for why these
+  // live below the apply-control check rather than in HARD_EXPIRED_PATTERNS.
+  const softExpired = firstMatch(SOFT_EXPIRED_PATTERNS, bodyText);
+  if (softExpired) {
+    return { result: 'expired', code: 'expired_body_soft', reason: `pattern matched: ${softExpired.source}` };
   }
 
   const listingPage = firstMatch(LISTING_PAGE_PATTERNS, bodyText);
   if (listingPage) {
-    return { result: 'expired', reason: `pattern matched: ${listingPage.source}` };
+    return { result: 'expired', code: 'listing_page', reason: `pattern matched: ${listingPage.source}` };
   }
 
+  // A short page with no closure notice, no 404/410 and no apply control has
+  // not said the posting is closed: a client-rendered posting that has not
+  // painted, or a slow single-page app, reads the same way. Every closure this
+  // classifier trusts was checked above, so this is uncertain, not expired.
+  // AGENTS.md calls a loading placeholder unconfirmed, not closed, and an
+  // `expired` here was written to scan-history as skipped_expired by
+  // scan --verify, dedup-filtering a live posting out of later scans. The code
+  // stays `insufficient_content`: liveness-browser.mjs keys its hydration poll
+  // and retries on it, and isUnreadableVerdict() reads it.
   if (bodyText.trim().length < MIN_CONTENT_CHARS) {
-    return { result: 'expired', reason: 'insufficient content — likely nav/footer only' };
+    return { result: 'uncertain', code: 'insufficient_content', reason: 'insufficient content — likely nav/footer only, or not rendered yet' };
   }
 
-  return { result: 'uncertain', reason: 'content present but no visible apply control found' };
+  return { result: 'uncertain', code: 'no_apply_control', reason: 'content present but no visible apply control found' };
+}
+
+// A scan-history status that already carries a death certificate for its row:
+// `skipped_expired` (what scan.mjs writes) and the legacy `added (expired)`
+// suffix older histories carry. Deliberately NOT the other `skipped_*` states —
+// skipped_dup / skipped_title / skipped_no_apply_control say "this row is not a
+// fresh match", which is a different claim from "this posting is gone".
+const EXPIRED_HISTORY_STATUS = /expired/i;
+
+/**
+ * True when a verdict means "the posting body could not be read", not "the
+ * posting is closed": `code: 'insufficient_content'` (nav/footer only, or a
+ * body that sits in an unreadable iframe). classifyLiveness returns it as
+ * `uncertain`; consumers that may also see an older or hand-built verdict
+ * labelled `expired` with that code call this instead of repeating the code
+ * string. Detection only: it does not change what classifyLiveness returns.
+ */
+export function isUnreadableVerdict(verdict) {
+  return verdict?.code === 'insufficient_content'
+    || verdict?.code === 'workday_render_unconfirmed'
+    || verdict?.code === 'workday_api_unavailable';
+}
+
+/**
+ * Does this verdict prove the posting is CLOSED?
+ *
+ * `expired` alone does not. classifyLiveness now returns an
+ * `insufficient_content` verdict as `uncertain`, but an older or hand-built
+ * verdict can still carry that code under `expired`, and it means the body
+ * could not be read — a page still hydrating, a client-side render that never
+ * landed — not that the posting is gone (#5408). AGENTS.md is explicit that
+ * "an unreadable JD, loading placeholder, or login/error page is unconfirmed,
+ * not closed".
+ *
+ * One definition, because the rule used to be COPIED. The scan-history record
+ * planner and batch-evaluate-gemini.mjs each spelled it out as
+ * `result !== 'expired' || isUnreadableVerdict(...)`, and the third caller —
+ * check-liveness.mjs --discard-expired, the only one of the three that writes
+ * to the tracker — took every `expired` verdict and never applied it. So an
+ * Evaluated row whose page was merely slow to render was rewritten to
+ * Discarded with the note "posting closed". Routing all three through here is
+ * what stops a fourth caller drifting the same way.
+ *
+ * @param {{result?: string, code?: string}|null|undefined} verdict
+ * @returns {boolean}
+ */
+export function isClosureEvidence(verdict) {
+  return verdict?.result === 'expired' && !isUnreadableVerdict(verdict);
+}
+
+/**
+ * The URLs `--discard-expired` may close: only those with closure evidence.
+ *
+ * Kept pure and exported so the exact selection the CLI uses is testable
+ * without a browser.
+ *
+ * @param {Array<{url?: string, result?: string, code?: string}>} verdicts
+ * @returns {{closed: string[], unreadable: string[]}} `unreadable` is reported
+ *   rather than silently dropped, so the user can see why a row they expected
+ *   to close was left alone.
+ */
+export function discardableExpiredUrls(verdicts) {
+  const closed = [];
+  const unreadable = [];
+  for (const v of verdicts ?? []) {
+    if (!v?.url) continue;
+    if (isClosureEvidence(v)) closed.push(v.url);
+    // Not gated on `expired`: classifyLiveness returns an unreadable page as
+    // `uncertain`, and the user still needs to hear why that row stayed open.
+    else if (isUnreadableVerdict(v)) unreadable.push(v.url);
+  }
+  return { closed, unreadable };
+}
+
+/**
+ * Plan the `skipped_expired` scan-history rows for a batch of liveness verdicts.
+ *
+ * The pure half of recording a liveness sweep (#3891). Kept here rather than in
+ * the CLI so its four invariants are testable without a browser:
+ *
+ *   - **Only `expired`.** `uncertain` is a timeout or a bot wall, never a death
+ *     certificate; recording it would bury a live posting behind a network
+ *     hiccup, a strictly worse failure than the one this closes.
+ *   - **Not an unrendered page.** A page under 300 characters with no
+ *     closure notice and no apply control reads as `insufficient_content`,
+ *     which is mostly a page that had not rendered yet. classifyLiveness
+ *     returns it as `uncertain`, and the code is skipped here too, so a
+ *     verdict built elsewhere with `expired` and that code still writes no
+ *     row. AGENTS.md calls a loading placeholder unconfirmed, not closed.
+ *   - **Only URLs the history already knows.** A liveness sweep is not a
+ *     discovery channel: a URL scan-history never saw has no row to retire, and
+ *     inventing one would put a posting nothing surfaced into the dedup set.
+ *   - **Once each.** A URL already carrying an expired row is left alone, so
+ *     re-running the sweep is idempotent.
+ *
+ * A planned row is emitted under the history's OWN spelling of the URL, not the
+ * caller's: the web feed keys its dedup on the verbatim `url` cell, so a row
+ * written under a different spelling would not line up with the `added` row it
+ * exists to retire. Matching is done through the injected `normalizeUrl` (the
+ * scanner's `normalizeUrlForDedup`) rather than an import, so this module stays
+ * free of scan.mjs — liveness-browser.mjs imports it.
+ *
+ * @param {string} scanHistoryText - Raw data/scan-history.tsv contents ('' when absent).
+ * @param {{url: string, result: string, code?: string}[]} verdicts - One entry per checked URL.
+ * @param {(url: string) => string} [normalizeUrl] - Dedup-key normalizer.
+ * @returns {{url: string, source: string, title: string, company: string, location: string, fingerprint: string}[]}
+ *   Offer-shaped rows for `appendToScanHistory(rows, date, 'skipped_expired')`.
+ */
+export function planExpiredHistoryRows(scanHistoryText = '', verdicts = [], normalizeUrl = (url) => url) {
+  const knownByKey = new Map(); // dedup key -> Map(verbatim url -> row fields)
+  const recorded = new Set();   // verbatim urls that already carry an expired row
+
+  // Line 0 only when it is the header, as collectSeenUrls reads it.
+  for (const line of scanHistoryDataLines(scanHistoryText)) {
+    // parseScanHistoryLine undoes the formula escaping the writer applied. The
+    // planned rows go back through appendToScanHistory, which escapes again, so
+    // reading the stored cells raw added one more leading apostrophe to a title,
+    // company or location starting with = + - or @ on every record.
+    const { url, portal, title, company, status, location } = parseScanHistoryLine(line);
+    if (!url) continue;
+    const key = normalizeUrl(url);
+    if (!knownByKey.has(key)) knownByKey.set(key, new Map());
+    // fingerprint is pinned empty rather than carried: it is discovery-time JD
+    // content, it still lives on the row being retired, and a stale copy on a
+    // dead row is only noise for the cross-listing check.
+    knownByKey.get(key).set(url, { url, source: portal, title, company, location, fingerprint: '' });
+    // The file is append-only and chronological, so the last row for a URL says
+    // what it is now. A later `added` row is a relisting: it un-retires the URL
+    // so a second death can be recorded, instead of the first retirement
+    // silencing every one after it. An empty status cell reads as `added`, the
+    // convention collectSeenUrls already uses.
+    if (EXPIRED_HISTORY_STATUS.test(status)) recorded.add(url);
+    else if ((status || 'added') === 'added') recorded.delete(url);
+  }
+
+  const rows = [];
+  const claimed = new Set();
+  for (const verdict of verdicts ?? []) {
+    if (!isClosureEvidence(verdict)) continue;
+    const candidate = typeof verdict.url === 'string' ? verdict.url.trim() : '';
+    if (!candidate) continue;
+    const known = knownByKey.get(normalizeUrl(candidate));
+    if (!known) continue;
+    for (const [url, fields] of known) {
+      if (recorded.has(url) || claimed.has(url)) continue;
+      claimed.add(url);
+      rows.push(fields);
+    }
+  }
+  return rows;
+}
+
+export const DEFAULT_TRACKER_STATUSES = ['evaluated', 'applied'];
+
+const isWebUrl = (url) => /^https?:\/\//i.test(url);
+
+const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
+  : reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, isWebUrl));
+
+/**
+ * Which tracker rows a liveness sweep checks, and at which posting URL: the
+ * row's own URL cell, else the **URL:** of its report.
+ *
+ * @param {string} trackerText applications.md contents
+ * @param {{statuses?: string[], reportsRoot?: string}} options
+ * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[]}}
+ */
+export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot } = {}) {
+  const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const lines = String(trackerText ?? '').split(/\r?\n/);
+  const colmap = resolveColumns(lines);
+  const targets = [];
+  const noUrl = [];
+  const seen = new Set();
+  for (const line of lines) {
+    const row = parseTrackerRow(line, colmap);
+    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    const url = rowPostingUrl(row, reportsRoot);
+    if (!url) { noUrl.push(row.num); continue; }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+  }
+  return { targets, noUrl };
+}
+
+/**
+ * The label a tracker sweep prints beside a verdict. The status is marked as
+ * the tracker's record so that `✅ active` beside it is not read as "this
+ * application is active" (#9028).
+ *
+ * @param {{num: number, company: string, role: string, status: string}} target
+ * @returns {string}
+ */
+export function trackerTargetLabel({ num, company, role, status }) {
+  return `#${num} ${company} · ${role} (tracker: ${status})`;
+}
+
+/**
+ * What every liveness verdict is about, printed right after a check-liveness
+ * run's Results line (#9028). The checker reads whether a posting is still
+ * listed: its ATS entry, or the page the URL opens. It never reads whether an
+ * application to that posting is still under consideration. A rejected
+ * candidate can still find the posting open, and interviews can go on after
+ * a posting is pulled. So the run states its scope and draws no conclusion
+ * about any candidacy.
+ *
+ * @param {{fromTracker?: boolean}} [options] true when the run checked tracker rows
+ * @returns {string[]}
+ */
+export function livenessScopeLines({ fromTracker = false } = {}) {
+  const lines = [
+    'Scope: posting availability only (is the posting still listed?); candidacy not evaluated. Whether a posting is open or closed says nothing about whether an application to it is still under consideration.',
+  ];
+  if (fromTracker) {
+    lines.push('The (tracker: …) status is copied from the tracker; this check did not verify it or look up any application outcome.');
+  }
+  return lines;
+}
+
+export const DEFAULT_DISCARD_STATUSES = ['evaluated'];
+
+/**
+ * Closed-posting note stamped onto Discarded rows.
+ * @param {string} [day] YYYY-MM-DD (defaults to caller-supplied today)
+ */
+export function postingClosedNote(day) {
+  return `posting closed ${day}`;
+}
+
+/**
+ * Every tracker row in `statuses` whose posting URL is in `expiredUrls`.
+ * Unlike trackerLivenessTargets, this keeps duplicate rows that share a URL
+ * so a single expired verdict can discard every Evaluated copy.
+ *
+ * @param {string} trackerText
+ * @param {Iterable<string>} expiredUrls
+ * @param {{statuses?: string[], reportsRoot?: string}} [options]
+ * @returns {{num: number, company: string, role: string, status: string, url: string}[]}
+ */
+export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAULT_DISCARD_STATUSES, reportsRoot } = {}) {
+  const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const expired = new Set([...expiredUrls].filter(Boolean));
+  if (expired.size === 0 || wanted.size === 0) return [];
+  const lines = String(trackerText ?? '').split(/\r?\n/);
+  const colmap = resolveColumns(lines);
+  const rows = [];
+  for (const line of lines) {
+    const row = parseTrackerRow(line, colmap);
+    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    const url = rowPostingUrl(row, reportsRoot);
+    if (!url || !expired.has(url)) continue;
+    rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+  }
+  return rows;
+}
+
+const PIPELINE_CHECKBOX = /^(\s*-\s*)\[([ xX])\](.*)$/;
+
+// Only the first Pending section, up to the next `##` heading: the rows the
+// Skip writer (applyInboxSkip) can close, and the ones scan.mjs,
+// sync-batch-input.mjs and the inbox read. A second Pending heading further
+// down is not checked, so the sweep never reports a row it cannot close.
+function pipelinePendingRows(text) {
+  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  let inPending = false;
+  const rows = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^##[ \t]/.test(t)) {
+      if (inPending) break;
+      inPending = sectionKind(t) === 'pending';
+    }
+    if (!inPending) continue;
+    const m = lines[i].match(PIPELINE_CHECKBOX);
+    if (!m || m[2] !== ' ') continue;
+    const url = m[3].split('|')[0].trim();
+    if (/^https?:\/\/\S+$/i.test(url) && postingUrl(url)) rows.push({ index: i, url });
+  }
+  return { lines, rows };
+}
+
+/**
+ * Posting URLs of the open (`- [ ]`) rows under `## Pending` in pipeline.md,
+ * once each. `local:` JD rows and rows with no http(s) URL are not checkable.
+ *
+ * @param {string} pipelineText
+ * @returns {string[]}
+ */
+export function pendingPipelineUrls(pipelineText) {
+  return [...new Set(pipelinePendingRows(pipelineText).rows.map((r) => r.url))];
+}
+
+/**
+ * Close open Pending rows whose posting is in `closedUrls`. The checkbox flip
+ * is the inbox Skip button's own writer (applyInboxSkip), so the row leaves the
+ * inbox and the batch queue the same way; a `closed YYYY-MM-DD` cell is then
+ * appended to each row that flipped. No line is removed.
+ *
+ * @param {string} pipelineText
+ * @param {Iterable<string>} closedUrls
+ * @param {string} day YYYY-MM-DD
+ * @returns {{text: string, closed: string[]}}
+ */
+export function planPendingExpiry(pipelineText, closedUrls, day) {
+  const closed = new Set([...closedUrls].filter(Boolean));
+  const nl = String(pipelineText ?? '').includes('\r\n') ? '\r\n' : '\n';
+  let text = String(pipelineText ?? '');
+  const hit = [];
+  for (const url of new Set(pipelinePendingRows(text).rows.map((r) => r.url))) {
+    if (!closed.has(url)) continue;
+    const before = text.split(/\r?\n/);
+    const res = applyInboxSkip(text, url, true);
+    if (!res.ok || res.changed === 0) continue;
+    const after = res.text.split(/\r?\n/);
+    for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) after[i] += ` | closed ${day}`;
+    text = after.join(nl);
+    for (let n = 0; n < res.changed; n++) hit.push(url);
+  }
+  return { text, closed: hit };
 }
