@@ -154,10 +154,21 @@ result="$(jq -sr --arg rel "$rel" --arg root "${root%/}" '
 ' "$transcript")"
 [ -n "$result" ] || deny "$reason"
 scope="$(printf '%s\n' "$result" | head -n 1)"
-answer="$(printf '%s\n' "$result" | tail -n +2 | tr '[:upper:]' '[:lower:]')"
+raw="$(printf '%s\n' "$result" | tail -n +2)"
+answer="$(printf '%s\n' "$raw" | tr '[:upper:]' '[:lower:]')"
+# Reply lines with spacing collapsed and a trailing full stop or ! removed.
+tidy() { sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; s/[.!]+$//' | grep -v '^$' || true; }
 
 approval='(^|[^a-z])(approved?|go ahead|apply (it|them|all|both))([^a-z]|$)'
 printf '%s' "$answer" | grep -Eq "$approval" || deny "$reason"
+# For a single file the reply must also open with the approval, optionally
+# after "yes" or "ok": "approved", "yes, go ahead", "approve it, thanks".
+# "Should I approve this" or "looks good, approved" asks again.
+if [ "$scope" = single ]; then
+  printf '%s\n' "$answer" | tidy | head -n 1 \
+    | grep -Eq '^((yes|ok|okay|sure),? )?(i )?(approved?|approves|go ahead|apply (it|them|all|both))([^a-z]|$)' \
+    || deny "$reason"
+fi
 # Any refusal fails closed: a wrong "no" costs one more prompt, a wrong "yes" costs your CV.
 # Covers not, no, never, cannot, every n't form with a straight or curly
 # apostrophe or none (can't, cant, don't, dont...), asks to rework the diff,
@@ -175,16 +186,17 @@ printf '%s' "$answer" | grep -Eq "(^|[^a-z])(not|no|nope|never|cannot|[a-z]+n('|
 # and this file's full path must be listed, unless the set was approved.
 # Anything else denies and asks again.
 if [ "$scope" = multi ]; then
-  path="$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]' | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+  # The path keeps its case: approving CV.md is not approving cv.md.
+  path="$(printf '%s' "$rel" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
   lead='^((yes|ok|okay),? )?(i )?'
   setform="${lead}(approved?|approves|apply|go ahead with),? (them )?(all|both)( of (it|them|these|those))?( (changes|diffs|files))?\$"
   item='([ab]/)?[a-z0-9_][a-z0-9_./-]*'
   listform="${lead}(approved?|approves|apply):? (the )?$item((,| and|, and) $item)*( (change|changes|diff|diffs))?\$"
-  lines="$(printf '%s\n' "$answer" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; s/[.!]+$//' | grep -v '^$' || true)"
+  lines="$(printf '%s\n' "$answer" | tidy)"
   [ -n "$lines" ] || deny "$reason"
   printf '%s\n' "$lines" | grep -Evq -e "$setform" -e "$listform" && deny "$reason"
   if ! printf '%s\n' "$lines" | grep -Eq "$setform"; then
-    printf '%s\n' "$lines" | grep -Eq "[ :,]([ab]/)?$path(,| |\$)" || deny "$reason"
+    printf '%s\n' "$raw" | tidy | grep -Eq "[ :,]([ab]/)?$path(,| |\$)" || deny "$reason"
   fi
 fi
 
@@ -204,7 +216,7 @@ Direct `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls from Claude Code to
 - **Shell commands.** `sed -i`, `>`, `cp`, `mv`, `rm` or `git checkout` through the Bash tool all bypass it. The instruction below is the only guard there.
 - **Scripts and generators** that write these files themselves.
 - **Other agent CLIs** (Codex, OpenCode, Gemini CLI and the rest), and edits from your editor or any other program.
-- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no question mark, no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that the reply uses only the fixed forms from step 3 and lists this file's full path or approves them all. For a single file it is still a keyword check on free text: it denies when it sees a refusal or a question, and anything it does not recognise as approval also denies, but it does not read meaning. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
+- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, that your latest message came after the most recent such diff, that it contains an approval word with no question mark, no refusal and nothing that puts it off or makes it conditional ("after I review them", "first", "if"), and, when several files were proposed together, that the reply uses only the fixed forms from step 3 and lists this file's full path or approves them all. For a single file the reply has to open with the approval ("approved", "yes, go ahead"); after that it is a keyword check that denies on a refusal, a deferral or a question mark. It does not read meaning, so a reply it does not recognise asks again rather than passing. Paths are matched with their case, so approving `CV.md` does not approve `cv.md`. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
 - **Windows.** Backslash paths and drive letters (`C:\project\cv.md`) are converted before matching. This was tested with simulated Windows input, not on a Windows machine.
 
 Subagents were not tested.
