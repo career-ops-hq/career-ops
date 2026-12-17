@@ -25,12 +25,17 @@
  * Its fence also depends on behavior, not only on flags: which files Pi loads
  * before it rejects an unknown flag, and whether it reads AGENTS.md in an
  * untrusted folder. Help text cannot show either.
+ *
+ * Gemini gets one too (assertGeminiVersionSupported), for the same kind of
+ * reason: its fence depends on how the policy engine ranks the files it is
+ * given, which `--help` does not describe.
  */
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
-import { CODEX_REQUIRED_EXEC_FLAGS, CODEX_REQUIRED_GLOBAL_FLAGS, PI_MIN_VERSION } from "./cli-fencing.mjs";
+import path from "node:path";
+import { CODEX_REQUIRED_EXEC_FLAGS, CODEX_REQUIRED_GLOBAL_FLAGS, GEMINI_MIN_VERSION, PI_MIN_VERSION } from "./cli-fencing.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
 
 /**
@@ -330,15 +335,41 @@ function parseVersion(text) {
  * @returns {{version: string|null, supported: boolean}}
  */
 export function piVersionSatisfiesFencing(output) {
+  return versionAtLeast(output, PI_MIN_VERSION);
+}
+
+/**
+ * Does this `gemini --version` output name a Gemini CLI the web can run?
+ * Same rules as piVersionSatisfiesFencing, against GEMINI_MIN_VERSION. A
+ * prerelease such as `0.75.0-nightly.20261212` compares as 0.75.0.
+ *
+ * @param {string} output
+ * @returns {{version: string|null, supported: boolean}}
+ */
+export function geminiVersionSatisfiesFencing(output) {
+  return versionAtLeast(output, GEMINI_MIN_VERSION);
+}
+
+/**
+ * @param {string} output
+ * @param {string} minimum
+ * @returns {{version: string|null, supported: boolean}}
+ */
+function versionAtLeast(output, minimum) {
   const found = parseVersion(output);
   if (!found) return { version: null, supported: false };
-  const min = /** @type {number[]} */ (parseVersion(PI_MIN_VERSION));
+  const min = /** @type {number[]} */ (parseVersion(minimum));
   const index = found.findIndex((part, i) => part !== min[i]);
   return { version: found.join("."), supported: index === -1 || found[index] > min[index] };
 }
 
-/** @type {Map<string, {identity: string, version: string}>} */
-const piVersionCache = new Map();
+/**
+ * Versions read from Pi and Gemini binaries, keyed by path. An empty version
+ * is a read that failed at `readAt`.
+ *
+ * @type {Map<string, {identity: string, version: string, readAt: number}>}
+ */
+const versionCache = new Map();
 
 /**
  * The stat identity of every file a launch of `binPath` runs: the binary, and on
@@ -368,24 +399,34 @@ function launchIdentity(binPath, launch) {
 }
 
 /**
- * Ask a `pi` binary for its version, synchronously.
+ * Ask a `pi` or `gemini` binary for its version, synchronously.
  *
  * Synchronous because its caller is spawnHeadlessCli, the one spawn path, which
  * every route calls without awaiting. Checking there covers every route; an
  * async check would need its own await in each route, and a route that forgot it
  * would run an old Pi. The cost is one blocked `pi --version` per binary (about
  * as long as Pi takes to start), because a version read from a binary is cached
- * until the binary changes. An unreadable result is not cached, so the next run
- * tries again.
+ * until the binary changes. An unreadable result is asked again on the next
+ * run, unless `unreadableRetryMs` says to wait that long first (see
+ * GEMINI_UNREADABLE_RETRY_MS).
  *
  * Runs in the OS temp folder, not the user's project: `pi --version` prints and
  * exits before Pi loads project files (main.ts at v0.79.0 and v1.5.2), and
  * starting it outside the project keeps that true for any build that does not.
+ * `gemini --version` records the folder it ran in, in ~/.gemini/projects.json,
+ * so running it there also keeps the user's project out of that file.
+ *
+ * `env` is the environment the worker itself will run with, so the version is
+ * read from the same installation and any state it writes lands where the
+ * run's own does.
  *
  * @param {string} binPath
- * @returns {string} The binary's stdout, or "" when it did not exit cleanly.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {number} [timeoutMs]
+ * @param {number} [unreadableRetryMs]
+ * @returns {string} The binary's stdout, or "" when it did not exit cleanly or printed no version.
  */
-function readPiVersionSync(binPath) {
+function readCliVersionSync(binPath, env = process.env, timeoutMs = HELP_TIMEOUT_MS, unreadableRetryMs = 0) {
   let launch;
   try {
     launch = prepareCliLaunch(binPath, ["--version"]);
@@ -394,26 +435,29 @@ function readPiVersionSync(binPath) {
   }
   const identity = launchIdentity(binPath, launch);
   if (identity === null) return "";
-  const cached = piVersionCache.get(binPath);
-  if (cached && cached.identity === identity) return cached.version;
+  const cached = versionCache.get(binPath);
+  if (cached && cached.identity === identity && (cached.version || Date.now() - cached.readAt < unreadableRetryMs)) {
+    return cached.version;
+  }
 
   const result = spawnSync(launch.command, launch.args, {
     cwd: os.tmpdir(),
-    env: { ...process.env, NO_COLOR: "1" },
+    env: { ...env, NO_COLOR: "1" },
     encoding: "utf8",
-    timeout: HELP_TIMEOUT_MS,
+    timeout: timeoutMs,
     killSignal: "SIGKILL",
     maxBuffer: HELP_CAPTURE_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  // Only a clean exit counts, and only stdout, where `pi --version` prints. A
+  // Only a clean exit counts, and only stdout, where both CLIs print the version. A
   // failed launch can still print a version-shaped string, such as Node's own
   // "Node.js v22.13.0" on stderr when Pi's entry script crashes, and reading that
   // as Pi's version would let any crash through the check.
   const output = !result.error && result.status === 0 ? (result.stdout ?? "") : "";
-  if (parseVersion(output)) piVersionCache.set(binPath, { identity, version: output });
-  return output;
+  const version = parseVersion(output) ? output : "";
+  versionCache.set(binPath, { identity, version, readAt: Date.now() });
+  return version;
 }
 
 /**
@@ -424,7 +468,7 @@ function readPiVersionSync(binPath) {
  * @param {string} binPath - Resolved path to the pi binary.
  */
 export function assertPiVersionSupported(binPath) {
-  const { version, supported } = piVersionSatisfiesFencing(readPiVersionSync(binPath));
+  const { version, supported } = piVersionSatisfiesFencing(readCliVersionSync(binPath));
   if (supported) return;
   throw new Error(
     version === null
@@ -432,5 +476,81 @@ export function assertPiVersionSupported(binPath) {
           `career-ops needs Pi ${PI_MIN_VERSION} or later.`
       : `Pi ${version} is too old for career-ops, which needs Pi ${PI_MIN_VERSION} or later. ` +
           "Update Pi (`pi update`) and run this again.",
+  );
+}
+
+const GEMINI_PACKAGE_NAME = "@google/gemini-cli";
+
+/**
+ * `gemini --version` starts the whole CLI: 4 to 5.5 seconds on Gemini 0.73.0
+ * (macOS, 2026-12-12), long enough to trip the probe timeout, and spent with
+ * the server's event loop blocked. So the version comes first from the npm
+ * package the launch runs, and the spawn below is the fallback for an install
+ * this cannot read, such as a wrapper script outside the package.
+ */
+const GEMINI_VERSION_TIMEOUT_MS = 20_000;
+
+/**
+ * A Gemini whose version could not be read is not asked again for this long.
+ * Each attempt can block the server for up to GEMINI_VERSION_TIMEOUT_MS, and
+ * every Gemini launch makes one; a minute still retries one that only timed
+ * out under load. Upgrading or reinstalling the binary changes its identity,
+ * which asks again at once.
+ */
+const GEMINI_UNREADABLE_RETRY_MS = 60_000;
+
+/**
+ * Read the version of the Gemini CLI package a launch of `binPath` runs.
+ *
+ * Follows the launch to the file it executes (through an npm bin symlink on
+ * POSIX, or the script an npm shim names on Windows), then walks up to the
+ * nearest package.json. That file decides: a package other than Gemini CLI's
+ * means the binary is not a plain npm install, and the answer is null.
+ *
+ * @param {string} binPath
+ * @returns {string|null}
+ */
+export function readGeminiPackageVersion(binPath) {
+  let dir;
+  try {
+    const launch = prepareCliLaunch(binPath, []);
+    const entry = launch.command === process.execPath ? launch.args[0] : launch.command;
+    dir = path.dirname(fs.realpathSync(entry));
+  } catch {
+    return null;
+  }
+  for (;;) {
+    const manifest = path.join(dir, "package.json");
+    if (fs.existsSync(manifest)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
+        return pkg?.name === GEMINI_PACKAGE_NAME && typeof pkg.version === "string" ? pkg.version : null;
+      } catch {
+        return null;
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * Refuse to run a Gemini CLI older than GEMINI_MIN_VERSION, or one whose
+ * version cannot be read. Throws, like assertPiVersionSupported.
+ *
+ * @param {string} binPath - Resolved path to the gemini binary.
+ * @param {NodeJS.ProcessEnv} [env] - The environment the worker will run with.
+ */
+export function assertGeminiVersionSupported(binPath, env = process.env) {
+  const output = readGeminiPackageVersion(binPath) ?? readCliVersionSync(binPath, env, GEMINI_VERSION_TIMEOUT_MS, GEMINI_UNREADABLE_RETRY_MS);
+  const { version, supported } = geminiVersionSatisfiesFencing(output);
+  if (supported) return;
+  throw new Error(
+    version === null
+      ? `Could not read the version of Gemini CLI at ${binPath} (\`gemini --version\` printed no version number). ` +
+          `career-ops needs Gemini CLI ${GEMINI_MIN_VERSION} or later.`
+      : `Gemini CLI ${version} is too old for career-ops, which needs Gemini CLI ${GEMINI_MIN_VERSION} or later ` +
+          "to restrict what its workers can do. Update Gemini CLI and run this again.",
   );
 }

@@ -82,3 +82,19 @@ for (const outer of ['````', '~~~']) {
     });
   }
 }
+
+test('dealbreaker rewrites a CRLF summary and keeps CRLF', () => {
+  const original = ('# Evaluation: Northwind\n\n' + SUMMARY).replace(/\n/g, '\r\n');
+  const f = fixture(original);
+  try {
+    const result = run(f.root);
+    assert.equal(result.status, 0, result.stderr);
+    const actual = readFileSync(f.reportPath, 'utf8');
+    assert.doesNotMatch(actual, /[^\r]\n/, 'every line keeps its CR');
+    const summary = loadYaml(actual.match(/```yaml\r\n([\s\S]*?)\r\n```/)[1]);
+    assert.equal(summary.final_decision, 'Skip');
+    assert.deepEqual(summary.hard_stops, [SENTENCE]);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});

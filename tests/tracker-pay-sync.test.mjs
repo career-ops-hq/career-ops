@@ -68,6 +68,22 @@ test('an index stamped by the previous release is rebuilt on the next query', as
   assert.equal(r[0].pay_min, 150000);
 });
 
+test('an index stamped before the shared Machine Summary reader rereads a four-backtick report', async () => {
+  // Schema 4 indexes were synced by a reader that skipped four-backtick
+  // fences, so this report's pay was stored null.
+  const report = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n')
+    .replace('```yaml\n', '````yaml\n').replace('```\n\n## D)', '````\n\n## D)');
+  const ws = workspace('fourtick', { reports: { '001-acme.md': report } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("UPDATE meta SET value = '4' WHERE key = 'schema_version'").run();
+  db.exec('UPDATE applications SET comp_min = NULL, comp_max = NULL, pay_min = NULL, pay_max = NULL, salary_min = NULL');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.deepEqual([r[0].comp_min, r[0].pay_min], [150000, 150000]);
+});
+
 const payOf = (cells, ws) => Object.fromEntries([...COMP_FIELDS, ...SALARY_COLUMNS].map((k, i) => [k, cells[i]]));
 
 test('report links with angle brackets or parentheses resolve to the report', () => {
@@ -86,17 +102,27 @@ test('report links with angle brackets or parentheses resolve to the report', ()
   assert.equal(payOf(payForReport('[2](../reports/missing.md)', { mdPath: ws.mdPath })).comp_min, null);
 });
 
-test('a report link that leaves the workspace is not read', () => {
+test('a report link that leaves the workspace is not read', (t) => {
   const body = summary('"$150K-$200K"', 'comp_source: "jd_stated"\ncomp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\n');
   const ws = workspace('escape', { reports: { '001-inside.md': body } });
   writeFileSync(join(tmp, 'outside.md'), body);
-  symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  // A file symlink needs SeCreateSymbolicLinkPrivilege on Windows, which a
+  // non-elevated account without Developer Mode lacks. The lexical cases below
+  // need no link, so an EPERM drops only the symlink assertion.
+  let canSymlink = true;
+  try {
+    symlinkSync(join(tmp, 'outside.md'), join(ws.root, 'reports', '002-link.md'));
+  } catch (err) {
+    if (err?.code !== 'EPERM') throw err;
+    canSymlink = false;
+  }
   process.env.CAREER_OPS_ROOT = ws.root;
   const comp = (cell) => payOf(payForReport(cell, { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } })).comp_min;
   assert.equal(comp('[1](../reports/001-inside.md)'), 150000);
   assert.equal(comp('[1](reports/001-inside.md)'), 150000);
   assert.equal(comp('[9](../../outside.md)'), null);
-  assert.equal(comp('[2](../reports/002-link.md)'), null);
+  if (canSymlink) assert.equal(comp('[2](../reports/002-link.md)'), null);
+  else t.diagnostic('not checked here: a symlink out of the workspace (no symlink privilege, EPERM)');
 });
 
 test('a report with only advertised_comp is read by the report parser', () => {

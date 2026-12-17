@@ -106,9 +106,26 @@ const PATTERNS = [
   ].join('|'))],
 ];
 
+// A contract the label calls permanent ("Permanent contract", "Open-ended
+// contract", Dutch "Vast contract" and "Contract voor onbepaalde tijd") is an
+// employee's agreement named by its term. It says what "Permanent" alone says,
+// so the phrase is dropped before the types are read and its "contract" never
+// counts as the contractor arrangement; hours stated beside it still do. The
+// words have to sit together, joined by a space, hyphen or underscore:
+// "Permanent / Contract" offers two types, and "Non-permanent contract" is not
+// a permanent one.
+const JOIN = String.raw`[\s_-]+`;
+const PERMANENT_CONTRACT = new RegExp(
+  String.raw`(?<![a-z0-9]|\bno[nt][\s_-])`
+  + String.raw`(?:(?:permanent|indefinite|open${JOIN}ended|unlimited|vast)${JOIN}(?:employment${JOIN})?contracts?`
+  + String.raw`|contract${JOIN}voor${JOIN}onbepaalde${JOIN}tijd)(?![a-z0-9])`,
+  'g',
+);
+
 /**
  * Fold a raw label into lower-case, accent-free words: split camelCase ("PartTime" →
- * "part time"), and turn `-`, `_`, `/`, `,` and other punctuation into spaces.
+ * "part time"), drop a permanent contract (see PERMANENT_CONTRACT), and turn `-`,
+ * `_`, `/`, `,` and other punctuation into spaces.
  * @param {string} raw
  * @returns {string}
  */
@@ -125,6 +142,7 @@ function foldEmploymentText(raw) {
     .replace(/ł/g, 'l')
     .replace(/ø/g, 'o')
     .replace(/æ/g, 'ae')
+    .replace(PERMANENT_CONTRACT, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -145,6 +163,7 @@ function foldEmploymentText(raw) {
  *   normalizeEmploymentType('Fixed-Term')   // 'temporary'  (Lever)
  *   normalizeEmploymentType('Full-time Contract') // 'contract'
  *   normalizeEmploymentType('Permanent')    // undefined — states the term, not the type
+ *   normalizeEmploymentType('Permanent contract') // undefined — the same term, not a contractor
  *   normalizeEmploymentType('Non-Contract') // undefined — a negated type is not that type
  *
  * @param {unknown} raw - the source's value: a label, an array of labels, or anything else.

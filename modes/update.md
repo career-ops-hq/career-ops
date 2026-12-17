@@ -150,7 +150,8 @@ If no:
 
 If the user says "rollback" or runs `/career-ops update rollback`:
 1. Run `node update-system.mjs rollback`
-2. Show what was restored.
+2. If it refuses because system files it would overwrite have uncommitted changes, show the files it names and ask the user whether to commit or stash them first, or to roll back anyway. Only on an explicit "roll back anyway", run `node update-system.mjs rollback --force`, and tell the user the directory it printed, where it saved a copy of each of those files.
+3. Show what was restored.
 
 ## Rules
 

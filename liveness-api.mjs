@@ -127,10 +127,30 @@ const ATS_PROVIDERS = [
       }
       if (/(^|\.)greenhouse\.io$/.test(u.hostname)) return null;
       const id = u.searchParams.get('gh_jid');
-      return id && /^\d+$/.test(id) ? { id } : null;
+      if (!id || !/^\d+$/.test(id)) return null;
+      // The careers domain's name (block.xyz, careers.stripe.com) is the usual
+      // board slug. It is only a guess, so followEmbed uses it only after the
+      // embed endpoint has no public job under this id, and only when that
+      // board exists.
+      const labels = u.hostname.toLowerCase().split('.');
+      const boardHint = labels.length >= 2 ? labels[labels.length - 2] : '';
+      return /^[a-z0-9-]+$/.test(boardHint) ? { id, boardHint } : { id };
     },
     api: ({ id }) => `https://boards.greenhouse.io/embed/job_app?token=${id}`,
-    async followEmbed(res, { id }) {
+    async followEmbed(res, { id, boardHint }, signal) {
+      // A closed job answers the embed with 404 and no board, so the per-job
+      // API is asked on the board the careers domain names. A 404 there then
+      // reads as removed, as on any mapped Greenhouse board; a guessed board
+      // that does not exist leaves the posting to the browser.
+      if (res.status === 404 && boardHint) {
+        const board = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardHint}`, {
+          headers: { 'user-agent': DEFAULT_USER_AGENT, accept: 'application/json' },
+          redirect: 'error',
+          signal,
+        });
+        await board.body?.cancel().catch(() => {});
+        return board.status === 200 ? `https://boards-api.greenhouse.io/v1/boards/${boardHint}/jobs/${id}` : null;
+      }
       if (res.status !== 301 && res.status !== 302) return null;
       let target;
       try { target = new URL(res.headers.get('location'), 'https://boards.greenhouse.io'); }
@@ -1256,7 +1276,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
         signal: controller.signal,
       });
       if (followEmbed) {
-        const jobApiUrl = await followEmbed(res, parts);
+        const jobApiUrl = await followEmbed(res, parts, controller.signal);
         if (!jobApiUrl) return null;
         res = await fetch(jobApiUrl, {
           method: 'GET',

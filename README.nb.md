@@ -154,7 +154,7 @@ Lim inn en stilling. Den forteller deg om kvelden er verdt det.
 - **Ikke deg?** Den vurderer stillingen opp mot den faktiske CV-en din og ber deg hoppe over en svak match. Du kan overstyre den.
 - **Verdt det?** Den skriver utkast til CV, søknadsbrev og svar. Du leser dem. Du sender dem.
 - **Hvem bør jeg snakke med?** Den finner personen og skriver utkast til meldingen. Den sender den aldri.
-- **Hvor havner alt?** Hver søknad blir liggende på maskinen din. Ingenting lastes opp til oss.
+- **Hvor havner alt?** Hver søknad blir liggende på maskinen din.
 - **Hva bør jeg lære?** Etter en rekke avslag setter den navn på hullet.
 
 De første kjøringene er ujevne. Den kjenner deg ikke ennå. Snakk med den: CV-en din, hva du vil, hva du sier nei til. Tenk på det som en rekrutterers første uke.
@@ -165,7 +165,7 @@ Første gang du starter den, spør den om alt dette i chatten. Ingenting å konf
 
 - **Sende inn en søknad automatisk.** Den skriver utkast til svaret i hvert felt; du går gjennom og klikker Send inn. Skriptet gjør aldri en POST (`prepare-application.mjs`).
 - **Sende e-post.** Bare utkast. Det finnes ingen e-posttransport noe sted i kodebasen.
-- **Ringe hjem.** Ingen telemetri, ingen backend hos oss. CV-en din går fra maskinen din til AI-leverandøren du har valgt, og ingen andre steder. Det eneste offentlige registeret er dette repositoryet: `HIRED.md` og issuene der.
+- **Ringe hjem.** Ingen telemetri. CV-en din går fra maskinen din til AI-leverandøren du har valgt, og ingen andre steder. Det eneste offentlige registeret er dette repositoryet: `HIRED.md` og issuene der.
 - **Presse deg til å søke under 4,0/5.** Den ber deg la være. Du kan overstyre den, og den sier fra om det.
 
 Den omformulerer CV-en din; den skal aldri dikte den opp. En kontroll i koden stopper en PDF med tall eller fakta som verken står i CV-en din eller i `article-digest.md`, men den kan ennå ikke vurdere enhver omformulering. Les hver CV før du sender den. Detaljer under [Ofte stilte spørsmål](#ofte-stilte-spørsmål).
@@ -587,7 +587,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops er et lokalt verktøy med åpen kildekode, IKKE en driftet tjeneste.** Ved å bruke denne programvaren erkjenner du følgende:
 
-1. **Du kontrollerer dataene dine.** CV-en din, kontaktinformasjonen og personopplysningene dine blir på maskinen din og sendes direkte til AI-leverandøren du velger (Anthropic, OpenAI osv.). Vi samler ikke inn, lagrer ikke og har ikke tilgang til noen av dataene dine.
+1. **Du kontrollerer dataene dine.** CV-en din, kontaktinformasjonen og personopplysningene dine blir på maskinen din og sendes direkte til AI-leverandøren du velger (Anthropic, OpenAI osv.).
 2. **Du kontrollerer AI-en.** Standardpromptene instruerer AI-en om ikke å sende inn søknader automatisk, men AI-modeller kan oppføre seg uforutsigbart. Endrer du promptene eller bruker andre modeller, gjør du det på egen risiko. **Gå alltid gjennom AI-generert innhold for å sjekke at det stemmer, før du sender inn.**
 3. **Du følger tredjeparters vilkår.** Du må bruke dette verktøyet i samsvar med bruksvilkårene til karriereportalene du bruker (Greenhouse, Lever, Workday, LinkedIn osv.). Ikke bruk verktøyet til å spamme arbeidsgivere eller overbelaste ATS-systemer.
 4. **Ingen garantier.** Vurderinger er anbefalinger, ikke sannheter. AI-modeller kan hallusinere ferdigheter eller erfaring. Forfatterne er ikke ansvarlige for utfallet av jobbsøket, avslåtte søknader, kontobegrensninger eller andre konsekvenser.
