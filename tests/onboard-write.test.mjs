@@ -218,6 +218,30 @@ test('cities go to allow only, and max_posting_age_days 0 leaves the age filter 
   } finally { cleanup(dir); }
 });
 
+test('remote regions join allow, never always_allow, and a region a country already names is written once', () => {
+  const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, countries: ['Spain'], cities: ['Madrid'], remote_regions: ['Europe', 'EMEA', 'Spain', 'Worldwide'] } };
+  const { dir, res, read } = run(answers);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const c = yaml.load(read('portals.yml'));
+    assert.deepEqual(c.location_filter.always_allow, ['Spain']);
+    assert.deepEqual(c.location_filter.allow, ['Spain', 'Madrid', 'Europe', 'EMEA', 'Worldwide']);
+    assert.equal(c.location_filter.strict, undefined, 'postings that state no place still pass');
+  } finally { cleanup(dir); }
+});
+
+test('Remote or Anywhere as a remote region exits 1, like any other place answer', () => {
+  for (const word of ['Remote', 'Anywhere']) {
+    const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, remote_regions: ['Europe', word] } };
+    const { dir, res } = run(answers);
+    try {
+      assert.equal(res.status, 1, describeSpawn(res));
+      assert.match(res.stderr, /remote_regions/);
+      assert.equal(existsSync(join(dir, 'portals.yml')), false);
+    } finally { cleanup(dir); }
+  }
+});
+
 test('no location answer leaves location_filter off', () => {
   const answers = { ...ANSWERS, portals: { positive: ['Data Analyst'] } };
   const { dir, res, read } = run(answers);

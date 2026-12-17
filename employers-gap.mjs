@@ -28,7 +28,7 @@
  * of a board, and ids that are only a UUID. The rules are narrow on purpose:
  * real employers such as sandboxaq or testgorilla are in the registry.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -221,7 +221,26 @@ export function collectInstanceUrls({ root, portalsPath, includeApplied = false 
 }
 
 /**
+ * The same board's address on the system's other host, for systems that publish one board
+ * under two hosts. Greenhouse serves every board, EU-hosted ones included, from one API
+ * (boards-api.greenhouse.io), and an EU-hosted board's postings link to job-boards.eu.greenhouse.io:
+ * a posting link and the registry row can name the same board on different hosts (stabilityai,
+ * bitpanda, imc… checked 2026-12-15). A Personio board answers on .jobs.personio.de and .com with
+ * the same postings. Lever is not aliased: an EU Lever board is not on the US API, so the two
+ * hosts are two boards.
+ * @param {{ats: string, board: string, region?: string}} coords
+ * @returns {string[]} identities (lowercase careers_url) of the other host's address
+ */
+export function otherHostIdentities(coords) {
+  const id = coords.board.toLowerCase();
+  if (coords.ats === 'greenhouse') return [coords.region === 'eu' ? `https://job-boards.greenhouse.io/${id}` : `https://job-boards.eu.greenhouse.io/${id}`];
+  if (coords.ats === 'personio') return [coords.region === 'com' ? `https://${id}.jobs.personio.de` : `https://${id}.jobs.personio.com`];
+  return [];
+}
+
+/**
  * Sort URLs into boards already in the registry, new boards, and boards set aside.
+ * A board the registry has on the system's other host (otherHostIdentities) counts as in the registry.
  * @param {Array<{source: string, url: string}>} urls
  * @param {{known: Set<string>, templateBoards?: Set<string>, aggregatorDomains?: Set<string>}} ctx
  */
@@ -243,6 +262,8 @@ export function findGap(urls, { known, templateBoards = new Set(), aggregatorDom
     const id = boardIdentity(p);
     s.boards.add(id);
     if (known.has(id)) { inRegistry.add(id); continue; }
+    const alias = otherHostIdentities(coords).find((other) => known.has(other));
+    if (alias) { inRegistry.add(alias); s.boards.delete(id); s.boards.add(alias); continue; }
     if (setAside.has(id)) continue;
     let why = templateBoards.has(id) ? 'example from templates/portals.example.yml' : notPublicReason(coords);
     if (!why) {
@@ -261,8 +282,10 @@ export function findGap(urls, { known, templateBoards = new Set(), aggregatorDom
 }
 
 /**
- * Settle the new boards: with checks (the default), keep the ones that list jobs now and set aside
- * the empty and the gone ones; a board no provider reads stays, marked unchecked. Offline (no checks),
+ * Settle the new boards: with checks (the default), keep only the ones that list jobs now. The empty,
+ * the gone and the unchecked ones are set aside: a board that could not be read today (no provider,
+ * a timeout, a 401 or 422) is not shared on a guess (a sandbox tenant came through that way in the
+ * 2026-12-15 trial over 70 public portals.yml). Offline (no checks),
  * set aside a board whose company key the registry already has on another system: the company moved
  * and the registry has its current board (doctolib, mistral, temporal… in the first trial).
  * @param {ReturnType<typeof findGap>} gap
@@ -277,6 +300,7 @@ export function settle(gap, { checks, slugs }) {
       if (c?.status === 'empty') why = 'lists no jobs now';
       else if (c?.name && NOT_PUBLIC_NAME.test(c.name)) why = `board's own name «${c.name}» marks a channel copy or a sourcing/internal board`;
       else if (c?.status === 'gone') why = `board is gone (${c.detail})`;
+      else if (c?.status !== 'live') why = `could not confirm it lists jobs now (${c?.detail ?? 'not checked'})`;
     } else if (slugs) {
       const other = [...(slugs.get(f.key) ?? [])].filter((a) => a !== f.ats);
       if (other.length) why = `the registry has this company on ${other.join(', ')}`;
@@ -286,11 +310,58 @@ export function settle(gap, { checks, slugs }) {
   return gap;
 }
 
+/** How often the end of a scan may suggest sharing, at most. */
+export const SHARE_SUGGEST_DAYS = 30;
+
+/**
+ * The one line that suggests sharing at the end of a scan, or null. Offline only: it reads the
+ * user's files and the registry on disk, nothing leaves the computer. It comes back when the
+ * user's files hold boards the registry does not, at most every SHARE_SUGGEST_DAYS days, and
+ * only when some of those boards were not counted the last time it was shown. Showing it is
+ * recorded in data/share-companies.json; the agent records the user's answer there with --answer.
+ * @param {{root: string, portalsPath?: string, now?: Date, boardsDir?: string, templatePath?: string}} opts
+ * @returns {{count: number, line: string} | null}
+ */
+export function shareSuggestion({ root, portalsPath, now = new Date(), boardsDir = join(HERE, 'employers/boards'), templatePath = join(HERE, 'templates/portals.example.yml') }) {
+  const statePath = join(root, 'data/share-companies.json');
+  /** @type {{shown_at?: string, boards?: string[], answer?: string, answered_at?: string}} */
+  let state = {};
+  try { if (existsSync(statePath)) state = JSON.parse(readFileSync(statePath, 'utf8')) ?? {}; } catch { state = {}; }
+  const last = Date.parse(state.shown_at ?? '');
+  if (Number.isFinite(last) && now.getTime() - last < SHARE_SUGGEST_DAYS * 86_400_000) return null;
+  if (!existsSync(boardsDir)) return null;
+  const known = loadRegistryIdentities(boardsDir);
+  if (known.size === 0) return null;
+  const templateBoards = boardsIn(existsSync(templatePath) ? readFileSync(templatePath, 'utf8') : null);
+  const gap = settle(findGap(collectInstanceUrls({ root, portalsPath }), { known, templateBoards }), { slugs: loadRegistrySlugs(boardsDir) });
+  const ids = [...gap.fresh.keys()].sort();
+  const counted = new Set(state.boards ?? []);
+  if (ids.length === 0 || ids.every((id) => counted.has(id))) return null;
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({ ...state, shown_at: now.toISOString(), boards: [...new Set([...counted, ...ids])].sort() }, null, 2) + '\n');
+  const n = ids.length;
+  return { count: n, line: `🤝 Share: you track ${n} job ${n === 1 ? 'board' : 'boards'} the career-ops registry doesn't have yet. How to share them: employers/README.md#share-a-company-you-know` };
+}
+
+/**
+ * Record the user's answer to the share question, so it is not asked again before its time.
+ * @param {string} root
+ * @param {'yes'|'no'} answer
+ * @param {Date} [now]
+ */
+export function recordShareAnswer(root, answer, now = new Date()) {
+  const statePath = join(root, 'data/share-companies.json');
+  let state = {};
+  try { if (existsSync(statePath)) state = JSON.parse(readFileSync(statePath, 'utf8')) ?? {}; } catch { state = {}; }
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({ ...state, answer, answered_at: now.toISOString() }, null, 2) + '\n');
+}
+
 /** The list that would be shared: board addresses only, sorted, no duplicates. */
 export const shareList = (/** @type {ReturnType<typeof findGap>} */ gap) => [...gap.fresh.values()].map((f) => f.careers_url).sort();
 
-const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--help', '-h'];
-const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>]
+const KNOWN_FLAGS = ['--include-applied', '--extra', '--offline', '--json', '--list', '--out', '--answer', '--send', '--help', '-h'];
+const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>] [--offline] [--json] [--list] [--out <file>] [--answer yes|no] [--send <file>]
 
   --include-applied  count URLs of boards already applied to, not just open postings
   --extra <file>     also read board URLs from this file (one per line)
@@ -298,11 +369,14 @@ const USAGE = `Usage: node employers-gap.mjs [--include-applied] [--extra <file>
   --json             print the summary as JSON
   --list             print the new and set-aside board addresses
   --out <file>       write the share list to this file
+  --answer yes|no    record the answer to the share question at the end of a scan, and exit
+  --send <file>      after the user's yes: send the board addresses in this file (an --out
+                     list) to career-ops.org, print the receipt, and exit
   --help, -h         print this and exit`;
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const VALUE_FLAGS = ['--extra', '--out'];
+  const VALUE_FLAGS = ['--extra', '--out', '--answer', '--send'];
   const isFlagToken = (a) => a.startsWith('--') || KNOWN_FLAGS.includes(a.split('=')[0]);
   const unknownFlags = [];
   for (let i = 0; i < args.length; i++) {
@@ -324,10 +398,28 @@ if (isMainModule(import.meta.url)) {
   }
   // BEFORE any work: validateFlags handles missing operand (`--extra`/`--out`)
   // and `--help`/`-h`.
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out'], requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: ['--extra', '--out', '--answer', '--send'], requireOperand: true });
   const flag = (/** @type {string} */ k) => args.includes(k);
   const value = (/** @type {string} */ k) => flagValue(args, k) ?? undefined;
   const root = getCareerOpsRoot();
+  const answer = value('--answer');
+  if (answer !== undefined) {
+    if (answer !== 'yes' && answer !== 'no') { console.error(`Error: --answer takes yes or no, not «${answer}».\n${USAGE}`); process.exit(1); }
+    recordShareAnswer(root, answer);
+    console.log(`recorded: ${answer}`);
+    process.exit(0);
+  }
+  const sendArg = value('--send');
+  if (sendArg !== undefined) {
+    // Only after the user's yes (modes/scan.md). A failure is a receipt, not an error: exit 0.
+    const { boardsToSend, shareBoards, shareReceipt } = await import('./lib/share-client.mjs');
+    const listPath = resolveUserPath(sendArg, root);
+    const boards = boardsToSend(existsSync(listPath) ? readFileSync(listPath, 'utf8').split('\n') : []);
+    if (boards.length === 0) { console.log(`No board addresses to send in ${sendArg}.`); process.exit(0); }
+    const result = await shareBoards(boards);
+    for (const line of shareReceipt(result, { listPath: sendArg })) console.log(line);
+    process.exit(0);
+  }
   const known = loadRegistryIdentities(join(HERE, 'employers/boards'));
   const templatePath = join(HERE, 'templates/portals.example.yml');
   const templateBoards = boardsIn(existsSync(templatePath) ? readFileSync(templatePath, 'utf8') : null);

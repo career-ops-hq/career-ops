@@ -1,6 +1,6 @@
 {
   "name": "@career-ops/web",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "private": true,
   "description": "Official web experience for career-ops — local-first.",
   "scripts": {
@@ -12,7 +12,7 @@
     "test:browser": "node tests/browser-suites.mjs"
   },
   "engines": {
-    "node": "^22.13.0 || >=23.4.0"
+    "node": "^22.19.0 || >=23.4.0"
   },
   "dependencies": {
     "@paper-design/shaders-react": "^0.0.84",
@@ -33,7 +33,7 @@
     "@tailwindcss/postcss": "^4.3.5",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "26.6.11",
-    "@types/react": "^19.2.14",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",

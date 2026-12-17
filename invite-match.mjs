@@ -362,11 +362,7 @@ export function companySimilarity(a, b) {
 
 // --- Extract signals from invite text ---
 
-// Matches the first "Company: X" / "at X" / "with X" style line, and falls
-// back to the invite subject-style first line otherwise. Invite emails vary
-// too much for one regex to be authoritative, so this is a best-effort
-// extraction — the fuzzy match against the tracker is what actually decides
-// the result, not this heuristic alone.
+// Prefer explicit company lines, then common interview and application phrases.
 //
 // The name class is Unicode, not `[A-Z][\w…]`: `\w` is ASCII-only in JS, so a
 // lazy `[\w…]{1,60}?` cannot cross the `é` in Nestlé and the terminator it is
@@ -380,16 +376,20 @@ export function companySimilarity(a, b) {
 // terminator fails the whole pattern, not just the one character) for any
 // ASCII company name that happens to contain an underscore. The first
 // pattern captures `(.+)` and was never script-bound.
+const APPLICATION_COMPANY = /([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[!?;:\r\n]|,(?=[ \t]+(?:we|unfortunately|however|(?:and|but)[ \t]+(?:we|you|they|i|it|this|that|the|our|unfortunately|however))\b)|$)/u;
 const COMPANY_LINE_PATTERNS = [
   /(?:^|\n)\s*company\s*[:\-]\s*(.+)/i,
-  /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+for\s|\s+regarding\s|$)/iu,
+  /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
   /(?:phone screen|screening|interview)\s*[-–—:]\s*([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\s+opportunity)?(?:[.,\n]|$)/iu,
   /schedule your (?:phone screen|interview)\s*(?:[-–—:]\s*)?([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)\s*opportunity/iu,
+  new RegExp(String.raw`\bapplying[ \t]+to[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
+  new RegExp(String.raw`\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
+  /\bthe[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)[ \t]+(?:recruiting|talent)[ \t]+team\b/iu,
 ];
 
 /**
- * Best-effort extraction of the company name from raw invite email text.
- * Tries a handful of common invite phrasings; returns null if nothing
+ * Best-effort extraction of the company name from raw invite or rejection email text.
+ * Tries common email phrasings; returns null if nothing
  * plausible is found (caller should surface that to the user rather than
  * guessing further).
  *

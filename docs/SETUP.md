@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - An AI coding CLI — [Claude Code](https://claude.ai/code), Codex, Qwen Code, OpenCode, Pi, Oh My Pi, GitHub Copilot CLI, Antigravity CLI, Grok Build CLI, or Hermes Agent (see [Supported CLIs](SUPPORTED_CLIS.md))
-- [Node.js](https://nodejs.org) 22.13+ and `git` (`npx` ships with Node — the installer refuses to run without them). 22.13 is the first release where `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag
+- [Node.js](https://nodejs.org) 22.19+ (23.4+ on the 23.x line) and `git` (`npx` ships with Node — the installer refuses to run without them). 22.19 is the first release that undici, the scanner's HTTP client, supports; on 23.x, `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag only from 23.4
 - (Optional) Go 1.26+ (for the dashboard TUI)
 
 ## Quick Start
