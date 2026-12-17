@@ -106,15 +106,17 @@ const NEW_REMOTE_MARKER = new RegExp(
 // A negation cancels the marker only where it negates the marker: before it
 // in the same clause, with at most three words between ("kein Homeoffice",
 // "pas de télétravail", "sin posibilidad de teletrabajo"), or after it at the
-// end of the title ("Homeoffice: nicht möglich", "Remoto: no"). A dash,
-// comma or bracket between the two ends the clause: in "Homeoffice - ohne
-// Vorkenntnisse" or "Kundenberater ohne Vorkenntnisse - Homeoffice" the
-// negation is about the experience, and the role is remote.
+// end of a clause ("Homeoffice: nicht möglich", "Homeoffice: nicht möglich
+// (m/w/d)", "Remoto: no"). A dash, comma or bracket between the two ends the
+// clause: in "Homeoffice - ohne Vorkenntnisse" or "Kundenberater ohne
+// Vorkenntnisse - Homeoffice" the negation is about the experience, and the
+// role is remote. The marker must be a whole word, so "ohne
+// Homeofficepflicht" does not negate a later "Homeoffice".
 const NEGATION_WORDS = String.raw`(?:nicht|kein|keine|ohne|not|without|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)`;
 const WORD_GAP = String.raw`(?:\s+|[-'’])`;
 const NEGATED_REMOTE_MARKER = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])${NEGATION_WORDS}(?:${WORD_GAP}[\p{L}\p{N}%]+){0,3}${WORD_GAP}${MARKER_WORDS}`
-  + String.raw`|${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${POSSIBLE_WORDS})?[^\p{L}\p{N}]*$`,
+  String.raw`(?<![\p{L}\p{N}])${NEGATION_WORDS}(?:${WORD_GAP}[\p{L}\p{N}%]+){0,3}${WORD_GAP}${MARKER_WORDS}(?![\p{L}\p{N}])`
+  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${POSSIBLE_WORDS})?(?=\s*(?:$|[^\p{L}\p{N}\s]))`,
   'iu',
 );
 const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;

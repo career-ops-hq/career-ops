@@ -156,6 +156,7 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Atendente (teletrabalho) - sem experiência',
     'Kundtjänst (distansarbete) - utan erfarenhet',
     'Engineer (telecommuting) - no relocation',
+    'Kundenberater ohne Homeofficepflicht - Homeoffice',
   ]) {
     assert.equal(titleSignalsRemote(t), true, t);
   }
@@ -173,6 +174,9 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Programista - nie zdalnie',
     'Entwickler - Homeoffice: nicht möglich',
     'Desarrollador - Remoto: no',
+    'Entwickler: Homeoffice: nicht möglich (m/w/d)',
+    'Entwickler (m/w/d): Homeoffice: nicht möglich',
+    'Desarrollador - Remoto: no | Madrid',
   ]) {
     assert.equal(titleSignalsRemote(t), false, t);
   }
