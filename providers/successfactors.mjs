@@ -227,20 +227,34 @@ function sectionValue(block, name) {
 //   city           "Schweinfurt"
 //   the URL slug   cityFromSlug, when the tile renders none of these fields
 // A city from the city field or from the slug has no country. If the tile also
-// renders a country field ("IN"), the country is appended. A field can hold
-// several locations separated by <br>; they are joined with " / ", as on CSB.
-/** @param {string} block @param {string} path @param {string} title */
-function tileLocation(block, path, title) {
-  const field = (name) => cleanCsbLocation(sectionValue(block, name).split(/<br\s*\/?>/i));
-  const full = field('location') || field('multilocation');
-  if (full) return full;
-  const city = field('city') || cityFromSlug(path, title);
-  const country = field('country');
-  if (!country) return city;
-  return city ? `${city}, ${country}` : country;
+// renders a country field ("IN"), the country is appended to each city. A field
+// can hold several places separated by <br>. The function returns the places
+// one per entry (Job.locations); the location joins them with " / ", as on CSB.
+/** @param {string} block @param {string} path @param {string} title @returns {string[]} */
+function tilePlaces(block, path, title) {
+  /** @param {string} name */
+  const field = (name) => {
+    /** @type {string[]} */
+    const out = [];
+    for (const part of sectionValue(block, name).split(/<br\s*\/?>/i)) {
+      const s = cleanCsbLocation(part);
+      if (s && !out.includes(s)) out.push(s);
+    }
+    return out;
+  };
+  for (const name of ['location', 'multilocation']) {
+    const full = field(name);
+    if (full.length) return full;
+  }
+  const fromField = field('city');
+  const slugCity = fromField.length ? '' : cityFromSlug(path, title);
+  const cities = fromField.length ? fromField : slugCity ? [slugCity] : [];
+  const country = field('country').join(' / ');
+  if (!country) return cities;
+  return cities.length ? cities.map((city) => `${city}, ${country}`) : [country];
 }
 
-// Parse one page fragment into raw {id, title, url, location} records.
+// Parse one page fragment into raw {id, title, url, location, locations?} records.
 // Each posting renders three responsive copies (desktop/tablet/mobile) inside
 // one <li>; a single <li> per id means the top-level dedup already collapses
 // them, and within a block the first match of each field wins.
@@ -262,7 +276,7 @@ export function parseTiles(htmlText, jobBase) {
     // both URL building and slug parsing, so the "amp" of &amp; can't leak into
     // the recovered city.
     const path = decodeEntities(urlM[1]);
-    const location = tileLocation(block, path, title);
+    const places = tilePlaces(block, path, title);
     const trimmedPath = path.trim();
     if (!trimmedPath) continue;
     if (trimmedPath.startsWith('//')) {
@@ -288,7 +302,7 @@ export function parseTiles(htmlText, jobBase) {
         ? jobBase + (trimmedPath.startsWith('/') ? trimmedPath : '/' + trimmedPath)
         : parsedUrl.href;
     }
-    out.push({ id, title, url, location });
+    out.push({ id, title, url, location: places.join(' / '), ...(places.length > 0 ? { locations: places } : {}) });
   }
   return out;
 }
@@ -381,12 +395,14 @@ export function cleanCsbLocation(raw) {
 // location joins 3 parts, "Place, State, Country":
 //   place    the first field whose name contains "city"; if there is none, the
 //            first field whose name contains "location" (sfstd_jobLocation_obj,
-//            custLocation). Names with "type" are work modes ("Hybrid"), and
-//            jobLocationShort/Long/Country/State and the coordinates are not
-//            a place on their own.
+//            custLocation). jobLocationShort/Long/Country/State and the
+//            coordinates are not a place on their own.
 //   state    the first field whose name contains "state" or "province"
 //   country  the first field whose name contains "country"
-// A placeholder value ("Others", "N/A", "-") is not a place, so it is skipped.
+// A field whose name contains "type" holds a work mode ("Hybrid"), so no part
+// comes from it. A field value is a string or an array of strings; any other
+// value is skipped. A placeholder ("Others", "N/A", "-") is not a place, so it
+// is dropped from the values, and a field with no other value is skipped.
 // If no field name says where the job is (a generic "filter7"), the location
 // stays empty.
 const CSB_PLACEHOLDER_RE = /^(?:others?|n\/?a|none|-+)$/i;
@@ -396,13 +412,16 @@ export function csbFieldLocation(r) {
   /** @param {RegExp} re @param {RegExp} [not] */
   const pick = (re, not) => {
     for (const [key, value] of Object.entries(r)) {
-      if (!re.test(key) || not?.test(key)) continue;
-      const s = cleanCsbLocation(value);
-      if (s && !CSB_PLACEHOLDER_RE.test(s)) return s;
+      if (!re.test(key) || /type/i.test(key) || not?.test(key)) continue;
+      const values = (Array.isArray(value) ? value : [value])
+        .filter((v) => typeof v === 'string')
+        .map((v) => cleanCsbLocation(v))
+        .filter((s) => s && !CSB_PLACEHOLDER_RE.test(s));
+      if (values.length) return cleanCsbLocation(values);
     }
     return '';
   };
-  const place = pick(/city/i) || pick(/location/i, /type|short|long|coordinates|state|province|country/i);
+  const place = pick(/city/i) || pick(/location/i, /short|long|coordinates|state|province|country/i);
   const parts = [place, pick(/state|province/i), pick(/country/i)].filter(Boolean);
   return [...new Set(parts)].join(', ');
 }
@@ -733,6 +752,7 @@ async function readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLi
         url: tile.url,
         company: entry.name,
         location: tile.location,
+        ...(tile.locations ? { locations: tile.locations } : {}),
       });
     }
     // No new ids this page → server ignored the offset (or we've looped). Stop.

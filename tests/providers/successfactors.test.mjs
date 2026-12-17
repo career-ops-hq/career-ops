@@ -278,18 +278,48 @@ try {
       tile('403', 'Mumbai-Site-Manager', { multilocation: 'Mumbai, IN<br/>Pune, IN<br/>' }),
       tile('404', 'Noida-Site-Manager-INDI', { country: 'IN' }),
       tile('405', 'Weiz-Site-Manager-8160', { city: 'Weiz', country: 'AT' }),
+      tile('406', 'Site-Manager', { city: 'Mumbai<br/>Pune', country: 'IN' }),
     ].join('');
-    const got = Object.fromEntries(parseTiles(frag, jobBase).map((j) => [j.id, j.location]));
+    const rows = parseTiles(frag, jobBase);
+    const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
     const want = {
       401: 'Charlotte, NC, US, 28262',
       402: 'Alpena, MI, US, 49707',
       403: 'Mumbai, IN / Pune, IN',
       404: 'Noida, IN',
       405: 'Weiz, AT',
+      406: 'Mumbai, IN / Pune, IN',
     };
     const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
     if (bad.length === 0) pass('parseTiles reads the location, multilocation and country fields');
     else fail(`parseTiles location fields wrong: ${bad.join('; ')}`);
+
+    // Job.locations: the places one per entry, before the " / " join.
+    const gotPlaces = Object.fromEntries(rows.map((j) => [j.id, j.locations]));
+    const wantPlaces = {
+      401: ['Charlotte, NC, US, 28262'],
+      403: ['Mumbai, IN', 'Pune, IN'],
+      406: ['Mumbai, IN', 'Pune, IN'],
+    };
+    const badPlaces = Object.entries(wantPlaces)
+      .filter(([id, places]) => JSON.stringify(gotPlaces[id]) !== JSON.stringify(places))
+      .map(([id, places]) => `${id}: ${JSON.stringify(gotPlaces[id])} (wanted ${JSON.stringify(places)})`);
+    if (badPlaces.length === 0) pass('parseTiles sets locations to the places one per entry');
+    else fail(`parseTiles locations wrong: ${badPlaces.join('; ')}`);
+
+    // fetch() passes locations on to the job.
+    const fetched = await sf.fetch(
+      { name: 'PlacesCo', careers_url: 'https://jobs.placesco.example', sfVariant: 'rmk' },
+      {
+        sleep: async () => {},
+        fetchText: async (url) => (String(url).includes('startrow=0') ? tile('403', 'Mumbai-Site-Manager', { multilocation: 'Mumbai, IN<br/>Pune, IN' }) : ''),
+      },
+    );
+    if (JSON.stringify(fetched.map((j) => j.locations)) === JSON.stringify([['Mumbai, IN', 'Pune, IN']])) {
+      pass('successfactors fetch() keeps locations from the RMK tiles');
+    } else {
+      fail(`successfactors fetch() RMK locations wrong: ${JSON.stringify(fetched)}`);
+    }
   }
 
   // Empty fragment (MTU's zero-req case) → no jobs, no throw.
@@ -413,7 +443,10 @@ try {
   // - the location comes from the tenant's own city, state and country fields;
   // - without a city field, a field named "location" gives the place, but a
   //   work-mode field ("...LocationType") and the coordinates do not;
-  // - a placeholder city is skipped;
+  // - no part comes from a field whose name contains "type" (509);
+  // - a placeholder is dropped from the values, and a field with no other
+  //   value is skipped (503, 510);
+  // - a value that is not a string is skipped (511);
   // - the location stays empty if no field name says where the job is.
   {
     const rec = (id, extra) => ({ response: { id, unifiedStandardTitle: `Role ${id}`, unifiedUrlTitle: 'Role', ...extra } });
@@ -427,6 +460,9 @@ try {
         rec('506', { cust_BaseLocationType: ['Hybrid'], sfstd_jobLocation_obj: ['Gauting'], jobLocationCountry: ['Germany'] }),
         rec('507', { jobLocationShort: [''], jobLocationShortWithCoordinates: [{ key: '48.1,11.5' }], custLocation: ['Sjælland'] }),
         rec('508', { jobLocationCountry: ['France'] }),
+        rec('509', { custCityType: ['Hybrid'], city: ['Bengaluru'], custCountryType: ['Domestic'], country: ['India'] }),
+        rec('510', { city: ['Others', 'N/A'], custLocation: ['Gauting'], country: ['Germany'] }),
+        rec('511', { city: [null, { id: 7 }], custLocation: ['Pune', 'Others'] }),
       ],
     }, csbCfg, 'en_US');
     const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
@@ -439,6 +475,9 @@ try {
       506: 'Gauting, Germany',
       507: 'Sjælland',
       508: 'France',
+      509: 'Bengaluru, India',
+      510: 'Gauting, Germany',
+      511: 'Pune',
     };
     const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
     if (bad.length === 0) pass('parseCsbJobs falls back to the tenant\'s city/country fields when jobLocationShort is missing');
