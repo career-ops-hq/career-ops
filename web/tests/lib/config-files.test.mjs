@@ -155,6 +155,15 @@ test("redactConfig hides the user and password part of a URL", () => {
   assert.equal(out.c, "https://example.com/plain");
 });
 
+test("redactConfig redacts through the last @ of the URL authority only", () => {
+  const out = redactConfig({
+    a: "https://us@er:pa@ss@example.com/x",
+    b: "https://example.com/p@th?e=a@b#f@g",
+  });
+  assert.equal(out.a, `https://${REDACTED}@example.com/x`);
+  assert.equal(out.b, "https://example.com/p@th?e=a@b#f@g");
+});
+
 test("redactConfig reads percent-encoded query names before the secret check", () => {
   const out = redactConfig({ u: "https://x.example/?%74oken=sk-demo&q=1&%E0=zzz" });
   assert.ok(!out.u.includes("sk-demo"), out.u);

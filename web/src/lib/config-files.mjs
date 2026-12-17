@@ -38,7 +38,7 @@ function secretQueryName(name) {
 function redactString(value) {
   if (ENV_REF.test(value)) return FROM_ENV;
   // Credentials in the user part of a URL (`https://user:pass@host/`).
-  let out = value.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/?#\s@]+@/gi, `$1${REDACTED}@`);
+  let out = value.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]+@/gi, `$1${REDACTED}@`);
   // A secret can ride in a URL query string (`?token=...`).
   out = out.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (m, sep, name) =>
     secretQueryName(name) ? `${sep}${name}=${REDACTED}` : m,
