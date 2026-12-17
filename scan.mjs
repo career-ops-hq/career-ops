@@ -103,6 +103,7 @@ import {
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
+  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexFailureKind, indexStartDelayMs } from './providers/career-ops-index.mjs';
@@ -5581,7 +5582,7 @@ async function main() {
       console.log(`Would add ${take.length} held offer(s) to ${PIPELINE_PATH} (dry run: nothing written).`);
       return;
     }
-    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: `${INDEX_PROVIDER_ID}-api` }));
+    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: INDEX_OFFER_SOURCE }));
     const added = await appendToPipeline(offers);
     await appendToScanHistory(offers, localToday());
     // Re-read under the lock: a scan may have held more offers since the read
@@ -6794,7 +6795,7 @@ async function main() {
   // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
   if (!dryRun && indexRecheck) {
     try {
-      const undecided = droppedOffers.filter((o) => o.source === `${INDEX_PROVIDER_ID}-api`);
+      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
       saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
     } catch (err) {
       indexRecheckFailed = true;
@@ -7086,10 +7087,15 @@ async function main() {
   console.log(`New offers added:      ${addedCount}${unsafeCount > 0 ? ` (${unsafeCount} dropped: no safe http(s) URL)` : ''}`);
   // What the Map added to this scan, only when it was read.
   const indexStat = boardStats.get(INDEX_TARGET_NAME);
+  // One identity for the count and the names below: company_aliases first,
+  // then the legal form ("GitLab Inc." is GitLab).
+  const indexCompanyKey = (name) => normalizeCompanyName(canonicalizeCompany(name));
+  let indexNewCompanyList = [];
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable') {
     const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
     const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
-    const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName, { placeFilter: locationFilterNamesPlaces(config.location_filter) });
+    indexNewCompanyList = indexNewCompanies(fromMap, portalCompanies, indexCompanyKey);
+    const value = indexValueLine(fromMap, portalCompanies, indexCompanyKey, { placeFilter: locationFilterNamesPlaces(config.location_filter) });
     if (value) console.log(value);
   }
   // Right under the value line, so the two counts read together: what the
@@ -7269,6 +7275,7 @@ async function main() {
     console.log(`ℹ️  ${family} pacing: ${st.requests} request(s) at ${Math.round(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${Math.round(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total`);
   }
 
+  const indexNewCompanyKeys = new Set(indexNewCompanyList.map((r) => indexCompanyKey(r.company)));
   if (verifiedOffers.length > 0) {
     console.log('\nNew offers:');
     for (const o of verifiedOffers) {
@@ -7276,8 +7283,13 @@ async function main() {
         ? ` [Trust: ${o.trustScore}/100${o.trustFlags?.length ? ' — ' + o.trustFlags.join(', ') : ''}]`
         : '';
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
-      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}`);
+      const mapSuffix = o.source === INDEX_OFFER_SOURCE && indexNewCompanyKeys.has(indexCompanyKey(o.company))
+        ? ' [Map · not in your portals]'
+        : '';
+      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}${mapSuffix}`);
     }
+    const newCompanyLines = formatIndexNewCompanies(indexNewCompanyList);
+    if (newCompanyLines.length > 0) console.log(['', ...newCompanyLines].join('\n'));
     if (dryRun) {
       console.log('\n(dry run — run without --dry-run to save results)');
     } else if (pipelined > 0) {
@@ -7346,7 +7358,7 @@ async function main() {
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.
       ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
-      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
+      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), new_companies: indexNewCompanyList, held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }

@@ -75,7 +75,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {} }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -141,11 +141,11 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   try { recheck = readFileSync(recheckPath, 'utf-8'); } catch { /* absent (or not a file) */ }
   const sharePath = join(dir, 'data', 'share-companies.json');
   const shareState = existsSync(sharePath) ? JSON.parse(readFileSync(sharePath, 'utf-8')) : null;
-  rmSync(dir, { recursive: true, force: true });
+  if (!keep) rmSync(dir, { recursive: true, force: true });
   const indexRequests = requests.filter((r) => requestHost(r) === 'mcp.career-ops.org');
   let receipt = null;
   try { receipt = JSON.parse(result.stdout); } catch { /* not --json */ }
-  return { result, requests, indexRequests, savedState, receipt, later, pipeline, held, heldAfter, recheck, shareState };
+  return { result, requests, indexRequests, savedState, receipt, later, pipeline, held, heldAfter, recheck, shareState, dir };
 }
 
 test('index absent: the default (ask) without a terminal sends and stores nothing, and says how to answer once', () => {
@@ -226,7 +226,11 @@ test('index: on dedups against the portal, scan-history and pipeline, and the po
   assert.deepEqual(Object.keys(body.params.arguments).sort(), ['first_seen_since', 'limit', 'query']);
   assert.equal(body.params.arguments.query, 'Engineer*');
   assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
-  assert.deepEqual(receipt.index, { state: 'read', found: 4, sent: { searches: 1, filters: [] }, held: [], per_company: 5 });
+  assert.deepEqual(receipt.index, { state: 'read', found: 4, sent: { searches: 1, filters: [] }, new_companies: [{ company: 'BigCo', offers: 1 }], held: [], per_company: 5 });
+  // BigCo is not one of the user's portals: the Map found it. Acme is.
+  assert.match(result.stderr, /^ {2}\+ BigCo \| Frontend Engineer \|.*\[Map · not in your portals\]$/m);
+  assert.match(result.stderr, /^ {2}\+ Acme \| Platform Engineer \| Remote$/m);
+  assert.match(result.stderr, /^career-ops Map: not in your portals: BigCo \(1\)\.$/m);
   assert.deepEqual(receipt.errors, []);
   // The per-source table: the portal posting is new under tracked companies,
   // the index brings one new and three already seen.
@@ -306,6 +310,29 @@ test('index: the summary says what the Map added and what this scan sent it, als
   assert.match(out, /^The career-ops Map found 1 of these new offers, from 1 company you weren't tracking\.$/m);
   const real = runScan({ index: 'on', args: ['--json'] });
   assert.deepEqual(real.receipt.index.sent, { searches: 1, filters: [] });
+});
+
+test('index: a company tracked under another spelling is not called new, and the command the scan prints lists the new one', () => {
+  const portalsExtra = ['company_aliases:', '  Acme:', '    - "BigCo"'];
+  const alias = runScan({ index: 'on', portalsExtra });
+  assert.equal(alias.result.status, 0, describeSpawn(alias.result));
+  assert.deepEqual(alias.receipt.index.new_companies, []);
+  assert.doesNotMatch(alias.result.stderr, /not in your portals/);
+  assert.match(alias.result.stderr, /found 1 of these new offers, from 1 company \(0 you weren't tracking\)/);
+
+  const real = runScan({ index: 'on', args: ['--json'], keep: true });
+  try {
+    const how = real.result.stderr.match(/node (discover-new-companies\.mjs) ([^\n]*?--summary)/);
+    assert.ok(how, real.result.stderr);
+    const run = spawnSync(process.execPath, [join(ROOT, how[1]), ...how[2].split(' ')], {
+      cwd: real.dir, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_ROOT: real.dir, CAREER_OPS_PORTALS: join(real.dir, 'portals.yml') },
+    });
+    assert.equal(run.status, 0, describeSpawn(run));
+    assert.match(run.stdout, /BigCo/, 'a company with one offer is listed too');
+  } finally {
+    rmSync(real.dir, { recursive: true, force: true });
+  }
 });
 
 test('index: the receipt names the filters that went with the searches', () => {

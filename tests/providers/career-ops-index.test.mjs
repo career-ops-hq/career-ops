@@ -26,7 +26,9 @@ import {
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
+  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies,
 } from '../../lib/career-ops-index.mjs';
+import { normalizeCompanyName } from '../../invite-match.mjs';
 import { buildCompanyCanonicalizer, isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
 const SINCE = '2026-11-24T00:00:00Z';
@@ -871,6 +873,28 @@ test('the value line counts the Map offers and the companies your portals do not
   assert.equal(locationFilterNamesPlaces({ block: ['Paris'] }), false, 'a block list alone names no place to work');
   assert.equal(locationFilterNamesPlaces({ allow: ['  '] }), false);
   assert.equal(locationFilterNamesPlaces(undefined), false);
+});
+
+test('indexNewCompanies names the companies the value line counts as not tracked, most offers first', () => {
+  const canon = buildCompanyCanonicalizer({ EY: ['Ernst & Young'] });
+  const key = (name) => normalizeCompanyName(canon(name));
+  const offers = ['Zeta', 'Docker', 'GitLab Inc.', 'Ernst & Young', 'Docker', '  ', undefined, 'Alpaca'].map((company) => ({ company }));
+  const list = indexNewCompanies(offers, ['GitLab', 'EY'], key);
+  assert.deepEqual(list, [{ company: 'Docker', offers: 2 }, { company: 'Zeta', offers: 1 }, { company: 'Alpaca', offers: 1 }],
+    'a tracked company under its legal form or an alias is not new, a blank one is not a company, ties keep arrival order');
+  assert.match(indexValueLine(offers, ['GitLab', 'EY'], key), new RegExp(`\\(${list.length} you weren't tracking\\)`), 'the count and the names agree');
+  assert.deepEqual(indexNewCompanies([], ['x'], key), []);
+});
+
+test('formatIndexNewCompanies names the first companies, counts the rest and gives the command', () => {
+  assert.deepEqual(formatIndexNewCompanies([]), []);
+  const list = Array.from({ length: INDEX_NEW_COMPANIES_SHOWN + 2 }, (_, i) => ({ company: `C${i}`, offers: 1 }));
+  const [head, how] = formatIndexNewCompanies(list);
+  assert.ok(head.startsWith('career-ops Map: not in your portals: C0 (1), C1 (1)'), head);
+  assert.ok(head.endsWith(', and 2 more companies.'), head);
+  assert.ok(!head.includes(`C${INDEX_NEW_COMPANIES_SHOWN}`));
+  assert.match(how, /node discover-new-companies\.mjs --added-only --min-rows 1 --summary/);
+  assert.equal(formatIndexNewCompanies([{ company: 'Docker', offers: 1 }])[0], 'career-ops Map: not in your portals: Docker (1).');
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {
