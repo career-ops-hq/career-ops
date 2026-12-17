@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as yaml from "js-yaml";
@@ -281,6 +281,41 @@ test("an allowlisted file whose root is not a mapping is rejected, and an empty 
     writeFileSync(file, "- a\n- b\n");
     assert.equal(readConfigFile(root, file).status, "ok", "a file with no allowlist is unchanged");
   } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("readConfigFile does not follow a file swapped for a symlink after the confinement check", () => {
+  const base = mkdtempSync(join(tmpdir(), "cfg-race-"));
+  const root = join(base, "data");
+  const outside = join(base, "outside.yml");
+  mkdirSync(join(root, "config"), { recursive: true });
+  const file = join(root, "config/profile.yml");
+  writeFileSync(file, "name: inside\n");
+  writeFileSync(outside, "name: leaked-outside\n");
+  const real = fs.realpathSync(file);
+  const swap = () => {
+    renameSync(real, `${real}.orig`);
+    symlinkSync(outside, real);
+  };
+  const origOpen = fs.openSync;
+  const origRead = fs.readFileSync;
+  let swapped = false;
+  const once = (orig) => (p, ...rest) => {
+    if (!swapped && p === real) {
+      swapped = true;
+      swap();
+    }
+    return orig(p, ...rest);
+  };
+  fs.openSync = once(origOpen);
+  fs.readFileSync = once(origRead);
+  try {
+    const r = readConfigFile("" + root, "config/profile.yml");
+    assert.doesNotMatch(JSON.stringify(r), /leaked-outside/);
+  } finally {
+    fs.openSync = origOpen;
+    fs.readFileSync = origRead;
     rmSync(base, { recursive: true, force: true });
   }
 });

@@ -90,6 +90,22 @@ function applyAllow(doc, allow) {
   return out;
 }
 
+// Open the checked path without following a final symlink, then confirm that the
+// handle is the file the path still resolves to inside `root`, and read the handle.
+function readConfined(root, file, real) {
+  const fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    const again = realInside(root, file);
+    if (!again) return null;
+    const now = fs.statSync(again);
+    if (now.ino !== opened.ino || now.dev !== opened.dev) return null;
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Read one config file, confined to `root` (the user's data folder).
  * Returns { status: "ok", text, doc } | { status: "missing" | "outside" } | { status: "error", error }.
@@ -106,7 +122,8 @@ export function readConfigFile(root, file, { format = "yaml", pick, allow } = {}
   if (!real) return { status: "outside" };
   let safe;
   try {
-    const text = fs.readFileSync(real, "utf8");
+    const text = readConfined(root, file, real);
+    if (text === null) return { status: "outside" };
     let doc = format === "json" ? JSON.parse(text) : loadYaml(text);
     if (pick && doc && typeof doc === "object") doc = { [pick]: doc[pick] ?? [] };
     if (allow && doc != null) {
