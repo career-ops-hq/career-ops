@@ -67,6 +67,13 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
     check(multi[0].query === 'site:jobs.lever.co\n"Platform"\tengineer', 'the query text keeps its newline and tab', multi[0]);
   }
 
+  {
+    const dup = m.searchQueryTargets({ search_queries: [{ name: 'Acme', query: 'q1' }, { name: 'Acme ', query: 'q2' }, { name: 'Acme', query: 'q3' }, { name: 'Other', query: 'q4' }] });
+    const names = dup.map((t) => t.name);
+    check(new Set(names).size === names.length, 'queries that share a label get distinct portal-health names, so one failing query cannot mark the other', names);
+    check(dup[0].name === 'search: Acme' && dup.every((t) => t.searchName.trim() === t.searchName) && dup[1].searchName === 'Acme' && dup[3].name === 'search: Other', 'the first label and every searchName stay as written', dup);
+  }
+
   // argv: WebSearch only, the rest denied by name, no MCP
   const args = m.buildClaudeArgs('q', 'haiku');
   const allowed = toolNames(argValue(args, '--allowedTools'));
