@@ -2,10 +2,11 @@
 
 import { useRef, useState } from "react";
 import { CalendarPlus, Loader2, Sparkles, X } from "lucide-react";
-import type { ScanEngine } from "@/lib/scheduled-jobs";
+import type { ScanEngine, ScanScope } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
+import { ScopePicker } from "@/components/scheduled-scans/scope-picker";
 import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, createScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
 import { FILTER_FALLBACK_NOTE, scanEngineDetail, scanEngineLabel } from "@/lib/schedule-label.mjs";
@@ -21,6 +22,7 @@ export function CreateJobModal({
 }) {
   const [name, setName] = useState("Scheduled scan");
   const [engine, setEngine] = useState<ScanEngine>("full");
+  const [scope, setScope] = useState<ScanScope>("broad");
   const [every, setEvery] = useState(6);
   const [unit, setUnit] = useState<"minutes" | "hours" | "days">("hours");
   const [weekdays, setWeekdays] = useState<number[]>([]);
@@ -42,7 +44,7 @@ export function CreateJobModal({
     setError("");
 
     try {
-      await createScheduledJobRequest({ name, engine, every, unit, weekdays, filters });
+      await createScheduledJobRequest({ name, engine, ...(engine === "portals" ? { scope } : {}), every, unit, weekdays, filters });
 
       onCreated();
       onClose();
@@ -132,11 +134,13 @@ export function CreateJobModal({
             </div>
           </div>
 
+          {engine === "portals" && <ScopePicker value={scope} onChange={setScope} />}
+
           <WeekdayPicker value={weekdays} onChange={setWeekdays} />
 
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
-            <FilterBuilder filters={filters} onChange={setFilters} />
+            <FilterBuilder filters={filters} onChange={setFilters} hideSourceControls={engine === "portals"} />
             <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 

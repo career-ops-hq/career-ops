@@ -6,6 +6,7 @@ import type { JobRun } from "@/lib/scheduled-jobs";
 import { cn } from "@/lib/cn";
 import { Modal } from "@/components/ui/modal";
 import { runStatusTone } from "@/lib/scheduled-run-status.mjs";
+import { scanScopeLabel } from "@/lib/schedule-label.mjs";
 
 export function RunHistoryDrawer({
   isOpen,
@@ -72,6 +73,11 @@ export function RunHistoryDrawer({
                       {run.engine && (
                         <span className="rounded bg-surface-hover px-1.5 py-0.5 text-[10px] text-faint uppercase font-mono">
                           {run.engine}
+                        </span>
+                      )}
+                      {run.scope && (
+                        <span className="rounded bg-surface-hover px-1.5 py-0.5 text-[10px] text-faint">
+                          {scanScopeLabel(run.scope)}
                         </span>
                       )}
                     </div>

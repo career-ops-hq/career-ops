@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Clock, Edit3, Globe, Loader2, MoreVertical, Pause, Play, Trash2, Zap } from "lucide-react";
 import type { ScheduledJob } from "@/lib/scheduled-jobs";
-import { scanEngineLabel, scheduleCadenceLabel, scheduleWeekdaysLabel } from "@/lib/schedule-label.mjs";
+import { scanEngineLabel, scanScopeLabel, scheduleCadenceLabel, scheduleWeekdaysLabel } from "@/lib/schedule-label.mjs";
 import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 
@@ -138,6 +138,13 @@ export function JobCard({
           >
             {isFull ? <Globe className="size-3" /> : <Zap className="size-3" />}
             {scanEngineLabel(job.engine)}
+          </span>
+
+          <span
+            title="Search scope"
+            className="inline-flex items-center gap-1 rounded border border-border bg-surface-hover px-1.5 py-0.5 font-medium text-muted"
+          >
+            {scanScopeLabel(job.scope)}
           </span>
 
           <span

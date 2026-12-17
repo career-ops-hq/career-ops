@@ -9,11 +9,14 @@ import {
   acquireScanLock,
   cleanFullScan,
   cleanPipeline,
+  cleanScope,
+  scanScope,
   pipelineMessage,
   postScanSteps,
   releaseScanLock,
 } from "../../src/lib/scheduled-pipeline.mjs";
-import { buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
+import * as yaml from "js-yaml";
+import { buildScanCommand, executeJob, migrateScanScope } from "../../scripts/scheduled-jobs-runner.mjs";
 
 const JOB_ID = "3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c";
 
@@ -24,14 +27,13 @@ function tempRoot(prefix) {
 }
 
 test("pipeline input keeps the stored steps when omitted and clears them on null", () => {
-  const base = { verify: true, searchQueries: false, detectReposts: false, liveness: false, archivePostings: false, refresh: false };
+  const base = { verify: true, detectReposts: false, liveness: false, archivePostings: false, refresh: false };
   assert.equal(cleanPipeline(undefined, base), base);
   assert.equal(cleanPipeline(null, base), undefined);
   assert.throws(() => cleanPipeline([], base), /Invalid pipeline steps/);
   assert.throws(() => cleanPipeline({ score: { model: "a b" } }), /Invalid scoring model/);
   assert.deepEqual(cleanPipeline({ verify: true, verifyx: true, score: { model: "claude-haiku-5-5", limit: 9999, livenessGate: true } }), {
     verify: true,
-    searchQueries: false,
     detectReposts: true,
     liveness: false,
     archivePostings: false,
@@ -41,11 +43,156 @@ test("pipeline input keeps the stored steps when omitted and clears them on null
   assert.equal(cleanPipeline({ score: {} }).score.limit, 20);
 });
 
+const BROAD_PORTALS = [
+  "title_filter:",
+  "  positive: [engineer]",
+  "location_filter: {}",
+  "tracked_companies:",
+  "  - name: Acme",
+  "    careers_url: https://jobs.example.test/acme",
+  "search_queries:",
+  "  - name: Remote platform roles",
+  "    query: platform engineer remote",
+  "",
+].join("\n");
+
+function broadRoot(prefix, portals = BROAD_PORTALS) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.writeFileSync(path.join(temp, "portals.yml"), portals, "utf8");
+  return temp;
+}
+
+const CLAUDE_ENV = { CAREER_OPS_CLI: "claude" };
+
 test("scan flags reach scan.mjs and leave the full-board scan alone", () => {
-  const pipeline = cleanPipeline({ verify: true, searchQueries: true });
-  assert.deepEqual(buildScanCommand({ engine: "portals", filters: { sinceDays: 3 }, pipeline }).args,
-    ["--since", "3", "--quiet", "--verify", "--search-queries"]);
-  assert.equal(buildScanCommand({ engine: "full", filters: {}, pipeline }).args.includes("--verify"), false);
+  const root = broadRoot("career-ops-scope-flags-");
+  try {
+    const pipeline = cleanPipeline({ verify: true });
+    assert.deepEqual(buildScanCommand({ engine: "portals", scope: "broad", filters: { sinceDays: 3 }, pipeline }, root, CLAUDE_ENV).args,
+      ["--since", "3", "--quiet", "--verify", "--search-queries"]);
+    assert.equal(buildScanCommand({ engine: "full", filters: {}, pipeline }, root, CLAUDE_ENV).args.includes("--verify"), false);
+    assert.equal(buildScanCommand({ engine: "full", filters: {}, pipeline }, root, CLAUDE_ENV).args.includes("--search-queries"), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("search scope: a portals job is broad unless it says company-only, and bad values are refused", () => {
+  assert.equal(scanScope({ engine: "portals" }), "broad");
+  assert.equal(scanScope({ engine: "portals", scope: "broad" }), "broad");
+  assert.equal(scanScope({ engine: "portals", scope: "company-only" }), "company-only");
+  assert.equal(scanScope({ engine: "portals", pipeline: { searchQueries: false } }), "broad");
+  assert.equal(scanScope({ engine: "full" }), "broad");
+  assert.equal(cleanScope(undefined, "company-only"), "company-only");
+  assert.equal(cleanScope("broad", "company-only"), "broad");
+  assert.equal(cleanScope("company-only"), "company-only");
+  assert.throws(() => cleanScope("everything"), /Invalid search scope/);
+  assert.throws(() => cleanScope(true), /Invalid search scope/);
+});
+
+test("a scheduler-triggered broad scan runs the portals.yml search queries beyond the tracked list", () => {
+  const root = broadRoot("career-ops-scope-broad-");
+  try {
+    let args = [];
+    let overlay = null;
+    const result = executeJob(root, { id: JOB_ID, engine: "portals", scope: "broad", filters: {}, timezone: "UTC" }, {
+      env: CLAUDE_ENV,
+      spawnFn: (_node, command, options) => {
+        args = command;
+        overlay = yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8"));
+        return { status: 0, stdout: "New offers added: 4", stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    assert.equal(args[0], "scan.mjs");
+    assert.equal(args.includes("--search-queries"), true);
+    assert.deepEqual(overlay.search_queries.map((entry) => entry.query), ["platform engineer remote"]);
+    assert.deepEqual(overlay.tracked_companies.map((entry) => entry.name), ["Acme"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a saved job with no scope and searchQueries off is broad and runs the search queries", () => {
+  const root = broadRoot("career-ops-scope-legacy-");
+  try {
+    let args = [];
+    executeJob(root, { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: { verify: true, searchQueries: false } }, {
+      env: CLAUDE_ENV,
+      spawnFn: (_node, command) => {
+        if (command[0] === "scan.mjs") args = command;
+        return { status: 0, stdout: "New offers added: 0", stderr: "" };
+      },
+    });
+    assert.equal(args.includes("--search-queries"), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a company-only scan stays on the tracked list and never runs search queries", () => {
+  const root = broadRoot("career-ops-scope-company-");
+  try {
+    for (const pipeline of [undefined, { verify: true, searchQueries: true }]) {
+      let args = [];
+      const result = executeJob(root, { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC", pipeline }, {
+        env: CLAUDE_ENV,
+        spawnFn: (_node, command) => {
+          if (command[0] === "scan.mjs") args = command;
+          return { status: 0, stdout: "New offers added: 1", stderr: "" };
+        },
+      });
+      assert.equal(result.state, "success");
+      assert.equal(args[0], "scan.mjs");
+      assert.equal(args.includes("--search-queries"), false);
+      assert.doesNotMatch(result.message, /search quer/i);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a broad scan with no search queries or no claude CLI checks saved companies and says so", () => {
+  const empty = broadRoot("career-ops-scope-empty-", "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n");
+  const withQueries = broadRoot("career-ops-scope-cli-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", scope: "broad", filters: {}, timezone: "UTC" };
+    const none = buildScanCommand(job, empty, CLAUDE_ENV);
+    assert.equal(none.args.includes("--search-queries"), false);
+    assert.match(none.note, /no search_queries/);
+    const codex = buildScanCommand(job, withQueries, { CAREER_OPS_CLI: "codex" });
+    assert.equal(codex.args.includes("--search-queries"), false);
+    assert.match(codex.note, /claude CLI/);
+    const result = executeJob(empty, job, {
+      env: CLAUDE_ENV,
+      spawnFn: () => ({ status: 0, stdout: "New offers added: 2", stderr: "" }),
+    });
+    assert.equal(result.state, "success");
+    assert.match(result.message, /no search_queries/);
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+    fs.rmSync(withQueries, { recursive: true, force: true });
+  }
+});
+
+test("the store migration marks unscoped saved-company jobs broad and drops the old search flag", () => {
+  const store = {
+    jobs: [
+      { id: "a", engine: "portals", pipeline: { verify: true, searchQueries: false, refresh: true } },
+      { id: "b", engine: "portals", scope: "company-only", pipeline: { searchQueries: false } },
+      { id: "c", engine: "full" },
+      { id: "d", engine: "portals", scope: "broad" },
+    ],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(migrateScanScope(store), 1);
+  assert.equal(store.jobs[0].scope, "broad");
+  assert.deepEqual(store.jobs[0].pipeline, { verify: true, refresh: true });
+  assert.equal(store.jobs[1].scope, "company-only");
+  assert.equal(store.jobs[2].scope, undefined);
+  assert.equal(store.jobs[3].scope, "broad");
+  assert.equal(migrateScanScope(store), 0);
 });
 
 test("full scan options keep the stored value when omitted, clear on null, and reject bad vendors", () => {
@@ -137,7 +284,7 @@ test("follow-up steps run in pipeline order with their flags", () => {
 test("a job runs its steps after a good scan, skips past optional failures and stops at a required one", () => {
   const temp = tempRoot("career-ops-pipeline-run-");
   const pipeline = cleanPipeline({ detectReposts: true, archivePostings: true, score: { limit: 5 } });
-  const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline };
+  const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC", pipeline };
   try {
     const calls = [];
     const ok = executeJob(temp, job, {

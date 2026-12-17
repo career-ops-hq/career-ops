@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Edit3, Loader2, X } from "lucide-react";
-import type { ScheduledJob, ScanEngine } from "@/lib/scheduled-jobs";
+import type { ScheduledJob, ScanEngine, ScanScope } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
+import { ScopePicker } from "@/components/scheduled-scans/scope-picker";
 import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, updateScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
 import { FILTER_FALLBACK_NOTE, scanEngineLabel } from "@/lib/schedule-label.mjs";
@@ -23,6 +24,7 @@ export function EditJobModal({
 }) {
   const [name, setName] = useState("");
   const [engine, setEngine] = useState<ScanEngine>("full");
+  const [scope, setScope] = useState<ScanScope>("broad");
   const [every, setEvery] = useState(6);
   const [unit, setUnit] = useState<"minutes" | "hours" | "days">("hours");
   const [weekdays, setWeekdays] = useState<number[]>([]);
@@ -35,6 +37,7 @@ export function EditJobModal({
     if (job) {
       setName(job.name || "");
       setEngine(job.engine || "full");
+      setScope(job.scope === "company-only" ? "company-only" : "broad");
       setEvery(job.every || 6);
       setUnit(job.unit || "hours");
       setWeekdays(job.weekdays || []);
@@ -64,6 +67,7 @@ export function EditJobModal({
       await updateScheduledJobRequest(job.id, {
         name,
         engine,
+        ...(engine === "portals" ? { scope } : {}),
         every,
         unit,
         weekdays,
@@ -157,11 +161,13 @@ export function EditJobModal({
             </div>
           </div>
 
+          {engine === "portals" && <ScopePicker value={scope} onChange={setScope} />}
+
           <WeekdayPicker value={weekdays} onChange={setWeekdays} />
 
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
-            <FilterBuilder filters={filters} onChange={setFilters} />
+            <FilterBuilder filters={filters} onChange={setFilters} hideSourceControls={engine === "portals"} />
             <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 

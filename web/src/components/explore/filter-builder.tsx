@@ -144,11 +144,14 @@ export function FilterBuilder({
   onChange,
   seededFrom = [],
   disabled = false,
+  hideSourceControls = false,
 }: {
   filters: ExploreFilters;
   onChange: (f: ExploreFilters) => void;
   seededFrom?: string[];
   disabled?: boolean;
+  /** Hide Sources and Scan depth: a saved-company scan reads neither. */
+  hideSourceControls?: boolean;
 }) {
   const employer = filters.preset === CHINA_PRESET;
   const [advanced, setAdvanced] = useState(false);
@@ -233,7 +236,7 @@ export function FilterBuilder({
           </div>
         </div>
 
-        <div>
+        {!hideSourceControls && <div>
           <Label hint={filters.ats.length === 0 ? t("pick at least one") : undefined}>{t("Sources")}</Label>
           <div className="flex flex-wrap gap-1.5">
             {ATS_SOURCES.map((a) => {
@@ -253,7 +256,7 @@ export function FilterBuilder({
               );
             })}
           </div>
-        </div>
+        </div>}
       </div>}
 
       {!employer && <button
@@ -283,7 +286,7 @@ export function FilterBuilder({
             <KeywordField ariaLabel={t("Never include")} describedBy={QUOTE_HINT_MORE} values={filters.blockHard} tone="exc" placeholder={t("USA, Brazil…")} onChange={(v) => set({ blockHard: v })} />
             <QuoteHint id={QUOTE_HINT_MORE} />
           </div>
-          <div>
+          {!hideSourceControls && <div>
             <Label hint={t("{n} companies / source", { n: filters.limitPerAts })}>{t("Scan depth")}</Label>
             <input
               type="range"
@@ -295,7 +298,7 @@ export function FilterBuilder({
               onChange={(e) => set({ limitPerAts: Number(e.target.value) })}
               className="w-full accent-brand"
             />
-          </div>
+          </div>}
         </div>
       )}
     </fieldset>
