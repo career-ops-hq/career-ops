@@ -179,7 +179,8 @@ are defined:
   `degree or 4+` is a figure that only stands in for a degree ("a degree or 4 years
   of equivalent experience") and does not gate; `none stated` means the JD names no
   figure that is the candidate's (company history such as "Acme brings 30 years of
-  experience" is not); `none stated (listing only)`
+  experience" is not; a Chinese figure above 20 years is still skipped as company
+  history); `none stated (listing only)`
   means the full JD could not be read and the board's listing excerpt, which often
   leaves the qualifications out, names none; `unread` means it could not be
   fetched. `… above band` marks a row above your band; the default `action: label`

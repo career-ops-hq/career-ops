@@ -261,32 +261,10 @@ const ZH_EXPERIENCE = /经验|经历|工作年限|从业|工龄|經驗|經歷|�
 const ZH_CEILING_LEAD = /(?:不超过|不多于|(?<!不)少于|(?<!不)低于|小于|最多|不满|未满|不足)\s*$/;
 const ZH_CEILING_TRAIL = /^\s*(?:及)?(?:以下|以内|之内)/;
 const ZH_WINDOW_LEAD = /(?:近|过去|未来|今后|此前|每|满|過去|未來)\s*$/;
-// The company's own history: a history verb right before the figure
-// ("成立5年", "深耕行业25年"), whoever its subject is.
-const ZH_HISTORY_LEAD = /(?:成立|创立|创办|上市|运营|深耕|沉淀|平均|創立|創辦)(?:已|了|至今|已经|已有|超过|逾)*\s*$/;
-// Whose years a holding verb carries ("X拥有5年经验") is read from the slot
-// the owner fills, never from words nearby. Parties other than the candidate:
-const ZH_OTHER_PARTY = '(?:我们|我司|本公司|公司|集团|企业|团队成员|创始团队|团队|创始人|品牌|机构|厂商|服务商|专家|导师|顾问|讲师|老师|教练|客户|合作伙伴|伙伴|成员|同事|我們|集團|企業|團隊|機構|廠商|專家|導師|顧問|講師|老師|教練|夥伴|成員)';
-const ZH_HOLD_VERB = '(?:拥有|具有|具备|积累了?|有|深耕|沉淀|扎根|专注|擁有|具備|積累|專注)';
-// The verb's subject is the noun right before it, adverbs aside
-// ("我们团队拥有10年", "公司深耕行业25年"). A candidate there ("集团要求候选人拥有"),
-// or no noun at all ("具有团队管理经验且拥有5年"), leaves the years the candidate's.
-const ZH_OTHER_SUBJECT_LEAD = new RegExp(`${ZH_OTHER_PARTY}(?:已经|已|均|都|共|也|还|曾|同时)*${ZH_HOLD_VERB}[^，,；;。]{0,6}$`);
-// A figure in a "…的N" phrase belongs to its head noun N: "这是一家拥有25年行业经验
-// 的企业", "邀请拥有25年行业经验的专家". N must end the noun phrase, so
-// "…的公司财务人员" is a role, not the company.
-const ZH_OTHER_HEAD_TRAIL = new RegExp(`^[^，,；;。！？!?的]{0,12}的${ZH_OTHER_PARTY}(?=$|[\\s，,；;。！？!?为為是将將会會在与與和给給对對来來带帶])`);
-
-/**
- * True when the clause around a Chinese figure gives its years to someone
- * other than the candidate: the company's history, its team's or an expert's
- * experience.
- * @param {string} lead clause text before the figure
- * @param {string} trail clause text after the figure
- */
-function zhYearsBelongToOthers(lead, trail) {
-  return ZH_HISTORY_LEAD.test(lead) || ZH_OTHER_SUBJECT_LEAD.test(lead) || ZH_OTHER_HEAD_TRAIL.test(trail);
-}
+// The company's own history, or other people's experience. A bare 团队 is the
+// subject only when the verb follows it at once ("团队拥有10年以上行业经验");
+// "团队希望候选人拥有10年经验" is about the candidate.
+const ZH_NOT_CANDIDATE_LEAD = /(?:成立|创立|创办|上市|运营|深耕|沉淀|平均|創立|創辦)(?:已|了|至今|已经|已有|超过|逾)*\s*$|(?:我们|我司|本公司|公司|团队成员|创始人|创始团队|我們)[^，,；;。]{0,8}(?:拥有|具有|积累|有)[^，,；;。]{0,6}$|(?:团队|團隊)(?:已|已经|共|均|都)?(?:拥有|具有|具备|积累了?|有|擁有)[^，,；;。]{0,6}$/;
 // A contract, service or probation term: "合同期5年以上", "服务期不少于3年".
 // The word has to name the term itself, right before the figure:
 // "合同管理5年以上工作经验" is experience in managing contracts.
@@ -798,12 +776,12 @@ function zhMentionsIn(sentence, sectionKind) {
     const end = at + m[0].length;
     const floor = zhNumber(m[1]);
     const ceiling = m[3] ? zhNumber(m[3]) : null;
-    if (Number.isNaN(floor) || Number.isNaN(ceiling)) continue;
+    if (Number.isNaN(floor) || Number.isNaN(ceiling) || floor > 20) continue;
     const clause = clauseAround(sentence, at, end);
     const lead = sentence.slice(clause.start, at);
     const trail = sentence.slice(end, clause.close);
     if (ZH_CEILING_LEAD.test(lead) || ZH_CEILING_TRAIL.test(trail)) continue;
-    if (ZH_WINDOW_LEAD.test(lead) || ZH_TERM_LEAD.test(lead) || zhYearsBelongToOthers(lead, trail)) continue;
+    if (ZH_WINDOW_LEAD.test(lead) || ZH_NOT_CANDIDATE_LEAD.test(lead) || ZH_TERM_LEAD.test(lead)) continue;
     const floorShaped = Boolean(m[2]) || ceiling !== null || ZH_FLOOR_TRAIL.test(trail) || ZH_FLOOR_LEAD.test(lead);
     if (!ZH_EXPERIENCE.test(clause.text) && !floorShaped) continue;
     /** @type {YearsMention['kind']} */
