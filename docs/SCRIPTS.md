@@ -419,6 +419,8 @@ npm run cv:verify-ats -- output/cv.html --min-score 80 --json
 npm run cv:verify-ats -- --self-test
 ```
 
+Mixed date ranges (`date-format-consistency`) and decorative icons beside contact details (`contact-glyphs`) produce advisory warnings in `issues`. Neither affects the score, grade, or exit code.
+
 Exit `0` when the structural score is at least `--min-score` (default 70) and there is no critical issue; `1` otherwise.
 
 ---

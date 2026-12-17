@@ -24,6 +24,7 @@ import { readFileSync, statSync } from 'fs';
 import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { CV_DATE_RANGE_RE } from './ats-payload.mjs';
 import { asciiFold } from './lib/ascii-fold.mjs';
 import { HEADING_LANGUAGES, headingPatterns, htmlLangAttribute, languageFromHtml } from './cv-lexicons.mjs';
 
@@ -747,16 +748,18 @@ function* scanMarkup(html) {
 }
 
 /**
- * The markup with every tag replaced by a space.
+ * Replace tags with spaces, optionally keeping block boundaries for line-local checks.
  * @param {string} html
+ * @param {boolean} [keepLines]
  * @returns {string}
  */
-function replaceTagsWithSpace(html) {
+function replaceTagsWithSpace(html, keepLines = false) {
   const out = [];
   let cursor = 0;
   for (const ev of scanMarkup(html)) {
     if (ev.kind === 'comment') continue;
-    out.push(html.slice(cursor, ev.start), ' ');
+    const boundary = keepLines && /^(?:br|p|div|li|h[1-6]|section|header|footer|tr|address)$/.test(ev.name);
+    out.push(html.slice(cursor, ev.start), boundary ? '\n' : ' ');
     cursor = ev.end;
   }
   out.push(html.slice(cursor));
@@ -807,6 +810,29 @@ function hasPhoneNumber(text) {
     if ((candidate.match(/\d/g) || []).length >= PHONE_MIN_DIGITS) return true;
   }
   return false;
+}
+
+function dateRangeFormats(text) {
+  const formats = new Set();
+  let count = 0;
+  for (const [, start, end] of text.matchAll(CV_DATE_RANGE_RE)) {
+    count++;
+    for (const point of [start, end]) {
+      if (!/\d/.test(point)) continue; // Open end, such as Present.
+      if (/^[a-z]/i.test(point)) formats.add(/['’]/.test(point) ? "Mon 'YY" : 'Mon YYYY');
+      else if (point.includes('-')) formats.add('YYYY-MM');
+      else if (/[/.]/.test(point)) formats.add('MM/YYYY');
+      else formats.add('YYYY');
+    }
+  }
+  return count >= 2 ? [...formats] : [];
+}
+
+function hasContactGlyph(line) {
+  // Limit this to pictograms. Script characters and Unicode punctuation are valid CV text.
+  if (!/[☎☏📞📱📲✆✉📧📨📩📬📍🌐🔗]/u.test(line)) return false;
+  // A numeric date range beside a location pin can look like a phone number.
+  return EMAIL_RE.test(line) || hasPhoneNumber(line.replace(CV_DATE_RANGE_RE, ' '));
 }
 
 /**
@@ -1335,6 +1361,8 @@ const CHECK_SCOPE = {
   'email-in-header-footer': 'content',
   'email-missing': 'content',
   'phone-missing': 'content',
+  'contact-glyphs': 'content',
+  'date-format-consistency': 'content',
   'layout-tables': 'structural',
   'multi-column': 'structural',
   'absolute-positioning': 'structural',
@@ -1354,7 +1382,8 @@ const CHECK_SCOPE = {
 function auditAts(html, opts = {}) {
   const htmlNoCS = stripCommentScriptRegions(html);
   const contentHtml = stripNonContentRegions(htmlNoCS);
-  const text = extractVisibleText(htmlNoCS);
+  const visibleLines = decodeEntities(replaceTagsWithSpace(contentHtml, true));
+  const text = collapse(visibleLines);
   const css = extractStyleText(htmlNoCS);
   // Stylesheet bodies are CSS, not markup: a `style="…"` inside a CSS comment is not a rendered span.
   const inlineStyles = extractInlineStyles(stripStyleBodies(htmlNoCS));
@@ -1533,6 +1562,15 @@ function auditAts(html, opts = {}) {
     score += WEIGHTS.hidden;
   } else {
     add('hidden-text', 'warning', `Possible hidden text / keyword stuffing (${hiddenSignals.join(', ')}). Hidden keywords are penalised by modern ATS and by recruiters who read the extracted text.`);
+  }
+
+  const formats = dateRangeFormats(text.replace(/&(?:ndash|mdash);/gi, '–'));
+  if (formats.length > 1) {
+    add('date-format-consistency', 'warning',
+      `Date ranges mix ${formats.join(', ')}. Use one format throughout, preferably Mon YYYY (Jan 2020 – Mar 2023).`);
+  }
+  if (visibleLines.split(/[\r\n]+/).some(hasContactGlyph)) {
+    add('contact-glyphs', 'warning', 'Decorative contact icons may disappear during ATS extraction. Use plain text for contact details.');
   }
 
   // Optional, advisory keyword coverage — never folded into the structural score.
