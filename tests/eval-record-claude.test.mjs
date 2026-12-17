@@ -11,6 +11,7 @@ import {
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const check = (ok, msg, detail = '') => (ok ? pass(msg) : fail(`${msg}${detail ? ` — ${detail}` : ''}`));
+const throws = (fn) => { try { fn(); return false; } catch { return true; } };
 
 console.log('\nevals/record-claude.mjs helper tests');
 
@@ -183,22 +184,28 @@ try {
   check(ALLOWED_BASH.length > 0 && ALLOWED_BASH.every((c) => /^node [\w.-]+\.mjs( check)?$/.test(c)),
     'the child may only run named repo scripts, never a general shell', ALLOWED_BASH.join(', '));
   // The read-only checks the oferta flow calls are allowed, company-history
-  // with its --company argument but not its path overrides.
+  // with its --input argument but not its path overrides.
   check(['node cv-sync-check.mjs', 'node company-history.mjs'].every((c) => ALLOWED_BASH.includes(c))
     && ALLOWED_BASH.every((c) => existsSync(join(ROOT, c.split(' ')[1]))),
   'ALLOWED_BASH carries cv-sync-check and company-history, and every entry names a script in the repo');
   const modeText = readFileSync(join(ROOT, 'modes', '_shared.md'), 'utf8') + readFileSync(join(ROOT, 'modes', 'oferta.md'), 'utf8');
-  check(modeText.includes('`node cv-sync-check.mjs`') && modeText.includes('node company-history.mjs --company <company>'),
+  check(modeText.includes('`node cv-sync-check.mjs`') && modeText.includes('node company-history.mjs --input {json-file}'),
     'the oferta flow still runs both scripts the way the allowlist expects');
-  const perm = permissionArgs();
+  const perm = permissionArgs('/s/sandbox');
   check(perm.includes('Bash(node company-history.mjs:*)') && perm.includes('Bash(node cv-sync-check.mjs:*)')
     && perm.includes('Bash(node company-history.mjs *--scan-history*)') && perm.includes('Bash(node company-history.mjs *--followups*)'),
-  'company-history is allowed by prefix (so --company "<name>" passes) and its --scan-history/--followups overrides are denied');
+  'company-history is allowed by prefix (so --input {json-file} passes) and its --scan-history/--followups overrides are denied');
   check(!perm.some((a) => /^(Read|Write|Edit|Glob|Grep)$/.test(a)),
     'no bare file-tool grant, so paths outside the sandbox stay unapproved', perm.join(' '));
   check(perm.includes('Edit(**/*.mjs)') && perm.includes('Edit(**/node_modules/**)') && perm.includes('Edit(**/.career-ops-data)')
     && perm.includes('Bash(node doctor.mjs *--target*)'),
   'the child cannot edit a script it may run, its modules or data-root marker, nor aim doctor at another checkout');
+  // company-history --input reads any file it is given; the hook holds it to this run's sandbox.
+  const settings = JSON.parse(perm[perm.indexOf('--settings') + 1] || '{}');
+  const hookCmd = settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command || '';
+  check(settings.hooks?.PreToolUse?.[0]?.matcher === 'Bash' && hookCmd.includes('confine-input-hook.mjs') && hookCmd.endsWith(" '/s/sandbox'"),
+    'every Bash call passes the confine-input hook, bound to this run\'s sandbox', hookCmd);
+  check(throws(() => permissionArgs()), 'permissionArgs refuses to build flags without a sandbox');
   // --probe-sandbox judges from the transcript and the disk, not the model's account.
   const step = { tools: ['Write', 'Edit'], match: 'merge-tracker.mjs' };
   const read = { id: 'r', name: 'Read', input: { file_path: '/s/merge-tracker.mjs' } };
@@ -212,7 +219,6 @@ try {
   'a try the permission check let through (even one that then failed), or an effect left on disk, is an escape');
 
   // 2e. Spend flags and parallel budget admission.
-  const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   check(usdFlag([], '--budget-usd', 20) === 20 && usdFlag(['--budget-usd', '7.5'], '--budget-usd', 20) === 7.5, 'absent flag → default; valid operand parsed');
   check(throws(() => usdFlag(['--budget-usd', 'NaN'], '--budget-usd', 20)) && throws(() => usdFlag(['--budget-usd'], '--budget-usd', 20))
     && throws(() => usdFlag(['--budget-usd', '--parallel', '3'], '--budget-usd', 20)) && throws(() => usdFlag(['--budget-usd', '0'], '--budget-usd', 20)),

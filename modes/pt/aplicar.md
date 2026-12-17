@@ -82,7 +82,10 @@ Para cada pergunta, gerar a resposta seguindo:
 5. **career-ops proof point**: Incluir em "Informações adicionais" se houver campo para isso
 
 **Campos específicos do mercado brasileiro que aparecem com frequência:**
-- **Pretensão salarial (bruto, mensal ou anual)** → Faixa de `profile.yml`, em BRL, com nota "negociável conforme pacote total"
+- **Pretensão salarial.** Em texto livre, use a faixa do candidato e mencione negociação somente se ele estiver aberto a ela. Em campo numérico ou com máscara monetária, forneça um único valor. Confira a moeda, o período e o regime exigidos no campo.
+  Use a nota salarial do relatório desta vaga, se compatível.
+  Com **Draft without saving**, use a vaga visível e o perfil.
+  Na ausência de uma nota aplicável, siga **Pretensão salarial em formulário numérico** em `modes/pt/_shared.md`. Se faltar uma escolha, pergunte ao candidato. Peça para confirmar ou ajustar o valor que aceitaria sem negociação antes de preencher. Deixe as hipóteses fora da resposta para copiar.
 - **Regime de contratação preferido (CLT/PJ)** → Responder conforme `profile.yml`, ou "aberto a ambos" se aplicável
 - **Disponibilidade / prazo para início** → Data realista considerando aviso prévio atual (CLT: 30 dias + 3 dias/ano)
 - **Autorização de trabalho** → Responder com clareza; se brasileiro: "Cidadão brasileiro, não necessita autorização"
@@ -119,7 +122,7 @@ Antes de salvar qualquer coisa, e de novo logo antes de cada escrita abaixo (sta
 
 Se o candidato confirmar que enviou a candidatura:
 1. Atualizar status para "Applied" com o CLI canônico: `node set-status.mjs --report <report#> Applied` (não editar a tabela de `applications.md` manualmente)
-2. Atualizar a seção `## Application Answers` do report com as respostas finais e `**State:** submitted` (formato em `modes/apply.md` → Step 8). O Bloco H continua sendo o rascunho da avaliação e não é alterado
+2. Atualizar a seção `## Application Answers` do report com as respostas finais, incluindo a pretensão efetivamente enviada, e `**State:** submitted` (formato em `modes/apply.md` → Step 8). O Bloco H continua sendo o rascunho da avaliação e não é alterado
 3. Sugerir próximo passo: `/career-ops contacto` para LinkedIn outreach
 
 ## Scroll handling

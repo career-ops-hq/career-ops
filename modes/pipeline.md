@@ -179,7 +179,12 @@ are defined:
   Check `unread` and `none stated` rows yourself: the filter never drops them.
 - `| note: {text}` — a free-text ranking signal an importer attached to the offer
   (`- [ ] {url} | {company} | {title} | note: curated shortlist` is valid). The
-  deterministic scanner never sets it.
+  deterministic scanner sets it only when `staffing_agency_filter` is on in its
+  default `flag` mode and the posting is from a listed agency: it adds
+  `agency, employer unknown` after any note the provider or importer already
+  carried (`note: curated shortlist; agency, employer unknown`). An agency posts
+  without naming the employer, so treat the row's company as the agency, not the
+  employer, until the posting says otherwise.
 
 - `| rank: {score}/5 — {reason}` — an **opt-in** LLM relevance annotation written
   only by `node rank-pipeline.mjs`, never by a scan. The score is 0–5 to one

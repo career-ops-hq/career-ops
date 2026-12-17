@@ -21,6 +21,7 @@
  *                                        # the update completes, rollback leaves it alone
  *   node upgrade-tests.mjs --failed-install # npm install fails: apply says so and exits 1,
  *                                        # rollback reinstalls the restored package.json
+ *                                        # and leaves the user's staged work staged (#3504)
  *   node upgrade-tests.mjs --local-edit  # a system file this install changed is kept by
  *                                        # apply and replaced only by apply --force (#2337)
  *   node upgrade-tests.mjs --local-edit-canary # the same leg on an inverted --force
@@ -731,11 +732,28 @@ function failedInstallLeg() {
       ok(existsSync(p) && sha256(p) === hash, `user file byte-identical: ${f}`);
     }
 
+    // Work the user staged between the update and the rollback stays staged
+    // and stays out of the rollback commit (#3504).
+    const staged = 'my-notes/staged-before-rollback.md';
+    mkdirSync(join(install, 'my-notes'), { recursive: true });
+    writeFileSync(join(install, staged), 'staged by the user\n');
+    git(install, 'add', '--', staged);
+    if (git(install, 'diff', '--cached', '--name-only') !== staged) throw new Error(`could not stage ${staged} on its own (ignored path?) — pick another path`);
+    const updateCommit = git(install, 'rev-parse', 'HEAD');
+
     const working = join(work, 'stubs-working');
     const { saw } = writeNpmStubs(working, { npmFails: false });
     rolledBack = run(install, withStubs(hermeticEnv(cfg), working), 'rollback');
     ok(rolledBack.exitCode === 0, `rollback succeeds (exit ${rolledBack.exitCode})`);
     ok(rolledBack.output.includes('Rollback complete'), 'rollback reports completion');
+    // The oracle is whatever the update commit changed, since which managed
+    // files differ between the newest release and HEAD varies by PR.
+    const updateFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', updateCommit).split('\n').filter(Boolean);
+    const rollbackFiles = git(install, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').filter(Boolean);
+    ok(git(install, 'rev-parse', 'HEAD^') === updateCommit && updateFiles.length > 0 && updateFiles.every((f) => rollbackFiles.includes(f)),
+      'rollback commits its restore of every file the update changed, on top of the update commit');
+    ok(!rollbackFiles.includes(staged), `the rollback commit leaves out ${staged}, which the user staged (#3504)`);
+    ok(git(install, 'diff', '--cached', '--name-only').split('\n').includes(staged), `${staged} is still staged after rollback (#3504)`);
     ok(readFileSync(join(install, 'package.json'), 'utf-8') === packageBefore, 'rollback restored package.json');
     ok(existsSync(saw) && readFileSync(saw, 'utf-8') === packageBefore,
       'rollback ran npm install against the restored package.json');
@@ -1073,14 +1091,15 @@ function fallbackBatchFailureLeg() {
  *
  *  Poison: same shape as --fallback-batch-failure, but the blocked directory
  *  is the real modes/pdf/ (already a SYSTEM_PATHS entry, so no manifest
- *  injection), whose .gitattributes renormalization makes even a
- *  content-identical hm-audit.md a rewrite on checkout. chmod 555 on
+ *  injection), and the target also changes hm-audit.md. chmod 555 on
  *  modes/pdf/ blocks that rewrite ("unable to unlink old
  *  'modes/pdf/hm-audit.md'"), so the restore's HEAD checkout of modes/pdf/
- *  fails too. The 300 modules the earlier batches wrote under the writable
- *  generated/ subdirectory must still be removed from worktree AND index,
- *  the restore failure must be reported by name, and apply must exit
- *  non-zero.
+ *  fails too. The change has to come from the target: git leaves a file
+ *  alone when its content already matches, and whether the old tag's
+ *  hm-audit.md differs from HEAD's depends on the release, not on this leg.
+ *  The 300 modules the earlier batches wrote under the writable generated/
+ *  subdirectory must still be removed from worktree AND index, the restore
+ *  failure must be reported by name, and apply must exit non-zero.
  *
  *  Scope: same POSIX qualification as --fallback-batch-failure - it guards
  *  the caller contract on the tree under test and SKIPs where chmod cannot
@@ -1107,12 +1126,13 @@ function fallbackPersistentRewriteBlockerLeg() {
     const mirror = buildMirror(work, baseSha);
 
     // Poison: the target ships the long generated directory and the blocked
-    // file under the real modes/pdf/.
+    // file under the real modes/pdf/, and rewrites hm-audit.md.
     const wt = join(work, 'poison-wt');
     git(mirror, 'worktree', 'add', wt, 'main');
     mkdirSync(join(wt, 'modes', 'pdf', 'generated'), { recursive: true });
     for (let i = 0; i < GENERATED; i++) writeFileSync(join(wt, 'modes', 'pdf', 'generated', moduleName(i)), `// UPSTREAM v2 module ${i}\n`);
     writeFileSync(join(wt, BLOCKER), '# UPSTREAM v2 - only the target ships this file\n');
+    writeFileSync(join(wt, REWRITE), '# UPSTREAM v2 - the target rewrites this file\n');
     git(wt, 'add', '-f', 'modes/pdf');
     commit(wt, 'poison: a long modes/pdf/ expansion behind a persistent blocker');
     const targetSha = git(wt, 'rev-parse', 'HEAD');

@@ -6,8 +6,18 @@
 //
 // Available divisions: it, engineering, marketing, sales, hr, logistics, finances, other
 // API docs: https://solid.jobs/public-api/offers/{division}?campaign={campaign}
+//
+// The response carries { jobs, pageIndex, pageSize, totalCount, totalPages } and
+// holds at most pageSize (500) offers. Later pages are read with
+// `&pageSize=<n>&pageIndex=<k>`; pageIndex is ignored unless pageSize is sent too.
+
+import { sleep, fetchJsonWithRetry } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const ALLOWED_HOSTS = new Set(['solid.jobs']);
+const DEFAULT_MAX_PAGES = 10;
+const MAX_PAGES_CAP = 50;
+const INTER_PAGE_DELAY_MS = 200;
 
 /**
  * Validates that the provided URL is a trusted SolidJobs API endpoint.
@@ -61,16 +71,51 @@ export default {
     const url = entry.careers_url;
     if (!url) throw new Error('solidjobs: careers_url required');
     assertUrl(url);
-    // redirect:'error' prevents SSRF via server-side redirects
-    const json = await ctx.fetchJson(url, { redirect: 'error' });
-    if (!json || !Array.isArray(json.jobs)) {
-      throw new Error(`solidjobs: unexpected API response — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
-    }
+    const maxPages = Number.isInteger(entry.max_pages) && entry.max_pages > 0
+      ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
+    const probeCap = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const pageLimit = Math.min(maxPages, probeCap);
 
     /** @type {Array<{ title?: string, url?: string, company?: string, locations?: string | string[] }>} */
-    const jobs = json.jobs;
+    const jobs = [];
+    const seen = new Set();
+    let pageSize = null;
+    let truncated = false;
+    for (let page = 0; page < pageLimit; page++) {
+      let pageUrl = url;
+      if (page > 0) {
+        await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const next = new URL(url);
+        next.searchParams.set('pageSize', String(pageSize));
+        next.searchParams.set('pageIndex', String(page));
+        pageUrl = assertUrl(next.href);
+      }
+      // redirect:'error' prevents SSRF via server-side redirects
+      // a capped probe makes exactly one list request, so it is not retried
+      const json = probeCap === Infinity
+        ? await fetchJsonWithRetry(ctx, pageUrl, { redirect: 'error' })
+        : await ctx.fetchJson(pageUrl, { redirect: 'error' });
+      if (!json || !Array.isArray(json.jobs)) {
+        throw new Error(`solidjobs: unexpected API response — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
+      }
+      for (const j of json.jobs) {
+        const key = j && typeof j === 'object' && typeof j.url === 'string' ? j.url.trim() : '';
+        if (key && seen.has(key)) continue;
+        if (key) seen.add(key);
+        jobs.push(j);
+      }
+      if (page === 0) pageSize = Number.isInteger(json.pageSize) && json.pageSize > 0 ? json.pageSize : json.jobs.length;
+      // stop on the offers that actually arrive: an empty or short page is the
+      // end. The reported totals are not trusted, and pageLimit bounds the loop.
+      const done = json.jobs.length === 0 || json.jobs.length < pageSize;
+      if (done) break;
+      if (page + 1 >= pageLimit) truncated = true;
+    }
+    if (truncated && probeCap === Infinity) {
+      console.error(`⚠️  solidjobs: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} offers)`);
+    }
 
-    return jobs
+    const result = jobs
       .filter(j => j && typeof j === 'object' && typeof j.url === 'string' && j.url.trim() !== '')
       .map(j => ({
         title: j.title || '',
@@ -78,5 +123,7 @@ export default {
         company: j.company || entry.name,
         location: Array.isArray(j.locations) ? j.locations.join(', ') : (typeof j.locations === 'string' ? j.locations : ''),
       }));
+    if (truncated && probeCap === Infinity) markTruncated(result, 'page-cap', { fetched: result.length });
+    return result;
   },
 };

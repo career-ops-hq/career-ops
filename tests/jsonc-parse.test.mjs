@@ -36,6 +36,9 @@ try {
   // The cases a regex-based stripper gets wrong.
   check('// inside a string is content, not a comment',
     parseJsonc('{"url": "https://example.com/a"}'), { url: 'https://example.com/a' });
+  check('a leading BOM is ignored in JSONC', parseJsonc('\uFEFF{"a": 1, // c\n}'), { a: 1 });
+  check('a leading BOM is ignored for .jsonc files', parseConfigByExtension('opencode.jsonc', '\uFEFF{"a":1}'), { a: 1 });
+  check('a leading BOM is ignored for .json files', parseConfigByExtension('opencode.json', '\uFEFF{"a":1}'), { a: 1 });
   check('/* inside a string is content',
     parseJsonc('{"glob": "src/*/index.mjs"}'), { glob: 'src/*/index.mjs' });
   check('an escaped quote does not end the string',

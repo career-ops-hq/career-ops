@@ -121,10 +121,7 @@ export function ripplingListingIdentity(slug, id) {
   return { ats_provider: 'rippling', board_slug: /** @type {string} */ (slug), posting_id: /** @type {string} */ (id) };
 }
 
-function containsWholeWord(text, word) {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
-}
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
 
 function formatLocation(l) {
   if (!l || typeof l !== 'object') return '';

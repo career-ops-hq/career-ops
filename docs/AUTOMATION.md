@@ -7,7 +7,7 @@ that turns a pile of freshly-scanned URLs into a short "worth a look" list —
 *before* you spend any tokens evaluating them — and an unattended **follow-up
 sweep** that drafts (never sends) chase-up emails for aging applications.
 
-Three independent pieces, smallest first. You can use any of them on their own.
+Four independent pieces, smallest first. You can use any of them on their own.
 
 - **[1. Schedule the scan](#1-schedule-the-scan)** — run `node scan.mjs` on cron /
   launchd / Windows Task Scheduler. Zero tokens: the scanner only reads public
@@ -21,6 +21,9 @@ Three independent pieces, smallest first. You can use any of them on their own.
   `scripts/followup-sweep.sh`, that drafts follow-ups for overdue applications
   to a file for you to review. Costs tokens (it's LLM-driven, not a script),
   but never sends anything on its own.
+- **[4. Run the full ATS sweep on a laptop](#4-run-the-full-ats-sweep-on-a-laptop)**
+  — the long `scan-ats-full.mjs` sweep with `--resume` and a keep-awake wrapper, so
+  a sleep mid-run does not restart it from board 0.
 
 > Everything here is **local-first**: your CV, profile, and pipeline stay on your
 > machine — none of your data is uploaded. The scan does reach out to *public*
@@ -187,6 +190,16 @@ Run the installer again after you change them. On all three systems the worker
 appends its errors to `scheduled-jobs.log` next to the store
 (`data/scheduled-jobs.log` by default).
 
+#### Another scheduler
+
+A container has no crontab, so the installers cannot add the worker there. Run
+`node web/scripts/scheduled-jobs-runner.mjs` every 15 minutes from any scheduler
+that can reach the checkout (a systemd timer running `docker exec`, a sidecar, a
+host cron line), and set `CAREER_OPS_SCHEDULER=external` for the web process.
+The runner stamps `<store>.tick` on every start, and the page then shows
+"Ready" while the last check is under 35 minutes old, and "No recent check"
+after that, instead of looking for a crontab line or a launchd agent.
+
 After any of these, new postings land in `data/pipeline.md` under `## Pending` on
 each run. Next you decide which are worth your attention — cheaply.
 
@@ -350,6 +363,24 @@ a hard expiry (e.g. 7 days). For an automation you want to survive
 indefinitely, independent of whether you have a chat window open, hand it to
 the OS scheduler instead and let it invoke the CLI headlessly.
 
+### Queue a recurring alert without a pile
+
+A scheduled job that drops a request into the agent inbox
+(`node agent-inbox.mjs add "..."`, see `modes/agent-inbox.md`) leaves one
+pending item per run, so a daily alert that nobody drains is waiting 30 times
+by the end of the month. Pass `--supersede` with the fixed start of the alert
+text, and each run resolves the still-pending copies from earlier runs before
+it queues the new one:
+
+```bash
+node agent-inbox.mjs add "follow-up alert: 5 overdue, oldest 12 days" \
+  --supersede "follow-up alert:"
+```
+
+Pick a prefix only this job writes. Every pending item whose request starts
+with it is ticked with `superseded by a newer item`; resolved items and
+requests you queued yourself under a different wording are left alone.
+
 ### Gate what a scan-and-score run merges into the tracker
 
 If you also run a scan-and-score agent (custom, or one you've built per
@@ -365,6 +396,79 @@ score among your historical positive outcomes. Add a rule to your own
 
 This keeps low-probability matches out of your active pipeline without
 silently discarding the evaluation itself.
+
+---
+
+## 4. Run the full ATS sweep on a laptop
+
+`node scan-ats-full.mjs` (the reverse ATS sweep, `npm run scan:full`) reads
+every board in the ATS directories, so a full run takes tens of minutes. That is
+long enough for a laptop to sleep underneath it, and a scheduler that starts it
+at a fixed time can catch the machine in a short wake that ends mid-run.
+
+The sweep saves a checkpoint to `data/cache/ats-full-checkpoint.json` every 500
+boards and deletes it when the sweep finishes. `--resume` continues from that
+file. A plain rerun does not: it starts at board 0 and overwrites the checkpoint.
+So a scheduled retry needs to pass `--resume` when a checkpoint exists, and the
+machine needs to stay awake long enough to reach the next one.
+
+`--resume` exits 1 straight away when it cannot continue: there is no
+checkpoint, or the checkpoint was written with different flags (`--ats`,
+`--limit`, `--include-undated`) or before a `portals.yml` filter changed. An
+unexpected fatal error exits 1 as well, so the wrapper cannot tell those cases
+apart and must not answer exit 1 by starting a fresh sweep: that would overwrite
+a good checkpoint. It stops and reports instead. Pass `--resume` the same flags
+as the original run, or it will refuse for the second reason.
+
+The checkpoint lives under the data root, not the checkout: `scan-ats-full.mjs`
+writes it to `data/cache/ats-full-checkpoint.json` inside the folder named by
+`CAREER_OPS_ROOT`, or `CAREER_OPS_DATA_DIR` when that is unset. The wrapper looks
+there too. If you point the data root at a folder with the `.career-ops-data`
+marker file instead, set `DATA_ROOT` in the wrapper to that folder.
+
+A wrapper to point cron or launchd at (save it as
+`scripts/scan-ats-full-resume.sh` in your own checkout, or anywhere you like):
+
+```bash
+#!/bin/sh
+cd /path/to/career-ops || exit 1
+# Schedulers often run with a minimal PATH: use the absolute path from `which node`.
+SWEEP="/usr/local/bin/node scan-ats-full.mjs --since 3"   # your usual flags, identical every run
+
+# Same data root the script uses (CAREER_OPS_ROOT wins over CAREER_OPS_DATA_DIR).
+DATA_ROOT="${CAREER_OPS_ROOT:-${CAREER_OPS_DATA_DIR:-.}}"
+CHECKPOINT="$DATA_ROOT/data/cache/ats-full-checkpoint.json"
+
+# Keep the machine awake while the sweep runs.
+case "$(uname)" in
+  Darwin) AWAKE="caffeinate -i" ;;
+  *)      AWAKE="systemd-inhibit --what=sleep --why=career-ops-ats-sweep" ;;
+esac
+
+if [ -f "$CHECKPOINT" ]; then
+  $AWAKE $SWEEP --resume
+  rc=$?
+  # Exit 1 is either a refused --resume (flags or filters changed) or a fatal
+  # error. Do not start over from board 0: that overwrites the checkpoint. Stop
+  # and report; fix the cause, or delete the checkpoint to accept a fresh sweep.
+  if [ "$rc" -eq 1 ]; then
+    echo "scan-ats-full --resume exited 1; checkpoint kept at $CHECKPOINT" >&2
+  fi
+  # Any other code, including a signal from a sleep or a kill (above 128),
+  # keeps the checkpoint for the next attempt.
+  exit "$rc"
+fi
+exec $AWAKE $SWEEP
+```
+
+`caffeinate -i` stops idle sleep on macOS while the command runs, and
+`systemd-inhibit --what=sleep` does the same on Linux. Neither stops a closed lid
+from sleeping a laptop on battery, so leave the lid open or run this on power.
+
+Two limits to know about. The checkpoint is written every 500 boards, so a kill
+costs up to 499 boards of progress, not the whole run. And a wrapper that stops on
+exit 1 needs you to look at it: if the checkpoint cannot be resumed, delete it
+and the next run starts from board 0, and that progress is lost.
 
 ---
 

@@ -102,8 +102,8 @@ function assertJobviteHost(url) {
   } catch {
     throw new Error(`jobvite: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:')
-    throw new Error(`jobvite: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port)
+    throw new Error(`jobvite: URL must use HTTPS on default port without credentials: ${url}`);
   if (!ALLOWED_HOSTS.has(parsed.hostname))
     throw new Error(`jobvite: untrusted hostname "${parsed.hostname}" — must be ${BOARD_HOST} or ${FEED_HOST}`);
   return url;
@@ -125,7 +125,7 @@ function toEpochMs(value) {
  * @returns {string | null}
  */
 export function resolveSlug(entry) {
-  const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
+  const raw = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
   if (!raw) return null;
   let parsed;
   try {
@@ -133,7 +133,7 @@ export function resolveSlug(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.hostname !== BOARD_HOST) return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.hostname !== BOARD_HOST) return null;
   const segments = parsed.pathname.split('/').filter(Boolean);
   if (!segments.length || segments[0] === 'api') return null;
   return segments[0];
@@ -147,10 +147,10 @@ export function resolveSlug(entry) {
  * @returns {string | null}
  */
 export function resolveConfiguredEid(entry) {
-  const direct = typeof entry.company_eid === 'string' ? entry.company_eid.trim() : '';
+  const direct = typeof entry?.company_eid === 'string' ? entry.company_eid.trim() : '';
   if (direct) return direct;
 
-  const api = typeof entry.api === 'string' ? entry.api.trim() : '';
+  const api = typeof entry?.api === 'string' ? entry.api.trim() : '';
   if (!api) return null;
   let parsed;
   try {
@@ -158,7 +158,7 @@ export function resolveConfiguredEid(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.has(parsed.hostname)) return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !ALLOWED_HOSTS.has(parsed.hostname)) return null;
   const c = parsed.searchParams.get('c');
   return c && c.trim() ? c.trim() : null;
 }

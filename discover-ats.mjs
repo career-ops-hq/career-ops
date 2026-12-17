@@ -31,7 +31,8 @@
  * Issue #1864 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync, writeFileSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, rmSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -137,6 +138,7 @@ const WORKDAY_INSTANCES = ['wd1', 'wd2', 'wd3', 'wd5', 'wd10', 'wd12', 'wd101', 
 const USAGE = `Usage:
   node discover-ats.mjs --in companies.yml            # PREVIEW — resolve + print entries, write nothing
   node discover-ats.mjs --in companies.yml --write    # opt in: append resolved entries to portals.yml
+  node discover-ats.mjs --in companies.yml --dry-run  # preview, even next to --write
   node discover-ats.mjs Stripe Ramp Mollie            # company names as positional args
   node discover-ats.mjs --in companies.yml --summary  # human-readable table
   node discover-ats.mjs --in companies.yml --vendors gh,ashby,lever  # restrict probes
@@ -217,7 +219,7 @@ export function parseCompanyInput(rawYaml, cliNames = []) {
     // object. parseWorkdayHint validates the contents downstream. Warn on a
     // present-but-wrong-typed value (e.g. a number) so it isn't dropped silently.
     if (typeof raw.workday === 'string' && raw.workday.trim()) entry.workday = raw.workday.trim();
-    else if (raw.workday && typeof raw.workday === 'object') entry.workday = raw.workday;
+    else if (raw.workday && typeof raw.workday === 'object' && !Array.isArray(raw.workday)) entry.workday = raw.workday;
     else if (raw.workday !== undefined && raw.workday !== null && raw.workday !== '') {
       warnings.push(`${origin}: ignored "workday" hint for "${name}" — expected a URL string or {tenant, site} object`);
     }
@@ -338,42 +340,37 @@ const WORKDAY_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
  * @returns {{tenant:string, instance:string|null, site:string}|null}
  */
 export function parseWorkdayHint(company) {
+  if (!company || typeof company !== 'object') return null;
   const clean = (v) => (typeof v === 'string' && WORKDAY_SEGMENT_RE.test(v) ? v : null);
 
   // 1. Explicit object form.
-  if (company.workday && typeof company.workday === 'object') {
+  if (company.workday && typeof company.workday === 'object' && !Array.isArray(company.workday)) {
     const tenant = clean(company.workday.tenant);
     const site = clean(company.workday.site);
     const instance = clean(company.workday.instance);
     if (tenant && site) return { tenant, instance: instance || null, site };
   }
 
-  // 2. URL form — check every field that might carry a Workday link. No
-  // substring pre-filter here (CodeQL js/incomplete-url-substring-sanitization):
-  // the anchored regexes below are the actual gate and already reject anything
-  // that isn't a well-formed *.myworkdayjobs.com URL.
+  // 2. URL form — parse through new URL so scheme/userinfo/trailing-dot/case
+  // variations are checked reliably before extracting tenant/instance/site.
   const urlCandidates = [company.workday, company.careers_url, company.website]
     .filter((v) => typeof v === 'string');
   for (const raw of urlCandidates) {
-    // A CXS endpoint carries the site one level deeper, behind /wday/cxs/{tenant}/.
-    // It also matches the careers-page pattern below, which captures the literal
-    // `wday` as the site — here that lands in a generated portals.yml entry as
-    // `careers_url: https://{tenant}.{instance}.myworkdayjobs.com/wday`, a
-    // plausible-looking line for a board that doesn't exist (#3498). Checked
-    // first, same as providers/workday.mjs resolveEndpoint().
-    // Both patterns are anchored: unanchored, they match a Workday URL embedded
-    // anywhere in the candidate (e.g. `https://evil.example/r?next=https://acme
-    // .wd5.myworkdayjobs.com/Careers`), so a redirect wrapper silently yields
-    // coordinates for whatever tenant it carries. Anchoring is also what the
-    // comment above has always claimed this gate does.
-    const cxs = raw.match(/^https?:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/[\w-]+\/([^/?#]+)(?:\/jobs)?(?:[/?#]|$)/);
-    // The tenant comes from the host, not from the /wday/cxs/{tenant}/ segment:
-    // these coordinates rebuild a careers URL host-first (buildWorkdayCandidates),
-    // and the host is what has to stay reachable.
-    const m = cxs
-      || raw.match(/^https?:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)/);
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) continue;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    const hostMatch = host.match(/^([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com$/);
+    if (!hostMatch) continue;
+    const [, tenant, instance] = hostMatch;
+    const cxs = u.pathname.match(/^\/wday\/cxs\/[\w-]+\/([^/?#]+)(?:\/jobs)?(?:\/|$)/);
+    const m = cxs || u.pathname.match(/^\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)/);
     if (!m) continue;
-    const [, tenant, instance, site] = m;
+    const site = m[1];
     if (clean(tenant) && clean(instance) && clean(site)) {
       return { tenant, instance, site };
     }
@@ -397,18 +394,41 @@ export function buildWorkdayCandidates(coords) {
   }));
 }
 
+const YAML_LITERAL_RE = /^(?:true|false|yes|no|on|off|null|~|\.inf|[+-]\.inf|\.nan|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|0x[0-9a-f]+|0o[0-7]+)$/i;
+
 /**
- * Quote a YAML scalar only when it needs it. Bare values stay bare (matching the
- * existing hand-written portals.yml style); values with YAML-special characters
- * are double-quoted and escaped.
+ * Quote and escape a YAML scalar when needed so user/API values can never split
+ * YAML lines via control characters, inject sibling keys, or coerce into booleans/numbers.
  * @param {string} value
  * @returns {string}
  */
 export function yamlScalar(value) {
   const s = String(value ?? '');
-  const needsQuote = s === '' || /^[\s]|[\s]$/.test(s) || /[:#"'{}\[\],&*!|>%@`]/.test(s);
+  const needsQuote = s === ''
+    || /^[\s]|[\s]$/.test(s)
+    || /[\x00-\x1f\x7f-\x9f]/.test(s)
+    || /[:#"'{}\[\],&*!|>%@`]/.test(s)
+    || /^[-?]/.test(s)
+    || YAML_LITERAL_RE.test(s);
   if (!needsQuote) return s;
-  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const escaped = s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return `"${escaped}"`;
+}
+
+function yamlSafeInlineValue(value) {
+  const s = String(value ?? '');
+  // Keep clean URLs/identifiers unquoted verbatim while quoting anything with
+  // whitespace, control characters, comments (#), or leading YAML syntax chars.
+  if (!s || /[\s#"'{}\[\]\x00-\x1f\x7f-\x9f]/.test(s) || /^[-?:,*!&|>%@`]/.test(s)) {
+    return yamlScalar(s);
+  }
+  return s;
 }
 
 /**
@@ -424,9 +444,9 @@ export function yamlScalar(value) {
  */
 export function renderPortalEntry(match) {
   const lines = [`  - name: ${yamlScalar(match.name)}`];
-  lines.push(`    careers_url: ${match.careers_url}`);
-  if (match.api) lines.push(`    api: ${match.api}`);
-  if (match.provider) lines.push(`    provider: ${match.provider}`);
+  lines.push(`    careers_url: ${yamlSafeInlineValue(match.careers_url)}`);
+  if (match.api) lines.push(`    api: ${yamlSafeInlineValue(match.api)}`);
+  if (match.provider) lines.push(`    provider: ${yamlSafeInlineValue(match.provider)}`);
   lines.push(`    enabled: true`);
   if (match.notes) lines.push(`    notes: ${yamlScalar(match.notes)}`);
   // A comment, not a key: portals.yml still parses to the same fields, but the
@@ -625,6 +645,21 @@ export function isDefinitiveAbsence(probeError) {
 }
 
 /**
+ * Whether an EMPTY answer to a slug probe establishes nothing, for a candidate
+ * URL that buildCandidateUrls built. SmartRecruiters' public postings API
+ * answers 200 with totalFound:0 for ANY slug, including one that does not
+ * exist (#4179), so an empty SmartRecruiters probe is not a board. The other
+ * probed vendors refuse an unknown slug. resolveCompany and
+ * confirm-at-employer.mjs both apply it.
+ *
+ * @param {string} careersUrl
+ * @returns {boolean}
+ */
+export function emptyProbeProvesNothing(careersUrl) {
+  try { return new URL(careersUrl).hostname === VENDORS.smartrecruiters.host; } catch { return false; }
+}
+
+/**
  * Resolve a Workday board from parsed coordinates. Probes each candidate host
  * (one, when the instance is known; a bounded list otherwise) via the real
  * providers/workday.mjs fetch, capped to a single CXS page (ctx.maxPages: 1 —
@@ -710,7 +745,7 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
       if (cfg.api) resolved.api = cfg.api(candidate.slug);
       return { resolved };
     }
-    if (result.status === 'empty' && candidate.vendor === 'smartrecruiters') {
+    if (result.status === 'empty' && emptyProbeProvesNothing(candidate.careers_url)) {
       // SmartRecruiters' public postings API answers 200 with totalFound:0
       // for ANY slug, including one that does not exist — unlike every other
       // probed vendor, "empty" here establishes nothing. Counting it in
@@ -1111,8 +1146,9 @@ function runSelfTest() {
 // ── CLI arg parsing ──────────────────────────────────────────────────
 
 // --write is the explicit opt-in to modify portals.yml (a user-layer file);
-// without it the run is preview-only. --dry-run is accepted as a harmless alias
-// for "don't write" (the default) so an older invocation never surprises anyone.
+// without it the run is preview-only. --dry-run means "don't write": alone it
+// restates the default, and next to --write it wins, so a run that asks for a
+// dry run never touches portals.yml.
 const KNOWN_FLAGS = ['--in', '--vendors', '--small-threshold', '--write', '--dry-run', '--summary', '--self-test', '--help', '-h'];
 const VALUE_FLAGS = ['--in', '--vendors', '--small-threshold'];
 
@@ -1178,9 +1214,11 @@ function parseArgs(argv) {
     inPath: valueOf('--in'),
     vendors,
     includeWorkday,
-    // Preview by default; only --write may touch portals.yml. --dry-run is an
-    // accepted no-op alias (it just reaffirms the default).
-    write: args.includes('--write'),
+    // Preview by default; only --write may touch portals.yml, and --dry-run
+    // overrides it. Only --write was read before, so `--write --dry-run` wrote
+    // portals.yml.
+    write: args.includes('--write') && !args.includes('--dry-run'),
+    dryRun: args.includes('--dry-run'),
     summary: args.includes('--summary'),
     selfTest: args.includes('--self-test'),
     names,
@@ -1258,12 +1296,16 @@ async function main() {
       const current = readFileSync(PORTALS_PATH, 'utf-8');
       const next = insertIntoTrackedCompanies(current, snippets);
       if (splicedCorrectly(next, existingEntries.length + fresh.length)) {
-        // Write-to-temp-then-rename: atomic on the same filesystem, so a crash
-        // mid-write can't leave the user's portals.yml truncated.
-        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}`;
-        writeFileSync(tmpPath, next, 'utf-8');
-        renameSyncWithRetry(tmpPath, PORTALS_PATH);
-        written = true;
+        // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
+        // prevents predictable-path races and ensures cleanup on failure.
+        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}-${randomUUID()}`;
+        try {
+          writeFileSync(tmpPath, next, { encoding: 'utf-8', flag: 'wx' });
+          renameSyncWithRetry(tmpPath, PORTALS_PATH);
+          written = true;
+        } finally {
+          rmSync(tmpPath, { force: true });
+        }
       } else {
         // A text splice cannot cover every way tracked_companies can be written.
         // Rather than leave a portals.yml the scanner cannot parse, keep the file
@@ -1273,7 +1315,8 @@ async function main() {
     } else if (opts.write && fresh.length && !existsSync(PORTALS_PATH)) {
       warnings.push(`--write given but portals.yml not found at ${PORTALS_PATH} — printing entries instead`);
     } else if (!opts.write && fresh.length) {
-      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run with --write to append them to portals.yml`);
+      const rerun = opts.dryRun ? 'with --write and without --dry-run' : 'with --write';
+      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run ${rerun} to append them to portals.yml`);
     }
     return { fresh, duplicates, snippets, written };
   };

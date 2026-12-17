@@ -60,7 +60,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
 import { resolveColumns, parseTrackerRow, parseMarkdownLinks } from './tracker-parse.mjs';
-import { loadCanonicalStates, resolveCanonicalState, trackerLinkDirsFor } from './tracker-utils.mjs';
+import { loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, trackerLinkDirsFor } from './tracker-utils.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { parseDate } from './lib/parse-date.mjs';
@@ -338,7 +338,9 @@ export function computeReevalCandidates(trackerMd, { sources, statuses, linkDirs
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
     if (!row) continue;
-    const rawStatus = String(row.status || '').replace(/\*\*/g, '').trim();
+    // A legacy cell carries bold and a date (`**Applied** 2026-08-03`); strip
+    // both before resolving, as every other tracker reader does.
+    const rawStatus = stripStatusDecoration(row.status);
     const status = resolveCanonicalState(rawStatus, states) ?? rawStatus;
     if (!statuses.has(status)) continue;
     rowsChecked++;
@@ -443,6 +445,15 @@ function printSummary(report) {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // `--tracker ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--tracker=` and a swallowed flag. Read
+  // as absent, it checked the data root's tracker instead of the one asked for.
+  // Checked before validateFlags, which exits 0 on --help, so
+  // `--tracker "" --help` fails like `--tracker= --help`.
+  if (flagValue(args, '--tracker')?.trim() === '') {
+    console.error('Error: --tracker requires a value');
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   if (hasFlag(args, '--json') && hasFlag(args, '--summary')) fail('Choose one of --json or --summary.');
@@ -469,6 +480,7 @@ if (isMainModule(import.meta.url)) {
   if (existsSync(trackerPath)) {
     trackerMd = readFileSync(trackerPath, 'utf-8');
   } else {
+    if (trackerArg) fail(`--tracker not found: ${trackerPath}`);
     warnings.push(`No tracker found at ${trackerPath}; nothing to check.`);
   }
 

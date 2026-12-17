@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — landingjobs');
 
@@ -77,7 +78,7 @@ try {
     fail(`normalizeLandingJob drops = ${JSON.stringify(drops)}`);
   }
 
-  // fetch(): single call to the feed URL, normalized, with the SSRF guard.
+  // fetch(): the first call goes to the bare feed URL; rows are normalized, with the SSRF guard.
   const sample = [
     { title: 'Role A', url: 'https://landing.jobs/at/acme/role-a', locations: [{ city: 'Porto', country_code: 'PT' }], remote: false, published_at: '2025-02-26T09:38:38.127Z' },
     { title: '', url: 'https://landing.jobs/at/acme/bad' }, // dropped: empty title
@@ -86,7 +87,7 @@ try {
   let capturedOpts = null;
   const fetched = await landingjobs.fetch(
     { name: 'Landing.jobs' },
-    { fetchJson: async (url, opts) => { capturedUrl = url; capturedOpts = opts; return sample; } },
+    { fetchJson: async (url, opts) => { capturedUrl ??= url; capturedOpts ??= opts; return sample; } },
   );
 
   if (capturedUrl === 'https://landing.jobs/api/v1/jobs') pass('landingjobs.fetch() requests the v1 feed URL');
@@ -166,6 +167,72 @@ try {
     pass('normalizeLandingJob omits salary entirely when the posting has none');
   } else {
     fail(`normalizeLandingJob should omit salary, got ${JSON.stringify(withoutSal && withoutSal.salary)}`);
+  }
+
+  // the feed returns 50 postings per request and pages with ?offset=N
+  const mk = (from, n) => Array.from({ length: n }, (_, i) => ({
+    id: from + i, title: `Engineer ${from + i}`, url: `https://landing.jobs/at/acme/job-${from + i}`,
+  }));
+  const feed = mk(1, 63);
+  const stub = (requested) => async (url) => {
+    requested.push(url);
+    const offset = Number(new URL(url).searchParams.get('offset') || 0);
+    return feed.slice(offset, offset + 50);
+  };
+  {
+    const requested = [];
+    const jobs = await landingjobs.fetch({ name: 'LJ' }, { fetchJson: stub(requested) });
+    if (jobs.length === 63) pass('landingjobs.fetch reads every page of the feed');
+    else fail(`landingjobs.fetch returned ${jobs.length} of 63 postings`);
+    const offsets = requested.map((u) => new URL(u).searchParams.get('offset'));
+    if (JSON.stringify(offsets) === JSON.stringify([null, '50'])) pass('landingjobs.fetch advances offset by the page length and stops on a short last page');
+    else fail(`landingjobs.fetch requested offsets ${JSON.stringify(offsets)}`);
+  }
+  {
+    const requested = [];
+    const jobs = await landingjobs.fetch({ name: 'LJ' }, { fetchJson: stub(requested), maxPages: 1 });
+    if (jobs.length === 50 && requested.length === 1) pass('landingjobs.fetch respects a one-page probe');
+    else fail(`landingjobs one-page probe: ${jobs.length} jobs, ${requested.length} requests`);
+  }
+  {
+    // a page with nothing new is not the end: only an empty page is
+    const full = mk(1, 50);
+    let calls = 0;
+    const jobs = await landingjobs.fetch({ name: 'LJ' }, {
+      fetchJson: async () => { calls += 1; return calls <= 2 ? full : calls === 3 ? mk(51, 50) : []; },
+    });
+    if (jobs.length === 100 && calls === 4) pass('landingjobs.fetch keeps walking past a page of repeated postings until an empty page');
+    else fail(`landingjobs repeat page: ${jobs.length} jobs, ${calls} requests`);
+  }
+  {
+    // a transient error on a later page is retried, not fatal
+    let calls = 0;
+    const jobs = await landingjobs.fetch({ name: 'LJ' }, {
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        calls += 1;
+        const offset = Number(new URL(url).searchParams.get('offset') || 0);
+        if (offset === 50 && calls === 2) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return feed.slice(offset, offset + 50);
+      },
+    });
+    if (jobs.length === 63 && calls === 3) pass('landingjobs.fetch retries a transient error on a later page');
+    else fail(`landingjobs retry: ${jobs.length} jobs, ${calls} requests`);
+  }
+  {
+    // the last page is short, so the board is complete even when it ends the page budget
+    const jobs = await landingjobs.fetch({ name: 'LJ', max_pages: 2 }, { fetchJson: stub([]) });
+    if (jobs.length === 63 && !boardTruncation(jobs)) pass('landingjobs.fetch does not mark a board truncated when the last page is short');
+    else fail(`landingjobs short last page: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}`);
+  }
+  {
+    // a full page when the budget runs out is a real cut
+    const origError = console.error;
+    console.error = () => {};
+    let jobs;
+    try { jobs = await landingjobs.fetch({ name: 'LJ', max_pages: 1 }, { fetchJson: stub([]) }); } finally { console.error = origError; }
+    if (jobs.length === 50 && boardTruncation(jobs)) pass('landingjobs.fetch marks a board truncated when a full page hits max_pages');
+    else fail(`landingjobs page cap: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}`);
   }
 
 } catch (e) {

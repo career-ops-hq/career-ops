@@ -89,8 +89,8 @@ function normalizeStatus(raw) {
   // GEO BLOCKER → SKIP
   if (/geo.?blocker/i.test(s)) return { status: 'SKIP' };
 
-  // Repost #NNN → Discarded
-  if (/^repost/i.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
+  // Repost #NNN → Discarded. Whole word: `Repostulado` is Spanish for "re-applied".
+  if (/^repost(?:ed)?(?![\p{L}\p{M}\p{N}_])/iu.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
 
   // "—" (em dash, no status) → Discarded
   if (s === '—' || s === '-' || s === '') return { status: 'Discarded' };
@@ -245,7 +245,8 @@ for (let i = 0; i < lines.length; i++) {
   let cells = parts.slice(1);
   if (cells.length > 0 && cells[cells.length - 1] === '') cells = cells.slice(0, -1);
   const newLine = separator === '\t' ? '|' + cells.join('\t') + '|' : rebuildRow(parts);
-  lines[i] = newLine;
+  // A CRLF tracker keeps its CR: the cells were trimmed, so it was dropped.
+  lines[i] = line.endsWith('\r') ? newLine + '\r' : newLine;
   changes++;
 
   console.log(`#${num}: "${oldStatus}" → "${result.status}"`);

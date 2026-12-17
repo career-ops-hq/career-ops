@@ -243,10 +243,7 @@ function isRecruiteeSamplePosting(j) {
  * @param {string} word
  * @returns {boolean}
  */
-function containsWholeWord(text, word) {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
-}
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
 
 /**
  * Assemble a location string for one offer.

@@ -17,15 +17,17 @@
  */
 
 import { randomUUID } from 'crypto';
-import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync, lstatSync, rmSync, chmodSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
@@ -103,17 +105,36 @@ let modelName  = process.env.OPENAI_MODEL || 'gpt-4o'; // Tailoring needs a smar
 let baseUrl    = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
 let apiKey     = process.env.OPENAI_API_KEY || '';
 
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--jd' && args[i + 1]) {
-    jdPath = args[++i];
-  } else if (args[i] === '--report' && args[i + 1]) {
-    reportPath = args[++i];
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--key' && args[i + 1]) {
-    apiKey = args[++i];
+// Value flags, in either spelling. The loop below matched each one only as its
+// own token, so `--url=http://127.0.0.1:4000/v1` was skipped and the CV, JD and
+// report went to the default endpoint (api.openai.com) with OPENAI_API_KEY
+// instead of the gateway asked for; `--model=...` and `--key=...` fell back to
+// the environment the same way, each without a word. A flag with an empty or
+// missing value was skipped too; it now stops the run before any request.
+const VALUE_FLAGS = ['--jd', '--report', '--model', '--url', '--key'];
+const argv = args.flatMap((arg) => {
+  const flag = arg.split('=')[0];
+  return VALUE_FLAGS.includes(flag) && arg.includes('=') ? [flag, arg.slice(flag.length + 1)] : [arg];
+});
+for (let i = 0; i < argv.length; i++) {
+  const value = argv[i + 1];
+  if (VALUE_FLAGS.includes(argv[i]) && (value === undefined || !value.trim() || value.startsWith('--'))) {
+    console.error(`❌  ${argv[i]} requires a value`);
+    process.exit(1);
+  }
+}
+
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--jd' && argv[i + 1]) {
+    jdPath = argv[++i];
+  } else if (argv[i] === '--report' && argv[i + 1]) {
+    reportPath = argv[++i];
+  } else if (argv[i] === '--model' && argv[i + 1]) {
+    modelName = argv[++i];
+  } else if (argv[i] === '--url' && argv[i + 1]) {
+    baseUrl = argv[++i].replace(/\/$/, '');
+  } else if (argv[i] === '--key' && argv[i + 1]) {
+    apiKey = argv[++i];
   }
 }
 
@@ -131,7 +152,9 @@ if (!existsSync(reportPath)) {
   process.exit(1);
 }
 
-const jdText = readFileSync(jdPath, 'utf-8').trim();
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting. Tailoring has no Block G, so the findings stay out of the prompt.
+const jdText = guardPosting(readFileSync(jdPath, 'utf-8').trim()).clean;
 const reportText = readFileSync(reportPath, 'utf-8').trim();
 
 // The report filename identifies the application being tailored.
@@ -152,8 +175,12 @@ let endpointHost;
     console.error(`❌  Invalid OPENAI_BASE_URL: "${baseUrl}"`);
     process.exit(1);
   }
-  endpointHost = parsed.hostname;
-  const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1';
+  if (parsed.username || parsed.password) {
+    console.error('❌  Refusing OPENAI_BASE_URL with embedded credentials');
+    process.exit(1);
+  }
+  endpointHost = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1' || endpointHost === '[::1]';
 
   if (!isLoopback && parsed.protocol !== 'https:') {
     console.error(`
@@ -206,6 +233,7 @@ const pdfModeLogic   = readFile(PATHS.pdfMode, 'modes/pdf.md', false);
 const profileYmlRaw  = readFile(PATHS.profile, 'config/profile.yml', true);
 const cvContent      = redactIfEnabled(readFile(PATHS.cv, 'cv.md', true), profileYmlRaw);
 const profileContent = redactIfEnabled(profileYmlRaw, profileYmlRaw);
+const safeReportText = redactIfEnabled(reportText, profileYmlRaw);
 const templateHtml   = readFile(PATHS.template, 'templates/cv-template.html', true);
 
 // ---------------------------------------------------------------------------
@@ -345,7 +373,7 @@ try {
     model:    modelName,
     messages: [
       buildSystemMessage(systemPrompt, endpointHost),
-      { role: 'user',   content: `EVALUATION REPORT:\n\n${reportText}\n\nJOB DESCRIPTION:\n\n${jdText}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
+      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}\n\nJOB DESCRIPTION:\n\n${jdText}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
     ],
     stream:      false,
     temperature: 0.2,
@@ -356,6 +384,7 @@ try {
     method: 'POST',
     headers,
     body: requestBody,
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
 
@@ -417,17 +446,17 @@ try {
     mkdirSync(PATHS.output, { recursive: true });
   }
 
-  let candidateName = 'candidate';
+  let rawName = 'candidate';
   try {
     const profile = loadYaml(profileYmlRaw);
-    if (profile && profile.name) {
-      candidateName = profile.name;
+    if (profile && profile.name != null) {
+      rawName = String(profile.name);
     }
   } catch (err) {
     console.warn(`⚠️   Failed to parse profile.yml: ${err.message}`);
   }
-  candidateName = candidateName
-    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const candidateName = rawName
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'candidate';
 
   // Reports identify applications; one employer can have several requisitions
   // with the same title. Re-tailoring one report may replace its own artifact.
@@ -439,7 +468,24 @@ try {
   const cvMarkdown = readFileSync(PATHS.cv, 'utf-8');
   validateLockedSections(tailoredHtml, cvMarkdown, lockedKeys);
 
-  writeFileSync(htmlPath, tailoredHtml, 'utf-8');
+  if (lstatSync(htmlPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symlinked HTML output: ${htmlPath}`);
+  }
+  // A short temporary name in the same directory (so the rename stays on one
+  // filesystem): suffixing the final name could pass the 255-byte limit that
+  // the final name itself fits under.
+  const tmpHtmlPath = join(PATHS.output, `.tmp-${randomUUID()}.html`);
+  try {
+    // Created 0600 so the restored contact details are never readable by other
+    // local users, even briefly, then widened only to what the file would have had:
+    // the destination's own mode when replacing, else the default for a new file.
+    writeFileSync(tmpHtmlPath, tailoredHtml, { encoding: 'utf-8', flag: 'wx', mode: 0o600 });
+    const existing = lstatSync(htmlPath, { throwIfNoEntry: false });
+    chmodSync(tmpHtmlPath, existing?.isFile() ? existing.mode & 0o777 : 0o666 & ~process.umask());
+    renameSyncWithRetry(tmpHtmlPath, htmlPath);
+  } finally {
+    rmSync(tmpHtmlPath, { force: true });
+  }
   console.log(`\n✅  Tailored HTML saved: ${htmlPath}`);
 
   // Print next steps

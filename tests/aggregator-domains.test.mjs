@@ -92,6 +92,15 @@ try {
     fail('data-static/aggregator-domains.txt contains Indeed');
   }
 
+  // Job boards live in url-key's AGGREGATOR_SUPPLEMENT, so the scan's repost
+  // warning stays quiet on them.
+  const boardOffer = { url: 'https://builtinnyc.com/job/engineer/1', company: 'TechCorp', title: 'Engineer' };
+  if (checkAggregatorRepost(boardOffer, realDomainsMap) === null) {
+    pass('data-static/aggregator-domains.txt does not list job boards such as builtinnyc.com');
+  } else {
+    fail('data-static/aggregator-domains.txt lists a job board');
+  }
+
 } catch (e) {
   fail('aggregator-domains.test.mjs crashed: ' + (e.stack || e.message));
 }

@@ -9,7 +9,7 @@ Aday bir ilan yapıştırdığında (metin veya URL) HER ZAMAN tüm blokları su
 Bu dosya Türkiye pazarı katmanıdır: Türkçe terimler, pazar kontrolleri ve rapor şablonu. Akış, `modes/oferta.md` içindeki kanonik akıştır. Bu dosyayı Blok A'dan önce oku ve şu bölümleri orada yazdığı gibi uygula:
 
 - **Unattended runs**, **Liveness gate** (LinkedIn URL'lerinde önce AGENTS.md → **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** ve **Agency confirmation gate** — hepsi Blok A'dan önce. Orada duran bir kapı burada da durur; `needs_confirmation` satırları orada yazdığı gibi, İngilizce kalır.
-- **GitHub evidence freshness**: kapılardan sonra, Blok A'dan önce `node evidence-freshness.mjs` komutunu bir kez çalıştır. `"stale": true` ise betiğin İngilizce `notice` metnini `language.output` diline çevirip yanıtın ilk satırı yap, ardından "`expand` çalıştırıp yeniden değerlendireyim mi?" sorusunun `language.output` dilindeki karşılığını ekle ve beklemeden değerlendirmeye devam et (gözetimsiz bir çalıştırmada sorma). Başka her sonuçta hiçbir şey söyleme. `expand` ya da `github-evidence.mjs` komutunu buradan asla çalıştırma ve bu kontrol yüzünden hiçbir puanı, bloğu ya da kararı değiştirme. Sonucu Machine Summary'deki `evidence_freshness` alanına yaz; yalnızca stale ise rapor başlığına `**GitHub evidence:**` satırını ekle.
+- **GitHub evidence freshness**: kapılardan sonra, Blok A'dan önce `node evidence-freshness.mjs` komutunu bir kez çalıştır. `"stale": true` ise betiğin İngilizce `notice` metnini `language.output` diline çevirip yanıtın ilk satırı yap, ardından "`expand` çalıştırıp yeniden değerlendireyim mi?" sorusunun `language.output` dilindeki karşılığını ekle ve beklemeden değerlendirmeye devam et (gözetimsiz bir çalıştırmada sorma). Bir batch worker bunu çalıştırmaz, runner'ın sonucunu okur (`batch/batch-prompt.md` → Step 1.7). Başka her sonuçta hiçbir şey söyleme. `expand` ya da `github-evidence.mjs` komutunu buradan asla çalıştırma ve bu kontrol yüzünden hiçbir puanı, bloğu ya da kararı değiştirme. Sonucu Machine Summary'deki `evidence_freshness` alanına yaz; yalnızca stale ise rapor başlığına `**GitHub evidence:**` satırını ekle.
 - **Bounded Research Budget**: Blok D ve G için toplam en fazla 5 WebSearch sorgusu; `deep` yok, alt ajan yok.
 - Adım 0 ve A-G bloklarının ayrıntılı kuralları (aşağıda her blokta belirtilir), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** ve **Post-evaluation**.
 
@@ -142,7 +142,7 @@ Ayrıca ekle:
 
 **Etik çerçeve:** Gözlemler sun, iddialarda bulunma. Her sinyalin meşru açıklaması olabilir. Kararı kullanıcı verir.
 
-**İlan bütünlüğü:** `posting-guard.mjs` çalıştırıldıysa sonucunu bu bloğun başına `**Integrity:** clean` ya da `**Integrity:** flagged` olarak, işaretlenen sınıflarla birlikte yaz. Yalnızca bilgi amaçlıdır; değerlendirmeyi asla durdurmaz (`docs/POSTING_GUARD.md`).
+**İlan bütünlüğü:** Her zaman `posting-guard.mjs` sonucunu (`modes/oferta.md` → **Integrity gate**) bu bloğun başına `**Integrity:** clean` ya da `**Integrity:** flagged` olarak, işaretlenen sınıflarla birlikte yaz. Yalnızca bilgi amaçlıdır; değerlendirmeyi asla durdurmaz (`docs/POSTING_GUARD.md`).
 
 ### Analiz Edilecek Sinyaller (önem sırasıyla):
 
@@ -190,19 +190,7 @@ Ayrıca ekle:
 
 **Bağlam Notları:** İlgili uyarılar (niş rol, kamu kurumu ilanı, sürekli açık pozisyon vb.).
 
-**Prior-contact FYI (puanı etkilemez):** şirket adını asla bir komut satırına yazma, tırnak içinde bile: ad `$`, ters tırnak, tırnak ya da `;` içerebilir. Adı dosya aracınla bir JSON dosyasına yaz (`{"company": "…"}`) ve `company-history.mjs`'i shell olmadan, adı tek bir argüman olarak vererek çalıştır:
-
-```bash
-node --input-type=module -e '
-import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
-if (p === null || typeof p !== "object" || typeof p.company !== "string" || p.company.trim() === "") { console.error("company-history: company must be a non-empty string"); process.exit(1); }
-process.exit(spawnSync(process.execPath, ["company-history.mjs", "--company", p.company], { stdio: "inherit" }).status ?? 1);
-' {json-file}
-```
-
-Ardından `responsiveness.label` değerine göre `modes/oferta.md` → **Prior-contact FYI** bölümünde anlatıldığı gibi davran. Ne puanı ne de değerlendirme kademesini değiştirir.
+**Prior-contact FYI (puanı etkilemez):** şirket adını asla bir komut satırına yazma, tırnak içinde bile: ad `$`, ters tırnak, tırnak ya da `;` içerebilir. Adı dosya aracınla bir JSON dosyasına yaz (`{"company": "…"}`) ve `node company-history.mjs --input {json-file}` çalıştır. Ardından `responsiveness.label` değerine göre `modes/oferta.md` → **Prior-contact FYI** bölümünde anlatıldığı gibi davran. Ne puanı ne de değerlendirme kademesini değiştirir.
 
 **Role-clarity check (bilgi amaçlı, puanı etkilemez):** `modes/oferta.md` → **Role-clarity check** bölümünü uygula (`node role-clarity.mjs jds/{slug}.md`) ve sonucu Blok G içinde kısa bir alt bölüm olarak raporla.
 

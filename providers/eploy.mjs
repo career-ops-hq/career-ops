@@ -177,7 +177,7 @@ export function parseEployDetail(html) {
     const location = jobLocations.map((item) => locationFromAddress(item?.address)).filter(Boolean).join('; ');
     const date = Date.parse(text(posting.datePosted));
     return {
-      title: text(posting.title),
+      title: decodeEntities(text(posting.title)),
       location,
       description: htmlToText(posting.description),
       ...(Number.isFinite(date) ? { postedAt: date } : {}),
@@ -185,7 +185,7 @@ export function parseEployDetail(html) {
   }
 
   const locationBlock = html.match(/id=["'][^"']*VacV_(?:All)?Location(?:ID)?[^"']*["'][\s\S]{0,1200}?class=["']content["'][^>]*>([\s\S]*?)<\/div\s*>/i)?.[1] || '';
-  const metaDescription = html.match(/<meta\b(?=[^>]*\bname=["']description["'])(?=[^>]*\bcontent=["']([\s\S]*?)["'])[^>]*>/i)?.[1] || '';
+  const metaDescription = html.match(/<meta\b(?=[^>]*\bname=(["'])description\1)(?=[^>]*\bcontent=(["'])([\s\S]*?)\2)[^>]*>/i)?.[3] || '';
   return {
     location: htmlToText(locationBlock),
     description: htmlToText(metaDescription),

@@ -49,11 +49,12 @@ function formatLocation(job) {
 // or a javascript: link from the feed is dropped rather than copied into Job.url.
 /** @param {any} job @returns {string|null} */
 function postingUrl(job) {
+  if (!job || typeof job !== 'object') return null;
   for (const raw of [job.portalJobPost?.portalUrl, job.applyUrl]) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
     try {
       const u = new URL(raw.trim());
-      if (u.protocol === 'https:' || u.protocol === 'http:') return raw.trim();
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password) return raw.trim();
     } catch {
       // relative or malformed — try the next candidate
     }
@@ -66,10 +67,13 @@ export default {
   id: 'atlassian',
 
   detect(entry) {
-    const url = entry.careers_url || '';
+    if (!entry || typeof entry !== 'object') return null;
+    const url = entry.careers_url;
+    if (typeof url !== 'string') return null;
     try {
       const parsed = new URL(url);
-      if (parsed.hostname === ALLOWED_HOST && /careers/i.test(parsed.pathname)) {
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && host === ALLOWED_HOST && /careers/i.test(parsed.pathname)) {
         return { url: LISTINGS_URL };
       }
     } catch {
@@ -103,7 +107,7 @@ export default {
       out.push({
         title,
         url,
-        company: entry.name,
+        company: entry?.name || 'Atlassian',
         location: formatLocation(j),
         // No postedAt. The feed's only date is portalJobPost.updatedDate, which
         // is when the posting was last EDITED — Job.postedAt is the publication

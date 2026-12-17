@@ -23,6 +23,14 @@ const USAGE = 'Usage: node extract-latex-content.mjs <source.tex> [--out manifes
 
 async function main() {
   const args = process.argv.slice(2);
+  // `--out ""` (a shell variable that expanded to nothing) passes requireOperand,
+  // which refuses only `--out=` and a swallowed flag. Read as no --out, it printed
+  // the manifest and wrote no file, at exit 0. Checked before validateFlags,
+  // which exits 0 on --help.
+  if (flagValue(args, '--out')?.trim() === '') {
+    console.error('Error: --out requires a value');
+    process.exit(1);
+  }
   validateFlags(args, ['--out', '--help', '-h'], USAGE, { valueFlags: ['--out'], requireOperand: true });
   const outPath = flagValue(args, '--out');
   const outIdx = args.findIndex((arg) => arg === '--out' || arg.startsWith('--out='));

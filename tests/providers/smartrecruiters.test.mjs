@@ -113,8 +113,8 @@ try {
   } else {
     fail(`partial-flag rows got workplaceType ${JSON.stringify(partial.map(j => [j.id, j.workplaceType]))}`);
   }
-  if (workModel[0].location === 'Chennai, , India, Hybrid' && workModel[1].location === 'Lisbon, , Portugal, Remote'
-      && workModel[2].location === 'Berlin, , Germany') {
+  if (workModel[0].location === 'Chennai, India, Hybrid' && workModel[1].location === 'Lisbon, Portugal, Remote'
+      && workModel[2].location === 'Berlin, Germany') {
     pass('parseSmartRecruitersResponse appends "Hybrid" to a hybrid posting\'s location');
   } else {
     fail(`locations = ${JSON.stringify(workModel.slice(0, 3).map(j => j.location))}`);
@@ -219,15 +219,15 @@ try {
     fail('smartrecruiters.detect() should treat non-string careers_url as missing');
   }
 
-  // Fallback URL when both ref AND id are missing → empty string (not "undefined" in URL)
+  // A row with neither ref nor id has no URL to open, so it is skipped
   const noRefNoId = parseSmartRecruitersResponse(
     { content: [{ name: 'Stranded Role' }] },
     'X',
   );
-  if (noRefNoId.length === 1 && noRefNoId[0].url === '') {
-    pass('parseSmartRecruitersResponse returns url="" when both ref and id are missing');
+  if (noRefNoId.length === 0) {
+    pass('parseSmartRecruitersResponse skips a row when both ref and id are missing');
   } else {
-    fail(`expected url='' when ref+id both missing, got ${JSON.stringify(noRefNoId[0])}`);
+    fail(`expected no row when ref+id both missing, got ${JSON.stringify(noRefNoId[0])}`);
   }
 
   // SSRF: malicious URL with smartrecruiters hostname in the PATH (not host) must not be detected.
@@ -259,12 +259,12 @@ try {
     fail(`fallback URL not properly slugified: ${JSON.stringify(slugifiedCompany[0]?.url)}`);
   }
 
-  // A posting with no usable name must not leave a dangling hyphen on either
-  // URL-building path (the id alone resolves fine).
+  // A posting whose title has an empty ASCII slug must not leave a dangling
+  // hyphen on either URL-building path (the id alone resolves fine).
   const noName = parseSmartRecruitersResponse(
     { content: [
-      { id: 'N1', ref: 'https://api.smartrecruiters.com/v1/companies/sgs/postings/N1' },
-      { id: 'N2' },
+      { id: 'N1', name: '研究', ref: 'https://api.smartrecruiters.com/v1/companies/sgs/postings/N1' },
+      { id: 'N2', name: '研究' },
     ] },
     'SGS',
   );

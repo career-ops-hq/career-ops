@@ -100,3 +100,44 @@ test('the CLI replays a row through its company filter and prints the company se
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a company filter does not reach a different CJK legal entity sharing the stripped key', () => {
+  // normalizeCompanyName strips 株式会社 and 合同会社 alike, so the key alone
+  // merges a KK with a GK. The GK row must fall back to the global filter,
+  // which admits only "Inference".
+  const cfg = {
+    title_filter: { positive: ['Inference'] },
+    tracked_companies: [{ name: '株式会社アカネ', title_filter: { positive: ['Welding'] } }],
+  };
+  const r = audit(cfg.title_filter, [
+    row(1, 'Welding Engineer', '株式会社アカネ'),
+    row(2, 'Welding Engineer', '合同会社アカネ'),
+  ], new Map(), companyTitleFilters(cfg));
+  assert.equal(r.unmatchedRows, 1);
+  assert.deepEqual(r.companyRows.map((x) => [x.company, x.keyword, x.hits]), [['株式会社アカネ', 'Welding', 1]]);
+  // A bare name matches an entry carrying a form: only explicit-vs-explicit
+  // conflict splits two entities.
+  const bare = audit(cfg.title_filter, [row(3, 'Welding Engineer', 'アカネ')], new Map(), companyTitleFilters(cfg));
+  assert.equal(bare.unmatchedRows, 0);
+});
+
+test('conflicting CJK entities keep their own keyword scopes', () => {
+  const cfg = {
+    title_filter: { positive: ['Inference'] },
+    tracked_companies: [
+      { name: '株式会社アカネ', title_filter: { positive: ['Welding'] } },
+      { name: '合同会社アカネ', title_filter: { positive: ['Robotics'] } },
+    ],
+  };
+  const r = audit(cfg.title_filter, [
+    row(1, 'Welding Engineer', '株式会社アカネ'),
+    row(2, 'Robotics Engineer', '株式会社アカネ'),
+    row(3, 'Robotics Engineer', '合同会社アカネ'),
+  ], new Map(), companyTitleFilters(cfg));
+  // The KK row with the GK keyword falls back to the global filter, which
+  // admits only "Inference" — it must not be credited to the GK's scope.
+  assert.equal(r.unmatchedRows, 1);
+  const kw = Object.fromEntries(r.companyRows.map((x) => [x.keyword, x.hits]));
+  assert.equal(kw['Welding'], 1);
+  assert.equal(kw['Robotics'], 1);
+});

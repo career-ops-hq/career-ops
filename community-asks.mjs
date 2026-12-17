@@ -81,11 +81,10 @@ Options:
   --now <iso>    clock override, for tests`;
 
 /**
- * The line the agent says. The star line says career-ops "collects nothing
- * about you": that holds while LEGAL_DISCLAIMER.md says it collects no
- * analytics, telemetry or usage data, and the test ties the two together. A
- * change that starts sending any data, even opt-in, revisits this sentence in
- * the same PR.
+ * The line the agent says. The star line says career-ops "has no telemetry":
+ * that holds while LEGAL_DISCLAIMER.md says the tool collects no analytics or
+ * usage data, and the test ties the two together. It does not say "collects
+ * nothing": a user who turns the career-ops Map on sends it search filters.
  *
  * @param {string} ask - 'star' or 'manifesto'.
  * @param {{reports?: number}} [context]
@@ -94,8 +93,8 @@ Options:
 export function askText(ask, { reports = 0 } = {}) {
   if (ask === 'star') {
     const opening = reports >= VETERAN_MIN_REPORTS
-      ? `You've run ${reports} evaluations with career-ops so far. It's free and collects nothing about you, `
-      : 'If this report saved you some time: career-ops is free and collects nothing about you, ';
+      ? `You've run ${reports} evaluations with career-ops so far. It's free and has no telemetry, `
+      : 'If this report saved you some time: career-ops is free and has no telemetry, ';
     return opening
       + "so we can't tell whether it helped. A Star on GitHub 🌟 (the button at the top right of the page) "
       + 'is one of the few ways we find out, '

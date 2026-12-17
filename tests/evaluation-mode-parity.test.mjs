@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { ROOT, rmSync } from './helpers.mjs';
-import { FROZEN_EVALUATION_MODES, KNOWN_EVALUATION_MODES, discoverEvaluationModes, keywordCoverageGaps, readModeText, reportSectionTitles, structuralGaps } from './evaluation-mode-parity-helpers.mjs';
+import { FROZEN_EVALUATION_MODES, KNOWN_EVALUATION_MODES, REQUIRED_GATES, discoverEvaluationModes, gateGaps, keywordCoverageGaps, readModeText, reportSectionTitles, structuralGaps } from './evaluation-mode-parity-helpers.mjs';
 
 const REPORT = `# 評価: {Company} — {Role}
 
@@ -66,6 +66,52 @@ test('every evaluation mode, frozen ones included, writes the exact **URL:** lab
   for (const file of ['oferta.md', ...discoverEvaluationModes(ROOT)]) {
     assert.ok(!structuralGaps(readModeText(ROOT, `modes/${file}`)).includes('**URL:** in report header'), file);
   }
+});
+
+test('interactive and batch generators put confirmed employer URLs in the report header', () => {
+  for (const file of ['modes/oferta.md', 'batch/batch-prompt.md']) {
+    const text = readModeText(ROOT, file);
+    const header = text.match(/^\*\*URL:\*\*[^\n]*\n\*\*Official employer posting:\*\*([^\n]*)$/m);
+    assert.ok(header, file);
+    assert.match(header[1], /confirmed direct employer or ATS URL; omit this line if unknown/i, file);
+    assert.match(text, /Omit the optional line for pasted descriptions, unverified links, or aggregator-only results/, file);
+  }
+});
+
+// A locale written before a pre-Block-A rule landed in modes/oferta.md skips
+// that rule for every user whose language.modes_dir selects it.
+test('every evaluation mode names the dealbreaker gate and the GitHub evidence freshness check', () => {
+  for (const file of ['oferta.md', ...discoverEvaluationModes(ROOT)]) {
+    const text = readModeText(ROOT, `modes/${file}`);
+    for (const marker of ['Dealbreaker gate', 'node evidence-freshness.mjs', '**GitHub evidence:**']) {
+      assert.ok(text.includes(marker), `${file}: missing ${marker}`);
+    }
+  }
+});
+
+// The names are oferta.md's own section titles, so a rename there must update them.
+test('modes/oferta.md still titles every required gate section', () => {
+  const text = readModeText(ROOT, 'modes/oferta.md');
+  for (const name of REQUIRED_GATES) {
+    assert.match(text, new RegExp(`^(?:## ${name}\\b|\\*\\*${name}\\*\\*)`, 'm'), name);
+  }
+});
+
+test('every evaluation mode names each pre-Block-A gate of modes/oferta.md', () => {
+  for (const file of ['oferta.md', ...discoverEvaluationModes(ROOT)]) {
+    assert.deepEqual(gateGaps(readModeText(ROOT, `modes/${file}`)), [], file);
+  }
+});
+
+test('gateGaps ignores gate names inside comments and fenced blocks', () => {
+  const all = REQUIRED_GATES.map(name => `- **${name}**`).join('\n');
+  assert.deepEqual(gateGaps(`${all}\n`), []);
+  assert.deepEqual(gateGaps(`<!-- ${all} -->\n`), REQUIRED_GATES);
+  assert.deepEqual(gateGaps(`\`\`\`\n${all}\n\`\`\`\n`), REQUIRED_GATES);
+  assert.deepEqual(gateGaps(all.replace('- **Blacklist gate**', '')), ['Blacklist gate']);
+  assert.deepEqual(gateGaps(`\`\`\`html\n<!-- unclosed\n\`\`\`\n${all}\n`), []);
+  assert.deepEqual(gateGaps(`<!--\n\`\`\`\n-->\n${all}\n`), []);
+  assert.deepEqual(gateGaps(`<!-- note -->\n\`\`\`\n${all}\n\`\`\`\n`), REQUIRED_GATES);
 });
 
 // keyword-match.mjs reads every locale's keyword heading; a mode without the
