@@ -499,6 +499,8 @@ try {
   const fragJobs = await radancy.fetch({ name: 'Optum', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs' }, fragCtx);
   if (fragJobs.length === 2 && fragJobs[0].company === 'Optum' && fragJobs[0].title === 'Patient Service Representative') pass('radancy.fetch() uses the JSON fragment transport and stamps company');
   else fail(`radancy.fetch() fragment jobs = ${JSON.stringify(fragJobs)}`);
+  if (fragJobs[0]?.requisitionId === '1062355' && fragJobs[1]?.requisitionId === '1062360') pass('radancy.fetch() attaches requisitionId on the JSON fragment transport');
+  else fail(`radancy.fetch() fragment requisitionId = ${JSON.stringify(fragJobs.map(j => j.requisitionId))}`);
   if (fragCalls.length && fragCalls.every((u) => u.includes('/search-jobs/results'))) pass('radancy.fetch() never requests the heavy ?p=N page when the fragment works');
   else fail(`radancy.fetch() fragment calls = ${JSON.stringify(fragCalls)}`);
 
@@ -508,6 +510,12 @@ try {
   const noJsonJobs = await radancy.fetch({ name: 'Munich Re', api: 'https://careers.munichre.com/en/search-jobs' }, noJsonCtx);
   if (noJsonJobs.length === 2) pass('radancy.fetch() works when ctx has no fetchJson (HTML transport)');
   else fail(`radancy.fetch() without fetchJson returned ${noJsonJobs.length}`);
+
+  let uhgHtmlCalls = 0;
+  const uhgHtmlCtx = { sleep: async () => {}, fetchText: async () => (uhgHtmlCalls++ === 0 ? LEGACY_UHG : '<html></html>') };
+  const uhgHtmlJobs = await radancy.fetch({ name: 'Optum', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs' }, uhgHtmlCtx);
+  if (uhgHtmlJobs.length === 2 && uhgHtmlJobs[0]?.requisitionId === '1062355' && uhgHtmlJobs[1]?.requisitionId === '1062360') pass('radancy.fetch() attaches requisitionId on the HTML transport when span.job-id is present');
+  else fail(`radancy.fetch() HTML requisitionId = ${JSON.stringify(uhgHtmlJobs.map(j => j.requisitionId))}`);
 
   // Fragment endpoint throwing → fall back to the HTML walk.
   let fbText = 0;
