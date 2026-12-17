@@ -247,6 +247,8 @@ tracked_companies: []
         check(title === 1 && fetched === source + title + location + age + other + seen + added,
           'a historical title skip lands in the title column, so the source row balances', seeded.out);
       }
+      const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
+      check(suffixed.runs === 1, '--company with a legal suffix still selects the query named without it', suffixed);
       for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
         check([...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
       }
