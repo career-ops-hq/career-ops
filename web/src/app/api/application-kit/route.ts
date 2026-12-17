@@ -24,6 +24,7 @@ import {
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
+import { kitCliArgs } from "@/lib/application-kit-cli-args.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -209,7 +210,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const marker = kitMarker(String(kit.id));
   const appsPath = resolveTrackerPath(root);
 
-  const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n";
+  // Same content as NEW_TRACKER_CONTENT in tracker-parse.mjs, URL column
+  // included; tests/lib/application-kit-route.test.mjs fails if they drift.
+  const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n";
   const rows = readTrackerRows(root);
 
   const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
@@ -491,7 +494,7 @@ ${formQuestions || "No questions supplied."}`;
 
   let stdout: string;
   try {
-    const result = await runCli(resolved.binPath, prompt, (text) => resolved.spec.args(text), root, resolved.spec.id);
+    const result = await runCli(resolved.binPath, prompt, (text) => kitCliArgs(resolved.spec, text), root, resolved.spec.id);
     stdout = result.stdout;
   } catch (error: any) {
     return Response.json({ error: error?.message || "Generation failed" }, { status: 500 });

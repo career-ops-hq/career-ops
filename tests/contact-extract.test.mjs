@@ -121,6 +121,10 @@ console.log('1. parseFromHeader / inferContactType / sanitizeCell — direct uni
   const mod = await import(pathToFileURL(CLI).href);
 
   check('parseFromHeader: "Name" <email>', JSON.stringify(mod.parseFromHeader('"Jane Doe" <jane@acme.com>')) === JSON.stringify({ name: 'Jane Doe', email: 'jane@acme.com' }));
+  const quoted = mod.parseFromHeader(String.raw`"Hiring\\Ops\, West" <Team@Example.org>`);
+  check('parseFromHeader: decode quoted pairs inside a quoted name', quoted.name === String.raw`Hiring\Ops, West` && quoted.email === 'team@example.org');
+  const unquoted = mod.parseFromHeader(String.raw`Hiring\Ops <team@example.org>`);
+  check('parseFromHeader: keep a backslash in an unquoted name', unquoted.name === String.raw`Hiring\Ops` && unquoted.email === 'team@example.org');
   check('parseFromHeader: Name <email> no quotes', JSON.stringify(mod.parseFromHeader('Jane Doe <jane@acme.com>')) === JSON.stringify({ name: 'Jane Doe', email: 'jane@acme.com' }));
   check('parseFromHeader: bare email', JSON.stringify(mod.parseFromHeader('jane@acme.com')) === JSON.stringify({ name: '', email: 'jane@acme.com' }));
   check('parseFromHeader: bare name, no email', JSON.stringify(mod.parseFromHeader('Jane from Acme Recruiting')) === JSON.stringify({ name: 'Jane from Acme Recruiting', email: null }));
@@ -219,7 +223,7 @@ console.log('3. CLI: auto-matches company + role via reply-matcher.mjs and saves
   const { dir, trackerFile, contactsFile } = setupWorkspace();
   const emailFile = writeEmail(dir, {
     subject: 'Acme Inc — Backend Engineer: interview invitation',
-    from: 'Jane Doe <jane@acme.com>',
+    from: String.raw`"Alex \"AJ\" Morgan" <Alex@Example.org>`,
     body: 'We would like to invite you to interview for the Backend Engineer role.',
   });
 
@@ -227,7 +231,7 @@ console.log('3. CLI: auto-matches company + role via reply-matcher.mjs and saves
   check('exit 0', res.status === 0, res.stderr);
   check('contacts.tsv created', existsSync(contactsFile));
   const content = existsSync(contactsFile) ? readFileSync(contactsFile, 'utf8') : '';
-  check('row has matched company + inferred recruiter type + tracker#12', content.includes('Jane Doe\tAcme Inc\trecruiter\t\t\tjane@acme.com\t\t12\t'), content);
+  check('row saves the quoted nickname and email with matched company, type and tracker', content.includes('Alex "AJ" Morgan\tAcme Inc\trecruiter\t\t\talex@example.org\t\t12\t'), content);
 }
 
 // ---------------------------------------------------------------------------

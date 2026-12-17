@@ -82,7 +82,9 @@ const SUITES = {
   "pipeline-row-rerender": { url: "PIPELINE_ROW_RERENDER_TEST_URL", root: "PIPELINE_ROW_RERENDER_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-views": { url: "PIPELINE_VIEWS_TEST_URL", root: "PIPELINE_VIEWS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-window": { url: "PIPELINE_WINDOW_TEST_URL", root: "PIPELINE_WINDOW_TEST_ROOT", fixture: "tracker-window" },
+  "proxy-gate": { url: "PROXY_GATE_TEST_URL", fixture: "blank" },
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
+  "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
@@ -120,7 +122,11 @@ const WINDOWS = process.platform === "win32";
 // there is no process group to signal; stop() kills the tree instead.
 function startServer(root, port, log) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
-  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", "CAREER_OPS_WEB_ALLOWED_HOSTS", ...SUITE_VARS]) delete env[name];
+  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", ...SUITE_VARS]) delete env[name];
+  // Empty, not deleted: Next fills a missing key from web/.env.local, and an
+  // allowlist there would let proxy-gate's foreign requests through.
+  env.CAREER_OPS_ALLOWED_ORIGINS = "";
+  env.CAREER_OPS_WEB_ALLOWED_HOSTS = "";
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });

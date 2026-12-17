@@ -3,7 +3,7 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, Together, Groq, DeepSeek, Zhipu GLM,
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, Together, Groq, DeepSeek, Zhipu GLM,
  * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, llama.cpp,
  * vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
@@ -48,6 +48,7 @@ import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -141,6 +142,8 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
     Straitly:    --url https://api.straitly.ai/v1        --model deepseek/deepseek-v4-1-flash-1017
     IteraCompute: --url https://api.iteracompute.com/v1  --model deepseek/deepseek-v4.1-flash-1017
+    airub:       --url https://api.airub.ru/v1         --model gpt-5.4-mini
+    Hopscotch:   --url https://api.hopscotchlabs.ai/v1  --model z-ai/glm-5.3
     Together:    --url https://api.together.xyz/v1     --model meta-llama/Llama-3.3-70B-Instruct-Turbo
     Groq:        --url https://api.groq.com/openai/v1  --model llama-3.3-70b-versatile
     DeepSeek:    --url https://api.deepseek.com/v1     --model deepseek-chat
@@ -225,6 +228,11 @@ if (!jdText) {
   console.error('❌  No Job Description provided. Run with --help for usage.');
   process.exit(1);
 }
+
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
 
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
@@ -485,7 +493,7 @@ try {
       model:    modelName,
       messages: [
         buildSystemMessage(systemPrompt, endpointHost),
-        { role: 'user', content: untrustedInput(jdText) },
+        { role: 'user', content: `${posting.blockG}${untrustedInput(jdText)}` },
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),
@@ -642,6 +650,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by ' + modelName + ' (' + endpointHost + ')');

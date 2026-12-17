@@ -367,6 +367,29 @@ function bodyTooLarge(size, maxBytes) {
  * @param {number|undefined|null} value - The caller's ceiling, if any.
  * @returns {number} The ceiling in bytes.
  */
+// Bytes 0x80–0x9F in windows-1252, as the WHATWG Encoding Standard maps them
+// (iso-8859-1 and latin1 are labels for the same encoding). Node 22.13 and
+// later decode this range as C1 control characters (nodejs/node#59515), so an
+// en dash (0x96) came back as U+0096; the table decodes it the same on every
+// Node.
+const WINDOWS_1252_C1 = '\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F'
+  + '\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178';
+
+/**
+ * A decoder for the bytes of a body served in `charset`. Throws a RangeError
+ * for a label that names no encoding.
+ *
+ * @param {string} charset - An encoding label, e.g. "iso-8859-1".
+ * @returns {(bytes: Buffer) => string}
+ */
+function charsetDecoder(charset) {
+  const decoder = new TextDecoder(charset);
+  if (decoder.encoding !== 'windows-1252') return (bytes) => decoder.decode(bytes);
+  // Buffer's latin1 maps every byte to the same code point; only 0x80–0x9F
+  // differ from windows-1252.
+  return (bytes) => bytes.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WINDOWS_1252_C1[c.charCodeAt(0) - 0x80]);
+}
+
 function resolveMaxBytes(value) {
   if (value === undefined || value === null) return DEFAULT_MAX_BODY_BYTES;
   if (typeof value === 'boolean' || (typeof value === 'string' && value.trim() === '')) {
@@ -409,7 +432,7 @@ function resolveMaxBytes(value) {
  * @returns {Promise<string>} The body, decoded as UTF-8 unless `charset` names another encoding.
  */
 export async function readBodyCapped(res, maxBytes, { truncate = false, charset } = {}) {
-  const decoder = charset ? new TextDecoder(charset) : null;
+  const decode = charset ? charsetDecoder(charset) : null;
   const declared = Number(res.headers.get('content-length'));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
     // Cancel before refusing: an unread body keeps its socket alive, and a
@@ -423,11 +446,11 @@ export async function readBodyCapped(res, maxBytes, { truncate = false, charset 
     throw bodyTooLarge(declared, maxBytes);
   }
   const reader = res.body?.getReader?.();
-  if (!reader && decoder) {
+  if (!reader && decode) {
     // Same as below, but the bytes are needed to decode them.
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > maxBytes && !truncate) throw bodyTooLarge(bytes.length, maxBytes);
-    return decoder.decode(bytes.subarray(0, maxBytes));
+    return decode(bytes.subarray(0, maxBytes));
   }
   if (!reader) {
     // No stream to count (a mocked or exotic response): the whole body is
@@ -466,7 +489,7 @@ export async function readBodyCapped(res, maxBytes, { truncate = false, charset 
     }
   }
   const body = Buffer.concat(chunks);
-  return decoder ? decoder.decode(body) : body.toString('utf8');
+  return decode ? decode(body) : body.toString('utf8');
 }
 
 function boardText(text) {
@@ -495,7 +518,7 @@ async function readBoardText(url, opts, maxBytes, conditional) {
 
 function fetchCachedBody(url, opts, maxBytes, json) {
   // An unknown charset label is a provider bug: say so before any request.
-  if (opts.charset) new TextDecoder(opts.charset);
+  if (opts.charset) charsetDecoder(opts.charset);
   return cachedText(url, opts, async (requestUrl, requestOpts, conditional) => {
     const loaded = await readBoardText(requestUrl, requestOpts, maxBytes, conditional);
     // A body that does not parse is not a board we should serve again.
@@ -822,6 +845,24 @@ export function isRefusedRedirectError(err) {
   return err?.status === undefined
     && err instanceof TypeError
     && err?.cause?.message === REDIRECT_REFUSAL_CAUSE_MESSAGE;
+}
+
+/**
+ * Print a provider's informational line: a note about one board that is not a
+ * failure and asks nothing of the user (Workday resolving multi-location
+ * placeholders, Greenhouse falling back to its plain list). The caller decides
+ * whether it is wanted: a context with an `info` function gets the line, and
+ * scan-ats-full.mjs passes one that prints only under --verbose, because a full
+ * directory sweep produced thousands of these lines (#8848). With no `info`, the
+ * line goes to stderr as before.
+ *
+ * @param {{ info?: (message: string) => void } | null | undefined} ctx
+ * @param {string} message
+ * @returns {void}
+ */
+export function providerInfo(ctx, message) {
+  if (typeof ctx?.info === 'function') ctx.info(message);
+  else console.error(message);
 }
 
 /**

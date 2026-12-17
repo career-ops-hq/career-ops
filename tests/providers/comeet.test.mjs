@@ -39,11 +39,13 @@ try {
     fail(`comeet.detect() careers_url → ${JSON.stringify(cuHit)}`);
   }
 
-  // detect: a branded www.comeet.com/jobs page carries no token → not claimed
-  if (comeet.detect({ name: 'X', careers_url: 'https://www.comeet.com/jobs/spark-hire/30.005' }) === null) {
-    pass('comeet.detect() returns null for a branded careers page (no token)');
+  // detect: the Comeet-hosted careers page is claimed; fetch() reads the token
+  // from it (tests/providers/comeet-careers-page.test.mjs covers that path).
+  const pageHit = comeet.detect({ name: 'X', careers_url: 'https://www.comeet.com/jobs/spark-hire/30.005' });
+  if (pageHit && pageHit.url === 'https://www.comeet.com/jobs/spark-hire/30.005') {
+    pass('comeet.detect() claims a www.comeet.com/jobs/<slug>/<uid> careers page');
   } else {
-    fail('comeet.detect() should not claim a tokenless branded careers page');
+    fail(`comeet.detect() careers page → ${JSON.stringify(pageHit)}`);
   }
 
   if (comeet.detect({ name: 'X', careers_url: 'https://example.com/careers' }) === null) {

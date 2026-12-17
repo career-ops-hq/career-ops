@@ -161,6 +161,7 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { splitStoryBlocks, isValidStory, getField, STORY_FIELDS } from './lib/story-bank.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -411,7 +412,8 @@ function extractClaims(body) {
  * @param {string} cvText
  * @returns {Map<number, Array<{unit: string|null, sentence: number, words: string[]}>>}
  */
-function buildCvNumberContexts(cvText) {
+function buildCvNumberContexts(rawCvText) {
+  const cvText = joinWrappedLines(rawCvText);
   const map = new Map();
   const re = new RegExp(NUMBER_SCAN_RE);
   let m;
@@ -427,6 +429,24 @@ function buildCvNumberContexts(cvText) {
     map.get(value).push(occurrence);
   }
   return map;
+}
+
+/**
+ * cv.md with each soft-wrapped line joined to the line above it. Pandoc and
+ * many editors wrap a long bullet onto indented lines, and sentenceBounds()
+ * ends a sentence at every line break, so the words, unit or second endpoint
+ * on the continuation were read as a different sentence. A line break followed
+ * by an indented line that opens no list item or heading becomes a space; the
+ * text keeps its length, so every index into it still points at the same
+ * character.
+ * @param {string} text
+ * @returns {string}
+ */
+function joinWrappedLines(text) {
+  return String(text ?? '').replace(
+    /\r?\n(?=[ \t]+(?![-*+][ \t]|\d{1,9}[.)][ \t]|#)\S)/g,
+    (m) => ' '.repeat(m.length),
+  );
 }
 
 /**
@@ -614,10 +634,16 @@ function classifyStoryBank(storyBankText, cvText) {
  * classifies the ATS answer it formats, so every warning is about a figure in
  * that answer.
  * @param {Array<{title: string, provenance: string|null, body: string}>} stories
- * @param {string} cvText
+ * @param {string} cvMarkdown - Raw cv.md
  * @returns {ReturnType<typeof classifyStoryBank>}
  */
-function classifyEntries(stories, cvText) {
+function classifyEntries(stories, cvMarkdown) {
+  // Only what a reader of cv.md sees is evidence: a link's text, not its
+  // target. "[a blog post](https://blog.example.com/checkout-latency)" says
+  // nothing about checkout latency, but its URL's words matched a story's
+  // "Cut checkout latency 40%" and moved that figure from derived-unverified
+  // to supportedByResume. Same rule as verify-cv-facts.mjs and upskill.mjs.
+  const cvText = collapseMarkdownLinks(String(cvMarkdown ?? ''));
   const cvNumberContexts = buildCvNumberContexts(cvText);
 
   const buckets = { existing: [], supportedByResume: [], derivedUnverified: [], userCannotConfirm: [] };

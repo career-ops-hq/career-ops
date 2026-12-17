@@ -4,17 +4,26 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { resolveSite as resolveAdpMyjobsSite } from './providers/adp-myjobs.mjs';
+import { boardPermalinkOf as careerPuckPermalinkOf } from './providers/careerpuck.mjs';
+import { parseComeetCareersPage } from './providers/comeet.mjs';
 import { resolveConfig as resolveCsodConfig } from './providers/csod.mjs';
+import { resolveBoard as resolveDarwinboxBoard } from './providers/darwinbox.mjs';
+import deel from './providers/deel.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { resolveHomerunFeedUrl } from './providers/homerun.mjs';
+import kula from './providers/kula.mjs';
 import manatal from './providers/manatal.mjs';
 import { resolveSite as resolveOracleSite } from './providers/oraclecloud.mjs';
+import { resolvePaycomClientKey } from './providers/paycom.mjs';
 import { resolveBoardUrl as resolvePaylocityBoardUrl } from './providers/paylocity.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { resolveBoard as resolveTalentlinkBoard } from './providers/talentlink.mjs';
 import { extractClient as extractTrakstarClient } from './providers/trakstar.mjs';
+import { resolveWidgetUrl as resolveSoftgardenWidgetUrl } from './providers/softgarden.mjs';
+import { resolveConfig as resolveSfClassicConfig } from './providers/successfactors-classic.mjs';
 import { resolveWorkspaceRoot } from './tracker-utils.mjs';
 
 const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
@@ -23,10 +32,11 @@ const WEB_URL_RE = /https?:\/\/[^\s|)>]+/i;
 // over HTTPS, so an http:// posting link is upgraded instead of becoming a seed
 // detect() refuses after it has taken a --limit slot.
 const HTTPS_VENDORS = new Set([
-  'adp-workforcenow', 'applicantpro', 'breezy', 'comeet', 'csod', 'gem', 'homerun', 'inhire', 'inrecruiting', 'jazzhr',
-  'jobvite', 'join', 'keka', 'manatal', 'mokahr','oraclecloud', 'paylocity', 'personio', 'pinpoint', 'polymer',
+  'adp-workforcenow', 'applicantpro', 'breezy', 'careerpuck', 'comeet', 'csod', 'darwinbox', 'deel', 'gem', 'homerun',
+  'inhire', 'inrecruiting', 'jazzhr', 'jobvite', 'join', 'keka', 'kula', 'manatal', 'mokahr','oraclecloud', 'paycom',
+  'paylocity', 'personio', 'pinpoint', 'polymer',
   'prevueaps', 'recruitee', 'rippling', 'schoolspring', 'taleez', 'teamtailor',
-  'trakstar', 'turbohire', 'velorahr', 'workable', 'zoho-recruit',
+  'trakstar', 'turbohire', 'varbi', 'velorahr', 'workable', 'zoho-recruit',
 ]);
 
 // Vendors whose provider reads the board from the tenant subdomain alone, so
@@ -34,7 +44,7 @@ const HTTPS_VENDORS = new Set([
 const TENANT_ORIGIN_VENDORS = new Set([
   'applicantpro', 'bamboohr', 'breezy', 'icims', 'inhire', 'inrecruiting', 'jazzhr', 'keka', 'personio',
   'pinpoint', 'prevueaps', 'recruitee', 'schoolspring', 'taleez', 'teamtailor',
-  'turbohire', 'zoho-recruit',
+  'turbohire', 'varbi', 'zoho-recruit',
 ]);
 
 // Vendors whose provider reads the board slug from the first path segment.
@@ -124,6 +134,35 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     // The board is /<kind>/<orgId>/<siteId>; the posting itself sits in the hash.
     if (parts.length < 3) return null;
     u.pathname = `/${parts.slice(0, 3).join('/')}`;
+  } else if (vendor === 'deel' || vendor === 'kula') {
+    // A posting (jobs.deel.com/<slug>/job-details/<id>/overview,
+    // careers.kula.ai/<slug>/<id>) sits under the tenant board, which the
+    // provider reads from the first path segment alone; a link it refuses
+    // gives no seed. Kula's detect() names the board's feed, so the seed is
+    // the board page that feed belongs to.
+    const detected = (vendor === 'deel' ? deel : kula).detect({ careers_url: u.href });
+    if (!detected) return null;
+    return vendor === 'deel' ? detected.url : detected.url.replace(/\/feed$/, '');
+  } else if (vendor === 'softgarden') {
+    // A posting ({tenant}.softgarden.io/job/<id>/<slug>) belongs to the
+    // tenant's jobs widget, which lists every posting: the provider reads any
+    // softgarden URL as that widget, so the seed is the widget URL itself.
+    return resolveSoftgardenWidgetUrl({ careers_url: u.href });
+  } else if (vendor === 'darwinbox') {
+    // Every posting (…/ms/candidatev2/<companyId>/careers/jobDetails/<id>)
+    // belongs to the company's allJobs board, the URL the provider reads.
+    const board = resolveDarwinboxBoard({ careers_url: u.href });
+    return board ? `${board.origin}/ms/candidatev2/${board.companyId}/careers/allJobs` : null;
+  } else if (vendor === 'paycom') {
+    // A posting (…/portal/<clientKey>/jobs/<id>) names the client key; the
+    // provider reads that tenant's career page, so the seed is that page.
+    const key = resolvePaycomClientKey({ careers_url: u.href });
+    return key ? `https://www.paycomonline.net/v4/ats/web.php/portal/${key}/career-page` : null;
+  } else if (vendor === 'careerpuck') {
+    // A posting (/job-board/<permalink>/job/<id>) belongs to the board at
+    // /job-board/<permalink>; the provider reads only the permalink.
+    const permalink = careerPuckPermalinkOf(u.href);
+    return permalink ? `https://app.careerpuck.com/job-board/${permalink}` : null;
   } else if (vendor === 'paylocity') {
     // Only a board URL names the company GUID; a posting URL carries a job id.
     // The provider rebuilds the board from a valid GUID in its own spelling,
@@ -141,10 +180,22 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     board.searchParams.set('ccId', ccId);
     if (lang) board.searchParams.set('lang', lang);
     return board.href;
+  } else if (vendor === 'adp-myjobs') {
+    // Every posting of a career site (/<site>/cx/job-details?reqId=<id>) is one
+    // board: the provider reads the site from the first path segment of an
+    // HTTPS URL and lists all its requisitions. A route that names no site
+    // (/public/…) gives no seed.
+    u.protocol = 'https:';
+    const site = resolveAdpMyjobsSite({ careers_url: u.href });
+    return site ? `https://myjobs.adp.com/${site}/cx/job-listing` : null;
   } else if (vendor === 'comeet') {
-    // The provider reads only the careers-api URL with its secret token, which
-    // a posting URL never carries.
-    return null;
+    // A posting (www.comeet.com/jobs/<slug>/<uid>/<title>/<posting uid>) sits
+    // under the tenant's careers page, which the provider reads the
+    // careers-api token from. A careers-api URL gives no seed: it is not a
+    // page anyone browses, and a scan-history row never holds one.
+    u.protocol = 'https:';
+    const tenant = parseComeetCareersPage(u.href);
+    return tenant ? `https://www.comeet.com/jobs/${tenant.slug}/${tenant.uid}` : null;
   } else if (vendor === 'workday') {
     // The provider reads three board forms (providers/workday.mjs):
     //   {tenant}.{wdN}.myworkdayjobs.com[/{locale}]/{site}
@@ -165,6 +216,19 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
       u.pathname = `/${segments[0]}`;
     }
   } else if (vendor === 'successfactors') {
+    // A classic career site (career<N>.successfactors.eu/career?company=<id>)
+    // names its board in ?company=, which the cleanup below would drop, so
+    // every company on one SAP host became one origin seed that the RMK
+    // provider answers with a 404. successfactors-classic reads that board;
+    // seedOf gives the seed its vendor. A /career link on a SAP host the
+    // classic provider refuses (no company id) gives no seed.
+    const host = u.hostname.toLowerCase();
+    const sapHost = ['successfactors.eu', 'successfactors.com'].some((d) => host === d || host.endsWith(`.${d}`));
+    if (sapHost && u.pathname.replace(/\/+$/, '').toLowerCase() === '/career') {
+      u.protocol = 'https:';
+      const classic = resolveSfClassicConfig({ careers_url: u.href });
+      return classic ? `${classic.origin}/career?company=${encodeURIComponent(classic.company)}` : null;
+    }
     const endpointAt = parts.findIndex((part) => /^(?:job|search|tile-search-results|services)$/i.test(part));
     u.pathname = endpointAt > 0 ? `/${parts.slice(0, endpointAt).join('/')}` : '/';
   } else if (vendor === 'oraclecloud') {
@@ -218,10 +282,12 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
 
 function seedOf(company, rawUrl, source) {
   const url = webUrlFrom(rawUrl);
-  const vendor = atsVendorOf(url);
+  let vendor = atsVendorOf(url);
   if (!url || !vendor) return null;
   const careersUrl = atsBoardUrlOf(url, vendor);
   if (!careersUrl) return null;
+  // The scan routes a seed to the provider whose id is its vendor.
+  if (vendor === 'successfactors' && resolveSfClassicConfig({ careers_url: careersUrl })) vendor = 'successfactors-classic';
   let host;
   try { host = new URL(careersUrl).hostname; } catch { return null; }
   return {

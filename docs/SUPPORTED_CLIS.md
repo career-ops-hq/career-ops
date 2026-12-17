@@ -18,6 +18,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Hermes Agent | `AGENTS.md` | Interactive: `hermes` (then ask for a career-ops task). Web read-only workers: `hermes chat -q "prompt" --oneshot -Q --no-restore-cwd`. Batch ranking: unsupported. |
 | Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` (no evaluation, research, cover letter or CV PDF workers: see `modes/_headless.md`) |
 | DeepSeek Harness (`dsh`) | `AGENTS.md` | Interactive: `npx @deepseek-ai/dsh web`. Headless: `npx @deepseek-ai/dsh --profile headless "prompt"`. Batch: unsupported. See [`docs/deepseek.md`](deepseek.md) and [DeepSeek Harness (`dsh`)](#deepseek-harness-dsh) |
+| MiniMax Code (`mcode`) | `AGENTS.md` | Interactive: `mcode` (then `/career-ops`). Headless: `mcode exec --permission full "prompt"`. Batch: unsupported. See [MiniMax Code](#minimax-code-mcode) |
 
 ## Antigravity CLI and batch
 
@@ -29,6 +30,26 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 Two more things the next attempt will meet: a denied action still exits 0 (the result JSON lists it under `denied_actions`), so the runner has to treat a missing report or TSV as a failure, and on Windows the system prompt plus the job is too long for one `-p` argument ("Argument list too long"), so the task has to go through a file like the one Grok uses.
 
 If `agy` later gets a permission check that covers the whole command line, [#7527](https://github.com/career-ops-hq/career-ops/issues/7527) is the place to pick this up again.
+
+## Gemini CLI in the web UI
+
+The web UI runs Gemini CLI 0.35.0 or later as `gemini -p "prompt"` under a policy file it writes for each worker and removes when the run ends. The policy is passed with `--policy` and `--admin-policy`, so it replaces your own `~/.gemini/policies` for that run and outranks `tools.allowed`, trusted MCP servers, workspace policies and `adminPolicyPaths` in settings.json. A worker that does not write gets only Gemini's read tools, plus `google_web_search` when it searches and `web_fetch` when it is handed a url. No shell, no write tools, no MCP tools, no subagents. A writing worker also gets `write_file`, `replace` and `run_shell_command`, the same grant Claude Code gets. Every worker also runs with `--allowed-mcp-server-names` naming no real server and `--extensions none`, so your MCP servers and extensions do not start for it, as `--strict-mcp-config` does for Claude Code. This is a restriction on the tools the model is given, like Claude Code's, not an operating-system sandbox: a worker that can fetch urls can also read the files it is allowed to read.
+
+The web refuses to start a Gemini worker when it can see that Gemini would not apply that policy, or would run something outside it:
+
+- Gemini CLI is older than 0.35.0, or its version cannot be read.
+- The machine has system policies (`/Library/Application Support/GeminiCli/policies`, `/etc/gemini-cli/policies` or `C:\ProgramData\gemini-cli\policies`). Gemini ranks those above the per-run policy and ignores `--admin-policy` while they exist.
+- Hooks are configured in any Gemini settings file (yours, the folder's `.gemini/settings.json`, system settings or system defaults) and are not turned off. A hook is a command Gemini runs on events such as a tool call, outside the policy, and Gemini has no flag to turn hooks off for one run. Add `"hooksConfig": { "enabled": false }` to the career-ops folder's `.gemini/settings.json` to run workers anyway; a `false` in system settings is not relied on, because Gemini 0.73 ignores a system file it does not consider secure.
+- A settings file sets `tools.discoveryCommand`. Gemini runs that command at every start, outside the policy.
+- A settings file the web needs to read for these checks exists but cannot be read or parsed, or the home folder Gemini would use cannot be determined (`HOME` is empty).
+- A sandbox other than none or macOS Seatbelt (`sandbox-exec`) is chosen, by `GEMINI_SANDBOX`, a `.env` file Gemini would load, or `tools.sandbox` in settings. Inside a Docker, Podman, gVisor or LXC container the web cannot stop a worker whose policy failed to load (and LXC cannot see the policy at all); Gemini's Windows sandbox has not been checked. Seatbelt is accepted only with one of Gemini's built-in profiles, and not with `GEMINI_SANDBOX_PROXY_COMMAND` set, because Gemini starts that command beside the worker, outside the policy.
+- The temp folder's path contains a comma. Gemini splits policy paths on commas and would not find the file. Set `TMPDIR` (`TEMP` on Windows) to a folder without one.
+
+The web passes the worker the sandbox it decided, the home folder and system settings paths it checked, and empty `GEMINI_SANDBOX_PROXY_COMMAND` and `DEBUG`. Gemini never lets a `.env` file override a variable that is already set, so a `.env` file cannot change what was checked. Other variables in a `.env` file Gemini loads reach it as they would from your shell.
+
+Gemini does not stop when a policy file it finds cannot be read or parsed; it prints `Policy file error` and runs without it. With the checks above, that should not happen: the web writes the file itself, in a folder only your account can enter, and every supported sandbox can read it. As a backstop the web watches for that message and kills the worker when it appears: its process group on macOS and Linux, and on Windows the single process Gemini runs in once its self-relaunch is turned off. Gemini prints the message before its first model request, so the kill has a model round trip to win, but it is a race rather than a guarantee.
+
+Headless Gemini also stops in a folder it does not trust (exit code 55); trust the career-ops folder in an interactive `gemini` session first. Trusting a folder lets its `.gemini` settings load, which is why the hooks check reads them.
 
 ## Kimi Code CLI
 
@@ -89,3 +110,15 @@ npx @deepseek-ai/dsh --profile headless "Summarize my career-ops tracker"
 ```
 
 `batch/batch-runner.sh` does not support `dsh`. See [the DeepSeek Harness guide](deepseek.md) for workspace selection and model setup.
+
+## MiniMax Code (`mcode`)
+
+[MiniMax Code](https://github.com/MiniMax-AI/minimax-code) needs no wrapper file or `.minimax/` folder: it loads `AGENTS.md` from the project root and discovers `.agents/skills/career-ops/SKILL.md`, which it also exposes as the `/career-ops` slash command.
+
+```bash
+cd career-ops
+mcode                                                    # interactive
+mcode exec --permission full "Run the career-ops tracker mode"
+```
+
+Headless `mcode exec` defaults to the `smart` permission policy, which cannot ask for approval, so `node` scripts such as `tracker.mjs` are refused. `--permission full` lets them run. `batch/batch-runner.sh` does not support `mcode`.

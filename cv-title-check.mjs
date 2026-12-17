@@ -57,7 +57,7 @@
  *   node cv-title-check.mjs --self-test
  */
 
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -281,7 +281,7 @@ function foldAccents(s) {
 export function normalizeDates(s) {
   return foldAccents(String(s ?? '').toLowerCase())
     .replace(DURATION_SUFFIX, '')
-    .replace(/[–—]/g, '-')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/aujourd['’]hui/g, 'present')
     .replace(/\p{L}+\.?/gu, word => {
       const bare = word.replace(/\.$/, '');
@@ -865,7 +865,15 @@ if (isMainModule(import.meta.url)) {
       process.exit(1);
     }
 
-    const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
+    let cvText;
+    try {
+      if (!statSync(CV_PATH).isFile()) throw new Error('expected a file');
+      cvText = readFileSync(CV_PATH, 'utf-8');
+    } catch (err) {
+      console.error(`Error: could not read canonical CV at ${CV_PATH}: ${err.message}`);
+      process.exit(1);
+    }
+    const cvEntries = parseCvExperience(cvText);
     let tailoredEntries;
     try {
       tailoredEntries = parseTailoredExperience(payload);

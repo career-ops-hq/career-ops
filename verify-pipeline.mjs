@@ -36,7 +36,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
-  extractReqNumber, extractCellUrl, isUnsetUrlCell,
+  extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
 import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
@@ -49,7 +49,8 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { summaryText } from './lib/machine-summary-section.mjs';
 
 const USAGE = `Usage: node verify-pipeline.mjs [--no-hints]
 
@@ -147,8 +148,10 @@ const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
 for (const line of lines) {
-  if (!line.startsWith('|')) continue;
-  const parts = line.split('|').map(s => s.trim());
+  // Indented and tab-separated rows are live applications to set-status and
+  // merge-tracker, so they must be checked here too (#9269).
+  if (!line.trimStart().startsWith('|')) continue;
+  const parts = splitTrackerCells(line.trimStart()).map(s => s.trim());
   if (parts.length <= MAX_IDX) continue;
   const num = parseInt(parts[COLMAP.num]);
   if (isNaN(num)) continue;
@@ -429,11 +432,8 @@ const normalizeKey = normalizeTextKey;
 // skipped rather than grouped by company alone, which would false-positive
 // on two different roles at the same company.
 function extractRole(reportContent) {
-  const fence = machineSummarySection(reportContent).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (fence) {
-    const m = fence[1].match(/^role:\s*["']?(.+?)["']?\s*$/m);
-    if (m && m[1].trim()) return m[1].trim();
-  }
+  const role = summaryText(loadMachineSummary(reportContent)?.role);
+  if (role) return role;
   const title = reportContent.split('\n').find(l => l.startsWith('# '));
   if (title) {
     const parts = title.split(/[—–]/);
@@ -543,8 +543,12 @@ if (dupReports === 0) ok('No duplicate reports for the same company+role');
 // [902](…)" is the documented form for a re-evaluation that keeps both reports
 // on record — and a single .match() sees only the first, so every later link
 // in the cell false-positives as an orphan.
+//
+// A re-evaluation's earlier report is on record too: merge-tracker keeps it in
+// Notes as `Superseded report [N]`, the marker Check 9 reads (#8988).
 const referencedNums = new Set();
 for (const e of entries) {
+  for (const m of e.notes.matchAll(SUPERSEDED_RE)) referencedNums.add(parseInt(m[1], 10));
   const nums = linkedReportNums(e.report);
   if (nums.length === 0 && parseMarkdownLinks(e.report).length === 0) {
     referencedNums.add(e.num);

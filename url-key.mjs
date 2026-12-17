@@ -41,7 +41,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkedInCanonicalKey, linkedInPathJobId } from './lib/linkedin-url.mjs';
-import { resolveHimalayasPosting } from './himalayas-posting.mjs';
+import { resolveHimalayasPosting } from './lib/himalayas-url.mjs';
 
 // Query params that identify a click/campaign, never the posting itself. Keep
 // this list literal and board-specific; see the RFC note above on why generic
@@ -144,6 +144,13 @@ const AGGREGATOR_SUPPLEMENT = [
   'ziprecruiter.com', // primary board; employers post directly
   'dice.com',        // primary board for tech; employers post directly
   'wellfound.com',   // primary board for startups; employers post directly; providers/wellfound.mjs
+  'arbeitsagentur.de', // multi-employer board; providers/arbeitsagentur.mjs (#8844)
+  // More specific before its parent: app posting IDs and company/job slugs
+  // are different identity schemes, not evidence of different requisitions.
+  'app.welcometothejungle.com', // board with opaque /jobs/{id} URLs
+  'welcometothejungle.com', // both www and app boards; providers/wttj.mjs (#8844)
+  'ycombinator.com', // portfolio-company jobs, not YC's own employer board (#8844)
+  'getro.com',       // hosted multi-employer boards; vanity domains come from portals.yml (#8844)
   // Boards this repository's own scanner reads (#3652). Each host is emitted by
   // the provider named beside it, so a row arriving through scan, pipeline and
   // evaluate carries one of these URLs rather than an employer-controlled one.
@@ -164,6 +171,8 @@ const AGGREGATOR_SUPPLEMENT = [
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
+  'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
+  'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
@@ -186,7 +195,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'simplyhired.ie',       // board (regional SimplyHired)
   'resumegeni.com',       // board
   'findroles.com',        // board
-  'app.welcometothejungle.com', // board
   'aijobs.net',           // board
   'aijobs.app',           // board
   'voiceaispace.com',     // board
@@ -331,6 +339,29 @@ function foldHostname(host) {
 // Extractors are keyed on the DOMAIN, never on the path: `/jobs/view/{id}` is
 // also Workable's employer-board shape, where it means something else.
 const AGGREGATOR_POSTING_ID = {
+  // Match the reference decoding in liveness-api.mjs: one URI decode plus
+  // the detail page's special twice-encoded slash, never a second full decode.
+  'arbeitsagentur.de': (u) => {
+    const match = /^\/jobsuche\/jobdetail\/([^/]+)\/?$/.exec(u.pathname);
+    if (!match) return null;
+    try { return decodeURIComponent(match[1]).replace(/%2f/gi, '/'); }
+    catch { return null; }
+  },
+  // The existing app board exposes opaque IDs. Keep its domain separate
+  // from the website's company-scoped slug IDs; those pairs remain UNKNOWN.
+  'app.welcometothejungle.com': (u) => /^\/jobs\/([a-z0-9_-]+)\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // providers/wttj.mjs emits organization.slug + job.slug. The locale is a
+  // URL alias, while the company scopes the slug just as on Himalayas.
+  'welcometothejungle.com': (u) => {
+    const match = /^\/[a-z]{2}(?:-[a-z]{2})?\/companies\/([a-z0-9_-]+)\/jobs\/([a-z0-9_-]+)\/?$/i.exec(u.pathname);
+    return match ? `${match[1]}/${match[2]}` : null;
+  },
+  // Public YC company postings carry a case-sensitive seven-character job
+  // token (or numeric ID); the company and human-readable title may change.
+  'ycombinator.com': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+|[a-z0-9]{7})(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // Getro's numeric job ID is shared by its hosted collection boards; neither
+  // the company slug nor the job-title suffix is the posting's identity.
+  'getro.com': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
   // The shapes and the /comm/ email link are documented in lib/linkedin-url.mjs.
   // parseAggregator has already matched the folded host, so only the path is read.
   'linkedin.com': linkedInPathJobId,
@@ -342,7 +373,7 @@ const AGGREGATOR_POSTING_ID = {
     return jk && /^[\w-]+$/.test(jk) ? jk : null;
   },
   // himalayas.app/companies/{companySlug}/jobs/{jobSlug}, parsed by the resolver
-  // the liveness check already uses (himalayas-posting.mjs). A job slug is unique
+  // the liveness check already uses (lib/himalayas-url.mjs, re-exported by himalayas-posting.mjs). A job slug is unique
   // within its company: a second posting with the same title gets a numeric suffix
   // (`senior-security-engineer-6458775437`), so the pair is the posting identity.
   // Anything that resolver refuses (another host label, a non-tracking query
@@ -447,8 +478,8 @@ export function aggregatorPostingId(raw) {
 }
 
 // A hash-routed board names its posting in the fragment: `#/job/{id}`,
-// `#/jobs/{id}`, with an optional trailing slash, `#!` prefix and query.
-const FRAGMENT_POSTING_ROUTE = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+// `#/jobs/{id}`, `#detail/job/{id}` (RippleHire), with an optional trailing slash, `#!` prefix and query.
+const FRAGMENT_POSTING_ROUTE = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
 
 /**
  * The posting id a recognized `#/job/{id}` or `#/jobs/{id}` fragment route
@@ -606,6 +637,29 @@ export function normalizeUrl(raw) {
   return u.toString();
 }
 
+// A site's root or its index file: a page that lists postings, not one posting.
+const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
+
+/**
+ * True when normalizeUrl(raw) is a key that may stand for more than one
+ * posting. Two cases: normalizeUrl dropped a fragment that is not a recognized
+ * posting route, which is how a hash-routed board (`/#/position/101`) names
+ * its postings; or the key is an index page with no query. Two different
+ * postings can share such a key, so an equal key alone does not prove one
+ * posting.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {boolean} false when normalizeUrl yields no key.
+ */
+export function isLossyPostingKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return false;
+  const { hash } = new URL(raw.trim());
+  if (hash.length > 1 && !fragmentPostingId(hash)) return true;
+  const keyed = new URL(key);
+  return !keyed.search && INDEX_PATH.test(keyed.pathname);
+}
+
 // Query params naming the language a posting page renders in. An ATS that
 // serves every language version of one posting at one URL tells the versions
 // apart by one of these (Personio `?language=`, Recruitee `?lang=`). scan.mjs
@@ -620,7 +674,7 @@ export const LANGUAGE_PARAMS = ['language', 'lang', 'locale'];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: '', script: '' };
   const frag = new URLSearchParams(match[3]);
   let language = '';
