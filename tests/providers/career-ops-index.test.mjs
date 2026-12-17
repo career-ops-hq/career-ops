@@ -12,11 +12,11 @@ import { PassThrough } from 'node:stream';
 
 import provider, {
   INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_ENTRY_MARK, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
-  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexFailureKind, indexStartDelayMs,
+  INDEX_BUSY_RETRY_MS, INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexFailureKind, indexStartDelayMs,
   parseSearchResponse, placeHintField,
 } from '../../providers/career-ops-index.mjs';
 import {
-  INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
+  INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
@@ -26,7 +26,7 @@ import {
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
-  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, isRemoteWithoutCountry,
+  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, isRemoteWithoutCountry,
 } from '../../lib/career-ops-index.mjs';
 import { normalizeCompanyName } from '../../invite-match.mjs';
 import { buildCompanyCanonicalizer, buildLocationFilter, buildRegionMatcher, isOfferSeen, markOfferSeen } from '../../scan.mjs';
@@ -313,20 +313,73 @@ test('server down: a 5xx with no Retry-After ends the read at once, for the call
   assert.deepEqual(sleeps, []);
   const malformed = stubCtx(() => ({ hello: 'world' }));
   await assert.rejects(provider.fetch(entry(), malformed.ctx), /unexpected response/);
-  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan searched only the companies you track.');
-  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan searched only the companies you track.');
-  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan searched only the companies you track.');
+  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan used your other sources.');
+  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan used your other sources.');
+  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan used your other sources.');
   // "not reachable" only when no reply came back.
-  assert.equal(indexFailureKind(Object.assign(new Error('x'), { status: 429 })), 'answered');
-  assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: The catalog is not available right now.'), { indexRefused: true })), 'answered');
+  assert.equal(indexFailureKind(Object.assign(new Error('x'), { status: 429 })), 'busy');
+  assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: Something else.'), { indexRefused: true })), 'answered');
   assert.equal(indexFailureKind(new Error('career-ops index: server error -32000: busy')), 'answered');
   assert.equal(indexFailureKind(new SyntaxError('Unexpected token')), 'answered');
   assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: paused'), { indexStop: 'paused' })), 'paused');
   assert.equal(indexFailureKind(new TypeError('fetch failed')), 'unreached');
   assert.equal(indexFailureKind(Object.assign(new Error('timed out'), { timedOut: true })), 'unreached');
-  for (const line of [indexUnavailableLine('x'), indexUnavailableLine('x', 'answered'), indexUnavailableLine('x', 'paused')]) {
+  assert.equal(indexPartialLine('HTTP 500', 3), '⚠️  career-ops Map: stopped early (HTTP 500); kept the 3 offer(s) it had read.');
+  for (const line of [indexUnavailableLine('x'), indexUnavailableLine('x', 'busy'), indexUnavailableLine('x', 'answered'), indexUnavailableLine('x', 'paused')]) {
     assert.doesNotMatch(line, /portals|career-ops index/, line);
   }
+});
+
+test('a busy Map says when to try again, in minutes or hours rounded up, and never in seconds', () => {
+  const nothing = (retryAfter) => indexUnavailableLine('rate limited, retry after 600 s', 'busy', { retryAfter });
+  const head = '⚠️  career-ops Map: busy right now; this scan used your other sources. Try again in';
+  for (const [value, wait] of [
+    ['600', 'about 10 minutes'], [600, 'about 10 minutes'], ['601', 'about 11 minutes'], ['45', 'about 1 minute'], ['60', 'about 1 minute'],
+    ['3600', 'about 60 minutes'], ['3601', 'about 2 hours'], ['10800', 'about 3 hours'], ['43200', 'about 12 hours'],
+    [undefined, 'a few minutes'], [null, 'a few minutes'], ['', 'a few minutes'], ['0', 'a few minutes'], ['-5', 'a few minutes'],
+    ['soon', 'a few minutes'], ['Thu, 17 Dec 2026 20:00:00 GMT', 'a few minutes'],
+  ]) assert.equal(nothing(value), `${head} ${wait}.`, String(value));
+
+  const kept = (found, opts) => indexPartialLine('rate limited, retry after 600 s', found, { busy: true, ...opts });
+  assert.equal(kept(3, { continues: true }), '⚠️  career-ops Map: busy right now; kept the 3 offers it had read. The next scan will look for the rest.');
+  assert.equal(kept(1, { continues: true }), '⚠️  career-ops Map: busy right now; kept the 1 offer it had read. The next scan will look for the rest.');
+  assert.equal(kept(3), '⚠️  career-ops Map: busy right now; kept the 3 offers it had read.');
+  assert.equal(kept(0, { retryAfter: '600' }), `${head} about 10 minutes.`, 'nothing read, though the Map answered');
+});
+
+test('with the Map as the only source, the line says so instead of naming others', () => {
+  const only = ' It is your only source, so this scan found nothing new.';
+  const line = (reason, kind, retryAfter) => indexUnavailableLine(reason, kind, { retryAfter, onlySource: true });
+  assert.equal(line('busy right now', 'busy'), `⚠️  career-ops Map: busy right now.${only} Try again in a few minutes.`);
+  assert.equal(line('x', 'busy', '600'), `⚠️  career-ops Map: busy right now.${only} Try again in about 10 minutes.`);
+  assert.equal(line('x', 'busy', '10800'), `⚠️  career-ops Map: busy right now.${only} Try again in about 3 hours.`);
+  assert.equal(line('paused for now', 'paused'), `⚠️  career-ops Map: paused for now.${only}`);
+  assert.equal(line('HTTP 503', 'answered'), `⚠️  career-ops Map: not available right now (HTTP 503).${only}`);
+  assert.equal(line('timed out', 'unreached'), `⚠️  career-ops Map: not reachable (timed out).${only}`);
+  const none = (opts) => indexPartialLine('busy right now', 0, { busy: true, onlySource: true, ...opts });
+  assert.equal(none({}), line('busy right now', 'busy'));
+  // Offers --verify set aside before can still come in on this scan: then it did find something.
+  assert.doesNotMatch(none({ foundNew: true }), /nothing new/);
+  assert.match(indexPartialLine('x', 3, { busy: true, onlySource: true }), /kept the 3 offers it had read\.$/);
+});
+
+test('the next scan continues only when every search kept its place in the stored state', () => {
+  const now = Date.parse('2026-12-02T00:00:00Z');
+  const planned = ['a', 'b', 'c'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  const resumed = [null, null, { cursor: 'c-stored' }];
+  const outcome = [{ done: true, cursor: null }, { done: false, cursor: 'b-2' }, { done: false, cursor: 'c-stored' }];
+  const save = (o) => nextIndexProgress(planned, o, BUILT, null);
+  const continues = (o, stored) => indexReadContinues(planned, resumed, o, BUILT, stored, now);
+  assert.equal(continues(outcome, save(outcome)), true);
+  assert.equal(continues([outcome[0], { done: false, cursor: null }, outcome[2]], save([outcome[0], { done: false, cursor: null }, outcome[2]])), true, 'a search not reached starts at its own bound');
+  assert.equal(continues(outcome, null), false, 'nothing stored');
+  assert.equal(continues(outcome, {}), false);
+  const lost = [outcome[0], outcome[1], { done: false, cursor: null }];
+  assert.equal(continues(lost, save(lost)), false, 'the Map refused the stored cursor and was busy before giving another');
+  const stored = save(outcome);
+  delete stored[indexSearchKey(planned[1])].cursor;
+  assert.equal(continues(outcome, stored), false, 'a cursor that did not survive the file');
+  assert.equal(indexReadContinues(planned, resumed, outcome, BUILT, save(outcome), Date.parse('2026-11-30T00:00:00Z')), false, 'a catalog dated after this clock: the bound is not trusted');
 });
 
 test('a 5xx with a short Retry-After waits that long and retries once; a long one gives up', async () => {
@@ -360,19 +413,65 @@ test('a 5xx after some pages keeps them and says why it stopped', async () => {
 });
 
 test('an isError tool result ends the whole read at once: no retry, no later search, what was read is kept', async () => {
-  // The server's answer when its catalog is busy: HTTP 200, isError, no Retry-After.
-  const refused = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'The catalog is not available right now.', next_step: 'Try again in a minute.' } } };
+  const refused = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'This search is not valid.' } } };
   const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];
   const { ctx, calls, sleeps } = stubCtx(({ n }) => (n === 1 ? answer([card(1)]) : refused));
   const jobs = await provider.fetch(entry(searches), ctx);
   assert.equal(calls.length, 2, 'the second search is refused and nothing follows it');
   assert.equal(jobs.length, 1);
   assert.equal(jobs.indexRead.stop, 'fetch-error');
-  assert.equal(jobs.indexRead.reason, 'The catalog is not available right now.');
+  assert.equal(jobs.indexRead.reason, 'This search is not valid.');
   assert.deepEqual(sleeps, [1100], 'only the pacing gap: no retry wait');
   const first = stubCtx(() => refused);
-  await assert.rejects(provider.fetch(entry(searches), first.ctx), /not available right now/);
+  await assert.rejects(provider.fetch(entry(searches), first.ctx), /not valid/);
   assert.equal(first.calls.length, 1);
+});
+
+// The server's answer when its catalog is busy: HTTP 200, isError, no Retry-After.
+const BUSY = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'The catalog is not available right now.', next_step: 'Try again in a minute.' } } };
+
+test('a busy answer (isError) gets one retry per scan, after a wait, with the same request', async () => {
+  const searches = ['a', 'b'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => (n === 2 ? BUSY : answer([card(n)])));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume: [null, { cursor: 'b-stored', builtAt: BUILT }] }, ctx);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.slice(1).map((c) => c.body.params.arguments.cursor), ['b-stored', 'b-stored'], 'a busy answer does not drop the cursor');
+  assert.deepEqual(sleeps, [1100, INDEX_BUSY_RETRY_MS, 1100]);
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs.indexRead.stop, 'complete');
+});
+
+test('a Map that stays busy ends the read: no search counts as empty, no cursor and no bound moves', async () => {
+  const searches = ['a', 'b', 'c'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  const indexResume = [null, { cursor: 'b-stored', builtAt: BUILT }, { cursor: 'c-stored', builtAt: BUILT }];
+  const { ctx, calls } = stubCtx(({ n }) => (n === 1 ? answer(fullPage(0), { next: 'a-2' }) : BUSY));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume }, ctx);
+  assert.equal(calls.length, 3, 'one retry, not two');
+  assert.equal(jobs.length, INDEX_PAGE_SIZE);
+  assert.equal(jobs.indexRead.stop, 'busy');
+  assert.equal(jobs.indexRead.reason, 'busy right now');
+  assert.deepEqual(jobs.indexRead.searches, ['a-2', 'b-stored', 'c-stored'].map((cursor) => ({ done: false, cursor })));
+  const saved = nextIndexProgress(searches, jobs.indexRead.searches, jobs.indexRead.builtAt, null);
+  assert.ok(Object.values(saved).every((s) => s.since === SINCE));
+  // Nothing read at all: the caller gets the failure, and stores nothing.
+  const down = stubCtx(() => BUSY);
+  await assert.rejects(provider.fetch(entry(searches), down.ctx), (err) => indexFailureKind(err) === 'busy' && describeIndexFailure(err) === 'busy right now');
+  assert.equal(down.calls.length, 2);
+  // A probe sees the answer as it came.
+  const probe = stubCtx(() => BUSY);
+  await assert.rejects(provider.fetch(entry(searches), { ...probe.ctx, maxPages: 1 }), /not available right now/);
+  assert.equal(probe.calls.length, 1);
+});
+
+test('the retry of a busy answer stays inside the request ceiling', async () => {
+  const searches = Array.from({ length: INDEX_MAX_REQUESTS }, (_, i) => ({ query: `word${i}`, first_seen_since: SINCE, limit: 50 }));
+  for (const busyAt of [2, INDEX_MAX_REQUESTS]) {
+    const { ctx, calls } = stubCtx(({ n }) => (n === busyAt ? BUSY : answer([card(n)])));
+    const jobs = await provider.fetch(entry(searches), ctx);
+    assert.equal(calls.length, INDEX_MAX_REQUESTS);
+    assert.deepEqual(jobs.indexRead.searches.at(-1), { done: false, cursor: null }, 'the search left out is not called read');
+    assert.equal(jobs.indexRead.stop, busyAt === 2 ? 'request-cap' : 'busy');
+  }
 });
 
 test('a paused Map ends the read in one request and says so, without the shape error', async () => {
@@ -462,7 +561,8 @@ test('decideIndexUse: the config wins over the stored answer; ask asks only with
 test('the three lines are word for word and use the same name as the question', () => {
   assert.equal(INDEX_ON_LINE, 'career-ops Map on. To turn it off, run `node scan.mjs --index-consent no` or set `index: off` in portals.yml.');
   assert.equal(INDEX_OFF_LINE, 'career-ops Map off. To turn it on later, tell your agent "use the career-ops Map" or run `node scan.mjs --index-consent yes`.');
-  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan searched only the companies you track. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan searched your other sources. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(INDEX_UNASKED_ALONE_LINE, 'career-ops Map: not asked (no terminal), so this scan searched only the companies you track. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
   assert.equal(indexAnswerLine('yes'), INDEX_ON_LINE);
   assert.equal(indexAnswerLine('no'), INDEX_OFF_LINE);
   for (const line of [INDEX_CONSENT_QUESTION, INDEX_ON_LINE, INDEX_OFF_LINE, INDEX_UNASKED_LINE]) {
@@ -736,6 +836,28 @@ test('with as many searches as requests, the ceiling cuts deep pages, never a fi
 // ── a read cut short goes on next scan (Major 2 of #9285) ─────────────
 
 const CURSOR_REFUSED = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'This `cursor` belongs to another search, or the catalog was rebuilt since it was given.', field: 'cursor' } } };
+
+test('a 429 in the middle of a full scan keeps what was read, and the next scan goes on from each cursor', async () => {
+  const searches = Array.from({ length: INDEX_MAX_REQUESTS }, (_, i) => ({ query: `word${i}`, first_seen_since: SINCE, limit: 50 }));
+  const stopAt = INDEX_MAX_REQUESTS / 2;
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => {
+    if (n === stopAt) throw httpError(429, '45');
+    return answer(fullPage(n * 100), { next: `c${n}` });
+  });
+  // The last search came with a cursor from an earlier scan, and this one never reaches it.
+  const indexResume = searches.map((_, i) => (i === searches.length - 1 ? { cursor: 'stored', builtAt: BUILT } : null));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume }, ctx);
+  assert.equal(calls.length, stopAt, 'nothing is sent after the 429');
+  assert.ok(sleeps.every((ms) => ms === 1100), 'a wait of 45 s is not waited');
+  assert.equal(jobs.length, (stopAt - 1) * INDEX_PAGE_SIZE);
+  assert.equal(jobs.indexRead.stop, 'rate-limited');
+  assert.equal(jobs.indexRead.reason, 'rate limited, retry after 45 s');
+  const saved = nextIndexProgress(searches, jobs.indexRead.searches, jobs.indexRead.builtAt, null);
+  const { searches: again, resume } = planIndexResume(searches, saved, Date.parse('2026-12-02T00:00:00Z'));
+  assert.deepEqual(resume.map((r) => r?.cursor ?? null),
+    searches.map((_, i) => (i < stopAt - 1 ? `c${i + 1}` : i === searches.length - 1 ? 'stored' : null)));
+  assert.ok(again.every((s) => s.first_seen_since === SINCE), 'no bound moved: nothing unread is skipped');
+});
 
 test('fetch starts a search from its stored cursor, and says where each search stands', async () => {
   const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];

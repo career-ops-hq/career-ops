@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import {
-  INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_LINE,
+  INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
 } from '../lib/career-ops-index.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -56,12 +56,14 @@ const INDEX = {
 const PRELOAD = [
   "import { appendFileSync } from 'node:fs';",
   'const log = process.env.FAKE_LOG;',
+  'let indexCalls = 0;',
   'globalThis.fetch = async (input, init = {}) => {',
   '  const url = String(input?.url ?? input);',
   "  appendFileSync(log, `${(init.method || 'GET').toUpperCase()} ${url} ${init.body ?? ''}\\n`);",
   "  const json = (body, status = 200) => new Response(body, { status, headers: { 'content-type': 'application/json' } });",
   "  if (url.startsWith('https://mcp.career-ops.org/')) {",
   "    if (process.env.FAKE_INDEX_DOWN) return new Response('down', { status: 503 });",
+  "    if (process.env.FAKE_INDEX_429_AFTER && ++indexCalls > Number(process.env.FAKE_INDEX_429_AFTER)) return new Response('slow down', { status: 429, headers: { 'retry-after': '45' } });",
   '    return json(process.env.FAKE_INDEX);',
   '  }',
   "  if (url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/jobs')) return json(process.env.FAKE_GH);",
@@ -75,7 +77,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -91,9 +93,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     'title_filter:',
     '  positive:',
     '    - "Engineer"',
-    'tracked_companies:',
-    '  - name: Acme',
-    '    careers_url: https://boards.greenhouse.io/acme',
+    ...(alone ? [] : ['tracked_companies:', '  - name: Acme', '    careers_url: https://boards.greenhouse.io/acme']),
     ...boards,
     ...portalsExtra,
     '',
@@ -266,6 +266,75 @@ test('index: a search a scan cut short goes on from its cursor, and moves once r
   assert.deepEqual(run.savedState, { last_catalog_built_at: BUILT, searches: { [key]: { since: BUILT } } });
 });
 
+test('index: a 429 in the middle of a read is one line, not an error: the offers stay and the cursor is saved', () => {
+  const results = Array.from({ length: 50 }, (_, i) => card(`jc_${String(100 + i).padStart(24, '0')}`, 'Platform Engineer', `Company ${i}`, `https://jobs.example.com/c${i}/1`));
+  const page = { ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results, next_cursor: 'go-on-here' } } };
+  const { result, receipt, indexRequests, savedState } = runScan({
+    index: 'on', args: ['--json'], extraEnv: { FAKE_INDEX: JSON.stringify(page), FAKE_INDEX_429_AFTER: '1' },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(indexRequests.length, 2, 'the 429 ends the read: no retry, no later page');
+  assert.match(result.stderr, /^⚠️ {2}career-ops Map: busy right now; kept the 50 offers it had read\. The next scan will look for the rest\.$/m);
+  assert.doesNotMatch(result.stderr, /rate limited|searches had more than/);
+  assert.equal(receipt.index.reason, 'rate limited, retry after 45 s', 'the detail stays in the receipt');
+  assert.equal(receipt.index.state, 'partial');
+  assert.deepEqual([receipt.errors, receipt.failed_boards], [[], []]);
+  assert.equal(receipt.added, 51, 'the 50 read and the portal one');
+  const [search] = Object.values(savedState.searches);
+  assert.equal(search.cursor, 'go-on-here');
+  assert.equal(search.cursor_built_at, BUILT);
+  assert.equal(savedState.last_catalog_built_at, undefined, 'a partial read moves no bound');
+
+  // Where the place is not saved, the line does not say the next scan goes on.
+  const extraEnv = { FAKE_INDEX: JSON.stringify(page), FAKE_INDEX_429_AFTER: '1' };
+  for (const opts of [{ args: ['--dry-run', '--json'] }, { args: ['--json'], dirs: ['data/.career-ops-map-recheck.jsonl'] }]) {
+    const run = runScan({ index: 'on', extraEnv, ...opts });
+    assert.equal(run.result.status, 0, describeSpawn(run.result));
+    assert.equal(run.savedState, null);
+    assert.match(run.result.stderr, /^⚠️ {2}career-ops Map: busy right now; kept the 50 offers it had read\.$/m);
+    assert.doesNotMatch(run.result.stderr, /next scan (will|goes on)/);
+  }
+  const one = runScan({ index: 'on', extraEnv, args: ['--company', 'Acme'] });
+  assert.deepEqual(one.indexRequests, [], '--company never reads the Map');
+  assert.doesNotMatch(one.result.stdout, /busy right now/);
+
+  // A 429 on the first request: the wait in minutes.
+  const none = runScan({ index: 'on', extraEnv: { FAKE_INDEX_429_AFTER: '0' } });
+  assert.match(none.result.stderr, /^⚠️ {2}career-ops Map: busy right now; this scan used your other sources\. Try again in about 1 minute\.$/m);
+});
+
+test('index: with no other source, each line about the Map says so', () => {
+  const only = 'It is your only source, so this scan found nothing new\\.';
+  const paused = { jsonrpc: '2.0', id: 1, result: { content: [], structuredContent: { paused: true } } };
+  for (const [opts, start, end] of [
+    [{ extraEnv: { FAKE_INDEX_429_AFTER: '0' } }, 'busy right now', ' Try again in about 1 minute\\.'],
+    [{ extraEnv: { FAKE_INDEX: JSON.stringify(paused) } }, 'paused for now', ''],
+    [{ down: true }, 'not available right now \\(HTTP 503\\)', ''],
+  ]) {
+    const alone = runScan({ index: 'on', alone: true, ...opts });
+    assert.equal(alone.result.status, 0, describeSpawn(alone.result));
+    assert.match(alone.result.stderr, new RegExp(`^⚠️ {2}career-ops Map: ${start}\\. ${only}${end}$`, 'm'));
+    const others = runScan({ index: 'on', ...opts });
+    assert.match(others.result.stderr, new RegExp(`^⚠️ {2}career-ops Map: ${start}; this scan used your other sources\\.${end}$`, 'm'));
+  }
+  // Not asked: nothing to call "other sources" either.
+  assert.ok(runScan({ alone: true }).result.stderr.split('\n').includes(INDEX_UNASKED_ALONE_LINE));
+});
+
+test('index: a busy Map (HTTP 200, isError) is one line, and the stored cursor and dates stay', () => {
+  const since = '2026-11-28T01:45:00Z';
+  const state = { consent: 'yes', last_catalog_built_at: since, searches: { '[["query","Engineer*"]]': { since, cursor: 'stored-cursor', cursor_built_at: BUILT } } };
+  const busy = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [], structuredContent: { error: 'The catalog is not available right now.', next_step: 'Try again in a minute.' } } };
+  const { result, receipt, indexRequests, savedState } = runScan({ index: 'on', state, args: ['--json'], extraEnv: { FAKE_INDEX: JSON.stringify(busy) } });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(indexRequests.length, 2, 'one retry');
+  assert.ok(indexRequests.every((r) => r.includes('"cursor":"stored-cursor"')), 'the retry is the same request');
+  assert.match(result.stderr, /^⚠️ {2}career-ops Map: busy right now; this scan used your other sources\. Try again in a few minutes\.$/m);
+  assert.deepEqual(receipt.errors, []);
+  assert.equal(receipt.index.state, 'unavailable');
+  assert.deepEqual(savedState, state);
+});
+
 test('index: a Map offer --verify set aside is offered again with the next Map read, then leaves the list', () => {
   const url = 'https://jobs.example.org/recheck-engineer';
   const row = JSON.stringify({ company: 'RecheckCo', title: 'Platform Engineer', url, location: 'Remote', held_on: '2026-12-01' });
@@ -379,7 +448,7 @@ test('index: on with the server down: the scan runs on the portals, one line, ex
   assert.equal(result.status, 0, describeSpawn(result));
   assert.equal(indexRequests.length, 1, 'a 5xx with no Retry-After is not retried');
   const lines = result.stdout.split('\n').filter((l) => l.includes('career-ops Map: not'));
-  assert.deepEqual(lines, ['⚠️  career-ops Map: not available right now (HTTP 503); this scan searched only the companies you track.'], 'the server answered: not "not reachable"');
+  assert.deepEqual(lines, ['⚠️  career-ops Map: not available right now (HTTP 503); this scan used your other sources.'], 'the server answered: not "not reachable"');
   assert.match(result.stdout, /New offers added:\s+1/);
   assert.doesNotMatch(result.stdout, /Errors \(/);
   assert.equal(receipt, null);

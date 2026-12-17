@@ -62,6 +62,10 @@ export const SCHEDULED_SCAN_TRIGGER = 'schedule';
 /** Set by the scheduled-scan worker: the scan's time limit, in milliseconds. */
 export const SCHEDULED_SCAN_TIMEOUT_ENV = 'CAREER_OPS_SCAN_TIMEOUT_MS';
 const TRANSIENT_RETRY_GAP_MS = 1_000;
+/** The wait before the one retry a scan gives a "not available right now" answer. */
+export const INDEX_BUSY_RETRY_MS = 5_000;
+/** The server's passing failure, said as HTTP 200 with isError. */
+const BUSY_ANSWER = /not available right now|\bbusy\b/i;
 
 /**
  * The wait before a scan's first request to the index: a uniform draw up to
@@ -181,6 +185,12 @@ export function parseSearchResponse(json) {
     // request that resumed a stored cursor starts that search again from its
     // bound (the Map rebuilds daily and then refuses older cursors).
     /** @type {any} */ (err).indexRefused = true;
+    if (BUSY_ANSWER.test(msg)) {
+      // The server's trouble, not the request's: says nothing about the
+      // search or its cursor, so both stay as they were.
+      /** @type {any} */ (err).indexReason = 'busy right now';
+      /** @type {any} */ (err).indexStop = 'busy';
+    }
     throw err;
   }
   if (structured?.paused === true) {
@@ -310,13 +320,14 @@ export function describeIndexFailure(err) {
 
 /**
  * Whether the Map answered the failed request: 'paused' (its off switch),
- * 'answered' (it replied, with a refusal or an error status), or 'unreached'
+ * 'busy' (it asked for less: a 429, or "not available right now"), 'answered' (it replied, with a refusal or an error status), or 'unreached'
  * (no reply: network, timeout). Pure.
  * @param {any} err
- * @returns {'paused' | 'answered' | 'unreached'}
+ * @returns {'paused' | 'busy' | 'answered' | 'unreached'}
  */
 export function indexFailureKind(err) {
   if (err?.indexStop === 'paused') return 'paused';
+  if (err?.indexStop === 'busy' || err?.status === 429) return 'busy';
   if (typeof err?.status === 'number' || err?.indexRefused === true || err instanceof SyntaxError) return 'answered';
   if (/^career-ops index: (server error|unexpected response)/.test(String(err?.message))) return 'answered';
   return 'unreached';
@@ -406,9 +417,12 @@ export default {
     let rpcId = 0;
     /** @type {string | null} */
     let builtAt = null;
-    /** @type {'complete' | 'page-cap' | 'request-cap' | 'rate-limited' | 'fetch-error'} */
+    /** @type {'complete' | 'page-cap' | 'request-cap' | 'rate-limited' | 'busy' | 'paused' | 'fetch-error'} */
     let stop = 'complete';
     let reason = null;
+    let busyRetried = false;
+    /** @type {unknown} */
+    let retryAfter;
 
     // Breadth first: the first page of every search, then the second page of
     // those with more, and so on. The request ceiling then cuts the deep
@@ -439,11 +453,20 @@ export default {
             parsed = parseSearchResponse(await callIndex(ctx, request));
             break;
           } catch (err) {
+            // Busy for a moment: one retry per scan, the same request after a
+            // wait, inside the request ceiling. Never read as an empty search
+            // nor as a refused cursor.
+            const busy = /** @type {any} */ (err)?.indexStop === 'busy';
+            if (busy && !busyRetried && !(ctxMaxPages > 0) && requests < INDEX_MAX_REQUESTS) {
+              busyRetried = true;
+              await sleep(INDEX_BUSY_RETRY_MS, ctx);
+              continue;
+            }
             // A stored cursor the Map no longer takes (any refusal of a resumed
             // request, so an unknown wording cannot pin the search to it):
             // once, the same search from its bound; what it already gave dedups
             // as seen.
-            if (walk.resumed && /** @type {any} */ (err)?.indexRefused) {
+            if (walk.resumed && !busy && /** @type {any} */ (err)?.indexRefused) {
               walk.resumed = false;
               walk.cursor = null;
               progress[walk.i].cursor = null;
@@ -457,6 +480,7 @@ export default {
             }
             stop = /** @type {any} */ (err)?.indexStop || 'fetch-error';
             reason = describeIndexFailure(err);
+            retryAfter = /** @type {any} */ (err)?.retryAfter;
             break outer;
           }
         }
@@ -479,7 +503,7 @@ export default {
       open = next;
     }
     // Read by scan.mjs; not part of the job list.
-    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests, sent: sent.size, searches: progress }, enumerable: false });
+    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, ...(retryAfter != null ? { retryAfter } : {}), requests, sent: sent.size, searches: progress }, enumerable: false });
     return jobs;
   },
 };

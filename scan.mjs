@@ -97,13 +97,13 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
-  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote,
+  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexFailureKind, indexStartDelayMs } from './providers/career-ops-index.mjs';
@@ -5797,7 +5797,7 @@ async function main() {
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
-    console.error(INDEX_UNASKED_LINE);
+    console.error(targets.length > 0 ? INDEX_UNASKED_LINE : INDEX_UNASKED_ALONE_LINE);
   }
   if (filterCompanyRaw == null && indexDecision.use && providers.has(INDEX_PROVIDER_ID)) {
     indexTarget = {
@@ -6170,7 +6170,7 @@ async function main() {
       // no portal-health row, no retry pass.
       if (company._index) {
         st.error = true;
-        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
+        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), retryAfter: /** @type {any} */ (err)?.retryAfter, sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
         return;
       }
       failedTargets++;
@@ -6547,7 +6547,8 @@ async function main() {
       };
       if (company._index) {
         const read = jobs.indexRead || {};
-        const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error' || read.stop === 'paused';
+        const busy = read.stop === 'rate-limited' || read.stop === 'busy';
+        const partial = busy || read.stop === 'fetch-error' || read.stop === 'paused';
         // Offers that say where they are go first, so they reach the pipeline
         // first and the per-company limit holds back the ones with no place.
         // A stable sort: the order inside each group stays the Map's.
@@ -6556,7 +6557,7 @@ async function main() {
           for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
         try {
           indexRecheck = loadIndexRecheck(DATA_ROOT);
           const again = indexRecheckJobs(indexRecheck, jobs);
@@ -6834,6 +6835,7 @@ async function main() {
   // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings are written: a failed write keeps the old
   // bounds, so the next scan asks for them again (dedup drops repeats).
+  let indexContinues = false;
   if (!dryRun && indexOutcome?.builtAt && indexRecheckFailed) {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${INDEX_RECHECK_FILE} failed, so the next scan asks for this read again.`);
   } else if (!dryRun && indexOutcome?.builtAt) {
@@ -6842,6 +6844,8 @@ async function main() {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
       });
+      indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
+        indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
@@ -7005,16 +7009,20 @@ async function main() {
       : `Experience filter:     label only, nothing removed (band: JD minimum ≤ ${band})`);
   }
   console.log(`Duplicates:            ${totalDupes} skipped`);
+  const indexOnlySource = targets.every((t) => t._index);
   if (indexOutcome?.state === 'unavailable') {
-    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind));
+    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind, { retryAfter: indexOutcome.retryAfter, onlySource: indexOnlySource }));
   } else if (indexOutcome?.state === 'partial') {
-    console.log(`⚠️  career-ops Map: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
+    console.log(indexPartialLine(indexOutcome.reason, indexOutcome.found, {
+      busy: indexOutcome.busy, retryAfter: indexOutcome.retryAfter, continues: indexContinues, onlySource: indexOnlySource, foundNew: verifiedOffers.length > 0,
+    }));
   } else if (indexOutcome) {
     console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
-  // Searches with more than one scan reads: none of it is skipped.
+  // Searches with more than one scan reads: none of it is skipped. A busy Map
+  // has its own line above, which says whether the next scan goes on.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
-  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable') {
+  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
     console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
