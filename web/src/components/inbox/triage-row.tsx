@@ -1,5 +1,6 @@
 "use client";
 
+import { ageChipText } from "@/lib/inbox-age-chip.mjs";
 import Link from "next/link";
 import { AlertTriangle, Bookmark, BookmarkCheck, Loader2, X, CirclePause } from "lucide-react";
 import type { AwaitingAge, InboxJob } from "@/lib/career-ops";
@@ -135,7 +136,7 @@ export function TriageRow({
             </span>
           )}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
-          {ago && <span>{job.postedFromScan ? t("Found {when}", { when: ago }) : ago}</span>}
+          {ago && <span>{ageChipText(t, ago, job.postedFromScan)}</span>}
           {labels && (
             <span data-testid="row-age" className="flex flex-wrap gap-x-2 tabular-nums">
               <span>{labels.found}</span>

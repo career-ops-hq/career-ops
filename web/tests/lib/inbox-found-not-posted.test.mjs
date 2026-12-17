@@ -14,8 +14,8 @@ test("an inbox job that borrows its scan date as postedAt is flagged", () => {
   assert.match(careerOps, /j\.postedAt \? j : \{ \.\.\.j, postedAt: scanDates\.get\(j\.url\), postedFromScan: scanDates\.has\(j\.url\) \}/);
 });
 
-test("the age chip says Found for a scan date", () => {
-  assert.match(row, /job\.postedFromScan \? t\("Found \{when\}", \{ when: ago \}\) : ago/);
+test("the age chip is built by ageChipText from the scan flag", () => {
+  assert.match(row, /ageChipText\(t, ago, job\.postedFromScan\)/);
 });
 
 test("the age chip never prints a scan date bare", () => {
