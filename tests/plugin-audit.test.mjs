@@ -930,21 +930,43 @@ function auditCli(files, limitMs = 6000) {
   }
 }
 
+// A fixed wall-clock budget fails on a loaded runner (CI once took 4881ms for a
+// 120ms local run). Linear work stays within a small multiple of the same input
+// at a quarter of the size on the same machine; quadratic work grows 16x.
+const LINEAR_RATIO = 10;
+const ABSOLUTE_OK_MS = 4000;
+const BASELINE_FLOOR_MS = 150;
+function withinLinearBudget(smallMs, bigMs) {
+  return bigMs < ABSOLUTE_OK_MS || bigMs < LINEAR_RATIO * Math.max(smallMs, BASELINE_FLOOR_MS);
+}
+
+test('the linear-time budget tolerates a uniformly slow runner and rejects quadratic growth', () => {
+  assert.equal(withinLinearBudget(80, 300), true);
+  assert.equal(withinLinearBudget(1300, 4881), true);
+  assert.equal(withinLinearBudget(3000, 9000), true);
+  assert.equal(withinLinearBudget(300, 30000), false);
+  assert.equal(withinLinearBudget(100, 5000), false);
+});
+
+function assertLinear(label, make, units) {
+  const small = auditCli({ [label]: make(Math.ceil(units / 4)) });
+  const r = auditCli({ [label]: make(units) });
+  assert.ok(withinLinearBudget(small.ms, r.ms), `${label}: ${r.ms}ms for ${units} units, ${small.ms}ms for a quarter`);
+  return r;
+}
+
 test('a long line of slashes that open a regex class is scanned in linear time', () => {
-  const r = auditCli({ 'slashes.mjs': `import '${NET}';\nconst z = 1${' /['.repeat(120000)}\n` });
-  assert.ok(r.ms < 4000, `took ${r.ms}ms`);
+  const r = assertLinear('slashes.mjs', (n) => `import '${NET}';\nconst z = 1${' /['.repeat(n)}\n`, 120000);
   assert.match(r.all, /forbidden import "node:net"/);
 });
 
 test('many unclosed \\u{ escapes are scanned in linear time', () => {
-  const r = auditCli({ 'braces.mjs': `import '${NET}';\nconst z = '${'\\u{'.repeat(1000000)}';\n` });
-  assert.ok(r.ms < 4000, `took ${r.ms}ms`);
+  const r = assertLinear('braces.mjs', (n) => `import '${NET}';\nconst z = '${'\\u{'.repeat(n)}';\n`, 1000000);
   assert.match(r.all, /forbidden import "node:net"/);
 });
 
 test('many ambiguous slashes stop at a cap and fail closed', () => {
-  const r = auditCli({ 'forks.mjs': `import '${NET}';\n${'x = {} / 1 / 2;\n'.repeat(5000)}` });
-  assert.ok(r.ms < 4000, `took ${r.ms}ms`);
+  const r = assertLinear('forks.mjs', (n) => `import '${NET}';\n${'x = {} / 1 / 2;\n'.repeat(n)}`, 5000);
   assert.equal(r.status, 1);
   assert.match(r.all, /forks\.mjs: .*could not be fully read/);
 });
