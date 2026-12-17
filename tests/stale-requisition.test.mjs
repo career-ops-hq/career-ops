@@ -161,3 +161,17 @@ test('posting-age.mjs resolves a relative JD path under the data root', () => {
     assert.equal(r.stdout.trim(), '14\t2026-12-01');
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(cwd, { recursive: true, force: true }); }
 });
+
+test('the stale skip moves the failed attempt aside before it writes its skipped row', () => {
+  const gateAt = SRC.indexOf('stale_requisition_reason "$url" "$jd_file"');
+  const block = SRC.slice(gateAt, SRC.indexOf('Build the prompt with placeholders replaced'));
+  const q = block.indexOf('quarantine_attempt_artifacts stale-requisition');
+  const row = block.indexOf('update_state_retrying "$id" "$url" "skipped"');
+  assert.ok(q >= 0 && q < row, 'quarantine runs before the skipped row');
+});
+
+test('the full worker prompt says an old posting can still reach the worker', () => {
+  const text = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
+  assert.doesNotMatch(text, /never reaches you/);
+  assert.match(text, /can still reach you/);
+});

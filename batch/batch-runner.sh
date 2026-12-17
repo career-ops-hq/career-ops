@@ -1862,6 +1862,7 @@ process_offer() {
     if (( stale_rc == 3 )); then
       local stale_now
       stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
       update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || true
       log_discard "$id" "$url" "$stale_out"
       release_report_num "$report_num"
