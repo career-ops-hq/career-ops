@@ -8,17 +8,18 @@ import {
 } from "./scheduled-jobs-store.mjs";
 import { cadenceReachesWeekdays, cleanEvery as cleanCadence, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
-import { cleanFullScan, cleanPipeline } from "./scheduled-pipeline.mjs";
+import { cleanFullScan, cleanPipeline, cleanScope } from "./scheduled-pipeline.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
 export type JobStatus = "active" | "paused" | "deleted";
 export type ScanEngine = "full" | "portals";
 export type ScheduleUnit = "minutes" | "hours" | "days";
+/** Saved-company scans only: "broad" also runs portals.yml search_queries (web/src/lib/scheduled-pipeline.mjs). */
+export type ScanScope = "broad" | "company-only";
 
 /** Steps a job runs after a successful scan (web/src/lib/scheduled-pipeline.mjs). */
 export type ScheduledPipeline = {
   verify: boolean;
-  searchQueries: boolean;
   detectReposts: boolean;
   liveness: boolean;
   archivePostings: boolean;
@@ -39,6 +40,8 @@ export type ScheduledJob = {
   name: string;
   status: JobStatus;
   engine: ScanEngine;
+  /** Set on saved-company jobs; absent on full-board jobs, which are always broad. */
+  scope?: ScanScope;
   filters: ExploreFilters;
   timezone: string;
   startAt: string;
@@ -68,11 +71,12 @@ export type JobRun = {
   message?: string;
   rolesFound?: number;
   engine?: ScanEngine;
+  scope?: ScanScope;
 };
 
 type QueueItem = { id: string; jobId: string; queuedAt: string };
 type Store = { jobs: ScheduledJob[]; runs: JobRun[]; queue: QueueItem[] };
-type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "weekdays" | "scanTimeoutMinutes" | "pipeline" | "fullScan">;
+type JobFields = Pick<ScheduledJob, "name" | "engine" | "scope" | "filters" | "timezone" | "startAt" | "every" | "unit" | "weekdays" | "scanTimeoutMinutes" | "pipeline" | "fullScan">;
 
 export class ScheduledJobValidationError extends Error {
   constructor(message: string) {
@@ -153,6 +157,15 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
   } catch (error) {
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid pipeline steps.");
   }
+  // A new saved-company job is broad unless it asks for company-only.
+  let scope: ScanScope | undefined;
+  if (engine === "portals") {
+    try {
+      scope = (cleanScope(input.scope, base?.scope) as ScanScope | undefined) ?? "broad";
+    } catch (error) {
+      throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid search scope.");
+    }
+  }
   let fullScan: ScheduledFullScan | undefined;
   try {
     fullScan = cleanFullScan(input.fullScan, base?.fullScan) as ScheduledFullScan | undefined;
@@ -164,7 +177,7 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     throw new ScheduledJobValidationError("No run of this schedule falls on a selected day. Change the days or the repeat interval.");
   }
 
-  return { name, engine, unit, every, timezone, startAt, filters, ...(weekdays ? { weekdays } : {}),
+  return { name, engine, ...(scope ? { scope } : {}), unit, every, timezone, startAt, filters, ...(weekdays ? { weekdays } : {}),
     ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(pipeline ? { pipeline } : {}),
     ...(fullScan ? { fullScan } : {}) };
 }
@@ -214,6 +227,7 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     if (!fields.scanTimeoutMinutes) delete current.scanTimeoutMinutes;
     if (!fields.weekdays) delete current.weekdays;
     if (!fields.pipeline) delete current.pipeline;
+    if (!fields.scope) delete current.scope;
     if (!fields.fullScan) delete current.fullScan;
     if (startChanged) current.nextRunAt = fields.startAt;
     else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone, fields.weekdays) || current.nextRunAt;

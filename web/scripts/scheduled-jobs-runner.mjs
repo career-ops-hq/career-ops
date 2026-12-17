@@ -26,7 +26,10 @@ import {
   pipelineScanArgs,
   postScanSteps,
   releaseScanLock,
+  scanScope,
 } from "../src/lib/scheduled-pipeline.mjs";
+import { searchQueryTargets, unsupportedSearchCli } from "../../lib/websearch-queries.mjs";
+import { readRememberedCli } from "../../lib/agent-cli.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const MAX_RUNS = 100;
@@ -93,7 +96,7 @@ function claimQueueItem(store, item, job, nowMs) {
     run.at = new Date(nowMs).toISOString();
     run.attempt = (run.attempt || 0) + 1;
   } else {
-    store.runs.unshift({ id: item.runId, jobId: job.id, at: new Date(nowMs).toISOString(), state: "running", attempt: 1, engine: job.engine || "full" });
+    store.runs.unshift({ id: item.runId, jobId: job.id, at: new Date(nowMs).toISOString(), state: "running", attempt: 1, engine: job.engine || "full", scope: scanScope(job) });
   }
   return { job: structuredClone(job), queueId: item.id, runId: item.runId, claimToken };
 }
@@ -128,13 +131,53 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
   return Math.min(maximum, Math.max(minimum, Math.round(number)));
 }
 
-export function buildScanCommand(job, root) {
+/**
+ * Saved jobs from before `scope` existed become broad, and the old
+ * pipeline.searchQueries switch goes: scope alone decides whether the
+ * search queries run. Returns the number of jobs changed.
+ */
+export function migrateScanScope(store) {
+  let changed = 0;
+  for (const job of store.jobs) {
+    if (job.engine !== "portals" || job.scope !== undefined) continue;
+    job.scope = "broad";
+    if (job.pipeline && "searchQueries" in job.pipeline) delete job.pipeline.searchQueries;
+    changed += 1;
+  }
+  return changed;
+}
+
+/**
+ * --search-queries for a broad saved-company scan, when portals.yml has a
+ * query to run and the remembered CLI can run it. Otherwise the scan checks
+ * the saved companies alone, and `note` says why in the run message.
+ */
+function scopeScanArgs(job, root, env) {
+  if (scanScope(job) !== "broad") return { args: [] };
+  let config = null;
+  try {
+    config = root ? loadYaml(fs.readFileSync(path.join(root, "portals.yml"), "utf8")) : null;
+  } catch {
+    config = null;
+  }
+  if (!searchQueryTargets(config).length) {
+    return { args: [], note: "Broad search: portals.yml has no search_queries, so only saved companies were checked." };
+  }
+  if (unsupportedSearchCli(readRememberedCli(root, env))) {
+    return { args: [], note: "Broad search: search queries need the claude CLI, so only saved companies were checked." };
+  }
+  return { args: ["--search-queries"] };
+}
+
+export function buildScanCommand(job, root, env = process.env) {
   const filters = job.filters || {};
   const sinceDays = numericFilter(filters.sinceDays, 7, 1);
   if (job.engine === "portals") {
+    const scope = scopeScanArgs(job, root, env);
     return {
       script: "scan.mjs",
-      args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job)],
+      args: ["--since", String(sinceDays), "--quiet", ...pipelineScanArgs(job), ...scope.args],
+      ...(scope.note ? { note: scope.note } : {}),
     };
   }
 
@@ -351,7 +394,7 @@ function runScan(root, job, options) {
     let tempPortals = null;
     try {
       tempPortals = writeJobPortals(root, job);
-      const command = buildScanCommand(job, root);
+      const command = buildScanCommand(job, root, options.env || process.env);
       const args = [...command.args];
       if (command.script === "scan-ats-full.mjs" && hasResumableCheckpointShape(root)) args.push("--resume-if-compatible");
       const scanRunId = `${startedAt}-${attempt}-${randomUUID()}`;
@@ -431,12 +474,13 @@ function runScan(root, job, options) {
           };
         }
         const rolesFound = extractRolesFound(engine, result.stdout || "");
+        const finished = `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`;
         return {
           state: "success",
           attempt,
           rolesFound,
           durationMs: Date.now() - startedAt,
-          message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+          message: command.note ? `${finished} ${command.note}` : finished,
         };
       }
       lastError = scanFailureMessage(result, { timeoutMs });
@@ -556,8 +600,9 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
     }
 
     const run = store.runs.find((item) => item.id === claim.runId && item.jobId === job.id);
-    if (run) Object.assign(run, { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" });
-    else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" });
+    const scope = scanScope(job);
+    if (run) Object.assign(run, { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full", scope });
+    else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full", scope });
     store.queue = store.queue.filter((item) => !(item.id === claim.queueId && item.claimToken === claim.claimToken));
     if (store.runs.length > MAX_RUNS) store.runs = store.runs.slice(0, MAX_RUNS);
   };
@@ -567,6 +612,7 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
 
 async function takeDueJob(storePath) {
   return withScheduledStore(storePath, (store) => {
+    migrateScanScope(store);
     enqueueDueJobs(store);
     return claimDueJob(store);
   });
@@ -626,6 +672,7 @@ async function main() {
         if (manualJobId) {
           if (!isSafeScheduledId(manualJobId)) throw new Error("Invalid scheduled job identifier.");
           claim = await withScheduledStore(storePath, (store) => {
+            migrateScanScope(store);
             const job = store.jobs.find((item) => item.id === manualJobId && item.status !== "deleted");
             if (!job) throw new Error("Scheduled job not found.");
             const manualClaim = claimManualJob(store, manualJobId);
