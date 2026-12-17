@@ -147,7 +147,7 @@ test('malformed rows are dropped and the rest of the board stands', async () => 
   assert.deepEqual(jobs.map((j) => j.listingIdentity.posting_id), ['1', '5']);
 });
 
-test('pages are walked by 1-based offset until a short page, never past the total', async () => {
+test('pages are walked by 1-based offset until a short page, and the reported total is not trusted', async () => {
   const pages = { 1: rowsFrom(1, 100), 2: rowsFrom(101, 100), 3: rowsFrom(201, 30) };
   const { ctx, calls } = ctxWith((url) => page(pages[offsetOf(url)] ?? [], 230));
   const jobs = await ukg.fetch(ENTRY, ctx);
@@ -155,9 +155,10 @@ test('pages are walked by 1-based offset until a short page, never past the tota
   assert.deepEqual(calls.map((c) => offsetOf(c.url)), ['1', '2', '3']);
   assert.equal(boardTruncation(jobs), null);
 
-  const exact = ctxWith((url) => page(pages[offsetOf(url)] ?? [], 200));
+  const exact = ctxWith((url) => page({ 1: pages[1], 2: pages[2] }[offsetOf(url)] ?? [], 200));
   assert.equal((await ukg.fetch(ENTRY, exact.ctx)).length, 200);
-  assert.equal(exact.calls.length, 2, 'a full last page ends at the reported total without one more request');
+  assert.equal(exact.calls.length, 3, 'a full page is followed by one more request: the reported total is not proof the walk is complete');
+  assert.equal(boardTruncation(await ukg.fetch(ENTRY, exact.ctx)), null);
 });
 
 test('a source that ignores the page number cannot loop the walk', async () => {
@@ -165,6 +166,7 @@ test('a source that ignores the page number cannot loop the walk', async () => {
   const jobs = await ukg.fetch(ENTRY, ctx);
   assert.equal(jobs.length, 100);
   assert.equal(calls.length, 2);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page', 'a repeated page is a partial result');
 });
 
 test('the provider page ceiling stops a board that always claims more, and says so', async () => {

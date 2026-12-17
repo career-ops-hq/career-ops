@@ -175,7 +175,6 @@ export default {
     const ids = [];
     const seen = new Set();
     let total = null;
-    let rawSeen = 0;
     let stopReason = 'complete';
     let page = 0;
 
@@ -198,7 +197,6 @@ export default {
       }
       const parsed = parseRequisitions(json, board, companyName);
       if (total === null) total = parsed.total;
-      rawSeen += parsed.rawCount;
       let fresh = 0;
       for (const row of parsed.rows) {
         if (seen.has(row.id)) continue;
@@ -208,15 +206,18 @@ export default {
         ids.push(row.id);
       }
       if (parsed.rawCount === 0 || parsed.rawCount < PAGE_SIZE) break;
-      if (fresh === 0) break; // the source ignored the page number
-      if (total !== null && rawSeen >= total) break;
+      if (fresh === 0) { // the source ignored the page number
+        stopReason = 'repeated-page';
+        console.error(`⚠️  ukg-ready: ${companyName} repeated page ${page} at page ${page + 1} (${jobs.length} jobs), the board may hold more`);
+        break;
+      }
     }
     if (stopReason === 'complete' && page === pagesToFetch && page === maxPages && maxPages < ctxCap) stopReason = 'cap';
     if (stopReason === 'cap') {
       console.error(`⚠️  ukg-ready: ${companyName} truncated at max_pages=${maxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs), raise max_pages on this entry for more`);
     }
-    if (stopReason === 'cap' || stopReason === 'fetch-error') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', {
+    if (stopReason === 'cap' || stopReason === 'fetch-error' || stopReason === 'repeated-page') {
+      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, {
         fetched: jobs.length,
         ...(total === null ? {} : { total }),
       });
