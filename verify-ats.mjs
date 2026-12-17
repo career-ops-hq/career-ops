@@ -747,21 +747,21 @@ function* scanMarkup(html) {
 }
 
 /**
- * Replace tags with spaces, optionally keeping block boundaries for line-local checks.
+ * Decode text fragments once, keeping only rendered block boundaries as newlines.
  * @param {string} html
- * @param {boolean} [keepLines]
  * @returns {string}
  */
-function replaceTagsWithSpace(html, keepLines = false) {
+function visibleTextWithBreaks(html) {
   const out = [];
   let cursor = 0;
+  const fragment = end => decodeEntities(html.slice(cursor, end)).replace(/[\r\n]/g, ' ');
   for (const ev of scanMarkup(html)) {
     if (ev.kind === 'comment') continue;
-    const boundary = keepLines && /^(?:br|p|div|li|h[1-6]|section|header|footer|tr|address)$/.test(ev.name);
-    out.push(html.slice(cursor, ev.start), boundary ? '\n' : ' ');
+    const boundary = /^(?:br|p|div|li|h[1-6]|section|header|footer|tr|address)$/.test(ev.name);
+    out.push(fragment(ev.start), boundary ? '\n' : ' ');
     cursor = ev.end;
   }
-  out.push(html.slice(cursor));
+  out.push(fragment(html.length));
   return out.join('');
 }
 
@@ -776,7 +776,7 @@ function extractVisibleText(html) {
   // decodeEntities is one pass, so "&amp;lt;" stays the text "&lt;". All of them
   // matter here: build-cv-html writes every apostrophe as &#39;, so a keyword
   // like "Master's degree" read as missing from a CV that says it.
-  return collapse(decodeEntities(replaceTagsWithSpace(stripNonContentRegions(html))));
+  return collapse(visibleTextWithBreaks(stripNonContentRegions(html)));
 }
 
 /**
@@ -821,7 +821,9 @@ const CV_DATE = '(?:' + CV_MONTH + "\\.? *(?:, *)?(?:\\d{4}|['’]\\d{2})"
   + '|(?:0?[1-9]|1[0-2]) *[/.] *\\d{4}'
   + '|\\d{4}(?:-(?:0[1-9]|1[0-2]))?)';
 const CV_DATE_RANGE_RE = new RegExp(
-  '(?<![\\w./-])(' + CV_DATE + ')' + DATE_SEPARATOR + '(' + CV_DATE + '|' + OPEN_END + ')(?!\\w|[./-]\\d)', 'gi',
+  // A country calling code can precede a subscriber number shaped like two years.
+  '(?<!\\+\\d{1,3} )(?<![\\w./-])(' + CV_DATE + ')' + DATE_SEPARATOR
+    + '(' + CV_DATE + '|' + OPEN_END + ')(?!\\w|[./-]\\d)', 'gi',
 );
 
 function dateRangeFormats(text) {
@@ -844,7 +846,7 @@ function hasContactGlyph(line) {
   // Limit this to pictograms. Script characters and Unicode punctuation are valid CV text.
   if (!/[☎☏📞📱📲✆✉📧📨📩📬📍🌐🔗]/u.test(line)) return false;
   // A numeric date range beside a location pin can look like a phone number.
-  return EMAIL_RE.test(line) || hasPhoneNumber(line.replace(CV_DATE_RANGE_RE, ' '));
+  return EMAIL_RE.test(line) || hasPhoneNumber(collapse(line).replace(CV_DATE_RANGE_RE, ' '));
 }
 
 /**
@@ -1394,8 +1396,7 @@ const CHECK_SCOPE = {
 function auditAts(html, opts = {}) {
   const htmlNoCS = stripCommentScriptRegions(html);
   const contentHtml = stripNonContentRegions(htmlNoCS);
-  // Only block tags and <br> should create line breaks in ordinary HTML flow.
-  const visibleLines = decodeEntities(replaceTagsWithSpace(contentHtml.replace(/[\r\n]/g, ' '), true));
+  const visibleLines = visibleTextWithBreaks(contentHtml);
   const text = collapse(visibleLines);
   const css = extractStyleText(htmlNoCS);
   // Stylesheet bodies are CSS, not markup: a `style="…"` inside a CSS comment is not a rendered span.

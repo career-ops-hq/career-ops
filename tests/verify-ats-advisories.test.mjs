@@ -71,6 +71,23 @@ test('source wrapping keeps inline contacts together but rendered breaks separat
   }
 });
 
+test('encoded whitespace stays inline while explicit breaks separate contacts', () => {
+  const expected = audit('', `✉ ${email}`);
+  assert.ok(expected.issues.some(i => i.id === 'contact-glyphs'));
+  for (const space of ['&#10;', '&#x0D;', '&#13;&#10;']) {
+    assert.deepEqual(audit('', `<span>✉</span>${space}<span>${email}</span>`), expected);
+    assert.ok(!audit('', `✉${space}<br>${email}`).issues.some(i => i.id === 'contact-glyphs'));
+  }
+});
+
+test('a year-like international phone number triggers only the contact advisory', () => {
+  for (const number of ['+49 1234-5678', '+1&nbsp;2019-2023', '+358  1234-5678']) {
+    const result = audit(named, `☎ ${number}`);
+    assert.ok(result.issues.some(i => i.id === 'contact-glyphs'), number);
+    assert.ok(!result.issues.some(i => i.id === 'date-format-consistency'), number);
+  }
+});
+
 test('contact icons are local to visible contacts and reported once', () => {
   assert.ok(!audit('📍 Berlin 2020-01 - 2022-02').issues.some(i => i.id === 'contact-glyphs'));
   for (const contact of [`☎ ${phone}`, `<span>&#x2709;️</span> ${email}`, `📧 ${email}<br>📱 ${phone}`]) {
