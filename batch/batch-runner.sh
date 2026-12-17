@@ -198,8 +198,9 @@ Options:
                        summary; a check that cannot decide (network error, blocked
                        page, no browser) lets the worker run
   --stale-days N       A posting whose JD carries a posting date N or more days old is
-                       skipped ("stale requisition"), whatever its page still shows
-                       (default: 180; 0 turns it off)
+                       skipped ("stale requisition"), whatever its page still shows.
+                       Only the JD text the runner has before a worker starts is
+                       read (default: 180; 0 turns it off)
   --rate-limit-sleep N Maximum adaptive retry delay in seconds; 0 pauses immediately
                        (default: 300; range: 0–2147483647; claude and grok)
   --status             Show batch progress and a per-job table, then exit

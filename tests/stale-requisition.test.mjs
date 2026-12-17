@@ -175,3 +175,11 @@ test('the full worker prompt says an old posting can still reach the worker', ()
   assert.doesNotMatch(text, /never reaches you/);
   assert.match(text, /can still reach you/);
 });
+
+test('the docs say the stale check reads only the JD text the runner holds before launch', () => {
+  const readme = readFileSync(join(ROOT, 'batch/README.md'), 'utf8');
+  const row = readme.split('\n').find((l) => l.startsWith('| `--stale-days N`'));
+  assert.match(row, /before a worker starts/);
+  assert.match(row, /not checked/);
+  assert.match(SRC.split('USAGE\n}')[0], /JD text the runner has before a worker starts/);
+});
