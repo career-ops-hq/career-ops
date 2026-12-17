@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — teamtailor');
 
@@ -321,11 +322,11 @@ try {
   {
     const log = [];
     const { out, warnings } = await quietly(() => teamtailor.fetch({ ...acme, max_pages: 2 }, mkCtx(serve(TOTAL, log))));
-    if (out.length === 200 && log.length === 2 && out.truncated?.reason === 'page-cap' && out.truncated?.fetched === 200) {
-      pass('teamtailor.fetch() marks page-cap truncation when max_pages stops a full page');
+    if (out.length === 200 && log.length === 2 && out.truncated?.reason === 'entry-limit' && out.truncated?.fetched === 200) {
+      pass('teamtailor.fetch() reports an entry max_pages stop on a full page as a partial read (entry-limit)');
     } else fail(`max_pages 2: ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
-    if (warnings.some((w) => /raise max_pages/.test(w))) pass('teamtailor.fetch() warns to raise max_pages on a ceiling stop');
-    else fail(`no raise-max_pages warning: ${JSON.stringify(warnings)}`);
+    if (warnings.length === 1 && /Acme partly read \(entry-limit/.test(warnings[0])) pass('teamtailor.fetch() warns that the entry limit sampled the board');
+    else fail(`entry-limit warning: ${JSON.stringify(warnings)}`);
   }
 
   {
@@ -338,21 +339,18 @@ try {
   }
 
   {
-    // max_pages is clamped by the provider's own hard cap, whatever the entry says.
-    let requests = 0;
-    const { out } = await quietly(() => teamtailor.fetch({ ...acme, max_pages: 100000 }, mkCtx(async (url) => {
-      requests++;
-      return feedOf(offsetOf(url), 100); // a board that never ends
-    })));
-    if (requests === 100 && out.truncated?.reason === 'page-cap') pass('teamtailor.fetch() never exceeds its hard page cap on a feed that never ends');
-    else fail(`endless feed: ${requests} requests, truncated=${JSON.stringify(out.truncated)}`);
-  }
-
-  {
-    // The hard ceiling is not something the operator can raise: the warning says so.
-    const { warnings } = await quietly(() => teamtailor.fetch({ ...acme, max_pages: 100 }, mkCtx(async (url) => feedOf(offsetOf(url), 100))));
-    if (warnings.length === 1 && !/raise max_pages/.test(warnings[0]) && /hard ceiling/.test(warnings[0])) pass('teamtailor.fetch() does not advise raising max_pages at the hard cap');
-    else fail(`hard-cap warnings: ${JSON.stringify(warnings)}`);
+    // Pagination ends only on proof of the feed's end (providers/_paginate.mjs):
+    // the old code stopped at 20 pages by default (max_pages clamped to 100).
+    const BIG = 30_050; // 301 requests: 3x the old 100-page ceiling
+    const log = [];
+    const { out, warnings } = await quietly(() => teamtailor.fetch(acme, mkCtx(serve(BIG, log))));
+    if (out.length === BIG && new Set(out.map((j) => j.url)).size === BIG && log.length === 301 && !boardTruncation(out) && warnings.length === 0) {
+      pass('teamtailor.fetch() reads a 30,050-posting feed whole (old caps 20 / 100 pages), ending on the short page, silent');
+    } else fail(`big feed: ${out.length} jobs, ${log.length} requests, truncated=${JSON.stringify(out.truncated)}, warnings=${JSON.stringify(warnings)}`);
+    const plog = [];
+    const probe = await quietly(() => teamtailor.fetch(acme, mkCtx(serve(BIG, plog), { maxPages: 1 })));
+    if (plog.length === 1 && probe.out.length === 100 && !boardTruncation(probe.out) && probe.warnings.length === 0) pass('teamtailor.fetch() reads one page of a big feed under ctx.maxPages:1, silent');
+    else fail(`big-feed probe: ${plog.length} requests, warnings=${JSON.stringify(probe.warnings)}`);
   }
 
   {

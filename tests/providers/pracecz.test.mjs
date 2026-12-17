@@ -5,6 +5,7 @@ import { pathToFileURL } from 'url';
 import { isDeepStrictEqual } from 'util';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — pracecz');
 
@@ -39,6 +40,21 @@ const stub = (respond, extra = {}) => {
 };
 
 const pageOf = (url) => new URL(url).searchParams.get('page') || '1';
+
+/** The refusal undici raises when redirect:'error' meets a 3xx (providers/_http.mjs). */
+const refusedRedirect = () => Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
+
+/**
+ * A search of TOTAL offers, 40 a page; like prace.cz, a page past the last
+ * redirects to the last page, which redirect:'error' refuses.
+ */
+const board = (TOTAL) => (url) => {
+  const n = Number(pageOf(url));
+  const last = Math.max(1, Math.ceil(TOTAL / 40));
+  if (n > last) throw refusedRedirect();
+  const from = (n - 1) * 40;
+  return page(Array.from({ length: Math.min(40, TOTAL - from) }, (_, i) => item({ metadata: { advertId: `a-${from + i}`, publishedAt: '2026-10-20T15:36:43+02:00' } })), TOTAL);
+};
 
 const withTmpCwd = async (setup, run) => {
   const tmp = mkdtempSync(join(tmpdir(), 'career-ops-pracecz-fallback-'));
@@ -227,49 +243,48 @@ try {
   }
 
   {
-    const { calls, ctx } = stub(fullPage(81));
+    const { calls, ctx } = stub(board(81));
     await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, ctx);
     const pages = calls.map((c) => pageOf(c.url));
-    if (isDeepStrictEqual(pages, ['1', '2', '3'])) pass('pracecz.fetch() walks pages 1..ceil(total/40) and no further');
+    if (isDeepStrictEqual(pages, ['1', '2', '3'])) pass('pracecz.fetch() walks pages until the short last page and no further');
     else fail(`pracecz.fetch() requested pages ${JSON.stringify(pages)}`);
   }
 
   {
-    // A configured max_pages below the cap still truncates, and says so.
-    const { calls, ctx } = stub(fullPage(400));
+    // Pagination ends only on proof of the search's end (providers/_paginate.mjs):
+    // the old code stopped at 10 pages by default (max_pages clamped to 1500).
+    const big = stub(board(240000)); // 6,000 pages: 4x the old 1500-page ceiling
+    let jobs = [];
+    const text = await captureStderr(async () => { jobs = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, big.ctx); });
+    // 6,000 full pages, then page 6,001 redirects (refused): the source's own end.
+    if (jobs.length === 240000 && big.calls.length === 6001 && !boardTruncation(jobs) && text === '') pass('pracecz.fetch() reads a 6,000-page search whole and ends on the redirect past the last page, unmarked');
+    else fail(`big search: ${jobs.length} jobs, ${big.calls.length} requests, truncated = ${JSON.stringify(boardTruncation(jobs))}, stderr ${JSON.stringify(text)}`);
+
+    // An entry max_pages is an explicit sample: honoured, and reported partial.
+    const sampled = stub(board(400));
     let capped = [];
-    const text = await captureStderr(async () => { capped = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] }, max_pages: 2 }, ctx); });
-    if (calls.length === 2 && text.includes('truncated at max_pages=2')) pass('pracecz.fetch() stops at max_pages and warns that the search was truncated');
-    else fail(`max_pages=2: ${calls.length} request(s), stderr ${JSON.stringify(text)}`);
-    // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-    if (capped.truncated?.reason === 'page-cap' && capped.truncated.fetched === capped.length && capped.length > 0) pass('pracecz.fetch() marks the board page-cap when max_pages truncates a keyword');
-    else fail(`max_pages=2 cut: ${capped.length} jobs, truncated = ${JSON.stringify(capped.truncated)}`);
+    const sText = await captureStderr(async () => { capped = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] }, max_pages: 2 }, sampled.ctx); });
+    const t = boardTruncation(capped);
+    if (sampled.calls.length === 2 && capped.length === 80 && t?.reason === 'entry-limit' && /Acme partly read \(entry-limit/.test(sText)) pass('pracecz.fetch() treats entry max_pages as a reported partial read (entry-limit)');
+    else fail(`max_pages=2: ${sampled.calls.length} request(s), t=${JSON.stringify(t)}, stderr ${JSON.stringify(sText)}`);
+
     // A short last page ends the board even when the total read on page 1
     // promised more: no warning, no mark.
     const shrunk = stub((url) => (pageOf(url) === '1'
       ? page(Array.from({ length: 40 }, (_, i) => item({ metadata: { advertId: `1-${i}`, publishedAt: '2026-10-20T15:36:43+02:00' } })), 400)
       : page([item({ metadata: { advertId: '2-0', publishedAt: '2026-10-20T15:36:43+02:00' } })], 41)));
     let shrunkJobs = [];
-    const shrunkText = await captureStderr(async () => { shrunkJobs = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] }, max_pages: 2 }, shrunk.ctx); });
-    if (shrunk.calls.length === 2 && shrunkJobs.length === 41 && shrunkJobs.truncated === undefined && !shrunkText.includes('truncated at max_pages')) pass('pracecz.fetch() treats a short last page as the end of the board, whatever page 1 reported');
+    const shrunkText = await captureStderr(async () => { shrunkJobs = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, shrunk.ctx); });
+    if (shrunk.calls.length === 2 && shrunkJobs.length === 41 && !boardTruncation(shrunkJobs) && shrunkText === '') pass('pracecz.fetch() treats a short last page as the end of the board, whatever page 1 reported');
     else fail(`short last page: ${shrunkJobs.length} jobs, truncated = ${JSON.stringify(shrunkJobs.truncated)}, stderr ${JSON.stringify(shrunkText)}`);
+
+    // A page-1 redirect is not an end: it is a broken search (unknown location slug answers 404, a redirect is refused).
+    let caught = null;
+    try { await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, stub(() => { throw refusedRedirect(); }).ctx); } catch (e) { caught = e; }
+    if (caught && /all 1 keyword request\(s\) failed/.test(caught.message)) pass('pracecz.fetch() does not read a page-1 redirect as an empty search');
+    else fail(`page-1 redirect: ${caught && caught.message}`);
   }
 
-    {
-      const { calls, ctx } = stub(fullPage(999999));
-      await pracecz.fetch({
-        provider: 'pracecz',
-        name: 'Acme',
-        pracecz: { keywords: ['x'] },
-        max_pages: 1501,
-      }, ctx);
-
-      if (calls.length === 1500) {
-        pass('pracecz.fetch() enforces MAX_PAGES_CAP=1500');
-      } else {
-        fail(`max_pages=1501: expected 1500 requests, got ${calls.length}`);
-      }
-    }
     {
       const { calls, ctx } = stub(fullPage(400), { maxPages: 1 });
       let probed = [];
@@ -294,7 +309,7 @@ try {
       let fetched = [];
       const respond = (url) => {
         if (pageOf(url) === '2') throw new Error('boom');
-        return fullPage(81)(url);
+        return board(81)(url);
       };
       const text = await captureStderr(async () => {
         fetched = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, stub(respond).ctx);

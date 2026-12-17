@@ -134,16 +134,47 @@ try {
   if (paged.length === 27) pass('4dayweek.fetch() aggregates valid jobs across pages (25 + 2, dropping the empty-title row)');
   else fail(`4dayweek.fetch() returned ${paged.length} jobs (expected 27)`);
 
-  // max_pages cap: only the first page is requested even though has_more is true.
-  const capReq = [];
-  await fourdayweek.fetch(
-    { name: '4 Day Week', max_pages: 1 },
-    { fetchJson: async (url) => { capReq.push(url); return { data: Array.from({ length: 25 }, (_, i) => mk(i)), total: 999, has_more: true }; } },
-  );
-  if (capReq.length === 1 && capReq[0] === 'https://4dayweek.io/api/v2/jobs?page=1') {
-    pass('4dayweek.fetch() honors max_pages (stops at the cap even when has_more is true)');
-  } else {
-    fail(`4dayweek.fetch() max_pages:1 requested ${JSON.stringify(capReq)}`);
+  // Pagination ends only on proof (providers/_paginate.mjs). The old default
+  // read 3 pages (75 postings) and clamped max_pages at 50: every board past
+  // that was silently cut.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const bigBoard = (n) => {
+    const calls = [];
+    const fetchJson = async (url) => {
+      calls.push(url);
+      const page = Number(new URL(url).searchParams.get('page'));
+      const from = (page - 1) * 25;
+      const data = Array.from({ length: Math.max(0, Math.min(25, n - from)) }, (_, i) => ({ ...mk(from + i), id: from + i }));
+      return { data, total: n, page, has_more: from + 25 < n };
+    };
+    return { calls, fetchJson };
+  };
+  const origErr = console.error;
+  const warns = [];
+  console.error = (...a) => warns.push(a.join(' '));
+  try {
+    {
+      const b = bigBoard(5000);
+      const jobs = await fourdayweek.fetch({ name: '4 Day Week' }, { fetchJson: b.fetchJson });
+      if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && b.calls.length === 200 && warns.length === 0 && !boardTruncation(jobs)) {
+        pass('4dayweek.fetch() reads a 5,000-posting board (200 pages, 4x the old 50-page clamp) whole, ending on has_more:false');
+      } else fail(`4dayweek big board: ${jobs.length} jobs, ${b.calls.length} requests, warns=${JSON.stringify(warns)}, t=${JSON.stringify(boardTruncation(jobs))}`);
+    }
+    {
+      const b = bigBoard(5000);
+      const jobs = await fourdayweek.fetch({ name: '4 Day Week' }, { fetchJson: b.fetchJson, maxPages: 1 });
+      if (jobs.length === 25 && b.calls.length === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('4dayweek probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`4dayweek probe: ${jobs.length} jobs, ${b.calls.length} requests, warns=${JSON.stringify(warns)}`);
+    }
+    {
+      const b = bigBoard(5000);
+      const jobs = await fourdayweek.fetch({ name: '4 Day Week', max_pages: 2 }, { fetchJson: b.fetchJson });
+      const t = boardTruncation(jobs);
+      if (jobs.length === 50 && b.calls.length === 2 && t?.reason === 'entry-limit' && warns.length === 1 && /4 Day Week partly read \(entry-limit/.test(warns[0])) pass('4dayweek entry max_pages is a reported partial read (entry-limit)');
+      else fail(`4dayweek entry limit: ${jobs.length} jobs, ${b.calls.length} requests, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+    }
+  } finally {
+    console.error = origErr;
   }
 
   // posted_at ISO, the legacy epoch-seconds `posted`, and a locked v1-style row.

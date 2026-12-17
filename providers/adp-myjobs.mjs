@@ -38,10 +38,12 @@
 // ── Paging ──────────────────────────────────────────────────────────────────
 // `$top` / `$skip` (zero-based row offset). `limit` / `offset` are silently
 // ignored and return page one forever, so they are not used. The walk advances
-// by rows actually returned and ends on an empty page, once `$skip` reaches the
-// response's own `count`, or on a short page when no `count` was given. Both
-// are bounded by DEFAULT_MAX_PAGES / MAX_PAGES_CAP regardless of what the API
-// reports.
+// by rows actually returned and ends only on proof the board is done
+// (providers/_paginate.mjs): an empty page, a short page once the response's
+// own `count` is reached (or no `count` was given: a short page with a count
+// still ahead means the server clamped `$top`, so the walk goes on), or a
+// second consecutive page of only repeated rows. `count` never ends the walk
+// on its own, and no page count ends it.
 //
 // The list payload has a title and locations but no date and no JD. Detail
 // enrichment (description + postedAt) is opt-in per entry:
@@ -59,13 +61,13 @@ import { intInRange } from './_config-utils.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const HOST = 'myjobs.adp.com';
 const API_BASE = `https://${HOST}/public/staffing/v1`;
 
 const PAGE_SIZE = 200; // verified live: $top=200 is honored
-const DEFAULT_MAX_PAGES = 100; // 100 * 200 = 20000 postings; ADP's own site has ~1800
-const MAX_PAGES_CAP = 1500;
 const INTER_PAGE_DELAY_MS = 250;
 const RETRY_POLICY = { retries: 2, baseDelayMs: 500, maxDelayMs: 8_000 };
 
@@ -106,13 +108,6 @@ function parseConfig(entry) {
     fetchDetails: cfg.fetchDetails === true,
     detailLimit: intInRange(cfg.detailLimit, 25, 1, 100),
   };
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -260,71 +255,56 @@ export default {
     const headers = apiHeaders(orgoid);
     const cfg = { site, companyName: entry.name };
 
-    const maxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pageLimit = Math.min(maxPages, ctxCap);
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
-    /** @type {Array<Record<string, any>>} */
-    const jobs = [];
-    const seen = new Set();
-    let skip = 0;
+    /** @type {number | null} */
     let total = null;
-    let hitCeiling = false; // ran out of page budget with a full page and more to read
-    let repeatPages = 0; // consecutive pages that yielded no new reqId
+    let lastSkip = 0;
+    let repeatRun = 0; // consecutive pages that yielded no new reqId
     let sawRepeat = false; // a repeated page left a possible gap, even if later pages had new rows
-    let stalled = false; // the API stopped advancing ($skip ignored) before the board's own end
+    const seenReq = new Set();
 
-    for (let page = 0; page < pageLimit; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} skip @param {number} index */
+    const fetchPage = async (skip, index) => {
+      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      lastSkip = skip;
       const json = await fetchJsonWithRetry(ctx, buildListUrl(skip), { redirect: 'error', headers }, RETRY_POLICY);
       const { jobs: pageJobs, total: pageTotal, rawCount } = parseListPage(json, cfg);
       if (pageTotal !== null) total = pageTotal;
-      if (rawCount === 0) break;
-
+      if (rawCount === 0) return { items: [], next: null };
       let fresh = 0;
-      for (const job of pageJobs) {
-        if (seen.has(job._reqId)) continue;
-        seen.add(job._reqId);
-        fresh++;
-        jobs.push(job);
-      }
-      skip += rawCount;
-      // Every row on this page was a repeat: $skip is being ignored. Checked
-      // before the count test, since a repeated page can push `skip` past
-      // `count` without the board being complete. A short page with no count
-      // is still a natural end.
-      // One repeated page is tolerated (a later page may still carry new rows);
-      // two in a row mean the API is not advancing.
+      for (const job of pageJobs) if (!seenReq.has(job._reqId)) { seenReq.add(job._reqId); fresh++; }
+      const next = skip + rawCount;
+      // A short page is the last one, unless the source's own count says rows
+      // are still ahead (the server clamped $top): then keep walking.
+      const last = rawCount < PAGE_SIZE && (total === null || next >= total);
+      /** @type {string[] | undefined} */
+      let ids;
+      // Every row on this page was a repeat: $skip may be being ignored. One
+      // repeated page is tolerated (a later page may still carry new rows), so
+      // it is handed on as progress at its own offset; a second in a row has
+      // only seen rows, which ends the walk. Either way the gap is reported.
       if (fresh === 0 && pageJobs.length > 0 && (total !== null || rawCount >= PAGE_SIZE)) {
         sawRepeat = true;
-        if (++repeatPages >= 2) { stalled = true; break; }
+        if (++repeatRun < 2 && !last) ids = [`repeat-at:${skip}`];
       } else {
-        repeatPages = 0;
+        repeatRun = 0;
       }
-      // Natural end: the source's own count is reached, or (no count) a short page.
-      // Reaching the count on a page that added nothing new is not completion.
-      if (total !== null ? skip >= total : rawCount < PAGE_SIZE) {
-        if (fresh === 0 && pageJobs.length > 0) stalled = true;
-        break;
-      }
-      if (page === pageLimit - 1) hitCeiling = true;
-    }
+      return { items: pageJobs, ...(ids ? { ids } : {}), next: last ? null : next, total };
+    };
 
-    const truncated = hitCeiling && ctxCap === Infinity;
-    if (truncated) {
-      console.error(`⚠️  adp-myjobs: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs) — raise max_pages on this entry for more`);
-    }
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job._reqId });
+    const jobs = walk.items;
 
-    // A stall is not a ceiling: never blame max_pages for it, but do not let a
+    // A stall is not a limit: never blame max_pages for it, but do not let a
     // partial board pass as complete either.
-    const incomplete = stalled || sawRepeat;
-    if (incomplete) {
-      console.error(`⚠️  adp-myjobs: ${entry.name} incomplete — the API returned a page of only repeated rows (stopped at $skip=${skip}) (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs); the board may be incomplete`);
+    if (sawRepeat) {
+      console.error(`⚠️  adp-myjobs: ${entry.name} incomplete — the API returned a page of only repeated rows (stopped at $skip=${lastSkip}) (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs); the board may be incomplete`);
     }
 
     // Detail enrichment is opt-in, paced, best-effort, and skipped while a
     // health probe runs (ctx.maxPages set).
-    if (fetchDetails && ctxCap === Infinity) {
+    if (fetchDetails && !probing) {
       for (const job of jobs.slice(0, detailLimit)) {
         const detailUrl = buildDetailUrl(job._reqId);
         if (!detailUrl) continue;
@@ -343,7 +323,10 @@ export default {
     }
 
     const result = jobs.map(({ _reqId, ...job }) => job);
-    if (truncated || incomplete) /** @type {any} */ (result).adpMyjobsTruncated = true;
+    reportWalks(result, 'adp-myjobs', entry.name, [walk.truncated]);
+    if (sawRepeat && !walk.truncated) {
+      markTruncated(result, 'repeated-page', { fetched: result.length, ...(total !== null ? { total } : {}) });
+    }
     return /** @type {any} */ (result);
   },
 };

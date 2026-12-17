@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Dassault Systèmes provider — hits the public Exalead "card search" API that
 // powers www.3ds.com/careers/jobs. Single-company provider (like ibm.mjs): the
@@ -32,9 +33,10 @@ import { decodeEntities } from './_html-entities.mjs';
 
 const BASE = 'https://www.3ds.com/apisearch/card_search_api';
 const REFINES = ['f/card_content_type/career', 'f/card_content_categories_facet/cards language/en'];
-const PAGE_SIZE = 10; // Exalead returns 10 hits/page
-const MAX_PAGES = 60; // safety cap on request count (~600 postings; the en set is ~445)
-const MAX_JOBS = 1000; // cap total postings pulled
+// Exalead returns 10 hits/page by default; the walk advances by the rows it got.
+// The walk ends only on proof the result set is done (providers/_paginate.mjs):
+// an empty page or a page of only already-seen hits. No page or
+// job count ends it.
 
 /** @param {number} start */
 export function buildUrl(start) {
@@ -112,6 +114,18 @@ export function countHits(xml) {
 }
 
 /**
+ * Identity of every <Hit> row the source returned (card_id, else the raw hit
+ * text), kept or not, so a page whose hits were all rejected by parseHits is
+ * not read as "no new rows".
+ * @param {string} xml
+ * @returns {string[]}
+ */
+export function hitIds(xml) {
+  const hits = typeof xml === 'string' ? xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [] : [];
+  return hits.map((hit) => (metaMap(hit).get('card_id') || '').trim() || hit);
+}
+
+/**
  * Parse one Exalead card-search XML page into normalized jobs.
  * Deduped by card_id within the page; the fetch loop dedups again across pages.
  * Keeps only real Dassault-hosted postings (public URL on *.3ds.com).
@@ -175,30 +189,20 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const jobs = [];
-    const seen = new Set();
-    const maxPages = Number(ctx?.maxPages) > 0 ? Math.min(MAX_PAGES, Math.max(1, Math.floor(Number(ctx.maxPages)))) : MAX_PAGES;
-    for (let page = 0; page < maxPages; page++) {
-      const xml = await ctx.fetchText(buildUrl(page * PAGE_SIZE), {
+    /** @param {number} start */
+    const fetchPage = async (start) => {
+      const xml = await ctx.fetchText(buildUrl(start), {
         redirect: 'error',
         headers: { accept: 'application/xml, text/xml, */*' },
       });
-      const parsed = parseHits(xml, entry?.name);
-      if (countHits(xml) === 0) break; // past the last page (by the source's row count)
-
-      let fresh = 0;
-      for (const job of parsed) {
-        if (seen.has(job._id)) continue;
-        seen.add(job._id);
-        fresh++;
-        const { _id, ...clean } = job; // drop the internal dedup key
-        jobs.push(clean);
-      }
-      // Server ignored the offset / looped. A page whose hits were all rejected
-      // is not that: the next page may hold valid ones.
-      if (fresh === 0 && parsed.length > 0) break;
-      if (jobs.length >= MAX_JOBS) break;
-    }
-    return jobs;
+      const ids = hitIds(xml);
+      // The page size is Exalead's default, not one we send, so a short page is
+      // not taken as the end: the walk ends on the empty page past the last hit
+      // (or a page of only seen hits), one extra request.
+      return { items: parseHits(xml, entry?.name), ids, next: start + ids.length };
+    };
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job._id });
+    const jobs = walk.items.map(({ _id, ...clean }) => clean); // drop the internal dedup key
+    return reportWalks(jobs, 'dassault', entry?.name, [walk.truncated]);
   },
 };

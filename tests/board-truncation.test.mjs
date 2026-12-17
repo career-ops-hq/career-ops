@@ -79,6 +79,16 @@ test('a repeated descriptions-omitted board points at fetchDetails, not max_page
   assert.match(mixed[1], /max_pages/);
 });
 
+test('paginate() reasons get their own repeat hint, never "raise max_pages"', () => {
+  const limit = partialRepeatHints(['entry-limit']);
+  assert.equal(limit.length, 1);
+  assert.match(limit[0], /remove max_pages/);
+  const ceiling = partialRepeatHints(['safety-ceiling']);
+  assert.equal(ceiling.length, 1);
+  assert.match(ceiling[0], /provider bug/);
+  assert.doesNotMatch(ceiling[0], /raise max_pages/);
+});
+
 test('a partial board is not a dead-board failure; it has its own streak', () => {
   const records = [
     { company: 'Apple', status: 'partial' },

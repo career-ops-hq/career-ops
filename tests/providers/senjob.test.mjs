@@ -252,58 +252,51 @@ try {
   if (slept >= 250) pass('fetch() paces between pages of the same board');
   else fail(`fetch() slept ${slept}ms between pages`);
 
-  // ── fetch(): entry.max_pages configures the run, ctx.maxPages only caps it ──
-  // The convention alibaba.mjs and 4dayweek.mjs already follow: `max_pages` on
-  // the portals entry is the user's setting; ctx.maxPages is verify-portals'
-  // health probe passing 1. Reading only ctx.maxPages ignored the configuration.
+  // ── fetch(): pagination ends only on proof (providers/_paginate.mjs) ──
   {
-    const wide = new Map([
-      ['https://senjob.com/offres-d-emploi.php', PAGE],
-      ['https://senjob.com/offres-d-emploi.php?page=2', ROW_WITH_SIBLING_DATE.replace(/163401/g, '900001')],
-      ['https://senjob.com/offres-d-emploi.php?page=3', ROW_WITH_SIBLING_DATE.replace(/163401/g, '900002')],
-    ]);
-    /** @type {string[]} */
-    const asked = [];
-    const cappedCtx = {
-      sleep: async () => {},
-      fetchText: async (url) => { asked.push(url); return wide.get(url) ?? '<html>No results.</html>'; },
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const captureErr = async (fn) => {
+      const orig = console.error;
+      const lines = [];
+      console.error = (...a) => lines.push(a.join(' '));
+      try { return { result: await fn(), lines }; } finally { console.error = orig; }
     };
-    await senjob.fetch({ provider: 'senjob', max_pages: 2 }, cappedCtx);
-    if (asked.length === 2) {
-      pass('fetch() honours entry.max_pages when ctx carries no hint');
-    } else {
-      fail(`entry.max_pages ignored: requested ${JSON.stringify(asked)}`);
-    }
-
-    asked.length = 0;
-    await senjob.fetch({ provider: 'senjob', max_pages: 3 }, { ...cappedCtx, maxPages: 1 });
-    if (asked.length === 1) {
-      pass('ctx.maxPages caps entry.max_pages — a health probe still reads one page');
-    } else {
-      fail(`probe not capped: requested ${JSON.stringify(asked)}`);
-    }
-  }
-
-  // The MAX_PAGES_CAP boundary: a configured max_pages above the ceiling is
-  // clamped, so one misconfigured entry cannot sweep the board forever
-  // (Scott-Emberson, code owner for tests/, on #2962). Every page below yields a
-  // NEW posting, so nothing but the cap can stop the run.
-  {
-    /** @type {string[]} */
-    const asked = [];
-    const endlessCtx = {
+    // A fake board of `n` pages, one new posting each, then an empty page.
+    const boardOf = (n, asked) => ({
       sleep: async () => {},
       fetchText: async (url) => {
         asked.push(url);
         const page = Number(new URL(url).searchParams.get('page') || '1');
-        return ROW_WITH_SIBLING_DATE.replace(/163401/g, String(800000 + page));
+        return page <= n ? ROW_WITH_SIBLING_DATE.replace(/163401/g, String(800000 + page)) : '<html>No results.</html>';
       },
-    };
-    await senjob.fetch({ provider: 'senjob', max_pages: 999 }, endlessCtx);
-    if (asked.length === 50) {
-      pass('fetch() clamps an over-large max_pages to the 50-page cap');
+    });
+
+    // (a) 150 pages: 15x the old 10-page default, 3x the old 50-page hard cap.
+    /** @type {string[]} */
+    const asked = [];
+    const { result: whole, lines } = await captureErr(() => senjob.fetch({ provider: 'senjob', name: 'Senjob' }, boardOf(150, asked)));
+    if (whole.length === 150 && new Set(whole.map((j) => j.url)).size === 150 && asked.length === 151 && lines.length === 0 && !boardTruncation(whole)) {
+      pass('fetch() reads a 150-page board (3x the old 50-page cap) whole, ending on the empty page, silently');
     } else {
-      fail(`MAX_PAGES_CAP not enforced: requested ${asked.length} pages`);
+      fail(`big board: ${whole.length} jobs, ${asked.length} requests, stderr ${JSON.stringify(lines)}, t=${JSON.stringify(boardTruncation(whole))}`);
+    }
+
+    // (c) entry.max_pages is an explicit sample: honoured and reported (entry-limit).
+    asked.length = 0;
+    const limited = await captureErr(() => senjob.fetch({ provider: 'senjob', name: 'Senjob', max_pages: 2 }, boardOf(150, asked)));
+    if (asked.length === 2 && limited.result.length === 2 && boardTruncation(limited.result)?.reason === 'entry-limit' && limited.lines.some((l) => /Senjob partly read \(entry-limit/.test(l))) {
+      pass('fetch() honours entry.max_pages and reports it partial (entry-limit)');
+    } else {
+      fail(`entry.max_pages: requested ${asked.length}, t=${JSON.stringify(boardTruncation(limited.result))}, stderr ${JSON.stringify(limited.lines)}`);
+    }
+
+    // (b) A health probe (ctx.maxPages: 1) reads one page, silently, even over an entry max_pages.
+    asked.length = 0;
+    const probe = await captureErr(() => senjob.fetch({ provider: 'senjob', max_pages: 3 }, { ...boardOf(150, asked), maxPages: 1 }));
+    if (asked.length === 1 && probe.lines.length === 0 && !boardTruncation(probe.result)) {
+      pass('ctx.maxPages: 1 reads one page, silent and untagged, over entry.max_pages');
+    } else {
+      fail(`probe: requested ${JSON.stringify(asked)}, stderr ${JSON.stringify(probe.lines)}`);
     }
   }
 

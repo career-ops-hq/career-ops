@@ -137,14 +137,56 @@ try {
     pass('getonbrd.fetch() accumulates jobs across pages (100 + 1)');
   else fail(`getonbrd.fetch() paginated total = ${paged.length} (expected 101)`);
 
-  const capCalls = [];
-  await getonbrd.fetch(
-    { name: 'GOB', max_pages: 1 },
-    { fetchJson: async (url) => { capCalls.push(url); return fullPage; } },
-  );
-  if (capCalls.length === 1)
-    pass('getonbrd.fetch() respects the max_pages override (stops after 1 page)');
-  else fail(`getonbrd.fetch() max_pages=1 made ${capCalls.length} page calls`);
+  // No page cap (old: 3 pages by default, 50 at most): a 6,000-posting feed
+  // (60 pages, 20x the old default) is read whole and ends on its empty page.
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    try {
+      const bigCalls = [];
+      const big = await getonbrd.fetch(
+        { name: 'GOB' },
+        { fetchJson: async (url) => {
+          bigCalls.push(url);
+          const p = Number(new URL(url).searchParams.get('page'));
+          return { data: p <= 60 ? Array.from({ length: 100 }, (_, i) => ({ id: `j${(p - 1) * 100 + i}`, ...mkJob((p - 1) * 100 + i) })) : [] };
+        } },
+      );
+      if (big.length === 6000 && new Set(big.map((j) => j.url)).size === 6000 && bigCalls.length === 61 && !boardTruncation(big) && errs.length === 0)
+        pass('getonbrd.fetch() reads a 6,000-posting category feed whole (old default stopped at 3 pages)');
+      else fail(`getonbrd big feed: ${big.length} jobs, ${bigCalls.length} calls, ${JSON.stringify(errs)}`);
+
+      // A feed that ignores ?page= (same full page every time) ends on the repeat.
+      const loopCalls = [];
+      const looped = await getonbrd.fetch({ name: 'GOB' }, { fetchJson: async (url) => { loopCalls.push(url); return fullPage; } });
+      if (looped.length === 100 && loopCalls.length === 2 && !boardTruncation(looped))
+        pass('getonbrd.fetch() ends a feed that ignores ?page= on the repeated page');
+      else fail(`getonbrd loop: ${looped.length} jobs, ${loopCalls.length} calls`);
+
+      // Entry max_pages is an explicit sample, reported as a partial read.
+      const capCalls = [];
+      const capped = await getonbrd.fetch(
+        { name: 'GOB', max_pages: 1 },
+        { fetchJson: async (url) => { capCalls.push(url); return fullPage; } },
+      );
+      const t = boardTruncation(capped);
+      if (capCalls.length === 1 && t?.reason === 'entry-limit' && errs.length === 1 && /GOB partly read \(entry-limit/.test(errs[0]))
+        pass('getonbrd.fetch() entry max_pages: 1 stops after 1 page and is reported partial (entry-limit)');
+      else fail(`getonbrd.fetch() max_pages=1 made ${capCalls.length} page calls, t=${JSON.stringify(t)}, ${JSON.stringify(errs)}`);
+
+      // A health probe reads one page per category, silently.
+      errs.length = 0;
+      const probeCalls = [];
+      const probed = await getonbrd.fetch({ name: 'GOB' }, { maxPages: 1, fetchJson: async (url) => { probeCalls.push(url); return fullPage; } });
+      if (probeCalls.length === 1 && probed.length === 100 && !boardTruncation(probed) && errs.length === 0)
+        pass('getonbrd.fetch() probe (ctx.maxPages: 1) reads one page, silent');
+      else fail(`getonbrd probe: ${probeCalls.length} calls, ${JSON.stringify(errs)}`);
+    } finally {
+      console.error = origErr;
+    }
+  }
 
   // -- Category selection (category: / categories:) --
   const { resolveCategories } = getonbrdModule;

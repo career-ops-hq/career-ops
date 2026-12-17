@@ -123,7 +123,7 @@ try {
 
   // A board that never returns a short page. `fail` makes the given 0-based
   // calls throw, with `status` set as ctx.fetchJson's HTTP errors carry it.
-  const fullBoard = ({ failOn = {}, maxPages } = {}) => {
+  const fullBoard = ({ failOn = {}, maxPages, size = Infinity } = {}) => {
     const state = { calls: 0, ctx: null };
     state.ctx = {
       sleep: async () => {},
@@ -135,7 +135,8 @@ try {
           throw err;
         }
         const from = JSON.parse(opts.body).from;
-        return { hits: { hits: Array.from({ length: 30 }, (_, i) => ({ _source: { title: `Role ${from + i}`, url: `https://ibm.com/careers/${from + i}` } })) } };
+        const rows = Math.max(0, Math.min(30, size - from));
+        return { hits: { total: { value: size === Infinity ? 10000 : size, relation: 'eq' }, hits: Array.from({ length: rows }, (_, i) => ({ _id: `id${from + i}`, _source: { title: `Role ${from + i}`, url: `https://ibm.com/careers/${from + i}` } })) } };
       },
     };
     if (maxPages !== undefined) state.ctx.maxPages = maxPages;
@@ -148,19 +149,49 @@ try {
     try { return { result: await fn(), lines }; } finally { console.error = orig; }
   };
 
-  // resolveMaxPages — default, entry override, hard ceiling, junk.
-  const { resolveMaxPages } = ibmModule;
-  if (resolveMaxPages({}) === 20 && resolveMaxPages({ max_pages: 3 }) === 3 && resolveMaxPages({ max_pages: 5000 }) === 300
-    && resolveMaxPages({ max_pages: -1 }) === 20 && resolveMaxPages({ max_pages: '7' }) === 20) {
-    pass('resolveMaxPages: default 20, entry override, 300 ceiling, junk ignored');
-  } else {
-    fail(`resolveMaxPages = ${[{}, { max_pages: 3 }, { max_pages: 5000 }, { max_pages: -1 }, { max_pages: '7' }].map(resolveMaxPages).join(',')}`);
-  }
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs),
+  // never on a page count. The old default stopped every board at 20 pages
+  // (600 postings) and marked it page-cap.
+  if (ibmModule.resolveMaxPages === undefined) pass('ibm exports no page-cap resolver (resolveMaxPages is gone)');
+  else fail('ibm still exports resolveMaxPages');
 
-  // The liveness probe: exactly one list request, no truncation warning.
+  // (a) A 5,000-posting board (8x the old 600 cap) is read whole: 167 pages,
+  // the last one short, no warning, not marked partial.
+  const big = fullBoard({ size: 5000 });
+  const bigRun = await captureStderr(() => ibm.fetch({ name: 'IBM' }, big.ctx));
+  if (big.calls === 167 && bigRun.result.length === 5000 && new Set(bigRun.result.map((j) => j.url)).size === 5000
+    && bigRun.lines.length === 0 && bigRun.result.truncated === undefined) {
+    pass('ibm reads a 5,000-posting board whole (167 requests, ends on the short last page), unmarked');
+  } else {
+    fail(`big board: ${big.calls} calls, ${bigRun.result.length} jobs, truncated=${JSON.stringify(bigRun.result.truncated)}, stderr ${JSON.stringify(bigRun.lines)}`);
+  }
+  // An exact multiple of the page size ends on the empty page after it.
+  const exact = fullBoard({ size: 900 });
+  const exactRun = await captureStderr(() => ibm.fetch({ name: 'IBM' }, exact.ctx));
+  if (exact.calls === 31 && exactRun.result.length === 900 && exactRun.lines.length === 0 && exactRun.result.truncated === undefined) {
+    pass('ibm ends an exact-multiple board on its empty page, unmarked');
+  } else {
+    fail(`exact board: ${exact.calls} calls, ${exactRun.result.length} jobs, stderr ${JSON.stringify(exactRun.lines)}`);
+  }
+  // A server that ignores `from` (same page forever) ends on the page of seen ids.
+  let loopCalls = 0;
+  const loopRun = await captureStderr(() => ibm.fetch({ name: 'IBM' }, { sleep: async () => {}, fetchJson: async () => {
+    loopCalls++;
+    return { hits: { hits: Array.from({ length: 30 }, (_, i) => ({ _id: `L${i}`, _source: { title: `L${i}`, url: `https://ibm.com/careers/L${i}` } })) } };
+  } }));
+  if (loopCalls === 2 && loopRun.result.length === 30 && loopRun.lines.length === 0) pass('ibm stops when a page repeats only already-seen ids');
+  else fail(`loop board: ${loopCalls} calls, ${loopRun.result.length} jobs`);
+  // Every request asks for the _id total order: the UI's _score/pageviews sort
+  // overlaps pages (live, 2026-12-15: 600 rows, 506 distinct postings).
+  const sorts = [];
+  await ibm.fetch({ name: 'IBM' }, { sleep: async () => {}, fetchJson: async (_u, opts) => { sorts.push(JSON.stringify(JSON.parse(opts.body).sort)); return { hits: { hits: [] } }; } });
+  if (sorts.length === 1 && sorts[0] === JSON.stringify([{ _id: 'asc' }])) pass('ibm requests the stable _id sort');
+  else fail(`ibm sort = ${JSON.stringify(sorts)}`);
+
+  // (b) The liveness probe: exactly one list request, no truncation warning.
   const probe = fullBoard({ maxPages: 1 });
   const probed = await captureStderr(() => ibm.fetch({ name: 'IBM' }, probe.ctx));
-  if (probe.calls === 1 && probed.result.length === 30 && probed.lines.length === 0) pass('ctx.maxPages: 1 makes exactly one list request and warns nothing');
+  if (probe.calls === 1 && probed.result.length === 30 && probed.lines.length === 0 && probed.result.truncated === undefined) pass('ctx.maxPages: 1 makes exactly one list request and warns nothing');
   else fail(`probe made ${probe.calls} calls, ${probed.result.length} jobs, stderr ${JSON.stringify(probed.lines)}`);
 
   // max_pages: 1 on the entry: the probe's one page is also the entry's last.
@@ -172,40 +203,23 @@ try {
   } else {
     fail(`probe at max_pages: 1 made ${probeAtCap.calls} calls, truncated=${JSON.stringify(probedAtCap.result.truncated)}, stderr ${JSON.stringify(probedAtCap.lines)}`);
   }
-  // The same entry in a real scan is still cut by its own cap.
-  const scanAtCap = fullBoard();
-  const scannedAtCap = await captureStderr(() => ibm.fetch({ name: 'IBM', max_pages: 1 }, scanAtCap.ctx));
-  if (scannedAtCap.result.truncated?.reason === 'page-cap' && scannedAtCap.lines.some((l) => /raise max_pages/.test(l))) {
-    pass('a real scan of a max_pages: 1 entry still warns and marks page-cap');
-  } else {
-    fail(`scan at max_pages: 1: truncated=${JSON.stringify(scannedAtCap.result.truncated)}, stderr ${JSON.stringify(scannedAtCap.lines)}`);
-  }
 
-  // The entry's own cap on a full board: stops there and says to raise it.
-  const capped = fullBoard();
+  // (c) An entry's own max_pages is an explicit sample: honoured, and reported
+  // as a partial read (entry-limit), never a silent one.
+  const capped = fullBoard({ size: 5000 });
   const cappedRun = await captureStderr(() => ibm.fetch({ name: 'IBM', max_pages: 3 }, capped.ctx));
-  if (capped.calls === 3 && cappedRun.result.length === 90 && cappedRun.lines.some((l) => l.includes('raise max_pages'))) {
-    pass('a full board stops at max_pages and warns to raise it');
+  if (capped.calls === 3 && cappedRun.result.length === 90 && cappedRun.result.truncated?.reason === 'entry-limit'
+    && cappedRun.result.truncated.fetched === 90 && cappedRun.result.truncated.total === 5000
+    && cappedRun.lines.length === 1 && /IBM partly read \(entry-limit, 90 of 5000\)/.test(cappedRun.lines[0])) {
+    pass('an entry max_pages is a reported entry-limit partial read (90 of 5000)');
   } else {
-    fail(`capped run made ${capped.calls} calls, ${cappedRun.result.length} jobs, stderr ${JSON.stringify(cappedRun.lines)}`);
+    fail(`entry limit: ${capped.calls} calls, ${cappedRun.result.length} jobs, truncated=${JSON.stringify(cappedRun.result.truncated)}, stderr ${JSON.stringify(cappedRun.lines)}`);
   }
-  // Each warned stop is also marked, so scan.mjs logs the board partial, not reachable.
-  if (cappedRun.result.truncated?.reason === 'page-cap' && cappedRun.result.truncated.fetched === 90) pass('a full board cut at max_pages is marked page-cap');
-  else fail(`capped run: truncated = ${JSON.stringify(cappedRun.result.truncated)}`);
-
-  // A board that ends exactly at the cap with a short page is complete.
-  let shortCalls = 0;
-  const shortAtCap = await captureStderr(() => ibm.fetch({ name: 'IBM', max_pages: 2 }, {
-    sleep: async () => {},
-    fetchJson: async () => {
-      const n = ++shortCalls === 1 ? 30 : 5;
-      return { hits: { hits: Array.from({ length: n }, (_, i) => ({ _source: { title: `R${shortCalls}-${i}`, url: `https://ibm.com/careers/${shortCalls}-${i}` } })) } };
-    },
-  }));
-  if (shortCalls === 2 && shortAtCap.result.length === 35 && shortAtCap.lines.length === 0) pass('a short page at the cap is a complete board, not a truncation');
-  else fail(`short-at-cap made ${shortCalls} calls, stderr ${JSON.stringify(shortAtCap.lines)}`);
-  if (shortAtCap.result.truncated === undefined) pass('a board ending on a short page at the cap is left unmarked');
-  else fail(`short-at-cap was marked: ${JSON.stringify(shortAtCap.result.truncated)}`);
+  // A board that ends on a short page within max_pages is complete.
+  const shortAtCap = fullBoard({ size: 35 });
+  const shortRun = await captureStderr(() => ibm.fetch({ name: 'IBM', max_pages: 2 }, shortAtCap.ctx));
+  if (shortAtCap.calls === 2 && shortRun.result.length === 35 && shortRun.lines.length === 0 && shortRun.result.truncated === undefined) pass('a short page within max_pages is a complete board, unmarked');
+  else fail(`short-at-limit made ${shortAtCap.calls} calls, stderr ${JSON.stringify(shortRun.lines)}`);
 
   // A transient 503 is retried, not fatal.
   const flaky = fullBoard({ failOn: { 0: 503 } });
@@ -214,9 +228,9 @@ try {
   else fail(`flaky run made ${flaky.calls} calls, returned ${flakyRun.result.length} jobs`);
 
   // A later page that keeps failing keeps the earlier pages and says why.
-  const brokenLater = fullBoard({ failOn: { 1: 404 } });
-  const laterRun = await captureStderr(() => ibm.fetch({ name: 'IBM', max_pages: 5 }, brokenLater.ctx));
-  if (laterRun.result.length === 30 && laterRun.lines.some((l) => l.includes('truncated at page 2')) && !laterRun.lines.some((l) => l.includes('raise max_pages'))) {
+  const brokenLater = fullBoard({ failOn: { 1: 404 }, size: 5000 });
+  const laterRun = await captureStderr(() => ibm.fetch({ name: 'IBM' }, brokenLater.ctx));
+  if (laterRun.result.length === 30 && laterRun.lines.some((l) => l.includes('page 2 failed')) && laterRun.lines.some((l) => /partly read \(fetch-error/.test(l)) && !laterRun.lines.some((l) => l.includes('max_pages'))) {
     pass('a failed later page keeps earlier pages and warns without blaming max_pages');
   } else {
     fail(`later-failure run returned ${laterRun.result.length} jobs, stderr ${JSON.stringify(laterRun.lines)}`);

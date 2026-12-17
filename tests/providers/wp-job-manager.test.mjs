@@ -3,6 +3,7 @@
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — wp-job-manager');
 
@@ -143,9 +144,9 @@ try {
   {
     const { ctx, calls } = makeCtx([fullPage(1), fullPage(101), feed([item(200), item(201)])]);
     const out = await wpjm.fetch(ENTRY, ctx);
-    if (out.length === 201 && calls.length === 3 && out.wpJobManagerTruncated === undefined) {
+    if (out.length === 201 && calls.length === 3 && !boardTruncation(out)) {
       pass('walks pages until a short page (100 + 100 + 2, one repeated posting dropped)');
-    } else fail(`jobs=${out.length} calls=${calls.length} truncated=${out.wpJobManagerTruncated}`);
+    } else fail(`jobs=${out.length} calls=${calls.length} truncated=${JSON.stringify(boardTruncation(out))}`);
     if (calls.every((c) => c.opts?.redirect === 'error')) pass('every request passes redirect: "error"');
     else fail(`redirect opts=${JSON.stringify(calls.map((c) => c.opts?.redirect))}`);
     if (calls.every((c) => new URL(c.url).hostname === 'jobs.example.com' && new URL(c.url).pathname === '/')) {
@@ -159,33 +160,34 @@ try {
     let out;
     const { errors } = await captureConsoleErrors(async () => { out = await wpjm.fetch(ENTRY, ctx); });
     const text = errors.join('\n');
-    if (calls.length === 2 && out.length === 100 && out.wpJobManagerTruncated === true
+    if (calls.length === 2 && out.length === 100 && boardTruncation(out)?.reason === 'offset-ignored'
       && /ignore paged=/.test(text) && !/raise max_pages/.test(text)) {
       pass('a full page with nothing new stops the walk and warns the board may ignore paged=');
-    } else fail(`calls=${calls.length} jobs=${out?.length} truncated=${out?.wpJobManagerTruncated} stderr=${text}`);
+    } else fail(`calls=${calls.length} jobs=${out?.length} truncated=${JSON.stringify(boardTruncation(out))} stderr=${text}`);
   }
 
   {
-    const pages = Array.from({ length: 30 }, (_, i) => fullPage(1 + i * 100));
-    const { ctx, calls } = makeCtx(pages);
-    let out;
-    const { errors } = await captureConsoleErrors(async () => { out = await wpjm.fetch(ENTRY, ctx); });
-    const text = errors.join('\n');
-    if (calls.length === 20 && out.wpJobManagerTruncated === true && /raise max_pages/.test(text)) {
-      pass('stops at its own DEFAULT_MAX_PAGES on an endless board and warns to raise max_pages');
-    } else fail(`calls=${calls.length} truncated=${out?.wpJobManagerTruncated} stderr=${text}`);
+    // Pagination ends only on proof of the feed's end (providers/_paginate.mjs):
+    // the old code stopped at 20 pages (max_pages clamped to 100) on a healthy board.
+    const pages = Array.from({ length: 300 }, (_, i) => fullPage(1 + i * 100));
+    const big = makeCtx(pages);
+    const r = await captureConsoleErrors(async () => wpjm.fetch(ENTRY, big.ctx));
+    if (big.calls.length === 301 && r.result.length === 30000 && new Set(r.result.map((j) => j.url)).size === 30000 && !boardTruncation(r.result) && r.errors.length === 0) {
+      pass('a 300-page feed (3x the old 100-page ceiling) is read whole, ending on the empty page past it');
+    } else fail(`big feed calls=${big.calls.length} jobs=${r.result?.length} stderr=${r.errors.join('|')}`);
 
-    const many = Array.from({ length: 150 }, (_, i) => fullPage(1 + i * 100));
-    const capped = makeCtx(many);
-    await captureConsoleErrors(async () => { await wpjm.fetch({ ...ENTRY, max_pages: 1000 }, capped.ctx); });
-    if (capped.calls.length === 100) pass('a configured max_pages is clamped to MAX_PAGES_CAP (100)');
-    else fail(`max_pages=1000 calls=${capped.calls.length}`);
+    const sampled = makeCtx(pages);
+    const s3 = await captureConsoleErrors(async () => wpjm.fetch({ ...ENTRY, max_pages: 3 }, sampled.ctx));
+    const t = boardTruncation(s3.result);
+    if (sampled.calls.length === 3 && s3.result.length === 300 && t?.reason === 'entry-limit' && /Example Board partly read \(entry-limit/.test(s3.errors.join('\n'))) {
+      pass('entry max_pages is a reported partial read (entry-limit), never a silent one');
+    } else fail(`max_pages=3 calls=${sampled.calls.length} jobs=${s3.result?.length} t=${JSON.stringify(t)} stderr=${s3.errors.join('|')}`);
 
-    const raised = makeCtx(pages);
-    const r = await captureConsoleErrors(async () => wpjm.fetch({ ...ENTRY, max_pages: 50 }, raised.ctx));
-    if (raised.calls.length === 31 && r.result.length === 3000 && r.result.wpJobManagerTruncated === undefined && r.errors.length === 0) {
-      pass('a raised max_pages walks to the natural end (an empty page) without a warning');
-    } else fail(`max_pages=50 calls=${raised.calls.length} jobs=${r.result?.length} stderr=${r.errors.join('|')}`);
+    const probe = makeCtx(pages, { maxPages: 1 });
+    const p1 = await captureConsoleErrors(async () => wpjm.fetch(ENTRY, probe.ctx));
+    if (probe.calls.length === 1 && p1.result.length === 100 && !boardTruncation(p1.result) && p1.errors.length === 0) {
+      pass('a health probe (ctx.maxPages: 1) on a big feed reads one page, silently');
+    } else fail(`probe calls=${probe.calls.length} jobs=${p1.result?.length} stderr=${p1.errors.join('|')}`);
   }
 
   {
@@ -214,16 +216,16 @@ try {
     let out;
     const { errors } = await captureConsoleErrors(async () => { out = await wpjm.fetch(ENTRY, ctx); });
     const text = errors.join('\n');
-    if (out.length === 100 && out.wpJobManagerTruncated === true && calls.length > 2
+    if (out.length === 100 && boardTruncation(out)?.reason === 'fetch-error' && calls.length > 2
       && /stopped at page 2/.test(text) && !/raise max_pages/.test(text)) {
       pass('a page-2 failure after retry keeps page 1, warns, and does not blame max_pages');
-    } else fail(`jobs=${out?.length} truncated=${out?.wpJobManagerTruncated} calls=${calls.length} stderr=${text}`);
+    } else fail(`jobs=${out?.length} truncated=${JSON.stringify(boardTruncation(out))} calls=${calls.length} stderr=${text}`);
   }
 
   {
     const { ctx } = makeCtx([fullPage(1), '<html><body>Error establishing a database connection</body></html>']);
     const r = await captureConsoleErrors(async () => wpjm.fetch(ENTRY, ctx));
-    if (r.result.length === 100 && r.result.wpJobManagerTruncated === true && /an HTML page/.test(r.errors.join('\n'))) {
+    if (r.result.length === 100 && boardTruncation(r.result)?.reason === 'fetch-error' && /an HTML page/.test(r.errors.join('\n'))) {
       pass('a later page that is not RSS keeps the earlier pages and warns');
     } else fail(`jobs=${r.result?.length} stderr=${r.errors.join('|')}`);
   }

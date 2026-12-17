@@ -18,14 +18,17 @@
 //
 // Detection: `https://www.workstream.us/j/<8 hex>[/<slug>]`. Host is a fixed
 // literal.
+//
+// Pagination ends only on the board's own proof (providers/_paginate.mjs): the
+// last page `totalPages` names, an empty page, or a page of postings already
+// seen. There is no page cap; a `max_pages` / `max_jobs` on the entry is an
+// explicit sample, reported as a partial read.
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const ORIGIN = 'https://www.workstream.us';
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 500;
 const HEX_RE = /^[0-9a-f]{8}$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -94,9 +97,13 @@ export function parseWorkstreamPage(html, hex, slug, company) {
   const linkRe = new RegExp(`^https://www\\.workstream\\.us/j/${hex}/${slug}/[^/?#"]+/[^/?#"]+-[0-9a-f]{8}$`);
   const jobs = [];
   const seen = new Set();
+  // One id per card the page served, kept or dropped, so a page of dropped
+  // cards still counts as progress for the pagination walk.
+  const ids = [];
   cardStarts.forEach((start, i) => {
     const card = page.slice(start, i + 1 < cardStarts.length ? cardStarts[i + 1] : page.length);
     const a = card.match(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)<\/a>/i);
+    ids.push(a ? decodeEntities(a[1]) : card.slice(0, 500));
     if (!a) return;
     let url = '';
     try {
@@ -112,7 +119,7 @@ export function parseWorkstreamPage(html, hex, slug, company) {
   if (!jobs.length && /href="[^"]*\/j\/[0-9a-f]{8}\/[^"]*-[0-9a-f]{8}(?:\?[^"]*)?"/i.test(page)) {
     throw new Error(`workstream: ${company} lists posting links but none could be parsed — the card markup changed`);
   }
-  return { jobs, rawCount: cardStarts.length, totalPages: pagesMatch ? Number(pagesMatch[1]) : 1 };
+  return { jobs, ids, rawCount: cardStarts.length, totalPages: pagesMatch ? Number(pagesMatch[1]) : 1 };
 }
 
 /** @type {Provider} */
@@ -129,37 +136,27 @@ export default {
     if (!board || !HEX_RE.test(board.hex)) throw new Error(`workstream: cannot derive the board for ${entry?.name} — use https://www.workstream.us/j/<id>/<company-slug>`);
     const slug = board.slug ?? await discoverSlug(board.hex, ctx);
     const company = entry.name || slug;
-    const entryMax = Number.isInteger(entry?.max_pages) && entry.max_pages > 0 ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(entryMax, probeMax);
-
-    const jobs = [];
-    const seen = new Set();
-    let stop = 'complete';
-    let total = 1;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let html;
+    const probing = Number.isInteger(ctx?.maxPages);
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
+      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      const html = await fetchTextWithRetry(ctx, `${ORIGIN}/j/${board.hex}/${slug}/positions${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
+      let parsed;
       try {
-        html = await fetchTextWithRetry(ctx, `${ORIGIN}/j/${board.hex}/${slug}/positions${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
+        parsed = parseWorkstreamPage(html, board.hex, slug, company);
       } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
-        console.warn(`workstream: ${company}: page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
-        stop = 'fetch-error';
-        break;
+        throw Object.assign(/** @type {Error} */ (err), { workstreamMarkup: true });
       }
-      const parsed = parseWorkstreamPage(html, board.hex, slug, company);
-      total = parsed.totalPages;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (page >= total || parsed.rawCount === 0) break;
-      if (page === maxPages && entryMax <= probeMax) stop = 'cap';
-    }
-    if (stop === 'cap') console.warn(`workstream: ${company}: stopped at ${maxPages} pages of ${total}; raise max_pages on this entry`);
-    if (stop !== 'complete') markTruncated(jobs, stop === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length });
+      return { items: parsed.jobs, ids: parsed.ids, next: page >= parsed.totalPages ? null : page + 1 };
+    };
+    // A probe wants a failure back at once, unwrapped; a scan keeps the pages it read.
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
+    // A page that is not a Workstream list (markup changed) fails the scan on any
+    // page, as it always did; only a failed request is a partial read.
+    if (/** @type {any} */ (walk.error)?.workstreamMarkup) throw walk.error;
+    const jobs = walk.items;
+    if (walk.error) console.warn(`workstream: ${company}: page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${jobs.length} postings`);
+    reportWalks(jobs, 'workstream', company, [walk.truncated]);
     return jobs;
   },
 };

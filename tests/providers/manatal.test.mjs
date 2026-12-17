@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — manatal');
 
@@ -46,12 +47,15 @@ try {
 
   const quietly = async (fn) => {
     const original = console.warn;
+    const originalError = console.error;
     const warnings = [];
     console.warn = (...args) => warnings.push(args.join(' '));
+    console.error = (...args) => warnings.push(args.join(' '));
     try {
       return { value: await fn(), warnings };
     } finally {
       console.warn = original;
+      console.error = originalError;
     }
   };
 
@@ -200,18 +204,39 @@ try {
   });
   const capped = await quietly(() => manatal.fetch({ ...entry, max_pages: 3 }, endless));
   check(
-    n === 3 && capped.value.truncated?.reason === 'page-cap' && capped.warnings.some((w) => w.includes('max_pages')),
-    'max_pages stops the walk, warns and marks it truncated',
+    n === 3 && boardTruncation(capped.value)?.reason === 'entry-limit' && capped.warnings.some((w) => w.includes('max_pages')),
+    'an entry max_pages stops the walk and is reported as an entry-limit partial read',
     { n, truncated: capped.value.truncated },
   );
-  n = 0;
-  await quietly(() => manatal.fetch(entry, endless));
-  check(n === 50, 'the default ceiling is 50 pages', n);
+
+  // No page cap: a 5,000-posting board at 100 per page (50 pages, the old default
+  // ceiling, and over it) is read whole, ending where the API gives no next link.
+  {
+    const N = 5000 + 37;
+    const PER = 100;
+    const big = stubCtx([null], {
+      fetchJson: async (url) => {
+        const p = Number(new URL(url).searchParams.get('page'));
+        const rows = [];
+        for (let i = (p - 1) * PER; i < Math.min(p * PER, N); i++) rows.push(row(i + 1));
+        return page(rows, p * PER < N ? NEXT : null);
+      },
+    });
+    let calls = 0;
+    const counting = { ...big, fetchJson: async (u, o) => { calls++; return big.fetchJson(u, o); } };
+    const read = await quietly(() => manatal.fetch(entry, counting));
+    check(
+      read.value.length === N && new Set(read.value.map((j) => j.url)).size === N && calls === Math.ceil(N / PER)
+        && read.warnings.length === 0 && !boardTruncation(read.value),
+      `a ${N}-posting board is read whole in ${Math.ceil(N / PER)} requests, no truncation`,
+      { got: read.value.length, calls, warnings: read.warnings },
+    );
+  }
 
   const probe = stubCtx([page([row(1)], NEXT)], { maxPages: 1 });
   const probed = await quietly(() => manatal.fetch(entry, probe));
   check(
-    probe.calls.length === 1 && probed.warnings.length === 0 && !probed.value.truncated,
+    probe.calls.length === 1 && probed.warnings.length === 0 && !boardTruncation(probed.value),
     'a probe makes one request without a max_pages warning',
     probe.calls.length,
   );

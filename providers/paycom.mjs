@@ -12,6 +12,11 @@
 //      → { jobPostingPreviews: [{ jobId, jobTitle, locations, description,
 //           postedOn, positionType, remoteType, isHotJob }], jobPostingPreviewsCount }
 //
+// The search pages by skip/take: the provider walks skip += rows returned
+// (providers/_paginate.mjs) until a short or empty page, or a page of ids
+// already seen. `jobPostingPreviewsCount` is the board's reported total; it is
+// never an end rule (a backend can clamp or overstate it).
+//
 // No login is involved: the token is minted client-side for any visitor, which
 // is the only reason for the two steps. Verified live 2026-11 on two tenants.
 // `description` in the preview is a truncated teaser, so it is not used, and
@@ -23,7 +28,7 @@
 
 import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const PAYCOM_HOST = 'www.paycomonline.net';
 const PAYCOM_ORIGIN = `https://${PAYCOM_HOST}`;
@@ -32,7 +37,8 @@ const PAYCOM_ORIGIN = `https://${PAYCOM_HOST}`;
 // interpolated into a URL, which also keeps a lone surrogate out.
 const CLIENT_KEY_RE = /^[0-9A-Fa-f]{16,64}$/;
 
-// One search request; the API takes skip/take, and no tenant seen comes near it.
+// Rows asked for per search request (`take`). A page size, not an end: the
+// walk reads on with `skip` until the board's own end.
 const PAGE_SIZE = 200;
 
 const HEADERS = {
@@ -74,8 +80,9 @@ export function extractPaycomSession(html) {
   return { jwt, serviceUrl };
 }
 
-const SEARCH_BODY = {
-  skip: 0,
+/** Search body for the page starting at row `skip`. @param {number} skip */
+const searchBody = (skip) => ({
+  skip,
   take: PAGE_SIZE,
   filtersForQuery: {
     distanceFrom: 0,
@@ -83,7 +90,7 @@ const SEARCH_BODY = {
     categories: [], travelTypes: [], shiftTypes: [], otherFilters: [],
     keywordSearchText: '', location: '', sortOption: '',
   },
-};
+});
 
 /** @type {Provider} */
 export default {
@@ -107,18 +114,49 @@ export default {
     try { svcHost = new URL(session.serviceUrl).hostname; } catch { throw new Error('paycom: bad service url'); }
     if (!svcHost.endsWith('.paycomonline.net')) throw new Error(`paycom: untrusted service host ${svcHost}`);
 
-    const payload = await ctx.fetchJson(`${session.serviceUrl}api/ats/job-posting-previews/search`, {
-      method: 'POST',
-      headers: { ...HEADERS, authorization: session.jwt, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify(SEARCH_BODY),
-      redirect: 'error',
-    });
-    const jobs = parsePaycom(payload, key, entry.name);
-    const total = payload.jobPostingPreviewsCount;
-    if (typeof total === 'number' && total > payload.jobPostingPreviews.length) {
-      console.warn(`paycom: ${entry.name} reports ${total} postings, read ${payload.jobPostingPreviews.length}`);
-      markTruncated(jobs, 'page-cap', { fetched: payload.jobPostingPreviews.length, total });
+    const searchUrl = `${session.serviceUrl}api/ats/job-posting-previews/search`;
+    const probing = ctx?.maxPages != null;
+    /** @param {number} skip */
+    const fetchPage = async (skip) => {
+      const payload = await ctx.fetchJson(searchUrl, {
+        method: 'POST',
+        headers: { ...HEADERS, authorization: session.jwt, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(searchBody(skip)),
+        redirect: 'error',
+      });
+      let items;
+      try {
+        items = parsePaycom(payload, key, entry.name);
+      } catch (err) {
+        // A reshaped response fails the scan on any page, as it always did.
+        throw Object.assign(/** @type {Error} */ (err), { paycomShape: true });
+      }
+      const previews = payload.jobPostingPreviews;
+      // Progress counts every row the source returned, including rows dropped
+      // for a missing title, so a page of dropped rows is not read as the end.
+      const ids = previews.map((p, i) => {
+        const id = p?.jobId;
+        return (typeof id === 'string' && id !== '') || typeof id === 'number' ? `id:${id}` : `row:${skip + i}`;
+      });
+      const total = payload.jobPostingPreviewsCount;
+      return {
+        items,
+        ids,
+        // Natural end: a short page (raw rows, before filtering).
+        next: previews.length < PAGE_SIZE ? null : skip + previews.length,
+        ...(typeof total === 'number' ? { total } : {}),
+      };
+    };
+
+    // A probe wants a failure back at once; a scan keeps the pages it read
+    // and reports the board partial (lib/board-truncation.mjs).
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
+    if (/** @type {any} */ (walk.error)?.paycomShape) throw walk.error;
+    const jobs = walk.items;
+    if (walk.error) {
+      console.error(`⚠️  paycom: ${entry.name} stopped at page ${walk.pages + 1} (${jobs.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     }
+    reportWalks(jobs, 'paycom', entry.name, [walk.truncated]);
     return jobs;
   },
 };

@@ -34,9 +34,9 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const CHANNEL_RE = /^[a-z0-9_]{5,32}$/i;
-const MAX_PAGES_CAP = 10;
 const DEFAULT_SINCE_DAYS = 30;
 const TITLE_CAP = 120;
 const PAGE_DELAY_MS = 500;
@@ -582,19 +582,12 @@ export function postToJob(post) {
   };
 }
 
-/** @param {unknown} raw @param {number} fallback @param {number} cap */
-function pageCount(raw, fallback, cap) {
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1) return fallback;
-  return Math.min(n, cap);
-}
-
 /** @type {Provider} */
 export default {
   id: 'telegram-channel',
 
   /**
-   * @param {{ name?: string, channel?: string, max_pages?: number|string, since_days?: number|string }} entry
+   * @param {{ name?: string, channel?: string, since_days?: number|string }} entry
    * @param {{ fetchText: Function, sleep?: Function, maxPages?: number, sinceMs?: number }} ctx
    */
   async fetch(entry, ctx) {
@@ -605,10 +598,12 @@ export default {
       throw new Error(`telegram-channel: "${entry.name || '?'}" needs a channel handle (5-32 letters, digits or underscores, no @), got ${JSON.stringify(entry.channel)}`);
     }
     // Pages are walked until the window is reached, so the inventory inside
-    // `since_days` is complete (Source Indexing Policy, rule 3), up to a cap
-    // that keeps one channel under ~5 s. ctx.maxPages (verify-portals) wins.
-    const entryPages = pageCount(entry.max_pages, MAX_PAGES_CAP, MAX_PAGES_CAP);
-    const maxPages = Math.min(entryPages, ctx.maxPages ?? Infinity);
+    // `since_days` is complete (Source Indexing Policy, rule 3). The walk ends
+    // only on proof (providers/_paginate.mjs): a post older than the window
+    // (a documented 'since-window' end on a newest-first channel), an empty
+    // page (the channel's first post was read), or a page t.me re-served.
+    // An entry max_pages is an explicit, reported sample; ctx.maxPages
+    // (verify-portals) is a silent probe.
     const sinceDays = Number(entry.since_days);
     const windowDays = Number.isFinite(sinceDays) && sinceDays > 0 ? sinceDays : DEFAULT_SINCE_DAYS;
     // The scanner's own early-stop window (max_posting_age_days) can only be
@@ -616,12 +611,8 @@ export default {
     const cutoff = Math.max(Date.now() - windowDays * DAY_MS, Number.isFinite(ctx.sinceMs) ? Number(ctx.sinceMs) : 0);
     const label = entry.name || `@${channel}`;
 
-    const jobs = [];
-    let before = null;
-    let read = 0;
-    let reachedCutoff = false;
-    let page = 0;
-    for (; page < maxPages; page++) {
+    /** @param {number | null} before @param {number} page */
+    const fetchPage = async (before, page) => {
       if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       const url = `https://t.me/s/${channel}${before === null ? '' : `?before=${before}`}`;
       let html;
@@ -642,26 +633,25 @@ export default {
       if (page === 0 && posts.length === 0 && textPosts > 0) {
         throw new Error(`telegram-channel: @${channel} served ${textPosts} text posts but none parsed — t.me markup changed`);
       }
-      if (posts.length === 0) break;
+      if (posts.length === 0) return { items: [], next: null };
       const oldest = Math.min(...posts.map((p) => p.id));
-      if (before !== null && oldest >= before) break; // t.me re-served the same page
-      read += posts.length;
+      // t.me re-served the same page: the cursor did not move back.
+      if (before !== null && oldest >= before) return { items: [], ids: [], next: null };
+      let reachedCutoff = false;
+      /** @type {{ post: string, job: any }[]} */
+      const items = [];
       for (const post of posts) {
         if (post.postedAt !== undefined && post.postedAt < cutoff) { reachedCutoff = true; continue; }
         const job = postToJob(post);
-        if (job) jobs.push(job);
+        if (job) items.push({ post: post.url, job });
       }
-      if (reachedCutoff) break;
-      before = oldest;
-    }
-    // Cap warning (same pattern as a16z-speedrun-talent/jibeapply/workday):
-    // the window was not reached, so the inventory is a prefix. Silent under
-    // ctx.maxPages, which is verify-portals asking for one page on purpose:
-    // with max_pages: 1 on the entry, maxPages === entryPages holds under the
-    // probe too, so the probe is excluded by name (#7180).
-    if (page >= maxPages && !reachedCutoff && maxPages === entryPages && ctx.maxPages == null) {
-      console.error(`⚠️  telegram-channel: ${label} truncated at max_pages=${maxPages} (${read} posts read, none older than since_days=${windowDays} yet) — raise max_pages on this entry for the full window`);
-    }
+      // Progress counts every post t.me served, kept or not: dropped posts
+      // still move the cursor.
+      return { items, ids: posts.map((p) => p.url), next: oldest, ...(reachedCutoff ? { end: 'since-window' } : {}) };
+    };
+
+    const walk = await paginate(ctx, entry, { start: /** @type {number | null} */ (null), fetchPage, idOf: (item) => item.post });
+    const jobs = reportWalks(walk.items.map((item) => item.job), 'telegram-channel', label, [walk.truncated]);
     return jobs;
   },
 };

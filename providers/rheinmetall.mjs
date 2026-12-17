@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
 import { sleep } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Rheinmetall provider — single-company (like ibm.mjs / dassault.mjs). The
 // public vacancy list at https://www.rheinmetall.com/{lang}/career/vacancies is
@@ -26,8 +27,12 @@ import { sleep } from './_http.mjs';
 // The list carries no posting date; postedAt is omitted (consumers treat an
 // absent date as "unknown", never as stale).
 
-const MAX_PAGES = 150; // safety cap (~1350 postings at 10/page); tune via entry.max_pages
-const MAX_JOBS = 1500; // cap total postings pulled
+//
+// The ?page=N walk ends only on proof the list is done (providers/_paginate.mjs):
+// a page with no cards (past the last page) or a page of already-seen ids (the
+// server clamps past-the-end pages to the last one). There is no page or job
+// count: an entry `max_pages`/`max_jobs` is an explicit, reported sample.
+
 const PAGE_DELAY_MS = 150; // polite pacing — full walks are >100 sequential requests
 
 /** @param {string} s */
@@ -102,13 +107,6 @@ export function parseVacancies(html, origin) {
   return out;
 }
 
-/** Resolve the page cap: positive integer `max_pages`, else default. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
-  return MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'rheinmetall',
@@ -124,34 +122,24 @@ export default {
     const origin = new URL(listUrl).origin;
     const company = typeof entry?.name === 'string' ? entry.name : '';
 
-    const probeCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(resolveMaxPages(entry), probeCap);
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
+      if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
       const html = await ctx.fetchText(`${listUrl}?page=${page}`, {
         headers: { accept: 'text/html' },
         redirect: 'error',
       });
       const rows = parseVacancies(html, origin);
-      if (rows.length === 0) {
-        if (page === 1) console.warn(`rheinmetall: page 1 returned no vacancy cards for ${company || '(unnamed)'} — markup may have changed`);
-        break; // past the last page
-      }
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        jobs.push({ title: row.title, url: row.url, company, location: row.location });
-      }
-      // No new ids → the server clamped ?page= to the last page (or looped). Stop.
-      if (fresh === 0) break;
-      if (jobs.length >= MAX_JOBS) break;
-    }
-    return jobs.slice(0, MAX_JOBS);
+      if (rows.length === 0 && index === 0) console.warn(`rheinmetall: page 1 returned no vacancy cards for ${company || '(unnamed)'} — markup may have changed`);
+      // The list prints no "last page" marker: the walk goes on until a page
+      // is empty or brings no fresh ids.
+      return {
+        items: rows.map((row) => ({ id: row.id, title: row.title, url: row.url, company, location: row.location })),
+        next: page + 1,
+      };
+    };
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.id });
+    const jobs = walk.items.map(({ id: _id, ...job }) => job);
+    return reportWalks(jobs, 'rheinmetall', company || undefined, [walk.truncated]);
   },
 };

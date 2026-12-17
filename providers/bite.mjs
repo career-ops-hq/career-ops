@@ -14,10 +14,14 @@
 // search. The list has no description. Posting URLs point at the employer's own
 // career domain, taken from the response.
 //
+// The search walk ends only on proof the listing is done
+// (providers/_paginate.mjs): a short or empty page, or a page of ids already
+// seen. An entry max_pages is an explicit, reported sample.
+//
 // Configure either the listing definition URL (auto-detected, as `api:` or
 // `careers_url:`) or `provider: bite` with `bite: { customer, listing }`.
 
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 import { coerceId } from './_ids.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
@@ -30,8 +34,6 @@ const CUSTOMER_RE = /^[\w.-]{1,80}$/;
 const LISTING_RE = /^[\w-]{1,80}$/;
 const KEY_RE = /\bkey\s*:\s*["']([A-Za-z0-9]{16,})["']/;
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 10;
-const MAX_PAGES_CAP = 50;
 const INTER_PAGE_DELAY_MS = 250;
 
 /**
@@ -62,12 +64,6 @@ function resolveListing(entry) {
     if (m && CUSTOMER_RE.test(m[1]) && LISTING_RE.test(m[2])) return { customer: m[1], listing: m[2] };
   }
   return null;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /** @param {unknown} value */
@@ -153,8 +149,6 @@ export default {
     if (!board) throw new Error(`bite: cannot derive a <customer>/<listing> for ${entry?.name}`);
     const ctxMax = Number(ctx?.maxPages);
     const probing = Number.isInteger(ctxMax) && ctxMax > 0;
-    const entryPages = resolveMaxPages(entry);
-    const pages = Math.min(entryPages, probing ? ctxMax : Infinity);
 
     // One-shot bootstrap (not a results page): the listing definition's public key.
     const def = await fetchTextWithRetry(
@@ -165,41 +159,35 @@ export default {
     const key = extractBiteKey(def);
     if (!key) throw new Error(`bite: no API key in the listing definition of ${board.customer}:${board.listing}`);
 
-    const jobs = [];
-    const seen = new Set();
-    /** @type {'complete' | 'cap' | 'fetch-error'} */
-    let stop = 'complete';
-    for (let page = 0; page < pages; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let json;
+      const offset = page * PAGE_SIZE;
+      const json = await fetchJsonWithRetry(ctx, API_URL, {
+        method: 'POST',
+        redirect: 'error',
+        // The API answers 406 unless the charset is spelled exactly like this.
+        headers: { 'content-type': 'application/json;charset=utf-8', accept: 'application/json' },
+        body: JSON.stringify({ key, filter: {}, limit: PAGE_SIZE, offset }),
+      });
+      // Only a failed request is a partial read; a wrong envelope fails the scan
+      // loud on any page, as before.
+      let parsed;
       try {
-        json = await fetchJsonWithRetry(ctx, API_URL, {
-          method: 'POST',
-          redirect: 'error',
-          // The API answers 406 unless the charset is spelled exactly like this.
-          headers: { 'content-type': 'application/json;charset=utf-8', accept: 'application/json' },
-          body: JSON.stringify({ key, filter: {}, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
-        });
+        parsed = parseBitePage(json, board, entry.name);
       } catch (err) {
-        if (page === 0 || probing) throw err;
-        console.warn(`bite: ${entry.name} stopped at page ${page + 1}: ${/** @type {any} */ (err)?.message}`);
-        stop = 'fetch-error';
-        break;
+        throw Object.assign(/** @type {Error} */ (err), { fatal: true });
       }
-      const { jobs: rows, rawCount } = parseBitePage(json, board, entry.name);
-      for (const job of rows) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (rawCount < PAGE_SIZE) break;
-      if (page === pages - 1 && entryPages <= (probing ? ctxMax : Infinity)) stop = 'cap';
-    }
-    if (stop === 'cap') {
-      console.warn(`bite: ${entry.name} stopped at the page ceiling (${entryPages}); raise max_pages on this entry`);
-      return markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    if (stop === 'fetch-error') return markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    return jobs;
+      const { jobs: rows, rawCount } = parsed;
+      // Progress ids cover every row the source returned, kept or not.
+      const ids = json.jobPostings.map((/** @type {any} */ p, /** @type {number} */ i) => coerceId(p?.id) || `row:${offset + i}`);
+      const total = Number.isFinite(json?.page?.total) ? json.page.total : null;
+      return { items: rows, ids, next: rawCount < PAGE_SIZE ? null : page + 1, total };
+    };
+
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+    if (/** @type {any} */ (walk.error)?.fatal) throw walk.error;
+    if (walk.error) console.warn(`bite: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
+    return reportWalks(walk.items, 'bite', entry?.name, [walk.truncated]);
   },
 };

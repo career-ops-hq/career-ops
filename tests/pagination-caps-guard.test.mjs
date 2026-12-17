@@ -1,0 +1,86 @@
+// Guard: no provider ends pagination on a fixed count.
+//
+// A page or job cap (MAX_PAGES, MAX_JOBS, a `max_pages` default) silently cut
+// every board bigger than the constant: SuccessFactors stopped Celestica at 40
+// pages while it was still returning new postings. providers/_paginate.mjs is
+// the one loop that ends a walk on proof of the board's end; a provider that
+// paginates must use it.
+//
+// This test fails when a provider outside NOT_YET_MIGRATED mentions a cap
+// identifier, so a new provider cannot add one. It also fails when a provider
+// on the list no longer does, so the list only shrinks: migrate a provider,
+// then delete its line.
+//
+// A second check closes the gap a name check leaves: a provider that stops on
+// its first page's size (or any count) and labels the result with a cap
+// reason ('page-cap', 'job-cap', 'page-budget') fails too, whatever its
+// constants are called. Any quoted cap reason on a code line counts: a
+// markTruncated(jobs, 'page-cap') call, a `truncated = { reason: 'job-cap' }`
+// literal, or a variable later passed to markTruncated.
+//
+// What it does not catch: a cap under another name (`for (let i = 0; i < 40;
+// i++)`, `LIMIT`, `while (offset < 5000)`) that is either silent or labelled
+// with a reason outside CAP_REASON_RE (e.g. joinup's 'first-page-only': it
+// reads only the server-rendered first page because no paging route is known), a
+// reason built at run time, or a migrated provider that ends a walk on its
+// own count inside fetchPage. tests/providers/_paginate.test.mjs
+// pins the helper's end rules; each migrated provider's own test pins a fake
+// board bigger than its old cap.
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
+import { pass, fail, ROOT } from './helpers.mjs';
+
+const CAP_RE = /\b(?:[A-Z_]*MAX_(?:PAGES|JOBS|RESULTS|POSTINGS|OFFSET|ITEMS|ROWS)[A-Z_]*|max_?pages|max_?jobs|maxPages|maxJobs)\b/;
+// A truncation reason that names a count the provider chose to stop at.
+const CAP_REASON_RE = /(['"`])(?:page-cap|job-cap|item-cap|page-budget)\1/;
+
+// Providers that still end pagination on a count (tracked follow-up: migrate
+// each to providers/_paginate.mjs, with a fake board bigger than its old cap).
+const NOT_YET_MIGRATED = new Set([
+]);
+
+// Sources whose per-scan budget is not a truncation: the read stops, but each
+// search keeps its cursor and the next scan resumes there, so no posting is
+// lost. Each entry names the resume evidence the guard requires in that file;
+// if the resume path goes, the exemption stops applying and the guard fails.
+const RESUMES_ACROSS_SCANS = new Map([
+  // career-ops's own shared index (the Map): a 4-page / 24-request budget per
+  // scan keeps the shared server well inside its rate limit; indexRead.searches
+  // carries each search's cursor, and lib/career-ops-index.mjs resumes from it.
+  ['career-ops-index.mjs', /progress\[walk\.i\] = \{ done: false, cursor: parsed\.nextCursor \}/],
+]);
+const resumeBroken = [...RESUMES_ACROSS_SCANS].filter(([f, re]) => !re.test(readFileSync(join(ROOT, 'providers', f), 'utf8'))).map(([f]) => f);
+
+const dir = join(ROOT, 'providers');
+const offenders = [];
+const stale = [];
+for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {
+  const code = readFileSync(join(dir, file), 'utf8').split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l));
+  // ctx.maxPages is the health-probe hint (verify-portals asks for one page),
+  // not a cap; the helper reads it, and a provider may check it to skip extras.
+  const hit = code.find((l) => CAP_RE.test(l.replace(/\bctx\??\.maxPages\b/g, '')));
+  if (hit && !NOT_YET_MIGRATED.has(file) && !(RESUMES_ACROSS_SCANS.has(file) && !resumeBroken.includes(file))) offenders.push(`${file}: ${hit.trim()}`);
+  if (!hit && NOT_YET_MIGRATED.has(file)) stale.push(file);
+}
+const missing = [...NOT_YET_MIGRATED].filter((f) => !readdirSync(dir).includes(f));
+
+// Cap reasons: no exemption list beyond RESUMES_ACROSS_SCANS. A provider that stops on a count must walk
+// with providers/_paginate.mjs instead; a source that serves no more than one
+// window reports 'source-window' (it is the source's limit, not a cap).
+const capReasons = [];
+for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {
+  readFileSync(join(dir, file), 'utf8').split('\n').forEach((l, i) => {
+    if (/^\s*(?:\/\/|\*|\/\*)/.test(l)) return;
+    if (RESUMES_ACROSS_SCANS.has(file) && !resumeBroken.includes(file)) return;
+    if (CAP_REASON_RE.test(l)) capReasons.push(`${file}:${i + 1}: ${l.trim()}`);
+  });
+}
+
+if (offenders.length === 0) pass('no provider outside the not-yet-migrated list ends pagination on a count (MAX_PAGES / MAX_JOBS / max_pages)');
+else fail(`providers end pagination on a count; walk with providers/_paginate.mjs instead:\n    ${offenders.join('\n    ')}`);
+if (stale.length === 0 && missing.length === 0) pass(`not-yet-migrated list is exact (${NOT_YET_MIGRATED.size} providers left)`);
+else fail(`remove from NOT_YET_MIGRATED (migrated or deleted): ${[...stale, ...missing].join(', ')}`);
+if (capReasons.length === 0) pass("no provider marks a board truncated with a cap reason ('page-cap' / 'job-cap' / 'page-budget')");
+else fail(`providers label a count-based stop as a cap; walk with providers/_paginate.mjs (or report 'source-window' for a one-window source):\n    ${capReasons.join('\n    ')}`);
+if (resumeBroken.length === 0) pass(`every resume-across-scans exemption still saves its cursor (${RESUMES_ACROSS_SCANS.size})`);
+else fail(`exempt as resuming across scans, but the cursor-saving line is gone: ${resumeBroken.join(', ')}`);

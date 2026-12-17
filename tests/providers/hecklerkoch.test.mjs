@@ -54,6 +54,15 @@ try {
   const hkJobs = await hk.fetch({ name: 'Heckler & Koch', api: 'https://www.heckler-koch.com/de/Karriere/Stellenangebote' }, { fetchText: async () => hkHtml });
   if (hkJobs.length === 2 && hkJobs[0].company === 'Heckler & Koch' && hkJobs[0].location === '') pass('hecklerkoch.fetch() returns normalized jobs from one request');
   else fail(`hecklerkoch.fetch() wrong: ${JSON.stringify(hkJobs)}`);
+
+  // No count bound on the list: a board far past the old 500-job cap is returned whole.
+  let bigHtml = '<html>';
+  for (let i = 0; i < 1500; i++) bigHtml += hkCard(`h${String(i).padStart(6, '0')}`, `Role ${i}`);
+  bigHtml += '</html>';
+  let bigCalls = 0;
+  const bigJobs = await hk.fetch({ name: 'Heckler & Koch', api: 'https://www.heckler-koch.com/de/Karriere/Stellenangebote' }, { fetchText: async () => { bigCalls++; return bigHtml; } });
+  if (bigJobs.length === 1500 && bigCalls === 1 && !bigJobs.truncated) pass('hecklerkoch.fetch() returns every card on a 1,500-posting page (no job cap), one request');
+  else fail(`hecklerkoch.fetch() big board: ${bigJobs.length} jobs, ${bigCalls} calls, truncated=${JSON.stringify(bigJobs.truncated)}`);
 } catch (e) {
   fail(`hecklerkoch provider tests crashed: ${e.message}`);
 }

@@ -2,6 +2,7 @@
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 /** @typedef {import('./_types.js').Provider} Provider */
 
@@ -66,8 +67,14 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // config/profile.yml target_roles), `q`, `since_days`, `workplace_types`,
 // `job_types` and `state`. The API reads the two lists as `workplaceType` and
 // `type`, comma-joined. It has no country filter, so a `country` key draws a
-// warning and is not sent. `max_pages` stays on the entry itself, as it does
-// for jobbankca and mycareersfuture.
+// warning and is not sent. An optional `max_pages`/`max_jobs` stays on the
+// entry itself: an explicit per-keyword sample, reported as a partial read.
+//
+// Each keyword's sweep ends only on proof (providers/_paginate.mjs): a short
+// page, an empty page, a page of already-seen postings, or the recency window
+// below ('since-bound'). There is no page count. The API serves no offset past
+// 9,900, so a keyword whose sweep reaches that window is reported partial
+// ('source-window': split it into narrower keywords), never cut silently.
 //
 // One entry, N independent queries. Three places where this reads the
 // provider contract for that shape:
@@ -77,7 +84,7 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //   - A failed page ends its own sweep and the others continue (workday's
 //     policy). Sweeps 1-6 are complete and correct when sweep 7 dies. During
 //     a probe the rejection propagates unwrapped instead.
-//   - `max_pages` is per keyword, so the entry's ceiling is
+//   - An entry `max_pages` is per keyword, so the entry's sample is
 //     max_pages × keywords.length.
 
 const API_BASE = 'https://portal.gupy.io/api/job-search/jobs';
@@ -87,12 +94,12 @@ const API_HOST = 'portal.gupy.io';
 // resolves to this provider; fetch() only ever calls API_BASE.
 const PLATFORM_HOSTS = new Set([API_HOST, 'employability-portal.gupy.io']);
 const PER_PAGE = 100; // server-side maximum
-const DEFAULT_MAX_PAGES = 5; // × PER_PAGE = 500 postings per keyword
-// The API's own ceiling: offset 10,000 and beyond answers 400, so no keyword
-// goes deeper than 100 pages. On an honest feed a short page stops iteration
-// long before that: a measured 10-keyword sweep needed 13 requests and no
-// keyword got past page 4.
-const MAX_PAGES_CAP = 100;
+// The API's own window: offset 10,000 and beyond answers 400, so no keyword
+// can be read deeper than offset 9,900. This is the source's refusal, not a
+// page count: a sweep that reaches it is reported partial ('source-window').
+// On an honest feed a short page stops iteration long before that: a measured
+// 10-keyword sweep needed 13 requests and no keyword got past page 4.
+const SOURCE_WINDOW_OFFSET = 10_000;
 // Spacing between requests to the same host. No throttling observed; this is
 // the contract's default range.
 const INTER_REQUEST_DELAY_MS = 200;
@@ -140,13 +147,6 @@ function assertApiUrl(url) {
     throw new Error(`gupy: untrusted hostname "${parsed.hostname}"; must be ${API_HOST}`);
   }
   return url;
-}
-
-/** Resolve the per-keyword page cap: a positive integer `max_pages`, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** The entry's `gupy:` block, or {} when absent or not a mapping. */
@@ -361,7 +361,6 @@ export default {
 
   async fetch(entry, ctx) {
     assertApiUrl(API_BASE);
-    const maxPages = resolveMaxPages(entry);
     const cfg = searchConfig(entry);
     const keywords = resolveKeywords(cfg);
     if (keywords.length === 0) {
@@ -416,13 +415,25 @@ export default {
     // whole. Set beside each warning below, so the two never disagree.
     let partialReason = null;
 
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
     for (const keyword of keywords) {
       if (pagesAttempted >= pageBudget) break;
-      for (let page = 0; page < maxPages; page++) {
-        if (pagesAttempted >= pageBudget) break;
+      /** @param {number} offset */
+      const fetchPage = async (offset) => {
+        if (offset >= SOURCE_WINDOW_OFFSET) {
+          // The API answers 400 here: the rest of this keyword is out of the
+          // source's reach. Reported, never silent.
+          throw Object.assign(new Error(`the API serves no offset past ${SOURCE_WINDOW_OFFSET - PER_PAGE}`), { walkReason: 'source-window' });
+        }
+        // ctx.maxPages is a total budget for the call (see the header), counted
+        // in pages attempted: once it is spent, this sweep reads nothing more.
+        // Only a probe has one, and a probe's result is never a scan.
+        if (pagesAttempted >= pageBudget) return { items: [], next: null };
+        const page = offset / PER_PAGE;
         const params = new URLSearchParams({
           jobName: keyword,
-          offset: String(page * PER_PAGE),
+          offset: String(offset),
           limit: String(PER_PAGE),
         });
         if (workplaceTypes) params.set('workplaceType', workplaceTypes);
@@ -432,56 +443,55 @@ export default {
         const url = assertApiUrl(`${API_BASE}?${params}`);
         if (pagesAttempted > 0) await sleep(INTER_REQUEST_DELAY_MS, ctx);
         pagesAttempted++;
-        let rows;
-        try {
-          const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
-          rows = extractGupyRows(json, keyword, page);
-        } catch (err) {
-          // A probe must see the rejection itself: verify-portals identifies
-          // its budget cut-off by the error's identity.
-          if (probing) throw err;
-          if (firstError === null) firstError = err;
-          console.error(`⚠️  gupy: sweep "${keyword}" stopped at page ${page}: ${err?.message || String(err)}`);
-          partialReason ??= 'fetch-error';
-          break;
-        }
+        const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
+        const rows = extractGupyRows(json, keyword, page);
         succeededOnce = true;
+        const pageJobs = rows.map((raw) => normalizeGupyApiJob(raw)).filter(Boolean);
+        return {
+          items: pageJobs,
+          // Progress counts every row the API returned, kept or not.
+          ids: rows.map((r) => (r?.id != null ? `id:${r.id}` : typeof r?.jobUrl === 'string' ? r.jobUrl.trim() : '')).filter(Boolean),
+          // A short page is the end of the feed (see the header on why
+          // `pagination.total` cannot be used for this).
+          next: rows.length < PER_PAGE ? null : offset + PER_PAGE,
+          // Newest-first ordering means once a whole page sits past the window,
+          // every later page does too: a documented early end, not a partial read.
+          ...(pageIsPastWindow(pageJobs, cutoffMs) ? { end: 'since-bound' } : {}),
+        };
+      };
 
-        const pageJobs = [];
-        for (const raw of rows) {
-          const normalized = normalizeGupyApiJob(raw);
-          if (!normalized) continue;
-          pageJobs.push(normalized);
-          if (seen.has(normalized.url)) continue;
-          seen.add(normalized.url);
-          // Undated postings pass the window, the same "don't penalize missing
-          // data" convention scan.mjs's date filters use.
-          if (filterCutoff !== null && typeof normalized.postedAt === 'number'
-              && normalized.postedAt < filterCutoff) {
-            continue;
-          }
-          out.push(normalized);
-        }
+      let walk;
+      try {
+        walk = await paginate(ctx, entry, {
+          start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+        });
+      } catch (err) {
+        // A probe must see the rejection itself: verify-portals identifies
+        // its budget cut-off by the error's identity.
+        if (probing) throw err;
+        if (firstError === null) firstError = err;
+        console.error(`⚠️  gupy: sweep "${keyword}" stopped at page 0: ${/** @type {any} */ (err)?.message || String(err)}`);
+        partialReason ??= 'fetch-error';
+        continue;
+      }
+      if (walk.error && walk.truncated?.reason === 'fetch-error') {
+        console.error(`⚠️  gupy: sweep "${keyword}" stopped at page ${walk.pages}: ${/** @type {any} */ (walk.error)?.message || String(walk.error)}`);
+      }
+      if (walk.truncated?.reason === 'source-window') {
+        console.error(`⚠️  gupy: "${keyword}" reached the API's offset window (${walk.items.length} postings read, feed has more); split "${keyword}" into narrower keywords`);
+      }
+      walks.push(walk.truncated);
 
-        // A short page is the end of the feed (see the header on why
-        // `pagination.total` cannot be used for this).
-        if (rows.length < PER_PAGE) break;
-        // Newest-first ordering means once a whole page sits past the window,
-        // every later page does too.
-        if (pageIsPastWindow(pageJobs, cutoffMs)) break;
-        // Full page in hand and no max_pages left: the feed has more, and
-        // either this entry's max_pages or the API's own ceiling stopped us.
-        // Not warned when ctx.maxPages did the cutting; a probe is not a
-        // misconfiguration.
-        if (page + 1 >= maxPages && !probing) {
-          const remedy = maxPages < MAX_PAGES_CAP
-            ? 'raise max_pages on this entry for more'
-            : `the API serves no deeper, so split "${keyword}" into narrower keywords`;
-          console.error(
-            `⚠️  gupy: "${keyword}" truncated at max_pages=${maxPages} (${maxPages * PER_PAGE} postings read, feed has more); ${remedy}`,
-          );
-          partialReason ??= 'page-cap';
+      for (const normalized of walk.items) {
+        if (seen.has(normalized.url)) continue;
+        seen.add(normalized.url);
+        // Undated postings pass the window, the same "don't penalize missing
+        // data" convention scan.mjs's date filters use.
+        if (filterCutoff !== null && typeof normalized.postedAt === 'number'
+            && normalized.postedAt < filterCutoff) {
+          continue;
         }
+        out.push(normalized);
       }
     }
 
@@ -492,6 +502,7 @@ export default {
     if (!succeededOnce && firstError !== null) throw firstError;
     // A partly read board says so in the return value, so scan.mjs logs it
     // `partial` instead of `reachable` (lib/board-truncation.mjs).
+    if (walks.some(Boolean)) return reportWalks(out, 'gupy', entry?.name, walks);
     if (partialReason) markTruncated(out, partialReason, { fetched: out.length });
     return out;
   },

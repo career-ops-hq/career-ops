@@ -20,8 +20,9 @@ import { decodeEntities } from './_html-entities.mjs';
 // The list carries no explicit location or date; H&K is effectively
 // single-site (Oberndorf), and titles often name the site, so we leave location
 // empty rather than guess. detect() claims the heckler-koch.com host.
-
-const MAX_JOBS = 500; // generous cap; the board is tiny
+//
+// The one SSR page IS the whole board (it has no paging), so every card it
+// serves is returned: no count bound on the list (providers/_paginate.mjs).
 
 /** @param {string} s */
 function clean(s) {
@@ -94,11 +95,6 @@ export default {
     const company = typeof entry?.name === 'string' && entry.name.trim() ? entry.name : 'Heckler & Koch';
     const html = await ctx.fetchText(listUrl, { headers: { accept: 'text/html' }, redirect: 'error' });
     const rows = parseListing(html);
-    const jobs = [];
-    for (const row of rows) {
-      jobs.push({ title: row.title, url: row.url, company, location: '' });
-      if (jobs.length >= MAX_JOBS) break;
-    }
-    return jobs;
+    return rows.map((row) => ({ title: row.title, url: row.url, company, location: '' }));
   },
 };

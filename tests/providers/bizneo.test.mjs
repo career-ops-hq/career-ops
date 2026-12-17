@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — bizneo');
 
@@ -109,25 +110,31 @@ const U = 'https://empleo.acme.example.com/jobs';
 }
 
 {
-  // The walk is bounded by the provider's own ceiling, whatever the source serves.
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs): the
+  // old code stopped silently at 30 pages (max_pages clamped to 100).
   const log = [];
-  const endless = { fetchText: async (url) => { log.push(url); const n = Number(new URL(url).searchParams.get('page') || 1); return page([card(`job-${n}`, `Job ${n}`, ['Madrid'])]); }, sleep: async () => {} };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let jobs, huge;
+  // PAGES pages of 10 cards each, then a page with no cards.
+  const board = (PAGES) => ({
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      if (n > PAGES) return page([]);
+      return page(Array.from({ length: 10 }, (_, i) => card(`job-${n}-${i}`, `Job ${n}-${i}`, ['Madrid'])));
+    },
+    sleep: async () => {},
+  });
+  const errs = []; const err0 = console.error; console.error = (...a) => errs.push(a.join(' '));
   try {
-    jobs = await bizneo.fetch({ ...entry, max_pages: 3 }, endless);
-    var logAfterFirst = log.length;
+    const big = await bizneo.fetch(entry, board(300));
+    check(big.length === 3000 && new Set(big.map((j) => j.url)).size === 3000 && log.length === 301 && !boardTruncation(big) && errs.length === 0, 'a 300-page board (3x the old 100-page ceiling) is read whole, ending on the empty page past it');
     log.length = 0;
-    huge = await bizneo.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally {
-    console.warn = warn;
-  }
-  check(logAfterFirst === 3 && jobs.length === 3, 'entry max_pages stops the walk');
-  check(jobs.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 100 && huge.length === 100, 'max_pages is clamped to the hard ceiling (100)');
-  log.length = 0;
-  const probe = await bizneo.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+    const three = await bizneo.fetch({ ...entry, max_pages: 3 }, board(300));
+    const t = boardTruncation(three);
+    check(log.length === 3 && three.length === 30 && t?.reason === 'entry-limit' && errs.length === 1 && /partly read \(entry-limit/.test(errs[0]), 'entry max_pages is a reported partial read (entry-limit), never a silent one');
+    log.length = 0; errs.length = 0;
+    const probe = await bizneo.fetch(entry, { ...board(300), maxPages: 1 });
+    check(log.length === 1 && probe.length === 10 && !boardTruncation(probe) && errs.length === 0, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+  } finally { console.error = err0; }
 }
 
 {

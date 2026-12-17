@@ -15,26 +15,22 @@
 // application routes; the openings and detail paths are not listed. The 5 s
 // delay is honoured as the inter-page delay (`INTER_PAGE_DELAY_MS`). No detail
 // pages are fetched.
+//
+// The walk goes ?pge=1,2,... until the board proves its end
+// (providers/_paginate.mjs): an empty page, or a page of postings already
+// seen (a board clamps a ?pge past its last page back to the last page).
+// There is no page cap, and the pager's "of N" is not trusted as the end.
 
 import { departmentTeamFields } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { HTML_TAG_RE } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantstack\.com$/;
 const NON_BOARD_LABELS = new Set(['www', 'app', 'api', 'static', 'cdn', 'help', 'support']);
 const DETAIL_ID_RE = /^[A-Za-z0-9]+$/;
 const INTER_PAGE_DELAY_MS = 5000; // robots.txt Crawl-delay: 5
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * Board hostname from an entry; the origin is rebuilt from it (path and port
@@ -126,45 +122,20 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`applicantstack: cannot derive a <board>.applicantstack.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
-    const ctxMax = Number(ctx?.maxPages);
-    const maxPages = Math.min(resolveMaxPages(entry), ctxMax > 0 ? ctxMax : Infinity);
-    const jobs = [];
-    const seen = new Set();
-    let stop = 'complete';
-    let total;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = `https://${host}/x/openings${page > 1 ? `?pge=${page}` : ''}`;
-      let html;
-      try {
-        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
-        console.error(`⚠️  applicantstack: ${name} page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
-        stop = 'fetch-error';
-        break;
-      }
-      const parsed = parseOpeningsPage(html, host, name);
-      total = parsed.total ?? total;
-      let added = 0;
-      for (const j of parsed.jobs) {
-        if (seen.has(j.url)) continue;
-        seen.add(j.url);
-        jobs.push(j);
-        added += 1;
-      }
-      // Natural end: no rows, or the pager's total reached. A page that adds nothing new ends the
-      // walk only when the board states no total (a clamped page repeats forever); with a total the
-      // pager decides, so a repeated page followed by new postings is still read.
-      if (parsed.rawRows === 0 || (total !== undefined ? jobs.length >= total : added === 0)) { stop = 'complete'; break; }
-      if (page === maxPages) stop = 'cap';
-    }
-    if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
-      console.error(`⚠️  applicantstack: ${name} hit the ${maxPages}-page cap with ${jobs.length} postings; raise max_pages on this entry`);
-    }
-    if (stop === 'cap' || stop === 'fetch-error') {
-      markTruncated(jobs, stop === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length, ...(total !== undefined ? { total } : {}) });
-    }
-    return jobs;
+    // A first-page failure (and any failure under a health probe) propagates
+    // unwrapped: there is no partial board to keep.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      onError: Number.isInteger(ctx?.maxPages) ? 'throw' : 'partial',
+      fetchPage: async (page) => {
+        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const html = await fetchTextWithRetry(ctx, `https://${host}/x/openings${page > 1 ? `?pge=${page}` : ''}`, { redirect: 'error' });
+        const parsed = parseOpeningsPage(html, host, name);
+        return { items: parsed.jobs, next: page + 1, ...(parsed.total !== undefined ? { total: parsed.total } : {}) };
+      },
+    });
+    if (walk.error) console.error(`⚠️  applicantstack: ${name} page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${walk.items.length} postings`);
+    return reportWalks(walk.items, 'applicantstack', name, [walk.truncated]);
   },
 };

@@ -29,10 +29,8 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 const LIST_PATH_RE = /^\/prj\/lst\/[0-9a-f]{32}\/[\w.-]{1,120}\.htm$/i;
 
@@ -62,12 +60,6 @@ function resolveBoard(entry) {
     throw new Error(`concludis: careers_url must be the board's list page /prj/lst/<32 hex>/<name>.htm: ${raw}`);
   }
   return { host: u.hostname, path: u.pathname };
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -112,36 +104,24 @@ export default {
   async fetch(entry, ctx) {
     const { host, path } = resolveBoard(entry);
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let capped = false;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = `https://${host}${path}${page > 1 ? `?page=${page}` : ''}`;
-      const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      const { jobs: parsed, rows, pages } = parseListPage(html, host, company);
-      if (rows > 0 && parsed.length === 0) {
-        throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);
-      }
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // The pager decides, not the count left after de-duplication: a page that repeats earlier
-      // postings may still be followed by new ones. The page ceiling bounds a source that lies.
-      if (rows === 0 || page >= pages) break;
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-    if (capped) {
-      console.warn(`concludis: ${entry?.name || host}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      fetchPage: async (page, index) => {
+        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const url = `https://${host}${path}${page > 1 ? `?page=${page}` : ''}`;
+        const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        const { jobs: parsed, rows, pages } = parseListPage(html, host, company);
+        if (rows > 0 && parsed.length === 0) {
+          throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);
+        }
+        // The pager is the source's own end: no page after its last option.
+        return { items: parsed, next: page < pages ? page + 1 : null };
+      },
+    });
+    return reportWalks(walk.items, 'concludis', entry?.name || host, [walk.truncated]);
   },
 };

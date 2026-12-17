@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — justjoin');
 
@@ -102,6 +103,52 @@ try {
 
   if (capturedOpts && capturedOpts.redirect === 'error') pass('justjoin.fetch() passes redirect:"error"');
   else fail(`justjoin.fetch() should pass redirect:"error", got ${JSON.stringify(capturedOpts)}`);
+
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // the old code stopped at MAX_PAGES = 50 pages (5,000 offers) silently.
+  {
+    const warns = [];
+    const origErr = console.error;
+    console.error = (...a) => warns.push(a.join(' '));
+    // A cursor board of TOTAL offers, PAGE per page; `next` is null past the end.
+    const board = (TOTAL, calls, { PAGE = 100, ignoreCursor = false } = {}) => ({
+      transport: 'http',
+      fetchText: async () => '',
+      fetchJson: async (url) => {
+        calls.n++;
+        let from = Number(new URL(url).searchParams.get('from'));
+        if (ignoreCursor) from = 0;
+        const n = Math.max(0, Math.min(PAGE, TOTAL - from));
+        const data = Array.from({ length: n }, (_, i) => ({ slug: `o-${from + i}`, title: `Role ${from + i}` }));
+        return { data, meta: { next: { cursor: from + n < TOTAL ? from + n : null } } };
+      },
+    });
+    const e = (extra = {}) => ({ name: 'JJ', careers_url: 'https://justjoin.it/job-offers/all-locations', ...extra });
+    try {
+      let calls = { n: 0 };
+      let jobs = await jj.fetch(e(), board(15000, calls));
+      if (jobs.length === 15000 && new Set(jobs.map((j) => j.url)).size === 15000 && calls.n === 150 && warns.length === 0 && !boardTruncation(jobs)) pass('justjoin reads a 15,000-offer board whole (3x the old 50-page cap), ending on the null cursor');
+      else fail(`justjoin big board wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+
+      warns.length = 0; calls = { n: 0 };
+      jobs = await jj.fetch(e(), board(1000, calls, { ignoreCursor: true }));
+      if (jobs.length === 100 && calls.n === 2 && !boardTruncation(jobs)) pass('justjoin stops on a page of already-seen offers when the API ignores the cursor');
+      else fail(`justjoin ignored-cursor wrong: ${jobs.length} jobs, ${calls.n} calls`);
+
+      warns.length = 0; calls = { n: 0 };
+      jobs = await jj.fetch(e(), { ...board(15000, calls), maxPages: 1 });
+      if (jobs.length === 100 && calls.n === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('justjoin health probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`justjoin probe wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+
+      warns.length = 0; calls = { n: 0 };
+      jobs = await jj.fetch(e({ max_pages: 3 }), board(15000, calls));
+      const t = boardTruncation(jobs);
+      if (jobs.length === 300 && calls.n === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /JJ partly read \(entry-limit/.test(warns[0])) pass('justjoin entry max_pages is a reported partial read (entry-limit)');
+      else fail(`justjoin entry limit wrong: ${jobs.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+    } finally {
+      console.error = origErr;
+    }
+  }
 
   let ssrfRejected = false;
   try {

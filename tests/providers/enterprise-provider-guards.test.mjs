@@ -117,7 +117,7 @@ test('csod: rejects credentials/ports, skips blank api override, encodes requisi
   assert.equal(probeJobs.length, 25);
   assert.equal(boardTruncation(probeJobs), null);
 
-  // Bounded entry max_pages truncates and marks canonical jobs.truncated.
+  // An entry max_pages is an explicit sample: honoured, and marked as a partial read (entry-limit).
   let cappedCalls = 0;
   const cappedJobs = await csod.fetch(
     { name: 'Acme', api: 'https://acme.csod.com/ux/ats/careersite/4/home?c=acme', max_pages: 1 },
@@ -140,7 +140,7 @@ test('csod: rejects credentials/ports, skips blank api override, encodes requisi
   );
   assert.equal(cappedCalls, 1);
   assert.deepEqual(boardTruncation(cappedJobs), {
-    reason: 'page-cap',
+    reason: 'entry-limit',
     fetched: 25,
     total: 100,
     source: 'truncated',
@@ -181,7 +181,7 @@ test('phenom: guards blank/credentials config, urlPrefix="/", whitespace jobId, 
     const capped = await phenom.fetch(
       { name: 'PhenomCo', careers_url: 'https://careers.example.com', max_pages: 1 },
       {
-        maxPages: 5,
+        // no ctx.maxPages: a probe never reports an entry limit (#7180)
         sleep: async () => {},
         fetchJson: async () => ({
           refineSearch: {
@@ -196,9 +196,9 @@ test('phenom: guards blank/credentials config, urlPrefix="/", whitespace jobId, 
         }),
       },
     );
-    assert.equal(capped.phenomTruncated, true);
+    assert.equal(capped.phenomTruncated, undefined);
     assert.deepEqual(boardTruncation(capped), {
-      reason: 'page-cap',
+      reason: 'entry-limit',
       fetched: 100,
       total: 250,
       source: 'truncated',
@@ -252,7 +252,7 @@ test('successfactors: tightens detect() host checks, parseTiles/parseCsbJobs san
     );
     assert.equal(rmkCapped.length, 2);
     assert.deepEqual(boardTruncation(rmkCapped), {
-      reason: 'job-cap',
+      reason: 'entry-limit',
       fetched: 2,
       source: 'truncated',
     });
@@ -270,8 +270,9 @@ test('successfactors: tightens detect() host checks, parseTiles/parseCsbJobs san
       },
     );
     assert.deepEqual(boardTruncation(csbCapped), {
-      reason: 'page-cap',
+      reason: 'entry-limit',
       fetched: 10,
+      total: 50,
       source: 'truncated',
     });
   } finally {
@@ -322,7 +323,7 @@ test('successfactors: dot-segment slugs fall back to "job"', () => {
   ]);
 });
 
-test('successfactors RMK: an exact-limit short final page is complete, a sliced or full boundary page is truncated', async () => {
+test('successfactors RMK: a board that ends inside max_jobs is complete; a limit that cuts it is a reported entry-limit', async () => {
   const origErr = console.error;
   console.error = () => {};
   const tile = (i) => `<li class="job-tile job-id-${i}"><a data-url="/job/x/${i}/" class="jobTitle-link" href="#">Role ${i}</a></li>`;
@@ -340,37 +341,39 @@ test('successfactors RMK: an exact-limit short final page is complete, a sliced 
     );
   };
   try {
-    const exact = await run([5, 2], 7);
-    assert.equal(exact.length, 7);
-    assert.equal(boardTruncation(exact), null);
+    const within = await run([5, 2], 8);
+    assert.equal(within.length, 7);
+    assert.equal(boardTruncation(within), null);
     const sliced = await run([5, 4], 7);
     assert.equal(sliced.length, 7);
-    assert.equal(boardTruncation(sliced)?.reason, 'job-cap');
+    assert.equal(boardTruncation(sliced)?.reason, 'entry-limit');
+    // The RMK fragment carries no total, so a board that exactly fills the
+    // limit cannot be told from one with more: it is reported, never silent.
     const fullBoundary = await run([5, 5, 5], 10);
     assert.equal(fullBoundary.length, 10);
-    assert.equal(boardTruncation(fullBoundary)?.reason, 'job-cap');
+    assert.equal(boardTruncation(fullBoundary)?.reason, 'entry-limit');
   } finally {
     console.error = origErr;
   }
 });
 
-test('successfactors CSB: a page cap from an early sweep is cleared once a later sweep read every reported posting', async () => {
+test('successfactors CSB: postings an unstable sort hid from the first sweep are read by the second, unmarked', async () => {
   const origErr = console.error;
   console.error = () => {};
   try {
     let call = 0;
+    const rows = (ids) => ids.map((i) => ({ response: { id: String(i), unifiedStandardTitle: `Role ${i}`, unifiedUrlTitle: `Role-${i}` } }));
+    const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
     const jobs = await successfactors.fetch(
-      { name: 'CsbCo', careers_url: 'https://jobs.csbco.example', sfVariant: 'csb', max_pages: 1 },
+      { name: 'CsbCo', careers_url: 'https://jobs.csbco.example', sfVariant: 'csb' },
       {
         fetchText: async () => '<a href="/search/?locale=en_US">en</a>',
-        fetchJson: async () => {
-          const base = (call++) * 10;
-          return {
-            totalJobs: 20,
-            jobSearchResult: Array.from({ length: 10 }, (_, i) => ({
-              response: { id: String(base + i), unifiedStandardTitle: `Role ${base + i}`, unifiedUrlTitle: `Role-${base + i}` },
-            })),
-          };
+        fetchJson: async (_u, o) => {
+          const sweep = call++ < 3 ? 1 : 2;
+          const pn = JSON.parse(o.body).pageNumber;
+          // Sweep 1: page 1 repeats half of page 0 (the reshuffle), so ids 15-19 are never served.
+          const pages = sweep === 1 ? [range(0, 10), [...range(0, 5), ...range(10, 15)], []] : [range(0, 10), range(10, 20), []];
+          return { totalJobs: 20, jobSearchResult: rows(pages[pn] ?? []) };
         },
       },
     );

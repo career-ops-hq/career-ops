@@ -6,7 +6,7 @@ import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Lumesse TalentLink (Cornerstone) career sites — one employer per entry, so
 // entries go under `tracked_companies:`.
@@ -64,10 +64,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // refuses the cached values (403), they are dropped so the next scan reads the
 // page again.
 //
-// Pagination: PAGE_SIZE rows per request, DEFAULT_MAX_PAGES unless the entry
-// sets max_pages (capped at MAX_PAGES_CAP), and ctx.maxPages for a probe. A
-// short page or reaching `jobsCount` ends the walk. A walk stopped by the page
-// cap or by a failed page marks the returned array (`jobs.truncated`).
+// Pagination: PAGE_SIZE rows per request, walked until the board proves its
+// end (providers/_paginate.mjs): a short or empty page, or a page of ids
+// already seen. There is no page cap, and `jobsCount` is not trusted as the
+// end. A walk stopped by a failed page, or by an explicit entry max_pages /
+// max_jobs, marks the returned array (`jobs.truncated`).
 //
 // Failures: an unknown tenant subdomain answers 404. A tenant host answers 403
 // for a path with no career page, and the FO API answers 403 for an unknown
@@ -81,8 +82,6 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // host read from a page must match FO_HOST_RE in every case.
 
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20; // 2000 postings
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const VENDOR_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.recruitmentplatform\.com$/;
 const FO_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:recruitmentplatform|lumessetalentlink|sabatalentlink)\.com$/;
@@ -301,7 +300,8 @@ function descriptionOf(customFields) {
  * Normalize one page of the FO jobs response.
  * @param {any} json
  * @param {{detailPage: string, company: string, locations: ReturnType<typeof parseCriteria>, jobIdPrefix?: string}} opts
- * @returns {{jobs: import('./_types.js').Job[], rawCount: number, total: number | undefined}}
+ * `rawIds` names every row the source returned, kept or not, for the walk's progress rule.
+ * @returns {{jobs: import('./_types.js').Job[], rawCount: number, rawIds: string[], total: number | undefined}}
  */
 export function parseJobsResponse(json, { detailPage, company, locations, jobIdPrefix = '' }) {
   // An empty board, and a page past the end, answer `{globals: {jobsCount: 0}}`
@@ -316,6 +316,10 @@ export function parseJobsResponse(json, { detailPage, company, locations, jobIdP
   const totalRaw = globals && globals.jobsCount;
   const total = Number.isInteger(totalRaw) && totalRaw >= 0 ? totalRaw : undefined;
   const jobs = [];
+  const rawIds = rows.map((/** @type {any} */ row, /** @type {number} */ n) => {
+    const key = row && typeof row === 'object' ? row.id ?? row.jobFields?.id : undefined;
+    return key !== undefined && key !== null && key !== '' ? `id:${key}` : `#${n}:${JSON.stringify(row)?.slice(0, 200)}`;
+  });
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const f = row.jobFields && typeof row.jobFields === 'object' ? row.jobFields : {};
@@ -343,14 +347,7 @@ export function parseJobsResponse(json, { detailPage, company, locations, jobIdP
     if (description) job.description = description;
     jobs.push(job);
   }
-  return { jobs, rawCount: rows.length, total };
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+  return { jobs, rawCount: rows.length, rawIds, total };
 }
 
 /** @param {string} siteId */
@@ -441,58 +438,43 @@ export default {
       }
     }
 
-    const maxPages = Math.min(resolveMaxPages(entry), probing ? ctxMaxPages : Infinity);
-    const jobs = [];
-    const seen = new Set();
-    /** @type {'complete'|'cap'|'fetch-error'} */
-    let stopReason = 'complete';
-    let lastRaw = 0;
-    let total;
-    let page = 0;
-    for (; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = `${api}/jobs?firstResult=${page * PAGE_SIZE}&maxResults=${PAGE_SIZE}&sortBy=DPOSTINGSTART&sortOrder=desc`;
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, url, {
-          method: 'POST',
-          body: JSON.stringify({ searchCriteria: {} }),
-          redirect: 'error',
-          headers,
-        });
-      } catch (err) {
-        if (probing) throw err;
-        if (page === 0) {
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      onError: probing ? 'throw' : 'partial',
+      fetchPage: async (offset, index) => {
+        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const url = `${api}/jobs?firstResult=${offset}&maxResults=${PAGE_SIZE}&sortBy=DPOSTINGSTART&sortOrder=desc`;
+        let json;
+        try {
+          json = await fetchJsonWithRetry(ctx, url, {
+            method: 'POST',
+            body: JSON.stringify({ searchCriteria: {} }),
+            redirect: 'error',
+            headers,
+          });
+        } catch (err) {
+          // A probe's rejection propagates unwrapped; a first page refused 403
+          // means the cached site values are stale, or there is no board.
+          if (probing || index > 0) throw err;
           if (board && /** @type {any} */ (err)?.status === 403) ctx?.idCache?.delete(board.pageUrl);
           throw as404(err, `talentlink: site id not recognised by ${foHost}`);
         }
-        console.warn(`talentlink: page ${page + 1} failed for ${entry.name} — keeping ${jobs.length} postings from earlier pages (${/** @type {any} */ (err)?.message})`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      const parsed = parseJobsResponse(json, { detailPage, company: entry.name, locations, jobIdPrefix });
-      // A past-the-end page reports jobsCount 0, so only a positive count bounds the walk.
-      if (page === 0 && parsed.total) total = parsed.total;
-      lastRaw = parsed.rawCount;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (parsed.rawCount < PAGE_SIZE) break;
-      if (total !== undefined && (page + 1) * PAGE_SIZE >= total) break;
-    }
-    if (stopReason === 'complete' && page >= maxPages && lastRaw >= PAGE_SIZE && (total === undefined || maxPages * PAGE_SIZE < total)) {
-      stopReason = 'cap';
-    }
-    if (stopReason === 'cap' && !probing) {
-      console.warn(`talentlink: stopped at ${maxPages} pages for ${entry.name}${total !== undefined ? ` (${total} postings listed)` : ''} — raise max_pages on this entry`);
+        const parsed = parseJobsResponse(json, { detailPage, company: entry.name, locations, jobIdPrefix });
+        return {
+          items: parsed.jobs,
+          ids: parsed.rawIds,
+          next: parsed.rawCount < PAGE_SIZE ? null : offset + parsed.rawCount,
+          // A past-the-end page reports jobsCount 0, so only a positive count is a total.
+          ...(parsed.total ? { total: parsed.total } : {}),
+        };
+      },
+    });
+    if (walk.error) {
+      console.warn(`talentlink: page ${walk.pages + 1} failed for ${entry.name} — keeping ${walk.items.length} postings from earlier pages (${/** @type {any} */ (walk.error)?.message})`);
     }
     // A partly read board says so in the return value, so scan.mjs logs it
     // `partial` instead of `reachable` (lib/board-truncation.mjs).
-    if (!probing && stopReason !== 'complete') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length, ...(total !== undefined ? { total } : {}) });
-    }
-    return jobs;
+    return reportWalks(walk.items, 'talentlink', entry.name, [walk.truncated]);
   },
 };

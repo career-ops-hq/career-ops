@@ -182,4 +182,13 @@ try {
     mod.parseJazzHRList('<a href="/apply/1/role"></a>', board, 'X');
     fail('a titleless ApplyToJob link should throw');
   } catch { pass('throws when ApplyToJob links exist but no posting title parses'); }
+
+  // No count bound: the one page is the whole board, so a 3,000-card page
+  // (3x the old 1,000-job cap) comes back whole, wrapped and unwrapped alike.
+  let big = '';
+  for (let i = 0; i < 2000; i++) big += `<li class="list-group-item"><a href="/apply/W${i}/Role-${i}">Role ${i}</a></li>`;
+  for (let i = 0; i < 1000; i++) big += `<a href="/apply/U${i}/Bare-${i}">Bare ${i}</a>`;
+  const bigJobs = mod.parseJazzHRList(big, board, 'X');
+  if (bigJobs.length === 3000) pass('parseJazzHRList returns every posting on a 3,000-card page (no job cap)');
+  else fail(`parseJazzHRList big board returned ${bigJobs.length}, expected 3000`);
 } catch (e) { fail(`jazzhr provider tests crashed: ${e.message}`); }

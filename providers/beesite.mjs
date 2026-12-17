@@ -20,8 +20,12 @@
 //
 // PositionURI is the BRANDED job page (jobs.mercedes-benz.com/…), so listings
 // link straight to the public posting. FirstItem is 1-based; requesting past
-// the end returns an empty item list. We sort newest-first so a bounded walk
-// (max_pages / MAX_JOBS) keeps the most recent postings.
+// the end returns an empty item list. The walk goes until the board proves its
+// end (providers/_paginate.mjs): a short or empty page, or a page of ids
+// already seen (the server ignored FirstItem). There is no page or job cap, and
+// SearchResultCountAll is not trusted as the end. Results are sorted
+// newest-first, so an explicit entry max_pages / max_jobs sample (reported as
+// a partial read) keeps the most recent postings.
 //
 // Facet criteria use tenant-internal numeric term codes (Mercedes: country
 // 329 = Germany, discoverable via MatchedObjectDescriptor "Facet:…" queries).
@@ -37,10 +41,9 @@
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { sleep } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const PAGE_SIZE = 100; // verified: the endpoint happily serves 100+/page
-const MAX_PAGES = 40; // safety cap on request count (40*100 = 4000 postings)
-const MAX_JOBS = 1000; // cap total postings pulled (newest-first sort)
 const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
 const DESCRIPTOR = [
@@ -106,18 +109,21 @@ export function parseBeesiteDate(raw) {
 /**
  * Map one search response to raw {id, title, url, location, postedAt} records.
  * @param {any} json
- * `rawCount` is the number of items the source returned, before rows are rejected.
- * @returns {{total: number|null, rawCount: number, rows: Array<{id:string,title:string,url:string,location:string,postedAt?:number}>}}
+ * `rawCount` is the number of items the source returned, before rows are rejected;
+ * `rawIds` is an id for each of them (kept or not), for the walk's progress rule.
+ * @returns {{total: number|null, rawCount: number, rawIds: string[], rows: Array<{id:string,title:string,url:string,location:string,postedAt?:number}>}}
  */
 export function parseSearchResult(json) {
   const sr = json?.SearchResult;
   const total = typeof sr?.SearchResultCountAll === 'number' ? sr.SearchResultCountAll : null;
   const items = Array.isArray(sr?.SearchResultItems) ? sr.SearchResultItems : [];
   const rows = [];
-  for (const item of items) {
+  const rawIds = [];
+  for (const [n, item] of items.entries()) {
     const d = item?.MatchedObjectDescriptor;
+    const id = item?.MatchedObjectId != null ? String(item.MatchedObjectId) : String(d?.PositionID || '');
+    rawIds.push(id || `#${n}:${JSON.stringify(item)?.slice(0, 200)}`);
     if (!d) continue;
-    const id = item.MatchedObjectId != null ? String(item.MatchedObjectId) : String(d.PositionID || '');
     const title = decodeEntities(String(d.PositionTitle || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     const rawUrl = String(d.PositionURI || '').trim();
     if (!id || !title || !rawUrl) continue;
@@ -144,14 +150,7 @@ export function parseSearchResult(json) {
       postedAt: parseBeesiteDate(d.PublicationStartDate),
     });
   }
-  return { total, rows, rawCount: items.length };
-}
-
-/** Resolve the page cap: positive integer `max_pages`, else default. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
-  return MAX_PAGES;
+  return { total, rows, rawIds, rawCount: items.length };
 }
 
 /** @type {Provider} */
@@ -169,38 +168,31 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`beesite: cannot resolve search host for ${entry?.name || 'beesite'}`);
 
-    const probeMax = Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : MAX_PAGES;
-    const maxPages = Math.min(resolveMaxPages(entry), probeMax);
-    const jobs = [];
-    const seen = new Set();
-    let total = null;
-
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
-      const json = await ctx.fetchJson(buildSearchUrl(cfg, page * PAGE_SIZE + 1), {
-        redirect: 'error',
-        headers: { accept: 'application/json' },
-      });
-      const { total: pageTotal, rows, rawCount } = parseSearchResult(json);
-      if (total === null) total = pageTotal;
-      if (rawCount === 0) break; // past the last page
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
-        if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
-        jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
-      }
-      // Server ignored FirstItem (or we've looped). A page whose rows were all
-      // rejected is not that: the next page may hold valid ones.
-      if (fresh === 0 && rows.length > 0) break;
-      if (jobs.length >= MAX_JOBS) break;
-      if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
-    }
-    return jobs;
+    // Any page failure throws, as before: a beesite board is one search, with
+    // no partial board kept.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (row) => row.id,
+      fetchPage: async (firstItem, index) => {
+        if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+        const json = await ctx.fetchJson(buildSearchUrl(cfg, firstItem), {
+          redirect: 'error',
+          headers: { accept: 'application/json' },
+        });
+        const { total, rows, rawIds, rawCount } = parseSearchResult(json);
+        return {
+          items: rows,
+          ids: rawIds,
+          next: rawCount < PAGE_SIZE ? null : firstItem + rawCount,
+          ...(total !== null ? { total } : {}),
+        };
+      },
+    });
+    const jobs = walk.items.map((row) => {
+      const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+      if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
+      return job;
+    });
+    return reportWalks(jobs, 'beesite', entry.name, [walk.truncated]);
   },
 };

@@ -186,12 +186,34 @@ try {
     else fail(`fetch() returned ${out.length}, truncated=${JSON.stringify(out.truncated)}`);
   }
   {
-    // A board that reached the feed limit is marked partial.
+    // The feed has no paging parameter (measured 2026-12-16): a full window is
+    // the source's limit, reported 'source-window', never a page cap.
     const many = [];
     for (let i = 0; i < 5000; i++) many.push(item({ title: `Role ${i}`, link: `https://www.itjobs.pt/oferta/${i}/r`, fields: FULL }));
-    const out = await itjobs.fetch({ name: 'ITJobs', provider: 'itjobs' }, { fetchText: async () => feed(many) });
-    if (out.length === 5000 && out.truncated?.reason === 'page-cap') pass('fetch() marks the board page-cap when the feed limit is reached');
-    else fail(`fetch() at the limit: ${out.length}, truncated=${JSON.stringify(out.truncated)}`);
+    const orig = console.error;
+    const said = [];
+    console.error = (m) => said.push(String(m));
+    let calls = 0;
+    let out;
+    try { out = await itjobs.fetch({ name: 'ITJobs', provider: 'itjobs' }, { fetchText: async () => { calls++; return feed(many); } }); }
+    finally { console.error = orig; }
+    if (calls === 1 && out.length === 5000 && out.truncated?.reason === 'source-window' && said.some((m) => /itjobs: ITJobs partly read \(source-window/.test(m))) {
+      pass('a full feed window is one request, reported partial as source-window');
+    } else fail(`fetch() at the window: ${calls} calls, ${out?.length}, truncated=${JSON.stringify(out?.truncated)}`);
+
+    // A probe (ctx.maxPages: 1) stays silent on the same feed.
+    const probeSaid = [];
+    console.error = (m) => probeSaid.push(String(m));
+    let probed;
+    try { probed = await itjobs.fetch({ name: 'ITJobs', provider: 'itjobs' }, { maxPages: 1, fetchText: async () => feed(many) }); }
+    finally { console.error = orig; }
+    if (probed.length === 5000 && probed.truncated === undefined && probeSaid.length === 0) pass('a ctx.maxPages probe of a full window is not marked partial');
+    else fail(`probe: truncated=${JSON.stringify(probed.truncated)}, said=${probeSaid.length}`);
+
+    // One short of the window is the whole board.
+    const whole = await itjobs.fetch({ name: 'ITJobs', provider: 'itjobs' }, { fetchText: async () => feed(many.slice(1)) });
+    if (whole.length === 4999 && whole.truncated === undefined) pass('a feed below the window is the whole board, unmarked');
+    else fail(`below window: ${whole.length}, truncated=${JSON.stringify(whole.truncated)}`);
   }
   {
     const sentinel = Object.assign(new Error('budget'), { status: 404 });

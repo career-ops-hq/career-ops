@@ -5,6 +5,7 @@ import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // rexx systems provider — the server-rendered job portal ("Jobportal") that
 // rexx systems' recruiting suite hosts for each customer. Single-company:
@@ -69,11 +70,9 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 
 const DEFAULT_LIST_PAGE = 'stellenangebote.html';
 
-// Smallest page size observed is 10, so 30 pages covers 300+ postings on the
-// most finely paged portal; the largest probed portal (278 postings, 100 per
-// page) needs 3.
-const DEFAULT_MAX_PAGES = 30;
-const MAX_PAGES_CAP = 200;
+// The walk ends only on proof the list is done (providers/_paginate.mjs): an
+// empty or short page, or a full page of ids already seen. An entry max_pages
+// is an explicit, reported sample.
 const INTER_PAGE_DELAY_MS = 250;
 
 const CARD_START_RE = /<(?:article|div)\b[^>]*\bclass=["'][^"']*\bjoboffer_container\b[^"']*["'][^>]*>/gi;
@@ -133,13 +132,6 @@ export function isPublicNamedHost(host) {
 /** Page URL for a 0-based posting offset. */
 function pageUrl(listUrl, start) {
   return start > 0 ? `${listUrl}?start=${start}` : listUrl;
-}
-
-/** Positive integer `max_pages` on the entry, capped; else the default. */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 // NaN-safe: `Date.parse(s) || undefined` would also drop a valid epoch 0.
@@ -304,42 +296,30 @@ export default {
       throw new Error(`rexx: ${entry?.name ?? 'entry'} needs an https careers_url pointing at the rexx job list page`);
     }
 
-    const entryMaxPages = resolveMaxPages(entry);
     // verify-portals' health probe sets ctx.maxPages (1): one list request,
     // no feed read, and a fetch rejection propagates unwrapped.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(entryMaxPages, ctx.maxPages) : entryMaxPages;
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    /** rexx job id per entry of `jobs`, for the feed-date join. */
-    const ids = [];
-    const seen = new Set();
     let feedUrl = null;
     let pageSize = 0;
+    /** @type {number | null} */
     let total = null;
     let offset = 0;
-    // Why the walk stopped; drives both the warning and the truncation marker.
-    /** @type {'complete' | 'cap' | 'probe-cap' | 'fetch-error' | 'repeat-page'} */
-    let stopReason = 'complete';
-    let walkEnded = false;
-
-    for (let page = 0; page < pagesToFetch; page++) {
+    let kept = 0;
+    /** @param {number} start */
+    const fetchPage = async (start, page) => {
       if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = pageUrl(cfg.listUrl, offset);
+      const url = pageUrl(cfg.listUrl, start);
       let html;
       try {
         html = await fetchTextWithRetry(ctx, url, { redirect: 'error', headers: { accept: 'text/html' } });
       } catch (err) {
-        // The first page, or any page while probing, propagates unwrapped. A
-        // later page in a real scan keeps what was read and says so.
-        if (page === 0 || probing) throw err;
-        console.error(`⚠️  rexx: ${entry.name} stopped at page ${page + 1} (${jobs.length} jobs kept): ${err.message}`);
-        stopReason = 'fetch-error';
-        walkEnded = true;
-        break;
+        // The first page, or any page while probing, propagates unwrapped
+        // (onError below). A later page in a real scan keeps what was read
+        // and says so.
+        if (page > 0 && !probing) console.error(`⚠️  rexx: ${entry.name} stopped at page ${page + 1} (${kept} jobs kept): ${err.message}`);
+        throw err;
       }
-
       const parsed = parseListPage(html, url, cfg.host);
       if (page === 0) {
         assertListPage(parsed, url);
@@ -347,46 +327,27 @@ export default {
         pageSize = parsed.rawCount;
       }
       if (total === null) total = parsed.total;
-
-      let fresh = 0;
-      for (const row of parsed.rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
-        ids.push(row.id);
-      }
-      offset += parsed.rawCount;
-
+      kept += parsed.rows.length;
+      offset = start + parsed.rawCount;
       // Natural end, judged on the cards the SOURCE rendered: an empty or
-      // short page. The stated total never ends the walk on its own.
-      if (parsed.rawCount === 0 || parsed.rawCount < pageSize) {
-        walkEnded = true;
-        break;
-      }
-      // A full page that brought nothing new: the portal ignored ?start=.
-      // Stop, since another request would repeat it, but this is not a
-      // natural end. When the portal states more postings than were read,
-      // the board is marked incomplete.
-      if (fresh === 0) {
-        walkEnded = true;
-        if (total !== null && total > jobs.length) stopReason = 'repeat-page';
-        break;
-      }
-    }
+      // short page. The stated total never ends the walk.
+      const last = parsed.rawCount === 0 || parsed.rawCount < pageSize;
+      return { items: parsed.rows, next: last ? null : offset, total: parsed.total };
+    };
 
-    // Out of page budget with the last page full: truncated. Only an empty
-    // or short page proves the end; a stated total that the boundary page
-    // reaches is not proof, because the count can be wrong.
-    if (!walkEnded) {
-      // A probe never reports a cap. On a max_pages: 1 entry the probe's one
-      // page is also the entry's last, so comparing the two caps cannot tell
-      // which one ended the walk (#7180).
-      stopReason = probing ? 'probe-cap' : 'cap';
-    }
-    if (stopReason === 'cap') {
-      console.error(`⚠️  rexx: ${entry.name} truncated at max_pages=${entryMaxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs) — raise max_pages on this entry for more`);
-    } else if (stopReason === 'repeat-page') {
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (row) => row.id, onError: probing ? 'throw' : 'partial',
+    });
+    /** @type {import('./_types.js').Job[]} */
+    const jobs = walk.items.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));
+    /** rexx job id per entry of `jobs`, for the feed-date join. */
+    const ids = walk.items.map((row) => row.id);
+
+    // A full page that brought nothing new: the portal ignored ?start=. Not a
+    // natural end: when the portal states more postings than were read, the
+    // board is marked incomplete.
+    const repeated = walk.end === 'no-new-ids' && total !== null && total > jobs.length;
+    if (repeated) {
       console.error(`⚠️  rexx: ${entry.name} repeated a page at ?start=${offset - pageSize} (${jobs.length} of ${total} jobs read) — the portal may not page this list`);
     }
 
@@ -408,13 +369,8 @@ export default {
       }
     }
 
-    if (stopReason === 'cap') {
-      markTruncated(jobs, 'page-cap', total !== null ? { fetched: jobs.length, total } : { fetched: jobs.length });
-    } else if (stopReason === 'fetch-error') {
-      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    } else if (stopReason === 'repeat-page') {
-      markTruncated(jobs, 'repeat-page', { fetched: jobs.length, total: /** @type {number} */ (total) });
-    }
+    reportWalks(jobs, 'rexx', entry.name, [walk.truncated]);
+    if (repeated) markTruncated(jobs, 'repeat-page', { fetched: jobs.length, total: /** @type {number} */ (total) });
     return jobs;
   },
 };

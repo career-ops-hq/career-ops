@@ -4,6 +4,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — alibaba (talent.alibaba.com JSON API)');
 try {
@@ -200,14 +201,14 @@ try {
     fail(`alibaba.fetch() entry.max_pages=1 made ${capped.calls.length} requests`);
   }
 
-  if (cappedErrors.some((line) => String(line).includes('truncated at 100 of 500 postings'))) {
-    pass('alibaba.fetch() warns when max_pages truncates the board instead of stopping silently');
+  if (cappedErrors.some((line) => /alibaba: 阿里巴巴 partly read \(entry-limit, 100 of 500\)/.test(String(line)))) {
+    pass('alibaba.fetch() reports an entry max_pages sample as a partial read instead of stopping silently');
   } else {
     fail(`alibaba.fetch() truncation warnings = ${JSON.stringify(cappedErrors)}`);
   }
   // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-  if (cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated.fetched === 100) {
-    pass('alibaba.fetch() marks the board page-cap when max_pages truncates it');
+  if (cappedJobs.truncated?.reason === 'entry-limit' && cappedJobs.truncated.fetched === 100) {
+    pass('alibaba.fetch() marks the board entry-limit when max_pages samples it');
   } else {
     fail(`alibaba.fetch() max_pages cut: truncated = ${JSON.stringify(cappedJobs.truncated)}`);
   }
@@ -216,18 +217,18 @@ try {
   const shortAtCap = mkCtx(() => ({ success: true, content: { totalCount: 500, datas: Array.from({ length: 50 }, (_, i) => mkJob(9000 + i, `岗位S${i}`)) } }));
   const { result: shortJobs, errors: shortErrors } = await captureConsoleErrors(() =>
     alibaba.fetch({ name: '阿里巴巴', careers_url: ALI_URL, keywords: ['AI'], max_pages: 1 }, shortAtCap.ctx));
-  if (shortJobs.truncated === undefined && !shortErrors.some((line) => String(line).includes('truncated at'))) {
+  if (shortJobs.truncated === undefined && !shortErrors.some((line) => String(line).includes('partly read'))) {
     pass('alibaba.fetch() treats a short page at max_pages as the end of the board: no warning, no mark');
   } else {
     fail(`alibaba.fetch() short page at max_pages: truncated = ${JSON.stringify(shortJobs.truncated)}, warnings = ${JSON.stringify(shortErrors)}`);
   }
-  // With no totalCount, a full page cut by max_pages is still a cap, and a
-  // short page ends the walk: the stop reason does not depend on a total.
+  // With no totalCount, a full page cut by max_pages is still a reported sample,
+  // and a short page ends the walk: the stop reason does not depend on a total.
   const noTotalFull = mkCtx(({ pageIndex }) => ({ success: true, content: { datas: Array.from({ length: 100 }, (_, i) => mkJob(9500 + pageIndex * 100 + i, `岗位N${i}`)) } }));
   const { result: noTotalJobs, errors: noTotalErrors } = await captureConsoleErrors(() =>
     alibaba.fetch({ name: '阿里巴巴', careers_url: ALI_URL, keywords: ['AI'], max_pages: 1 }, noTotalFull.ctx));
-  if (noTotalJobs.length === 100 && noTotalJobs.truncated?.reason === 'page-cap' && noTotalErrors.some((line) => String(line).includes('truncated at 100 postings'))) {
-    pass('alibaba.fetch() marks a full page cut by max_pages page-cap when the source sends no totalCount');
+  if (noTotalJobs.length === 100 && noTotalJobs.truncated?.reason === 'entry-limit' && noTotalErrors.some((line) => /partly read \(entry-limit, 100 read\)/.test(String(line)))) {
+    pass('alibaba.fetch() marks a full page cut by max_pages entry-limit when the source sends no totalCount');
   } else {
     fail(`alibaba.fetch() no totalCount, full page at max_pages: ${noTotalJobs.length} jobs, truncated = ${JSON.stringify(noTotalJobs.truncated)}, warnings = ${JSON.stringify(noTotalErrors)}`);
   }
@@ -261,22 +262,23 @@ try {
   if (probeJobs.truncated === undefined) pass('alibaba.fetch() leaves the ctx.maxPages probe unmarked');
   else fail(`alibaba.fetch() probe was marked: ${JSON.stringify(probeJobs.truncated)}`);
 
-  // A board whose reported total never runs out still stops at the
-  // DEFAULT_MAX_PAGES runaway guard, and says so.
-  const endless = mkCtx(({ pageIndex }) => ({
+  // No page cap (the old walk stopped at 100 pages = 10,000 postings): a
+  // 15,000-posting board (150 pages) is read whole and ends on the empty page
+  // past it, unreported. The reported total is never an end rule.
+  const TOTAL = 15000;
+  const big = mkCtx(({ pageIndex }) => ({
     success: true,
     content: {
-      totalCount: 1000000,
-      datas: Array.from({ length: 100 }, (_, i) => mkJob(100000 + pageIndex * 100 + i, `岗位H${pageIndex}-${i}`)),
+      totalCount: TOTAL,
+      datas: Array.from({ length: Math.max(0, Math.min(100, TOTAL - (pageIndex - 1) * 100)) }, (_, i) => mkJob(100000 + (pageIndex - 1) * 100 + i, `岗位H${pageIndex}-${i}`)),
     },
   }));
-  const { result: endlessJobs, errors: endlessErrors } = await captureConsoleErrors(() =>
-    alibaba.fetch({ name: '阿里巴巴', careers_url: ALI_URL }, endless.ctx));
-  if (endless.calls.length === 100 && endlessJobs.length === 10000
-      && endlessErrors.some((line) => String(line).includes('truncated at 10000 of 1000000 postings'))) {
-    pass('alibaba.fetch() stops at the 100-page default when the reported total keeps going, and warns');
+  const { result: bigJobs, errors: bigErrors } = await captureConsoleErrors(() =>
+    alibaba.fetch({ name: '阿里巴巴', careers_url: ALI_URL }, big.ctx));
+  if (big.calls.length === 151 && bigJobs.length === TOTAL && new Set(bigJobs.map((j) => j.url)).size === TOTAL && !boardTruncation(bigJobs) && bigErrors.length === 0) {
+    pass('alibaba.fetch() reads a 15,000-posting board (150 pages, past the old 100-page default) whole, unreported');
   } else {
-    fail(`alibaba.fetch() default cap: ${endless.calls.length} requests, ${endlessJobs.length} jobs, warnings ${JSON.stringify(endlessErrors)}`);
+    fail(`alibaba.fetch() big board: ${big.calls.length} requests, ${bigJobs.length} jobs, warnings ${JSON.stringify(bigErrors)}`);
   }
 
   const blip = mkCtx(({ key }) => {
