@@ -265,6 +265,35 @@ test("an empty job negative list keeps the full profile's own negatives, not the
   }
 });
 
+test("only a run the 15-minute tick started marks the scan as scheduled", () => {
+  // The scanner spreads its first request to the career-ops index on that mark;
+  // a job run by hand from the web must not wait.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-trigger-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  const job = { id: "33333333-3333-4333-8333-333333333333", engine: "portals", filters: { positive: ["engineer"] } };
+  const saved = process.env.CAREER_OPS_SCAN_TRIGGER;
+  delete process.env.CAREER_OPS_SCAN_TRIGGER;
+  try {
+    const seen = [];
+    const limits = [];
+    const spawnFn = (_node, _args, options) => {
+      seen.push(options.env.CAREER_OPS_SCAN_TRIGGER);
+      limits.push(options.env.CAREER_OPS_SCAN_TIMEOUT_MS);
+      return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+    };
+    assert.equal(executeJob(temp, job, { spawnFn, trigger: "schedule" }).state, "success");
+    assert.equal(executeJob(temp, job, { spawnFn }).state, "success");
+    assert.deepEqual(seen, ["schedule", undefined]);
+    // The scheduled run also carries its time limit, so the index spread fits in it.
+    assert.equal(limits[0], String(25 * 60 * 1_000));
+    assert.equal(limits[1], undefined);
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_SCAN_TRIGGER;
+    else process.env.CAREER_OPS_SCAN_TRIGGER = saved;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("scheduled scan hands core the profile path the web resolves, not the raw relative value", () => {
   // The scanner runs with cwd = the checkout, but the web resolves a relative
   // CAREER_OPS_PROFILE under the data root it passes, so forwarding the raw value

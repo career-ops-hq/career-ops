@@ -679,6 +679,24 @@
 # `action: drop`).
 
 # -- Title filter --
+# career-ops index (optional). A public, read-only catalog of job postings
+# read from employers' job boards. When it is on, `node scan.mjs` also asks
+# it for postings and puts them through the same filters and the same dedup as
+# your portals; a posting one of your portals already brings is kept from the
+# portal. Absent means ask.
+#
+#   index: on    # use it on every scan
+#   index: off   # never
+#   index: ask   # ask once on the first scan, and remember the answer (the default)
+#
+# What is sent: your title_filter positive keywords (as search words), the
+# workplace and employment types you allow (only when include_unknown is
+# false), one country code when location_filter allows exactly one country,
+# and the date of your last read. Never your CV or your profile. To see the
+# exact requests without sending them: node scan.mjs --index-debug
+#
+# index: ask
+
 # The scanner uses these keywords to decide if a title is relevant.
 # At least 1 positive must match AND 0 negatives must match (case-insensitive).
 #
@@ -918,14 +936,6 @@ title_filter:
     # excluded and the shorter negative bought nothing for them.
     - "Customer Care Agent"
     - "Kundenbetreuung"
-  seniority_boost:
-    # These prefixes add relevance but are not required
-    - "Senior"
-    - "Staff"
-    - "Principal"
-    - "Lead"
-    - "Head"
-    - "Director"
 
 # -- Title filter overrides (optional, scan-ats-full.mjs only) --
 # The reverse ATS sweep (scan-ats-full.mjs) applies ONE global title_filter

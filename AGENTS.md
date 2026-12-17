@@ -181,7 +181,7 @@ language:
 | Asks about application status | `tracker` |
 | Fills out application form | `apply` |
 | Searches for new offers | `scan` |
-| Wants to turn company names into scannable ATS boards in `portals.yml` | `discover` |
+| Wants to turn company names into scannable ATS boards in `portals.yml`, or to share one with the registry | `discover` |
 | Processes pending URLs | `pipeline` |
 | Wants a fast first-pass filter before full evaluation | `triage` |
 | Batch processes offers | `batch` |
@@ -216,6 +216,11 @@ Apply reads and searches only this checkout, plus the data root when `CAREER_OPS
 - Open forms in a Playwright browser this project launches. Run `node apply-scope.mjs launch-options` and pass that object to `chromium.launch`. Do not call `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory.
 - If Playwright is unavailable, ask the candidate to paste the questions or share a screenshot.
 - Ethical Use holds: stop before Submit, Send, or Apply, and wait for the candidate to confirm they submitted the form.
+
+## career-ops Map: ask first
+
+- No `consent` in `data/.career-ops-index.json`: ask "Search the career-ops Map too? Only your search filters are sent, never your CV." and wait. Naming the Map is not a yes (`modes/scan.md`).
+- Never call the career-ops Map server yourself (curl, fetch, any HTTP client).
 
 ## Offer Verification -- MANDATORY
 
