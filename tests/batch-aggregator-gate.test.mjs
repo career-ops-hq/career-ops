@@ -126,6 +126,25 @@ test('a failed aggregator row that ran out of retries is skipped by a retry-fail
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('a skip moves aside what an earlier failed attempt left, so the merge cannot pick it up', () => {
+  const url = 'https://illinoisjoblink.illinois.gov/jobs/1000003';
+  const f = runnerFixture({ url });
+  try {
+    writeFileSync(join(f.workBatch, 'batch-state.tsv'),
+      'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+      + `1\t${url}\tfailed\ts\te\t042\t-\tworker crashed\t1\n`);
+    mkdirSync(join(f.root, 'reports'));
+    writeFileSync(join(f.root, 'reports', '042-fabrikam-2026-01-31.md'), '# Fictional report\n');
+    mkdirSync(join(f.batch, 'tracker-additions'));
+    writeFileSync(join(f.batch, 'tracker-additions', '1.tsv'), 'fictional row\n');
+    const result = f.run('--retry-failed', '--max-retries', '9');
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.equal(stateRow(f.state(), 1)[2], 'skipped');
+    assert.equal(existsSync(join(f.batch, 'tracker-additions', '1.tsv')), false);
+    assert.equal(existsSync(join(f.root, 'reports', '042-fabrikam-2026-01-31.md')), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('an employer URL is not blocked by the gate: the runner goes on to reserve a report number', () => {
   const f = runnerFixture({ url: 'http://localhost/jobs/1' });
   try {

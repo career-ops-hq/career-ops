@@ -1460,6 +1460,12 @@ process_offer() {
   fi
   if [[ -n "$aggregator_site" ]]; then
     local aggregator_reason="aggregator: no employer posting" aggregator_rc=0
+    # A failed earlier attempt can leave a report and tracker addition; the
+    # skipped row replaces the failed report number that kept them unmerged.
+    local report_num
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || report_num=""
+    [[ -n "$report_num" && "$report_num" != "-" ]] || report_num="none"
+    quarantine_attempt_artifacts aggregator-skip
     update_state_retrying "$id" "$url" "skipped" "$started_at" "$started_at" "-" "-" "$aggregator_reason" "$retries" || aggregator_rc=$?
     if (( aggregator_rc != 2 )); then
       log_discard "$id" "$url" "$aggregator_reason"
