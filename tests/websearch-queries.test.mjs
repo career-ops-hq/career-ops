@@ -74,6 +74,13 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
     check(dup[0].name === 'search: Acme' && dup.every((t) => t.searchName.trim() === t.searchName) && dup[1].searchName === 'Acme' && dup[3].name === 'search: Other', 'the first label and every searchName stay as written', dup);
   }
 
+  {
+    const t = m.searchQueryTargets({ search_queries: [{ name: 'Acme', query: 'q1' }, { name: 'Acme', query: 'q2' }, { name: 'Acme (2)', query: 'q3' }] });
+    const names = t.map((x) => x.name);
+    check(names[2] === 'search: Acme (2)', 'a literal "Acme (2)" keeps its label when an earlier duplicate needs a suffix, and the inserted duplicate refuses to take it', names);
+    check(names[1] === 'search: Acme (3)' && new Set(names).size === 3, 'the duplicate takes the next free suffix', names);
+  }
+
   // argv: WebSearch only, the rest denied by name, no MCP
   const args = m.buildClaudeArgs('q', 'haiku');
   const allowed = toolNames(argValue(args, '--allowedTools'));
