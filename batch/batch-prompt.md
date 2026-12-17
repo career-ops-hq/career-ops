@@ -386,7 +386,7 @@ Analyze whether the posting appears real and worth pursuing through these signal
 
 **Posting integrity** (always): open the block with the guard's `**Integrity:**` line from Step 1, copied as given: `clean`, or `flagged` with the classes it names. A flagged verdict is a signal to quote, never a reason to stop. See `docs/POSTING_GUARD.md`.
 
-Batch mode limitation: Playwright is not available to you, so you cannot check that a posting is open. A posting that carries an old posting date never reaches you. Mark page date, redirects, and apply-button state `unverified (batch mode)`.
+Batch mode limitation: Playwright is not available to you, so you cannot check that a posting is open. The runner skips most postings that carry an old posting date, but one can still reach you when the check is off or the date was not readable. When the JD states a posting date, report it. Mark page date, redirects, and apply-button state `unverified (batch mode)`.
 
 **Posting-open rule (binding):** never ask or tell the reader to confirm that a posting or requisition is still open: no such line in Open questions, Next steps, HR questions, the Machine Summary `next_action`, or anywhere else. A posting date in the JD is a fact to report, not a reason to ask the reader to check.
 
