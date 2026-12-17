@@ -142,3 +142,38 @@ test('remote title fallback: reads the local words and their negations', () => {
   assert.equal(titleSignalsRemote('Program Manager - Remote'), true);
   assert.equal(titleSignalsRemote('Non-Remote Program Manager'), false);
 });
+
+test('remote title fallback: a negation of something else does not cancel the local marker', () => {
+  for (const t of [
+    'Kundenberater (m/w/d) Homeoffice - ohne Vorkenntnisse',
+    'Kundenberater ohne Vorkenntnisse - Homeoffice',
+    'Sachbearbeiter (m/w/d) im Homeoffice, kein Schichtdienst',
+    'Teleoperador/a - Teletrabajo - sin experiencia',
+    'Conseiller client - Télétravail - sans diplôme',
+    'Klantenservice medewerker - Thuiswerk - geen ervaring nodig',
+    'Konsultant (praca zdalna) - bez doświadczenia',
+    'Operatore call center da remoto - senza esperienza',
+    'Atendente (teletrabalho) - sem experiência',
+    'Kundtjänst (distansarbete) - utan erfarenhet',
+    'Engineer (telecommuting) - no relocation',
+  ]) {
+    assert.equal(titleSignalsRemote(t), true, t);
+  }
+  for (const t of [
+    'Entwickler (kein Homeoffice)',
+    'Entwickler - nicht im Homeoffice',
+    'Agente - sin posibilidad de teletrabajo',
+    'Entwickler - kein 100% Homeoffice',
+    'Ingénieur - pas de télétravail',
+    'Ingeniero - No es remoto',
+    'Analista (não é remoto)',
+    'Operatore - non da remoto',
+    'Kundtjänst - inte på distans',
+    'Ontwikkelaar - geen thuiswerk',
+    'Programista - nie zdalnie',
+    'Entwickler - Homeoffice: nicht möglich',
+    'Desarrollador - Remoto: no',
+  ]) {
+    assert.equal(titleSignalsRemote(t), false, t);
+  }
+});

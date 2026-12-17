@@ -97,11 +97,26 @@ export function locationNameVariants(keyword) {
 // end of the title, punctuation or a closing bracket. A hybrid or partial
 // qualifier anywhere in the title cancels it: "Teilweise Homeoffice" and
 // "Híbrido / Remoto" describe an office job.
+const MARKER_WORDS = String.raw`(?:home[ -]?office|telearbeit|telecommuting|t[eé]l[eé]travail|teletrabajo|teletrabalho|remoto|[àa] distance|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|p[aå] distans|praca zdalna|zdalnie)`;
+const POSSIBLE_WORDS = String.raw`(?:m[oö]glich|possible|posible|poss[ií]vel|possibile|mogelijk|m[oö]jligt|mo[zż]liwa)`;
 const NEW_REMOTE_MARKER = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:home[ -]?office|telearbeit|telecommuting|t[eé]l[eé]travail|teletrabajo|teletrabalho|remoto|[àa] distance|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|p[aå] distans|praca zdalna|zdalnie)(?=$|\s*[^\p{L}\s]|\s+(?:m[oö]glich|possible|posible|poss[ií]vel|possibile|mogelijk|m[oö]jligt|mo[zż]liwa)(?![\p{L}\p{N}]))`,
+  String.raw`(?<![\p{L}\p{N}])${MARKER_WORDS}(?=$|\s*[^\p{L}\s]|\s+${POSSIBLE_WORDS}(?![\p{L}\p{N}]))`,
   'iu',
 );
-const REMOTE_NEGATOR = /(?<![\p{L}\p{N}])(?:nicht|kein|keine|ohne|not|without|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)(?![\p{L}\p{N}])/iu;
+// A negation cancels the marker only where it negates the marker: before it
+// in the same clause, with at most three words between ("kein Homeoffice",
+// "pas de télétravail", "sin posibilidad de teletrabajo"), or after it at the
+// end of the title ("Homeoffice: nicht möglich", "Remoto: no"). A dash,
+// comma or bracket between the two ends the clause: in "Homeoffice - ohne
+// Vorkenntnisse" or "Kundenberater ohne Vorkenntnisse - Homeoffice" the
+// negation is about the experience, and the role is remote.
+const NEGATION_WORDS = String.raw`(?:nicht|kein|keine|ohne|not|without|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)`;
+const WORD_GAP = String.raw`(?:\s+|[-'’])`;
+const NEGATED_REMOTE_MARKER = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])${NEGATION_WORDS}(?:${WORD_GAP}[\p{L}\p{N}%]+){0,3}${WORD_GAP}${MARKER_WORDS}`
+  + String.raw`|${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${POSSIBLE_WORDS})?[^\p{L}\p{N}]*$`,
+  'iu',
+);
 const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;
 
 /**
@@ -115,6 +130,6 @@ export function localizedTitleSignalsRemote(title) {
   if (typeof title !== 'string' || title.trim() === '') return false;
   const text = title.normalize('NFC');
   if (!NEW_REMOTE_MARKER.test(text)) return false;
-  if (REMOTE_NEGATOR.test(text) || REMOTE_PARTIAL.test(text)) return false;
+  if (NEGATED_REMOTE_MARKER.test(text) || REMOTE_PARTIAL.test(text)) return false;
   return true;
 }
