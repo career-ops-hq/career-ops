@@ -917,7 +917,8 @@ test('a decrement and a comparison are not HTML-like comments', () => {
 // Time must grow with the size of the file. A regex literal that never closes
 // on its line used to be rescanned to the end of the line for every `/` after
 // it, and a `\u{` with no `}` searched the rest of the file each time.
-function auditCli(files, limitMs = 6000) {
+const AUDIT_LIMIT_MS = 60000;
+function auditCli(files, limitMs = AUDIT_LIMIT_MS) {
   const dir = pluginWith({ 'index.mjs': 'export default {};\n', ...files });
   try {
     const started = Date.now();
@@ -936,8 +937,10 @@ function auditCli(files, limitMs = 6000) {
 const LINEAR_RATIO = 10;
 const ABSOLUTE_OK_MS = 4000;
 const BASELINE_FLOOR_MS = 150;
-function withinLinearBudget(smallMs, bigMs) {
-  return bigMs < ABSOLUTE_OK_MS || bigMs < LINEAR_RATIO * Math.max(smallMs, BASELINE_FLOOR_MS);
+function withinLinearBudget(smallMs, bigMs, overheadMs = 0) {
+  const small = Math.max(smallMs - overheadMs, 0);
+  const big = Math.max(bigMs - overheadMs, 0);
+  return big < ABSOLUTE_OK_MS || big < LINEAR_RATIO * Math.max(small, BASELINE_FLOOR_MS);
 }
 
 test('the linear-time budget tolerates a uniformly slow runner and rejects quadratic growth', () => {
@@ -948,10 +951,21 @@ test('the linear-time budget tolerates a uniformly slow runner and rejects quadr
   assert.equal(withinLinearBudget(100, 5000), false);
 });
 
+test('fixed subprocess startup cost does not hide quadratic growth', () => {
+  assert.equal(withinLinearBudget(550, 4300, 300), false);
+  assert.equal(withinLinearBudget(550, 4300), true);
+  assert.equal(withinLinearBudget(3300, 9300, 300), true);
+});
+
+test('the audit time limit lets a slow runner reach the ratio check', () => {
+  assert.ok(AUDIT_LIMIT_MS > 9000, `limit ${AUDIT_LIMIT_MS}ms`);
+});
+
 function assertLinear(label, make, units) {
+  const overhead = auditCli({}).ms;
   const small = auditCli({ [label]: make(Math.ceil(units / 4)) });
   const r = auditCli({ [label]: make(units) });
-  assert.ok(withinLinearBudget(small.ms, r.ms), `${label}: ${r.ms}ms for ${units} units, ${small.ms}ms for a quarter`);
+  assert.ok(withinLinearBudget(small.ms, r.ms, overhead), `${label}: ${r.ms}ms for ${units} units, ${small.ms}ms for a quarter, ${overhead}ms fixed startup`);
   return r;
 }
 
