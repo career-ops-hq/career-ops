@@ -26,7 +26,7 @@ import {
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
-  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, isRemoteWithoutCountry,
+  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine, isRemoteWithoutCountry,
 } from '../../lib/career-ops-index.mjs';
 import { normalizeCompanyName } from '../../invite-match.mjs';
 import { buildCompanyCanonicalizer, buildLocationFilter, buildRegionMatcher, isOfferSeen, markOfferSeen } from '../../scan.mjs';
@@ -981,6 +981,30 @@ test('the privacy receipt counts the searches sent and names only the filters th
   assert.deepEqual(all, { searches: 3, filters: ['workplace', 'job type', 'country'] });
   assert.equal(indexSentLine(all), 'Sent to the Map: 3 searches by job title, each with the date to search from, plus your workplace, job type and country filters. Your CV is never sent to the Map.');
   assert.equal(indexSentLine({ searches: 1, filters: ['country'] }), 'Sent to the Map: 1 search by job title, each with the date to search from, plus your country filter. Your CV is never sent to the Map.');
+});
+
+test('the not-searched line: only keywords past the limit, in the file\'s order, with counts that add up', () => {
+  const words = (n) => Array.from({ length: n }, (_, i) => `Role${String(n - i).padStart(2, '0')} Lead`);
+  const config = (positive) => ({ title_filter: { positive } });
+  const line = (positive, othersUseAll = true) => indexUnsearchedLine(config(positive), { othersUseAll });
+  const max = INDEX_MAX_SEARCHES;
+  const six = words(max + 6);
+  assert.equal(line(six), `Not searched on the Map: 6 of your ${max + 6} title keywords, the last ones in your list ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes ${max} per scan, so put the ones that matter most first. Your other sources still use all ${max + 6}.`);
+  assert.equal(line(words(max + 1)), `Not searched on the Map: 1 of your ${max + 1} title keywords, the last one in your list ("Role01 Lead"). The Map takes ${max} per scan, so put the ones that matter most first. Your other sources still use all ${max + 1}.`);
+  assert.match(line(words(max + 3)), /\("Role03 Lead", "Role02 Lead", "Role01 Lead"\)/, 'three are all named');
+  assert.doesNotMatch(line(six, false), /other sources/);
+  assert.equal(line(words(max)), null);
+  assert.equal(line([]), null);
+  assert.equal(indexUnsearchedLine(undefined, { othersUseAll: true }), null);
+
+  // One that cannot be a search and a repeat count in neither number.
+  const invalid = Array.from({ length: 11 }, (_, i) => `w${i}`).join(' ');
+  assert.equal(line([invalid, words(max)[0], ...words(max)]), null);
+  assert.equal(line([invalid, six[0], ...six]), line(six));
+  // What is sent is the start of the list, in the file's order; notSent keeps its shape.
+  const built = buildIndexSearches(config([invalid, ...six]), { firstSeenSince: SINCE });
+  assert.deepEqual(built.searches.map((s) => s.query), six.slice(0, max).map(keywordToQuery));
+  assert.deepEqual(built.notSent, [invalid, ...six.slice(max)]);
 });
 
 test('the value line counts the Map offers and the companies your portals do not list', () => {

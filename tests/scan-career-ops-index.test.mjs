@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import {
-  INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
+  INDEX_MAX_SEARCHES, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
 } from '../lib/career-ops-index.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -77,7 +77,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'] }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -92,7 +92,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     ...(index === undefined ? [] : [`index: ${index}`]),
     'title_filter:',
     '  positive:',
-    '    - "Engineer"',
+    ...keywords.map((kw) => `    - "${kw}"`),
     ...(alone ? [] : ['tracked_companies:', '  - name: Acme', '    careers_url: https://boards.greenhouse.io/acme']),
     ...boards,
     ...portalsExtra,
@@ -401,6 +401,30 @@ test('index: a company tracked under another spelling is not called new, and the
     assert.match(run.stdout, /BigCo/, 'a company with one offer is listed too');
   } finally {
     rmSync(real.dir, { recursive: true, force: true });
+  }
+});
+
+test('index: title keywords past the limit are named next to the receipt, and only when the Map was searched', () => {
+  const keywords = ['Engineer', ...Array.from({ length: INDEX_MAX_SEARCHES }, (_, i) => `Role${i} Lead`)];
+  const total = INDEX_MAX_SEARCHES + 1;
+  // The Map answers once and then asks for less, so the test sends two requests, not all of them.
+  const extraEnv = { FAKE_INDEX_429_AFTER: '1' };
+  const run = runScan({ index: 'on', keywords, args: ['--dry-run'], extraEnv });
+  assert.equal(run.result.status, 0, describeSpawn(run.result));
+  const said = `Not searched on the Map: 1 of your ${total} title keywords, the last one in your list ("Role${INDEX_MAX_SEARCHES - 1} Lead"). The Map takes ${INDEX_MAX_SEARCHES} per scan, so put the ones that matter most first.`;
+  const lines = run.result.stdout.split('\n');
+  const at = lines.findIndex((l) => l.startsWith('Sent to the Map: '));
+  assert.equal(lines[at + 1], `${said} Your other sources still use all ${total}.`);
+  // A source with its own title keywords, or that does not filter by title, does not use the list.
+  for (const own of [['    title_filter:', '      positive: ["Nurse"]'], ['    filter_on: [department]']]) {
+    const boards = ['  - name: OwnCo', '    careers_url: https://boards.greenhouse.io/ownco', ...own, 'job_boards: []', 'field_filters:', '  department:', '    positive: ["Data"]'];
+    const { result } = runScan({ index: 'on', keywords, boards, args: ['--dry-run'], extraEnv });
+    assert.ok(result.stdout.split('\n').includes(said), describeSpawn(result));
+  }
+  for (const opts of [{ index: 'off' }, { index: 'on', down: true }]) {
+    const { result } = runScan({ keywords, args: ['--dry-run'], ...opts });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.doesNotMatch(result.stdout, /Not searched on the Map/);
   }
 });
 
