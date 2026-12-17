@@ -19,7 +19,7 @@ import { appliedDatesByRow, lastStatusChangeByRow } from "@/lib/application-date
 // Pipeline rows are parsed in a plain .mjs for the same reason as
 // tracker-table.mjs: so `node --test` can exercise the real parser.
 import { parseInbox, splitLines } from "@/lib/pipeline-table.mjs";
-import { reconcileInbox } from "@/lib/inbox-pending.mjs";
+import { reconcileInbox, reportPostingUrls } from "@/lib/inbox-pending.mjs";
 import { profileAuthorizedRegions, profileTargetSeniority } from "@/lib/profile-keywords.mjs";
 import type { Seniority } from "@/lib/inbox";
 // One definition of the `{n}-RESERVED.md` convention, shared with
@@ -123,7 +123,9 @@ export type InboxJob = { url: string; company: string; role: string; location?: 
 
 /** Parse data/pipeline.md. The row grammar and its labeled-segment handling
  *  live in pipeline-table.mjs — see there for the column rules (#1015, #1017). */
-export function readInbox(applications: Pick<Application, "url">[] = readApplications()): InboxJob[] {
+export function readInbox(
+  applications: (Pick<Application, "url"> & Partial<Pick<Application, "report">>)[] = readApplications(),
+): InboxJob[] {
   const file = path.join(careerOpsRoot(), "data", "pipeline.md");
   // A missing pipeline.md is null here. Any other read error throws, so an
   // unreadable inbox does not show up as an empty one (web/AGENTS.md).
@@ -131,7 +133,42 @@ export function readInbox(applications: Pick<Application, "url">[] = readApplica
   if (!jobs) return [];
   // Copy each cached row before reconcile. reconcileInbox passes unmatched
   // jobs through as-is, so a caller editing one would edit the cache.
-  return reconcileInbox(jobs.map((job) => ({ ...job })), applications);
+  const root = careerOpsRoot();
+  const reportUrls = linkedReportUrlReader(root);
+  return reconcileInbox(
+    jobs.map((job) => ({ ...job })),
+    applications.map((app) => ({ url: app.url, reportUrls: reportUrls(app) })),
+  );
+}
+
+const warnedReports = new Set<string>();
+
+/** Reads the posting URLs in the report a tracker row links to. Sole link
+ *  only, as readLinkedReport: with two, which was evaluated is a guess.
+ *  readInbox runs on several pages over every tracker row, so the link folders
+ *  are resolved once and each report is cached: an unchanged one costs a stat.
+ *  Containment is checked when the file is read. A missing report adds no URL.
+ *  So does one that cannot be read, with a warning: its posting stays in the
+ *  inbox, and one bad file does not take the list down. */
+function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
+  const dirs = [...trackerLinkDirs(root), root];
+  return (app) => {
+    for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
+      try {
+        const urls = cachedFileValue(file, "report-posting-urls", (text) =>
+          containedRealpath(file, root) ? reportPostingUrls(text) : null,
+        );
+        if (urls) return urls;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        // Keyed by the row's link: a symlinked folder gives one report two paths.
+        if (code === "ENOTDIR" || warnedReports.has(`${root}\0${app.report}`)) continue;
+        warnedReports.add(`${root}\0${app.report}`);
+        console.warn(`readInbox: report ${path.relative(root, file)} could not be read (${code})`);
+      }
+    }
+    return [];
+  };
 }
 
 /**
@@ -743,10 +780,11 @@ function linkedReportPaths(
   app: { report?: string } | undefined,
   root: string,
   readTarget: (cell: string | undefined) => string | null = firstMarkdownLinkTarget,
+  dirs: string[] = [...trackerLinkDirs(root), root],
 ): string[] {
   const linked = readTarget(app?.report);
   if (!linked) return [];
-  const paths = [...trackerLinkDirs(root), root].map((dir) => path.resolve(dir, linked));
+  const paths = dirs.map((dir) => path.resolve(dir, linked));
   return [...new Set(paths)].filter((p) => p.endsWith(".md") && !isReservedReportFile(p));
 }
 

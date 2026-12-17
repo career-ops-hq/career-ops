@@ -649,9 +649,10 @@ export function htmlToText(html) {
     // Strip comments first so a comment can't shelter a tag from the strips below.
     .replace(/<!--[\s\S]*?-->/g, ' ')
     // Match the full opening tag (incl. attributes) before the lazy body, and
-    // tolerate whitespace in the closing tag — a stricter filter CodeQL accepts.
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
+    // accept whitespace or attributes in the closing tag, as browsers do (</script\t\n bar>).
+    // The {0,256} cap keeps a long run of unclosed end tags linear.
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]{0,256}>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]{0,256}>/gi, ' ')
     .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag));
   return decodeEntities(text).replace(/\s+/g, ' ').trim();
 }
