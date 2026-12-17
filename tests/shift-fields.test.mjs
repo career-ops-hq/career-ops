@@ -122,6 +122,65 @@ test('a negation covers every term in its list', () => {
   assert.equal(parseShiftFields('Days and nights').shift_class, 'rotating');
 });
 
+test('a negation through "want to", "late", or a trailing "are free" is a negation', () => {
+  const free = parseShiftFields('Monday - Friday (evenings and weekends are free)');
+  assert.deepEqual([free.shift_class, free.shift_weekend], ['not stated', 'none']);
+  assert.equal(parseShiftFields('This position is for someone who does not want to work weekends or evenings.').shift_class, 'not stated');
+  assert.equal(parseShiftFields('Day shift. Benefits include no late night hours and most weekends off.').shift_class, 'day');
+  assert.equal(parseShiftFields('Rotating shifts are not required.').shift_class, 'not stated');
+  // A requirement stays a requirement.
+  const required = parseShiftFields('You will be required to work nights and weekends.');
+  assert.deepEqual([required.shift_class, required.shift_weekend], ['night', 'required']);
+  assert.equal(parseShiftFields('Schedule: evenings and weekends.').shift_class, 'evening');
+});
+
+test('a trailing "are free" needs a whole word and an unqualified list', () => {
+  // "off-site" is not "off".
+  const offSite = parseShiftFields('Schedule: evenings and weekends are off-site.');
+  assert.deepEqual([offSite.shift_class, offSite.shift_weekend], ['evening', 'required']);
+  // "Most weekends are free" leaves some weekends worked.
+  assert.equal(parseShiftFields('Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Schedule: most evenings are free; occasional evening shift.').shift_class, 'evening');
+  // The quantifier covers the whole list, and "most of our" is one too.
+  assert.equal(parseShiftFields('Most evenings and weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Schedule: most evenings and nights are free.').shift_class, 'rotating');
+  assert.equal(parseShiftFields('Most of our weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  // The quantifier is found however far back the list starts.
+  const indent = ' '.repeat(32);
+  assert.equal(parseShiftFields(`Most evenings,\n${indent}nights and\n${indent}weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most\n${' '.repeat(37)}evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most of\n${' '.repeat(37)}our evenings and weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields(`Most\n${' '.repeat(40)}of\n${' '.repeat(40)}our weekends are free. Every third weekend required.`).shift_weekend, 'every 3rd');
+  // A quantifier right after punctuation still counts.
+  assert.equal(parseShiftFields('Availability:Most weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  assert.equal(parseShiftFields('Availability:Most of our weekends are free. Every third weekend required.').shift_weekend, 'every 3rd');
+  // A word that only ends in a quantifier is not one.
+  assert.equal(parseShiftFields('Utmost weekends are free.').shift_weekend, 'none');
+  // A named shift before the list is still worked.
+  const day = parseShiftFields('Schedule: day shift, evenings and weekends are free.');
+  assert.deepEqual([day.shift_class, day.shift_weekend], ['day', 'none']);
+  assert.equal(parseShiftFields('Schedule: evening shift, weekends are free.').shift_class, 'evening');
+});
+
+test('a long list before "weekends are free" is read in linear time', () => {
+  // Growth, not a wall-clock limit, as tests/himalayas-posting measures it: ten times the list
+  // may take about ten times as long, while a look-behind over the list took about a hundred
+  // and seconds at 12,800 members. A slow runner alone does not fail it.
+  const timeRun = (text) => {
+    const started = performance.now();
+    parseShiftFields(text);
+    return performance.now() - started;
+  };
+  for (const tail of ['weekends are free.', 'weekends.']) {
+    timeRun('weekends and '.repeat(128) + tail);
+    const small = Math.max(timeRun('weekends and '.repeat(1280) + tail), 1);
+    const large = timeRun('weekends and '.repeat(12800) + tail);
+    assert.ok(large < 1000 || large / small < 40,
+      `"${tail}" scaled superlinearly: ${Math.round(small)} ms for 1,280 members, ${Math.round(large)} ms for 12,800`);
+  }
+  assert.equal(parseShiftFields('weekends and '.repeat(50) + 'weekends are free.').shift_weekend, 'none');
+});
+
 test('a negated rotation is not a rotation', () => {
   assert.equal(parseShiftFields('No rotating shifts. Day shift only.').shift_class, 'day');
   assert.equal(parseShiftFields('Rotating shifts, nights included.').shift_class, 'rotating');
