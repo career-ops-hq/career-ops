@@ -328,8 +328,10 @@ export function parseLegacyResults(html, origin) {
     // the last row — the results fragment carries nothing else after it).
     const locM = inner.match(LEGACY_LOCATION_RE)
       || html.slice(a.index + a[0].length, anchors[n + 1]?.index ?? html.length).match(LEGACY_LOCATION_RE);
+    const reqM = inner.match(/<span\b[^>]*class="[^"]*\bjob-id\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+    const requisitionId = reqM ? clean(reqM[1]) : '';
     seen.add(id);
-    out.push({ id, title, url, location: locM ? clean(locM[1]) : '' });
+    out.push({ id, title, url, location: locM ? clean(locM[1]) : '', ...(requisitionId ? { requisitionId } : {}) });
   }
   return out;
 }
@@ -391,8 +393,10 @@ export function parseModernResults(html, origin) {
     // location in `<span class="… job-location">` instead.
     const locM = block.match(/__job-info--location[\s\S]*?<span>([\s\S]*?)<\/span>/)
       || block.match(LEGACY_LOCATION_RE);
+    const reqM = block.match(/<span\b[^>]*class="[^"]*\bjob-id\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+    const requisitionId = reqM ? clean(reqM[1]) : '';
     seen.add(id);
-    out.push({ id, title, url, location: locM ? clean(locM[1]) : '' });
+    out.push({ id, title, url, location: locM ? clean(locM[1]) : '', ...(requisitionId ? { requisitionId } : {}) });
   }
   return out;
 }
@@ -481,7 +485,7 @@ export default {
               if (seen.has(row.id)) continue;
               seen.add(row.id);
               fresh++;
-              jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location, requisitionId: row.id });
+              jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location, ...(row.requisitionId ? { requisitionId: row.requisitionId } : {}) });
             }
             return fresh;
           };
@@ -634,7 +638,7 @@ export default {
         if (seen.has(row.id)) continue;
         seen.add(row.id);
         fresh++;
-        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location, requisitionId: row.id });
+        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location, ...(row.requisitionId ? { requisitionId: row.requisitionId } : {}) });
       }
       // No new ids → the server clamped ?p= to the last page (or looped). Stop.
       if (fresh === 0) break;

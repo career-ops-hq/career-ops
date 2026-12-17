@@ -68,8 +68,8 @@ try {
   else fail(`radancy.fetch() natural HTML end was marked: ${JSON.stringify(radJobs.truncated)}`);
   if (radSeen[0]?.endsWith('?p=1') && radSeen[1]?.endsWith('?p=2')) pass('radancy.fetch() pages via ?p=N (1-based)');
   else fail(`radancy.fetch() paged wrong: ${JSON.stringify(radSeen)}`);
-  if (radJobs[0]?.requisitionId === '40548453568' && radJobs[1]?.requisitionId === '40546200896') pass('radancy.fetch() attaches requisitionId from row.id');
-  else fail(`radancy.fetch() missing requisitionId: ${JSON.stringify(radJobs[0])}`);
+  if (radJobs[0]?.requisitionId === undefined && radJobs[1]?.requisitionId === undefined) pass('radancy.fetch() omits requisitionId when markup has no requisition number');
+  else fail(`radancy.fetch() unexpectedly attached requisitionId: ${JSON.stringify(radJobs[0])}`);
 
   // fetch — a mid-scan failure preserves jobs already collected, never
   // discards earlier pages.
@@ -284,6 +284,8 @@ try {
   else fail(`radancy.parseLegacyResults() UHG url = ${JSON.stringify(uhgRows[0]?.url)}`);
   if (uhgRows[1]?.title === 'Principal Architect, Interoperability & Integration') pass('radancy.parseLegacyResults() decodes entities in legacy titles');
   else fail(`radancy.parseLegacyResults() UHG title[1] = ${JSON.stringify(uhgRows[1]?.title)}`);
+  if (uhgRows[0]?.requisitionId === '1062355' && uhgRows[1]?.requisitionId === '1062360') pass('radancy.parseLegacyResults() extracts requisitionId from span.job-id when present');
+  else fail(`radancy.parseLegacyResults() UHG requisitionId = ${JSON.stringify(uhgRows.map(r => r.requisitionId))}`);
 
   // Barclays: the location element is a sibling <div>, not a <span> inside the anchor.
   const bcRows = parseLegacyResults(LEGACY_BARCLAYS, 'https://search.jobs.barclays');
