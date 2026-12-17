@@ -262,3 +262,25 @@ test("a compensation section that is not a mapping is not shown", () => {
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("an allowlisted file whose root is not a mapping is rejected, and an empty file still shows empty", () => {
+  const { base, root } = makeRoot();
+  try {
+    const file = join(root, "config/profile.yml");
+    writeFileSync(file, "- compensation:\n    minimum: 120000\n    current:\n      base: 140000\n");
+    const seq = readConfigFile(root, file, { allow: PROFILE_ALLOW });
+    assert.equal(seq.status, "error");
+    assert.equal(seq.doc, undefined);
+    assert.doesNotMatch(JSON.stringify(seq), /120000|140000/);
+    writeFileSync(file, "just a scalar 120000\n");
+    assert.equal(readConfigFile(root, file, { allow: PROFILE_ALLOW }).status, "error");
+    writeFileSync(file, "");
+    const empty = readConfigFile(root, file, { allow: PROFILE_ALLOW });
+    assert.equal(empty.status, "ok");
+    assert.deepEqual(empty.doc, {});
+    writeFileSync(file, "- a\n- b\n");
+    assert.equal(readConfigFile(root, file).status, "ok", "a file with no allowlist is unchanged");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

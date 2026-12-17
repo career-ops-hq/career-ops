@@ -109,7 +109,11 @@ export function readConfigFile(root, file, { format = "yaml", pick, allow } = {}
     const text = fs.readFileSync(real, "utf8");
     let doc = format === "json" ? JSON.parse(text) : loadYaml(text);
     if (pick && doc && typeof doc === "object") doc = { [pick]: doc[pick] ?? [] };
-    if (allow && doc && typeof doc === "object" && !Array.isArray(doc)) doc = applyAllow(doc, allow);
+    if (allow && doc != null) {
+      // An allowlist only filters a mapping, so any other root would show unfiltered.
+      if (typeof doc !== "object" || Array.isArray(doc)) return { status: "error", error: "Could not show this file: its top level is not a mapping." };
+      doc = applyAllow(doc, allow);
+    }
     safe = redactConfig(doc ?? {});
   } catch (e) {
     // A parser message can quote a piece of the file, so only the line number is kept.
