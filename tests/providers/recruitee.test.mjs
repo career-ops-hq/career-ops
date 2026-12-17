@@ -175,6 +175,13 @@ try {
   } else {
     fail(`recruitee.fetch() url=${JSON.stringify(fetchedUrl)} opts=${JSON.stringify(fetchedOpts)} jobs=${fetchJobs.length}`);
   }
+  // A large board's offers document runs past the shared 10 MB body cap
+  // (11.05 MB for 761 offers, 2026-12-15), so the request carries its own.
+  if (fetchedOpts?.maxBytes === recruiteeModule.RECRUITEE_MAX_BYTES && recruiteeModule.RECRUITEE_MAX_BYTES > 10 * 1024 * 1024) {
+    pass('recruitee.fetch() passes a body cap above the shared 10 MB default');
+  } else {
+    fail(`recruitee.fetch() url=${JSON.stringify(fetchedUrl)} opts=${JSON.stringify(fetchedOpts)} jobs=${fetchJobs.length}`);
+  }
 
   // fetch() refuses entries whose careers_url can't derive a trusted
   // <slug>.recruitee.com API URL — the guard chain runs before any request,
