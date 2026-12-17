@@ -927,6 +927,22 @@ stale_requisition_reason() {
   return 3
 }
 
+# Stale decision on the JD held before the liveness check, so a stale posting
+# never waits on liveness. It reads a guarded copy: the guard strips hidden
+# text, which must not be able to fake a posting date. A guard failure returns
+# 0 and leaves the decision to the gates after liveness.
+early_stale_check() {
+  local jd_file="$2" copy rc=0 out=""
+  [[ -s "$jd_file" ]] || return 0
+  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")"
+  if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
+    out=$(stale_requisition_reason "$1" "$copy") || rc=$?
+  fi
+  rm -f "$copy" "${copy}.verdict" "${copy}.clean"
+  printf '%s' "$out"
+  return "$rc"
+}
+
 # Posting integrity gate (#46). Runs posting-guard.mjs over the prefetched JD
 # file. The cleaned text replaces the file, so the worker reads the guard's
 # output and never the raw posting, and its Integrity line lands in
@@ -1692,6 +1708,20 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
+    local early_stale_out early_stale_rc=0 early_stale_now
+    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
+    if (( early_stale_rc == 3 )); then
+      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || true
+      log_discard "$id" "$url" "$early_stale_out"
+      release_report_num "$report_num"
+      rm -f "$jd_file"
+      echo "    ⏭️  $early_stale_out — no worker spawned"
+      return 0
+    fi
+  fi
   if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
     local _lv_reason _lv_rc=0
     _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?

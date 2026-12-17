@@ -170,6 +170,30 @@ test('the stale skip moves the failed attempt aside before it writes its skipped
   assert.ok(q >= 0 && q < row, 'quarantine runs before the skipped row');
 });
 
+test('a stale JD is decided before the liveness check runs', () => {
+  const early = SRC.indexOf('early_stale_check "$url" "$jd_file"');
+  const live = SRC.indexOf('liveness_gate_check "$url"');
+  assert.ok(early > 0 && live > 0 && early < live, 'the stale decision sits ahead of liveness_gate_check');
+});
+
+test('early_stale_check reads a guarded copy and leaves the JD file alone', () => {
+  inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    writeFileSync(jdFile, 'Posted: 2020-05-28\nResearch Technician\n');
+    const script = [
+      runnerFunction('guard_jd_file'),
+      runnerFunction('stale_requisition_reason'),
+      runnerFunction('early_stale_check'),
+      'out=$(early_stale_check "https://example.com/job/1" "$1"); rc=$?',
+      'echo "$out|rc=$rc"',
+    ].join('\n');
+    const env = { ...process.env, PROJECT_DIR: ROOT, STALE_REQ_DAYS: '180', CAREER_OPS_TODAY: '2026-12-15' };
+    const out = spawnSync(getBash(), ['-c', script, 'bash', jdFile], { encoding: 'utf8', env }).stdout.trimEnd();
+    assert.match(out, /^stale requisition \(posted 2020-05-28, \d+ days old\)\|rc=3$/);
+    assert.equal(readFileSync(jdFile, 'utf8'), 'Posted: 2020-05-28\nResearch Technician\n');
+  });
+});
+
 test('the full worker prompt says an old posting can still reach the worker', () => {
   const text = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
   assert.doesNotMatch(text, /never reaches you/);
