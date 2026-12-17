@@ -18,6 +18,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Hermes Agent | `AGENTS.md` | Interactive: `hermes` (then ask for a career-ops task). Web read-only workers: `hermes chat -q "prompt" --oneshot -Q --no-restore-cwd`. Batch ranking: unsupported. |
 | Oh My Pi | `.omp/AGENTS.md` | Interactive: `omp` (then `/skill:career-ops`). Headless/Batch: `omp -p "prompt"` (no evaluation, research, cover letter or CV PDF workers: see `modes/_headless.md`) |
 | DeepSeek Harness (`dsh`) | `AGENTS.md` | Interactive: `npx @deepseek-ai/dsh web`. Headless: `npx @deepseek-ai/dsh --profile headless "prompt"`. Batch: unsupported. See [`docs/deepseek.md`](deepseek.md) and [DeepSeek Harness (`dsh`)](#deepseek-harness-dsh) |
+| MiniMax Code (`mcode`) | `AGENTS.md` | Interactive: `mcode` (then `/career-ops`). Headless: `mcode exec --permission full "prompt"`. Batch: unsupported. See [MiniMax Code](#minimax-code-mcode) |
 
 ## Antigravity CLI and batch
 
@@ -109,3 +110,15 @@ npx @deepseek-ai/dsh --profile headless "Summarize my career-ops tracker"
 ```
 
 `batch/batch-runner.sh` does not support `dsh`. See [the DeepSeek Harness guide](deepseek.md) for workspace selection and model setup.
+
+## MiniMax Code (`mcode`)
+
+[MiniMax Code](https://github.com/MiniMax-AI/minimax-code) needs no wrapper file or `.minimax/` folder: it loads `AGENTS.md` from the project root and discovers `.agents/skills/career-ops/SKILL.md`, which it also exposes as the `/career-ops` slash command.
+
+```bash
+cd career-ops
+mcode                                                    # interactive
+mcode exec --permission full "Run the career-ops tracker mode"
+```
+
+Headless `mcode exec` defaults to the `smart` permission policy, which cannot ask for approval, so `node` scripts such as `tracker.mjs` are refused. `--permission full` lets them run. `batch/batch-runner.sh` does not support `mcode`.
