@@ -102,12 +102,17 @@ case "$target" in
 esac
 
 protected=no
+# One entry per line, so an entry may contain spaces ("config/my profile.yml").
+old_ifs="$IFS"
+IFS='
+'
 for p in $PROTECTED; do
   case "$p" in
     */) case "$rel" in "$p"*) protected=yes ;; esac ;;
     *) [ "$rel" = "$p" ] && protected=yes ;;
   esac
 done
+IFS="$old_ifs"
 [ "$protected" = yes ] || pass
 
 reason="$rel is protected. Show the exact current-versus-proposed diff for $rel in a \`\`\`diff block with --- a/$rel and +++ b/$rel headers, then wait for the user to approve it in their next message."
@@ -197,8 +202,6 @@ printf '%s' "$answer" | sed -E 's/`[^`]*`//g; s/"[^"]*"//g; s#[^ ,:]*(/|\.[a-z0-
 # and this file's full path must be listed, unless the set was approved.
 # Anything else denies and asks again.
 if [ "$scope" = multi ]; then
-  # The path keeps its case: approving CV.md is not approving cv.md.
-  path="$(printf '%s' "$rel" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
   lead='^((yes|ok|okay),? )?(i )?'
   setform="${lead}(approved?|approves|apply|go ahead with),? (them )?(all|both)( of (it|them|these|those))?( (changes|diffs|files))?\$"
   item='(([ab]/)?[a-z0-9_][a-z0-9_./-]*|`[^`]+`|"[^"]+")'
@@ -207,7 +210,15 @@ if [ "$scope" = multi ]; then
   [ -n "$lines" ] || deny "$reason"
   printf '%s\n' "$lines" | grep -Evq -e "$setform" -e "$listform" && deny "$reason"
   if ! printf '%s\n' "$lines" | grep -Eq "$setform"; then
-    printf '%s\n' "$raw" | tidy | grep -Eq "[ :,][\`\"]?([ab]/)?$path[\`\"]?(,| |\$)" || deny "$reason"
+    # Split each line into whole items (a `quoted` or "quoted" path, or a bare
+    # word), drop the quotes and the a/ or b/ prefix, and require one item to
+    # equal this file's path exactly. Case is kept: CV.md does not approve cv.md,
+    # and "work sample.md" does not approve work.
+    printf '%s\n' "$raw" | tidy | jq -R --arg rel "$rel" '
+      sub("^((yes|ok|okay),? )?(i )?(approved?|approves|apply):? (the )?"; ""; "i")
+      | [scan("`[^`]+`|\"[^\"]+\"|[^ ,]+")]
+      | map(sub("^[`\"](?<p>.*)[`\"]$"; "\(.p)") | sub("^[ab]/"; ""))
+      | any(. == $rel)' | grep -qx true || deny "$reason"
   fi
 fi
 
