@@ -99,6 +99,30 @@ test('apply_ats_comp writes the notes figure into the numbered report only', { s
   assert.equal(out['043-other-2026-01-01.md'], blank);
 });
 
+test('apply_ats_comp annualises the monthly bands from the notes', { skip: !FN }, () => {
+  const name = '042-example-co-2026-01-01.md';
+  const blank = report('advertised_comp: null');
+  const out = runApply({ [name]: blank }, 'ats_comp=CHF 4000-5000/month; 6000-7000 (14 salaries)');
+  assert.equal(loadMachineSummary(out[name]).comp_max, 98000);
+});
+
+test('apply_ats_comp leaves conflicting advertised salary counts untouched', { skip: !FN }, () => {
+  const name = '042-example-co-2026-01-01.md';
+  for (const qualifier of ['', ' (DOE)']) {
+    const conflict = report(`advertised_comp: "CHF 4000-5000/month x14; CHF 6000-7000/month x13${qualifier}"\ncomp_source: none`);
+    const out = runApply({ [name]: conflict }, 'ats_comp=120000-160000 USD');
+    assert.equal(out[name], conflict);
+  }
+  assert.ok(applyAtsComp(report('advertised_comp: DOE'), '120000-160000 USD'));
+});
+
+test('apply_ats_comp leaves unresolved mixed-currency counted pay untouched', { skip: !FN }, () => {
+  const name = '042-example-co-2026-01-01.md';
+  const disclosure = report('advertised_comp: "$4000–$5000 per month x14, €6000–€7000 per month (DOE)"\ncomp_source: none');
+  const out = runApply({ [name]: disclosure }, 'ats_comp=120000-160000 USD');
+  assert.equal(out[name], disclosure);
+});
+
 test('apply_ats_comp leaves the report alone without ats_comp in the notes', { skip: !FN }, () => {
   const blank = report('advertised_comp: null');
   const out = runApply({ '042-example-co-2026-01-01.md': blank }, 'note: curated');

@@ -84,6 +84,18 @@ test('an index stamped before the shared Machine Summary reader rereads a four-b
   assert.deepEqual([r[0].comp_min, r[0].pay_min], [150000, 150000]);
 });
 
+test('an index stamped before salary-count support rereads unchanged reports', async () => {
+  const ws = workspace('salary-count', { reports: { '001-acme.md': summary('"USD 4000-5000/month (14 salaries)"') } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("UPDATE meta SET value = '5' WHERE key = 'schema_version'").run();
+  db.exec('UPDATE applications SET comp_min = 48000, comp_max = 60000');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.deepEqual([r[0].comp_min, r[0].comp_max], [56000, 70000]);
+});
+
 const payOf = (cells, ws) => Object.fromEntries([...COMP_FIELDS, ...SALARY_COLUMNS].map((k, i) => [k, cells[i]]));
 
 test('report links with angle brackets or parentheses resolve to the report', () => {
