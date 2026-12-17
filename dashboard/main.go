@@ -764,7 +764,7 @@ func flagWasSet(name string) bool {
 func main() {
 	defaultPath, defaultErr := defaultDataRoot()
 	pathFlag := flag.String("path", defaultPath, "Path to career-ops directory")
-	langFlag := flag.String("lang", "", "Language for UI (en, tr). Defaults to auto-detect/en.")
+	langFlag := flag.String("lang", "", "Language for UI (en, tr, es, nb). Defaults to auto-detect/en.")
 	flag.Parse()
 	if defaultErr != nil && !flagWasSet("path") {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", defaultErr)
