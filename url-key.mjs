@@ -404,7 +404,7 @@ function parseAggregator(raw) {
   // Google Jobs is a search-result vertical on google.com/search. Google's own
   // careers pages sit on the same host under /about/careers, so only the
   // search path with the jobs vertical marks it.
-  if (!domain && /^(www\.)?google\.[a-z.]+$/.test(host) && url.pathname === '/search'
+  if (!domain && /^(www\.)?google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/.test(host) && url.pathname === '/search'
       && (url.searchParams.get('udm') === '8' || /(^|;)jobs\b/.test(url.searchParams.get('ibp') || '')
         || url.searchParams.has('htidocid'))) {
     domain = 'google.com';
