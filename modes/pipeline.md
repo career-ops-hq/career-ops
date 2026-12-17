@@ -179,8 +179,11 @@ are defined:
   Check `unread` and `none stated` rows yourself: the filter never drops them.
 - `| note: {text}` — a free-text ranking signal an importer attached to the offer
   (`- [ ] {url} | {company} | {title} | note: curated shortlist` is valid). The
-  deterministic scanner sets it only when `staffing_agency_filter` is on in its
-  default `flag` mode and the posting is from a listed agency: it adds
+  deterministic scanner sets it in two cases. On a career-ops Map offer it says
+  what the posting leaves out: `remote, no country stated` (check that they hire
+  where the user lives) and `first seen by the Map {day}` (no posting date; that
+  day is not one). On a posting from a listed agency, when
+  `staffing_agency_filter` is on in its default `flag` mode, it adds
   `agency, employer unknown` after any note the provider or importer already
   carried (`note: curated shortlist; agency, employer unknown`). An agency posts
   without naming the employer, so treat the row's company as the agency, not the

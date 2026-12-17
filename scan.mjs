@@ -103,7 +103,7 @@ import {
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
-  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies,
+  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexFailureKind, indexStartDelayMs } from './providers/career-ops-index.mjs';
@@ -6785,6 +6785,15 @@ async function main() {
   // so this sees the same bytes a re-read would — minus the third full parse.
   const crossListings = findCrossListings(verifiedOffers, dedupSnapshot.fingerprintHistory);
 
+  // The Map's notes, once its offers are final (copies have joined their
+  // places): "remote, no country stated", "first seen by the Map <day>".
+  const indexPlaceFilter = locationFilterNamesPlaces(config.location_filter);
+  for (const offer of verifiedOffers) {
+    if (offer.source !== INDEX_OFFER_SOURCE) continue;
+    const note = indexOfferNote(offer, { placeFilter: indexPlaceFilter });
+    if (note) offer.note = typeof offer.note === 'string' && offer.note ? `${offer.note}; ${note}` : note;
+  }
+
   // 6. Write results
   let pipelined = 0;
   if (!dryRun && verifiedOffers.length > 0) {
@@ -7095,7 +7104,7 @@ async function main() {
     const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
     const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
     indexNewCompanyList = indexNewCompanies(fromMap, portalCompanies, indexCompanyKey);
-    const value = indexValueLine(fromMap, portalCompanies, indexCompanyKey, { placeFilter: locationFilterNamesPlaces(config.location_filter) });
+    const value = indexValueLine(fromMap, portalCompanies, indexCompanyKey, { placeFilter: indexPlaceFilter });
     if (value) console.log(value);
   }
   // Right under the value line, so the two counts read together: what the
@@ -7283,9 +7292,10 @@ async function main() {
         ? ` [Trust: ${o.trustScore}/100${o.trustFlags?.length ? ' — ' + o.trustFlags.join(', ') : ''}]`
         : '';
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
-      const mapSuffix = o.source === INDEX_OFFER_SOURCE && indexNewCompanyKeys.has(indexCompanyKey(o.company))
-        ? ' [Map · not in your portals]'
-        : '';
+      const mapSuffix = o.source !== INDEX_OFFER_SOURCE ? '' : [
+        indexNewCompanyKeys.has(indexCompanyKey(o.company)) ? ' [Map · not in your portals]' : '',
+        o.note ? ` [${o.note}]` : '',
+      ].join('');
       console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}${mapSuffix}`);
     }
     const newCompanyLines = formatIndexNewCompanies(indexNewCompanyList);

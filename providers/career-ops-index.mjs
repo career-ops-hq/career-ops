@@ -235,6 +235,12 @@ export function cardToJob(card) {
   Object.assign(job, employmentTypeField(card.employment_type));
   const postedAt = toEpochMs(typeof card.posted_on === 'string' ? card.posted_on : undefined);
   if (postedAt !== undefined) job.postedAt = postedAt;
+  // No posting date on the card: the day the Map first saw it, kept apart so
+  // no filter or line reads it as a posting date.
+  else {
+    const firstSeenAt = toEpochMs(typeof card.first_seen_at === 'string' ? card.first_seen_at : undefined);
+    if (firstSeenAt !== undefined) job.firstSeenAt = firstSeenAt;
+  }
   const salary = card.salary;
   // Only a yearly range is already in the shape salary_filter reads.
   if (isObject(salary) && salary.period === 'year') {

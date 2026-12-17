@@ -26,7 +26,7 @@ import {
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
-  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies,
+  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, isRemoteWithoutCountry,
 } from '../../lib/career-ops-index.mjs';
 import { normalizeCompanyName } from '../../invite-match.mjs';
 import { buildCompanyCanonicalizer, isOfferSeen, markOfferSeen } from '../../scan.mjs';
@@ -210,6 +210,11 @@ test('cardToJob maps a card and drops a malformed one', () => {
   assert.equal(job.workplaceType, 'hybrid');
   assert.equal(job.employmentType, 'full_time');
   assert.equal(job.postedAt, Date.parse('2026-11-28'));
+  assert.equal(job.firstSeenAt, undefined, 'a posting date wins: no first-seen day');
+  const undated = cardToJob(card(10, { first_seen_at: '2026-12-10T08:00:00Z' }));
+  assert.equal(undated.postedAt, undefined, 'the first-seen day is never a posting date');
+  assert.equal(undated.firstSeenAt, Date.parse('2026-12-10T08:00:00Z'));
+  assert.equal(cardToJob(card(11, { first_seen_at: 'soon' })).firstSeenAt, undefined);
   assert.deepEqual(job.salary, { min: 60000, max: 80000, currency: 'EUR', period: 'year', posted: { min: 60000, max: 80000 } });
   assert.deepEqual(job.listingIdentity, { ats_provider: 'career-ops-index', board_slug: 'catalog', posting_id: 'jc_000000000000000000000003' });
   assert.equal(cardToJob(card(4, { salary: { currency: 'EUR', period: 'hour', min: 20 } })).salary, undefined);
@@ -895,6 +900,24 @@ test('formatIndexNewCompanies names the first companies, counts the rest and giv
   assert.ok(!head.includes(`C${INDEX_NEW_COMPANIES_SHOWN}`));
   assert.match(how, /node discover-new-companies\.mjs --added-only --min-rows 1 --summary/);
   assert.equal(formatIndexNewCompanies([{ company: 'Docker', offers: 1 }])[0], 'career-ops Map: not in your portals: Docker (1).');
+});
+
+test('remote without a country, and the note a kept Map offer carries', () => {
+  for (const loc of ['Remote', 'Remote, Remote', 'Anywhere', 'Remote · Worldwide', 'Fully remote']) assert.ok(isRemoteWithoutCountry({ location: loc }), loc);
+  for (const loc of ['', 'Remote, Spain', 'Madrid', 'Remote - EMEA', 'Bogotá']) assert.ok(!isRemoteWithoutCountry({ location: loc }), loc);
+  assert.ok(!isRemoteWithoutCountry({ location: 'Remote', country: 'ES' }), 'a stated country counts');
+  // Paylocity: "N/A" is a blank, never a country, and never remote on its own.
+  for (const loc of ['Remote Worker - N/A', 'Remote Worker - N/A, Remote', 'Remote, N/A']) assert.ok(isRemoteWithoutCountry({ location: loc }), loc);
+  for (const loc of ['N/A', 'Madrid - N/A', 'Remote Worker - N/A, Spain']) assert.ok(!isRemoteWithoutCountry({ location: loc }), loc);
+  const seen = Date.parse('2026-12-10T08:00:00Z');
+  for (const loc of ['Remote Worker - N/A', 'Remote Worker - N/A, Remote']) {
+    assert.equal(indexOfferNote({ location: loc, postedAt: seen }, { placeFilter: true }), 'remote, no country stated', loc);
+  }
+  assert.equal(indexOfferNote({ location: 'Remote, Spain', postedAt: seen }, { placeFilter: true }), '', 'a named country: no remote mark');
+  assert.equal(indexOfferNote({ location: 'Remote', firstSeenAt: seen }, { placeFilter: true }), 'remote, no country stated; first seen by the Map 2026-12-10');
+  assert.equal(indexOfferNote({ location: 'Remote', firstSeenAt: seen }, { placeFilter: false }), 'first seen by the Map 2026-12-10', 'no place asked, no remote mark');
+  assert.equal(indexOfferNote({ location: 'Remote', postedAt: seen, firstSeenAt: seen }, { placeFilter: false }), '', 'a posting date: no first-seen note');
+  assert.doesNotMatch(indexOfferNote({ firstSeenAt: seen }, { placeFilter: true }), /posted|published/i);
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {

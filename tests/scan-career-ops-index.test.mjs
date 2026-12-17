@@ -228,7 +228,7 @@ test('index: on dedups against the portal, scan-history and pipeline, and the po
   assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
   assert.deepEqual(receipt.index, { state: 'read', found: 4, sent: { searches: 1, filters: [] }, new_companies: [{ company: 'BigCo', offers: 1 }], held: [], per_company: 5 });
   // BigCo is not one of the user's portals: the Map found it. Acme is.
-  assert.match(result.stderr, /^ {2}\+ BigCo \| Frontend Engineer \|.*\[Map · not in your portals\]$/m);
+  assert.match(result.stderr, /^ {2}\+ BigCo \| Frontend Engineer \|.*\[Map · not in your portals\] \[first seen by the Map 2026-11-30\]$/m);
   assert.match(result.stderr, /^ {2}\+ Acme \| Platform Engineer \| Remote$/m);
   assert.match(result.stderr, /^career-ops Map: not in your portals: BigCo \(1\)\.$/m);
   assert.deepEqual(receipt.errors, []);
@@ -458,7 +458,18 @@ test('index_per_company: past the limit the Map offers are saved, listed and mov
   assert.match(add.stdout, /Added 1 held offer\(s\) to .*; 0 still held\./);
   assert.equal(heldAfter, null, 'nothing left held, no file');
   assert.ok(pipeline.includes(`${MORE_URL} | BigCo | ML Engineer | Bern, BE, Schweiz, CHE`), pipeline);
-  assert.match(pipeline, /new-1 \| BigCo \| Frontend Engineer \| Remote; Bern, BE, Schweiz, CHE/);
+  // The card has no posting date: the Map's first-seen day rides as a note, never as posted:.
+  assert.match(pipeline, /new-1 \| BigCo \| Frontend Engineer \| Remote; Bern, BE, Schweiz, CHE \| note: first seen by the Map 2026-11-30\n/);
+  assert.doesNotMatch(pipeline, /new-1 .*posted:/);
+});
+
+test('remote without a country is marked when the user names a place', () => {
+  const { result } = runScan({
+    index: 'on',
+    portalsExtra: ['location_filter:', '  always_allow:', '    - "Remote"', '    - "Spain"'],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.match(result.stderr, /\+ BigCo \| Frontend Engineer \| Remote \[Map · not in your portals\] \[remote, no country stated; first seen by the Map 2026-11-30\]/);
 });
 
 test('--index-held-add under --dry-run writes nothing', () => {
