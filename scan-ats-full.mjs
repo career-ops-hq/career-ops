@@ -2185,10 +2185,16 @@ async function main() {
   // scheduled resume has to drop the checkpoint before its offers and counters
   // are copied, or a changed list exits 1 on every later run. --resume stays
   // strict.
+  // The list compared here is the list the sweep uses for that source. A
+  // second download could differ: when the first one could not be written to
+  // the cache, the join sitemap is asked for again with a new page number.
+  /** @type {{ name: string, loaded: { list: any[], status: string } } | null} */
+  let comparedList = null;
   if (checkpointComparesCompanyList(checkpoint, SOURCES)) {
     const sourceName = checkpoint.current.name;
     const source = SOURCES[sourceName];
     const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
+    comparedList = { name: sourceName, loaded };
     // A failed download with no cache is an empty list. That is not a new
     // dataset. Comparing it discards the checkpoint, and the empty sweep
     // then deletes the file and its unsaved offers.
@@ -2534,7 +2540,9 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
-    const { list, status } = await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
+    const { list, status } = comparedList?.name === name
+      ? comparedList.loaded
+      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
