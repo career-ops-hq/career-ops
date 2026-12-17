@@ -256,6 +256,42 @@ try {
   if (j2 && j2.location === 'Palo Alto') pass('parseTiles falls back to slug city when no city div is present');
   else fail(`parseTiles slug-fallback city wrong: ${JSON.stringify(j2 && j2.location)}`);
 
+  // parseTiles location fields:
+  // - the location field comes before the city field and the slug;
+  // - multilocation is used when it is the only field;
+  // - several locations separated by <br> are joined;
+  // - a country field is appended to a city from the slug or the city field.
+  {
+    const tile = (id, slug, fields) => `
+      <li class="job-tile job-id-${id}" data-url="/job/${slug}/${id}/">
+        <a class="jobTitle-link x" href="/job/${slug}/${id}/">Site Manager</a>
+        ${Object.entries(fields).map(([name, value]) => `
+        <div id="job-${id}-desktop-section-${name}" class="section-field ${name}">
+          <span id="job-${id}-desktop-section-${name}-label" aria-describedby="job-${id}-desktop-section-${name}-value" class="section-label sr-only">${name}</span>
+          <div id="job-${id}-desktop-section-${name}-value">${value}
+          </div>
+        </div>`).join('')}
+      </li>`;
+    const frag = [
+      tile('401', 'Charlotte-Site-Manager-NC-28262', { location: 'Charlotte, NC, US, 28262', city: 'Charlotte' }),
+      tile('402', 'Alpena-Site-Manager-MI-49707', { multilocation: 'Alpena, MI, US, 49707' }),
+      tile('403', 'Mumbai-Site-Manager', { multilocation: 'Mumbai, IN<br/>Pune, IN<br/>' }),
+      tile('404', 'Noida-Site-Manager-INDI', { country: 'IN' }),
+      tile('405', 'Weiz-Site-Manager-8160', { city: 'Weiz', country: 'AT' }),
+    ].join('');
+    const got = Object.fromEntries(parseTiles(frag, jobBase).map((j) => [j.id, j.location]));
+    const want = {
+      401: 'Charlotte, NC, US, 28262',
+      402: 'Alpena, MI, US, 49707',
+      403: 'Mumbai, IN / Pune, IN',
+      404: 'Noida, IN',
+      405: 'Weiz, AT',
+    };
+    const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
+    if (bad.length === 0) pass('parseTiles reads the location, multilocation and country fields');
+    else fail(`parseTiles location fields wrong: ${bad.join('; ')}`);
+  }
+
   // Empty fragment (MTU's zero-req case) → no jobs, no throw.
   if (parseTiles('<!DOCTYPE html>', jobBase).length === 0) pass('parseTiles returns [] for an empty fragment');
   else fail('parseTiles should return [] for an empty fragment');
@@ -372,6 +408,42 @@ try {
   const c2 = csbJobs[1];
   if (c2 && !/[?#&]|&amp;/.test(new URL(c2.url).pathname)) pass('parseCsbJobs sanitizes &amp; / URL-structural chars out of the slug');
   else fail(`parseCsbJobs slug not sanitized: ${JSON.stringify(c2 && c2.url)}`);
+
+  // parseCsbJobs, a record without jobLocationShort:
+  // - the location comes from the tenant's own city, state and country fields;
+  // - without a city field, a field named "location" gives the place, but a
+  //   work-mode field ("...LocationType") and the coordinates do not;
+  // - a placeholder city is skipped;
+  // - the location stays empty if no field name says where the job is.
+  {
+    const rec = (id, extra) => ({ response: { id, unifiedStandardTitle: `Role ${id}`, unifiedUrlTitle: 'Role', ...extra } });
+    const rows = parseCsbJobs({
+      jobSearchResult: [
+        rec('501', { custprimecity: 'Bengaluru', custCountryRegion: ['India'] }),
+        rec('502', { city: 'West Lafayette' }),
+        rec('503', { custprimecity: 'Others', custCountryRegion: ['France'] }),
+        rec('504', { filter7: ['München'], filter1: ['Sales'] }),
+        rec('505', { jobLocationShort: ['Anyang, KOR, 14058<br/>'], custprimecity: 'Seoul' }),
+        rec('506', { cust_BaseLocationType: ['Hybrid'], sfstd_jobLocation_obj: ['Gauting'], jobLocationCountry: ['Germany'] }),
+        rec('507', { jobLocationShort: [''], jobLocationShortWithCoordinates: [{ key: '48.1,11.5' }], custLocation: ['Sjælland'] }),
+        rec('508', { jobLocationCountry: ['France'] }),
+      ],
+    }, csbCfg, 'en_US');
+    const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
+    const want = {
+      501: 'Bengaluru, India',
+      502: 'West Lafayette',
+      503: 'France',
+      504: '',
+      505: 'Anyang, KOR, 14058',
+      506: 'Gauting, Germany',
+      507: 'Sjælland',
+      508: 'France',
+    };
+    const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
+    if (bad.length === 0) pass('parseCsbJobs falls back to the tenant\'s city/country fields when jobLocationShort is missing');
+    else fail(`parseCsbJobs field-location fallback wrong: ${bad.join('; ')}`);
+  }
 
   // parseCsbJobs (#2010): a brand-scoped cfg.base (from resolveConfig) must
   // flow into the built job URL, for a hypothetical multi-brand CSB tenant.
