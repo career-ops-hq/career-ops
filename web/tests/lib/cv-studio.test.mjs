@@ -114,6 +114,127 @@ test("parseBaseCv reads the summary and each entry's bullets from cv.md", () => 
   });
 });
 
+test("parseBaseCv joins soft-wrapped bullet continuations", () => {
+  // Pandoc wraps cv.md at 72 columns: the end of a longer bullet, often the
+  // metric, sits on the next line and used to be dropped (#9111).
+  const md = `## Work Experience
+
+### TechFin Corp -- Austin, TX
+
+-   Designed real-time fraud detection pipeline: 99.7% precision at 50ms
+    p99
+- Led **the platform
+  team** across three regions, cutting deploy time
+  from hours to minutes
+- Built a real-
+  time scoring service
+- Cut cost -
+  benefit review time in half
+`;
+  assert.deepEqual(parseBaseCv(md, cvMarkdown).entries, [
+    {
+      company: "TechFin Corp",
+      bullets: [
+        "Designed real-time fraud detection pipeline: 99.7% precision at 50ms p99",
+        "Led the platform team across three regions, cutting deploy time from hours to minutes",
+        "Built a real-time scoring service",
+        "Cut cost - benefit review time in half",
+      ],
+    },
+  ]);
+});
+
+test("parseBaseCv stops a bullet at blank lines and block boundaries", () => {
+  const md = `## Work Experience
+
+### TechFin Corp -- Austin, TX
+
+- First bullet
+
+  A paragraph after a blank line is not part of it.
+- Second bullet
+1. A numbered item is not a continuation.
+- Third bullet
+  - Nested bullet
+    with its own wrap
+- Fourth bullet
+| Metric | Value |
+- Fifth bullet
+---
+- Sixth bullet
+\`\`\`
+code, not a continuation
+\`\`\`
+- Seventh bullet
+<!-- a comment, not a continuation -->
+- Eighth bullet
+**Senior Engineer**
+- Ninth bullet
+#### A subheading
+- Tenth bullet
+`;
+  assert.deepEqual(parseBaseCv(md, cvMarkdown).entries[0].bullets, [
+    "First bullet",
+    "Second bullet",
+    "Third bullet",
+    "Nested bullet with its own wrap",
+    "Fourth bullet",
+    "Fifth bullet",
+    "Sixth bullet",
+    "Seventh bullet",
+    "Eighth bullet",
+    "Ninth bullet",
+    "Tenth bullet",
+  ]);
+});
+
+test("parseBaseCv reads wrapped bullets from a CRLF cv.md with later sections", () => {
+  const md = [
+    "## Professional Summary",
+    "",
+    "Engineer building production ML systems.",
+    "",
+    "## Work Experience",
+    "",
+    "### TechFin Corp -- Austin, TX",
+    "",
+    "- Designed fraud pipeline on Kafka and Flink, holding 99.7% precision",
+    "  at 50ms p99",
+    "",
+    "### DataStartup Inc -- Remote",
+    "",
+    "- Built NLP pipeline for support tickets, deflecting a third of",
+    "  routine questions",
+    "",
+    "## Skills",
+    "",
+    "- Python, wrapped onto",
+    "  a second line that is not experience",
+    "",
+  ].join("\r\n");
+  const base = parseBaseCv(md, cvMarkdown);
+  assert.equal(base.summary, "Engineer building production ML systems.");
+  assert.deepEqual(base.entries, [
+    { company: "TechFin Corp", bullets: ["Designed fraud pipeline on Kafka and Flink, holding 99.7% precision at 50ms p99"] },
+    { company: "DataStartup Inc", bullets: ["Built NLP pipeline for support tickets, deflecting a third of routine questions"] },
+  ]);
+});
+
+test("a wrapped bullet the tailor dropped is restorable in full", () => {
+  const md = CV_MD.replace(
+    "- Ran the on-call rotation for the model serving stack",
+    "- Ran the on-call rotation for the model serving stack across\n  three regions",
+  );
+  const tree = parseBlocks(HTML);
+  const base = parseBaseCv(md, cvMarkdown);
+  const items = new Map(tree.sections.flatMap((s) => s.items.map((i) => [i.id, i])));
+  const itemText = (id) => (items.get(id).kind === "tag" ? items.get(id).label : "");
+  const doc = buildStudioDoc({ tree, base, keywords: KEYWORDS, sourceHash: "h1", keywordsIn, itemText, fixedText: "Jordan Rivera" });
+  assert.deepEqual(doc.sections[2].items[0].restorable, [
+    { text: "Ran the on-call rotation for the model serving stack across three regions", keywords: ["on-call"] },
+  ]);
+});
+
 test("alignBullets pairs rewrites with their originals and leaves the rest unused", () => {
   const result = alignBullets(["Designed fraud pipeline on Kafka", "Something entirely new"], ["Built NLP pipeline", "Designed fraud pipeline on Kafka & Flink"]);
   assert.deepEqual(result.pairs, [1, null]);
