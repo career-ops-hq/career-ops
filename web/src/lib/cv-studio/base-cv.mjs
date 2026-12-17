@@ -19,7 +19,10 @@ const BULLET = /^\s*[-*+]\s+(.*)$/;
 // for the PDF fact gate, while this one needs each bullet on its own, so the
 // boundary is shared but the block reader is not. Numbered and unicode
 // markers only end a bullet here; they do not start one, as before.
-const BLOCK_START = /^\s*(?:[-*+•‣◦⁃∙]\s|\d+[.)]\s|#|\||>|<|```|~~~)|^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/u;
+const BLOCK_START = /^\s*(?:[-*+•‣◦⁃∙]\s|\d+[.)]\s|#|\||>|<|```|~~~)/u;
+// A thematic break, contiguous or spaced ("---", "* * *", "_ _ _"). Checked
+// before BULLET: "- - -" and "* * *" would otherwise start a false bullet.
+const THEMATIC_BREAK = /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
 
 /**
  * @param {string} md
@@ -53,6 +56,10 @@ export function parseBaseCv(md, cvMarkdown) {
         flush();
         continue;
       }
+      if (THEMATIC_BREAK.test(line)) {
+        flush();
+        continue;
+      }
       const start = BULLET.exec(line);
       if (start) {
         flush();
@@ -74,12 +81,14 @@ export function parseBaseCv(md, cvMarkdown) {
 
 // Soft wraps join with a space, except a word split at its hyphen
 // ("real-" / "time"), which was one word before the wrap. A spaced dash
-// ("cost -" / "benefit") keeps its spaces.
+// ("cost -" / "benefit") keeps its spaces, and so does a suspended hyphen
+// ("front-" / "and back-end"), where the conjunction shows the fragment was
+// never joined to what follows.
 function joinWrapped(parts) {
   let text = "";
   for (const part of parts) {
     if (!text) text = part;
-    else if (/[\p{L}\p{N}]-$/u.test(text) && /^\p{Ll}/u.test(part)) text += part;
+    else if (/[\p{L}\p{N}]-$/u.test(text) && /^\p{Ll}/u.test(part) && !/^(?:and|or)\b/u.test(part)) text += part;
     else text += ` ${part}`;
   }
   return text;

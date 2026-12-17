@@ -130,6 +130,8 @@ test("parseBaseCv joins soft-wrapped bullet continuations", () => {
   time scoring service
 - Cut cost -
   benefit review time in half
+- Built front-
+  and back-end services
 `;
   assert.deepEqual(parseBaseCv(md, cvMarkdown).entries, [
     {
@@ -139,6 +141,7 @@ test("parseBaseCv joins soft-wrapped bullet continuations", () => {
         "Led the platform team across three regions, cutting deploy time from hours to minutes",
         "Built a real-time scoring service",
         "Cut cost - benefit review time in half",
+        "Built front- and back-end services",
       ],
     },
   ]);
@@ -172,6 +175,13 @@ code, not a continuation
 - Ninth bullet
 #### A subheading
 - Tenth bullet
+_ _ _
+Unrelated paragraph
+- Eleventh bullet
+* * *
+- Twelfth bullet
+- - -
+- Thirteenth bullet
 `;
   assert.deepEqual(parseBaseCv(md, cvMarkdown).entries[0].bullets, [
     "First bullet",
@@ -185,6 +195,9 @@ code, not a continuation
     "Eighth bullet",
     "Ninth bullet",
     "Tenth bullet",
+    "Eleventh bullet",
+    "Twelfth bullet",
+    "Thirteenth bullet",
   ]);
 });
 
