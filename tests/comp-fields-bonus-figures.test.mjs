@@ -124,3 +124,25 @@ test('a salary label reads its figure through a floor word, a cap word or a code
   assert.deepEqual(range('Signing bonus: $5k-$10k base salary: USD $80k'), [80000, 80000, 'USD', 'year']);
   assert.deepEqual(range('Signing bonus: $5k - $80k base salary: USD, paid annually'), [80000, 80000, 'USD', 'year']);
 });
+
+test('the top of a labeled salary range stays when a bonus word follows it', () => {
+  assert.deepEqual(range('Salary: $80,000 - $90,000 signing bonus available'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('Pay range $80,000 to $90,000 relocation bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('Salary: $80-90k USD signing bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('Salary: 45.000 € - 60.000 € joining bonus'), [45000, 60000, 'EUR', 'year']);
+  // Far above the figure in front, or below it, the last figure is the bonus.
+  assert.deepEqual(range('Hourly pay: $25 - $1,000 signing bonus'), [25, 25, 'USD', 'hour']);
+  assert.deepEqual(range('Salary $80,000 - $5,000 signing bonus'), [80000, 80000, 'USD', 'year']);
+});
+
+test('a bonus after a dash does not take the top of the salary range', () => {
+  assert.deepEqual(range('$80,000 - $90,000 - $5,000 signing bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('Salary: $80k - $90k - $5k signing bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('45.000 € - 60.000 € - 2.500 € joining bonus'), [45000, 60000, 'EUR', 'year']);
+  // A bonus range goes up, so it still goes as a whole.
+  assert.deepEqual(range('$80k - $90k - $5k-$10k signing bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('$80,000 - $5,000 - $10,000 signing bonus'), [80000, 80000, 'USD', 'year']);
+  for (const text of ['signing bonus $5k-10k', '$5-10k signing bonus', '$5k-10 signing bonus', '$5,000 - $10,000 relocation bonus']) {
+    assert.equal(parseCompText(text), null, text);
+  }
+});
