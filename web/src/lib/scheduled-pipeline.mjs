@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadYaml } from "../../../lib/yaml-document.mjs";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 // The optional steps a scheduled job runs after its scan succeeds, in the
 // order a cron or systemd pipeline ran them before this existed: find reposts,
