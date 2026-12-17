@@ -138,6 +138,8 @@ import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
 import { locationNameVariants, localizedTitleSignalsRemote } from './providers/_location-names.mjs';
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
+// The web Explore source worker reads a provider's partial-read mark through scan.mjs's core.
+export { boardTruncation };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { boardRotationKey, isFullReadDay, knownPostingPredicate, observedKeyFn, resolveFullReadEveryDays } from './lib/incremental-read.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';

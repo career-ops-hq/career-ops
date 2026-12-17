@@ -203,10 +203,15 @@ test("page cap and swallowed mid-pagination errors retain results and disclose i
     http: {
       async fetchJson() {
         calls++;
+        // Full pages (the provider asks for 100), so only the preset's
+        // 10-page limit ends the walk; a short page would be the board's end.
         return {
           Data: {
             Count: 2000,
-            Posts: [{ RecruitPostName: "Engineer", PostId: String(calls) }],
+            Posts: Array.from({ length: 100 }, (_, i) => ({
+              RecruitPostName: "Engineer",
+              PostId: `${calls}-${i}`,
+            })),
           },
         };
       },
@@ -214,7 +219,7 @@ test("page cap and swallowed mid-pagination errors retain results and disclose i
     },
   });
   assert.equal(calls, 10);
-  assert.equal(r.offers.length, 10);
+  assert.equal(r.offers.length, 1000);
   assert.equal(r.state, "incomplete");
   assert.match(r.reason, /page cap/);
   calls = 0;
@@ -224,17 +229,21 @@ test("page cap and swallowed mid-pagination errors retain results and disclose i
     http: {
       async fetchJson() {
         if (calls++) throw new Error("fixture timeout");
+        // A full first page, so the walk asks for page 2, which fails.
         return {
           Data: {
             Count: 200,
-            Posts: [{ RecruitPostName: "Engineer", PostId: "1" }],
+            Posts: Array.from({ length: 100 }, (_, i) => ({
+              RecruitPostName: "Engineer",
+              PostId: String(i),
+            })),
           },
         };
       },
       sleep: async () => {},
     },
   });
-  assert.equal(partial.offers.length, 1);
+  assert.equal(partial.offers.length, 100);
   assert.equal(partial.state, "incomplete");
 });
 
@@ -342,7 +351,7 @@ test("worker lifecycle times out, cancels, and leaves user files byte-identical;
     `import { readFileSync } from "node:fs";
 const modules = JSON.parse(readFileSync(new URL("./modules.json", import.meta.url), "utf8"));
 const core = await import(modules.scan);
-export const { buildTitleFilter, buildLocationFilter, normalizeUrlForDedup } = core;`,
+export const { buildTitleFilter, buildLocationFilter, normalizeUrlForDedup, boardTruncation } = core;`,
   );
   writeFileSync(
     path.join(dir, "providers/tencent.mjs"),

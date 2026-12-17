@@ -56,8 +56,6 @@ export async function scanEmployer(id, request, { provider, core, http }) {
           )
             invalid++;
         }
-        if (total > EMPLOYER_PAGE_CAP * 100)
-          incomplete = `page cap (${EMPLOYER_PAGE_CAP} pages) limits coverage`;
         if (!list.length && total > 0)
           incomplete = "source stopped before reporting all postings";
         return json;
@@ -72,6 +70,14 @@ export async function scanEmployer(id, request, { provider, core, http }) {
     { ...EMPLOYER_ENTRIES[id], max_pages: EMPLOYER_PAGE_CAP },
     ctx,
   );
+  // Coverage comes from the provider's own partial-read mark (the same one
+  // scan.mjs reports), not from a guess at the source's reported total.
+  const truncation = core.boardTruncation(jobs);
+  if (truncation && !incomplete)
+    incomplete =
+      truncation.reason === "entry-limit"
+        ? `page cap (${EMPLOYER_PAGE_CAP} pages) limits coverage`
+        : `source read stopped early (${truncation.reason})`;
   const offers = [];
   const seen = new Set();
   for (const job of jobs) {
