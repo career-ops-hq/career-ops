@@ -695,6 +695,40 @@ export async function scanBoardWithRetry(boardCfg, filters, {
   return { result: null, error: lastError };
 }
 
+/**
+ * Fold one board's result into the run's lists. Only an admitted offer enters
+ * `seen`: a board's own filters may reject a posting that another board's
+ * filters accept, so a skip never blocks a later board's offer for that URL.
+ * A posting skipped by one board and admitted by another is not also recorded
+ * as skipped.
+ * @param {any} result
+ * @param {string} company
+ * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[] }} acc
+ */
+export function foldBoardResult(result, company, acc) {
+  const pairs = [
+    [result.titleSkipped, acc.titleSkipped],
+    [result.locationSkipped, acc.locationSkipped],
+    [result.contentSkipped, acc.contentSkipped],
+    [result.countryEligibilitySkipped, acc.countryEligibilitySkipped],
+    [result.visaSkipped, acc.visaSkipped],
+  ];
+  for (const [skips, into] of pairs) {
+    for (const skip of skips) {
+      into.push({ ...skip, source: 'dayforce', company });
+    }
+  }
+  for (const offer of result.found) {
+    const key = seenJobKey(offer.url);
+    if (acc.seen.has(key)) { acc.dupeSkipped.push(offer); continue; }
+    acc.seen.add(key);
+    acc.newOffers.push(offer);
+    for (const into of [acc.titleSkipped, acc.locationSkipped, acc.contentSkipped, acc.countryEligibilitySkipped, acc.visaSkipped]) {
+      for (let i = into.length - 1; i >= 0; i--) if (seenJobKey(into[i].url) === key) into.splice(i, 1);
+    }
+  }
+}
+
 // ── Main ─────────────────────────────────────────────────────────────
 
 async function main() {
@@ -741,18 +775,7 @@ async function main() {
     totalFound += result.totalFound;
     process.stdout.write(`${result.totalFound} found, ${result.found.length} passed filters\n`);
 
-    for (const skip of result.titleSkipped) { seen.add(seenJobKey(skip.url)); titleSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.locationSkipped) { seen.add(seenJobKey(skip.url)); locationSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.contentSkipped) { seen.add(seenJobKey(skip.url)); contentSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.countryEligibilitySkipped) { seen.add(seenJobKey(skip.url)); countryEligibilitySkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.visaSkipped) { seen.add(seenJobKey(skip.url)); visaSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-
-    for (const offer of result.found) {
-      const key = seenJobKey(offer.url);
-      if (seen.has(key)) { dupeSkipped.push(offer); continue; }
-      seen.add(key);
-      newOffers.push(offer);
-    }
+    foldBoardResult(result, boardCfg.name, { seen, titleSkipped, locationSkipped, contentSkipped, countryEligibilitySkipped, visaSkipped, dupeSkipped, newOffers });
   }
 
   if (!dryRun) {

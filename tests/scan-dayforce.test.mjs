@@ -36,6 +36,7 @@ import {
   loadConfig,
   scanBoard,
   scanBoardWithRetry,
+  foldBoardResult,
   detectChallenge,
   DayforceChallengeError,
   ALLOWED_HOST,
@@ -558,4 +559,29 @@ test('loadConfig gives a board with its own title_filter its own title decision'
   assert.strictEqual(gate('negonly', 'Project Manager'), 'match');
   assert.strictEqual(gate('negonly', 'Contract Project Manager'), 'reject');
   assert.strictEqual(gate('negonly', 'Associate Project Manager'), 'match');
+});
+
+test('foldBoardResult: one board rejecting a posting never blocks a later board that accepts it', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/1';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  for (const kind of ['contentSkipped', 'titleSkipped']) {
+    const acc = { seen: new Set(), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] };
+    foldBoardResult({ ...empty(), [kind]: [{ url, title: 'Platform Lead' }] }, 'Board A', acc);
+    foldBoardResult({ ...empty(), found: [{ url, title: 'Platform Lead' }] }, 'Board B', acc);
+    assert.strictEqual(acc.newOffers.length, 1, `${kind}: the accepting board's offer is admitted`);
+    assert.strictEqual(acc.dupeSkipped.length, 0, `${kind}: the offer is not a duplicate`);
+    assert.strictEqual(acc[kind].length, 0, `${kind}: an admitted posting is not also recorded as skipped`);
+  }
+});
+
+test('foldBoardResult: a posting rejected by every board stays skipped, and two admissions still dedup', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/2';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  const acc = { seen: new Set(), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] };
+  foldBoardResult({ ...empty(), contentSkipped: [{ url }] }, 'Board A', acc);
+  assert.strictEqual(acc.contentSkipped.length, 1);
+  foldBoardResult({ ...empty(), found: [{ url: `${url}-b` }] }, 'Board A', acc);
+  foldBoardResult({ ...empty(), found: [{ url: `${url}-b` }] }, 'Board B', acc);
+  assert.strictEqual(acc.newOffers.length, 1);
+  assert.strictEqual(acc.dupeSkipped.length, 1);
 });
