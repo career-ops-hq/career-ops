@@ -23,7 +23,8 @@ import { boardTruncation, markTruncated } from '../lib/board-truncation.mjs';
 //
 // Detection: branded RMK hosts (jobs.zf.com) contain no "successfactors" string,
 // so detect() only auto-claims literal *.successfactors.eu/.com and jobs2web
-// URLs. The branded portals are wired up with an explicit `provider:
+// URLs, plus <tenant>.jobs.hr.cloud.sap, the host of SAP-hosted RMK sites.
+// The branded portals are wired up with an explicit `provider:
 // successfactors` in portals.yml (which bypasses detect()); `api:` may override
 // careers_url when the public careers_url isn't the RMK origin.
 //
@@ -135,7 +136,12 @@ export function resolveConfig(entry) {
   // tiles, which reads as a healthy empty board. Strip it so the tile endpoint
   // resolves to the tenant root; a brand segment in FRONT of /go/ survives
   // (/Bluebeam/go/X/123/ -> /Bluebeam).
+  //
+  // A posting page, /job/<Title>/<id>/ (RMK) or /job/<Title>/<id>-<locale>
+  // (CSB), is no prefix either: copied as careers_url it read as an empty
+  // board. Strip it the same way, keeping a brand segment in front of it.
   const path = u.pathname
+    .replace(/\/job\/[^/]+\/\d+(?:-[a-z]{2}_[a-z]{2})?\/?$/i, '')
     .replace(/\/go\/[^/]+\/\d+(?:\/\d+)?\/?$/i, '')
     .replace(/\/(?:search|tile-search-results|services\/recruiting\/v1\/jobs)\/?$/i, '')
     .replace(/\/+$/, '');
@@ -614,6 +620,9 @@ export default {
     if (!isAllowedHost(parsed)) return null;
     const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
     if (/^(?:[^.]+\.)*(?:successfactors\.(?:eu|com)|jobs2web\.com)$/.test(host)) return { url };
+    // One tenant label only, stricter than the rule above on purpose: every
+    // registry board on this host has one, and a nested name is not a tenant site.
+    if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.jobs\.hr\.cloud\.sap$/.test(host)) return { url };
     return null;
   },
 

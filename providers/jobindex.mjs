@@ -16,6 +16,12 @@
 // filters in the path (`/jobsoegning/it/storkoebenhavn`) have no RSS twin
 // (measured: 404), so the provider refuses them with a message saying so.
 //
+// SEARCH WORDS (measured 2026-12-14, search-page hit counts, collected
+// postings included). `q` matches postings with any of its words, not the
+// phrase: `q=penetration+tester` found 925, about as many as `q=tester`
+// alone (921). Double quotes make it a phrase: `q=%22penetration+tester%22`
+// found 2, on the search page and in the RSS twin alike.
+//
 // FEED SHAPE (measured 2026-11-23). 20 items per page, `page=N` walks the
 // results; a short page ends them. For `q=python` the walk returned 205
 // distinct items in 11 pages, the same as the `hitcount` the search page

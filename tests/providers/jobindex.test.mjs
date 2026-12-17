@@ -95,6 +95,14 @@ try {
   }
   if (new URL(buildFeedUrl('https://jobindex.dk/jobsoegning.rss?q=a', 3)).searchParams.get('page') === '3') pass('buildFeedUrl sets page for pages after the first');
   else fail('buildFeedUrl should set page=3');
+  // A quoted q is Jobindex's phrase search: the quotes must reach the feed, typed or encoded.
+  const quoted = ['https://www.jobindex.dk/jobsoegning?q="penetration tester"', 'https://www.jobindex.dk/jobsoegning?q=%22penetration+tester%22']
+    .map((u) => buildFeedUrl(u, 1));
+  if (quoted.every((u) => new URL(u).searchParams.get('q') === '"penetration tester"' && u.includes('q=%22penetration+tester%22'))) {
+    pass('buildFeedUrl keeps the quotes of a phrase search');
+  } else {
+    fail(`buildFeedUrl lost the quotes: ${quoted.join(' | ')}`);
+  }
   try {
     buildFeedUrl('https://www.jobindex.dk/jobsoegning/it/storkoebenhavn?q=python', 1);
     fail('buildFeedUrl should refuse a path-style search URL');

@@ -36,7 +36,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
-  extractReqNumber, extractCellUrl, isUnsetUrlCell,
+  extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
 import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
@@ -148,8 +148,10 @@ const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
 for (const line of lines) {
-  if (!line.startsWith('|')) continue;
-  const parts = line.split('|').map(s => s.trim());
+  // Indented and tab-separated rows are live applications to set-status and
+  // merge-tracker, so they must be checked here too (#9269).
+  if (!line.trimStart().startsWith('|')) continue;
+  const parts = splitTrackerCells(line.trimStart()).map(s => s.trim());
   if (parts.length <= MAX_IDX) continue;
   const num = parseInt(parts[COLMAP.num]);
   if (isNaN(num)) continue;
