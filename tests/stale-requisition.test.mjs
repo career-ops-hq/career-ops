@@ -132,3 +132,9 @@ test('the worker prompts never ask the reader to confirm a posting is open', () 
   const full = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
   assert.doesNotMatch(full, /Mark those signals as `unverified \(batch mode\)`/);
 });
+
+test('--stale-days refuses a value that overflows Bash arithmetic', () => {
+  const r = spawnSync(getBash(), [join(ROOT, 'batch/batch-runner.sh'), '--stale-days', '18446744073709551617'], { encoding: 'utf8' });
+  assert.match(r.stdout, /--stale-days must be at most 9223372036854775807/);
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'an overflowing --stale-days must fail'));
+});

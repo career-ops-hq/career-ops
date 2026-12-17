@@ -300,7 +300,12 @@ while [[ $# -gt 0 ]]; do
         echo "ERROR: --stale-days must be a non-negative integer (days)."
         exit 1
       fi
-      STALE_REQ_DAYS=$((10#$2))
+      STALE_REQ_DAYS="${2#"${2%%[!0]*}"}"
+      STALE_REQ_DAYS="${STALE_REQ_DAYS:-0}"
+      if [[ ${#STALE_REQ_DAYS} -gt 19 ]] || { [[ ${#STALE_REQ_DAYS} -eq 19 ]] && [[ "$STALE_REQ_DAYS" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --stale-days must be at most 9223372036854775807 days."
+        exit 1
+      fi
       shift 2
       ;;
     --worker-timeout)
