@@ -72,6 +72,38 @@ Full-stack AI engineer building production ML systems.
 - Built NLP pipeline
 `;
 
+// Mirrors build-cv-html.mjs's sunil-pack markup for a grouped company: the
+// shared heading (Xalts) is a standalone row between two <div class="job">
+// entries, not inside either one, and each grouped role's own job-company
+// span is left empty. PlanMyRounds and Kiki render their company name as a
+// link, the way companyUrl always does.
+const GROUPED_HTML = `<html><head><style>.page{}</style></head><body><div class="page">
+  <div class="section">
+    <div class="section-title">Work Experience</div>
+    <div class="job">
+<div class="two-col"><div class="left designation">Founder</div><div class="right">2025 - Present</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"><a href="https://planmyrounds.example/">PlanMyRounds</a></span></div></div>
+<ul><li>Founder bullet.</li></ul>
+</div>
+    <div class="job">
+<div class="two-col"><div class="left designation">Co-founder</div><div class="right">2024 - 2025</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"><a href="https://kiki.example/">Kiki</a></span></div></div>
+<ul><li>Kiki bullet.</li></ul>
+</div>
+  <div class="two-col"><div class="left company"><span class="job-company">Xalts</span></div><div class="right">2022 - 2024</div></div>
+  <div class="job">
+<div class="two-col"><div class="left designation">Product Lead</div><div class="right">2023 - 2024</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"></span></div></div>
+<ul><li>Role one bullet.</li></ul>
+</div>
+  <div class="job">
+<div class="two-col"><div class="left designation">Design Lead</div><div class="right">2022 - 2023</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"></span></div></div>
+<ul><li>Role two bullet.</li></ul>
+</div>
+  </div>
+</div></body></html>`;
+
 const KEYWORDS = ["MLOps", "Kubernetes", "Python", "Kafka", "on-call"];
 const keywordsIn = (text) => KEYWORDS.filter((k) => text.toLowerCase().includes(k.toLowerCase()));
 
@@ -416,6 +448,28 @@ test("an entry the tailor left without bullets offers no base bullets to restore
   assert.equal(entry.label.includes("DataStartup"), true);
   assert.deepEqual(entry.bullets, []);
   assert.deepEqual(entry.restorable, []);
+});
+
+test("an entry's label survives a company name rendered as a link", () => {
+  const work = parseBlocks(GROUPED_HTML).sections.find((s) => s.kind === "experience");
+  assert.equal(work.items[0].label, "PlanMyRounds");
+  assert.equal(work.items[1].label, "Kiki");
+});
+
+test("a grouped company's roles fall back to the shared heading's label, and hiding an earlier entry keeps the heading with its group", () => {
+  const tree = parseBlocks(GROUPED_HTML);
+  const work = tree.sections.find((s) => s.kind === "experience");
+  assert.equal(work.items[2].label, "Xalts");
+  assert.equal(work.items[3].label, "Xalts");
+
+  const kiki = work.items[1];
+  const view = { hidden: new Set([kiki.id]), order: {}, text: {} };
+  const text = htmlText(renderBlocks(tree, view));
+  assert.equal(text.includes("Kiki"), false);
+  const xaltsAt = text.indexOf("Xalts");
+  const roleOneAt = text.indexOf("Role one bullet");
+  const roleTwoAt = text.indexOf("Role two bullet");
+  assert.ok(xaltsAt > -1 && xaltsAt < roleOneAt && roleOneAt < roleTwoAt, "the Xalts heading stays above its first visible role, not pushed down to the second");
 });
 
 test("wordDiff keeps a trailing comma apart from its word", () => {
