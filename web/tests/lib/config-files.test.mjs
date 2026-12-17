@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as yaml from "js-yaml";
 import {
-  FROM_ENV, REDACTED, careerOpsEnvFlags, isSecretKey, readConfigFile, redactConfig,
+  FROM_ENV, PROFILE_ALLOW, REDACTED, careerOpsEnvFlags, isSecretKey, readConfigFile, redactConfig,
 } from "../../src/lib/config-files.mjs";
 
 test("isSecretKey matches whole words only", () => {
@@ -216,6 +216,49 @@ test("privacyConfigPath matches getPrivacyConfigPath for default, relative, abso
     for (const [k, v] of [["CAREER_OPS_ROOT", saved.root], ["CAREER_OPS_PRIVACY", saved.priv]]) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("readConfigFile with PROFILE_ALLOW keeps the target range and drops the walk-away and current package", () => {
+  const { base, root } = makeRoot();
+  try {
+    writeFileSync(
+      join(root, "config/profile.yml"),
+      [
+        "target_roles:",
+        "  primary: [SRE]",
+        "compensation:",
+        "  target_range: '$150K-200K'",
+        "  currency: USD",
+        "  minimum: '$120K'",
+        "  location_flexibility: Remote",
+        "  current:",
+        "    base: 140000",
+        "  future_field: 1",
+        "",
+      ].join("\n"),
+    );
+    const r = readConfigFile(root, join(root, "config/profile.yml"), { allow: PROFILE_ALLOW });
+    assert.equal(r.status, "ok");
+    assert.deepEqual(r.doc.compensation, { target_range: "$150K-200K", currency: "USD", location_flexibility: "Remote" });
+    assert.deepEqual(r.doc.target_roles, { primary: ["SRE"] });
+    assert.doesNotMatch(r.text, /120K|140000|future_field/);
+    const unlimited = readConfigFile(root, join(root, "config/profile.yml"));
+    assert.equal(unlimited.doc.compensation.minimum, "$120K", "a file with no allowlist is unchanged");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a compensation section that is not a mapping is not shown", () => {
+  const { base, root } = makeRoot();
+  try {
+    writeFileSync(join(root, "config/profile.yml"), "compensation: '$120K walk-away'\n");
+    const r = readConfigFile(root, join(root, "config/profile.yml"), { allow: PROFILE_ALLOW });
+    assert.equal(r.status, "ok");
+    assert.deepEqual(r.doc, {});
+  } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });

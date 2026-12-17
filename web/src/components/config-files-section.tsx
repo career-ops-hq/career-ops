@@ -2,12 +2,12 @@ import path from "node:path";
 import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { scheduledStorePath } from "@/lib/scheduled-runner-path.mjs";
-import { careerOpsEnvFlags, FROM_ENV, privacyConfigPath, readConfigFile } from "@/lib/config-files.mjs";
+import { careerOpsEnvFlags, FROM_ENV, PROFILE_ALLOW, privacyConfigPath, readConfigFile } from "@/lib/config-files.mjs";
 import { getT } from "@/lib/i18n/server";
 import { configNode } from "@/lib/config-view.mjs";
 import { ConfigValueView } from "@/components/config-value-view";
 
-type Entry = { label: string; abs: string; format?: "yaml" | "json"; pick?: string };
+type Entry = { label: string; abs: string; format?: "yaml" | "json"; pick?: string; allow?: Record<string, readonly string[]> };
 
 // Settings that have no form of their own still decide what scans, plugins and
 // scheduled runs do, so the page shows the files as read, secrets redacted.
@@ -20,7 +20,7 @@ export async function ConfigFilesSection() {
     return null; // the proxy already shows the refused-data-root page
   }
   const entries: Entry[] = [
-    { label: "config/profile.yml", abs: getProfilePath(root) },
+    { label: "config/profile.yml", abs: getProfilePath(root), allow: PROFILE_ALLOW },
     { label: "portals.yml", abs: portalsConfigPath(root) },
     { label: "config/plugins.yml", abs: path.join(root, "config", "plugins.yml") },
     { label: "config/privacy.yml", abs: privacyConfigPath(root) },
@@ -38,7 +38,7 @@ export async function ConfigFilesSection() {
       </p>
       <div className="space-y-2">
         {entries.map((e) => {
-          const r = readConfigFile(root, e.abs, { format: e.format, pick: e.pick });
+          const r = readConfigFile(root, e.abs, { format: e.format, pick: e.pick, allow: e.allow });
           return (
             <details key={e.label} className="rounded-xl border border-border bg-surface/30">
               <summary className="cursor-pointer px-4 py-2 font-mono text-sm">

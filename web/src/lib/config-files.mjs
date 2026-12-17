@@ -68,15 +68,38 @@ export function redactConfig(value, seen = new Set()) {
 }
 
 /**
+ * Fields the Config page may show from a section of profile.yml. A section
+ * named here keeps only its listed keys, so the walk-away minimum and the
+ * current package (and any field added later) stay on the server.
+ */
+export const PROFILE_ALLOW = Object.freeze({
+  compensation: Object.freeze(["target_range", "currency", "location_flexibility"]),
+});
+
+function applyAllow(doc, allow) {
+  const out = { ...doc };
+  for (const [section, keys] of Object.entries(allow)) {
+    if (!(section in out)) continue;
+    const value = out[section];
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      delete out[section];
+      continue;
+    }
+    out[section] = Object.fromEntries(Object.entries(value).filter(([k]) => keys.includes(k)));
+  }
+  return out;
+}
+
+/**
  * Read one config file, confined to `root` (the user's data folder).
  * Returns { status: "ok", text, doc } | { status: "missing" | "outside" } | { status: "error", error }.
  * The text is the redacted document re-dumped as YAML, so comments in the
  * source (which can hold a pasted key) never reach the page.
  * @param {string} root
  * @param {string} file
- * @param {{ format?: string, pick?: string }} [opts]
+ * @param {{ format?: string, pick?: string, allow?: Record<string, readonly string[]> }} [opts]
  */
-export function readConfigFile(root, file, { format = "yaml", pick } = {}) {
+export function readConfigFile(root, file, { format = "yaml", pick, allow } = {}) {
   if (!resolveInside(root, file)) return { status: "outside" };
   if (!fs.existsSync(path.resolve(root, file))) return { status: "missing" };
   const real = realInside(root, file);
@@ -86,6 +109,7 @@ export function readConfigFile(root, file, { format = "yaml", pick } = {}) {
     const text = fs.readFileSync(real, "utf8");
     let doc = format === "json" ? JSON.parse(text) : loadYaml(text);
     if (pick && doc && typeof doc === "object") doc = { [pick]: doc[pick] ?? [] };
+    if (allow && doc && typeof doc === "object" && !Array.isArray(doc)) doc = applyAllow(doc, allow);
     safe = redactConfig(doc ?? {});
   } catch (e) {
     // A parser message can quote a piece of the file, so only the line number is kept.
