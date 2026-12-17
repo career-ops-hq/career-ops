@@ -19,7 +19,7 @@ import { isJdRef } from "./jd-source.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
 import { summaryText } from "./machine-summary-section.mjs";
 import { loadMachineSummary } from "./machine-summary.mjs";
-import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
+import { classifyEvaluationGate, evaluationGateConflictsWithReport, legacyLowFitGate } from "./evaluation-gate.mjs";
 import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
@@ -32,7 +32,7 @@ const TITLE_RE = /^#\s+Evaluation:\s+(.+?)\s+(?:—|--|–|-)\s+(.+)$/m;
  * for the backend evaluate pipeline: nothing is written unless this says yes.
  *
  * @param {{envelope: object|undefined, noOutputMessage: string|null, sawError: boolean, cleanExit: boolean, text?: string}} signals
- * @returns {{ok: true} | {ok: false, message: string, gated?: true, reason?: string, confirmationRequired?: true}}
+ * @returns {{ok: true} | {ok: false, message: string, gated?: true, reason?: string, confirmationRequired?: boolean}}
  */
 export function evaluateRunOutcome({ envelope, noOutputMessage, sawError, cleanExit, text }) {
   if (noOutputMessage) return { ok: false, message: noOutputMessage };
@@ -43,7 +43,7 @@ export function evaluateRunOutcome({ envelope, noOutputMessage, sawError, cleanE
   // happened to contain a gate declaration before the failure.
   if (cleanExit && !sawError && envelope?.ok === false
       && envelope.error === "The agent emitted no <<report-md>> envelope, so there is no report to save.") {
-    const stopped = classifyEvaluationGate(text);
+    const stopped = classifyEvaluationGate(text) ?? legacyLowFitGate(text);
     if (stopped) return { ok: false, gated: true, ...stopped };
   }
   // A clean exit with no envelope at all is the agent's own decision (e.g. it
