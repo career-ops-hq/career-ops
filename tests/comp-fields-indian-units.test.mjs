@@ -1,0 +1,178 @@
+// India's annual-pay notation (LPA, lakh, crore) in lib/comp-fields.mjs.
+// Run: node --test tests/comp-fields-indian-units.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText, compFromReport, expandIndianUnits } from '../lib/comp-fields.mjs';
+
+test('LPA is an annual figure in rupees, not an hourly rate', () => {
+  const range = parseCompText('₹18-24 LPA');
+  assert.deepEqual([range.min, range.max, range.currency, range.period], [1800000, 2400000, 'INR', 'year']);
+  assert.equal(range.periodInferred, false);
+
+  const enDash = parseCompText('₹18–24 LPA');
+  assert.deepEqual([enDash.min, enDash.max, enDash.period], [1800000, 2400000, 'year']);
+});
+
+test('LPA, lakh, lac and crore each carry their own multiplier', () => {
+  assert.deepEqual([parseCompText('25 LPA').min, parseCompText('25 LPA').max], [2500000, 2500000]);
+  assert.equal(parseCompText('18.5 LPA').min, 1850000);
+  assert.equal(parseCompText('18-24 lakhs per annum').min, 1800000);
+  assert.equal(parseCompText('12 Lacs').min, 1200000);
+  assert.deepEqual([parseCompText('₹1.2 - 1.6 Cr').min, parseCompText('₹1.2 - 1.6 Cr').max], [12000000, 16000000]);
+  assert.deepEqual([parseCompText('₹1.2 Cr - ₹1.6 Cr').min, parseCompText('₹1.2 Cr - ₹1.6 Cr').max], [12000000, 16000000]);
+});
+
+test('the notation is read with or without a currency prefix', () => {
+  for (const text of ['CTC 18 LPA', 'INR 18-24 LPA', 'Rs 18-24 LPA', '18-24 LPA']) {
+    const parsed = parseCompText(text);
+    assert.equal(parsed.currency, 'INR', text);
+    assert.equal(parsed.period, 'year', text);
+    assert.equal(parsed.min >= 1800000, true, text);
+  }
+});
+
+test('a single LPA figure keeps its up-to and floor-only readings', () => {
+  const upTo = parseCompText('Up to 30 LPA');
+  assert.deepEqual([upTo.min, upTo.max, upTo.upTo], [null, 3000000, true]);
+  const floor = parseCompText('From 12 LPA');
+  assert.deepEqual([floor.min, floor.max, floor.floorOnly], [1200000, null, true]);
+});
+
+test('LPA bands collapse to the widest range', () => {
+  const bands = parseCompText('18-24 LPA; 30-40 LPA');
+  assert.deepEqual([bands.min, bands.max, bands.bands], [1800000, 4000000, 2]);
+});
+
+test('a lakh figure and a crore figure in one line are not scaled by one unit', () => {
+  assert.equal(parseCompText('18 LPA - 1.5 Cr'), null);
+});
+
+test('text without the notation parses exactly as before', () => {
+  const hourly = parseCompText('$30-$35');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodInferred], [30, 35, 'hour', true]);
+  const explicitHourly = parseCompText('₹18-24 per hour');
+  assert.deepEqual([explicitHourly.min, explicitHourly.max, explicitHourly.period], [18, 24, 'hour']);
+  const monthly = parseCompText('₹50,000 - ₹70,000 per month');
+  assert.deepEqual([monthly.min, monthly.max, monthly.period], [600000, 840000, 'year']);
+  const grouped = parseCompText('₹12,00,000 - ₹18,00,000 per annum');
+  assert.deepEqual([grouped.min, grouped.max, grouped.currency], [1200000, 1800000, 'INR']);
+  const usd = parseCompText('USD 150,000 - 180,000 per year');
+  assert.deepEqual([usd.min, usd.max, usd.currency, usd.period], [150000, 180000, 'USD', 'year']);
+});
+
+test('only the figures the unit follows are scaled', () => {
+  assert.equal(expandIndianUnits('₹18-24 LPA'), '₹1800000 - ₹2400000 per year');
+  assert.equal(expandIndianUnits('nothing to expand here'), 'nothing to expand here');
+});
+
+test('the spelled-out crore units read like Cr', () => {
+  for (const text of ['₹1.2 - 1.6 crore', '₹1.2 - 1.6 crores', '1.2-1.6 crore per annum']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [12000000, 16000000, 'INR', 'year'], text);
+  }
+});
+
+test('a range that repeats the currency on both bounds is one range', () => {
+  const parsed = parseCompText('₹18 - ₹24 LPA');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'INR', 'year']);
+});
+
+test('a monthly payroll note does not turn an annual LPA figure into a monthly one', () => {
+  const range = parseCompText('18-24 LPA, paid monthly');
+  assert.deepEqual([range.min, range.max, range.period], [1800000, 2400000, 'year']);
+  const single = parseCompText('24 LPA, paid monthly');
+  assert.deepEqual([single.min, single.max, single.period], [2400000, 2400000, 'year']);
+  assert.equal(expandIndianUnits('18-24 LPA, paid monthly'), '₹1800000 - ₹2400000 per year, paid monthly');
+});
+
+test('a lakh figure already marked per annum is not marked twice', () => {
+  assert.equal(expandIndianUnits('18-24 lakhs per annum'), '₹1800000 - ₹2400000 per year');
+  assert.equal(parseCompText('18-24 lakhs per annum').min, 1800000);
+});
+
+test('a lakh figure and a crore figure in one range are not scaled by one unit', () => {
+  assert.equal(parseCompText('18 LPA - 1.5 Cr'), null);
+  assert.equal(parseCompText('₹0.5Cr - ₹90 LPA'), null);
+  assert.equal(parseCompText('₹80 lakh - ₹1.2 crore'), null);
+});
+
+test('a payroll word before the figure does not make an annual LPA band monthly', () => {
+  const range = parseCompText('Monthly payroll: 18-24 LPA');
+  assert.deepEqual([range.min, range.max, range.period], [1800000, 2400000, 'year']);
+  const single = parseCompText('Monthly payroll: 24 LPA');
+  assert.deepEqual([single.min, single.max, single.period], [2400000, 2400000, 'year']);
+});
+
+test('a report that states pay in LPA gets real comp fields', () => {
+  const md = `# Evaluation: Senior Backend Engineer at Acme
+
+## D) Comp
+
+- Posted range: ₹18-24 LPA.
+`;
+  const { status, fields } = compFromReport(md);
+  assert.equal(status, 'parsed');
+  assert.deepEqual(
+    [fields.comp_min, fields.comp_max, fields.comp_currency, fields.comp_period, fields.comp_source],
+    [1800000, 2400000, 'INR', 'year', 'jd_stated'],
+  );
+});
+
+// CodeRabbit on #8957: the gate used \b, which cannot sit between a digit and a
+// letter, so a unit written joined to its figure was never expanded - and the
+// lakh guard missed it too, so a mixed-unit range slipped past the check.
+test('a unit written joined to its figure is expanded too', () => {
+  assert.equal(expandIndianUnits('₹18-24LPA'), '₹1800000 - ₹2400000 per year');
+  const range = parseCompText('₹18-24LPA');
+  assert.deepEqual([range.min, range.max, range.currency, range.period], [1800000, 2400000, 'INR', 'year']);
+  const crore = parseCompText('₹1.2Cr');
+  assert.deepEqual([crore.min, crore.max, crore.currency, crore.period], [12000000, 12000000, 'INR', 'year']);
+  assert.equal(parseCompText('₹0.5Cr - ₹90LPA'), null);
+});
+
+// CodeRabbit on #8957: the rewrite stamped ₹ on every figure, so a posting that
+// wrote "$18-24 lakh" was stored as rupees. The currency the text names wins.
+test('a dollar figure before lakh keeps its dollars', () => {
+  assert.equal(expandIndianUnits('$18-24 lakh'), '$1800000 - $2400000 per year');
+  const symbol = parseCompText('$18-24 lakh');
+  assert.deepEqual([symbol.min, symbol.max, symbol.currency, symbol.period], [1800000, 2400000, 'USD', 'year']);
+  const code = parseCompText('USD 18-24 lakh');
+  assert.deepEqual([code.min, code.max, code.currency], [1800000, 2400000, 'USD']);
+});
+
+// santifer on #8957: the annual period belongs to the band that says LPA, not to
+// every band on the line. "₹50,000 - ₹70,000 per month (6-8.4 LPA)" is a monthly
+// band annualised to 600000-840000 beside an LPA band of the same figures; it
+// used to read as 50000-840000.
+test('the annual period applies only to the band that states it', () => {
+  const parsed = parseCompText('₹50,000 - ₹70,000 per month (6-8.4 LPA)');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period, parsed.bands], [600000, 840000, 'INR', 'year', 2]);
+});
+
+// santifer on #8957, optional: a label names the currency for the whole line, so
+// the figures carry it even though it sits outside the range.
+test('a currency named in the label reaches the figures', () => {
+  assert.equal(expandIndianUnits('Salary ($): 18-24 lakh'), 'Salary ($): $1800000 - $2400000 per year');
+  const parsed = parseCompText('Salary ($): 18-24 lakh');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'USD', 'year']);
+});
+
+// CodeRabbit on #8957: a payroll phrase after the amount's own period must not
+// re-scale it. The period that belongs to the amount is the one stated before the
+// comma; "paid monthly" describes the payroll, not the figure.
+test('a payroll phrase does not re-scale the amount', () => {
+  const annual = parseCompText('Annual salary: £60,000-£70,000, paid monthly');
+  assert.deepEqual([annual.min, annual.max, annual.currency, annual.period], [60000, 70000, 'GBP', 'year']);
+  const hourly = parseCompText('$30 hourly - $35, paid monthly');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period], [30, 35, 'hour']);
+});
+
+// CodeRabbit on #8957: a band can state its period in brackets right after it.
+// The clause lookup stopped at the "(", so the first band took the annual unit
+// and read 50000 instead of 600000.
+test('a bracketed period after the band belongs to it', () => {
+  const parsed = parseCompText('₹50,000 - ₹70,000 (per month), equivalent to 6-8.4 LPA');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period, parsed.bands], [600000, 840000, 'INR', 'year', 2]);
+});
