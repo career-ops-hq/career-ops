@@ -450,6 +450,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How bf16.ai handles request content and retention is described at `https://bf16.ai/privacy`.
 >
+> Hopscotch (`https://api.hopscotchlabs.ai/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids are `provider/model`, for example `z-ai/glm-5.3` or `anthropic/claude-sonnet-5-5`; `GET https://api.hopscotchlabs.ai/v1/models` lists them (needs a key). Docs are at `https://docs.hopscotchlabs.ai/integrations/overview`:
+> ```bash
+> OPENAI_BASE_URL=https://api.hopscotchlabs.ai/v1 \
+> OPENAI_MODEL=z-ai/glm-5.3 \
+> OPENAI_API_KEY=your_hopscotch_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Hopscotch forwards each request to the model's upstream provider; request-content handling is described at `https://hopscotchlabs.ai/privacy`.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
