@@ -14,7 +14,7 @@
     "README.md"
   ],
   "engines": {
-    "node": "^22.13.0 || >=23.4.0"
+    "node": "^22.19.0 || >=23.4.0"
   },
   "keywords": [
     "career-ops",
