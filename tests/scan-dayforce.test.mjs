@@ -529,7 +529,7 @@ test('loadConfig gives a board with its own title_filter its own title decision'
   // runs in a child with its own root and never sees the developer's data.
   const probe = [
     "import { loadConfig } from " + JSON.stringify(new URL('../scan-dayforce.mjs', import.meta.url).href) + ";",
-    "const { boards, filtersForBoard } = loadConfig(process.argv[1]);",
+    "const { boards, filtersForBoard } = loadConfig(process.argv.at(-1));",
     "const by = Object.fromEntries(boards.map(b => [b.tenant, filtersForBoard(b)]));",
     "const titles = ['Project Manager', 'Project Coordinator', 'Associate Project Manager', 'Director, Project Coordinator', 'Contract Project Manager'];",
     "const out = {};",
