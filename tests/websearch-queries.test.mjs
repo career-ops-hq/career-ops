@@ -57,25 +57,25 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
       null,
     ],
   });
-  check(targets.length === 2, 'searchQueryTargets keeps enabled, non-empty queries only', targets);
+  check(targets.length === 1, 'searchQueryTargets keeps only queries with enabled: true and a non-empty query', targets);
   check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
-  check(targets[1].searchName === 'no name query', 'an unnamed query is named by its query text', targets[1]);
+  check(m.searchQueryTargets({ search_queries: [{ query: 'no name query', enabled: true }] })[0].searchName === 'no name query', 'an unnamed query is named by its query text');
   check(m.searchQueryTargets({}).length === 0 && m.searchQueryTargets(null).length === 0, 'missing search_queries yields no targets');
   {
-    const multi = m.searchQueryTargets({ search_queries: [{ query: 'site:jobs.lever.co\n"Platform"\tengineer' }, { name: 'two\nline\tname', query: 'q' }] });
+    const multi = m.searchQueryTargets({ search_queries: [{ query: 'site:jobs.lever.co\n"Platform"\tengineer', enabled: true }, { name: 'two\nline\tname', query: 'q', enabled: true }] });
     check(multi.every((t) => !/[\r\n\t]/.test(t.name) && !/[\r\n\t]/.test(t.searchName)), 'a target label carries no newline or tab', multi);
     check(multi[0].query === 'site:jobs.lever.co\n"Platform"\tengineer', 'the query text keeps its newline and tab', multi[0]);
   }
 
   {
-    const dup = m.searchQueryTargets({ search_queries: [{ name: 'Acme', query: 'q1' }, { name: 'Acme ', query: 'q2' }, { name: 'Acme', query: 'q3' }, { name: 'Other', query: 'q4' }] });
+    const dup = m.searchQueryTargets({ search_queries: [{ name: 'Acme', query: 'q1', enabled: true }, { name: 'Acme ', query: 'q2', enabled: true }, { name: 'Acme', query: 'q3', enabled: true }, { name: 'Other', query: 'q4', enabled: true }] });
     const names = dup.map((t) => t.name);
     check(new Set(names).size === names.length, 'queries that share a label get distinct portal-health names, so one failing query cannot mark the other', names);
     check(dup[0].name === 'search: Acme' && dup.every((t) => t.searchName.trim() === t.searchName) && dup[1].searchName === 'Acme' && dup[3].name === 'search: Other', 'the first label and every searchName stay as written', dup);
   }
 
   {
-    const t = m.searchQueryTargets({ search_queries: [{ name: 'Acme', query: 'q1' }, { name: 'Acme', query: 'q2' }, { name: 'Acme (2)', query: 'q3' }] });
+    const t = m.searchQueryTargets({ search_queries: [{ name: 'Acme', query: 'q1', enabled: true }, { name: 'Acme', query: 'q2', enabled: true }, { name: 'Acme (2)', query: 'q3', enabled: true }] });
     const names = t.map((x) => x.name);
     check(names[2] === 'search: Acme (2)', 'a literal "Acme (2)" keeps its label when an earlier duplicate needs a suffix, and the inserted duplicate refuses to take it', names);
     check(names[1] === 'search: Acme (3)' && new Set(names).size === 3, 'the duplicate takes the next free suffix', names);
@@ -261,6 +261,8 @@ tracked_companies: []
         check(title === 1 && fetched === source + title + location + age + other + seen + added,
           'a historical title skip lands in the title column, so the source row balances', seeded.out);
       }
+      const failed = runScan(['--search-queries'], '', { CO_TEST_CLAUDE_FAIL: 'ECONNREFUSED' });
+      check(failed.runs === 1 && /\tsearch: Lever Platform\t/.test(failed.health), 'a failed claude run is recorded and never relaunched by the transient retry pass', failed);
       const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
       check(suffixed.runs === 1, '--company with a legal suffix still selects the query named without it', suffixed);
       for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
