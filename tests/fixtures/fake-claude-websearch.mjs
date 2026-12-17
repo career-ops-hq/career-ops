@@ -5,6 +5,10 @@
 // hosts are kept by design.
 import { appendFileSync } from 'fs';
 if (process.env.CO_TEST_CLAUDE_MARKER) appendFileSync(process.env.CO_TEST_CLAUDE_MARKER, 'run\n');
+if (process.env.CO_TEST_CLAUDE_FAIL) {
+  process.stderr.write(`${process.env.CO_TEST_CLAUDE_FAIL}\n`);
+  process.exit(1);
+}
 const hits = [
   { title: 'Director, Platform Engineering', url: 'https://jobs.lever.co/acmeco/platform-director-fixture', company: 'Acme Co', location: 'Remote' },
   { title: 'Platform Manager', url: 'https://www.linkedin.com/jobs/view/4100000001', company: 'Linked Co', location: 'Remote' },
