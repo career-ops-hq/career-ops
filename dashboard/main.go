@@ -771,13 +771,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	careerOpsPath := *pathFlag
+
 	if *langFlag != "" {
 		i18n.SetLang(*langFlag)
+	} else if lang := profileOutputLanguage(careerOpsPath); lang != "" {
+		i18n.SetLang(lang)
 	} else if os.Getenv("LANG") != "" {
 		i18n.SetLang(os.Getenv("LANG"))
 	}
-
-	careerOpsPath := *pathFlag
 
 	// Load applications
 	apps, trackerErr := data.ParseApplications(careerOpsPath)
@@ -838,4 +840,24 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// profileLanguageRe matches the `output:` key inside the top-level `language:`
+// block of config/profile.yml.
+var profileLanguageRe = regexp.MustCompile(`(?m)^language:\s*\n(?:[ \t]+.*\n|[ \t]*\n)*?[ \t]+output:[ \t]*["']?([A-Za-z_-]+)`)
+
+// profileOutputLanguage returns language.output from the candidate's
+// config/profile.yml, or "" when the file or the key is missing. The dashboard
+// then shows its labels in the same language as the reports. A light regex is
+// enough here: only one scalar is read, and any parse miss falls back to $LANG.
+func profileOutputLanguage(root string) string {
+	raw, err := os.ReadFile(filepath.Join(root, "config", "profile.yml"))
+	if err != nil {
+		return ""
+	}
+	m := profileLanguageRe.FindSubmatch(raw)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
 }
