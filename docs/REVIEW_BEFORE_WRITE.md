@@ -103,15 +103,18 @@ esac
 
 protected=no
 # One entry per line, so an entry may contain spaces ("config/my profile.yml").
+# set -f keeps an entry such as config/[draft].yml from expanding as a pattern.
 old_ifs="$IFS"
 IFS='
 '
+set -f
 for p in $PROTECTED; do
   case "$p" in
     */) case "$rel" in "$p"*) protected=yes ;; esac ;;
     *) [ "$rel" = "$p" ] && protected=yes ;;
   esac
 done
+set +f
 IFS="$old_ifs"
 [ "$protected" = yes ] || pass
 
@@ -124,8 +127,9 @@ transcript="$(printf '%s' "$input" | jq -r '.transcript_path // ""')"
 # whose ---/+++ headers name it. Header-like lines outside such a block do not
 # count. The latest user message counts only if it came after
 # the most recent such proposal: an earlier "yes" never approves a later diff.
-# Prints "single" or "multi" (how many files that turn proposed), then the
-# answer; prints nothing when there is no proposal or no answer after it.
+# Prints "single" or "multi" (how many files that turn proposed), the proposed
+# paths as a JSON array, then the answer; prints nothing when there is no
+# proposal or no answer after it.
 result="$(jq -sr --arg rel "$rel" --arg root "${root%/}" '
   def text: .message.content
     | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end;
@@ -160,13 +164,15 @@ result="$(jq -sr --arg rel "$rel" --arg root "${root%/}" '
   # needs the diff shown again.
   | ([$m[] | select(.t == "user" and .i > $d)] | length) as $k
   | if $d < 0 or $u == null or $u.i < $d or $k != 1 then ""
-    else ([$m[] | select(.i > $p and .i < $u.i) | .f[]] | unique | length) as $n
-      | (if $n > 1 then "multi" else "single" end) + "\n" + $u.x
+    else ([$m[] | select(.i > $p and .i < $u.i) | .f[]] | unique) as $all
+      | (if ($all | length) > 1 then "multi" else "single" end)
+        + "\n" + ($all | tojson) + "\n" + $u.x
     end
 ' "$transcript")"
 [ -n "$result" ] || deny "$reason"
 scope="$(printf '%s\n' "$result" | head -n 1)"
-raw="$(printf '%s\n' "$result" | tail -n +2)"
+proposed="$(printf '%s\n' "$result" | sed -n 2p)"
+raw="$(printf '%s\n' "$result" | tail -n +3)"
 answer="$(printf '%s\n' "$raw" | tr '[:upper:]' '[:lower:]')"
 # Reply lines with spacing collapsed and a trailing full stop or ! removed.
 tidy() { sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; s/[.!]+$//' | grep -v '^$' || true; }
@@ -211,14 +217,21 @@ if [ "$scope" = multi ]; then
   printf '%s\n' "$lines" | grep -Evq -e "$setform" -e "$listform" && deny "$reason"
   if ! printf '%s\n' "$lines" | grep -Eq "$setform"; then
     # Split each line into whole items (a `quoted` or "quoted" path, or a bare
-    # word), drop the quotes and the a/ or b/ prefix, and require one item to
-    # equal this file's path exactly. Case is kept: CV.md does not approve cv.md,
-    # and "work sample.md" does not approve work.
-    printf '%s\n' "$raw" | tidy | jq -R --arg rel "$rel" '
-      sub("^((yes|ok|okay),? )?(i )?(approved?|approves|apply):? (the )?"; ""; "i")
-      | [scan("`[^`]+`|\"[^\"]+\"|[^ ,]+")]
-      | map(sub("^[`\"](?<p>.*)[`\"]$"; "\(.p)") | sub("^[ab]/"; ""))
-      | any(. == $rel)' | grep -qx true || deny "$reason"
+    # word), after dropping the opening words, a trailing "change(s)" or
+    # "diff(s)", and the separator "and". Remove quotes and a/ or b/. Every item
+    # must be a path proposed in that turn, and one must be this file's path.
+    # So "approve cv.md and abort" denies, "work sample.md" does not approve
+    # work, and case is kept (CV.md does not approve cv.md).
+    printf '%s\n' "$raw" | tidy | jq -Rn --arg rel "$rel" --argjson all "$proposed" '
+      [inputs
+        | sub("^((yes|ok|okay),? )?(i )?(approved?|approves|apply):? (the )?"; ""; "i")
+        | sub(" (change|changes|diff|diffs)$"; ""; "i")
+        | scan("`[^`]+`|\"[^\"]+\"|[^ ,]+")
+        | select(ascii_downcase != "and")
+        | sub("^[`\"](?<p>.*)[`\"]$"; "\(.p)") | sub("^[ab]/"; "")] as $items
+      | ($items | length) > 0
+        and all($items[]; . as $x | any($all[]; . == $x))
+        and any($items[]; . == $rel)' | grep -qx true || deny "$reason"
   fi
 fi
 
@@ -238,7 +251,7 @@ Direct `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls from Claude Code to
 - **Shell commands.** `sed -i`, `>`, `cp`, `mv`, `rm` or `git checkout` through the Bash tool all bypass it. The instruction below is the only guard there.
 - **Scripts and generators** that write these files themselves.
 - **Other agent CLIs** (Codex, OpenCode, Gemini CLI and the rest), and edits from your editor or any other program.
-- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, and that your first message after the most recent such diff is one of the fixed forms in step 3, with no question mark, refusal or deferral ("after I review them", "first", "if") outside the paths. The forms are: for a single file the approval alone ("approved", "yes, go ahead", "approve it, thanks"), for several files "approve all" or "approve" with the paths. It does not read meaning, so any other reply, including friendly extra text, asks again rather than passing. Paths are matched with their case, so approving `CV.md` does not approve `cv.md`. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
+- **What the approval means.** The hook checks that a ```` ```diff ```` block whose headers name the file by its full path was shown, and that your first message after the most recent such diff is one of the fixed forms in step 3, with no question mark, refusal or deferral ("after I review them", "first", "if") outside the paths. The forms are: for a single file the approval alone ("approved", "yes, go ahead", "approve it, thanks"), for several files "approve all" or "approve" with the paths. It does not read meaning, so any other reply, including friendly extra text, asks again rather than passing. Paths are matched with their case, so approving `CV.md` does not approve `cv.md`, and every path in an "approve <path>" reply has to be one the agent proposed in that turn, so a stray word ("approve cv.md and abort") asks again. A path Git prints quoted with escapes (some non-ASCII names) does not match, so the hook denies and asks again; `git -c core.quotePath=false diff` prints it plainly. It cannot check that the edit matches the diff you approved.
 - **Windows.** Backslash paths and drive letters (`C:\project\cv.md`) are converted before matching. This was tested with simulated Windows input, not on a Windows machine.
 
 Subagents were not tested.
