@@ -7,7 +7,8 @@ import {
   checkRoleMatchExact,
   getAppDomains,
   matchCandidates,
-  classifyReply
+  classifyReply,
+  splitSentences,
 } from '../reply-matcher.mjs';
 
 // getAppDomains returns an array of bare hostnames, so membership is already an
@@ -867,6 +868,96 @@ test('classifyReply - rejection wins over offer substring (regression)', () => {
   assert.equal(c2.suggestedTrackerUpdate, 'Offer');
 });
 
+test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => {
+  // An interview invite that apologizes for a taken slot stays an Interview.
+  const invite = classifyReply({
+    from: 'recruiting@acme.com',
+    subject: 'Interview invitation: Backend Engineer',
+    body_snippet: 'Thanks for your time so far. Unfortunately the 3pm slot is taken, can you do Thursday?',
+  });
+  assert.equal(invite.type, 'Interview');
+  assert.equal(invite.suggestedTrackerUpdate, 'Interview');
+  assert.ok(!invite.evidence.includes('unfortunately'));
+
+  // An offer that mentions a delay stays an Offer.
+  const offer = classifyReply({
+    from: 'people@acme.com',
+    subject: 'Your offer letter',
+    body_snippet: 'We are pleased to offer you the role. Unfortunately our HR system is down, so the signed copy follows Monday.',
+  });
+  assert.equal(offer.type, 'Offer');
+  assert.equal(offer.suggestedTrackerUpdate, 'Offer');
+
+  // "Unfortunately" next to real rejection wording is still a rejection.
+  const rejection = classifyReply({
+    from: 'careers@acme.com',
+    subject: 'Your application to Acme',
+    body_snippet: 'Unfortunately, we have decided to move forward with other candidates.',
+  });
+  assert.equal(rejection.type, 'Rejected');
+  assert.equal(rejection.suggestedTrackerUpdate, 'Rejected');
+  assert.ok(rejection.evidence.includes('decided to move forward with other candidates'));
+
+  // Two corroborating phrases about a missed call are not a rejection.
+  const missedCall = classifyReply({
+    from: 'recruiting@acme.com',
+    subject: 'Acme Backend Engineer',
+    body_snippet: 'We regret to inform you that our previous attempt to reach you was not successful. We would like to invite you to interview.',
+  });
+  assert.equal(missedCall.type, 'Interview');
+  assert.equal(missedCall.suggestedTrackerUpdate, 'Interview');
+
+  // An offer that will not come is a rejection, however it is worded.
+  for (const body of [
+    'Unfortunately, we regret to inform you that we will not be sending an offer letter.',
+    'Unfortunately, we regret to inform you that we will not be extending you an offer letter.',
+    'We will not be sending you an offer letter.',
+    'We cannot extend an offer at this time.',
+    'We are unable to extend an offer letter.',
+    'We are not able to make you an offer.',
+    'We are not going to send you an offer.',
+    'We are not in a position to extend an offer.',
+    'Unfortunately, we cannot currently extend an offer letter.',
+    'We will not now be sending you an offer letter.',
+    'Unfortunately, we won\u2019t be sending you an offer letter.',
+  ]) {
+    const noOffer = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
+    assert.equal(noOffer.type, 'Rejected', body);
+    assert.equal(noOffer.suggestedTrackerUpdate, 'Rejected', body);
+  }
+
+  // A negation outside the offer's own sentence leaves it an offer.
+  for (const body of [
+    'We are pleased to extend you an offer; your offer letter is attached.',
+    'We are not only pleased to extend you an offer; your offer letter is attached.',
+    'We are pleased to offer you the role. Unfortunately our HR system is not working today.',
+    'Please return your signed offer letter no later than Friday.',
+    'Your offer letter is attached. no action is required until Monday.',
+    'We are pleased to offer you the role at Acme Inc. Our HR system is not working today.',
+  ]) {
+    const offer = classifyReply({ from: 'careers@acme.com', subject: 'Your offer letter', body_snippet: body });
+    assert.equal(offer.type, 'Offer', body);
+  }
+
+  // Any other negation in the offer's sentence is ambiguous: review, don't propose.
+  for (const body of [
+    "We can't wait to send you an offer letter.",
+    'We will not, at this stage, be sending an offer letter.',
+    'There is no job offer we would not reconsider.',
+    'Unfortunately, we will not, at this stage,\nbe sending an offer letter.',
+    'Unfortunately, there is no job offer for you.',
+    'Unfortunately, no later job offer will be made.',
+    'Unfortunately, we are not able to, per U.S. policy, send you an offer letter.',
+  ]) {
+    const unclear = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
+    assert.equal(unclear.type, 'Unknown', body);
+    assert.equal(unclear.suggestedTrackerUpdate, 'Needs Review', body);
+  }
+
+  // An upstream offer signal is explicit and still wins.
+  assert.equal(classifyReply({ signal: 'offer', body_snippet: "We can't wait to send you an offer letter." }).type, 'Offer');
+});
+
 test('classifyReply - need action vs scheduling', () => {
   const actionRes = classifyReply({ subject: 'Please complete assessment test', body_snippet: '' });
   assert.equal(actionRes.type, 'Need Action');
@@ -877,3 +968,19 @@ test('classifyReply - need action vs scheduling', () => {
   assert.equal(scheduleRes.suggestedTrackerUpdate, 'Interview');
 });
 
+
+test('splitSentences keeps abbreviations and wrapped lines, and runs in linear time', () => {
+  assert.deepEqual(splitSentences('Your offer letter is attached. no action is needed.'),
+    ['Your offer letter is attached', ' no action is needed', '']);
+  assert.deepEqual(splitSentences('Not able to, per U.S. policy, e.g. now, send an offer letter'),
+    ['Not able to, per U.S. policy, e.g. now, send an offer letter']);
+  assert.deepEqual(splitSentences('Join Acme Inc. Our team meets Dr. Smith today.'),
+    ['Join Acme Inc', ' Our team meets Dr. Smith today', '']);
+  assert.deepEqual(splitSentences('We will not,\nbe sending it.\n\nThanks; bye'),
+    ['We will not,\nbe sending it', '', 'Thanks', ' bye']);
+
+  const startedAt = performance.now();
+  splitSentences(`${'.'.repeat(200000)} x`);
+  splitSentences(`\n${' '.repeat(50)}`.repeat(5000));
+  assert.ok(performance.now() - startedAt < 1000, 'long punctuation and whitespace runs stay linear');
+});

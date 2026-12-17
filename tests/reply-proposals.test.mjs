@@ -195,6 +195,17 @@ for (const answer of ['y\n', 'yes\n']) {
   });
 }
 
+test('a proposal that moves a row to an earlier lifecycle state is never offered', t => {
+  const f = fixture(t);
+  const rows = [{ ...ROWS[0], status: 'Offer' }, ROWS[1]];
+  writeFileSync(f.tracker, tracker(rows));
+  drop(f, proposal(f, ROWS[0], { from_status: 'offer', to_status: 'interview' }));
+  const result = run(f, 'y\n');
+  assert.match(result.stderr, /Skipped proposal for #7: Offer → Interview moves it back/);
+  assert.doesNotMatch(result.stdout, /Proposal for #7|Suggested status updates/);
+  unchanged(f, tracker(rows));
+});
+
 test('comma-separated tracker row IDs accept only the selected proposals', t => {
   const f = fixture(t);
   const third = { ...ROWS[1], num: 19, role: 'Site Reliability Engineer' };

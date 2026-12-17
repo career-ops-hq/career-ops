@@ -3,6 +3,7 @@
  */
 
 import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { classifyEmail } from './invite-match.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -717,9 +718,62 @@ export function matchCandidates(candidates, apps, followups = []) {
   return results;
 }
 
+// The word before a period that may not end a sentence: "U.S.", "e.g.", "Inc.".
+// A title always comes before a name, so its period never ends one.
+const ABBREVIATION = /(?:\b[a-z]\.[a-z]|\b(?:mr|mrs|ms|dr|jr|sr|inc|ltd|co|corp|etc|vs|approx))$/i;
+const TITLE = /\b(?:mr|mrs|ms|dr)$/i;
+
+/**
+ * Split text into sentences in one pass. A sentence ends at a semicolon, a
+ * blank line, or a run of . ! ? followed by whitespace or the end of the text.
+ * A period after an abbreviation ends one only before a capital letter ("Acme
+ * Inc. Our team", not "per U.S. policy"), and never after a title. A single
+ * line break is a wrapped line inside one sentence.
+ */
+export function splitSentences(text) {
+  const sentences = [];
+  let start = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ';') {
+      sentences.push(text.slice(start, i));
+      start = ++i;
+    } else if (ch === '\n') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t' || text[j] === '\r')) j++;
+      if (text[j] === '\n') {
+        sentences.push(text.slice(start, i));
+        start = j + 1;
+      }
+      i = j;
+    } else if (ch === '.' || ch === '!' || ch === '?') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === '.' || text[j] === '!' || text[j] === '?')) j++;
+      const followedByBreak = j === text.length || /\s/.test(text[j]);
+      const before = text.slice(Math.max(0, i - 8), i);
+      let next = j;
+      while (next < text.length && /\s/.test(text[next])) next++;
+      const abbreviation = ch === '.' && j === i + 1 && ABBREVIATION.test(before)
+        && (TITLE.test(before) || !/\p{Lu}/u.test(text[next] ?? ''));
+      if (followedByBreak && !abbreviation) {
+        sentences.push(text.slice(start, i));
+        start = j;
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  sentences.push(text.slice(start));
+  return sentences;
+}
+
 export function classifyReply(cand) {
-  const subject = cand.subject || '';
-  const body = cand.body_snippet || '';
+  // Pasted mail keeps curly apostrophes ("won’t"); every check below expects '.
+  const straightQuotes = value => String(value || '').replace(/[\u2018\u2019]/g, "'");
+  const subject = straightQuotes(cand.subject);
+  const body = straightQuotes(cand.body_snippet);
   const text = `${cand.from || ''} ${subject} ${body}`;
   const textLower = text.toLowerCase();
   const signal = cand.signal || '';
@@ -752,11 +806,22 @@ export function classifyReply(cand) {
     'offer letter', 'employment agreement', 'job offer', 'congratulations on the offer', 'compensation details', 'pleased to offer'
   ];
 
-  // 3. Rejected keywords
+  // 3. Rejected keywords. Each must read as a rejection on its own. A bare
+  //    'unfortunately' does not ("Unfortunately the 3pm slot is taken, can you
+  //    do Thursday?"). classifyEmail's strong phrases count too, but not its
+  //    pairs of corroborating ones: "we regret to inform you our call was not
+  //    successful" in an interview invite is about the call, not the application.
   const rejectionKeywords = [
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
-    'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
+    'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
   ];
+  // An offer that will not come: a negation, then only the words a refusal puts
+  // before the verb ("be", "able to", "going to", "in a position to", and a
+  // time word such as "currently"), then
+  // send, extend or make (you) an offer. "We will not be extending you an offer
+  // letter" still contains 'offer letter', so it has to be caught here. Other
+  // words in between read the other way: "we can't wait to send you an offer".
+  const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position|currently|presently|now))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -798,7 +863,13 @@ export function classifyReply(cand) {
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
   const hasRejectionKeywords = check(rejectionKeywords);
-  const isRejected = signal === 'rejection' || hasRejectionKeywords;
+  const negatedOfferMatch = textLower.match(negatedOffer);
+  if (negatedOfferMatch) evidence.push(negatedOfferMatch[0]);
+  const rejectionPhrases = classifyEmail(`${subject} ${body}`);
+  const hasRejectionPhrases = rejectionPhrases.phraseStrength === 'strong'
+    && rejectionPhrases.classification === 'rejection';
+  if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
+  const isRejected = signal === 'rejection' || hasRejectionKeywords || Boolean(negatedOfferMatch) || hasRejectionPhrases;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
     return {
@@ -809,6 +880,20 @@ export function classifyReply(cand) {
   }
 
   const hasOfferKeywords = check(offerKeywords);
+  // An offer phrase in a sentence with a negation the refusal pattern above did
+  // not recognize ("we can't wait to send you an offer letter", "we will not,
+  // at this stage, be sending an offer letter") could go either way. It goes to
+  // review rather than proposing Offer or Rejected on a guess.
+  const offerSentences = [subject, ...splitSentences(body)]
+    .map(sentence => sentence.toLowerCase())
+    .filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
+  if (signal !== 'offer' && offerSentences.some(sentence => /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/.test(sentence))) {
+    return {
+      type: 'Unknown',
+      evidence: Array.from(new Set([...evidence, 'negated offer wording'])),
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   const isOffer = signal === 'offer' || hasOfferKeywords;
   if (isOffer) {
     if (signal === 'offer' && !evidence.includes('offer')) evidence.push('offer');
