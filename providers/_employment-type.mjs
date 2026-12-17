@@ -61,16 +61,19 @@ const PATTERNS = [
     'praktikum|praktikant|praktikantin|praktika|pflichtpraktikum|practicas|practica|becario|becaria|pasante|stagiaire|stagiaires',
     'tirocinio|tirocinante|stagista|estagio|estagiario|estagiaria|stagiair|stagiaire|praktik|praktikplats|praktyka|praktyki|staz|stazysta|stage',
   ].join('|'))],
+  // An adjective agrees with the noun it describes, so its inflected forms are
+  // listed too: "Befristeter Vertrag", "Posizione temporanea", "Contratos
+  // temporales", "Tijdelijke baan", "Tillfälligt jobb".
   ['temporary', termPattern([
     'temporary|temp|fixed term|short term|seasonal',
-    'befristet|zeitarbeit|zeitlich begrenzt|saisonarbeit|saisonal|aushilfe',
-    'temporal|temporada|plazo fijo|duracion determinada|eventual',
-    'temporaire|interimaire|interim|saisonnier|cdd|duree determinee',
-    'tempo determinato|temporaneo|stagionale',
-    'temporario|prazo determinado|termo certo|sazonal',
-    'tijdelijk|bepaalde tijd|seizoenswerk',
-    'tidsbegransad|visstid|tillfallig|sasongsarbete|midlertidig',
-    'czas okreslony|tymczasowa|tymczasowy|sezonowa|sezonowy',
+    'befristet(?:e[mnrs]?)?|zeitarbeit|zeitlich begrenzt(?:e[mnrs]?)?|saisonarbeit|saisonal(?:e[mnrs]?)?|aushilfe',
+    'temporal(?:es)?|temporada|plazo fijo|duracion determinada|eventual(?:es)?',
+    'temporaires?|interimaires?|interim|saisonni(?:er|ere)s?|cdd|duree determinee',
+    'tempo determinato|temporane[oaie]|stagional[ei]',
+    'temporari[oa]s?|prazo determinado|termo certo|sazona(?:l|is)',
+    'tijdelijke?|bepaalde tijd|seizoenswerk',
+    'tidsbegransad|visstid|tillfallig[at]?|sasongsarbete|midlertidige?',
+    'czas okreslony|tymczasow[aey]|sezonow[aey]',
   ].join('|'))],
   ['contract', termPattern([
     'contract|contractor|contractors|contracts|freelance|freelancer|freelancers|freelancing',

@@ -33,6 +33,19 @@ test('employment type: internship, temporary and contract', () => {
   }
 });
 
+test('employment type: an inflected temporary adjective still reads as temporary', () => {
+  for (const v of [
+    'Befristeter Vertrag', 'Befristete Stelle', 'befristetes Arbeitsverhältnis', 'Zeitlich begrenzte Stelle',
+    'Contratos temporales', 'Missions temporaires', 'Saisonnière', 'Posizione temporanea', 'Contratti temporanei',
+    'Temporária', 'Contratos temporários', 'Tijdelijke baan', 'Tillfälligt jobb', 'Midlertidige stillinger', 'Praca tymczasowe',
+  ]) {
+    assert.equal(normalizeEmploymentType(v), 'temporary', v);
+  }
+  for (const v of ['Unbefristete Stelle', 'Unbefristeter Vertrag', 'nicht befristete Stelle']) {
+    assert.equal(normalizeEmploymentType(v), undefined, v);
+  }
+});
+
 test('employment type: priority and mixed labels follow the English rule', () => {
   assert.equal(normalizeEmploymentType('Vollzeit, befristet'), 'temporary');
   assert.equal(normalizeEmploymentType('Vollzeit oder Teilzeit'), 'part_time');
