@@ -132,6 +132,8 @@ test("parseBaseCv joins soft-wrapped bullet continuations", () => {
   benefit review time in half
 - Built front-
   and back-end services
+- Built command-
+  and-control systems
 `;
   assert.deepEqual(parseBaseCv(md, cvMarkdown).entries, [
     {
@@ -142,6 +144,7 @@ test("parseBaseCv joins soft-wrapped bullet continuations", () => {
         "Built a real-time scoring service",
         "Cut cost - benefit review time in half",
         "Built front- and back-end services",
+        "Built command-and-control systems",
       ],
     },
   ]);

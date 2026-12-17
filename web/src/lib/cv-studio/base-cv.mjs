@@ -88,7 +88,7 @@ function joinWrapped(parts) {
   let text = "";
   for (const part of parts) {
     if (!text) text = part;
-    else if (/[\p{L}\p{N}]-$/u.test(text) && /^\p{Ll}/u.test(part) && !/^(?:and|or)\b/u.test(part)) text += part;
+    else if (/[\p{L}\p{N}]-$/u.test(text) && /^\p{Ll}/u.test(part) && !/^(?:and|or)(?:\s|$)/u.test(part)) text += part;
     else text += ` ${part}`;
   }
   return text;
