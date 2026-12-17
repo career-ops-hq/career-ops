@@ -38,6 +38,8 @@ import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
+import { PipelineHealthLine, type HealthFact } from "@/components/pipeline-health-line";
+import type { InboxScoreState } from "@/lib/pipeline-health-server";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
@@ -115,6 +117,8 @@ export function PipelineView({
   commute = null,
   commuteError = null,
   triage,
+  health = [],
+  scoreStates = {},
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -134,6 +138,10 @@ export function PipelineView({
   commuteError?: string | null;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
+  /** Scan, portal and scoring state, already worded. */
+  health?: HealthFact[];
+  /** Scorer state per pending inbox URL. A URL with no entry is not scored yet. */
+  scoreStates?: Record<string, InboxScoreState>;
 }) {
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   const params = useSearchParams();
@@ -1030,8 +1038,10 @@ export function PipelineView({
         {removalWarning && <span role="alert" className="text-xs text-red-500">{removalWarning}</span>}
       </div>
 
+      <PipelineHealthLine facts={health} className="mt-4" />
+
       {/* tabs */}
-      <div className="mt-6 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
+      <div className="mt-4 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
         {PIPELINE_TABS.map((tabKey) => {
           const count =
             tabKey === "INBOX"
@@ -1249,7 +1259,7 @@ export function PipelineView({
               {inboxFitError && (
                 <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-red-500">{inboxFitError}</p>
               )}
-              <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} />
+              <InboxTriage inbox={inbox} ages={inboxAges} triage={triage} scoreStates={scoreStates} />
               {inbox.length === 0 && <InboxEmpty tracked={visibleApplications.length} />}
             </>
           )}

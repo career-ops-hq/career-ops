@@ -76,7 +76,7 @@ test("an unscored needs-review row keeps its review link and row-level Skip", { 
   await page.goto(`${origin.origin}/pipeline`);
   const row = page.locator("li").filter({ hasText: "Fixture Alpha" });
   await row.getByRole("link", { name: "Needs review", exact: true }).waitFor();
-  assert.match(await row.innerText(), /not scored/);
+  assert.match(await row.innerText(), /not scored/i);
   assert.equal(await row.locator('a[href="/jobs/review-fixture"]').count(), 1);
   const skip = row.getByRole("button", { name: /Skip Fixture Alpha/ });
   assert.equal(await skip.count(), 1, "an unscored review row keeps its Skip button");
