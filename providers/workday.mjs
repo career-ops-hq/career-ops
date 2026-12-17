@@ -1482,7 +1482,9 @@ export default {
         const cut = result.cut ?? (result.clamped
           ? { reason: STOP_REASON.WINDOW, fetched: result.jobs.length, ...(result.total !== null ? { total: result.total } : {}) }
           : null);
-        if (cut) walkCuts.push(cut);
+        // One entry per keyword walk (null when read to its end): reportWalks
+        // keeps a reported total only for a single walk.
+        walkCuts.push(cut);
       }
       jobs = [...seen.values()];
       stopReason = anyKeywordFetchError
@@ -1816,7 +1818,7 @@ export default {
     // the partial read that matters most, so it wins the canonical marker.
     if (!probe) {
       if (!useSplitPath && anyKeywordFetchError) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-      else if (walkCuts.length > 0) jobs = reportWalks(jobs, 'workday', entry.name, walkCuts);
+      else if (walkCuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, walkCuts);
       // A time-budget stop before the posting list was complete. Only such a
       // stop sets budgetExhausted, so a time stop during detail enrichment
       // (every posting in hand) stays untagged. On the split path an earlier
@@ -1843,7 +1845,7 @@ export default {
     // over a transient one in the mix — a board that hit MAX_SPLIT_SLICES
     // *and* had one slice die mid-fetch is still a wall a retry can't clear,
     // so scan-ats-full.mjs must not spend a second full split on it.
-    const cutStructural = walkCuts.length > 0;
+    const cutStructural = walkCuts.some(Boolean);
     if (splitIncomplete || budgetExhausted || cutStructural) {
       jobs.workdayTruncated = (splitStructural || budgetExhausted || cutStructural)
         ? WORKDAY_TRUNCATED_REASON.STRUCTURAL

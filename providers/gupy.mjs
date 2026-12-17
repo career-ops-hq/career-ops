@@ -502,7 +502,8 @@ export default {
     if (!succeededOnce && firstError !== null) throw firstError;
     // A partly read board says so in the return value, so scan.mjs logs it
     // `partial` instead of `reachable` (lib/board-truncation.mjs).
-    if (walks.some(Boolean)) return reportWalks(out, 'gupy', entry?.name, walks);
+    if (walks.some(Boolean)) reportWalks(out, 'gupy', entry?.name, walks);
+    // After the walks: markTruncated keeps this failure over an entry-limit sample.
     if (partialReason) markTruncated(out, partialReason, { fetched: out.length });
     return out;
   },

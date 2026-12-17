@@ -5,7 +5,7 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // Apple provider — jobs.apple.com is a React Router SSR app with NO usable JSON API.
 //
@@ -182,6 +182,14 @@ function toJob(r, company) {
  * @param {string} company
  * @returns {{ jobs: Job[], ids: string[], rowCount: number, total: number }}
  */
+/**
+ * Progress key for a row without a usable id: its content, so a page that
+ * repeats such rows is still seen as repeated. Rows come from JSON.parse, so
+ * they always serialize.
+ * @param {unknown} r
+ */
+const rowKey = (r) => `#row:${JSON.stringify(r)}`;
+
 export function parseSearchPage(html, url, company) {
   const search = parseHydration(html);
   if (!search) {
@@ -194,13 +202,14 @@ export function parseSearchPage(html, url, company) {
   /** @type {Job[]} */
   const jobs = [];
   for (const r of rows) {
-    if (!r?.postingTitle || !r?.id) continue;
+    if (!r?.postingTitle || scalarId(r?.id) === null) continue;
     const job = toJob(r, company);
     if (job) jobs.push(job);
   }
   // ids: every row Apple returned, kept or not, so the walk's progress is read
   // from the page itself and a dropped row never ends a walk.
-  const ids = rows.map((r, i) => (r?.id ? String(r.id) : `#${i}:${JSON.stringify(r)}`));
+  // A malformed id (not a string or number) is a dropped row, never a thrown page.
+  const ids = rows.map((r) => scalarId(r?.id) ?? rowKey(r));
   return { jobs, ids, rowCount: rows.length, total: Number(search.totalRecords) || 0 };
 }
 

@@ -268,7 +268,8 @@ export default {
     // answered, a later page failed, or an entry max_pages sampled a keyword.
     // scan.mjs takes a board's health from the returned array, so the result
     // says so; unmarked, the board is logged reachable as if fully read.
-    if (walks.some(Boolean)) return reportWalks(jobs, 'pracecz', entryName, walks);
+    if (walks.some(Boolean)) reportWalks(jobs, 'pracecz', entryName, walks);
+    // After the walks: markTruncated keeps this failure over an entry-limit sample.
     if (partialReason) markTruncated(jobs, partialReason, { fetched: jobs.length });
     return jobs;
   },

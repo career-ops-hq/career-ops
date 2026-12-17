@@ -247,3 +247,23 @@ test('a posting page entity in the title is decoded', () => {
   const job = parsePosting(posting(5, { title: 'Test &amp; Quality &#252;ber' }), ORIGIN, '5', 'Acme', HOST);
   assert.equal(job?.title, 'Test & Quality über');
 });
+
+test('a failed posting inside a max_jobs sample is reported as fetch-error, not hidden behind the sample', async () => {
+  const ids = Array.from({ length: 6 }, (_, i) => String(200 + i));
+  const pages = Object.fromEntries(ids.map((id) => [id, posting(id)]));
+  // Newest first: 205 fails with a 500 (no 404/410), 204 fills the one-posting sample.
+  pages['205'] = Object.assign(new Error('HTTP 500'), { status: 500 });
+  const ctx = makeCtx({ map: sitemap(ids), pages });
+  const err = console.error;
+  const warns = [];
+  console.error = (...a) => warns.push(a.join(' '));
+  let jobs;
+  try {
+    jobs = await recman.fetch({ ...entry, max_jobs: 1 }, /** @type {any} */ (ctx));
+  } finally {
+    console.error = err;
+  }
+  assert.deepEqual(jobs.map((j) => j.url.split('/').pop()), ['204']);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.match(warns.join('\n'), /partly read \(fetch-error/);
+});

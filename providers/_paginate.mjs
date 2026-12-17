@@ -63,6 +63,19 @@ export const SAFETY_CEILING_PAGES = 10_000;
  * @typedef {{ reason: string, fetched: number, total?: number, detail?: string }} WalkTruncation
  */
 
+/**
+ * A row's id as a progress/dedup key: a non-empty string or a finite number,
+ * else null. Never coerces an object (String() on a malformed row can throw,
+ * or turn every row into "[object Object]"). Use it on raw source ids.
+ * @param {unknown} v
+ * @returns {string | null}
+ */
+export function scalarId(v) {
+  if (typeof v === 'string') return v.trim() === '' ? null : v;
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  return null;
+}
+
 /** @param {unknown} v */
 function posInt(v) {
   const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
@@ -128,9 +141,11 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
           const sibling = await pending;
           const rows = Array.isArray(sibling?.items) ? sibling.items : [];
           for (const row of rows) {
-            const id = String(idOf(row));
-            if (kept.has(id)) continue;
-            kept.add(id);
+            const id = scalarId(idOf(row));
+            if (id !== null) {
+              if (kept.has(id)) continue;
+              kept.add(id);
+            }
             items.push(row);
           }
           pages++;
@@ -148,16 +163,28 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
     }
     pages++;
     const rows = Array.isArray(page?.items) ? page.items : [];
-    const ids = Array.isArray(page?.ids) ? page.ids.map(String) : rows.map((r) => String(idOf(r)));
+    // A malformed id is never coerced: it counts as a fresh row (so it cannot
+    // fake a repeated page), and its row is kept without dedup.
+    const ids = (Array.isArray(page?.ids) ? page.ids : rows.map((r) => idOf(r))).map((v, i) => scalarId(v) ?? `\u0000unkeyed:${pages}:${i}`);
     if (Number.isFinite(page?.total) && /** @type {number} */ (page.total) >= 0) total = /** @type {number} */ (page.total);
     if (ids.length === 0) return { items, end: 'empty', truncated: null, total, pages };
     let fresh = 0;
     for (const id of ids) if (!seen.has(id)) { seen.add(id); fresh++; }
     for (const row of rows) {
-      const id = String(idOf(row));
-      if (kept.has(id)) continue;
-      kept.add(id);
+      const id = scalarId(idOf(row));
+      if (id !== null) {
+        if (kept.has(id)) continue;
+        kept.add(id);
+      }
       items.push(row);
+    }
+    // An entry max_jobs sample holds on every page, the last one included: a
+    // final page that crosses it is trimmed and reported like any other.
+    if (limitJobs !== null && probe === null && items.length > limitJobs) {
+      const r = partial('entry-limit');
+      r.items = items.slice(0, limitJobs);
+      r.truncated.fetched = r.items.length;
+      return r;
     }
     if (fresh === 0) return { items, end: 'no-new-ids', truncated: null, total, pages };
     if (page.end) return { items, end: String(page.end), truncated: null, total, pages };
@@ -191,21 +218,31 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
 }
 
 /**
- * Mark a provider's final jobs array with the first walk truncation, if any,
- * and say so on stderr. Returns the array.
+ * Mark a provider's final jobs array with its walks' partial read, if any, and
+ * say so on stderr. Returns the array.
+ *
+ * `walks` holds one entry per walk the provider ran, `null` for a walk read to
+ * its end. Two rules follow from that:
+ *  - the reported reason is the most serious one: a stop the user did not ask
+ *    for (a failed page, a source window, ...) outranks an `entry-limit`
+ *    sample, so a sample on one keyword never hides a failure on another;
+ *  - a reported total belongs to one walk's query, so it is kept only when the
+ *    provider ran a single walk. With several, the jobs array is a merge and no
+ *    one walk's total describes it.
  *
  * @template T
  * @param {T[]} jobs
  * @param {string} provider
  * @param {string | undefined} name - the portals.yml entry name.
- * @param {Array<WalkTruncation | null | undefined>} walks
+ * @param {Array<WalkTruncation | null | undefined>} walks - one per walk run.
  * @returns {T[]}
  */
 export function reportWalks(jobs, provider, name, walks) {
-  const hit = walks.filter(Boolean);
+  const hit = /** @type {WalkTruncation[]} */ (walks.filter(Boolean));
   if (hit.length === 0) return jobs;
-  const t = /** @type {WalkTruncation} */ (hit[0]);
-  const counts = t.total === undefined ? `${jobs.length} read` : `${t.fetched} of ${t.total}`;
+  const t = hit.find((w) => w.reason !== 'entry-limit') ?? hit[0];
+  const total = walks.length === 1 ? t.total : undefined;
+  const counts = total === undefined ? `${jobs.length} read` : `${jobs.length} of ${total}`;
   const why = t.reason === 'entry-limit'
     ? 'stopped at the max_pages/max_jobs set on this entry; remove them to read the whole board'
     : t.reason === 'fetch-error'
@@ -218,5 +255,5 @@ export function reportWalks(jobs, provider, name, walks) {
         // print its own detail, never the ceiling text.
         : (t.detail ?? 'the provider stopped this walk before the board\'s end');
   console.error(`⚠️  ${provider}: ${name ?? '(unnamed)'} partly read (${t.reason}, ${counts}): ${why}`);
-  return markTruncated(jobs, t.reason, { fetched: jobs.length, ...(t.total === undefined ? {} : { total: t.total }) });
+  return markTruncated(jobs, t.reason, { fetched: jobs.length, ...(total === undefined ? {} : { total }) });
 }

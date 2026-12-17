@@ -533,8 +533,9 @@ try {
     }
   }
 
-  // The first cause seen still wins: a cap hit by the first keyword is not
-  // overwritten by a later keyword's failure.
+  // A later keyword's failure outranks an earlier keyword's entry-limit
+  // sample: the sample was asked for, the failure was not, and calling the
+  // read a sample would hide the keyword that was never read.
   {
     const origErr = console.error;
     console.error = () => {};
@@ -549,8 +550,8 @@ try {
       },
     );
     console.error = origErr;
-    if (fetched.truncated?.reason === 'entry-limit') pass('platsbanken.fetch(): the first truncation cause seen wins over a later keyword failure');
-    else fail(`first cause should win: got ${JSON.stringify(fetched.truncated)}`);
+    if (fetched.truncated?.reason === 'fetch-error') pass('platsbanken.fetch(): a later keyword failure is reported over an earlier entry-limit sample');
+    else fail(`a failure should outrank a sample: got ${JSON.stringify(fetched.truncated)}`);
   }
 
   // A probe whose keywords all answer stays unmarked.

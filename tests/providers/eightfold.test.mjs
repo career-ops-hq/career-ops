@@ -1366,7 +1366,7 @@ try {
       });
       const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2, eightfold: { queries: ['small', 'big'] } }, ctx));
       calls.filter((c) => params(c).get('query') === 'big').length === 2 && jobs.length === 21
-        && jobs.eightfoldTruncated === true && errors.length === 1 && /Microsoft partly read \(entry-limit, 20 of 100\)/.test(errors[0])
+        && jobs.eightfoldTruncated === true && errors.length === 1 && /Microsoft partly read \(entry-limit, 21 read\)/.test(errors[0]) && jobs.truncated?.total === undefined
         ? pass('eightfold applies max_pages per query and tags/warns for the query it cut (#7792)')
         : fail(`per-query cap: ${calls.length} calls, ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, errors=${JSON.stringify(errors)}`);
     }

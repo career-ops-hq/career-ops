@@ -161,6 +161,38 @@ try {
       pass('reportWalks: a provider-named reason prints its own detail, not the ceiling text');
     else fail(`reportWalks named reason: ${JSON.stringify(jobs.truncated)} / ${line}`);
   }
+  // 12. An entry max_jobs sample holds on the final page too.
+  {
+    const w = await paginate({}, { max_jobs: 10 }, { start: 0, fetchPage: async () => ({ items: Array.from({ length: 25 }, (_, i) => ({ id: `f${i}` })), next: null }), idOf });
+    const exact = await paginate({}, { max_jobs: 25 }, { start: 0, fetchPage: async () => ({ items: Array.from({ length: 25 }, (_, i) => ({ id: `e${i}` })), next: null }), idOf });
+    if (w.items.length === 10 && w.truncated?.reason === 'entry-limit' && w.truncated.fetched === 10
+      && exact.items.length === 25 && exact.truncated === null && exact.end === 'last-page')
+      pass('paginate: max_jobs trims a final page that crosses it (reported), and a board ending exactly at it is complete');
+    else fail(`paginate max_jobs on final page: ${w.items.length} ${JSON.stringify(w.truncated)} / exact ${exact.items.length} ${exact.end}`);
+  }
+  // 13. reportWalks: a failure outranks a sample, and a total survives only a single walk.
+  {
+    const prev = console.error; const lines = []; console.error = (m) => lines.push(String(m));
+    const mixed = reportWalks([{ id: 1 }, { id: 2 }, { id: 3 }], 'fake', 'Mixed', [
+      { reason: 'entry-limit', fetched: 2, total: 900 }, null, { reason: 'fetch-error', fetched: 1, total: 40 },
+    ]);
+    const single = reportWalks([{ id: 1 }, { id: 2 }], 'fake', 'Single', [{ reason: 'entry-limit', fetched: 2, total: 900 }]);
+    console.error = prev;
+    if (mixed.truncated?.reason === 'fetch-error' && mixed.truncated.total === undefined && mixed.truncated.fetched === 3
+      && /partly read \(fetch-error, 3 read\)/.test(lines[0] ?? '')
+      && single.truncated?.reason === 'entry-limit' && single.truncated.total === 900 && /2 of 900/.test(lines[1] ?? ''))
+      pass('reportWalks: a fetch-error outranks an entry-limit sample; a walk total is kept only for a single walk, with the same count in the line and the mark');
+    else fail(`reportWalks severity/scope: ${JSON.stringify(mixed.truncated)} ${JSON.stringify(single.truncated)} / ${lines.join(' | ')}`);
+  }
+  // 14. A malformed id never throws the walk, never fakes a repeated page, and its row is kept.
+  {
+    const bad = { toString: null };
+    const w = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => (o < 2
+      ? { items: [{ id: bad }, { id: `m${o}` }], next: o + 1 }
+      : { items: [], next: null }) });
+    if (w.items.length === 4 && w.end === 'empty' && w.truncated === null) pass('paginate: a row with a malformed id is kept and never ends or throws the walk');
+    else fail(`paginate malformed id: ${w.items.length}, end=${w.end}`);
+  }
 } finally {
   console.error = origErr;
 }

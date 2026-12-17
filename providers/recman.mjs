@@ -31,7 +31,6 @@ import { htmlToText } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.recman\.(?:io|no|page)$/;
@@ -202,8 +201,9 @@ export default {
     if (read > 0 && !jobs.length && failed + unreadable === read) {
       throw new Error(`recman: ${ids.length} postings listed in ${board.origin}/sitemap.xml, none readable (${failed} failed, ${unreadable} without a JobPosting payload)`);
     }
-    if (walk.truncated) return reportWalks(jobs, 'recman', entry.name, [walk.truncated]);
-    if (failed || unreadable) markTruncated(jobs, 'fetch-error', { fetched: jobs.length, total: ids.length });
-    return jobs;
+    // Posting pages that failed or had no payload are a failed part of the
+    // read; reportWalks ranks that above an entry-limit sample.
+    const lost = failed || unreadable ? { reason: 'fetch-error', fetched: jobs.length, total: ids.length } : null;
+    return reportWalks(jobs, 'recman', entry.name, [lost ?? walk.truncated]);
   },
 };

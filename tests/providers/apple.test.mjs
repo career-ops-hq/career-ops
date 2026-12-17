@@ -295,6 +295,17 @@ try {
   {
     const page = (search) => `<script>window.__staticRouterHydrationData = JSON.parse(${JSON.stringify(JSON.stringify({ loaderData: { search } }))});</script>`;
     const U = 'https://jobs.apple.com/en-us/search?page=1';
+    // A malformed id (an object) drops that row only; it never throws the page.
+    let odd;
+    try {
+      odd = mod.parseSearchPage(page({ searchResults: [
+        { id: { toString: null }, postingTitle: 'Bad id' },
+        { id: '200555', postingTitle: 'Analyst', locations: [] },
+      ], totalRecords: 2 }), U, 'Apple');
+    } catch (e) { odd = e; }
+    !(odd instanceof Error) && odd.jobs.length === 1 && odd.ids.length === 2 && odd.ids[0].startsWith('#row:') && odd.ids[1] === '200555'
+      ? pass('apple.parseSearchPage() skips a row with a malformed id instead of throwing the page')
+      : fail(`apple malformed id: ${odd instanceof Error ? odd.message : JSON.stringify(odd)}`);
     const empty = mod.parseSearchPage(page({ searchResults: [], totalRecords: 0 }), U, 'Apple');
     empty.jobs.length === 0 && empty.rowCount === 0
       ? pass('apple.parseSearchPage() returns no jobs for a present-and-empty searchResults')

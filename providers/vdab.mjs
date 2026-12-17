@@ -334,7 +334,8 @@ export default {
     // scan.mjs takes a board's health from the returned array: unmarked, it
     // logs the board reachable as if every keyword had answered.
     reportWalks(jobs, 'vdab', entry.name, walks);
-    if (errors.length && !jobs.truncated) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+    // A failed search outranks a sample on another (markTruncated keeps it over an entry-limit).
+    if (errors.length && (!jobs.truncated || jobs.truncated.reason === 'entry-limit')) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
     return jobs;
   },
 };
