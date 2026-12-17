@@ -111,12 +111,12 @@ const PATTERNS = [
 // employee's agreement named by its term. It says what "Permanent" alone says,
 // so the phrase is dropped before the types are read and its "contract" never
 // counts as the contractor arrangement; hours stated beside it still do. The
-// words have to sit together, joined by a space, hyphen or underscore:
+// words have to sit together, joined by spaces, hyphens or underscores:
 // "Permanent / Contract" offers two types, and "Non-permanent contract" is not
-// a permanent one.
+// a permanent one, however "non" is joined to it ("Non - permanent").
 const JOIN = String.raw`[\s_-]+`;
 const PERMANENT_CONTRACT = new RegExp(
-  String.raw`(?<![a-z0-9]|\bno[nt][\s_-])`
+  String.raw`(?<![a-z0-9]|\bno[nt]${JOIN})`
   + String.raw`(?:(?:permanent|indefinite|open${JOIN}ended|unlimited|vast)${JOIN}(?:employment${JOIN})?contracts?`
   + String.raw`|contract${JOIN}voor${JOIN}onbepaalde${JOIN}tijd)(?![a-z0-9])`,
   'g',
