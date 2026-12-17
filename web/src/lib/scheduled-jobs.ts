@@ -72,7 +72,7 @@ export type JobRun = {
 
 type QueueItem = { id: string; jobId: string; queuedAt: string };
 type Store = { jobs: ScheduledJob[]; runs: JobRun[]; queue: QueueItem[] };
-type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "weekdays" | "pipeline" | "fullScan">;
+type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "weekdays" | "scanTimeoutMinutes" | "pipeline" | "fullScan">;
 
 export class ScheduledJobValidationError extends Error {
   constructor(message: string) {
@@ -164,7 +164,9 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     throw new ScheduledJobValidationError("No run of this schedule falls on a selected day. Change the days or the repeat interval.");
   }
 
-  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(weekdays ? { weekdays } : {}), ...(pipeline ? { pipeline } : {}), ...(fullScan ? { fullScan } : {}) };
+  return { name, engine, unit, every, timezone, startAt, filters, ...(weekdays ? { weekdays } : {}),
+    ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(pipeline ? { pipeline } : {}),
+    ...(fullScan ? { fullScan } : {}) };
 }
 
 export function listScheduledJobs(): Pick<Store, "jobs" | "runs"> {
