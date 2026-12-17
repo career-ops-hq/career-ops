@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { countDateRanges } from '../ats-payload.mjs';
 import { auditAts, DEFAULT_MIN_SCORE, isPass } from '../verify-ats.mjs';
 
 const phone = '+1 555 010 0199';
@@ -50,6 +51,24 @@ test('consistent ranges, single ranges and non-content dates stay quiet', () => 
     'Market 2020 - 2021, 2022 - 2023',
     `${named}<script>${iso}</script><!-- ${iso} --><span title="${iso}">2024-01</span>`,
   ]) assert.ok(!audit(dates).issues.some(i => i.id === 'date-format-consistency'), dates);
+});
+
+test('the verifier accepts the payload parser\'s separators and open ends', () => {
+  for (const range of ['2020 - Present', '2020 – Current', '2020 — Now', '2020 to Ongoing', '2020 until Date', '2020 through 2021']) {
+    assert.equal(countDateRanges(range), 1, range);
+    const result = audit(`${named}<br>${range}`);
+    assert.ok(result.issues.some(i => i.id === 'date-format-consistency'), range);
+  }
+});
+
+test('source wrapping keeps inline contacts together but rendered breaks separate them', () => {
+  const wrapped = audit('', `<span>✉</span>\r\n  <a href="mailto:${email}">${email}</a>`);
+  assert.deepEqual(wrapped, audit('', `<span>✉</span> <a href="mailto:${email}">${email}</a>`));
+  assert.ok(wrapped.issues.some(i => i.id === 'contact-glyphs'));
+  assert.ok(audit('', `☎\n${phone}`).issues.some(i => i.id === 'contact-glyphs'));
+  for (const contact of [`✉<br>${email}`, `<div>✉</div><div>${email}</div>`]) {
+    assert.ok(!audit('', contact).issues.some(i => i.id === 'contact-glyphs'));
+  }
 });
 
 test('contact icons are local to visible contacts and reported once', () => {

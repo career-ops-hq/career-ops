@@ -24,7 +24,6 @@ import { readFileSync, statSync } from 'fs';
 import { isAbsolute, join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { CV_DATE_RANGE_RE } from './ats-payload.mjs';
 import { asciiFold } from './lib/ascii-fold.mjs';
 import { HEADING_LANGUAGES, headingPatterns, htmlLangAttribute, languageFromHtml } from './cv-lexicons.mjs';
 
@@ -812,6 +811,19 @@ function hasPhoneNumber(text) {
   return false;
 }
 
+// Updates can preserve an older ats-payload.mjs independently. Keep the stricter
+// free-text grammar local and check shared date forms against countDateRanges in tests.
+const OPEN_END = 'present|current|now|ongoing|date';
+const DATE_SEPARATOR = '\\s*(?:[-–—]{1,2}|\\bto\\b|\\buntil\\b|\\bthrough\\b)\\s*';
+const CV_MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?'
+  + '|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const CV_DATE = '(?:' + CV_MONTH + "\\.? *(?:, *)?(?:\\d{4}|['’]\\d{2})"
+  + '|(?:0?[1-9]|1[0-2]) *[/.] *\\d{4}'
+  + '|\\d{4}(?:-(?:0[1-9]|1[0-2]))?)';
+const CV_DATE_RANGE_RE = new RegExp(
+  '(?<![\\w./-])(' + CV_DATE + ')' + DATE_SEPARATOR + '(' + CV_DATE + '|' + OPEN_END + ')(?!\\w|[./-]\\d)', 'gi',
+);
+
 function dateRangeFormats(text) {
   const formats = new Set();
   let count = 0;
@@ -1382,7 +1394,8 @@ const CHECK_SCOPE = {
 function auditAts(html, opts = {}) {
   const htmlNoCS = stripCommentScriptRegions(html);
   const contentHtml = stripNonContentRegions(htmlNoCS);
-  const visibleLines = decodeEntities(replaceTagsWithSpace(contentHtml, true));
+  // Only block tags and <br> should create line breaks in ordinary HTML flow.
+  const visibleLines = decodeEntities(replaceTagsWithSpace(contentHtml.replace(/[\r\n]/g, ' '), true));
   const text = collapse(visibleLines);
   const css = extractStyleText(htmlNoCS);
   // Stylesheet bodies are CSS, not markup: a `style="…"` inside a CSS comment is not a rendered span.

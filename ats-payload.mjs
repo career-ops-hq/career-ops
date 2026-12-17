@@ -360,24 +360,12 @@ const PARENTHETICAL_RE = /[(（]\s*([^)）]*?)\s*[)）]/;
 
 // One date range: an endpoint, a separator, an endpoint. Endpoint forms cover
 // "June 2022", "Jun. 2022", "06/2022", "2022" and the open end ("Present").
-const OPEN_END = 'present|current|now|ongoing|date';
 const DATE_POINT = '(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?\\s*,?\\s*\\d{4}'
   + '|\\d{1,2}\\s*[/.]\\s*\\d{4}'
   + '|\\d{4}'
-  + '|' + OPEN_END + ')';
+  + '|present|current|now|ongoing|date)';
 const DATE_SEPARATOR = '\\s*(?:[-–—]{1,2}|\\bto\\b|\\buntil\\b|\\bthrough\\b)\\s*';
 const DATE_RANGE_RE = new RegExp(`${DATE_POINT}${DATE_SEPARATOR}${DATE_POINT}`, 'gi');
-
-// Free text needs tighter boundaries than a payload's dedicated dates field.
-// Keep the extra ISO and short-year forms out of the multi-stint count.
-const CV_MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?'
-  + '|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
-const CV_DATE = '(?:' + CV_MONTH + "\\.? *(?:, *)?(?:\\d{4}|['’]\\d{2})"
-  + '|(?:0?[1-9]|1[0-2]) *[/.] *\\d{4}'
-  + '|\\d{4}(?:-(?:0[1-9]|1[0-2]))?)';
-export const CV_DATE_RANGE_RE = new RegExp(
-  '(?<![\\w./-])(' + CV_DATE + ')' + DATE_SEPARATOR + '(' + CV_DATE + '|' + OPEN_END + ')(?!\\w|[./-]\\d)', 'gi',
-);
 
 /** Non-overlapping date ranges in a `dates` string. */
 export function countDateRanges(dates) {
