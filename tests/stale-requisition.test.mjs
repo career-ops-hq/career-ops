@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import { postingDate, postingAgeDays } from '../posting-age.mjs';
 
 // A requisition posted years ago is a dead posting that an aggregator or an ATS
@@ -56,14 +57,12 @@ function runStale({ jd, days = 180, today = '2026-12-15' }) {
     const jdFile = join(dir, 'jd.txt');
     writeFileSync(jdFile, jd);
     const script = [
-      `PROJECT_DIR=${JSON.stringify(ROOT)}`,
-      `STALE_REQ_DAYS=${days}`,
-      `CAREER_OPS_TODAY=${today}`,
       runnerFunction('stale_requisition_reason'),
-      `stale_requisition_reason "https://example.com/job/1" ${JSON.stringify(jdFile)}`,
+      'stale_requisition_reason "https://example.com/job/1" "$1"',
       'echo "|rc=$?"',
     ].join('\n');
-    return spawnSync(getBash(), ['-c', script], { encoding: 'utf8' }).stdout.trimEnd();
+    const env = { ...process.env, PROJECT_DIR: ROOT, STALE_REQ_DAYS: String(days), CAREER_OPS_TODAY: String(today) };
+    return spawnSync(getBash(), ['-c', script, 'bash', jdFile], { encoding: 'utf8', env }).stdout.trimEnd();
   });
 }
 
@@ -104,7 +103,7 @@ test('--stale-days is parsed, defaults to 180, and is in --help', () => {
   assert.match(SRC.split('USAGE\n}')[0], /--stale-days N/);
   const r = spawnSync(getBash(), [join(ROOT, 'batch/batch-runner.sh'), '--stale-days', 'abc'], { encoding: 'utf8' });
   assert.match(r.stdout, /--stale-days must be a non-negative integer/);
-  assert.notEqual(r.status, 0);
+  assert.ok(exitedNonZero(r), describeSpawn(r, '--stale-days abc must fail'));
 });
 
 test('process_offer skips a stale requisition before the prompt is built and releases its report number', () => {
