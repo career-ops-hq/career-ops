@@ -40,7 +40,7 @@ import {
   DayforceChallengeError,
   ALLOWED_HOST,
 } from '../scan-dayforce.mjs';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 test('importing the scanner ignores the caller argv', () => {
   const moduleUrl = new URL('../scan-dayforce.mjs', import.meta.url).href;
@@ -525,21 +525,37 @@ test('loadConfig gives a board with its own title_filter its own title decision'
     '      negative: ["Contract"]',
     '',
   ].join('\n'));
-  const { boards, filtersForBoard } = loadConfig(portals);
-  const byTenant = Object.fromEntries(boards.map(b => [b.tenant, filtersForBoard(b)]));
+  // The scanner reads blacklist.md under the data root at import, so the load
+  // runs in a child with its own root and never sees the developer's data.
+  const probe = [
+    "import { loadConfig } from " + JSON.stringify(new URL('../scan-dayforce.mjs', import.meta.url).href) + ";",
+    "const { boards, filtersForBoard } = loadConfig(process.argv[1]);",
+    "const by = Object.fromEntries(boards.map(b => [b.tenant, filtersForBoard(b)]));",
+    "const titles = ['Project Manager', 'Project Coordinator', 'Associate Project Manager', 'Director, Project Coordinator', 'Contract Project Manager'];",
+    "const out = {};",
+    "for (const [t, f] of Object.entries(by)) out[t] = { gates: Object.fromEntries(titles.map(x => [x, f.titleGate(x)])), kw: f.matchedTitleKeywords('Project Coordinator') };",
+    "console.log(JSON.stringify(out));",
+  ].join('\n');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe, portals], {
+    encoding: 'utf8',
+    env: { ...process.env, CAREER_OPS_ROOT: dir },
+  });
+  assert.ok(!exitedNonZero(r) && r.status === 0, describeSpawn(r, 'loadConfig probe'));
+  const byTenant = JSON.parse(r.stdout.trim().split('\n').pop());
+  const gate = (tenant, title) => byTenant[tenant].gates[title];
 
-  assert.strictEqual(byTenant.plainco.titleGate('Project Manager'), 'match');
-  assert.strictEqual(byTenant.plainco.titleGate('Project Coordinator'), 'reject');
-  assert.strictEqual(byTenant.plainco.titleGate('Associate Project Manager'), 'reject');
+  assert.strictEqual(gate('plainco', 'Project Manager'), 'match');
+  assert.strictEqual(gate('plainco', 'Project Coordinator'), 'reject');
+  assert.strictEqual(gate('plainco', 'Associate Project Manager'), 'reject');
 
-  assert.strictEqual(byTenant.examplehealth.titleGate('Project Coordinator'), 'match');
-  assert.strictEqual(byTenant.examplehealth.titleGate('Associate Project Manager'), 'match');
-  assert.strictEqual(byTenant.examplehealth.titleGate('Project Manager'), 'reject');
-  assert.strictEqual(byTenant.examplehealth.titleGate('Director, Project Coordinator'), 'reject');
-  assert.deepStrictEqual(byTenant.examplehealth.matchedTitleKeywords('Project Coordinator'), ['Project Coordinator']);
+  assert.strictEqual(gate('examplehealth', 'Project Coordinator'), 'match');
+  assert.strictEqual(gate('examplehealth', 'Associate Project Manager'), 'match');
+  assert.strictEqual(gate('examplehealth', 'Project Manager'), 'reject');
+  assert.strictEqual(gate('examplehealth', 'Director, Project Coordinator'), 'reject');
+  assert.deepStrictEqual(byTenant.examplehealth.kw, ['Project Coordinator']);
 
   // An entry block with no positives keeps the global positives.
-  assert.strictEqual(byTenant.negonly.titleGate('Project Manager'), 'match');
-  assert.strictEqual(byTenant.negonly.titleGate('Contract Project Manager'), 'reject');
-  assert.strictEqual(byTenant.negonly.titleGate('Associate Project Manager'), 'match');
+  assert.strictEqual(gate('negonly', 'Project Manager'), 'match');
+  assert.strictEqual(gate('negonly', 'Contract Project Manager'), 'reject');
+  assert.strictEqual(gate('negonly', 'Associate Project Manager'), 'match');
 });
