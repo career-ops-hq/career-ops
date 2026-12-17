@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { runTracker, payForReport, SALARY_COLUMNS } from '../tracker.mjs';
-import { COMP_FIELDS } from '../lib/comp-fields.mjs';
+import { applyAtsComp, COMP_FIELDS } from '../lib/comp-fields.mjs';
 
 const ENV_KEYS = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TRACKER_DB'];
 const saved = {};
@@ -139,6 +139,37 @@ test('a report with only advertised_comp is read by the report parser', () => {
   assert.deepEqual([market.comp_min, market.salary_min, market.pay_source], [null, null, 'none']);
   const blockD = pay('003-block-d.md');
   assert.deepEqual([blockD.comp_min, blockD.comp_max, blockD.pay_source], [130000, 160000, 'posted range in the JD']);
+});
+
+test('the Tracker pay record uses the salary unit returned by the parser', () => {
+  const annual = '€45.000 bis €60.000 pro Jahr, paid monthly';
+  const monthly = '€3.500 bis €4.500 pro Monat, paid weekly';
+  const ws = workspace('localized-pay-period', { reports: {
+    '001-advertised.md': summary(`"${annual}"`),
+    '002-block-d.md': summary('null').replace('Nothing posted beyond the summary.', `The posting lists ${monthly}.`),
+    '003-structured.md': summary(`"${annual}"`, 'comp_source: jd_stated\ncomp_min: 45000\ncomp_max: 60000\ncomp_currency: EUR\ncomp_period: year\ncomp_type: base\n'),
+  } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  for (const [file, min, max, period] of [
+    ['001-advertised.md', 45000, 60000, 'year'],
+    ['002-block-d.md', 42000, 54000, 'month'],
+    ['003-structured.md', 45000, 60000, 'year'],
+  ]) {
+    const pay = payOf(payForReport(`[1](../reports/${file})`, { mdPath: ws.mdPath }));
+    assert.deepEqual([pay.pay_min, pay.pay_max, pay.period_original], [min, max, period], file);
+  }
+});
+
+test('Tracker keeps the original period after ATS backfill and a sync', async () => {
+  const ats = '€3.500 bis €4.500 pro Monat';
+  const updated = applyAtsComp(summary('null'), ats);
+  assert.ok(updated);
+  assert.match(updated, /^advertised_comp: null$/m);
+  assert.equal(applyAtsComp(updated, ats), null);
+  const ws = workspace('ats-localized-pay-period', { reports: { '001-ats.md': updated } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const { rows: [pay] } = await rows(ws);
+  assert.deepEqual([pay.pay_min, pay.pay_max, pay.period_original], [42000, 54000, 'month']);
 });
 
 test('sync honours the CAREER_OPS_PROFILE override', async () => {
