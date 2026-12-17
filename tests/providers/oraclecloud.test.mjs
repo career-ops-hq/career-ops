@@ -744,23 +744,60 @@ try {
     fail(`no-total limit: ${nt.result.length} jobs, ${JSON.stringify(nt.lines)}, t=${JSON.stringify(ntT)}`);
   }
 
-  // A page that keeps failing mid-walk ends the board with its error (after
-  // retries), as before: never a silently short board.
+  // A page that keeps failing mid-walk is retried (3 retries: 4 attempts at
+  // that offset), then the walk keeps the pages already read, reported partly
+  // read — never a silently short board, and never thrown away
+  // (PRRT_kwDOR50T8s7FbTD7, PRRT_kwDOR50T8s7FbWKz).
   {
-    let thrown = null;
     const base = pagedCtx(7118, { n: 0 });
-    try {
-      await captureWarn(() => oc.fetch({ name: 'Down', careers_url: careers }, {
-        ...base,
-        fetchJson: async (url) => {
-          if (new URL(url).searchParams.get('offset') === '400') throw Object.assign(new Error('HTTP 503'), { status: 503 });
-          return base.fetchJson(url);
-        },
-      }));
-    } catch (e) { thrown = e; }
-    thrown?.status === 503
-      ? pass('oraclecloud.fetch() rethrows a page that keeps failing mid-walk')
-      : fail(`mid-walk failure: ${thrown?.message}`);
+    const offsets = [];
+    const down = await captureWarn(() => oc.fetch({ name: 'Down', careers_url: careers }, {
+      ...base,
+      fetchJson: async (url) => {
+        const offset = new URL(url).searchParams.get('offset');
+        offsets.push(offset);
+        if (offset === '400') throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return base.fetchJson(url);
+      },
+    }));
+    const t = boardTruncation(down.result);
+    const at400 = offsets.filter((o) => o === '400').length;
+    if (down.result.length === 400 && t?.reason === 'fetch-error' && at400 === 4 && /Down partly read \(fetch-error/.test(down.lines.join('\n'))) {
+      pass('oraclecloud.fetch() retries a failing mid-walk page 4 times, then keeps the pages read, reported partial');
+    } else {
+      fail(`mid-walk failure: ${down.result.length} jobs, t=${JSON.stringify(t)}, attempts at 400=${at400}`);
+    }
+  }
+
+  // A later page whose envelope has no requisitionList is a failed page, not
+  // the board's end (PRRT_kwDOR50T8s7FbTDv).
+  {
+    const base = pagedCtx(7118, { n: 0 });
+    const bad = await captureWarn(() => oc.fetch({ name: 'Bad', careers_url: careers }, {
+      ...base,
+      fetchJson: async (url) => (new URL(url).searchParams.get('offset') === '200' ? { items: [{}] } : base.fetchJson(url)),
+    }));
+    if (bad.result.length === 200 && boardTruncation(bad.result)?.reason === 'malformed-page') pass('oraclecloud.fetch() reports a malformed later envelope as a failed page (partial)');
+    else fail(`malformed envelope: ${bad.result.length} jobs, t=${JSON.stringify(boardTruncation(bad.result))}`);
+  }
+
+  // A total reported on the first page only: a later short page is still not
+  // the end (PRRT_kwDOR50T8s7FbTD1). Pages of 200, 199, 54.
+  {
+    const sizes = { 0: 200, 200: 199, 400: 54 };
+    let calls = 0;
+    const once = await captureWarn(() => oc.fetch({ name: 'Once', careers_url: careers }, {
+      transport: 'http', sleep: async () => {}, fetchText: async () => {},
+      fetchJson: async (url) => {
+        calls++;
+        const offset = Number(new URL(url).searchParams.get('offset') || 0);
+        const n = sizes[offset] ?? 0;
+        const list = Array.from({ length: n }, (_, i) => ({ Id: `o${offset + i}`, Title: `J${offset + i}` }));
+        return { items: [offset === 0 ? { TotalJobsCount: 454, requisitionList: list } : { requisitionList: list }] };
+      },
+    }));
+    if (once.result.length === 453 && calls === 4 && !boardTruncation(once.result)) pass('oraclecloud.fetch() remembers a total reported earlier in the walk: a short later page is not the end');
+    else fail(`total once: ${once.result.length} jobs, ${calls} calls`);
   }
 
   // A health probe asks for one page via ctx.maxPages: honoured, and not reported as truncation.

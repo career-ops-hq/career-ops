@@ -216,7 +216,8 @@ try {
       else fail(`schoolspring.fetch() wrapped the rejection: ${e?.constructor?.name}: ${e?.message}`);
     }
 
-    // transient failure on page 2 that retry cannot clear → fail loud, no partial board, no max_pages warning
+    // transient failure on page 2 that retry cannot clear → the page already
+    // read is kept, reported partly read (fetch-error), never as the whole board
     calls = [];
     warnings.length = 0;
     ctx = {
@@ -227,14 +228,13 @@ try {
       },
       sleep: noSleep,
     };
-    try { await schoolspring.fetch(entry, ctx); fail('schoolspring.fetch() should fail loudly when page 2 keeps failing'); }
-    catch (e) {
-      if (e.status === 503) pass('schoolspring.fetch() fails loud (no silent partial board) when a later page keeps failing');
-      else fail(`schoolspring.fetch() page-2 failure threw ${e.message}`);
-    }
+    let kept;
+    try { kept = await schoolspring.fetch(entry, ctx); } catch (e) { fail(`schoolspring.fetch() page-2 failure threw ${e.message}`); }
+    if (kept && kept.length > 0 && kept.truncated?.reason === 'fetch-error') pass('schoolspring.fetch() keeps page 1 and marks the board partly read (fetch-error) when a later page keeps failing');
+    else fail(`schoolspring.fetch() page-2 failure: ${kept?.length} jobs, truncated = ${JSON.stringify(kept?.truncated)}`);
     if (calls.length === 1 + 3) pass('schoolspring.fetch() retries the failing page (3 attempts) before giving up');
     else fail(`schoolspring.fetch() page-2 failure: ${calls.length} calls (expected 4)`);
-    if (!warnings.some((w) => /raise max_pages|partly read/.test(w))) pass('schoolspring.fetch() does not print a truncation warning when it stopped on a fetch error');
+    if (!warnings.some((w) => /raise max_pages|entry-limit/.test(w))) pass('schoolspring.fetch() does not blame max_pages for a fetch error');
     else fail('schoolspring.fetch() misfired the max_pages warning on a fetch error');
   } finally {
     console.warn = realWarn;

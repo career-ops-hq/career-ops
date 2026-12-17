@@ -487,6 +487,8 @@ function slugError(message, err) {
   const e = /** @type {any} */ (new Error(`${message} (${how})`, { cause: err }));
   const status = /** @type {any} */ (err)?.status;
   if (status) e.status = status;
+  // A configuration error: never softened into a partial read.
+  e.wellfoundSlugError = true;
   return e;
 }
 
@@ -549,10 +551,13 @@ async function walkCompany(ctx, pace, slug, name, entry, probing) {
     rawTotal += parsed.rawCount;
     kept += parsed.jobs.length;
     // A short page is the last one; `totalPageCount` is not an end.
-    return { items: parsed.jobs, ids: parsed.rawIds, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
+    // Rows: one stable key per raw row the page returned, kept or not.
+    return { rows: parsed.rawIds, items: parsed.jobs, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
   };
-  // A probe's budget cut-off must reach verify-portals unwrapped.
-  const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+  // A probe's budget cut-off reaches verify-portals unwrapped (paginate rethrows
+  // probe failures as they are). pace() spaces every request of the entry,
+  // across walks, so the helper adds no pause of its own (delayMs: 0).
+  const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (key) => key, delayMs: 0 });
   return { jobs: walk.items, walk, liveCount, rawTotal };
 }
 
@@ -608,7 +613,7 @@ async function fetchBoard(entry, ctx, pace, probing) {
           throw slugError(`wellfound: ${name} — ${path} (${label}) is not a Wellfound search page; check the slugs`, err);
         }
         // Past the board's end (or the list shrank while it was read): its end.
-        if (index > 0 && isPastEndRedirect(err, path)) return { items: [], next: null };
+        if (index > 0 && isPastEndRedirect(err, path)) return { rows: [], items: [], next: null };
         if (index > 0 && !probing) console.error(`⚠️  wellfound: ${name} — ${label} truncated at page ${page} (${jobs.length + shownJobs} jobs so far): ${errText(err)}`);
         throw err;
       }
@@ -627,13 +632,22 @@ async function fetchBoard(entry, ctx, pace, probing) {
       shownJobs += parsed.jobs.length;
       atLimit.push(...parsed.atLimit);
       // A short page is the last one; `pageCount` is not an end.
-      return { items: parsed.jobs, ids: parsed.rawIds, next: parsed.rawCompanies < PAGE_SIZE ? null : page + 1 };
+      return { rows: parsed.rawIds, items: parsed.jobs, next: parsed.rawCompanies < PAGE_SIZE ? null : page + 1 };
     };
-    const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.listingIdentity?.posting_id ?? job.url, onError: probing ? 'throw' : 'partial',
-    });
-    // A later page failing before anything at all was read leaves nothing to keep.
-    if (walk.error !== undefined && jobs.length === 0 && walk.items.length === 0) throw walk.error;
+    let walk;
+    try {
+      walk = await paginate(ctx, entry, {
+        start: 1, fetchPage, idOf: (job) => job.listingIdentity?.posting_id ?? job.url, rowId: (key) => key, delayMs: 0,
+      });
+    } catch (err) {
+      // A search whose first page fails after an earlier search already read
+      // jobs costs that search only: the board is kept and reported partial.
+      // A probe, a bad slug, and a failure with nothing read yet stay loud.
+      if (probing || jobs.length === 0 || /** @type {any} */ (err)?.wellfoundSlugError) throw err;
+      console.error(`⚠️  wellfound: ${name} — ${label} could not be read: ${errText(err)}`);
+      partialReason ??= 'fetch-error';
+      continue;
+    }
     for (const job of walk.items) add(job);
     if (probing) return jobs;
     if (walk.truncated) partialWalk ??= walk;

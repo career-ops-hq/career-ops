@@ -33,7 +33,7 @@
 // The feed URL always carries a query string, so a `Disallow: /*?` under
 // `User-agent: *` rules a board out.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { parseWpJobFeedItems, wpJobFeedItems } from './_wp-job-feed.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -108,7 +108,7 @@ function linkResolver(host) {
  * says the board is.
  * @param {unknown} xml
  * @param {string} host
- * @returns {{ jobs: ReturnType<typeof parseWpJobFeedItems>, rawCount: number }}
+ * @returns {{ jobs: ReturnType<typeof parseWpJobFeedItems>, rawCount: number, rows: unknown[] }}
  */
 export function parseWpJobManagerFeed(xml, host) {
   if (typeof xml !== 'string' || !/<rss\b/i.test(xml) || !/<channel\b/i.test(xml)) {
@@ -123,7 +123,20 @@ export function parseWpJobManagerFeed(xml, host) {
       `wp-job-manager: ${blocks.length} feed items from ${host} but none parsed (item links not https on ${host}?)`,
     );
   }
-  return { jobs, rawCount: blocks.length };
+  return { jobs, rawCount: blocks.length, rows: blocks };
+}
+
+/**
+ * A raw feed item's identity: its <guid>, else its <link>; an item with
+ * neither is keyed by its whole markup in providers/_paginate.mjs.
+ * @param {unknown} block
+ * @returns {string | null}
+ */
+function itemKey(block) {
+  if (typeof block !== 'string') return null;
+  const m = /<guid\b[^>]*>([\s\S]*?)<\/guid>/i.exec(block) ?? /<link>([\s\S]*?)<\/link>/i.exec(block);
+  const v = m?.[1]?.trim();
+  return v ? v : null;
 }
 
 /** @type {Provider} */
@@ -136,25 +149,23 @@ export default {
       throw new Error(`wp-job-manager: ${entry?.name ?? 'entry'} needs an https careers_url (the board's address)`);
     }
 
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     let lastRawCount = 0;
 
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const xml = await fetchTextWithRetry(ctx, buildFeedUrl(host, page), { redirect: 'error', timeoutMs: 20_000 });
-      const { jobs: pageJobs, rawCount } = parseWpJobManagerFeed(xml, host);
+      const { jobs: pageJobs, rawCount, rows } = parseWpJobManagerFeed(xml, host);
       lastRawCount = rawCount;
       // New posts shift WordPress paging, so a posting can repeat on the next
-      // page; the helper keeps the first. Stop on the feed's own item count,
-      // not on what survived parsing.
-      return { items: pageJobs, next: rawCount < PAGE_SIZE ? null : page + 1 };
+      // page; the helper keeps the first. Progress and the end are judged on
+      // the feed's own items, not on what survived parsing.
+      return { rows, items: pageJobs, next: rawCount < PAGE_SIZE ? null : page + 1 };
     };
-    // The first page failing is a broken board, and a probe needs the error
+    // The first page failing is a broken board, and a probe gets the error
     // unwrapped (ProbePageBudgetReached). A later page that fails to fetch or
     // parse keeps what was already collected, reported as a partial read.
     const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+      start: 1, fetchPage, idOf: (job) => job.url, rowId: itemKey, delayMs: INTER_PAGE_DELAY_MS,
     });
     const jobs = walk.items;
     if (walk.error) {

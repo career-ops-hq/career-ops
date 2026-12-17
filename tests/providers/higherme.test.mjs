@@ -110,16 +110,19 @@ try {
     let n = 0;
     const many = { sleep: async () => {}, fetchJson: async () => { n++; return page(full(n * 1000), 9999); } };
 
-    // A 6,000-posting brand (3x the old 20-page default) is read whole and ends on the empty page past it.
+    // A 6,000-posting brand (3x the old 20-page default) is read whole and ends
+    // on its meta.last_page, a full page: the live API answers HTTP 403 for a
+    // page past last_page, so asking for it would turn a whole read into a failed one.
     const big = (TOTAL) => ({ sleep: async () => {}, fetchJson: async (u) => {
       n++;
       const pg = Number(new URL(u).searchParams.get('page'));
+      if (pg > TOTAL / 100) throw Object.assign(new Error('HTTP 403'), { status: 403 });
       const from = (pg - 1) * 100;
       return { data: Array.from({ length: Math.max(0, Math.min(100, TOTAL - from)) }, (_, i) => row(from + i)), meta: { current_page: pg, last_page: TOTAL / 100, total: TOTAL } };
     } });
     n = 0;
     const whole = await quiet(() => p.fetch({ name: 'Big', careers_url: 'https://app.higherme.com/careers/acme' }, big(6000)));
-    check(whole.value.length === 6000 && new Set(whole.value.map((j) => j.url)).size === 6000 && n === 61 && whole.warnings.length === 0 && !boardTruncation(whole.value),
+    check(whole.value.length === 6000 && new Set(whole.value.map((j) => j.url)).size === 6000 && n === 60 && whole.warnings.length === 0 && !boardTruncation(whole.value),
       `a 6,000-posting brand is read whole (${whole.value.length} jobs, ${n} requests), unreported`);
 
     // A page of only unpublished rows is progress, not the end of the board.

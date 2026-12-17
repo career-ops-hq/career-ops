@@ -1,10 +1,10 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // ClearCompany (ClearCo) provider — a single-company ATS adapter
 // (→ tracked_companies:). A ClearCompany tenant embeds its job list on its
@@ -122,7 +122,7 @@ export function jobLocation(row) {
 }
 
 /**
- * Map one API page to { rawCount, rawIds, total, jobs }. Throws when the envelope is
+ * Map one API page to { rawCount, rows, total, jobs }. Throws when the envelope is
  * not the documented `{ results: [] }` shape; drops a single malformed row.
  * @param {any} json
  * @param {string} company
@@ -135,12 +135,6 @@ export function parseClearCompanyPage(json, company) {
   }
   const total = typeof json.totalCount === 'number' && Number.isFinite(json.totalCount) ? json.totalCount : null;
   const jobs = [];
-  // Identity of every raw row, malformed rows included, so a repeat of a page
-  // can be told apart from a page whose rows were all dropped.
-  const rawIds = rows.map((r, n) => {
-    const key = r && typeof r === 'object' ? r.id ?? r.applyLink ?? null : null;
-    return key !== null && key !== undefined && key !== '' ? `id:${key}` : `#${n}:${JSON.stringify(r)?.slice(0, 200)}`;
-  });
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const title = typeof row.positionTitle === 'string' ? row.positionTitle.replace(/\s+/g, ' ').trim() : '';
@@ -156,8 +150,17 @@ export function parseClearCompanyPage(json, company) {
     if (description) job.description = description;
     jobs.push(job);
   }
-  return { rawCount: rows.length, rawIds, total, jobs };
+  // rows: every raw row, malformed ones included, so a repeat of a page can be
+  // told apart from a page whose rows were all dropped (keyed by rawRowId).
+  return { rawCount: rows.length, rows, total, jobs };
 }
+
+/**
+ * A raw row's source identity: its id, else its apply link (a string or number
+ * only; anything else falls back to the row's content in the walk).
+ * @param {any} r
+ */
+export const rawRowId = (r) => scalarId(r?.id) ?? scalarId(r?.applyLink);
 
 /** @type {Provider} */
 export default {
@@ -173,7 +176,6 @@ export default {
     if (!apiUrl) {
       throw new Error(`clearcompany: cannot derive the siteId for ${entry?.name} — set careers_url or api to https://${API_HOST}/v1/<siteId>`);
     }
-    const probing = Number.isInteger(Number(ctx?.maxPages)) && Number(ctx?.maxPages) > 0;
     // First page, or any page during a probe: a failure propagates unwrapped,
     // so a dead tenant reads as broken and ProbePageBudgetReached survives. A
     // later page that fails (or answers 200 with a broken envelope: parsed
@@ -181,13 +183,13 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      onError: probing ? 'throw' : 'partial',
+      rowId: rawRowId,
+      delayMs: PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
         const parsed = parseClearCompanyPage(await fetchJsonWithRetry(ctx, `${apiUrl}?pageIndex=${page}&pageSize=${PAGE_SIZE}`, { redirect: 'error' }), entry.name);
         // A short page is not an end (the server may clamp pageSize below
         // ours); the empty page after the last one is.
-        return { items: parsed.jobs, ids: parsed.rawIds, next: page + 1, ...(parsed.total !== null ? { total: parsed.total } : {}) };
+        return { rows: parsed.rows, items: parsed.jobs, next: page + 1, ...(parsed.total !== null ? { total: parsed.total } : {}) };
       },
     });
     if (walk.error) {

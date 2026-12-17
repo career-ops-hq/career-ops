@@ -391,6 +391,17 @@ try {
     else fail(`unusable page: ${out.length} jobs, ${ctx.searchCalls.n} searches, truncated=${JSON.stringify(out.truncated)}`);
   }
 
+  // A full page of null posting slots is not an empty page: its slots are
+  // progress, and the next page (which holds real postings) is read.
+  {
+    const noTotal = (r) => r.split(';').filter((x) => !x.includes('postingCount')).join(';');
+    const nullSlots = `${DWR_HEAD}var s0=[];var s1={};\n${Array.from({ length: 50 }, (_, i) => `s0[${i}]=null;`).join('')}\ns1.detailURLPrefix="${PREFIX}";s1.postings=s0;\ndwr.engine._remoteHandleCallback('2','0',s1);\n`;
+    const ctx = makeCtx({ replies: { search: (n) => (n === 1 ? nullSlots : noTotal(searchReply(many(0, 3)))) } });
+    const out = await sfc.fetch(entry, ctx);
+    if (out.length === 3 && ctx.searchCalls.n === 2 && !out.truncated) pass('a full page of null posting slots does not end the walk: the next page is read');
+    else fail(`null-slot page: ${out.length} jobs, ${ctx.searchCalls.n} searches, truncated=${JSON.stringify(out.truncated)}`);
+  }
+
   // parseSearchReply on its own: pagination count is the source's, not the filtered one.
   const direct = parseSearchReply(parseDwr(searchReply([posting(1, 'A'), { id: 2, title: '' }], 40)), { origin: 'https://career5.successfactors.eu', company: 'ACME001' }, 'Acme', 'es');
   if (direct.jobs.length === 1 && direct.rawCount === 2 && direct.total === 40) pass('parseSearchReply() reports the source\'s own row count and total next to the kept jobs');

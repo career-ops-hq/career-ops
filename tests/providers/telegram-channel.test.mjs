@@ -654,20 +654,51 @@ try {
   if (Array.isArray(empty) && empty.length === 0) pass('a preview page with no posts is an empty board, not an error');
   else fail(`empty page → ${JSON.stringify(empty)}`);
 
-  // A page-2 failure that retry cannot clear fails loud (no silent partial
-  // board), and no partial-read warning fires: that message means a limit
-  // cut a healthy board, not that the board broke.
+  // A page-2 failure that retry cannot clear keeps what page 1 read and
+  // reports the channel as partly read (fetch-error), instead of losing it.
   {
     const errs = [];
     const origErr = console.error;
     console.error = (...a) => errs.push(a.join(' '));
     let thrown = null;
     let calls = 0;
+    let got = null;
     try {
-      await tg.fetch({ name: 'TG', channel: 'devjobs', max_pages: 3, since_days: 36500 }, { ...quiet, fetchText: async (url) => { calls++; if (url.includes('before')) { const e = new Error('503'); e.status = 503; throw e; } return page(P_LABEL, P_AT); } });
+      got = await tg.fetch({ name: 'TG', channel: 'devjobs', since_days: 36500 }, { ...quiet, fetchText: async (url) => { calls++; if (url.includes('before')) { const e = new Error('503'); e.status = 503; throw e; } return page(P_LABEL, P_AT); } });
     } catch (e) { thrown = e; } finally { console.error = origErr; }
-    if (thrown && thrown.status === 503 && calls > 2 && errs.length === 0) pass('a 5xx on page 2 that retry cannot clear fails loud, and no partial-read warning fires');
-    else fail(`page-2 5xx: thrown=${thrown && thrown.message} calls=${calls} warnings=${JSON.stringify(errs)}`);
+    if (!thrown && got?.length === 2 && got.truncated?.reason === 'fetch-error' && calls > 2 && /partly read \(fetch-error/.test(errs.join('\n'))) pass('a 5xx on page 2 that retry cannot clear keeps page 1 and is reported partly read (fetch-error)');
+    else fail(`page-2 5xx: thrown=${thrown && thrown.message} calls=${calls} got=${got?.length} truncated=${JSON.stringify(got?.truncated)}`);
+  }
+
+  // A media-only page in the middle of the channel moves the cursor back; it is
+  // not the channel's first post, so the text posts behind it are still read.
+  {
+    const seenUrls = [];
+    const got = await tg.fetch({ name: 'TG', channel: 'devjobs', since_days: 36500 }, { ...quiet, fetchText: async (url) => {
+      seenUrls.push(url);
+      if (!url.includes('before')) return page(P_LABEL);
+      if (url.endsWith('before=12509')) return page(MEDIA_ONLY);
+      if (url.endsWith('before=12491')) return page(P_AT.replace('12508', '12400'));
+      return page();
+    } });
+    if (got.length === 2 && seenUrls.some((u) => u.endsWith('before=12491'))) pass('a media-only page mid-channel does not end the walk; older text posts are still read');
+    else fail(`media-only mid-channel → ${got.length} jobs, urls=${JSON.stringify(seenUrls)}`);
+  }
+
+  // A later page whose message wrappers carry no readable id is a failed page
+  // (markup drift), reported partial, never the channel's start read as whole.
+  {
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    let got = null;
+    try {
+      got = await tg.fetch({ name: 'TG', channel: 'devjobs', since_days: 36500 }, { ...quiet, fetchText: async (url) => (url.includes('before')
+        ? page('<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message" data-renamed="devjobs/1"></div></div>')
+        : page(P_LABEL, P_AT)) });
+    } finally { console.error = origErr; }
+    if (got?.length === 2 && got.truncated?.reason === 'malformed-page') pass('an unreadable later page is a reported partial read (malformed-page), not the end');
+    else fail(`unreadable later page → ${got?.length} jobs, truncated=${JSON.stringify(got?.truncated)}`);
   }
 
   // Probe cooperation: a ctx.fetchText rejection while ctx.maxPages is set

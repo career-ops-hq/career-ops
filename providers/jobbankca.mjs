@@ -231,26 +231,35 @@ export default {
     const walks = [];
     let succeeded = 0;
 
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     for (const keyword of keywords) {
+      // robots.txt Crawl-delay holds before every request: the walk paces the
+      // pages after the first (delayMs); this paces each keyword's first page,
+      // since an earlier keyword or entry may have just asked the same host.
+      await sleep(INTER_REQUEST_DELAY_MS, ctx);
       /** @param {number} page */
       const fetchPage = async (page) => {
-        await sleep(INTER_REQUEST_DELAY_MS, ctx);
         const url = assertJobBankUrl(buildFeedUrl(keyword, page));
         const xml = await fetchTextWithRetry(ctx, url, {
           headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
           redirect: 'error',
         });
         const blocks = String(xml ?? '').match(/<entry\b[^>]*>[\s\S]*?<\/entry>/gi) || [];
-        // Progress counts every feed entry, parsed or not: an entry's <id>, or
-        // the entry itself when it has none.
-        const ids = blocks.map((b) => (b.match(/<id\b[^>]*>([\s\S]*?)<\/id>/i)?.[1] ?? b).trim());
-        // A short feed page is the end of this keyword's results.
-        return { items: parseJobBankFeed(xml), ids, next: blocks.length < PAGE_SIZE ? null : page + 1 };
+        // Progress counts every feed entry, parsed or not. A short feed page
+        // is the end of this keyword's results.
+        return { rows: blocks, items: parseJobBankFeed(xml), next: blocks.length < PAGE_SIZE ? null : page + 1 };
       };
       let walk;
       try {
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
+        walk = await paginate(ctx, entry, {
+          start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_REQUEST_DELAY_MS,
+          // An entry's <id>, trimmed; a blank or absent one is no id, and the
+          // walk keys that entry by its stable fingerprint instead.
+          rowId: (/** @type {string} */ b) => b.match(/<id\b[^>]*>([\s\S]*?)<\/id>/i)?.[1]?.trim() || null,
+        });
       } catch (err) {
+        // A health probe's rejection (its request budget) is the probe's answer.
+        if (probing) throw err;
         // The keyword's first page failed: recall-first, keep going.
         errors.push(`"${keyword}": ${(err && err.message) || err}`);
         walks.push({ reason: 'fetch-error', fetched: 0 });

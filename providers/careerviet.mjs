@@ -44,7 +44,7 @@ import { citySlug } from './_city-slug.mjs';
 // exactly like itviec.mjs — a broken parser must look like a broken board,
 // never a market with no jobs.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
@@ -259,6 +259,16 @@ export function assertParsedSomething(html, url) {
   );
 }
 
+/**
+ * Every job-item card id on a listing page, parsed or not: the walk's
+ * progress rows (providers/_paginate.mjs).
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function listingCardIds(html) {
+  return [...String(html ?? '').matchAll(new RegExp(CARD_SPLIT_RE.source, 'g'))].map((m) => m[1]);
+}
+
 /** @type {Provider} */
 export default {
   id: 'careerviet',
@@ -270,10 +280,8 @@ export default {
   async fetch(entry, ctx) {
     // `ctx.maxPages` is verify-portals' health probe (it passes 1): paginate()
     // bounds it silently. `max_pages` on the entry is a reported sample.
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = assertCareerVietUrl(buildListUrl(entry, page));
       const html = await fetchTextWithRetry(ctx, url, {
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
@@ -281,12 +289,19 @@ export default {
       });
 
       const parsed = parseListingPage(html);
-      // Page 1 parsing to nothing is a hard failure; a later page running dry
-      // is the end of the board.
-      if (parsed.length === 0 && page === 1) assertParsedSomething(html, url);
-      return { items: parsed, next: page + 1 };
+      // Any page that parses to nothing while it still carries job cards is a
+      // markup change: page 1 fails the board, a later page is a reported
+      // 'malformed-page' partial read. A page with no card at all is the end.
+      if (parsed.length === 0) {
+        try {
+          assertParsedSomething(html, url);
+        } catch (err) {
+          throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
+        }
+      }
+      return { rows: listingCardIds(html), items: parsed, next: page + 1 };
     };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'careerviet', entry?.name, [walk.truncated]);
   },
 };

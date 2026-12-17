@@ -84,7 +84,7 @@ try {
   // A server ignoring FirstItem ends on the repeated page.
   bigCalls = 0;
   const loop = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, { sleep: async () => {}, fetchJson: async () => { bigCalls++; return bigPage(1); } });
-  if (loop.length === 100 && bigCalls === 2 && !boardTruncation(loop)) pass('beesite.fetch() ends on a page of ids already seen');
+  if (loop.length === 100 && bigCalls === 2 && boardTruncation(loop)?.reason === 'repeated-page') pass('beesite.fetch() ends on a page of ids already seen, reported partial while the count says more remain');
   else fail(`beesite loop: ${loop.length} jobs, ${bigCalls} calls`);
 
   // Probe: one page, silent.
@@ -101,6 +101,27 @@ try {
   const { result: lj } = await captureConsoleErrors(() => beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de', max_jobs: 250 }, bigCtx()));
   if (lj.length === 250 && boardTruncation(lj)?.reason === 'entry-limit') pass('beesite.fetch() honours entry max_jobs (newest first), reported entry-limit');
   else fail(`beesite max_jobs: ${lj.length}, t=${JSON.stringify(boardTruncation(lj))}`);
+  // A malformed MatchedObjectId drops that item only; the page's valid items
+  // are kept (PRRT_kwDOR50T8s7FbQDH). A transient later-page 503 is retried by
+  // the shared walk (PRRT_kwDOR50T8s7FbQDK); a page with no SearchResultItems
+  // list is a failed page, not the end.
+  {
+    const bad = { MatchedObjectId: { toString: null } };
+    const one = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, { sleep: async () => {}, fetchJson: async () => ({ SearchResult: { SearchResultCountAll: 2, SearchResultItems: [bad, mkItem(1, 'Job 1', 'https://jobs.example.com/j-1')] } }) });
+    if (one.length === 1 && !boardTruncation(one)) pass('beesite.fetch() skips an item with a malformed MatchedObjectId instead of throwing');
+    else fail(`beesite malformed id: ${one.length}`);
+    let n = 0;
+    const retried = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, { sleep: async () => {}, fetchJson: async (url) => {
+      const f = firstOf(url);
+      if (f > 1 && n++ === 0) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      return f === 1 ? bigPage(1) : { SearchResult: { SearchResultCountAll: 100, SearchResultItems: [] } };
+    } });
+    if (retried.length === 100 && !boardTruncation(retried) && n === 2) pass('beesite.fetch() retries a transient later-page 503');
+    else fail(`beesite retry: ${retried.length} n=${n} ${JSON.stringify(boardTruncation(retried))}`);
+    const { result: bent } = await captureConsoleErrors(() => beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, { sleep: async () => {}, fetchJson: async (url) => (firstOf(url) === 1 ? bigPage(1) : { SearchResult: { error: 'x' } }) }));
+    if (bent.length === 100 && boardTruncation(bent)?.reason === 'malformed-page') pass('beesite.fetch() reports a later page without SearchResultItems as malformed-page, not the end');
+    else fail(`beesite malformed page: ${bent.length} ${JSON.stringify(boardTruncation(bent))}`);
+  }
 } catch (e) {
   fail(`beesite provider tests crashed: ${e.message}`);
 }

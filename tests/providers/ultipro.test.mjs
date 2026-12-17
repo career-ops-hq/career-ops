@@ -339,6 +339,24 @@ try {
     else fail(`ultipro.fetch() dedup failed: got ${jobs.length} jobs, expected 54`);
   }
 
+  // Two id-less rows that share a long common prefix are still different
+  // rows: the second full page, otherwise a repeat, is progress, and the walk
+  // reads on (PRRT_kwDOR50T8s7FbWJO; the old key kept only 200 characters).
+  {
+    const pad = 'x'.repeat(300);
+    const idless = (tail) => ({ ...mkOpp('ignored', 'No id'), Id: undefined, Description: `${pad}${tail}` });
+    const pages = [
+      { opportunities: [idless('a'), ...mkPageOpps(1, 49)], totalCount: 120 },
+      { opportunities: [idless('b'), ...mkPageOpps(1, 49)], totalCount: 120 },
+      { opportunities: mkPageOpps(200, 3), totalCount: 120 },
+    ];
+    let call = 0;
+    const mockCtx = { sleep: async () => {}, fetchJson: async () => pages[call++] ?? { opportunities: [], totalCount: 120 } };
+    const jobs = await ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/` }, mockCtx);
+    if (call === 3 && jobs.length === 52) pass('ultipro.fetch() tells id-less rows apart by the whole row, not a 200-char prefix');
+    else fail(`ultipro.fetch() id-less prefix: ${call} calls, ${jobs.length} jobs`);
+  }
+
   // No page cap (old: 100 pages default, 1,500 max): a board of 15,010
   // postings (301 pages, 3x the old default) whose totalCount understates is
   // read whole, ending on its short last page.
@@ -390,7 +408,7 @@ try {
     let calls = 0;
     const mockCtx = { sleep: async () => {}, fetchJson: async () => { calls++; return { opportunities: mkPageOpps(1, 50), totalCount: 999 }; } };
     const jobs = await ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/` }, mockCtx);
-    if (jobs.length === 50 && calls === 2 && !boardTruncation(jobs)) pass('ultipro.fetch() ends on a full page of ids already seen');
+    if (jobs.length === 50 && calls === 2 && boardTruncation(jobs)?.reason === 'repeated-page') pass('ultipro.fetch() ends on a full page of ids already seen, reported partial while totalCount says more remain');
     else fail(`ultipro.fetch() no-progress page: ${jobs.length} jobs, ${calls} calls`);
   }
 

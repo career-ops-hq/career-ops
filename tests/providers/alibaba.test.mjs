@@ -361,6 +361,22 @@ try {
   } else {
     fail('alibaba.fetch() swallowed a first-request failure');
   }
+  // A malformed id on a skipped row is a progress key, not a crash: the page's
+  // valid listings are kept (PRRT_kwDOR50T8s7FbOu0).
+  {
+    const bad = mkCtx(() => ({ success: true, content: { totalCount: 2, datas: [mkJob(1, '岗位'), { id: { toString: 0 } }] } }));
+    const got = await alibaba.fetch({ name: '阿里巴巴', careers_url: ALI_URL, keywords: ['AI'] }, bad.ctx);
+    if (got.length === 1 && !boardTruncation(got)) pass('alibaba.fetch() keeps a page whose skipped row has a malformed id');
+    else fail(`alibaba malformed id: ${got.length} ${JSON.stringify(boardTruncation(got))}`);
+  }
+  // A max_pages written as a non-integer number ("1e2") still limits the walk
+  // (PRRT_kwDOR50T8s7FbOuv): it was always read as Number(max_pages).
+  {
+    const big = mkCtx(({ pageIndex }) => ({ success: true, content: { totalCount: 100000, datas: Array.from({ length: 100 }, (_, i) => mkJob(pageIndex * 1000 + i, `岗位${i}`)) } }));
+    const { result: got } = await captureConsoleErrors(() => alibaba.fetch({ name: '阿里巴巴', careers_url: ALI_URL, keywords: ['AI'], max_pages: '2e0' }, big.ctx));
+    if (big.calls.length === 2 && boardTruncation(got)?.reason === 'entry-limit') pass('alibaba.fetch() honours a max_pages written as "2e0" (reported entry-limit)');
+    else fail(`alibaba "2e0" max_pages: ${big.calls.length} calls, ${JSON.stringify(boardTruncation(got))}`);
+  }
 } catch (e) {
   fail(`alibaba provider tests crashed: ${e.message}`);
 }

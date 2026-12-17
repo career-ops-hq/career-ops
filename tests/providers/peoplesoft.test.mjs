@@ -607,6 +607,30 @@ try {
     }
   }
 
+  {
+    // The initial grid's only row has a job id but no title: the parser drops
+    // it, but the page is not empty, so the load-more form is still submitted
+    // and the next page's posting is read (PRRT_kwDOR50T8s7FbTEN).
+    const titleless = `<form name="win0" action="/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL">
+      <input type="hidden" name="ICStateNum" value="1">
+      <li id="HRS_AGNT_RSLT_I$0_row_0"><a id="SCH_JOB_TITLE$0"></a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$0">NOTITLE</span></li>
+      </form>`;
+    const more = `<form name="win0" action="/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL">
+      <input type="hidden" name="ICStateNum" value="2">
+      <li id="HRS_AGNT_RSLT_I$0_row_0"><a id="SCH_JOB_TITLE$0"></a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$0">NOTITLE</span></li>
+      <li id="HRS_AGNT_RSLT_I$0_row_1"><a id="SCH_JOB_TITLE$1">Late Role</a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$1">LATE</span><span id="LOCATION$1">Remote</span></li>
+      </form>`;
+    let calls = 0;
+    const pages = [titleless, more, more.replace('value="2"', 'value="3"')];
+    const ctx = { sleep: async () => {}, fetchResponse: async () => new Response(pages[Math.min(calls++, 2)], { status: 200 }) };
+    const jobs = await peoplesoft.fetch({ name: 'ExampleU', careers_url: SEARCH_URL }, ctx);
+    if (calls >= 2 && jobs.length === 1 && jobs[0].title === 'Late Role') {
+      pass('fetch() submits load-more after a page whose only grid row was dropped (progress is the raw grid rows)');
+    } else {
+      fail(`fetch() stopped on a dropped-row page: calls=${calls} jobs=${JSON.stringify(jobs.map((j) => j.title))}`);
+    }
+  }
+
   // ── fetch() — load-more failure reasons are exposed to callers ─────────
 
   {

@@ -176,8 +176,11 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      fetchPage: async (offset, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // Every raw row counts as progress (a dropped row is not "nothing new"):
+      // by its id, else (in the helper) by its content.
+      rowId: (r) => r?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
         const query = `job_listings?select=${COLUMNS}&company_id=eq.${company.id}&is_active=eq.true&status=eq.active&is_unlisted=eq.false`
           + `&order=created_at.desc&limit=${PAGE_SIZE}&offset=${offset}`;
         const rows = await fetchJsonWithRetry(ctx, rest(query), { redirect: 'error', headers });
@@ -188,10 +191,8 @@ export default {
           const job = parseListing(row, slug, name);
           if (job) items.push(job);
         }
-        // Every raw row counts as progress (a dropped row is not "nothing new"): by its id, else its content.
-        const ids = rows.map((r) => (r && typeof r === 'object' && typeof r.id === 'string' ? `id:${r.id}` : `#${JSON.stringify(r)}`));
         // A short page is the last one.
-        return { items, ids, next: rows.length < PAGE_SIZE ? null : offset + PAGE_SIZE };
+        return { rows, items, next: rows.length < PAGE_SIZE ? null : offset + PAGE_SIZE };
       },
     });
     return reportWalks(walk.items, 'yobber', entry.name, [walk.truncated]);

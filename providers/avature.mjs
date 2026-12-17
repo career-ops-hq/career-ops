@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
 import { replaceScriptStyleBlocks, stripHtmlComments } from './_html-to-text.mjs';
-import { fetchTextWithRetry, isRetryableError, sleep } from './_http.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // Avature provider — parses the public Avature career-site job list.
@@ -333,18 +333,12 @@ export default {
     let offsetParam = pinned ? entry.offset_param.trim() : PRIMARY_OFFSET_PARAM;
     let canHeal = !pinned; // once the key is pinned, never auto-switch
 
-    const seen = new Set();
-
-    // Exhaustion policy: a request that still fails transiently after
-    // fetchTextWithRetry (429, 5xx, transport) on a page past the first keeps the
-    // pages already collected, warns and tags the board partial, so one flaky
-    // response does not drop the whole listing. Page 0 (nothing collected), a
-    // non-transient failure (403, a challenge, a refused redirect, a 200 page
-    // that is not an Avature listing page) and a verify-portals probe
-    // (`ctx.maxPages`, whose request-budget error must stay unwrapped) all throw.
-    const probing = Number(ctx.maxPages) > 0;
-    const tolerates = (err) => !probing && !err?.notListingPage && isRetryableError(err);
-
+    // Exhaustion policy (providers/_paginate.mjs): a request that still fails
+    // after fetchTextWithRetry on a page past the first keeps the pages already
+    // collected and tags the board partial (fetch-error; a page that is not an
+    // Avature listing page is 'malformed-page'), so one bad response does not
+    // drop the whole listing. Page 0 and a verify-portals probe (ctx.maxPages,
+    // whose request-budget error must stay unwrapped) throw unchanged.
     const getPage = async (param, page) => {
       const usp = new URLSearchParams(cfg.extraParams);
       usp.set(param, String(page * PAGE_SIZE));
@@ -353,71 +347,60 @@ export default {
         redirect: 'error',
         headers: { accept: 'text/html' },
       });
-      const { articles, rejected, rejectedKeys } = parseArticlesDetailed(htmlText, cfg.origin);
+      const cards = splitCards(htmlText);
+      const { articles, rejected } = parseArticlesDetailed(htmlText, cfg.origin);
       // Rows (even rejected ones) prove a listing page; without any, the page must still be one.
       if (articles.length === 0 && rejected === 0 && !isListingPage(htmlText)) {
         throw Object.assign(
           new Error(`avature: ${url} does not look like an Avature listing page (a challenge, login or error page?)`),
-          { notListingPage: true },
+          { notListingPage: true, walkReason: 'malformed-page' },
         );
       }
-      return { url, html: htmlText, articles, rejected, rejectedKeys, cards: countArticles(htmlText) };
+      return { url, html: htmlText, articles, rejected, cards };
     };
-    // Count a page's articles not already seen (the self-heal's progress test).
-    const absorb = (articles) => {
+
+    /**
+     * One progress key per raw card, used by BOTH the self-heal's stall test and
+     * the walk: an accepted card by its posting id (the same posting can come
+     * back as a relative and then an absolute href), a rejected card by its raw
+     * link, a card with no posting link or title by its own markup.
+     * @param {string} block
+     */
+    const cardKey = (block) => {
+      const { articles, rejectedKeys } = parseArticlesDetailed(block, cfg.origin);
+      if (articles[0]) return `a:${articles[0].id}`;
+      if (rejectedKeys[0] !== undefined) return `r:${rejectedKeys[0]}`;
+      return `c:${block}`;
+    };
+    const seenCards = new Set();
+    // Count a page's cards not already seen (the self-heal's progress test).
+    const absorb = (cards) => {
       let fresh = 0;
-      for (const art of articles) {
-        if (seen.has(art.id)) continue;
-        seen.add(art.id);
+      for (const block of cards) {
+        const key = cardKey(block);
+        if (seenCards.has(key)) continue;
+        seenCards.add(key);
         fresh++;
       }
       return fresh;
     };
 
-    // Rejected cards seen so far by their raw link, so a page of rejected cards
-    // that the offset repeats is still seen as a repeat. Accepted cards are not
-    // keyed by raw link: the same posting can come back as a relative and then an
-    // absolute href, so only the posting id (via absorb) can tell it is a repeat.
-    const seenRejected = new Set();
-    const absorbRejected = (result) => {
-      let freshRejected = 0;
-      for (const key of result.rejectedKeys) {
-        if (seenRejected.has(key)) continue;
-        seenRejected.add(key);
-        freshRejected++;
-      }
-      result.freshRejected = freshRejected;
-      return freshRejected;
-    };
-
-    // A page is stalled when it has no cards (empty) or nothing on it is new:
-    // every parsed article was already seen and every rejected card link was
-    // already seen on an earlier page (the offset repeated a page). A page with a
-    // fresh rejected card is still progress, even when its only accepted article
-    // is a repeat.
-    const stalled = (result, fresh) => result.cards === 0
-      || (fresh === 0 && result.freshRejected === 0 && (result.articles.length > 0 || result.rejected > 0));
-
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       let result = await getPage(offsetParam, page);
-      const fresh = absorb(result.articles);
-      absorbRejected(result);
+      const fresh = absorb(result.cards);
 
       // Self-heal: the first paginated page didn't advance — either it repeated
-      // page 0 (all-dup) or came back empty because the primary key is inert
+      // page 0 (no new card) or came back empty because the primary key is inert
       // (some tenants echo page 0 for an unknown param, others return nothing).
       // Retry this page once with the fallback key; if it advances, adopt it for
       // the remainder. Only on page 1 — inert pagination manifests immediately,
       // so a later non-advancing page is a genuine end-of-board, not a mismatch.
-      if (stalled(result, fresh) && canHeal && page === 1) {
+      if ((result.cards.length === 0 || fresh === 0) && canHeal && page === 1) {
         canHeal = false;
         await sleep(INTER_PAGE_DELAY_MS, ctx);
         const altResult = await getPage(FALLBACK_OFFSET_PARAM, page);
-        const altFresh = absorb(altResult.articles);
-        absorbRejected(altResult);
-        if (altFresh > 0 || altResult.freshRejected > 0) {
+        if (absorb(altResult.cards) > 0) {
           offsetParam = FALLBACK_OFFSET_PARAM;
           result = altResult;
         }
@@ -428,25 +411,15 @@ export default {
       // Cards whose link was rejected are bad rows, not a broken selector.
       if (page === 0 && result.articles.length === 0 && result.rejected === 0) assertParsedSomething(result.html, result.url);
 
-      // Progress is read from every card on the page, not only the accepted
-      // ones: a full page whose links were all dropped still advanced, and a
-      // repeated page of rejected cards is still a repeat. A card with no
-      // posting link or title at all is identified by its own markup.
-      const ids = [
-        ...result.articles.map((a) => `a:${a.id}`),
-        ...result.rejectedKeys.map((k) => `r:${k}`),
-        ...(result.cards > result.articles.length + result.rejected ? splitCards(result.html).map((b) => `c:${b}`) : []),
-      ];
-      // A short page (raw card count, not the parsed one) is the last one.
-      return { items: result.articles, ids, next: result.cards < PAGE_SIZE ? null : page + 1 };
+      // Progress is read from every raw card on the page (cardKey), not only the
+      // accepted ones. A short page (raw card count) is the last one.
+      return { rows: result.cards, items: result.articles, next: result.cards.length < PAGE_SIZE ? null : page + 1 };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (art) => `a:${art.id}`, onError: 'partial' });
-    // Only a transient failure past the first page is kept as a partial read;
-    // anything else (a non-listing page, a non-retryable status, a probe's
-    // budget error) throws as it did before.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (art) => `a:${art.id}`, rowId: cardKey, delayMs: INTER_PAGE_DELAY_MS,
+    });
     if (walk.error !== undefined) {
-      if (!tolerates(walk.error)) throw walk.error;
       console.error(`⚠️  avature: ${entry.name} stopped after a fetch error (${/** @type {any} */ (walk.error)?.message}); kept ${walk.items.length} postings`);
     }
     const jobs = walk.items.map((art) => ({

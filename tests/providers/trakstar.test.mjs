@@ -90,6 +90,21 @@ const [j1, j2, j4, j5] = parsed.jobs;
 if (parsed.rawCount === 7 && parsed.total === 7 && parsed.jobs.length === 4) {
   pass('parseTrakstarPage() keeps the raw count and drops rows without a title');
 } else fail(`parseTrakstarPage() counts wrong: ${JSON.stringify({ raw: parsed.rawCount, total: parsed.total, n: parsed.jobs.length })}`);
+
+// A malformed object id costs only what it must: a row with a valid
+// hosted_url is kept, and no row's id is String()-ed (PRRT_kwDOR50T8s7FbWJE).
+{
+  let threw = null;
+  let got = null;
+  try {
+    got = parseTrakstarPage({ objects: [
+      { id: { toString: null }, title: 'Hosted', hosted_url: 'https://acme.hire.trakstar.com/jobs/x1/' },
+      { id: { toString: null }, title: 'No URL' },
+    ], meta: {} }, 'Acme', 'acme');
+  } catch (e) { threw = e; }
+  if (!threw && got.jobs.length === 1 && got.jobs[0].title === 'Hosted' && got.rows.length === 2) pass('parseTrakstarPage() keeps a hosted row with an object id and never throws on it');
+  else fail(`parseTrakstarPage() object id: threw=${threw && threw.message} got=${JSON.stringify(got?.jobs)}`);
+}
 if (
   j1?.title === 'Backend Engineer aaa' &&
   j1.url === `https://${CLIENT}.hire.trakstar.com/jobs/aaa/` &&
@@ -201,9 +216,9 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
     return page(many(1, 100), 9000);
   })));
   if (
-    jobs.length === 100 && calls === 2 && !boardTruncation(jobs) && errors.length === 0
+    jobs.length === 100 && calls === 2 && boardTruncation(jobs)?.reason === 'repeated-page' && errors.length === 1 && /repeated-page, 100 of 9000/.test(errors[0])
   ) {
-    pass('trakstar.fetch() ends on a full page of openings already seen (the API ignored the offset)');
+    pass('trakstar.fetch() ends on a full page of openings already seen (the API ignored the offset), reported partial while meta.total says more');
   } else fail(`trakstar.fetch() repeated page: ${jobs.length} jobs, ${calls} calls, truncated=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(errors)}`);
 }
 

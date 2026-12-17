@@ -203,6 +203,25 @@ try {
   if (badThrew) pass('arbeitnow.fetch() throws on unexpected API response shape');
   else fail('arbeitnow.fetch() should throw when the data array is absent');
 
+  // A transient 503 on a later page is retried once by the shared walk, paced by
+  // ctx.pageDelayMs, and the board is read whole (PRRT_kwDOR50T8s7FbQC7).
+  {
+    const mod = await import(pathToFileURL(join(ROOT, 'providers/arbeitnow.mjs')).href);
+    const full = Array.from({ length: 100 }, (_, i) => ({ slug: `s-${i}`, title: `T${i}`, company_name: 'C', url: `https://www.arbeitnow.com/jobs/companies/c/s-${i}` }));
+    let p2 = 0;
+    const sleeps = [];
+    const got = await mod.default.fetch({ name: 'A' }, {
+      pageDelayMs: 7,
+      sleep: async (ms) => { sleeps.push(ms); },
+      fetchJson: async (url) => {
+        if (url.endsWith('page=1')) return { data: full };
+        if (p2++ === 0) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return { data: [] };
+      },
+    });
+    if (got.length === 100 && !got.truncated && p2 === 2 && sleeps.includes(7)) pass('arbeitnow: a transient later-page 503 is retried and pages are paced (ctx.pageDelayMs)');
+    else fail(`arbeitnow retry/pace: ${got.length} p2=${p2} sleeps=${JSON.stringify(sleeps)} ${JSON.stringify(got.truncated)}`);
+  }
 } catch (e) {
   fail(`arbeitnow provider tests crashed: ${e.message}`);
 }

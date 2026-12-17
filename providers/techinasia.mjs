@@ -61,9 +61,9 @@
 // so the posting day does not shift with the scanning machine's timezone.
 
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { aliasLimits, paginate, reportWalks } from './_paginate.mjs';
 
 const SITE_ORIGIN = 'https://www.techinasia.com';
 const SEARCH_PAGE_URL = `${SITE_ORIGIN}/jobs/search`;
@@ -333,8 +333,8 @@ export default {
     }
     const endpoint = algoliaEndpoint(appId, apiKey);
 
-    // ctx.maxPages (verify-portals' health probe) and an entry max_pages are read by paginate().
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    // ctx.maxPages (verify-portals' health probe) and an entry max_pages are read
+    // by paginate(); the legacy entry key maxPages stays an alias of max_pages.
     const fallbackCompany = typeof entry?.name === 'string' ? entry.name : '';
 
     const out = [];
@@ -342,19 +342,13 @@ export default {
     // Every hit is collected before any is normalized: deciding whether a link
     // belongs to one posting or to a batch of them needs the whole board in hand.
     let read = 0;
-    const walk = await paginate(ctx, entry, {
+    const hitId = (/** @type {any} */ hit) => (typeof hit?.id === 'string' && hit.id ? `id:${hit.id}` : typeof hit?.objectID === 'string' && hit.objectID ? `id:${hit.objectID}` : null);
+    const walk = await paginate(ctx, aliasLimits(entry, { pages: entry?.maxPages }), {
       start: 0,
-      idOf: (/** @type {any} */ hit) => {
-        const id = typeof hit?.id === 'string' ? hit.id : typeof hit?.objectID === 'string' ? hit.objectID : '';
-        return id ? `id:${id}` : `#${JSON.stringify(hit)}`;
-      },
-      // A probe must see a ctx.fetch* rejection unwrapped, or verify-portals
-      // reads its own request-budget cut-off as a broken board. In a real scan
-      // the recall-first call is to keep the pages already collected (a
-      // first-page failure still throws: the board is unreachable or changed).
-      onError: probing ? 'throw' : 'partial',
+      idOf: (/** @type {any} */ hit) => hitId(hit) ?? `#${JSON.stringify(hit)}`,
+      rowId: hitId,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
 
         const body = JSON.stringify({
           requests: [{ indexName: INDEX, params: `query=&hitsPerPage=${HITS_PER_PAGE}&page=${page}` }],
@@ -376,14 +370,14 @@ export default {
 
         // The guide's empty-body branch: a contentless answer is an empty board,
         // while an envelope carrying unexpected keys is a shape change.
-        if (json == null || Object.keys(json).length === 0) return { items: [], next: null };
+        if (json == null || Object.keys(json).length === 0) return { items: [], rows: [], next: null };
         if (!Object.hasOwn(json, 'results')) {
           throw new Error(
             `techinasia: unexpected Algolia response on page ${page} — got keys: [${Object.keys(json).join(', ')}]`,
           );
         }
         const result = Array.isArray(json.results) ? json.results[0] : null;
-        if (!result) return { items: [], next: null }; // `results: []` means the index answered with nothing
+        if (!result) return { items: [], rows: [], next: null }; // `results: []` means the index answered with nothing
         if (!Array.isArray(result.hits)) {
           throw new Error(
             `techinasia: unexpected Algolia response on page ${page} — expected results[0].hits, got keys: [${Object.keys(result).join(', ')}]`,
@@ -400,7 +394,7 @@ export default {
         const perPage = Number.isInteger(result.hitsPerPage) && result.hitsPerPage > 0 ? result.hitsPerPage : HITS_PER_PAGE;
         const nbPages = Number.isFinite(result.nbPages) ? result.nbPages : 0;
         const last = result.hits.length < perPage && page + 1 >= nbPages;
-        return { items: result.hits, total: nbHits, next: last ? null : page + 1 };
+        return { items: result.hits, rows: result.hits, total: nbHits, next: last ? null : page + 1 };
       },
     });
     if (walk.error && !(/** @type {any} */ (walk.error)?.walkReason)) {

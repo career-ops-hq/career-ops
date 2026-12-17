@@ -28,7 +28,7 @@
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const GATEWAY = 'https://gateway.harri.com/core/api/v1';
@@ -86,12 +86,8 @@ export function parseHarriPage(json, slug, company) {
     throw new Error(`harri: unexpected response for ${company} — expected { data: { results: [] } }, got: [${got}]`);
   }
   const jobs = [];
-  // Every row the source returned, kept or not, so a dropped row still counts
-  // as progress for the walk's "page of only seen ids" rule.
-  const rawIds = [];
   const baseSlug = encodeURIComponent(slug);
-  for (const [n, row] of data.results.entries()) {
-    rawIds.push(`row:${coerceId(row?.id) ?? `#${n}:${JSON.stringify(row)?.slice(0, 200)}`}`);
+  for (const row of data.results) {
     const id = coerceId(row?.id);
     const seg = id ? safeEncodeURIComponent(id) : null;
     const title = clean(row?.aliasPosition) || clean(row?.position?.name);
@@ -111,7 +107,9 @@ export function parseHarriPage(json, slug, company) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
   }
-  return { jobs, rawIds, rawCount: data.results.length, hits: Number(data.hits) };
+  // `rows`: every row the source returned, kept or not, so a dropped row still
+  // counts as progress for the walk's "page of only seen ids" rule.
+  return { jobs, rows: data.results, rawCount: data.results.length, hits: Number(data.hits) };
 }
 
 /** @type {Provider} */
@@ -141,9 +139,11 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      onError: Number.isInteger(ctx?.maxPages) ? 'throw' : 'partial',
-      fetchPage: async (start, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // A row with no usable id is keyed by the walker's full-row fingerprint,
+      // never a truncated prefix: two rows that differ anywhere are distinct.
+      rowId: (/** @type {any} */ row) => coerceId(row?.id),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (start) => {
         const json = await fetchJsonWithRetry(ctx, `${GATEWAY}/harri_search/search_jobs`, {
           redirect: 'error',
           method: 'POST',
@@ -152,16 +152,16 @@ export default {
         });
         const parsed = parseHarriPage(json, slug, company);
         // A short page ends the walk, counted on rows the source returned (a
-        // malformed row it returned still counts as progress via `ids`).
+        // malformed row it returned still counts as progress via `rows`).
         return {
+          rows: parsed.rows,
           items: parsed.jobs,
-          ids: parsed.rawIds,
           next: parsed.rawCount < PAGE_SIZE ? null : start + parsed.rawCount,
           ...(Number.isFinite(parsed.hits) ? { total: parsed.hits } : {}),
         };
       },
     });
-    if (walk.error) console.warn(`harri: ${company}: a page failed (${/** @type {any} */ (walk.error)?.message}); keeping ${walk.items.length} postings`);
+    if (walk.error && walk.truncated?.reason === 'fetch-error') console.warn(`harri: ${company}: a page failed (${/** @type {any} */ (walk.error)?.message}); keeping ${walk.items.length} postings`);
     return reportWalks(walk.items, 'harri', entry.name, [walk.truncated]);
   },
 };

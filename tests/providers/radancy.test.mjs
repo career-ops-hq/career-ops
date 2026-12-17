@@ -173,6 +173,59 @@ try {
   } else {
     fail(`radancy.fetch() full page with a malformed card: ${malformed.length} jobs, ${malformedCalls.length} pages, truncated = ${JSON.stringify(malformed.truncated)}`);
   }
+  // A later page whose cards are all present but none parse is a markup
+  // change: the walk keeps what it read, reported partial, never a clean end.
+  {
+    const lines = [];
+    const origError = console.error;
+    console.error = (m) => lines.push(String(m));
+    let drift;
+    try {
+      drift = await radancy.fetch({ name: 'HtmlWalk', api: 'https://careers.munichre.com/en/search-jobs' }, {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          const p = Number(new URL(url).searchParams.get('p'));
+          if (p === 2) return '<html>' + Array.from({ length: 15 }, (_, i) => card(String(8000 + i), '', 'Berlin, Germany')).join('') + '</html>';
+          return htmlPage(p, 15);
+        },
+      });
+    } finally { console.error = origError; }
+    if (drift.length === 15 && boardTruncation(drift)?.reason === 'fetch-error' && lines.some((l) => /partly read/.test(l))) pass('radancy.fetch() reports a later page of unparseable cards as a partial read, not an empty page');
+    else fail(`radancy.fetch() unparseable later page: ${drift.length} jobs, truncated = ${JSON.stringify(boardTruncation(drift))}`);
+  }
+  // The documented result window: an empty fragment page exactly at offset
+  // 10,000, on a board claiming more, is reported 'source-window'; an empty
+  // page anywhere else (or on a board claiming no more) is a natural end.
+  {
+    const fragCard = (n) => card(String(900000 + n), `Role ${n}`, 'Berlin, Germany');
+    const windowWalk = async (claimed, lastFull) => {
+      const lines = [];
+      const origError = console.error;
+      console.error = (m) => lines.push(String(m));
+      try {
+        const jobs = await radancy.fetch({ name: 'Big', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs' }, {
+          sleep: async () => {},
+          fetchText: async () => { throw new Error('the HTML transport must not be used'); },
+          fetchJson: async (url) => {
+            const p = Number(new URL(url).searchParams.get('CurrentPage'));
+            const head = `<section id="search-results" data-total-results="${claimed}" data-total-pages="${Math.ceil(claimed / 100)}"></section>`;
+            if (p > lastFull) return { results: head, hasJobs: false };
+            return { results: head + Array.from({ length: 100 }, (_, i) => fragCard((p - 1) * 100 + i)).join(''), hasJobs: true };
+          },
+        });
+        return { jobs, lines };
+      } finally { console.error = origError; }
+    };
+    const win = await windowWalk(22_900, 100);
+    if (win.jobs.length === 10_000 && boardTruncation(win.jobs)?.reason === 'source-window' && win.lines.some((l) => /source-window/.test(l))) pass('radancy.fetch() reports the empty page at the 10,000 result window, on a board claiming more, as source-window');
+    else fail(`radancy.fetch() result window: ${win.jobs.length} jobs, truncated = ${JSON.stringify(boardTruncation(win.jobs))}`);
+    const exact = await windowWalk(10_000, 100);
+    if (exact.jobs.length === 10_000 && !boardTruncation(exact.jobs)) pass('radancy.fetch() ends a board of exactly 10,000 cleanly at the window (claims no more)');
+    else fail(`radancy.fetch() exact 10,000 board: truncated = ${JSON.stringify(boardTruncation(exact.jobs))}`);
+    const early = await windowWalk(22_900, 40);
+    if (early.jobs.length === 4_000 && !boardTruncation(early.jobs)) pass('radancy.fetch() treats an empty page away from the window as a natural end even when the total claims more');
+    else fail(`radancy.fetch() early empty page: truncated = ${JSON.stringify(boardTruncation(early.jobs))}`);
+  }
   // (b) a probe stays one page, silent.
   const probedHtml = await htmlWalk({}, { maxPages: 1 });
   if (probedHtml.calls === 1 && probedHtml.jobs.truncated === undefined && probedHtml.lines.length === 0) {

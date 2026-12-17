@@ -481,6 +481,14 @@ try {
       console.error = realErr;
     }
   }
+  // A nested limit of null never erases the flat one; a usable nested value
+  // still wins (PRRT_kwDOR50T8s7FbQDZ).
+  {
+    const keep = readConfig({ queries: ['x'], max_pages: 2, builtin: { max_pages: null } });
+    const win = readConfig({ queries: ['x'], max_pages: 2, builtin: { max_pages: 5 } });
+    if (keep.limits.max_pages === 2 && win.limits.max_pages === 5) pass('readConfig() keeps the flat max_pages when the nested one is null; a nested value wins');
+    else fail(`readConfig limits: keep=${keep.limits.max_pages} win=${win.limits.max_pages}`);
+  }
 } catch (e) {
   fail(`builtin provider tests crashed: ${e.message}`);
 }

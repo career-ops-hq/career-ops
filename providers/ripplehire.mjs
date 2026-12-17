@@ -22,7 +22,7 @@
 // description or posting date. Posting URLs are the career site's own
 // `#detail/job/<id>` route.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -105,7 +105,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const params = JSON.stringify({ page, search: '*:*', token: board.token, source: board.source, pagesize: PAGE_SIZE });
       const json = await fetchJsonWithRetry(ctx, `${board.origin}/candidate/candidatejobsearch`, {
         redirect: 'error',
@@ -126,13 +125,12 @@ export default {
         const job = parseItem(item, board, company);
         if (job) items.push(job);
       }
-      // Progress counts every row the source returned, kept or not.
-      const ids = rows.map((r, i) => (r && typeof r === 'object' && (typeof r.jobSeq === 'string' || typeof r.jobSeq === 'number') ? String(r.jobSeq) : `${page}:${i}`));
+      // Progress counts every row the source returned, kept or not (rowId below).
       const total = Number.isFinite(json.totalJobCount) ? json.totalJobCount : null;
-      return { items, ids, next: rows.length < PAGE_SIZE ? null : page + 1, total };
+      return { items, rows, next: rows.length < PAGE_SIZE ? null : page + 1, total };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (row) => row?.jobSeq, delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'ripplehire', entry?.name, [walk.truncated]);
   },
 };

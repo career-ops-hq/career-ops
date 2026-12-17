@@ -29,7 +29,7 @@
 // A page with no Umantis table marker throws; a marked page with no postings is an
 // empty board; posting links that yield no row throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -141,9 +141,8 @@ export default {
     }
     const company = String(entry?.name ?? '');
 
-    /** @param {string} query @param {number} index */
-    const fetchPage = async (query, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {string} query */
+    const fetchPage = async (query) => {
       const url = `https://${host}/Jobs/All${query}`;
       const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
       const { jobs: parsed, links, next } = parseListPage(html, host, company);
@@ -154,9 +153,12 @@ export default {
       // repeats earlier vacancies may still link onward, so progress is the
       // pager position (this page's query) as well as the rows: only a pager
       // that links back to a page already read ends the walk as a loop.
-      return { items: parsed, ids: [`page:${query}`, ...parsed.map((j) => j.url)], next };
+      // The page's rows are its pager position and its vacancy URLs.
+      return { rows: [`page:${query}`, ...parsed.map((j) => j.url)], items: parsed, next };
     };
-    const walk = await paginate(ctx, entry, { start: '', fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, {
+      start: '', fetchPage, idOf: (job) => job.url, rowId: (key) => key, delayMs: INTER_PAGE_DELAY_MS,
+    });
     return reportWalks(walk.items, 'umantis', entry?.name || host, [walk.truncated]);
   },
 };

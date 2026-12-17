@@ -41,17 +41,20 @@ const stub = (respond, extra = {}) => {
 
 const pageOf = (url) => new URL(url).searchParams.get('page') || '1';
 
-/** The refusal undici raises when redirect:'error' meets a 3xx (providers/_http.mjs). */
-const refusedRedirect = () => Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
+/** What ctx.fetch* throws under redirect:'manual' for a 3xx (providers/_http.mjs): status + Location. */
+const redirectTo = (location) => Object.assign(new Error('HTTP 302 Found'), { status: 302, location });
+
+/** The same search at another page, as prace.cz's own Location writes it. */
+const samePage = (url, n) => { const u = new URL(url); if (n > 1) u.searchParams.set('page', String(n)); else u.searchParams.delete('page'); return u.pathname + u.search; };
 
 /**
  * A search of TOTAL offers, 40 a page; like prace.cz, a page past the last
- * redirects to the last page, which redirect:'error' refuses.
+ * redirects to the last page of the same search.
  */
 const board = (TOTAL) => (url) => {
   const n = Number(pageOf(url));
   const last = Math.max(1, Math.ceil(TOTAL / 40));
-  if (n > last) throw refusedRedirect();
+  if (n > last) throw redirectTo(samePage(url, last));
   const from = (n - 1) * 40;
   return page(Array.from({ length: Math.min(40, TOTAL - from) }, (_, i) => item({ metadata: { advertId: `a-${from + i}`, publishedAt: '2026-10-20T15:36:43+02:00' } })), TOTAL);
 };
@@ -238,7 +241,8 @@ try {
     if (calls.length === 2 && calls.every((c) => new URL(c.url).searchParams.getAll('q').length === 1)) pass('pracecz.fetch() sends one request per keyword, each with one q value');
     else fail(`pracecz.fetch() requested ${JSON.stringify(calls.map((c) => c.url))}`);
 
-    if (calls.length && calls.every((c) => c.opts?.redirect === 'error')) pass('pracecz.fetch() passes redirect:"error" on every request');
+    // 'manual': a 3xx is never followed, only its Location read.
+    if (calls.length && calls.every((c) => c.opts?.redirect === 'manual')) pass('pracecz.fetch() passes redirect:"manual" (never follows) on every request');
     else fail(`pracecz.fetch() opts = ${JSON.stringify(calls.map((c) => c.opts))}`);
   }
 
@@ -280,9 +284,46 @@ try {
 
     // A page-1 redirect is not an end: it is a broken search (unknown location slug answers 404, a redirect is refused).
     let caught = null;
-    try { await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, stub(() => { throw refusedRedirect(); }).ctx); } catch (e) { caught = e; }
+    try { await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, stub(() => { throw redirectTo('/prace/?q=x'); }).ctx); } catch (e) { caught = e; }
     if (caught && /all 1 keyword request\(s\) failed/.test(caught.message)) pass('pracecz.fetch() does not read a page-1 redirect as an empty search');
     else fail(`page-1 redirect: ${caught && caught.message}`);
+
+    // A keyword whose page 1 failed outranks a later keyword's entry-limit
+    // sample: that share was never read (PRRT_kwDOR50T8s7FbTEf).
+    {
+      const mixed = stub((url) => { if (new URL(url).searchParams.get('q') === 'bad') throw new Error('network error'); return board(400)(url); });
+      let mixedJobs = [];
+      await captureStderr(async () => { mixedJobs = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['bad', 'x'] }, max_pages: 1 }, mixed.ctx); });
+      const t = boardTruncation(mixedJobs);
+      if (t?.reason === 'fetch-error') pass('pracecz.fetch(): an earlier keyword failure is reported over a later entry-limit sample');
+      else fail(`failure vs sample: ${JSON.stringify(t)}`);
+    }
+
+    // A full page whose rows carry no advertId is still a full page: the walk
+    // reads on, it does not read "no new ids" (PRRT_kwDOR50T8s7FbTEb).
+    {
+      const noIds = stub((url) => {
+        const n = pageOf(url);
+        if (n === '1') return page(Array.from({ length: 40 }, (_, i) => item({ metadata: { advertId: `p1-${i}`, publishedAt: '2026-10-20T15:36:43+02:00' } })), 81);
+        if (n === '2') return page(Array.from({ length: 40 }, (_, i) => item({ metadata: { advertId: undefined, publishedAt: '2026-10-20T15:36:43+02:00' }, title: `No id ${i}` })), 81);
+        return page([item({ metadata: { advertId: 'late', publishedAt: '2026-10-20T15:36:43+02:00' } })], 81);
+      });
+      let got = [];
+      await captureStderr(async () => { got = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, noIds.ctx); });
+      if (noIds.calls.length === 3 && got.length === 41) pass('pracecz.fetch() reads past a full page of id-less rows to the next page');
+      else fail(`id-less page: ${noIds.calls.length} requests, ${got.length} jobs`);
+    }
+
+    // A later page redirected anywhere but the same search's earlier page (a
+    // challenge, a login) is a failed page, not the end (PRRT_kwDOR50T8s7FbTEX).
+    for (const [label, loc] of [['a challenge page', 'https://www.prace.cz/challenge?return=x'], ['another host', 'https://evil.example/prace/?q=x'], ['another search', '/prace/?q=y']]) {
+      const off = stub((url) => (pageOf(url) === '1' ? board(400)(url) : (() => { throw redirectTo(loc); })()));
+      let offJobs = [];
+      await captureStderr(async () => { offJobs = await pracecz.fetch({ provider: 'pracecz', name: 'Acme', pracecz: { keywords: ['x'] } }, off.ctx); });
+      const t = boardTruncation(offJobs);
+      if (offJobs.length === 40 && t?.reason === 'fetch-error') pass(`pracecz.fetch() reads a later redirect to ${label} as a failed page (partial), not the end`);
+      else fail(`later redirect to ${label}: ${offJobs.length} jobs, t=${JSON.stringify(t)}`);
+    }
   }
 
     {

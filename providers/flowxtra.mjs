@@ -133,19 +133,21 @@ export default {
         const normalized = normalizeFlowxtraJob(j, fallbackCompany);
         if (normalized) items.push(normalized);
       }
-      // Every row the API returned counts toward progress, kept or not, so a
-      // page of dropped (title-less) rows is not mistaken for "no new ids".
-      const ids = rows.map((r) => String(r?.urlJobApplay ?? r?.has_id ?? JSON.stringify(r)));
       const total = Number(json.data.total);
       return {
+        // Every row the API returned counts toward progress, kept or not, so a
+        // page of dropped (title-less) rows is not mistaken for "no new ids".
+        rows,
         items,
-        ids,
         next: !json.data.next_page_url || rows.length < PER_PAGE ? null : page + 1,
         ...(Number.isFinite(total) && total >= 0 ? { total } : {}),
       };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url });
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (j) => j.url,
+      rowId: (/** @type {any} */ r) => (r && typeof r === 'object' ? (r.urlJobApplay ?? r.has_id) : null),
+    });
     return reportWalks(walk.items, 'flowxtra', entry?.name, [walk.truncated]);
   },
 };

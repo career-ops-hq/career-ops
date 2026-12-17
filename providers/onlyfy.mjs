@@ -30,10 +30,10 @@
 // `totalItems` are not an end (a reported total can be clamped or stale). An entry
 // `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.onlyfy\.jobs$/;
 const INTER_PAGE_DELAY_MS = 1000; // robots.txt on the vendor hosts states Crawl-delay: 1
@@ -169,19 +169,18 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
+      // Every raw row counts as progress (a dropped row is not "nothing new"):
+      // by its id when it is a usable one, else its ad url, else its content.
+      rowId: (/** @type {any} */ r) => scalarId(r?.id) ?? r?.jobAdUrl,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const html = await fetchTextWithRetry(ctx, `https://${tenant}.onlyfy.jobs/en${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
         const { data, meta } = readJobsData(html);
         const items = parseRows(data, tenant, company);
-        // Every raw row counts as progress (a dropped row is not "nothing new"):
-        // by its id, else its ad url, else its content.
-        const ids = data.map((r) => (r && (Number.isInteger(r.id) || typeof r.id === 'string') ? `id:${r.id}`
-          : r && typeof r.jobAdUrl === 'string' ? `url:${r.jobAdUrl}` : `#${JSON.stringify(r)}`));
         const perPage = Number.isInteger(meta.itemsPerPage) && meta.itemsPerPage > 0 ? meta.itemsPerPage : 0;
         const total = Number.isInteger(meta.totalItems) && meta.totalItems >= 0 ? meta.totalItems : null;
         // The page's own raw row count decides: a short page is the board's end.
-        return { items, ids, total, next: perPage && data.length < perPage ? null : page + 1 };
+        return { rows: data, items, total, next: perPage && data.length < perPage ? null : page + 1 };
       },
     });
     return reportWalks(walk.items, 'onlyfy', entry?.name || tenant, [walk.truncated]);

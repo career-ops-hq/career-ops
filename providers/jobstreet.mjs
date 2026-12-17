@@ -15,7 +15,7 @@
  * @typedef {import('./_types.js').Job[] & { truncated?: { reason: string, fetched?: number, total?: number } }} JobstreetJobs
  */
 
-import { fetchJsonWithRetry, sleep } from "./_http.mjs";
+import { fetchJsonWithRetry } from "./_http.mjs";
 import { safeEncodeURIComponent } from "./_safe-url.mjs";
 import { paginate, reportWalks } from "./_paginate.mjs";
 
@@ -342,17 +342,12 @@ export default {
       DEFAULT_PAGE_SIZE,
       PAGE_SIZE_CAP,
     );
-    const probing =
-      typeof ctx.maxPages === "number" &&
-      Number.isSafeInteger(ctx.maxPages) &&
-      ctx.maxPages > 0;
     const fallbackCompany = entry.name || "";
     const appendWorkType = entry.appendWorkType === true;
     const jobOrigin = JOB_URL_ORIGIN.get(origin) || origin;
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const searchUrl = buildSearchUrl(origin, {
         siteKey,
         keywords,
@@ -373,11 +368,9 @@ export default {
         if (job) items.push(job);
       }
       return {
-        items,
         // Every raw row counts as progress, kept or not.
-        ids: data.map((/** @type {any} */ item, /** @type {number} */ i) =>
-          String(item?.id ?? `${page}:${i}`),
-        ),
+        rows: data,
+        items,
         // Use raw source rows, not successfully normalized rows. A short final
         // page is the natural end even if the server's reported total is stale.
         next: data.length < pageSize ? null : page + 1,
@@ -387,13 +380,15 @@ export default {
       };
     };
 
-    // A health probe's budget errors must propagate unchanged. In a real scan,
-    // keep earlier pages but make the partial result conspicuous.
+    // A health probe's budget errors propagate unchanged (_paginate.mjs). In a
+    // real scan, a failed later page keeps earlier pages, conspicuously partial.
     const walk = await paginate(ctx, entry, {
       start: 1,
       fetchPage,
       idOf: (job) => job.url,
-      onError: probing ? "throw" : "partial",
+      // A scalar id only: an object id is no id, and the walk fingerprints the row.
+      rowId: (/** @type {any} */ item) => item?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
     });
     /** @type {JobstreetJobs} */
     const allJobs = walk.items;

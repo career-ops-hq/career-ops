@@ -50,9 +50,9 @@
 // salary_filter. The figures stay unused until they can be annualized honestly.
 
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const DEFAULT_API = 'https://www.kalibrr.com/kjs/job_board/search';
 const SITE_ORIGIN = 'https://www.kalibrr.com';
@@ -113,7 +113,9 @@ function toEpochMs(value) {
  * @returns {string}
  */
 function buildJobUrl(job) {
-  const id = safeEncodeURIComponent(job?.id ?? '');
+  // A scalar id only: encoding an object would coerce it (and can throw).
+  const raw = scalarId(job?.id);
+  const id = raw === null ? '' : safeEncodeURIComponent(raw);
   if (!id) return '';
   const rawCode = typeof job?.company?.code === 'string' && job.company.code.trim() ? job.company.code.trim() : '-';
   const code = safeEncodeURIComponent(rawCode);
@@ -206,8 +208,6 @@ export default {
 
     /** @param {number} offset @param {number} index */
     const fetchPage = async (offset, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
       const url = new URL(api);
       url.searchParams.set('limit', String(pageSize));
       url.searchParams.set('offset', String(offset));
@@ -228,24 +228,23 @@ export default {
       // all mean "the endpoint answered, nothing matched", which is an empty
       // board rather than a broken one. Only a body carrying unexpected keys is
       // a shape change worth failing on.
-      if (json == null || Object.keys(json).length === 0) return { items: [], next: null };
+      if (json == null || Object.keys(json).length === 0) return { rows: [], items: [], next: null };
       if (!Object.hasOwn(json, 'jobs')) {
         throw new Error(
           `kalibrr: unexpected API response at offset ${offset} — expected { jobs: [...] }, got keys: [${Object.keys(json).join(', ')}]`,
         );
       }
       const rows = json.jobs;
-      if (rows == null) return { items: [], next: null };
+      if (rows == null) return { rows: [], items: [], next: null };
       if (!Array.isArray(rows)) {
         throw new Error(`kalibrr: \`jobs\` is not an array at offset ${offset}`);
       }
       const items = rows.map((row) => normalizeKalibrrJob(row, fallbackCompany)).filter(Boolean);
-      // Progress counts every row the API returned with an id, kept or not, so a
-      // page of rows the normalizer drops is not read as "no new ids".
-      const ids = rows.filter((row) => row?.id != null).map((row) => String(row.id));
       return {
+        // Progress counts every row the API returned, kept or not, so a page of
+        // rows the normalizer drops is not read as "no new ids".
+        rows,
         items,
-        ids,
         total: Number.isFinite(json.count) && json.count >= 0 ? json.count : null,
         next: rows.length < pageSize ? null : offset + pageSize,
       };
@@ -257,7 +256,9 @@ export default {
     // a later page keeps what was already collected, reported as a partial read
     // (scan.mjs logs the board partial instead of reachable).
     const walk = await paginate(ctx, entry, {
-      start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      // A scalar id only: an object id is no id, and the walk fingerprints that row.
+      rowId: (/** @type {any} */ row) => row?.id,
     });
     return reportWalks(walk.items, 'kalibrr', entry?.name, [walk.truncated]);
   },

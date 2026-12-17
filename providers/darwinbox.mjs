@@ -3,7 +3,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -160,13 +160,15 @@ export default {
     // needs the rejection unwrapped so a budget stop keeps its identity; a
     // later failure in a real scan keeps the pages already collected and is
     // reported as a partial read ('fetch-error').
-    const probing = Number(ctx?.maxPages) > 0;
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      onError: probing ? 'throw' : 'partial',
+      // Every row the source returned counts as progress, kept or not: a full
+      // page with one malformed row is still a full page, and the board goes on.
+      // A row with no usable id is keyed by the helper's bounded fingerprint.
+      rowId: (/** @type {any} */ row) => (row && typeof row === 'object' ? coerceId(row.id) : undefined),
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const json = await fetchJsonWithRetry(ctx, endpoint, {
           method: 'POST',
           redirect: 'error',
@@ -174,15 +176,9 @@ export default {
           body: JSON.stringify({ companyId: board.companyId, page, sort_option: 'new', limit: PAGE_SIZE }),
         });
         const items = parseDarwinboxResponse(json, entry.name, board);
-        // Every row the source returned counts as progress, kept or not: a full
-        // page with one malformed row is still a full page, and the board goes on.
-        const ids = json.data.map((/** @type {any} */ row, /** @type {number} */ n) => {
-          const id = row && typeof row === 'object' ? coerceId(row.id) : undefined;
-          return id !== undefined ? `id:${id}` : `#${n}:${JSON.stringify(row)?.slice(0, 200)}`;
-        });
         return {
+          rows: json.data,
           items,
-          ids,
           next: json.data.length < PAGE_SIZE ? null : page + 1,
           ...(Number.isFinite(json.job_counts) ? { total: json.job_counts } : {}),
         };

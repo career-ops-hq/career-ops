@@ -82,7 +82,7 @@ await check('parseTaleoBePage reads title, place and a stable requisition URL; e
 await check('requisition links present but no parseable row throws; a page with none is []', () => {
   const b = { base: BASE, org: 'ACME', cws: '7' };
   assert.throws(() => parseTaleoBePage(`<a href="${BASE}/viewRequisition?org=ACME&cws=7&rid=3" class="renamed">x</a>`, b, 'Acme'), /taleobe: /);
-  assert.deepEqual(parseTaleoBePage('<html>No requisitions</html>', b, 'Acme'), { jobs: [], rawCount: 0 });
+  assert.deepEqual(parseTaleoBePage('<html>No requisitions</html>', b, 'Acme'), { jobs: [], rawCount: 0, rids: [] });
 });
 
 await check('fetch carries the session cookie to page two, passes redirect:error and stops on a short page', async () => {
@@ -200,4 +200,14 @@ await check('a failure on page two keeps page one and marks fetch-error (reporte
   assert.ok(warned.some((m) => /stopped at page 2: gone/.test(m)));
   assert.ok(errs.some((m) => /Acme partly read \(fetch-error/.test(m)));
   assert.equal(errs.some((m) => /entry-limit/.test(m)), false);
+});
+
+await check('full pages of title-less rows with different requisition ids are not read as repeats: the walk reaches the postings after them', async () => {
+  const untitled = (from) => page(Array.from({ length: 10 }, (_, i) => row(from + i, '')));
+  const seq = [page(rowsFrom(1000)), untitled(3000), untitled(3010), untitled(3020), page(rowsFrom(4000, 3))];
+  const ctx = stubCtx((url, n) => seq[n - 1]);
+  const jobs = await taleobe.fetch(entry, ctx);
+  assert.equal(ctx.calls.length, 5);
+  assert.equal(jobs.length, 13);
+  assert.equal(jobs.truncated, undefined);
 });

@@ -889,6 +889,38 @@ try {
   } else {
     fail(`api host = ${JSON.stringify(qCalls)}`);
   }
+  {
+    // Walk reports stay in order: a first-page failure on keyword A is the
+    // reported reason even when keyword B then stops at its max_pages sample.
+    const before = console.error; const lines = [];
+    let ordered;
+    try {
+      console.error = (...a) => lines.push(a.join(' '));
+      ordered = await provider.fetch({ gupy: { keywords: ['A', 'B'] }, max_pages: 1 }, {
+        sleep: noSleep,
+        fetchJson: async (url) => {
+          if (new URL(url).searchParams.get('jobName') === 'A') throw Object.assign(new Error('HTTP 400'), { status: 400 });
+          return { data: Array.from({ length: 100 }, (_, i) => mk(7000 + i)) };
+        },
+      });
+    } finally { console.error = before; }
+    if (ordered.truncated?.reason === 'fetch-error' && lines.some((l) => /partly read \(fetch-error/.test(l))) pass('fetch() reports a first keyword\'s failure over a later keyword\'s entry-limit sample');
+    else fail(`gupy ordered walks: ${JSON.stringify(ordered.truncated)} ${JSON.stringify(lines)}`);
+
+    // A full page of rows with neither id nor jobUrl is progress, not an empty page.
+    let calls = 0;
+    const idless = await provider.fetch({ gupy: { keywords: ['X'] } }, {
+      sleep: noSleep,
+      fetchJson: async (url) => {
+        calls++;
+        const offset = Number(new URL(url).searchParams.get('offset'));
+        if (offset === 0) return { data: Array.from({ length: 100 }, (_, i) => ({ name: `no id ${i}` })) };
+        return { data: [mk(7900)] };
+      },
+    });
+    if (calls === 2 && idless.length === 1) pass('fetch() keeps walking past a full page with no usable ids');
+    else fail(`gupy id-less full page: ${calls} calls, ${idless.length} jobs`);
+  }
 } catch (err) {
   fail(`gupy provider test threw: ${err.message}`);
 }

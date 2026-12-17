@@ -142,9 +142,15 @@ export default {
       /** @param {number} pageNo */
       const fetchPage = async (pageNo) => {
         let total = 0;
+        /** @type {unknown[] | null} */
+        let list = null;
         for (let attempt = 0; attempt <= EMPTY_RETRIES; attempt++) {
+          // Pages after a keyword's first are paced by paginate() (delayMs);
+          // here only the pause before a keyword's first request and the
+          // backoff before an empty-page retry.
           if (firstRequest) firstRequest = false;
-          else await sleep(attempt > 0 ? RETRY_BACKOFF_MS * attempt : INTER_PAGE_DELAY_MS, ctx);
+          else if (attempt > 0) await sleep(RETRY_BACKOFF_MS * attempt, ctx);
+          else if (pageNo === 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
 
           const json = await ctx.fetchJson(API, {
             method: 'POST',
@@ -155,9 +161,12 @@ export default {
           const parsed = parseMeituanResponse(json, entry.name || '美团');
           succeededOnce = true;
           if (parsed.total) total = parsed.total;
-          if (parsed.jobs.length > 0) {
+          list = Array.isArray(json?.data?.list) ? json.data.list : null;
+          // A page is judged on the rows the source returned, not on the jobs
+          // that normalized: a full page of title-less rows is a page, not the end.
+          if (list && list.length > 0) {
             // A short page (by the source's own row count) is the keyword's end.
-            return { items: parsed.jobs, total: total || null, next: (parsed.rawCount ?? 0) < PAGE_SIZE ? null : pageNo + 1 };
+            return { rows: list, items: parsed.jobs, total: total || null, next: list.length < PAGE_SIZE ? null : pageNo + 1 };
           }
           if (!total || (pageNo - 1) * PAGE_SIZE >= total) break; // legitimately past the end
         }
@@ -169,12 +178,13 @@ export default {
             walkDetail: `keyword "${keyword}" page ${pageNo} still empty after ${EMPTY_RETRIES} retries while totalCount ${total} reports more`,
           });
         }
-        return { items: [], total: total || null, next: null };
+        // No row list at all is a changed envelope (a failed page), not an empty keyword.
+        return { rows: list, items: [], total: total || null, next: null };
       };
 
       let walk;
       try {
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ r) => r?.jobUnionId, delayMs: INTER_PAGE_DELAY_MS });
       } catch (err) {
         // paginate() rethrows only a first-page failure. A dead board should still
         // read as a failure, but a mid-run blip must not discard what's already

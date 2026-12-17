@@ -245,6 +245,18 @@ try {
     fail(`challenge HTML did not throw: ${challenged && challenged.message}`);
   }
 
+  // A challenge served with HTTP 200 on a LATER page is a failed page, not the
+  // end of the search: page 1 is kept, marked partial (PRRT_kwDOR50T8s7FbTDk).
+  {
+    let n = 0;
+    const laterCtx = { async sleep() {}, async fetchText() { n++; return n === 1 ? FIXTURE : CHALLENGE_PAGE; } };
+    const origErr = console.error; console.error = () => {};
+    let later;
+    try { later = await occ.fetch({ name: 'OCC', queries: ['a'] }, laterCtx); } finally { console.error = origErr; }
+    if (later.length === 2 && later.truncated?.reason === 'malformed-page') pass('fetch() keeps page 1 and reports partial when a later page is a challenge');
+    else fail(`later challenge page = ${later.length} jobs, truncated=${JSON.stringify(later.truncated)}`);
+  }
+
   // One broken keyword alongside a working one still degrades gracefully.
   const mixedCtx = {
     async sleep() {},

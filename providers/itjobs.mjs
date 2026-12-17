@@ -24,8 +24,8 @@
 // one request is the whole interface. When it comes back full (FEED_WINDOW
 // items), the feed may hold more that no request can reach, and the board is
 // reported partial as 'source-window' (never 'page-cap': nothing here chose to
-// stop). Narrowing the entry with the feed's own filters is the way to read
-// the rest.
+// stop). The feed takes no filter either, so no entry setting reaches the
+// rest; the partial line says so rather than advising a narrower entry.
 //
 // ITEM SHAPE. `<title>` is the role. `<description>` is a short CDATA block of
 // "Label: value" lines separated by <br />, the same on every item:

@@ -86,8 +86,8 @@
 // An entry MUST supply `queries:` and/or `categories:` — otherwise there is
 // nothing to scan and fetch() returns [].
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
+import { paginate, reportWalks, aliasLimits } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 
 const DEFAULT_HOST = 'builtin.com';
@@ -131,6 +131,7 @@ const GUARD_MIN_LOCATION = 0.5; // fraction of cards that must yield a location
 // name, url, description); description is occasionally absent. Capture the three
 // JSON-string fields and JSON.parse them so escaping is handled correctly.
 const ITEM = /\{"@type":"ListItem","position":\d+,"name":("(?:[^"\\]|\\.)*"),"url":("(?:[^"\\]|\\.)*")(?:,"description":("(?:[^"\\]|\\.)*"))?\}/g;
+const ITEM_ONE = new RegExp(ITEM.source);
 
 // Card anchors. CARD_ANCHOR marks the start of each rendered job card; the id
 // attribute on the same anchor is the join key back to the ItemList url.
@@ -371,6 +372,22 @@ function jobIdFromUrl(url) {
  * @param {string} html
  * @returns {Array<{title: string, url: string, company: string, location: string, description: string, salary?: object, postedAt?: number}>}
  */
+/**
+ * Every listing item the page carries, as its raw markup, parsed or not: the
+ * walk's progress is judged on these (providers/_paginate.mjs).
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function listPageRows(html) {
+  return typeof html === 'string' ? [...html.matchAll(ITEM)].map((m) => m[0]) : [];
+}
+
+/** A raw listing item's posting url (its progress key), or null. @param {string} row */
+const listRowUrl = (row) => {
+  const m = ITEM_ONE.exec(row);
+  try { return m ? JSON.parse(m[2]) : null; } catch { return null; }
+};
+
 export function parseListPage(html, now = Date.now()) {
   const jobs = [];
   if (typeof html !== 'string') return jobs;
@@ -402,8 +419,9 @@ export function parseListPage(html, now = Date.now()) {
  * Read the scan config. The nested `builtin: {...}` block is canonical (matches
  * phenom's `entry.phenom`); flat `queries` / `categories` keys are honoured so
  * a pre-existing portals.yml keeps working. Nested wins over flat. `limits` is
- * the entry with the nested block laid over it: the helper reads an explicit
- * page/job sample from it (providers/_paginate.mjs), nested winning over flat.
+ * the nested block with the flat limits filling any it does not set: the helper
+ * reads an explicit page/job sample from it (providers/_paginate.mjs), a usable
+ * nested value winning over the flat one, and a nested null never erasing it.
  *
  * NO default queries: an empty result means "nothing to scan", which fetch()
  * handles by returning []. This is the neutralization of the old hardcoded
@@ -430,7 +448,7 @@ export function readConfig(entry) {
     if (Array.isArray(fv) && fv.length) return fv.map(String);
     return [];
   };
-  const limits = { ...(entry && typeof entry === 'object' ? entry : {}), ...nested };
+  const limits = aliasLimits(nested, { pages: entry?.max_pages, jobs: entry?.max_jobs });
   const host = resolveHost(nested.host ?? entry?.host);
   const rawScope = String(nested.scope ?? entry?.scope ?? '').trim();
   const scope = /^[a-z0-9-]+$/i.test(rawScope) ? rawScope.toLowerCase() : '';
@@ -488,13 +506,11 @@ export default {
         walk = await paginate(ctx, limits, {
           start: 1,
           idOf: (j) => j.url,
-          // A probe must see the rejection itself (#3096's rule, and
-          // vdab.mjs's probing branch): verify-portals names a live-but-capped
-          // board by its budget-cutoff error, and a broken one by the error
-          // itself. In a real scan a later page that fails keeps what was read.
-          onError: probing ? 'throw' : 'partial',
-          fetchPage: async (page, index) => {
-            if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+          // A probe sees the rejection itself (#3096's rule); in a real scan a
+          // later page that fails keeps what was read (providers/_paginate.mjs).
+          rowId: listRowUrl,
+          delayMs: INTER_PAGE_DELAY_MS,
+          fetchPage: async (page) => {
             const url = `https://${host}${base}${sep}page=${page}`;
             assertHost(url); // SSRF guard before every fetch
             const html = /** @type {string} */ (await fetchTextWithRetry(
@@ -511,7 +527,7 @@ export default {
             }
             // No items at all (past the last page) or no NEW items (a fully
             // overlapping tail) ends this base: the helper's empty / no-new-ids rules.
-            return { items: jobs, next: page + 1 };
+            return { rows: listPageRows(html), items: jobs, next: page + 1 };
           },
         });
       } catch (err) {

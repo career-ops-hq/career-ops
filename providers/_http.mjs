@@ -718,6 +718,9 @@ const JITTER_MS = 250;
  */
 const RETRY_DEFAULTS = { retries: 2, baseDelayMs: 500, maxDelayMs: 8_000 };
 
+/** Default pause between pages of one paginated walk (the most common value providers used). */
+export const DEFAULT_PAGE_DELAY_MS = 250;
+
 /**
  * undici's `err.cause.message` for a `fetch(url, { redirect: 'error' })` that
  * met a 3xx — the shape every provider's mandatory SSRF guard (#1440) produces
@@ -944,7 +947,7 @@ export function isRetryableError(err) {
  *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number } }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
-async function withRetry(request, ctx, policy = {}) {
+export async function withRetry(request, ctx, policy = {}) {
   const { isRetryable = isRetryableError } = policy;
   const base = { ...RETRY_DEFAULTS, ...policy };
   const limited = policy.rateLimit ? { ...base, ...policy.rateLimit } : null;
@@ -1149,6 +1152,11 @@ export function makeHttpCtx(observer) {
     // provider that reads LinkedIn or Indeed links gets the extractor the
     // tracker's merge uses, not a regex of its own that drifts from it.
     aggregatorPostingId,
+    // The pause before every page after the first in a providers/_paginate.mjs
+    // walk. Pacing lives here, in the production transport, so every paginated
+    // provider is polite by default without each one remembering to sleep; a
+    // test builds its own ctx and is not paced unless it asks.
+    pageDelayMs: DEFAULT_PAGE_DELAY_MS,
   };
   if (!observer) return ctx;
   for (const method of ['fetchJson', 'fetchText', 'fetchResponse']) {

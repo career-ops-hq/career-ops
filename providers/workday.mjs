@@ -1304,14 +1304,15 @@ export default {
       // Sequential, not concurrent (mirrors providers/4dayweek.mjs,
       // thehub.mjs, arbeitnow.mjs, jibeapply.mjs) — a single tenant's API has
       // no reason to receive a burst of parallel requests, and a mid-run
-      // failure keeps whatever pages were already gathered (onError 'partial').
+      // failure keeps whatever pages were already gathered (paginate() keeps
+      // a later-page failure as a partial read). paginate() spaces the pages
+      // (delayMs below).
       const fetchPage = async (offset, index) => {
         if (index > 0) {
           // The time budget and the board watchdog stop a walk between pages;
           // tagged so the stop is classified below, not reported as a fetch error.
           if (overTimeBudget()) throw Object.assign(new Error('workday: soft time budget spent'), { budget: true });
           if (boardAborted()) throw Object.assign(new Error('workday: board cancelled'), { aborted: true });
-          await sleep(INTER_PAGE_DELAY_MS, ctx);
         }
         pagesSpent++;
         let json;
@@ -1321,7 +1322,10 @@ export default {
           if (err && typeof err === 'object') err.pageIndex = index;
           throw err;
         }
-        const raw = Array.isArray(json?.jobPostings) ? json.jobPostings : [];
+        // The rows the backend returned. No jobPostings array is a page that
+        // could not be read (a failed page), unless the source states an empty
+        // result outright with total 0.
+        const raw = Array.isArray(json?.jobPostings) ? json.jobPostings : (json?.total === 0 ? [] : null);
         const pageJobs = parseWorkdayResponse(json, entry);
         const pageTotal = typeof json?.total === 'number' ? json.total : null;
         if (index === 0) {
@@ -1343,11 +1347,11 @@ export default {
         else if (index === 0 && sinceMs !== null && ctx?.includeUndated !== true
           && pageJobs.length > 0 && !pageJobs.some((j) => typeof j.postedAt === 'number')) end = 'no-date-skip';
         return {
-          items: pageJobs,
           // Every row the backend returned, so a row parsing drops still
           // counts as progress (never read as "no new ids").
-          ids: raw.map((p, i) => (typeof p?.externalPath === 'string' && p.externalPath) || `#${offset}:${i}`),
-          next: raw.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
+          rows: raw,
+          items: pageJobs,
+          next: raw && raw.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
           total: pageTotal,
           ...(end ? { end } : {}),
         };
@@ -1355,7 +1359,9 @@ export default {
 
       // A first-page failure throws to the caller (dead-tenant check, slice
       // accounting); a later one keeps the pages already read.
-      const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: 'partial' });
+      const walk = await paginate(ctx, entry, {
+        start: 0, fetchPage, idOf: (job) => job.url, rowId: (p) => p?.externalPath, delayMs: INTER_PAGE_DELAY_MS,
+      });
       const jobs = walk.items;
 
       // Why pagination stopped — drives which warning (if any) fires, and
@@ -1386,10 +1392,15 @@ export default {
             console.error(`⚠️  workday: ${entry.name} ${label}truncated at ${pageNo}${ofPages} pages after ${attempts} attempts (${jobsSummary}): ${err?.message ?? err}`);
           }
         }
+      } else if (walk.end === 'deadline') {
+        // The board watchdog's deadline is near: the same stop as the soft
+        // time budget, the pages read are kept.
+        timeBudgetHit = true;
+        budgetExhausted = true;
       } else if (walk.end === 'since-bound') stopReason = STOP_REASON.EARLY_STOP;
       else if (walk.end === 'seen') stopReason = STOP_REASON.KNOWN_STOP;
       else if (walk.end === 'no-date-skip') stopReason = STOP_REASON.NO_DATE_SKIP;
-      else if (walk.end === 'no-new-ids') stopReason = STOP_REASON.WINDOW;
+      else if (walk.end === 'no-new-ids' || walk.end === 'repeated-page') stopReason = STOP_REASON.WINDOW;
       else if (walk.end === 'entry-limit') stopReason = STOP_REASON.ENTRY_LIMIT;
       else if (walk.end === 'safety-ceiling') stopReason = STOP_REASON.SAFETY_CEILING;
       // 'empty', 'last-page' and 'probe' are COMPLETE.

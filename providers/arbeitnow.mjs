@@ -132,14 +132,16 @@ export default {
         const normalized = normalizeArbeitnowJob(j, fallbackCompany);
         if (normalized) items.push(normalized);
       }
-      // Progress counts every row the feed returned, kept or not, so a page of
-      // dropped (title-less / off-host) rows is not read as "no new ids".
-      const ids = json.data.map((j, i) => String(coerceId(j?.slug) || (typeof j?.url === 'string' && j.url) || `${page}:${i}`));
+      // Progress counts every row the feed returned (rows), kept or not, so a
+      // page of dropped (title-less / off-host) rows is not read as "no new ids".
       // A short page is the feed's last page.
-      return { items, ids, next: json.data.length < PER_PAGE ? null : page + 1 };
+      return { rows: json.data, items, next: json.data.length < PER_PAGE ? null : page + 1 };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ j) => coerceId(j?.slug) || j?.url,
+    });
     return reportWalks(walk.items, 'arbeitnow', entry?.name, [walk.truncated]);
   },
 };

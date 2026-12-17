@@ -1,8 +1,7 @@
 // @ts-check
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 /** @typedef {import('./_types.js').Provider} Provider */
 
@@ -411,10 +410,8 @@ export default {
     // freshest N pages of this keyword".
     let firstError = null;
     let succeededOnce = false;
-    // Why part of the board went unread, first cause first; null while it is
-    // whole. Set beside each warning below, so the two never disagree.
-    let partialReason = null;
-
+    // Why part of the board went unread: one entry per keyword walk, in order
+    // (null for a walk read whole), so reportWalks names the first cause.
     /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
     const walks = [];
     for (const keyword of keywords) {
@@ -429,7 +426,7 @@ export default {
         // ctx.maxPages is a total budget for the call (see the header), counted
         // in pages attempted: once it is spent, this sweep reads nothing more.
         // Only a probe has one, and a probe's result is never a scan.
-        if (pagesAttempted >= pageBudget) return { items: [], next: null };
+        if (pagesAttempted >= pageBudget) return { rows: [], items: [], next: null };
         const page = offset / PER_PAGE;
         const params = new URLSearchParams({
           jobName: keyword,
@@ -448,9 +445,11 @@ export default {
         succeededOnce = true;
         const pageJobs = rows.map((raw) => normalizeGupyApiJob(raw)).filter(Boolean);
         return {
+          // Progress counts every row the API returned, kept or not; a row with
+          // neither id nor jobUrl is keyed by the walker's stable fingerprint,
+          // so a full page of them is not read as an empty page.
+          rows,
           items: pageJobs,
-          // Progress counts every row the API returned, kept or not.
-          ids: rows.map((r) => (r?.id != null ? `id:${r.id}` : typeof r?.jobUrl === 'string' ? r.jobUrl.trim() : '')).filter(Boolean),
           // A short page is the end of the feed (see the header on why
           // `pagination.total` cannot be used for this).
           next: rows.length < PER_PAGE ? null : offset + PER_PAGE,
@@ -463,7 +462,10 @@ export default {
       let walk;
       try {
         walk = await paginate(ctx, entry, {
-          start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+          start: 0, fetchPage, idOf: (job) => job.url,
+          rowId: (/** @type {any} */ r) => (r && typeof r === 'object' ? (scalarId(r.id) ?? (typeof r.jobUrl === 'string' ? r.jobUrl.trim() : null)) : null),
+          // fetchPage paces itself across keywords (pagesAttempted).
+          delayMs: 0,
         });
       } catch (err) {
         // A probe must see the rejection itself: verify-portals identifies
@@ -471,7 +473,9 @@ export default {
         if (probing) throw err;
         if (firstError === null) firstError = err;
         console.error(`⚠️  gupy: sweep "${keyword}" stopped at page 0: ${/** @type {any} */ (err)?.message || String(err)}`);
-        partialReason ??= 'fetch-error';
+        // In walk order, so a later keyword's sample (entry-limit) can never
+        // stand in for this failure in the receipt.
+        walks.push({ reason: 'fetch-error', fetched: 0 });
         continue;
       }
       if (walk.error && walk.truncated?.reason === 'fetch-error') {
@@ -503,8 +507,6 @@ export default {
     // A partly read board says so in the return value, so scan.mjs logs it
     // `partial` instead of `reachable` (lib/board-truncation.mjs).
     if (walks.some(Boolean)) reportWalks(out, 'gupy', entry?.name, walks);
-    // After the walks: markTruncated keeps this failure over an entry-limit sample.
-    if (partialReason) markTruncated(out, partialReason, { fetched: out.length });
     return out;
   },
 };

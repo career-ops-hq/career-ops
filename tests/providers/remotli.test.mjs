@@ -352,6 +352,43 @@ try {
     else fail(`remotli loop: ${r.length} jobs, ${calls} calls`);
   }
 
+  // Two postings that share an application URL stay two postings: walk dedup
+  // is by the source posting id, not the employer URL.
+  {
+    const shared = (i) => ({ jobs: { id: `s${i}`, title: `Shared ${i}`, applyUrl: 'https://employer.example/apply', status: 'active' } });
+    const r = await remotli.fetch({ name: 'Remotli' }, { fetchJson: async () => ({ jobs: [shared(1), shared(2)] }) });
+    if (r.length === 2 && r.every((j) => j.url === 'https://employer.example/apply')) pass('fetch() keeps distinct postings that share an application URL');
+    else fail(`remotli shared url: ${r.length} jobs ${JSON.stringify(r.map((j) => j.url))}`);
+  }
+
+  // Rows with neither id nor slug are keyed by the WHOLE row, so two pages
+  // whose rows only differ past a long common prefix are still progress.
+  {
+    let calls = 0;
+    const pad = 'x'.repeat(400);
+    const noId = (p, i) => ({ jobs: { title: `Role ${p}-${i}`, description: pad, applyUrl: `https://employer.example/${pad}/${p}/${i}`, status: 'active' } });
+    const r = await remotli.fetch({ name: 'Remotli' }, {
+      fetchJson: async (url) => { calls++; const page = Number(new URL(url).searchParams.get('page')); return { jobs: page <= 2 ? Array.from({ length: 50 }, (_, i) => noId(page, i)) : [] }; },
+    });
+    if (r.length === 100 && calls === 3 && !boardTruncation(r)) pass('fetch() walks past id-less rows that share a long prefix (full-row fingerprint, not a truncated prefix)');
+    else fail(`remotli id-less prefix: ${r.length} jobs, ${calls} calls`);
+  }
+
+  // A transient 503 on a later page is retried, not turned into a partial board.
+  {
+    let failed = false;
+    const r = await remotli.fetch({ name: 'Remotli' }, {
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        const page = Number(new URL(url).searchParams.get('page'));
+        if (page === 2 && !failed) { failed = true; throw Object.assign(new Error('HTTP 503'), { status: 503 }); }
+        return { jobs: page === 1 ? Array.from({ length: 50 }, (_, i) => mk(i)) : [mk(50)] };
+      },
+    });
+    if (r.length === 51 && failed && !boardTruncation(r)) pass('fetch() retries a transient later-page 503 and reads the board whole');
+    else fail(`remotli retry: ${r.length} jobs, t=${JSON.stringify(boardTruncation(r))}`);
+  }
+
   // Unexpected shape → throws rather than silently returning nothing.
   let threw = false;
   try {

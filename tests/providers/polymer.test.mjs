@@ -307,7 +307,9 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
   })));
   if (jobs.length === 2 && calls === 4) pass('polymer.fetch() keeps page 1 when page 2 exhausts retries (1 + 3 attempts)');
   else fail(`polymer.fetch() partial: ${jobs.length} jobs, ${calls} calls`);
-  if (errors.some((w) => /truncated at page 2 \(2 jobs\): upstream 503/.test(w)) && boardTruncation(jobs)?.reason === 'fetch-error') {
+  // A failed page request is not cured by a bigger max_pages: no such advice
+  // may appear (PRRT_kwDOR50T8s7FbWLH).
+  if (errors.some((w) => /truncated at page 2 \(2 jobs\): upstream 503/.test(w)) && boardTruncation(jobs)?.reason === 'fetch-error' && !errors.some((w) => /raise\b.*max_pages|max_pages.*raise/i.test(w))) {
     pass('polymer.fetch() warns on a fetch-error stop without the max_pages hint');
   } else fail(`polymer.fetch() fetch-error warnings: ${JSON.stringify(errors)} tag=${JSON.stringify(boardTruncation(jobs))}`);
 }

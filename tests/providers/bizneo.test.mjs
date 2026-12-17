@@ -42,6 +42,8 @@ check(bizneo.id === 'bizneo', 'id is "bizneo"');
 check(bizneo.detect === undefined, 'no detect(): custom domains are reached with an explicit provider');
 
 // ── parser ──
+const quiet = async (fn) => { const o = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = o; } };
+
 {
   const { jobs, cards } = parseListingPage(PAGE1, 'empleo.acme.example.com', 'Acme');
   check(cards === 4 && jobs.length === 4, 'parses every card');
@@ -138,13 +140,15 @@ const U = 'https://empleo.acme.example.com/jobs';
 }
 
 {
-  // A failure on page 2 propagates unwrapped (also what the health probe needs).
-  const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
+  // A failure on page 2 keeps page 1, reported partial (the probe's own error
+  // still propagates unwrapped: providers/_paginate.mjs).
+  const boom = Object.assign(new Error('HTTP 400'), { status: 400 });
   let err;
+  let got;
   try {
-    await bizneo.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return PAGE1; }, sleep: async () => {} });
+    got = await quiet(() => bizneo.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return PAGE1; }, sleep: async () => {} }));
   } catch (e) { err = e; }
-  check(err === boom, 'a failing later page fails loud, unwrapped');
+  check(err === undefined && got?.truncated?.reason === 'fetch-error' && got.length > 0, 'a failing later page keeps page 1, reported partial (fetch-error)');
 }
 
 // ── guards ──
@@ -187,8 +191,8 @@ const U = 'https://empleo.acme.example.com/jobs';
 
   // The same break on a later page fails too, not only on the first.
   err = undefined;
-  try { await bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, broken]]))); } catch (e) { err = e; }
-  check(err && /markup changed/.test(err.message) && /page=2/.test(err.message), 'cards present but none parsed on a later page throws');
+  let part = await quiet(() => bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, broken]]))));
+  check(part.length > 0 && part.truncated?.reason === 'malformed-page', 'cards present but none parsed on a later page: page 1 kept, reported malformed-page');
 
   // Posting links with no card at all: markup changed, not an empty board.
   const noCards = '<html><body class="career-site"><ul><li><a href="/jobs/some-role">Some role</a></li></ul></body></html>';
@@ -196,8 +200,8 @@ const U = 'https://empleo.acme.example.com/jobs';
   try { await bizneo.fetch(entry, makeCtx(new Map([[U, noCards]]))); } catch (e) { err = e; }
   check(err && /no job cards/.test(err.message), 'posting links with no cards throws');
   err = undefined;
-  try { await bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, noCards]]))); } catch (e) { err = e; }
-  check(err && /no job cards/.test(err.message), 'posting links with no cards on a later page throws');
+  part = await quiet(() => bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, noCards]]))));
+  check(part.length > 0 && part.truncated?.reason === 'malformed-page', 'posting links with no cards on a later page: reported malformed-page');
 
   err = undefined;
   try { await bizneo.fetch(entry, makeCtx(new Map([[U, '<html><body><h1>Maintenance</h1></body></html>']]))); } catch (e) { err = e; }
@@ -205,6 +209,6 @@ const U = 'https://empleo.acme.example.com/jobs';
 
   // A later page that is not a career site (200 error or maintenance page) is a broken read, not the end.
   err = undefined;
-  try { await bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, '<html><body><h1>Service unavailable</h1></body></html>']]))); } catch (e) { err = e; }
-  check(err && /does not look like a Bizneo career site/.test(err.message) && /page=2/.test(err.message), 'a later page that is not a career site throws');
+  part = await quiet(() => bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, '<html><body><h1>Service unavailable</h1></body></html>']]))));
+  check(part.length > 0 && part.truncated?.reason === 'malformed-page', 'a later page that is not a career site: reported malformed-page, never the end');
 }

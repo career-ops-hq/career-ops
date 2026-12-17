@@ -18,7 +18,7 @@
 import { paginate, reportWalks } from './_paginate.mjs';
 import { coerceId } from './_ids.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 
 const HOST_RE = /^(?!(?:www|api|app|cdn\d*|knowledge|help|status)\.)[a-z0-9][a-z0-9-]*\.traffit\.com$/;
 const PAGE_SIZE = 100;
@@ -115,12 +115,8 @@ export default {
   async fetch(entry, ctx) {
     const host = resolveHost(entry);
     if (!host) throw new Error(`traffit: cannot derive a <board>.traffit.com host for ${entry?.name}`);
-    const ctxMax = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMax) && ctxMax > 0;
-
-    /** @param {number} offset @param {number} index */
-    const fetchPage = async (offset, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} offset */
+    const fetchPage = async (offset) => {
       const json = await fetchJsonWithRetry(ctx, `https://${host}/public/an/list/?limit=${PAGE_SIZE}&offset=${offset}`, {
         redirect: 'error',
         timeoutMs: LIST_TIMEOUT_MS,
@@ -129,15 +125,21 @@ export default {
       const { jobs: rows, rawCount } = parseTraffitPage(json, host, entry.name);
       // Progress is read from every row the source returned, kept or not, so a
       // page of malformed rows is not read as "no new adverts".
-      const ids = json.items.map((r, i) => {
-        const id = r && typeof r === 'object' ? coerceId(r.advertId) || str(r.url) : '';
-        return id || `${offset + i}`;
-      });
-      return { items: rows, ids, next: rawCount < PAGE_SIZE ? null : offset + rawCount };
+      return { rows: json.items, items: rows, next: rawCount < PAGE_SIZE ? null : offset + rawCount };
     };
-    // Page one failing is a broken board, and a probe must see any rejection
+    // Page one failing is a broken board, and a probe sees any rejection
     // unwrapped; a later page failing on a scan keeps what was read (partial).
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+    // Advert ids and URLs are keyed in separate namespaces, and a row with
+    // neither is keyed by its content, so no fallback can collide with a real id.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (r) => {
+        const id = r && typeof r === 'object' ? coerceId(r.advertId) : '';
+        if (id) return `advert:${id}`;
+        const url = r && typeof r === 'object' ? str(r.url) : '';
+        return url ? `url:${url}` : null;
+      },
+    });
     if (walk.error) console.warn(`traffit: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
     return reportWalks(walk.items, 'traffit', entry.name, [walk.truncated]);
   },

@@ -42,7 +42,7 @@
 // Every non-ASCII character in the feed is an entity, and the card HTML is
 // entity-escaped once more inside the XML.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -234,7 +234,6 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     buildFeedUrl(entry?.careers_url, 1); // config errors throw before any request
 
     const stats = { dropped: {} };
@@ -243,9 +242,10 @@ export default {
       idOf: (job) => job.url,
       // A failed or broken later page keeps the pages already read (reported
       // partial); a first-page failure, or any failure under a probe, throws.
-      onError: probing ? 'throw' : 'partial',
+      delayMs: INTER_PAGE_DELAY_MS,
+      // A feed item is keyed by its own text: a repeated page repeats its items' XML.
+      rowId: (/** @type {string} */ item) => item,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const parsed = parseJobindexFeed(await fetchTextWithRetry(ctx, buildFeedUrl(entry?.careers_url, page), { redirect: 'error' }));
         const { jobs, rawCount, rawItems, collected, noEmployer, unrecognised } = parsed;
         if (collected) stats.dropped.collected = (stats.dropped.collected || 0) + collected;
@@ -253,7 +253,7 @@ export default {
         if (unrecognised) stats.dropped.unrecognised = (stats.dropped.unrecognised || 0) + unrecognised;
         // Every feed item counts as progress, kept or not (a page of collected
         // postings is not "nothing new"); a repeated page repeats its items' XML.
-        return { items: jobs, ids: rawItems, next: rawCount < PAGE_SIZE ? null : page + 1 };
+        return { rows: rawItems, items: jobs, next: rawCount < PAGE_SIZE ? null : page + 1 };
       },
     });
 

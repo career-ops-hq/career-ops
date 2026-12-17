@@ -1,6 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // 4 Day Week provider — board-wide aggregator of 4-day-week / reduced-hours
 // roles. Public, zero-auth JSON API: https://4dayweek.io/api/v2/jobs
@@ -154,15 +154,17 @@ export default {
         const normalized = normalize4dwJob(j, fallbackCompany);
         if (normalized) items.push(normalized);
       }
-      // Progress ids cover every row the API returned (expired / slug-less rows
-      // are dropped from items but still prove the page was new).
-      const ids = json.data.map((j, i) => (j && typeof j === 'object' && (j.id ?? j.slug)) ? String(j.id ?? j.slug) : `${page}:${i}`);
       // Last page per the API flag, or a short page.
       const last = json.has_more === false || json.data.length < PER_PAGE;
-      return { items, ids, next: last ? null : page + 1, total: Number.isFinite(json.total) ? json.total : null };
+      // rows: every row the API returned (expired / slug-less rows are dropped
+      // from items but still prove the page was new).
+      return { rows: json.data, items, next: last ? null : page + 1, total: Number.isFinite(json.total) ? json.total : null };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (j) => scalarId(j?.id) ?? j?.slug,
+    });
     return reportWalks(walk.items, '4dayweek', entry?.name, [walk.truncated]);
   },
 };

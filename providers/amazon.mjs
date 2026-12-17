@@ -127,7 +127,6 @@ export default {
 
   async fetch(entry, ctx) {
     const keyword = new URL(buildQuery(entry, 0)).searchParams.get('base_query')?.trim();
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
     /** @param {number} offset */
     const fetchPage = async (offset) => {
@@ -149,29 +148,27 @@ export default {
       const postings = json.jobs;
       /** @type {Awaited<ReturnType<Provider['fetch']>>} */
       const items = [];
-      /** @type {string[]} */
-      const ids = [];
       for (const j of postings) {
         const job = toJob(j, entry);
-        // Progress counts every row served: a row this provider skips is
-        // identified by its content, so a page of skipped rows is not a repeat
-        // unless the same rows come back.
-        ids.push(job ? job.url : `row:${JSON.stringify(j)}`);
         if (job) items.push(job);
       }
       return {
+        // Progress counts every row served (rows), skipped ones included: a
+        // page of skipped rows is not a repeat unless the same rows come back.
+        rows: postings,
         items,
-        ids,
         total: Number.isInteger(json.hits) ? json.hits : null,
         next: postings.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
       };
     };
 
-    // onError 'partial' only to keep what was read when the API refuses an offset
-    // past its result window; every other failure stays fatal, as before.
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: 'partial' });
-    if (walk.error !== undefined && (probing || !(walk.error instanceof ResultWindowError))) throw walk.error;
-    if (walk.error !== undefined) console.error(`⚠️  ${/** @type {Error} */ (walk.error).message}; narrow this entry with facets so each query fits`);
+    // A later page that fails is a reported partial read (paginate); a refused
+    // offset past the result window is named as what it is (source-window).
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ j) => j?.job_path,
+    });
+    if (walk.error instanceof ResultWindowError) console.error(`⚠️  ${/** @type {Error} */ (walk.error).message}; narrow this entry with facets so each query fits`);
     const jobs = walk.items;
     if (keyword) jobs.queryScope = { config: 'amazon.base_query', queries: [keyword] };
     return reportWalks(jobs, 'amazon', entry.name, [walk.truncated]);

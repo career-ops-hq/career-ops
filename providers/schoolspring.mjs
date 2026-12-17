@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // SchoolSpring provider — K-12 districts hosted at `<district>.schoolspring.com`.
@@ -93,14 +93,15 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      fetchPage: async (page, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-        // No catch: a ctx.fetchJson rejection (including the probe's
-        // ProbePageBudgetReached) propagates unwrapped, and a real failure on any
-        // page fails the target instead of returning a partial list.
+      rowId: (row) => row?.jobId,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        // No catch: a first-page or probe rejection (including the probe's
+        // ProbePageBudgetReached) propagates unwrapped; a later-page failure
+        // keeps what was read, reported partial (providers/_paginate.mjs).
         const json = await fetchJsonWithRetry(ctx, pageUrl(host, page), { redirect: 'error' });
         const list = parseSchoolSpringPage(json, entry.name, `https://${host}`);
-        return { items: list.jobs, next: list.rawCount < PAGE_SIZE ? null : page + 1 };
+        return { items: list.jobs, rows: list.rows, next: list.rawCount < PAGE_SIZE ? null : page + 1 };
       },
     });
     // The same mark scan.mjs reads to log a sampled board partial (lib/board-truncation.mjs).
@@ -139,14 +140,14 @@ const clean = (s) => decodeEntities(String(s ?? '')).trim();
  * @param {any} json
  * @param {string} companyName
  * @param {string} origin  e.g. "https://acme.schoolspring.com"
- * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, postedAt?: number}>, rawCount: number}}
+ * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, postedAt?: number}>, rows: any[], rawCount: number}}
  */
 export function parseSchoolSpringPage(json, companyName, origin) {
   // Only the documented contentless bodies (null, {} and []) read as empty. Any
   // other primitive (a bare string or number) is not this API's envelope.
-  if (json == null) return { jobs: [], rawCount: 0 };
+  if (json == null) return { jobs: [], rows: [], rawCount: 0 };
   if (typeof json !== 'object') throw new Error(`schoolspring: unexpected response type ${typeof json}, expected a JSON object`);
-  if (Object.keys(json).length === 0) return { jobs: [], rawCount: 0 };
+  if (Object.keys(json).length === 0) return { jobs: [], rows: [], rawCount: 0 };
   // The API always answers success:true on a good response, so require it rather
   // than treating only an explicit success:false as a failure.
   if (json.success !== true) throw new Error(`schoolspring: API error: ${json.message || 'response did not report success:true'}`);
@@ -175,5 +176,5 @@ export function parseSchoolSpringPage(json, companyName, origin) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
   }
-  return { jobs, rawCount: list.length };
+  return { jobs, rows: list, rawCount: list.length };
 }

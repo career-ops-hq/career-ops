@@ -31,7 +31,7 @@
 // re-listing turned it into "International Falls, MN, USA". This provider
 // renders it the way Dover's page does, "Remote (International)".
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -150,7 +150,7 @@ function formatLocation(loc) {
  *
  * @param {any} json
  * @param {{ companyName: string, companySegment: string }} opts
- * @returns {{ jobs: Array<{title: string, url: string, company: string, location: string}>, ids: string[], rawCount: number, hasNext: boolean, count: number | null }}
+ * @returns {{ jobs: Array<{title: string, url: string, company: string, location: string}>, rawCount: number, hasNext: boolean, count: number | null }}
  */
 export function parseDoverPage(json, { companyName, companySegment }) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.results)) {
@@ -160,7 +160,6 @@ export function parseDoverPage(json, { companyName, companySegment }) {
   const rawCount = json.results.length;
   // One id per row served, kept or dropped (unpublished / sample / untitled), so
   // a page of dropped rows still counts as progress for the pagination walk.
-  const ids = json.results.map((j, i) => (j && typeof j === 'object' && typeof j.id === 'string' && j.id ? j.id : `#${JSON.stringify(j)}:${i}`));
   const jobs = [];
   for (const j of json.results) {
     if (!j || typeof j !== 'object') continue;
@@ -185,7 +184,7 @@ export function parseDoverPage(json, { companyName, companySegment }) {
     });
   }
   const count = Number.isInteger(json.count) && json.count >= 0 ? json.count : null;
-  return { jobs, ids, rawCount, hasNext: typeof json.next === 'string' && json.next !== '', count };
+  return { jobs, rawCount, hasNext: typeof json.next === 'string' && json.next !== '', count };
 }
 
 /** @type {Provider} */
@@ -239,7 +238,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       // A status-less failure is retryable. verify-portals probes with
       // ctx.maxPages set and wants that failure back at once, so a probe
       // gets no retries. A normal scan keeps RETRY_POLICY (two retries).
@@ -253,13 +251,14 @@ export default {
       try {
         parsed = parseDoverPage(json, { companyName, companySegment });
       } catch (err) {
-        // A reshaped response fails the scan on any page, as it always did.
-        throw Object.assign(/** @type {Error} */ (err), { doverShape: true });
+        // A reshaped response is a failed page: page 1 throws it as it is, a
+        // later page keeps what was read and is reported malformed-page.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page' });
       }
       // Natural end: a short page (raw count, before row filtering) or no `next`.
       return {
+        rows: json.results,
         items: parsed.jobs,
-        ids: parsed.ids,
         next: parsed.rawCount < PAGE_SIZE || !parsed.hasNext ? null : page + 1,
         total: parsed.count,
       };
@@ -267,10 +266,14 @@ export default {
 
     // A probe wants a failure back at once, unwrapped; a scan keeps the pages
     // it read and reports the board partial (lib/board-truncation.mjs).
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
-    if (/** @type {any} */ (walk.error)?.doverShape) throw walk.error;
+    // Progress is judged on every raw result; one without a string id is keyed
+    // by the walker's bounded fingerprint, never serialized here.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (j) => j.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ j) => (j && typeof j === 'object' ? j.id : null),
+    });
     const jobs = walk.items;
-    if (walk.error) {
+    if (walk.error && walk.truncated?.reason === 'fetch-error') {
       const err = /** @type {any} */ (walk.error);
       const attempts = err?.attempts ?? RETRY_POLICY.retries + 1;
       console.error(`⚠️  dover: ${entry.name} stopped at page ${walk.pages + 1} after ${attempts} attempts (${jobs.length} jobs): ${err?.message}`);

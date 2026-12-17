@@ -30,7 +30,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const API = 'https://api.higherme.com/classic/jobs';
@@ -119,29 +119,28 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const q = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), includes: 'location,location.brand' });
       q.set('filters[brand.id]', brand);
       const json = await fetchJsonWithRetry(ctx, `${API}?${q}`, { redirect: 'error' });
       const parsed = parseHigherMePage(json, brand, company);
-      // Progress counts every row the API returned, including unpublished or
-      // hidden ones the parser skips, so a page of skipped rows is not the end.
-      const ids = json.data.map((row, i) => String(coerceId(row?.id) ?? `${page}:${i}`));
       const total = Number(json.meta.total);
       return {
+        // Progress counts every row the API returned, including unpublished or
+        // hidden ones the parser skips, so a page of skipped rows is not the end.
+        rows: json.data,
         items: parsed.jobs,
-        ids,
-        // A short page is the last page.
-        next: parsed.rawCount < PAGE_SIZE ? null : page + 1,
+        // The pager's own end: a short page, or this page is `meta.last_page`.
+        // The API refuses a page past last_page (HTTP 403), so asking for it
+        // after a full last page would turn a complete read into a failed one.
+        next: parsed.rawCount < PAGE_SIZE || (Number.isInteger(parsed.lastPage) && page >= parsed.lastPage) ? null : page + 1,
         ...(Number.isFinite(total) ? { total } : {}),
       };
     };
 
-    // A health probe (ctx.maxPages) surfaces any page failure; a scan keeps the
-    // pages already read and reports the board partial (fetch-error).
+    // A failed later page keeps the pages already read, reported partial
+    // (fetch-error); a health probe or a first page rethrows (_paginate.mjs).
     const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.url,
-      onError: Number.isInteger(ctx?.maxPages) ? 'throw' : 'partial',
+      start: 1, fetchPage, idOf: (job) => job.url, rowId: (row) => row?.id, delayMs: INTER_PAGE_DELAY_MS,
     });
     return reportWalks(walk.items, 'higherme', company, [walk.truncated]);
   },

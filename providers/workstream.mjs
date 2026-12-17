@@ -19,13 +19,14 @@
 // Detection: `https://www.workstream.us/j/<8 hex>[/<slug>]`. Host is a fixed
 // literal.
 //
-// Pagination ends only on the board's own proof (providers/_paginate.mjs): the
-// last page `totalPages` names, an empty page, or a page of postings already
-// seen. There is no page cap; a `max_pages` / `max_jobs` on the entry is an
+// Pagination ends only on the board's own proof (providers/_paginate.mjs): an
+// empty page or a page of postings already seen. The page's `totalPages` is a
+// reported count, never proof of the end: a board that understates it is
+// still read to its end. There is no page cap; a `max_pages` / `max_jobs` on the entry is an
 // explicit sample, reported as a partial read.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const ORIGIN = 'https://www.workstream.us';
@@ -97,13 +98,15 @@ export function parseWorkstreamPage(html, hex, slug, company) {
   const linkRe = new RegExp(`^https://www\\.workstream\\.us/j/${hex}/${slug}/[^/?#"]+/[^/?#"]+-[0-9a-f]{8}$`);
   const jobs = [];
   const seen = new Set();
-  // One id per card the page served, kept or dropped, so a page of dropped
-  // cards still counts as progress for the pagination walk.
-  const ids = [];
+  // One row per card the page served, kept or dropped, so a page of dropped
+  // cards still counts as progress for the pagination walk. A card with no
+  // link is identified by its whole markup (never a truncated prefix).
+  /** @type {Array<{ href: string | null, card: string }>} */
+  const rows = [];
   cardStarts.forEach((start, i) => {
     const card = page.slice(start, i + 1 < cardStarts.length ? cardStarts[i + 1] : page.length);
     const a = card.match(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)<\/a>/i);
-    ids.push(a ? decodeEntities(a[1]) : card.slice(0, 500));
+    rows.push({ href: a ? decodeEntities(a[1]) : null, card: a ? '' : card });
     if (!a) return;
     let url = '';
     try {
@@ -119,7 +122,7 @@ export function parseWorkstreamPage(html, hex, slug, company) {
   if (!jobs.length && /href="[^"]*\/j\/[0-9a-f]{8}\/[^"]*-[0-9a-f]{8}(?:\?[^"]*)?"/i.test(page)) {
     throw new Error(`workstream: ${company} lists posting links but none could be parsed — the card markup changed`);
   }
-  return { jobs, ids, rawCount: cardStarts.length, totalPages: pagesMatch ? Number(pagesMatch[1]) : 1 };
+  return { jobs, rows, rawCount: cardStarts.length, totalPages: pagesMatch ? Number(pagesMatch[1]) : 1 };
 }
 
 /** @type {Provider} */
@@ -136,10 +139,8 @@ export default {
     if (!board || !HEX_RE.test(board.hex)) throw new Error(`workstream: cannot derive the board for ${entry?.name} — use https://www.workstream.us/j/<id>/<company-slug>`);
     const slug = board.slug ?? await discoverSlug(board.hex, ctx);
     const company = entry.name || slug;
-    const probing = Number.isInteger(ctx?.maxPages);
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const html = await fetchTextWithRetry(ctx, `${ORIGIN}/j/${board.hex}/${slug}/positions${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
       let parsed;
       try {
@@ -147,10 +148,14 @@ export default {
       } catch (err) {
         throw Object.assign(/** @type {Error} */ (err), { workstreamMarkup: true });
       }
-      return { items: parsed.jobs, ids: parsed.ids, next: page >= parsed.totalPages ? null : page + 1 };
+      // totalPages is not an end: the walk goes on until an empty page or a
+      // page of postings already read.
+      return { rows: parsed.rows, items: parsed.jobs, next: page + 1 };
     };
-    // A probe wants a failure back at once, unwrapped; a scan keeps the pages it read.
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
+    // A probe gets a failure back at once, unwrapped; a scan keeps the pages it read.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (j) => j.url, rowId: (r) => r?.href, delayMs: INTER_PAGE_DELAY_MS,
+    });
     // A page that is not a Workstream list (markup changed) fails the scan on any
     // page, as it always did; only a failed request is a partial read.
     if (/** @type {any} */ (walk.error)?.workstreamMarkup) throw walk.error;

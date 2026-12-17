@@ -336,7 +336,8 @@ try {
   const pinnedPages = [
     pad([row('pin-fresh', freshCreatedAt, true), row('pin-old', staleCreatedAt, true), row('a', freshCreatedAt)], 'p0'),
     pad([row('b', freshCreatedAt)], 'p1'),
-    [row('c', staleCreatedAt), row('d', freshCreatedAt)],
+    // Full as well, so the age cutoff (not a short page) is what stops before page 4.
+    pad([row('c', staleCreatedAt), row('d', freshCreatedAt)], 'p2'),
     [row('never-read', freshCreatedAt)],
   ];
   let pinnedCalls = 0;
@@ -513,10 +514,28 @@ try {
   if (stringWarning.includes('truncated at page 2 of 5 after an unknown number of attempts (20 jobs): plain string rejection')) pass('getro.fetch() warning says the attempts are unknown when a later page rejects with a non-object');
   else fail(`getro.fetch() string rejection truncation warning: ${stringWarning}`);
 
-  // Malformed / empty payload → empty array, no crash, no infinite pagination.
-  const getroEmpty = await getro.fetch(okEntry, { fetchJson: async () => ({}) });
+  // A payload with no results.jobs list is a failed page (malformed envelope),
+  // never an empty board; a real empty list is an empty board.
+  let malformedErr;
+  try { await getro.fetch(okEntry, { fetchJson: async () => ({}) }); } catch (e) { malformedErr = e; }
+  if (malformedErr && /could not be read/.test(malformedErr.message)) pass('getro.fetch() rejects a page-1 payload with no results.jobs list');
+  else fail(`getro.fetch() malformed payload: ${malformedErr?.message ?? 'returned as an empty board'}`);
+  const getroEmpty = await getro.fetch(okEntry, { fetchJson: async () => ({ results: { count: 0, jobs: [] } }) });
   if (Array.isArray(getroEmpty) && getroEmpty.length === 0) pass('getro.fetch() tolerates an empty payload');
   else fail(`getro.fetch() empty handling: ${JSON.stringify(getroEmpty)}`);
+
+  // `getro_max_pages`, the older spelling of `max_pages`, is still an explicit,
+  // reported sample, not dropped.
+  {
+    let pagesAsked = 0;
+    const quietErr = console.error; console.error = () => {};
+    let sampled;
+    try {
+      sampled = await getro.fetch({ ...okEntry, getro_max_pages: 1 }, { fetchJson: async () => { pagesAsked++; return { results: { count: 100, jobs: Array.from({ length: 20 }, (_, i) => ({ id: pagesAsked * 100 + i, title: 'T', url: `https://jobs.examplevc.example/a${pagesAsked}-${i}`, organization: { name: 'Acme' } })) } }; } });
+    } finally { console.error = quietErr; }
+    if (pagesAsked === 1 && sampled.length === 20 && sampled.truncated?.reason === 'entry-limit') pass('getro.fetch() honors getro_max_pages as a reported entry-limit sample');
+    else fail(`getro.fetch() getro_max_pages: ${pagesAsked} pages, ${sampled?.length} jobs, ${JSON.stringify(sampled?.truncated)}`);
+  }
 } catch (e) {
   fail(`getro provider tests crashed: ${e.message}`);
 }

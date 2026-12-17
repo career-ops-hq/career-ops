@@ -29,7 +29,7 @@
 // posting date (the date column, where present, is the CLOSING date), so jobs
 // come back with an empty location and no postedAt.
 
-import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
+import { fetchTextWithRetry, isRefusedRedirectError } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -127,7 +127,7 @@ const hasClass = (tag, token) => (attr(tag, 'class') ?? '').split(/\s+/).include
 export function parsePageupListing(html, cfg, companyName) {
   const doc = String(html);
   const open = doc.match(/<tbody\b[^<>]*(?<![\w-])id=["']search-results-content["'][^<>]*>/i);
-  if (!open) return { valid: false, reason: 'no-table', linkCount: 0, hasMore: false, jobs: [] };
+  if (!open) return { valid: false, reason: 'no-table', linkCount: 0, links: [], hasMore: false, jobs: [] };
   const start = (open.index ?? 0) + open[0].length;
   const close = doc.slice(start).search(/<\/tbody\s*>/i);
   const end = close === -1 ? doc.length : start + close;
@@ -138,6 +138,8 @@ export function parsePageupListing(html, cfg, companyName) {
   // Posting anchors seen, before any is dropped as malformed — the page's own
   // row count, which is what the short-page stop in fetch() has to compare.
   let linkCount = 0;
+  /** @type {string[]} the posting anchors as served: the page's raw rows */
+  const links = [];
   // Opening and closing anchor positions are each collected in one pass and
   // walked together, so pairing them stays linear even when no anchor closes.
   const opens = [...body.matchAll(/<a\b[^<>]*>/gi)];
@@ -148,6 +150,7 @@ export function parsePageupListing(html, cfg, companyName) {
     // `job-link` is one token in a class list a tenant can theme.
     if (!hasClass(tag[0], 'job-link')) continue;
     linkCount++;
+    links.push(tag[0]);
     const href = attr(tag[0], 'href');
     if (!href) continue;
     let parsed;
@@ -180,7 +183,7 @@ export function parsePageupListing(html, cfg, companyName) {
   // read from it. Keyed on those rather than on row count, so a "no jobs
   // found" message row in an empty table still reads as an empty board.
   if (jobs.length === 0 && (linkCount > 0 || /\/job\/\d/.test(body))) {
-    return { valid: false, reason: 'no-jobs-parsed', linkCount, hasMore: false, jobs: [] };
+    return { valid: false, reason: 'no-jobs-parsed', linkCount, links, hasMore: false, jobs: [] };
   }
 
   // The "More Jobs" link sits after the table.
@@ -191,7 +194,7 @@ export function parsePageupListing(html, cfg, companyName) {
       if (hasClass(tag[0], 'more-link')) { hasMore = true; break; }
     }
   }
-  return { valid: true, linkCount, hasMore, jobs };
+  return { valid: true, linkCount, links, hasMore, jobs };
 }
 
 /** @type {Provider} */
@@ -210,9 +213,8 @@ export default {
     // ctx.maxPages is verify-portals' liveness-probe hint, bounded silently by paginate().
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       let html;
       try {
         // No retry while probing: a probe-budget rejection has no status, so
@@ -220,8 +222,9 @@ export default {
         // probe's remaining requests on it.
         html = await fetchTextWithRetry(ctx, listingUrl(cfg, page), { redirect: 'error' }, probing ? { retries: 0 } : {});
       } catch (err) {
-        // A probe needs the rejection unwrapped (ProbePageBudgetReached identity).
-        if (probing) throw Object.assign(err, { pageupProbe: true });
+        // A probe needs the rejection as is (ProbePageBudgetReached identity):
+        // rethrown untouched, and paginate() rethrows a probe's failure unchanged.
+        if (probing) throw err;
         // Some tenants have moved to a newer front end on their own domain and
         // redirect the vendor-host listing there. The bare "fetch failed" that
         // redirect:'error' produces says nothing about why.
@@ -255,12 +258,15 @@ export default {
       // tenant repeating its last page for an out-of-range `page` ends the
       // walk on that page of already-seen postings.
       const last = !parsed.hasMore && parsed.linkCount < PAGE_SIZE;
-      return { items: parsed.jobs, next: last ? null : page + 1 };
+      return { rows: parsed.links, items: parsed.jobs, next: last ? null : page + 1 };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
-    // A probe's fetch rejection propagates unwrapped, whichever page it hit.
-    if (walk.error && /** @type {any} */ (walk.error)?.pageupProbe) throw walk.error;
+    // Progress is every posting anchor the page served, keyed by its job id.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {string} */ tag) => attr(tag, 'href')?.match(/\/job\/(\d+)/)?.[1],
+      delayMs: INTER_PAGE_DELAY_MS,
+    });
     return reportWalks(walk.items, 'pageup', entry.name, [walk.truncated]);
   },
 };

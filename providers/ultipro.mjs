@@ -359,12 +359,16 @@ export default {
     const cfg = { origin, tenant: tenantId, boardId, companyName: entry.name };
     const listUrl = assertUltiproUrl(buildListUrl(origin, tenantId, boardId));
 
-    // Any list-page failure throws, as before (no partial board is kept).
+    // A first-page failure throws; a later one keeps the pages read and is
+    // reported partial (providers/_paginate.mjs).
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => /** @type {any} */ (job)._id,
-      fetchPage: async (skip, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // An id-less row is keyed by a fingerprint of the whole row, so two
+      // different rows never share a key and an exact repeat still matches.
+      rowId: (item) => item?.Id,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (skip) => {
         const json = await fetchJsonWithRetry(ctx, listUrl, {
           method: 'POST',
           redirect: 'error',
@@ -373,13 +377,9 @@ export default {
         }, RETRY_POLICY);
         const { jobs: pageJobs, total, raw } = parseListPage(json, cfg);
         // Every row the source returned counts as progress, usable or not.
-        const ids = raw.map((/** @type {any} */ item, /** @type {number} */ n) => {
-          const id = item && typeof item === 'object' && (typeof item.Id === 'number' || typeof item.Id === 'string') ? String(item.Id).trim() : '';
-          return id ? `id:${id}` : `#${n}:${JSON.stringify(item)?.slice(0, 200)}`;
-        });
         return {
+          rows: raw,
           items: pageJobs,
-          ids,
           next: raw.length < PAGE_SIZE ? null : skip + raw.length,
           ...(total !== null ? { total } : {}),
         };

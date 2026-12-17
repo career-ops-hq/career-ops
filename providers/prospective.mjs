@@ -24,7 +24,7 @@
 // `itemlist` container throws; a container with no postings is an empty board;
 // posting markers that yield no row throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -86,7 +86,7 @@ const PLACE_MODERN_RE = /<div\b[^>]*\bid="workplace"[^>]*>([\s\S]*?)<\/div>/i;
  * Parse one list page. Exported for unit tests.
  * @param {string} html
  * @param {string} company
- * @returns {{ jobs: import('./_types.js').Job[], markers: number, nextPage: (n: number) => boolean }}
+ * @returns {{ jobs: import('./_types.js').Job[], rows: { url: string | null, html: string }[], markers: number, nextPage: (n: number) => boolean }}
  */
 export function parseListPage(html, company) {
   const source = String(html ?? '');
@@ -98,6 +98,8 @@ export function parseListPage(html, company) {
     if (seq) pagerSeqs.add(Number(seq));
   }
   const jobs = [];
+  /** every vacancy row the page carried, kept or not: the walk's progress is judged on these */
+  const rows = [];
   const windows = source.split(/<div\b[^>]*\bclass="platform-item"[^>]*>/i).slice(1);
   let markers = 0;
   for (const win of windows) {
@@ -118,11 +120,13 @@ export function parseListPage(html, company) {
       url = postingUrl(modern[1], false);
       place = visibleText((PLACE_MODERN_RE.exec(win)?.[1] ?? '').replace(/<img\b[^>]*>/gi, ' '));
     }
+    rows.push({ url, html: win });
     if (!title || !url) continue;
     jobs.push({ title, url, company, location: tidyPlace(place) });
   }
   return {
     jobs,
+    rows,
     markers,
     // Only the pager's own links (class `backfor...`) advertise another page: an employer posting
     // URL elsewhere on the page that happens to carry `seq=2` must not.
@@ -143,25 +147,25 @@ export default {
     const tenant = resolveTenant(entry);
     if (!tenant) throw new Error(`prospective: expected an https <tenant>.prospective.ch careers_url for ${entry?.name ?? 'entry'}`);
     const company = String(entry?.name ?? '');
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const html = await fetchTextWithRetry(ctx, `https://${tenant}.prospective.ch/index.cfm?sprCd=en&wlgo=1&seq=${page}`, { redirect: 'error' });
-      const { jobs: parsed, markers, nextPage } = parseListPage(html, company);
+      const { jobs: parsed, rows, markers, nextPage } = parseListPage(html, company);
       if (markers > 0 && parsed.length === 0) {
         throw new Error(`prospective: page ${page} of ${tenant} has vacancy markers but no row could be parsed — the listing markup changed`);
       }
       // The pager decides: a page with no pager link to the next one is the last.
       // A page that repeats earlier postings may still link onward, so the page's
-      // own seq counts as progress next to its posting urls; a source whose pager
-      // never ends hits the helper's reported safety ceiling, not a silent count.
+      // own pager position is one of its rows next to every vacancy row it
+      // carried (parsed or not); a source whose pager never ends hits the
+      // helper's reported safety ceiling, not a silent count.
       return {
         items: parsed,
-        ids: markers === 0 ? [] : [`seq:${page}`, ...parsed.map((j) => j.url)],
+        rows: markers === 0 ? [] : [{ pagerSeq: page }, ...rows],
         next: nextPage(page + 1) ? page + 1 : null,
       };
     };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (row) => row.url ?? (row.pagerSeq === undefined ? null : `seq:${row.pagerSeq}`), delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'prospective', entry?.name || tenant, [walk.truncated]);
   },
 };

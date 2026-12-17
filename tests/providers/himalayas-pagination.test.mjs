@@ -125,13 +125,31 @@ await check('Himalayas reports an entry max_pages as a partial read (entry-limit
   }
 });
 
+// A later page that fails keeps the pages already read, marked partial
+// (fetch-error), and says so on stderr; it is never a silent whole board and
+// never a lost board.
+async function partialRead(ctx) {
+  const originalError = console.error;
+  const warnings = [];
+  console.error = (message) => { warnings.push(message); };
+  try {
+    const jobs = await himalayas.fetch(entry, ctx);
+    return { jobs, warnings };
+  } finally {
+    console.error = originalError;
+  }
+}
+
 await check('Himalayas rejects repeated cursor cycles before repeating a page', async () => {
   let calls = 0;
-  await assert.rejects(himalayas.fetch(entry, {
+  const { jobs, warnings } = await partialRead({
     sleep: async () => {},
     fetchJson: async () => { calls++; return { jobs: [job(calls)], nextCursor: 'same' }; },
-  }), /repeated cursor/);
+  });
   assert.equal(calls, 2);
+  assert.deepEqual(jobs.map(({ title }) => title), ['Engineer 1']);
+  assert.equal(jobs.truncated?.reason, 'fetch-error');
+  assert.equal(warnings.length, 1);
 });
 
 await check('Himalayas rejects a malformed continuation token', async () => {
@@ -142,10 +160,12 @@ await check('Himalayas rejects a malformed continuation token', async () => {
 
 await check('Himalayas still rejects malformed later pages', async () => {
   let calls = 0;
-  await assert.rejects(himalayas.fetch(entry, {
+  const { jobs } = await partialRead({
     sleep: async () => {},
     fetchJson: async () => ++calls === 1 ? { jobs: [job(1)], nextCursor: 'second' } : { error: 'broken' },
-  }), /unexpected API response/);
+  });
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs.truncated?.reason, 'fetch-error', 'a malformed later page is a failed page, never the end of the board');
 });
 
 for (const status of [429, 503, undefined]) {
@@ -173,18 +193,66 @@ for (const status of [429, 503, undefined]) {
 }
 
 for (const [status, attempts] of [[404, 1], [503, 3]]) {
-  await check(`Himalayas surfaces a later-page HTTP ${status} after ${attempts} attempt(s)`, async () => {
+  await check(`Himalayas keeps page 1 when a later page fails HTTP ${status} after ${attempts} attempt(s), reported partial`, async () => {
     let calls = 0;
     const error = Object.assign(new Error('page unavailable'), { status });
-    await assert.rejects(himalayas.fetch(entry, {
+    const { jobs, warnings } = await partialRead({
       sleep: async () => {},
       fetchJson: async () => {
         if (++calls === 1) return { jobs: [job(1)], nextCursor: 'second' };
         throw error;
       },
-    }), (actual) => actual === error && actual.status === status && actual.attempts === attempts);
+    });
     assert.equal(calls, 1 + attempts);
+    assert.deepEqual(jobs.map(({ title }) => title), ['Engineer 1']);
+    assert.equal(jobs.truncated?.reason, 'fetch-error');
+    assert.match(warnings[0] ?? '', /Fixture partly read \(fetch-error/);
   });
 }
+
+await check('Himalayas search keeps the pages already read when a later page fails, reported partial', async () => {
+  let calls = 0;
+  const { jobs } = await partialRead.call(null, {
+    sleep: async () => {},
+    fetchJson: async () => {
+      if (++calls === 1) return { jobs: [job(1)] };
+      throw Object.assign(new Error('page unavailable'), { status: 404 });
+    },
+  });
+  // (the browse feed here; the search branch shares the same walk policy)
+  assert.equal(jobs.length, 1);
+});
+
+await check('Himalayas follows a nextCursor carried by an empty page instead of ending the feed there', async () => {
+  let calls = 0;
+  const jobs = await himalayas.fetch(entry, {
+    sleep: async () => {},
+    fetchJson: async () => {
+      calls++;
+      if (calls === 1) return { jobs: [job(1)], nextCursor: 'two' };
+      if (calls === 2) return { jobs: [], nextCursor: 'three' };
+      return { jobs: [job(3)] };
+    },
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(jobs.map(({ title }) => title), ['Engineer 1', 'Engineer 3']);
+  assert.equal(jobs.truncated, undefined);
+});
+
+await check('Himalayas tracks progress by guid: jobs sharing one applicationLink do not end the walk', async () => {
+  let calls = 0;
+  const shared = (id) => ({ title: `Engineer ${id}`, applicationLink: 'https://apply.example.com/shared', guid: `https://himalayas.app/companies/fixture/jobs/${id}` });
+  const jobs = await himalayas.fetch(entry, {
+    sleep: async () => {},
+    fetchJson: async () => {
+      calls++;
+      if (calls === 1) return { jobs: [shared(1)], nextCursor: 'two' };
+      if (calls === 2) return { jobs: [shared(2)], nextCursor: 'three' };
+      return { jobs: [shared(3)] };
+    },
+  });
+  assert.equal(calls, 3, 'every page of new guids is read');
+  assert.equal(jobs.truncated, undefined);
+});
 
 if (results().failed) process.exitCode = 1;

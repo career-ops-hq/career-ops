@@ -139,6 +139,39 @@ try {
     fail(`parseJibeapplyResponse should not throw on null/undefined entries: ${e3.message}`);
   }
 
+  // A later page without its `jobs` array is a page that could not be read:
+  // page 1 is kept and the walk is reported partial, never a complete board.
+  {
+    const origErr = console.error;
+    console.error = () => {};
+    let broken;
+    try {
+      broken = await jibeapply.fetch(entry, {
+        transport: 'http', sleep: async () => {},
+        fetchJson: async (url) => (new URL(url).searchParams.get('page')
+          ? { error: 'temporarily unavailable' }
+          : { totalCount: 15, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) }),
+      });
+    } finally { console.error = origErr; }
+    if (broken.length === 10 && broken.truncated?.reason === 'malformed-page') pass('jibeapply.fetch() reports a later page without jobs[] as a partial read, not the end');
+    else fail(`jibeapply missing jobs[]: ${broken.length} jobs, truncated=${JSON.stringify(broken.truncated)}`);
+  }
+
+  // A transient 503 on a later page is retried before the walk gives up on it.
+  {
+    let p2 = 0;
+    const retried = await jibeapply.fetch(entry, {
+      transport: 'http', sleep: async () => {},
+      fetchJson: async (url) => {
+        if (!new URL(url).searchParams.get('page')) return { totalCount: 15, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) };
+        if (++p2 === 1) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return { totalCount: 15, count: 10, jobs: [{ title: 'Late', slug: 'late' }] };
+      },
+    });
+    if (retried.length === 11 && p2 === 2 && !retried.truncated) pass('jibeapply.fetch() retries a transient later-page 503');
+    else fail(`jibeapply transient 503: ${retried.length} jobs, ${p2} page-2 requests, truncated=${JSON.stringify(retried.truncated)}`);
+  }
+
   // fetch() pagination — 2 pages
   let pageRequests = 0;
   const fetchedJibe = await jibeapply.fetch(entry, {
@@ -215,8 +248,10 @@ try {
     fetchText: async () => { throw new Error('fetchText not expected'); },
     fetchJson: async () => { loopCalls++; return { totalCount: 1_000_000, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) }; },
   });
-  if (loopCalls === 2 && fetchedLoop.length === 10 && !boardTruncation(fetchedLoop)) {
-    pass('jibeapply.fetch() ends when a page repeats ids already seen');
+  // The walk stops there; with totalCount still claiming more than was read,
+  // the stop is reported partial (repeated-page), never a whole board.
+  if (loopCalls === 2 && fetchedLoop.length === 10 && boardTruncation(fetchedLoop)?.reason === 'repeated-page') {
+    pass('jibeapply.fetch() ends when a page repeats ids already seen, reported partial while the total claims more');
   } else {
     fail(`jibeapply page-ignoring server: requests=${loopCalls}, jobs=${fetchedLoop.length}`);
   }

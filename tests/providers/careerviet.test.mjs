@@ -403,6 +403,23 @@ try {
   } else {
     fail('a markup change must surface as an error, not as a board with no jobs');
   }
+  // A later page whose job cards no longer parse is a markup change, reported
+  // partial (malformed-page), not the end of the board (PRRT_kwDOR50T8s7FbQDp).
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const origErr = console.error;
+    console.error = () => {};
+    try {
+      const got = await careerviet.fetch({ name: 'Drift' }, {
+        sleep: async () => {},
+        fetchText: async (url) => (/trang-2/.test(url) ? '<div id="job-item-99999999"><span>no title link</span></div>' : CARD_MINIMAL),
+      });
+      if (got.length === 1 && boardTruncation(got)?.reason === 'malformed-page') pass('a later page of unparseable job cards is reported malformed-page, not read as the end');
+      else fail(`later markup drift: ${got.length} ${JSON.stringify(boardTruncation(got))}`);
+    } finally {
+      console.error = origErr;
+    }
+  }
 } catch (error) {
   fail(`careerviet provider tests could not run: ${error.message}`);
 }

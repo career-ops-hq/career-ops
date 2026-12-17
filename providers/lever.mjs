@@ -13,6 +13,8 @@ import { paginate, reportWalks } from './_paginate.mjs';
 // Auto-detects from careers_url via jobs.(eu.)?lever.co/<slug>.
 // Handles both explicit `api:` URLs and auto-detection from `careers_url`.
 
+/** Pause between Lever page requests (and before a shrink retry at the same offset). */
+const PAGE_DELAY_MS = 250;
 const ALLOWED_LEVER_HOSTS = new Set(['api.lever.co', 'api.eu.lever.co']);
 
 // The v0 postings endpoint returns the whole board in one response, with every
@@ -240,14 +242,14 @@ export default {
       const PAGE_BYTES = 4 * 1024 * 1024;
       // Shrinks persist: once a page needed a smaller limit, later pages start there.
       let pageSize = PAGE;
-      let requests = 0;
       /** @param {number} skip */
       const fetchPage = async (skip) => {
         // A page over the body cap is retried at the same offset with a smaller
         // limit; halving from 100 to MIN_PAGE bounds the retries (4 at most).
-        for (;;) {
-          if (requests > 0) await sleep(250, ctx);
-          requests++;
+        // The pause between pages is paginate()'s (delayMs below); a shrink
+        // retry at the same offset pauses here.
+        for (let shrinks = 0; ; shrinks++) {
+          if (shrinks > 0) await sleep(PAGE_DELAY_MS, ctx);
           const limit = pageSize;
           const pageUrl = new URL(apiUrl);
           pageUrl.searchParams.set('limit', String(limit));
@@ -267,12 +269,16 @@ export default {
           if (!Array.isArray(page)) throw Object.assign(new Error(`lever: ${entry.name} returned a non-array page (${typeof page}) for skip=${skip}`), { contract: true });
           if (page.length > limit) throw Object.assign(new Error(`lever: ${entry.name} returned ${page.length} postings for limit=${limit}`), { contract: true });
           // A short page is the last one; an empty page ends the walk on its own.
-          return { items: page, next: page.length < limit ? null : skip + page.length };
+          return { rows: page, items: page, next: page.length < limit ? null : skip + page.length };
         }
       };
       // A posting without a string id is keyed on its URL and title.
       const idOf = (/** @type {any} */ p) => (typeof p?.id === 'string' && p.id ? p.id : `${p?.hostedUrl ?? ''}|${p?.text ?? ''}`);
-      const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf, onError: 'partial' });
+      // Progress is keyed on the raw posting id; one without a usable id is
+      // keyed by its whole-row fingerprint (paginate's fallback).
+      // A walk that nears the board's watchdog deadline stops there and keeps
+      // what it read, reported partial ('deadline'), instead of losing it all.
+      const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf, rowId: (/** @type {any} */ p) => p?.id, delayMs: PAGE_DELAY_MS });
       if (walk.error) {
         if (/** @type {any} */ (walk.error)?.contract) throw walk.error;
         // A later page that fails after retries keeps the postings already read,

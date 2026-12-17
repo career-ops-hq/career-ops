@@ -136,7 +136,7 @@ async function fetchScope(query, entry, fallbackCompany, byUrl, ctx, state) {
     walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      onError: 'partial',
+      rowId: (j) => j?.id,
       fetchPage: async (page) => {
         const url = `${FEED_BASE}?page=${page}&${query}`;
         // redirect:'error' prevents SSRF via server-side redirects
@@ -155,14 +155,13 @@ async function fetchScope(query, entry, fallbackCompany, byUrl, ctx, state) {
           if (normalized) items.push(normalized);
         }
         // Progress is judged on every raw row, so rows the normalizer drops
-        // neither end the walk nor read as an empty page.
-        const ids = jobs.docs.map((j, i) => {
-          const id = coerceId(j?.id);
-          return id ? `id:${id}` : `row:${page}:${i}`;
-        });
-        // The last page: a short page, or page >= the reported total pages.
-        const last = jobs.docs.length < PER_PAGE || (Number.isInteger(jobs.pages) && page >= jobs.pages);
-        return { items, ids, total: Number.isInteger(jobs.total) && jobs.total >= 0 ? jobs.total : null, next: last ? null : page + 1 };
+        // neither end the walk nor read as an empty page. A short page is the
+        // last page; `jobs.pages` is a reported count and never proves the end.
+        return {
+          rows: jobs.docs, items,
+          total: Number.isInteger(jobs.total) && jobs.total >= 0 ? jobs.total : null,
+          next: jobs.docs.length < PER_PAGE ? null : page + 1,
+        };
       },
     });
   } catch (err) {

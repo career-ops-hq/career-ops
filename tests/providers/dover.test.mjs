@@ -219,7 +219,7 @@ try {
   // A server that ignores the offset ends on the repeated page, not a cap.
   let stuckCalls = 0;
   const stuck = await dover.fetch(big, { sleep: async () => {}, fetchJson: async () => { stuckCalls++; return full(0, 300); } });
-  if (stuckCalls === 2 && stuck.length === 300 && !boardTruncation(stuck)) pass('dover.fetch() ends on a page of already-seen ids (server ignoring offset)');
+  if (stuckCalls === 2 && stuck.length === 300 && boardTruncation(stuck)?.reason === 'repeated-page') pass('dover.fetch() ends on a page of already-seen ids (server ignoring offset), reported partial while count says more');
   else fail(`dover.fetch() repeated page: ${stuckCalls} calls, ${stuck.length} jobs`);
   // A full page of dropped rows (unpublished) is progress, not "no new ids".
   let dropCalls = 0;
@@ -530,6 +530,23 @@ try {
   });
   if (retryCalls === 2 && retried.length === 3) pass('dover.fetch() retries a transient slug lookup failure during a normal scan');
   else fail(`dover.fetch() lookup retry: ${retryCalls} lookups, ${retried.length} jobs`);
+  {
+    // A reshaped later page is a failed page kept partial (malformed-page), not a
+    // board failure that discards the pages already read; an id-less row too deep
+    // to serialize is skipped without rejecting its page.
+    let n = 0;
+    const { result: reshaped } = await captureConsoleErrors(() => dover.fetch(big, { sleep: async () => {}, fetchJson: async () => (n++ === 0 ? full(0, 300) : { results: null }) }));
+    if (reshaped.length === 300 && boardTruncation(reshaped)?.reason === 'malformed-page') pass('dover.fetch() keeps earlier pages when a later page is reshaped (malformed-page)');
+    else fail(`dover.fetch() reshaped later page: ${reshaped.length} jobs, ${JSON.stringify(boardTruncation(reshaped))}`);
+    let deep = {};
+    for (let i = 0; i < 12000; i++) deep = { n: deep };
+    const page = full(0, 5, null);
+    page.results.push({ title: 'deep', nested: deep });
+    let deepErr;
+    const deepJobs = await dover.fetch(big, { sleep: async () => {}, fetchJson: async () => page }).catch((e) => { deepErr = e; return []; });
+    if (!deepErr && deepJobs.length === 5) pass('dover.fetch() skips an unserializable id-less row without rejecting the page');
+    else fail(`dover.fetch() deep id-less row: ${deepErr?.message ?? deepJobs.length}`);
+  }
 } catch (e) {
   fail(`dover provider tests crashed: ${e.stack || e.message}`);
 }

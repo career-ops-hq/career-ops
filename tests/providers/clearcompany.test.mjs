@@ -287,3 +287,14 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
   if (threw) pass('clearcompany.fetch() throws when the first page fails');
   else fail('clearcompany.fetch() swallowed a first-page failure');
 }
+
+// A row whose id is not a scalar is dropped or kept on its own merits, never a
+// thrown page; its progress key falls back to the apply link (PRRT_kwDOR50T8s7FbQD0).
+{
+  let out;
+  try {
+    out = parseClearCompanyPage(page([{ ...row(1), id: { toString: null } }, row(2)]), 'Acme');
+  } catch (e) { out = e; }
+  if (!(out instanceof Error) && out.jobs.length === 2 && out.rows.length === 2 && mod.rawRowId(out.rows[0]) === out.rows[0].applyLink) pass('parseClearCompanyPage() keeps a row with a malformed id; its progress key is its apply link');
+  else fail(`clearcompany malformed id: ${out instanceof Error ? out.message : JSON.stringify(out.jobs.length)}`);
+}

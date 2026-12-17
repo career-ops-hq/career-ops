@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // Deutsche Bahn provider — single-company (pattern: ibm/dassault/rheinmetall).
@@ -123,8 +123,18 @@ export function parseHits(html, origin) {
  * @param {string} html
  */
 export function countHitAnchors(html) {
-  if (typeof html !== 'string') return 0;
-  return (html.match(/<a\b[^>]*class="[^"]*m-search-hit\b[^"]*"/gi) || []).length;
+  return hitAnchors(html).length;
+}
+
+/**
+ * Every hit anchor tag the page carries, before parseHits drops malformed or
+ * repeated rows: the raw rows the walk judges progress and page size on.
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function hitAnchors(html) {
+  if (typeof html !== 'string') return [];
+  return html.match(/<a\b[^>]*class="[^"]*m-search-hit\b[^"]*"[^>]*>/gi) || [];
 }
 
 /**
@@ -212,14 +222,12 @@ export default {
     // (paginate() bounds it), each a multi-megabyte document, and a failed
     // page under a probe throws unwrapped (verify-portals reads
     // ProbePageBudgetReached by type).
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
     // Each page is a multi-megabyte HTML document; an occasional timeout/abort
     // on one is a transient blip, not a board failure — fetchTextWithRetry
     // absorbs it instead of failing the whole scan.
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       const url = `${cfg.searchBase}?qli=true&query=&sort=${SORT}&itemsPerPage=${ITEMS_PER_PAGE}&pageNum=${page}`;
       const html = await fetchTextWithRetry(ctx, url, { headers: { accept: 'text/html' }, redirect: 'error', timeoutMs: PAGE_TIMEOUT_MS });
       const rows = parseHits(html, cfg.origin);
@@ -227,7 +235,7 @@ export default {
       if (rows.length === 0) {
         if (page === 0) {
           assertEmptyFirstPage(html, url);
-          return { items: [], next: null };
+          return { rows: [], items: [], next: null };
         }
         assertNoUnparsedHits(html, url);
         // A later page with no hits ends the board only when the source says
@@ -248,7 +256,7 @@ export default {
             walkDetail: `page ${page} came back empty with ${count} postings reported`,
           });
         }
-        return { items: [], next: null }; // past the last page
+        return { rows: [], items: [], next: null }; // past the last page
       }
       // Postings the hit selector misses beside ones it matches: the parsed
       // rows stand (a partial gap is not a dead board), and the warning keeps
@@ -257,10 +265,12 @@ export default {
       if (missed > 0) {
         console.warn(`deutschebahn: ${entry.name}: page ${page} links ${missed} posting(s) no hit anchor carries — the hit markup may have a new variant`);
       }
-      // The short-page stop reads the hit count the source returned, never the
-      // parsed or post-dedup count: tie-order drift can make a full page
-      // repeat earlier hits while later pages still hold unseen postings.
-      return { items: rows, next: countHitAnchors(html) < ITEMS_PER_PAGE ? null : page + 1, ...(count === null ? {} : { total: count }) };
+      // Progress and the short-page stop read the hit anchors the source
+      // returned, never the parsed or post-dedup rows: tie-order drift can make
+      // a full page repeat earlier parsed hits around a new untitled one while
+      // later pages still hold unseen postings.
+      const anchors = hitAnchors(html);
+      return { rows: anchors, items: rows, next: anchors.length < ITEMS_PER_PAGE ? null : page + 1, ...(count === null ? {} : { total: count }) };
     };
 
     // A failed first page is a dead board and propagates; a later page that
@@ -269,7 +279,10 @@ export default {
     // source-reports-more) so scan.mjs logs it `partial`
     // instead of `reachable` (lib/board-truncation.mjs). Under a probe any
     // failure propagates unwrapped.
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (row) => row.id, onError: probing ? 'throw' : 'partial' });
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (row) => row.id, delayMs: PAGE_DELAY_MS,
+      rowId: (/** @type {string} */ anchor) => anchor.match(/[?&](?:amp;)?jobId=(\d+)/)?.[1],
+    });
     // A markup change is a broken scan on any page, never a partial read.
     if (/** @type {any} */ (walk.error)?.markupChanged) throw walk.error;
     const jobs = walk.items.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));

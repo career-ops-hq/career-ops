@@ -527,9 +527,10 @@ try {
       };
     },
   });
-  // Each request after the first waits the pause; a batch's four wait it out together.
-  if (parallelJobs.length === 950 && parallelCalls.length === 10 && peakInFlight === 4 && parallelSleeps.length === 9) {
-    pass('feishu-jobs.fetch() fetches the pages after the first four at a time, each pausing before it starts');
+  // The walker pauses once before each batch of four (the same wall-clock wait
+  // as each of the four pausing together): batches 2-5, 6-9, 10 = 3 pauses.
+  if (parallelJobs.length === 950 && parallelCalls.length === 10 && peakInFlight === 4 && parallelSleeps.length === 3) {
+    pass('feishu-jobs.fetch() fetches the pages after the first four at a time, pausing before each batch');
   } else {
     fail(`feishu-jobs.fetch() parallel pages: ${parallelJobs.length} jobs, ${parallelCalls.length} requests, peak ${peakInFlight} in flight, ${parallelSleeps.length} sleeps`);
   }
@@ -569,6 +570,41 @@ try {
     pass('feishu-jobs.fetch() still throws when the very first request fails (dead board reads as failure)');
   } else {
     fail('feishu-jobs.fetch() swallowed a first-request failure');
+  }
+  {
+    // Contract (providers/_paginate.mjs): progress on raw rows; probes and
+    // empty-handed failures propagate.
+    const post = (opts) => JSON.parse(opts.body);
+    const idless = Array.from({ length: 100 }, (_, i) => ({ title: `无ID ${i}`, extra: i }));
+    let reqs = 0;
+    const jobsA = await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL, keywords: ['AI'] }, {
+      sleep: async () => {},
+      fetchJson: async (_u, opts) => { reqs++; return post(opts).offset === 0 ? { code: 0, data: { count: 0, job_post_list: idless } } : { code: 0, data: { count: 0, job_post_list: [mkJob('9001', '有效岗位')] } }; },
+    });
+    if (reqs === 2 && jobsA.length === 1) pass('feishu-jobs.fetch() reads on past a full page of id-less rows (not an empty page)');
+    else fail(`feishu-jobs id-less full page: ${reqs} requests, ${jobsA.length} jobs`);
+
+    const ProbeStop = class extends Error {};
+    let probeErr;
+    try {
+      await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL, keywords: ['AI', 'ML'] }, {
+        maxPages: 1, sleep: async () => {},
+        fetchJson: async (_u, opts) => { if (post(opts).keyword === 'ML') throw new ProbeStop('budget'); return { code: 0, data: { count: 1, job_post_list: [mkJob('9100', '岗位')] } }; },
+      });
+    } catch (e) { probeErr = e; }
+    if (probeErr instanceof ProbeStop) pass('feishu-jobs.fetch() propagates a probe rejection on a later keyword unwrapped');
+    else fail(`feishu-jobs probe later keyword: ${probeErr}`);
+
+    let emptyErr;
+    const quietErr = console.error; console.error = () => {};
+    try {
+      await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL, keywords: ['AI'] }, {
+        sleep: async () => {},
+        fetchJson: async (_u, opts) => { if (post(opts).offset > 0) throw Object.assign(new Error('HTTP 400'), { status: 400 }); return { code: 0, data: { count: 0, job_post_list: Array.from({ length: 100 }, (_, i) => ({ id: String(9200 + i), title: '' })) } }; },
+      });
+    } catch (e) { emptyErr = e; } finally { console.error = quietErr; }
+    if (emptyErr && /HTTP 400/.test(emptyErr.message)) pass('feishu-jobs.fetch() rethrows a page failure when no job was read to keep');
+    else fail(`feishu-jobs empty-handed failure: ${emptyErr}`);
   }
 } catch (e) {
   fail(`feishu-jobs provider tests crashed: ${e.message}`);

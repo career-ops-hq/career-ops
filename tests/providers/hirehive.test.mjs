@@ -68,7 +68,7 @@ function makeCtx(pages, extra = {}) {
 }
 
 const fullPage = (prefix, n = PAGE_SIZE) =>
-  Array.from({ length: n }, (_, i) => item({ title: `${prefix} ${i}`, hosted_url: `${ORIGIN}/${prefix}-${i}-x${i}` }));
+  Array.from({ length: n }, (_, i) => item({ id: `job_${prefix}${i}`, title: `${prefix} ${i}`, hosted_url: `${ORIGIN}/${prefix}-${i}-x${i}` }));
 
 test('id is "hirehive"', () => {
   assert.equal(hirehive.id, 'hirehive');
@@ -324,24 +324,46 @@ test('a fetch rejection while probing propagates unchanged', async () => {
   await assert.rejects(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx)), (err) => err === boom);
 });
 
-test('a failed later page fails the fetch instead of returning a partial board', async () => {
+test('a failed later page keeps the pages already read, reported partial (fetch-error)', async () => {
   const err = Object.assign(new Error('HTTP 503'), { status: 503 });
   const ctx = makeCtx((page) => (page === 1 ? envelope(fullPage('a'), { hasNext: true }) : err));
   const warnings = [];
-  const orig = console.warn;
-  console.warn = (m) => warnings.push(String(m));
+  const orig = console.error;
+  console.error = (m) => warnings.push(String(m));
+  let jobs;
   try {
-    await assert.rejects(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN, max_pages: 2 }, /** @type {any} */ (ctx)), (e) => e === err);
+    jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
   } finally {
-    console.warn = orig;
+    console.error = orig;
   }
-  assert.deepEqual(warnings, [], 'no partial-read warning fires on a fetch error (it fails loud)');
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Acme partly read \(fetch-error/);
 });
 
-test('a 404 on a later page is not reported as a missing tenant', async () => {
+test('a 404 on a later page is a partial read, not a missing tenant', async () => {
   const err = Object.assign(new Error('HTTP 404'), { status: 404 });
   const ctx = makeCtx((page) => (page === 1 ? envelope(fullPage('a'), { hasNext: true }) : err));
-  await assert.rejects(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx)), (e) => e === err);
+  const orig = console.error;
+  console.error = () => {};
+  let jobs;
+  try {
+    jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+});
+
+test('progress keys on the row id: a page of blank hosted_urls with new ids does not end the walk', async () => {
+  const blank = (prefix) => Array.from({ length: PAGE_SIZE }, (_, i) => item({ id: `job_${prefix}${i}`, hosted_url: '' }));
+  const ctx = makeCtx([envelope(blank('a'), { hasNext: true }), envelope(blank('b'), { hasNext: true, page: 2 }), envelope([item()], { page: 3 })]);
+  const jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
+  assert.equal(ctx.calls.length, 3, 'every page of new row ids is requested');
+  assert.equal(jobs.length, 1);
+  assert.equal(boardTruncation(jobs), null);
 });
 
 test('an unknown tenant (404) is reported as a missing tenant with status 404', async () => {

@@ -266,7 +266,7 @@ try {
   {
     const s = makeCtx({ searchPages: () => fullPage(0) });
     const run = await captureStderr(() => provider.fetch({ name: 'Acme' }, s.ctx));
-    if (run.result.length === 50 && s.search.length === 2 && !boardTruncation(run.result)) pass('epam: a server ignoring the offset ends on the repeated page');
+    if (run.result.length === 50 && s.search.length === 2 && boardTruncation(run.result)?.reason === 'repeated-page') pass('epam: a server ignoring the offset ends on the repeated page, reported partial while total says more');
     else fail(`epam repeated page: ${run.result.length} jobs, ${s.search.length} searches`);
   }
   // (c) The entry's own max_pages on a full board: an explicit sample, reported (entry-limit).
@@ -344,6 +344,20 @@ try {
     markOfferSeen(bareFirst, urlOnly);
     if (!isOfferSeen(bareMoved, urlOnly)) pass('epam: the second URL is new to URL dedup alone, so the identity is what matches it');
     else fail('epam: the second URL is already deduped by URL; the identity test proves nothing');
+  }
+  {
+    // Progress keys follow the parser's UID rule (providers/_paginate.mjs rowId):
+    // an object uid with a throwing toString never reaches String(), and blank
+    // uids do not mask distinct postings on consecutive full pages.
+    const evil = { toString: null };
+    const s1 = makeCtx({ searchPages: (from) => (from === 0 ? [row(1, { uid: evil }), ...Array.from({ length: 49 }, (_, i) => row(i + 2))] : []), total: 50 });
+    const r1 = await captureStderr(() => provider.fetch({ name: 'Acme' }, s1.ctx));
+    if (r1.result.length === 50) pass('epam: an object uid does not fail the page (no String() on it)');
+    else fail(`epam object uid: ${r1.result.length} jobs`);
+    const s2 = makeCtx({ searchPages: (from) => (from < 100 ? Array.from({ length: 50 }, (_, i) => row(from + i, { uid: '' })) : []), total: 100 });
+    const r2 = await captureStderr(() => provider.fetch({ name: 'Acme' }, s2.ctx));
+    if (r2.result.length === 100 && s2.search.length === 3) pass('epam: blank uids fall back to the posting path, so distinct full pages are not read as repeats');
+    else fail(`epam blank uid: ${r2.result.length} jobs, ${s2.search.length} searches`);
   }
 } catch (err) {
   fail(`epam test crashed: ${err.stack || err.message}`);

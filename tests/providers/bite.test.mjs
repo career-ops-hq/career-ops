@@ -177,17 +177,29 @@ await check('an entry max_pages is a reported partial read (entry-limit)', async
   assert.match(errs[0], /Acme partly read \(entry-limit/);
 });
 
-await check('a search that ignores offset ends on the page of already-seen ids', async () => {
+await check('a search that ignores offset ends on the page of already-seen ids, reported partial while the total says more remain', async () => {
   const ctx = stubCtx(() => answer(fullRows(0), 999999));
   const [jobs] = await quietErrors(() => bite.fetch(entry, ctx));
   assert.equal(ctx.calls.json.length, 2);
   assert.equal(jobs.length, 100);
-  assert.equal(boardTruncation(jobs), null);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page');
 });
 
-await check('a broken envelope on page two still fails the scan loud (not a partial read)', async () => {
+await check('a broken envelope on page two keeps page one and is reported malformed-page, never the end', async () => {
   const ctx = stubCtx((body) => (body.offset === 0 ? answer(fullRows(0)) : { error: 'x' }));
-  await assert.rejects(() => bite.fetch(entry, ctx), /expected jobPostings/);
+  const orig = console.error; console.error = () => {};
+  let jobs;
+  try { jobs = await bite.fetch(entry, ctx); } finally { console.error = orig; }
+  assert.equal(jobs.length, 100);
+  assert.equal(jobs.truncated?.reason, 'malformed-page');
+});
+
+await check('a re-served page of id-less postings ends the walk (stable progress keys), PRRT_kwDOR50T8s7FbQDR', async () => {
+  const idless = fullRows(0).map(({ id, ...p }) => p);
+  const ctx = stubCtx(() => answer(idless, 100000));
+  const jobs = await bite.fetch(entry, ctx);
+  assert.equal(ctx.calls.json.length, 2);
+  assert.equal(jobs.length, 100);
 });
 
 await check('probe: ctx.maxPages issues one search, unmarked, and a rejection propagates unwrapped', async () => {

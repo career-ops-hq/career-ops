@@ -201,17 +201,29 @@ test('entry max_pages is an explicit sample, reported as a partial read (entry-l
   }
 });
 
-test('a failed second page fails loud without the raise-max_pages warning', async () => {
-  const warned = [];
-  const warn = console.warn;
-  console.warn = (m) => warned.push(m);
+test('a failed second page keeps page one, reported fetch-error, without the raise-max_pages warning', async () => {
+  const lines = [];
+  const err = console.error;
+  console.error = (m) => lines.push(String(m));
+  let jobs;
   try {
     const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-    await assert.rejects(candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ pages: (p) => (p === 1 ? full(0) : boom) }))), (err) => err.status === 503);
+    jobs = await candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ pages: (p) => (p === 1 ? full(0) : boom) })));
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
-  assert.equal(warned.length, 0);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.ok(!lines.some((l) => /max_pages/.test(l) && /remove|raise/.test(l)));
+});
+
+test('a re-served page whose dropped row has no guid ends the walk (stable progress key), PRRT_kwDOR50T8s7FbQDg', async () => {
+  const page = full(0);
+  page.data[PAGE_SIZE - 1] = { ...page.data[PAGE_SIZE - 1], guid: null };
+  let calls = 0;
+  const jobs = await candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ pages: () => { calls++; return page; } })));
+  assert.equal(calls, 2);
+  assert.equal(jobs.length, PAGE_SIZE - 1);
 });
 
 test('probe: ctx.maxPages 1 reads one vacancy page, and a rejection propagates unwrapped', async () => {

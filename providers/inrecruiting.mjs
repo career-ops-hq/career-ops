@@ -33,7 +33,7 @@
 // subsidiary; `company` stays the portals.yml entry name, as for every other
 // single-company adapter.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -221,9 +221,6 @@ export default {
     if (!tenant) throw new Error(`inrecruiting: cannot derive a <tenant>.intervieweb.it career URL for ${entry.name}`);
     const careerUrl = `${tenant.origin}/${tenant.lang}/career`;
 
-    // verify-portals' liveness probe sets ctx.maxPages: its failures propagate
-    // unwrapped (ProbePageBudgetReached), and its bound is silent.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
     /** @type {{ announcesUrl: string, section: string } | null} */
     let paging = null;
@@ -231,6 +228,13 @@ export default {
     let notCareerPage = null;
     /** @param {Array<{title: string, url: string, location: string}>} rows */
     const toJobs = (rows) => rows.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));
+    // Progress follows the pager, not the postings: a page that only repeats
+    // postings already read but links a later page is still progress (the
+    // site overlaps pages). That cannot run away: the pager is followed only
+    // strictly forward (below), so the page numbers are a finite, rising chain.
+    // Output is still deduplicated by posting URL.
+    /** @param {number} page @param {Array<{url: string}>} rows */
+    const pageRows = (page, rows) => rows.map((row) => ({ page, url: row.url }));
 
     /**
      * Cursor: null for page 1 (the server-rendered career page), else the
@@ -245,17 +249,16 @@ export default {
         if (rows.length === 0) {
           assertParsedSomething(html, careerUrl);
           if (!ANNOUNCES_URL_RE.test(html)) notCareerPage = careerUrl;
-          return { items: [] };
+          return { rows: [], items: [] };
         }
         const next = parseNextPage(html);
         paging = next ? parsePagingConfig(html, tenant.host) : null;
-        return { items: toJobs(rows), next };
+        return { rows: pageRows(1, rows), items: toJobs(rows), next };
       }
       if (!paging) {
         // Page 1 links more pages but carries no paging config to request them with.
         throw new Error('it links more pages but its paging config was not found');
       }
-      await sleep(INTER_PAGE_DELAY_MS, ctx);
       const body = new URLSearchParams({
         act1: 'vacancyListCareer',
         section: paging.section,
@@ -282,14 +285,15 @@ export default {
       if (rows.length === 0) assertParsedSomething(pageHtml, paging.announcesUrl);
       const following = parseNextPage(pageHtml);
       // A pager pointing backwards or at itself would loop forever.
-      return { items: toJobs(rows), next: following && following.page > cursor.page ? following : null };
+      return { rows: pageRows(cursor.page, rows), items: toJobs(rows), next: following && following.page > cursor.page ? following : null };
     };
 
     const walk = await paginate(ctx, entry, {
       start: /** @type {{ page: number, order: string } | null} */ (null),
       fetchPage,
       idOf: (job) => job.url,
-      onError: probing ? 'throw' : 'partial',
+      rowId: (row) => `${row.page}:${row.url}`,
+      delayMs: INTER_PAGE_DELAY_MS,
     });
     if (notCareerPage) {
       throw new Error(`inrecruiting: ${notCareerPage} is not an InRecruiting career page (no vacancy list found)`);

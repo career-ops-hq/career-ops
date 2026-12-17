@@ -1,6 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { workplaceField } from './_workplace-type.mjs';
@@ -226,11 +226,8 @@ export default {
     const codes = parseCountries(entry?.epam);
     const ids = codes.length ? await resolveCountryIds(codes, ctx) : [];
 
-    // verify-portals' liveness probe sets `ctx.maxPages: 1`; the helper reads it as a silent bound.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       const json = await fetchJsonWithRetry(ctx, buildSearchUrl(ids, page * PAGE_SIZE), {
         redirect: 'error',
         headers: { accept: 'application/json' },
@@ -239,15 +236,16 @@ export default {
       try {
         items = parseSearchPage(json, entry?.name);
       } catch (err) {
-        // A reshaped response fails the scan on any page, as it always did.
-        throw Object.assign(/** @type {Error} */ (err), { epamShape: true });
+        // A reshaped response is a failed page: page 1 throws it as it is, a
+        // later page keeps what was read and is reported malformed-page.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page' });
       }
       const rows = /** @type {any[]} */ (json.data.jobs);
       const total = json.data.total;
       // The source's own row count decides the end (a short page); `total` never ends the walk.
       return {
+        rows,
         items,
-        ids: rows.map((r, i) => String(r?.uid ?? r?.seo?.url ?? `${page}:${i}`)),
         next: rows.length < PAGE_SIZE ? null : page + 1,
         ...(Number.isSafeInteger(total) && total >= 0 ? { total } : {}),
       };
@@ -255,10 +253,16 @@ export default {
     // A failed first page is a broken board, not an empty one, and a probe needs the rejection
     // unwrapped (ProbePageBudgetReached). Past page one in a real scan, keep what was collected
     // and say so.
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
-    if (/** @type {any} */ (walk.error)?.epamShape) throw walk.error;
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (j) => j.url, delayMs: PAGE_DELAY_MS,
+      // The parser's own UID rule decides whether a uid is a key; otherwise the
+      // posting's site path, otherwise the walker's row fingerprint. A uid is
+      // never coerced with String() (an object uid can throw, an empty one
+      // would mask distinct postings).
+      rowId: (/** @type {any} */ r) => (typeof r?.uid === 'string' && UID_RE.test(r.uid) ? `uid:${r.uid}` : (typeof r?.seo?.url === 'string' && r.seo.url.trim() ? `seo:${r.seo.url}` : null)),
+    });
     const out = walk.items;
-    if (walk.error) console.error(`⚠️  epam: ${entry?.name} truncated at page ${walk.pages + 1} (${out.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
+    if (walk.error && walk.truncated?.reason === 'fetch-error') console.error(`⚠️  epam: ${entry?.name} truncated at page ${walk.pages + 1} (${out.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     reportWalks(out, 'epam', entry?.name, [walk.truncated]);
     return out;
   },

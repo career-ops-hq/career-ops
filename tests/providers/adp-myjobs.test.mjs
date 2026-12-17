@@ -237,17 +237,19 @@ try {
   }
 
   {
-    // Pagination + transient failure: keep nothing partial silently — page-2 5xx exhausts retry and throws, no "raise max_pages" warning.
+    // Pagination + transient failure: page-2 5xx exhausts retry; the rows read
+    // are kept, marked partial (fetch-error), never silently, and the warning
+    // never blames max_pages.
     const warns = [];
     const origErr = console.error; console.error = (...a) => warns.push(a.join(' '));
-    let threw = false;
+    let got;
     try {
-      await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, mkCtx((url) => {
+      got = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, mkCtx((url) => {
         if (skipOf(url) === 0) return { count: 400, jobRequisitions: mkRows(1, 200) };
         const e = new Error('HTTP 503'); e.status = 503; throw e;
       }));
-    } catch { threw = true; } finally { console.error = origErr; }
-    check(threw && !warns.some(w => /raise max_pages/.test(w)), 'fetch() fails loud on a page-2 5xx and never blames max_pages');
+    } finally { console.error = origErr; }
+    check(got?.length === 200 && boardTruncation(got)?.reason === 'fetch-error' && !warns.some(w => /raise max_pages/.test(w)), 'fetch() keeps page 1 on a page-2 5xx, reports it partial (fetch-error), never blames max_pages');
   }
 
   {
@@ -287,6 +289,18 @@ try {
     const badDate = mkCtx((url) => (url.includes('/job-requisitions/') ? { jobRequisitions: [{ jobDescription: 'x', postingDate: 'garbage' }] } : { count: 1, jobRequisitions: mkRows(1, 1) }));
     const j2 = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID, fetchDetails: true } }, badDate);
     check(j2[0].description === 'x' && j2[0].postedAt === undefined, 'an unparseable postingDate is left undefined, not NaN');
+  }
+
+  {
+    // A full page of rows with reqIds but no titles is not the end: the walk
+    // reads on by its raw rows (PRRT_kwDOR50T8s7FbOul).
+    const ctx = mkCtx((url) => {
+      const skip = skipOf(url);
+      if (skip === 0) return { count: 210, jobRequisitions: mkRows(1, 200).map((r) => ({ ...r, jobTitle: '', publishedJobTitle: '', requisitionTitle: '' })) };
+      return { count: 210, jobRequisitions: skip === 200 ? mkRows(201, 10) : [] };
+    });
+    const jobs = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, ctx);
+    check(jobs.length === 10 && !boardTruncation(jobs), 'a page of title-less rows does not end the walk: the next offset is read');
   }
 
   assert.ok(true);

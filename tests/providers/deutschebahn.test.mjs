@@ -342,6 +342,21 @@ try {
   const { jobs: fallbackJobs } = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588', max_pages: 0 }, fallbackCtx) }));
   if (fallbackJobs.length === 7 && fallbackCalls === 8 && !boardTruncation(fallbackJobs)) pass('deutschebahn.fetch() ignores a non-positive max_pages and reads to the end');
   else fail(`deutschebahn.fetch() max_pages fallback wrong: ${fallbackJobs.length} jobs after ${fallbackCalls} calls`);
+  {
+    // Progress is judged on the raw hit anchors (providers/_paginate.mjs): a full
+    // page that repeats every parsed posting around one new untitled hit is not
+    // a repeated page, so the next page is still read.
+    const first = Array.from({ length: PAGE_SIZE }, (_, i) => String(810000 + i));
+    const pages = [
+      '<html>' + first.map((id) => dbHit(id, `Job ${id}`, 'Berlin, Deutschland')).join('') + '</html>',
+      '<html>' + first.slice(1).map((id) => dbHit(id, `Job ${id}`, 'Berlin, Deutschland')).join('') + dbHit('819999', '', 'Berlin, Deutschland') + '</html>',
+      '<html>' + dbHit('820001', 'Job last', 'Berlin, Deutschland') + '</html>',
+    ];
+    let calls = 0;
+    const { jobs: progJobs } = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { sleep: async () => {}, fetchText: async () => pages[calls++] }) }));
+    if (calls === 3 && progJobs.some((j) => /Job last/.test(j.title))) pass('deutschebahn.fetch() keeps walking past a page whose only new hit is untitled (raw anchor progress)');
+    else fail(`deutschebahn.fetch() raw anchor progress: ${calls} calls, ${progJobs.length} jobs`);
+  }
 } catch (e) {
   fail(`deutschebahn provider tests crashed: ${e.message}`);
 }

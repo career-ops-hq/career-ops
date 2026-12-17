@@ -18,7 +18,7 @@
 // /salaryBrackets and a few other root paths under `User-agent: *` — none of
 // them covers the /companies/jobs listing paths this provider reads.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -117,7 +117,7 @@ function jobLocation(job) {
  * (no __NEXT_DATA__, or pageProps.jobs is not an array); returns rows: []
  * for a well-formed page with no postings.
  * @param {unknown} html
- * @returns {{ total: number | null, rawCount: number, rows: import('./_types.js').Job[], ids: string[] }}
+ * @returns {{ total: number | null, rawCount: number, rows: import('./_types.js').Job[], raw: unknown[] }}
  */
 export function parseBulldogjobPage(html) {
   const data = extractNextData(html);
@@ -131,9 +131,6 @@ export function parseBulldogjobPage(html) {
   }
   const total = Number.isInteger(pageProps.totalCount) ? pageProps.totalCount : null;
   const rows = [];
-  // One id per posting served, kept or dropped, so a page of malformed rows
-  // still counts as progress for the pagination walk.
-  const ids = list.map((job, i) => (typeof job?.id === 'string' && job.id.trim() ? job.id.trim() : `#${i}:${JSON.stringify(job)}`));
   for (const job of list) {
     if (!job || typeof job !== 'object') continue;
     const id = typeof job.id === 'string' ? job.id.trim() : '';
@@ -153,7 +150,9 @@ export function parseBulldogjobPage(html) {
     if (typeof job.locale === 'string' && job.locale.trim()) row.language = job.locale.trim();
     rows.push(row);
   }
-  return { total, rawCount: list.length, rows, ids };
+  // raw: every posting served, kept or dropped, so a page of malformed rows
+  // still counts as progress for the pagination walk.
+  return { total, rawCount: list.length, rows, raw: list };
 }
 
 /** @type {Provider} */
@@ -172,23 +171,21 @@ export default {
     }
     const searchPath = buildSearchPath(parsed);
 
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
       const html = await fetchTextWithRetry(ctx, pageUrl(searchPath, page), { redirect: 'error' });
       let parsedPage;
       try {
         parsedPage = parseBulldogjobPage(html);
       } catch (err) {
-        // A page that is not the documented shape fails the scan on any page, as it always did.
-        throw Object.assign(/** @type {Error} */ (err), { bulldogjobShape: true });
+        // A page that is not the documented shape is a failed page: page 1 fails
+        // the scan, a later one is a reported 'malformed-page' partial read.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
       }
       // Short or empty page (counted on what the source returned, not on rows kept): the board ended.
       return {
+        rows: parsedPage.raw,
         items: parsedPage.rows,
-        ids: parsedPage.ids,
         next: parsedPage.rawCount < PAGE_SIZE ? null : page + 1,
         total: parsedPage.total,
       };
@@ -197,8 +194,10 @@ export default {
     // The first page failing, or any failure during a health probe, is the
     // board's real state: propagate it unwrapped. A later page failing in a
     // scan keeps what was read and reports the board partial.
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
-    if (/** @type {any} */ (walk.error)?.bulldogjobShape) throw walk.error;
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (j) => j.url, delayMs: PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ job) => (typeof job?.id === 'string' ? job.id.trim() : null),
+    });
     const jobs = walk.items;
     if (walk.error) console.error(`⚠️  bulldogjob: ${entry.name} stopped at page ${walk.pages + 1} (${jobs.length} jobs kept): ${/** @type {any} */ (walk.error)?.message}`);
     reportWalks(jobs, 'bulldogjob', entry.name, [walk.truncated]);

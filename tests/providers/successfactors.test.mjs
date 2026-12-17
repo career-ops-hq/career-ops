@@ -577,6 +577,57 @@ try {
       jobs = await sf.fetch({ name: 'Malformed', careers_url: 'https://jobs.malformed.example' }, { sleep: async () => {}, fetchText: async (u) => { const r = Number(new URL(u).searchParams.get('startrow')); asked.push(r); if (r === 0) return bad2(9001) + bad2(9002); if (r === 2) return tilePage(100).split('</li>').slice(0, 5).join('</li>') + '</li>'; return ''; } });
       if (asked.join() === '0,2,7' && jobs.length === 5) pass('successfactors RMK advances by source rows and walks past a page of malformed tiles');
       else fail(`successfactors RMK malformed-tile walk wrong: asked=${asked.join()} jobs=${jobs.length}`);
+
+      // An entry-limit sample stays marked even when the page read happens to
+      // match the reported total: a total is not proof of completion.
+      warns.length = 0;
+      jobs = await sf.fetch({ name: 'TotalMet', careers_url: 'https://careers.totalmet.example', sfVariant: 'csb', max_pages: 1 }, { sleep: async () => {}, fetchText: async () => '<a href="/search/?locale=en_US">en</a>', fetchJson: async (_u, o) => { const pn = JSON.parse(o.body).pageNumber; return { totalJobs: 10, jobSearchResult: Array.from({ length: 10 }, (_, i) => rec(String(pn * 10 + i))) }; } });
+      if (jobs.length === 10 && boardTruncation(jobs)?.reason === 'entry-limit' && warns.some((w) => /TotalMet partly read \(entry-limit/.test(w))) pass('successfactors keeps the entry-limit mark even when the reported total looks covered');
+      else fail(`successfactors entry-limit with total met: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, warns=${JSON.stringify(warns)}`);
+
+      // A partial RMK read (here: tiles without titles, then a failing page)
+      // is returned with its mark, never replaced by an unmarked CSB answer.
+      warns.length = 0;
+      let csbAsked = 0;
+      jobs = await sf.fetch({ name: 'PartialRmk', careers_url: 'https://jobs.partialrmk.example' }, {
+        sleep: async () => {},
+        fetchText: async (u) => {
+          if (!/tile-search/.test(u)) return '';
+          const r = Number(new URL(u).searchParams.get('startrow'));
+          if (r === 0) return bad2(9101) + bad2(9102);
+          throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        },
+        fetchJson: async () => { csbAsked++; throw new Error('no CSB here'); },
+      }).catch((e) => e);
+      // Nothing was kept, so the failure itself is the answer (providers/_paginate.mjs).
+      if (jobs instanceof Error && jobs.status === 503 && csbAsked === 0) pass('successfactors surfaces a failed RMK read instead of falling back to CSB as if RMK were empty');
+      else fail(`successfactors failed RMK read: ${jobs instanceof Error ? jobs.message : `${jobs.length} jobs`}, csbAsked=${csbAsked}`);
+      // An RMK sample (entry-limit) that kept no postings is returned with its
+      // mark, never replaced by an unmarked CSB answer.
+      warns.length = 0;
+      csbAsked = 0;
+      jobs = await sf.fetch({ name: 'SampledRmk', careers_url: 'https://jobs.sampledrmk.example', max_pages: 1 }, {
+        sleep: async () => {},
+        fetchText: async (u) => (/tile-search/.test(u) ? bad2(9201) + bad2(9202) : ''),
+        fetchJson: async () => { csbAsked++; return { totalJobs: 0, jobSearchResult: [] }; },
+      });
+      if (jobs.length === 0 && boardTruncation(jobs)?.reason === 'entry-limit' && csbAsked === 0) pass('successfactors returns a partial (sampled) empty RMK read with its mark, no CSB fallback');
+      else fail(`successfactors sampled empty RMK: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, csbAsked=${csbAsked}`);
+
+      // A health probe propagates a CSB request error unchanged, also when CSB
+      // is reached through the RMK fallback, and stops after one sweep.
+      const budget = new Error('probe budget');
+      let probeErr = null;
+      try {
+        await sf.fetch({ name: 'ProbeCsb', careers_url: 'https://careers.probecsb.example' }, { maxPages: 1, sleep: async () => {}, fetchText: async () => '', fetchJson: async () => { throw budget; } });
+      } catch (e) { probeErr = e; }
+      if (probeErr === budget) pass('successfactors health probe propagates a CSB fallback error unwrapped');
+      else fail(`successfactors health probe CSB error: ${probeErr ? probeErr.message : 'no throw'}`);
+      let probeCalls = 0;
+      warns.length = 0;
+      jobs = await sf.fetch({ name: 'ProbeSweep', careers_url: 'https://careers.probesweep.example', sfVariant: 'csb' }, { maxPages: 1, sleep: async () => {}, fetchText: async () => '<a href="/search/?locale=en_US">en</a>', fetchJson: async (_u, o) => { probeCalls++; const pn = JSON.parse(o.body).pageNumber; return { totalJobs: 500, jobSearchResult: Array.from({ length: 10 }, (_, i) => rec(String(pn * 10 + i))) }; } });
+      if (probeCalls === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('successfactors health probe ends the CSB sweep after its one page');
+      else fail(`successfactors probe sweep: ${probeCalls} calls, warns=${JSON.stringify(warns)}`);
     } finally {
       console.error = origErr;
     }

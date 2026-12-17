@@ -303,7 +303,7 @@ try {
         { id: '200555', postingTitle: 'Analyst', locations: [] },
       ], totalRecords: 2 }), U, 'Apple');
     } catch (e) { odd = e; }
-    !(odd instanceof Error) && odd.jobs.length === 1 && odd.ids.length === 2 && odd.ids[0].startsWith('#row:') && odd.ids[1] === '200555'
+    !(odd instanceof Error) && odd.jobs.length === 1 && odd.rows.length === 2
       ? pass('apple.parseSearchPage() skips a row with a malformed id instead of throwing the page')
       : fail(`apple malformed id: ${odd instanceof Error ? odd.message : JSON.stringify(odd)}`);
     const empty = mod.parseSearchPage(page({ searchResults: [], totalRecords: 0 }), U, 'Apple');

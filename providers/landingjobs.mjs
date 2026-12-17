@@ -18,8 +18,8 @@
 //
 // Wire in via a `job_boards:` entry with `provider: landingjobs`.
 
-import { sleep, fetchJsonWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const FEED_URL = 'https://landing.jobs/api/v1/jobs';
 const TRUSTED_HOST = 'landing.jobs';
@@ -170,12 +170,21 @@ export default {
   async fetch(entry, ctx) {
     assertLandingUrl(FEED_URL);
     const fallbackCompany = entry?.name;
-    // Any page failure (after fetchJsonWithRetry's retries) throws, as before.
+    // A posting's output key is its source id when it has one, else its URL:
+    // two rows with one id are one posting. The key is reserved only for a row
+    // that normalized, so an invalid row never suppresses a later valid one.
+    /** @type {WeakMap<object, string>} */
+    const sourceKey = new WeakMap();
+    // A later page that fails after fetchJsonWithRetry's retries keeps the
+    // pages already read, reported partial; a first page that fails throws.
     const walk = await paginate(ctx, entry, {
       start: 0,
-      idOf: (job) => job.url,
-      fetchPage: async (offset, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      idOf: (job) => sourceKey.get(job) ?? job.url,
+      // the posting's own id (an id seen on an earlier page means the offsets
+      // overlapped); a row without one is keyed by the walk's fingerprint.
+      rowId: (raw) => scalarId(raw?.id) ?? scalarId(raw?.url),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
         const url = offset === 0 ? FEED_URL : `${FEED_URL}?offset=${offset}`;
         // redirect:'error' prevents SSRF via server-side redirects
         const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
@@ -185,16 +194,15 @@ export default {
           );
         }
         const items = [];
-        const ids = [];
-        for (const [n, raw] of json.entries()) {
-          // the posting's own id (an id seen on an earlier page means the offsets overlapped)
-          const key = raw && typeof raw === 'object' ? (raw.id ?? raw.url) : undefined;
-          ids.push(key !== undefined ? `id:${key}` : `#${n}:${JSON.stringify(raw)?.slice(0, 200)}`);
+        for (const raw of json) {
           const job = normalizeLandingJob(raw, fallbackCompany);
-          if (job) items.push(job);
+          if (!job) continue;
+          const id = scalarId(raw?.id);
+          if (id !== null) sourceKey.set(job, `id:${id}`);
+          items.push(job);
         }
         // a short page is the real end of the feed
-        return { items, ids, next: json.length < PAGE_SIZE ? null : offset + json.length };
+        return { rows: json, items, next: json.length < PAGE_SIZE ? null : offset + json.length };
       },
     });
     return reportWalks(walk.items, 'landingjobs', entry?.name || 'Landing.jobs', [walk.truncated]);

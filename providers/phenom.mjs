@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 // Titles arrive HTML-escaped, so the tag strip below is not enough on its own:
 // an undecoded "R&amp;D Engineer" fails the user's own title_filter positive
 // "r&d" and is silently dropped, and a negative like "sales & marketing" never
@@ -156,8 +156,7 @@ export default {
     if (!cfg) throw new Error(`phenom: cannot resolve origin for ${entry?.name}`);
 
     /** @param {number} from */
-    const fetchPage = async (from, index) => {
-      if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+    const fetchPage = async (from) => {
       // Retries transient failures (429/5xx/timeout) with backoff before
       // giving up on the page. A first-page failure throws out of paginate():
       // a tenant whose very first page fails is broken, not empty.
@@ -190,23 +189,26 @@ export default {
         }),
       });
       const { total, rows, rawCount } = parseRefineSearch(json, cfg);
-      const list = Array.isArray(json?.refineSearch?.data?.jobs) ? json.refineSearch.data.jobs : [];
-      // Progress follows the records the source returned, not the rows kept: a
-      // full page whose rows were all dropped (blank jobId or title) must not
-      // read as the end of the board.
-      const ids = list.map((job, i) => {
-        const id = job && typeof job === 'object' && job.jobId != null ? String(job.jobId).trim() : '';
-        return id || `#${from}:${i}`;
-      });
+      // The documented envelope is refineSearch.data.jobs[]: anything else (a
+      // `{}` answered with HTTP 200, a changed widget) is a failed page, never
+      // the board's end (rows: null).
+      const list = Array.isArray(json?.refineSearch?.data?.jobs) ? json.refineSearch.data.jobs : null;
       return {
+        // Progress follows the records the source returned, not the rows kept: a
+        // full page whose rows were all dropped (blank jobId or title) must not
+        // read as the end of the board.
+        rows: list,
         items: rows,
-        ids,
         total,
         // A short source page is the end of the board, whatever the total claims.
         next: rawCount < PAGE_SIZE ? null : from + PAGE_SIZE,
       };
     };
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (row) => row.id, onError: 'partial' });
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (row) => row.id,
+      rowId: (/** @type {any} */ job) => (typeof job?.jobId === 'string' ? job.jobId.trim() : job?.jobId),
+      delayMs: PAGE_DELAY_MS,
+    });
     if (walk.error) {
       // A page failed after its retries: keep earlier pages and say so, so a
       // rate-limit/WAF block on page N is distinguishable from a board that

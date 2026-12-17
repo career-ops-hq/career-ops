@@ -107,6 +107,45 @@ try {
       const t = boardTruncation(jobs);
       if (jobs.length === 30 && calls.n === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /Rheinmetall partly read \(entry-limit/.test(warns[0])) pass('rheinmetall entry max_pages is a reported partial read (entry-limit)');
       else fail(`rheinmetall entry limit wrong: ${jobs.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+      // A transient 503 on a later page is retried (providers/_paginate.mjs
+      // retries every page request), not turned into a lost or partial board.
+      warns.length = 0; calls = { n: 0 };
+      const flaky = board(50, calls);
+      let failedOnce = false;
+      const fetchFlaky = flaky.fetchText;
+      flaky.fetchText = async (url) => {
+        if (!failedOnce && url.endsWith('?page=3')) { failedOnce = true; calls.n++; throw Object.assign(new Error('HTTP 503'), { status: 503 }); }
+        return fetchFlaky(url);
+      };
+      jobs = await rheinmetall.fetch(e(), flaky);
+      if (jobs.length === 50 && failedOnce && !boardTruncation(jobs) && warns.length === 0) pass('rheinmetall retries a transient later-page 503 and reads the list whole');
+      else fail(`rheinmetall transient retry wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, warns=${JSON.stringify(warns)}`);
+
+      // A later page that keeps failing keeps what was read, reported partial.
+      warns.length = 0; calls = { n: 0 };
+      const broken = board(50, calls);
+      const fetchBroken = broken.fetchText;
+      broken.fetchText = async (url) => {
+        if (url.endsWith('?page=3')) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return fetchBroken(url);
+      };
+      jobs = await rheinmetall.fetch(e(), broken);
+      if (jobs.length === 20 && boardTruncation(jobs)?.reason === 'fetch-error' && warns.length === 1) pass('rheinmetall keeps the pages read before a failing later page, reported partial (fetch-error)');
+      else fail(`rheinmetall later-page failure wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}`);
+
+      // A page of cards the parser drops (no job link) is still progress: the
+      // walk goes on to the next page instead of ending as a repeated page.
+      warns.length = 0; calls = { n: 0 };
+      const dropped = board(30, calls);
+      const fetchDropped = dropped.fetchText;
+      dropped.fetchText = async (url) => {
+        if (url.endsWith('?page=2')) { calls.n++; return '<html>' + Array.from({ length: 10 }, (_, i) => `<div class="flex gap-0.5 group"><div>no link ${i}</div></div>`).join('') + '</html>'; }
+        return fetchDropped(url);
+      };
+      jobs = await rheinmetall.fetch(e(), dropped);
+      if (jobs.length === 20 && !boardTruncation(jobs)) pass('rheinmetall walks past a page of link-less cards (progress is judged on raw cards)');
+      else fail(`rheinmetall link-less page wrong: ${jobs.length} jobs`);
     } finally {
       console.error = origErr;
     }

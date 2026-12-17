@@ -3,7 +3,7 @@
 import { employmentTypeField } from './_employment-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -311,7 +311,6 @@ export default {
     };
     if (acceptLanguage) headers['accept-language'] = acceptLanguage;
 
-    const probing = Number(ctx?.maxPages) > 0;
     const parseOpts = { origin: shop.origin, company: entry.name, tenantId, jobShopId };
 
     // One walk to the board's proven end. A health probe (ctx.maxPages) is a
@@ -320,21 +319,22 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      onError: probing ? 'throw' : 'partial',
-      fetchPage: async (page, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // Progress is judged on every raw hit, so hits the parser drops (no
+      // title, an off-host link) neither end the walk nor read as empty; a
+      // hit with neither url nor uuid is keyed by a fingerprint of its
+      // content, so a re-served page reads as "nothing new".
+      rowId: (hit) => {
+        const d = hit?.document;
+        return typeof d?.url === 'string' && d.url ? `url:${d.url}` : isIdentityPart(d?.offer_uuid) ? `uuid:${d.offer_uuid}` : null;
+      },
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
         const body = JSON.stringify({
           searches: [{ collection: 'offers', q: '*', per_page: PAGE_SIZE, page, include_fields: INCLUDE_FIELDS }],
         });
         const json = await fetchJsonWithRetry(ctx, API_URL, { method: 'POST', body, redirect: 'error', headers });
         const parsed = parseSearchResponse(json, parseOpts);
-        // Progress is judged on every raw row, so rows the parser drops (no
-        // title, an off-host link) neither end the walk nor read as empty.
-        const ids = json.results[0].hits.map((hit, i) => {
-          const d = hit?.document;
-          return typeof d?.url === 'string' && d.url ? `url:${d.url}` : isIdentityPart(d?.offer_uuid) ? `uuid:${d.offer_uuid}` : `row:${page}:${i}`;
-        });
-        return { items: parsed.jobs, ids, total: parsed.total ?? null, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
+        return { items: parsed.jobs, rows: json.results[0].hits, total: parsed.total ?? null, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
       },
     });
     if (walk.error) {

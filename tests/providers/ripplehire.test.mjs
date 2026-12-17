@@ -171,17 +171,29 @@ test('a page of ids already seen (server ignores page) ends the walk', async () 
   assert.equal(boardTruncation(jobs), null);
 });
 
-test('a failed second page fails loud, with no partial-read warning', async () => {
+test('a failed second page keeps the first page, reported partly read (fetch-error)', async () => {
   const warned = [];
-  const warn = console.warn;
-  console.warn = (m) => warned.push(m);
+  const err0 = console.error;
+  console.error = (m) => warned.push(m);
+  let jobs;
   try {
     const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-    await assert.rejects(ripplehire.fetch(entry, /** @type {any} */ (makeCtx((n) => (n === 0 ? answer(full(0)) : boom)))), (err) => err.status === 503);
+    jobs = await ripplehire.fetch(entry, /** @type {any} */ (makeCtx((n) => (n === 0 ? answer(full(0)) : boom))));
   } finally {
-    console.warn = warn;
+    console.error = err0;
   }
-  assert.equal(warned.length, 0);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.equal(warned.length, 1);
+});
+
+test('a re-served full page with a row missing jobSeq still ends the walk (stable fallback key, not a page-position key)', async () => {
+  const page = [...full(0).slice(0, PAGE_SIZE - 1), item(999, { jobSeq: null })];
+  const ctx = makeCtx(() => answer(page));
+  const jobs = await ripplehire.fetch(entry, /** @type {any} */ (ctx));
+  assert.equal(ctx.calls.length, 2);
+  assert.equal(jobs.length, PAGE_SIZE - 1);
+  assert.equal(boardTruncation(jobs), null);
 });
 
 test('probe: ctx.maxPages 1 makes one request, and a rejection propagates unwrapped', async () => {

@@ -140,15 +140,17 @@ else fail(`paycom.id is ${JSON.stringify(paycom.id)}`);
 {
   const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   /** A fake tenant of `size` postings answering skip/take like the live search. */
-  function boardCtx(size, { reportTotal = size, failAtSkip = -1 } = {}) {
+  function boardCtx(size, { reportTotal = size, failAtSkip = -1, failTimes = Infinity } = {}) {
     const bodies = [];
+    let failed = 0;
     return {
       bodies,
+      sleep: async () => {},
       async fetchText() { return pageHtml(); },
       async fetchJson(_url, opts) {
         const body = JSON.parse(opts.body);
         bodies.push(body);
-        if (body.skip === failAtSkip) throw new Error('HTTP 502');
+        if (body.skip === failAtSkip && failed < failTimes) { failed++; throw Object.assign(new Error('HTTP 502'), { status: 502 }); }
         const rows = [];
         for (let i = body.skip; i < Math.min(size, body.skip + body.take); i++) rows.push(row(1000 + i, `Role ${i}`));
         return { jobPostingPreviews: rows, jobPostingPreviewsCount: reportTotal };
@@ -170,6 +172,13 @@ else fail(`paycom.id is ${JSON.stringify(paycom.id)}`);
     pass('a 5,000-posting tenant is read whole: 26 searches (skip += 200, the 26th empty), no truncation mark');
   } else fail(`big board: ${whole.length} jobs, ${big.bodies.length} searches, skips ${JSON.stringify(skips.slice(0, 3))}, t=${JSON.stringify(boardTruncation(whole))}`);
 
+  // One transient 502 on a later search is retried and the board read whole
+  // (PRRT_kwDOR50T8s7FbTEB, PRRT_kwDOR50T8s7FbWI2).
+  const blip = boardCtx(900, { failAtSkip: 400, failTimes: 1 });
+  const blipJobs = await paycom.fetch(entry, blip);
+  if (blipJobs.length === 900 && blip.bodies.filter((b) => b.skip === 400).length === 2 && !boardTruncation(blipJobs)) pass('a single transient 502 on a later search is retried, the board read whole');
+  else fail(`transient 502: ${blipJobs.length} jobs, ${blip.bodies.length} searches, t=${JSON.stringify(boardTruncation(blipJobs))}`);
+
   // A short last page ends the walk without an extra request.
   const odd = boardCtx(4321);
   const oddJobs = await paycom.fetch(entry, odd);
@@ -182,13 +191,14 @@ else fail(`paycom.id is ${JSON.stringify(paycom.id)}`);
   if (underJobs.length === 900 && under.bodies.length === 5 && !boardTruncation(underJobs)) pass('jobPostingPreviewsCount is not an end rule (reports 200, 900 read)');
   else fail(`under-reporting tenant: ${underJobs.length} jobs, ${under.bodies.length} searches`);
 
-  // A server that ignores skip repeats page one: the walk ends on no new ids.
+  // A server that ignores skip repeats page one: the walk ends there, partial
+  // ('repeated-page') while the count says more remain.
   let stuckCalls = 0;
   const stuck = await paycom.fetch(entry, {
     async fetchText() { return pageHtml(); },
     async fetchJson() { stuckCalls++; return { jobPostingPreviews: Array.from({ length: 200 }, (_, i) => row(i + 1, `R${i}`)), jobPostingPreviewsCount: 5000 }; },
   });
-  if (stuck.length === 200 && stuckCalls === 2 && !boardTruncation(stuck)) pass('a server ignoring skip ends on a page of already-seen ids');
+  if (stuck.length === 200 && stuckCalls === 2 && boardTruncation(stuck)?.reason === 'repeated-page') pass('a server ignoring skip ends on a page of already-seen ids, reported partial while the count says more');
   else fail(`stuck: ${stuck.length} jobs, ${stuckCalls} calls`);
 
   // (b) A health probe (ctx.maxPages: 1) reads one page and stays silent.

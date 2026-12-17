@@ -29,7 +29,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -134,8 +134,12 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      fetchPage: async (page, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // Progress is judged on every raw row (by guid; a row without one by its
+      // content), so rows the parser drops neither end the walk early nor read
+      // as an empty page, and a re-served page is still a repeat.
+      rowId: (/** @type {any} */ row) => row?.guid,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
         const json = await fetchJsonWithRetry(ctx, `${API}/jobs_and_alternative_jobs?company=${companyId}&publishOnHigher=1&status=active&limit=${PAGE_SIZE}&page=${page}`, opts);
         const rows = json && typeof json === 'object' && Array.isArray(json.data) ? json.data : null;
         if (!rows) {
@@ -147,11 +151,8 @@ export default {
           const job = parseVacancy(row, tenant, name);
           if (job) items.push(job);
         }
-        // Progress is judged on every raw row (by guid), so rows the parser drops
-        // neither end the walk early nor read as an empty page.
-        const ids = rows.map((row, i) => (typeof row?.guid === 'string' && row.guid ? `guid:${row.guid}` : `row:${page}:${i}`));
         const total = Number.isSafeInteger(json?.total) && json.total >= 0 ? json.total : null;
-        return { items, ids, total, next: rows.length < PAGE_SIZE ? null : page + 1 };
+        return { rows, items, total, next: rows.length < PAGE_SIZE ? null : page + 1 };
       },
     });
     return reportWalks(walk.items, 'candidateportal', entry.name, [walk.truncated]);

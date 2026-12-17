@@ -112,6 +112,21 @@ try {
   if (partialT?.reason === 'fetch-error' && partialT.fetched === 100 && partialT.total === 150) pass('phenom.fetch() reports a fetch-error board as a partial read (100 of 150)');
   else fail(`phenom fetch-error board should be reported fetch-error, got ${JSON.stringify(partialT)}`);
 
+  // A later page answered with HTTP 200 and `{}` is a failed page, not the
+  // board's end; on page 1 the same answer fails the board (PRRT_kwDOR50T8s7FbTES).
+  {
+    let n = 0;
+    const malformedCtx = { sleep: async () => {}, fetchJson: async () => (n++ === 0 ? phPage(Array.from({ length: 100 }, (_, i) => `m${i}`)) : {}) };
+    const { result: mJobs } = await captureConsoleErrors(() => phenom.fetch({ name: 'ExampleCo', api: 'https://careers.exampleco.com' }, malformedCtx));
+    const mT = boardTruncation(mJobs);
+    if (mJobs.length === 100 && mT?.reason === 'malformed-page') pass('phenom.fetch() reads a later `{}` widget response as a failed page (partial), not the end');
+    else fail(`phenom later {} response: ${mJobs.length} jobs, t=${JSON.stringify(mT)}`);
+    let firstThrew = false;
+    try { await phenom.fetch({ name: 'ExampleCo', api: 'https://careers.exampleco.com' }, { sleep: async () => {}, fetchJson: async () => ({}) }); } catch { firstThrew = true; }
+    if (firstThrew) pass('phenom.fetch() fails a board whose first widget response is `{}` instead of reading it as empty');
+    else fail('phenom.fetch() read a first-page `{}` response as an empty board');
+  }
+
   // fetch — a page that fails once (transient) then succeeds is recovered by
   // fetchJsonWithRetry: no truncation, no warning, full board returned.
   let recoverCalls = 0;
@@ -209,8 +224,8 @@ try {
     sleep: async () => {},
     fetchJson: async () => { loopCalls++; return { refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`l-${i}`)) } } }; },
   }));
-  if (loopCalls === 2 && loopJobs.length === 100 && !boardTruncation(loopJobs)) {
-    pass('phenom.fetch() ends when a page repeats ids already seen');
+  if (loopCalls === 2 && loopJobs.length === 100 && boardTruncation(loopJobs)?.reason === 'repeated-page') {
+    pass('phenom.fetch() ends when a page repeats ids already seen, reported partial while totalHits says more');
   } else {
     fail(`phenom from-ignoring server: requests=${loopCalls}, jobs=${loopJobs.length}`);
   }

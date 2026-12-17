@@ -310,7 +310,7 @@ try {
   // A server that ignores pageIndex (same full page forever) ends on the page of seen ids.
   const loop = mkCtx(() => ({ Code: 200, Data: { Count: 1000000, Posts: Array.from({ length: 100 }, (_, i) => mkPost(400000 + i, `岗位L${i}`)) } }));
   const loopJobs = await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, loop.ctx);
-  if (loopJobs.length === 100 && loop.calls.length === 2 && !boardTruncation(loopJobs)) pass('tencent.fetch() stops on a page of already-seen posts when the server ignores pageIndex');
+  if (loopJobs.length === 100 && loop.calls.length === 2 && boardTruncation(loopJobs)?.reason === 'repeated-page') pass('tencent.fetch() stops on a page of already-seen posts when the server ignores pageIndex, reported partial while Count says more');
   else fail(`tencent.fetch() looping server: ${loopJobs.length} jobs, ${loop.calls.length} requests`);
 
   const blip = mkCtx((keyword) => {
@@ -368,6 +368,22 @@ try {
   } else {
     fail(`tencent.fetch() 0-result keyword then 503: ${zeroThenBlipThrew ? 'threw' : JSON.stringify(zeroThenBlipJobs)}`);
   }
+
+  // A row whose PostId cannot be coerced (an object that throws on String())
+  // costs only that row: the page's other posts are kept and the walk goes on.
+  const badId = mkCtx((_kw, page) => ({ Code: 200, Data: { Count: 2, Posts: page === 1 ? [{ ...mkPost(500001, '岗位B1'), PostId: { toString: null } }, mkPost(500002, '岗位B2')] : [] } }));
+  const badIdJobs = await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, badId.ctx);
+  if (badIdJobs.length >= 1 && badIdJobs.some((j) => j.title === '岗位B2') && !boardTruncation(badIdJobs)) pass('tencent.fetch() keeps the page when one PostId is malformed');
+  else fail(`tencent.fetch() malformed PostId: ${JSON.stringify(badIdJobs.map((j) => j.title))}`);
+
+  // A later page without a Posts array is a page that could not be read: the
+  // board is reported partial (malformed-page), never read as its end.
+  const noEnv = mkCtx((_kw, page) => (page === 1
+    ? { Code: 200, Data: { Count: 300, Posts: Array.from({ length: 100 }, (_, i) => mkPost(600000 + i, `岗位E${i}`)) } }
+    : { Code: 200, Data: {} }));
+  const { result: noEnvJobs } = await captureConsoleErrors(() => tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, noEnv.ctx));
+  if (noEnvJobs.length === 100 && boardTruncation(noEnvJobs)?.reason === 'malformed-page') pass('tencent.fetch() reports a later page with no Posts envelope as partial, not the end');
+  else fail(`tencent.fetch() missing envelope: ${noEnvJobs.length} jobs, ${JSON.stringify(boardTruncation(noEnvJobs))}`);
 
   let firstFailThrew = false;
   const dead = mkCtx(() => { throw new Error('HTTP 500'); });

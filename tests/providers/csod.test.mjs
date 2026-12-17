@@ -261,6 +261,37 @@ try {
   const legacyJobs = await csod.fetch({ name: 'L', api: 'https://l.csod.com/ux/ats/careersite/2/home?c=l' }, legacyCtx);
   if (legacyJobs.length === 1) pass('csod.fetch() falls back to fetchText when ctx has no fetchResponse');
   else fail(`csod.fetch() legacy path returned ${legacyJobs.length} jobs`);
+  // Contract (providers/_paginate.mjs): progress on raw rows, malformed envelope = failed page.
+  {
+    const CSOD_PAGE = 25;
+    const legacyBoot = { fetchText: async () => '{"token":"tok.x"}' };
+    const full = (from, extra = []) => [...Array.from({ length: CSOD_PAGE - extra.length }, (_, i) => mkReq(from + i, `Job ${from + i}`)), ...extra];
+    // A page re-served with an id-less row: the same row keeps the same progress key, so the walk ends (no-new-ids) instead of running to the ceiling.
+    let calls = 0;
+    const repeated = full(1, [{ requisitionId: null, displayJobTitle: 'No id' }]);
+    const rep = await csod.fetch({ name: 'R', api: 'https://r.csod.com/ux/ats/careersite/2/home?c=r' }, { ...legacyBoot, fetchJson: async () => { calls++; return { data: { requisitions: repeated } }; } });
+    if (calls === 2 && rep.length === CSOD_PAGE - 1 && !boardTruncation(rep)) pass('csod.fetch() ends on a re-served page that carries an id-less row (stable fallback key)');
+    else fail(`csod.fetch() re-served id-less page: ${calls} calls, ${rep.length} jobs`);
+    // A later page with no requisitions array is a failed page, kept partial; on page 1 it throws.
+    calls = 0;
+    const { result: mal } = await captureConsoleErrors(() => csod.fetch({ name: 'M', api: 'https://m.csod.com/ux/ats/careersite/2/home?c=m' }, { ...legacyBoot, fetchJson: async () => (calls++ === 0 ? { data: { requisitions: full(1) } } : { data: { totalCount: 25 } }) }));
+    if (mal?.length === CSOD_PAGE && boardTruncation(mal)?.reason === 'malformed-page') pass('csod.fetch() reports a later page without requisitions as malformed-page and keeps page 1');
+    else fail(`csod.fetch() later malformed page: ${mal?.length} jobs, ${JSON.stringify(boardTruncation(mal))}`);
+    let threw = false;
+    try { await csod.fetch({ name: 'M1', api: 'https://m.csod.com/ux/ats/careersite/2/home?c=m' }, { ...legacyBoot, fetchJson: async () => ({ data: { totalCount: 25 } }) }); } catch { threw = true; }
+    if (threw) pass('csod.fetch() throws on a page-1 response without a requisitions array');
+    else fail('csod.fetch() should throw on a page-1 response without a requisitions array');
+    // A transient 503 on page 2 is retried (by the shared walker), not lost.
+    calls = 0;
+    const retried = await csod.fetch({ name: 'T', api: 'https://t.csod.com/ux/ats/careersite/2/home?c=t' }, { ...legacyBoot, sleep: async () => {}, fetchJson: async () => {
+      calls++;
+      if (calls === 1) return { data: { requisitions: full(1) } };
+      if (calls === 2) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      return { data: { requisitions: [mkReq(100, 'Last')] } };
+    } });
+    if (retried.length === CSOD_PAGE + 1 && !boardTruncation(retried)) pass('csod.fetch() retries a transient page-2 503 and reads the board whole');
+    else fail(`csod.fetch() transient 503: ${retried.length} jobs, ${JSON.stringify(boardTruncation(retried))}`);
+  }
 } catch (e) {
   fail(`csod provider tests crashed: ${e.message}`);
 }

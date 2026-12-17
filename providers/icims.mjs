@@ -12,7 +12,7 @@
 // cheap title/location filters, so a 10k-tenant sweep pays detail-page
 // requests for real candidates only, never for noise.
 
-import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -149,7 +149,6 @@ class MovedTenant extends Error {
 async function fetchPortal(origin, entry, ctx, hops = 0) {
   /** @param {number} pageNum */
   const fetchPage = async (pageNum) => {
-    if (pageNum > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
     let html;
     try {
       // redirect:'manual' on the first page only: it never follows, like
@@ -184,16 +183,16 @@ async function fetchPortal(origin, entry, ctx, hops = 0) {
     // Progress follows every posting card the page returned (by its /jobs/{id}/
     // href), not only the ones parseIcimsSearchPage kept, so a page of dropped
     // cards (off-origin, title-less) is not read as the end of the board.
-    const ids = [...String(html).split('iCIMS_JobCardItem').slice(1)]
-      .map((card) => card.match(/href="[^"]*\/jobs\/(\d+)\/[^"/]+\/job/)?.[1])
-      .filter((id) => id !== undefined);
     // No reliable page size or total on the search page, so every page has a
     // next one; the walk ends on an empty page or a page of seen postings.
-    return { items: parseIcimsSearchPage(html, origin, entry.name), ids: /** @type {string[]} */ (ids), next: pageNum + 1 };
+    return { rows: String(html).split('iCIMS_JobCardItem').slice(1), items: parseIcimsSearchPage(html, origin, entry.name), next: pageNum + 1 };
   };
   let walk;
   try {
-    walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url });
+    walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {string} */ card) => card.match(/href="[^"]*\/jobs\/(\d+)\/[^"/]+\/job/)?.[1],
+    });
   } catch (err) {
     if (err instanceof MovedTenant) return fetchPortal(err.origin, entry, ctx, hops + 1);
     throw err;

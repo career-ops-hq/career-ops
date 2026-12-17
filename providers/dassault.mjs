@@ -114,18 +114,6 @@ export function countHits(xml) {
 }
 
 /**
- * Identity of every <Hit> row the source returned (card_id, else the raw hit
- * text), kept or not, so a page whose hits were all rejected by parseHits is
- * not read as "no new rows".
- * @param {string} xml
- * @returns {string[]}
- */
-export function hitIds(xml) {
-  const hits = typeof xml === 'string' ? xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [] : [];
-  return hits.map((hit) => (metaMap(hit).get('card_id') || '').trim() || hit);
-}
-
-/**
  * Parse one Exalead card-search XML page into normalized jobs.
  * Deduped by card_id within the page; the fetch loop dedups again across pages.
  * Keeps only real Dassault-hosted postings (public URL on *.3ds.com).
@@ -195,13 +183,18 @@ export default {
         redirect: 'error',
         headers: { accept: 'application/xml, text/xml, */*' },
       });
-      const ids = hitIds(xml);
+      // An Exalead answer always carries its <hits> list, empty or not. A 200
+      // without one (an error document such as "Unavailable") is a failed page,
+      // never the board's end.
+      if (typeof xml !== 'string' || !/<hits\b/i.test(xml)) return { rows: null, items: [], next: null };
+      const hits = xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [];
       // The page size is Exalead's default, not one we send, so a short page is
       // not taken as the end: the walk ends on the empty page past the last hit
       // (or a page of only seen hits), one extra request.
-      return { items: parseHits(xml, entry?.name), ids, next: start + ids.length };
+      return { rows: hits, items: parseHits(xml, entry?.name), next: start + hits.length };
     };
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job._id });
+    // Pacing (ctx.pageDelayMs) and the retry of a transient page failure are the walker's.
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job._id, rowId: (hit) => metaMap(hit).get('card_id')?.trim() });
     const jobs = walk.items.map(({ _id, ...clean }) => clean); // drop the internal dedup key
     return reportWalks(jobs, 'dassault', entry?.name, [walk.truncated]);
   },

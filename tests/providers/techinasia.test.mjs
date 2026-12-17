@@ -259,6 +259,27 @@ try {
   if (calls === 2 && paged.length === 2) pass('techinasia.fetch() reads past a short page that nbPages says is not the last, and ends on the one it agrees is');
   else fail(`techinasia.fetch() pagination = ${calls} call(s), ${paged.length} job(s)`);
 
+  // The legacy entry key maxPages stays an alias of max_pages: a one-page
+  // sample of a full board stops after one page, reported entry-limit.
+  {
+    let aliasCalls = 0;
+    const realErr = console.error;
+    const errs = [];
+    console.error = (...a) => errs.push(a.join(' '));
+    let sampled;
+    try {
+      sampled = await techinasia.fetch(
+        { name: 'Tech in Asia', provider: 'techinasia', maxPages: 1 },
+        {
+          fetchText: async (url) => (url.includes('/jobs/search') ? sampleHtml : appJs),
+          fetchJson: async () => { aliasCalls += 1; return { results: [{ hits: Array.from({ length: 1000 }, (_, i) => ({ id: `a${aliasCalls}-${i}`, title: `Role ${i}` })), nbPages: 5, hitsPerPage: 1000 }] }; },
+        },
+      );
+    } finally { console.error = realErr; }
+    if (aliasCalls === 1 && sampled.truncated?.reason === 'entry-limit') pass('techinasia.fetch() keeps the legacy entry maxPages as an alias of max_pages (one page, reported entry-limit)');
+    else fail(`techinasia.fetch() legacy maxPages alias: ${aliasCalls} call(s), truncated=${JSON.stringify(sampled?.truncated)}`);
+  }
+
   // An empty index is an empty result, not an error.
   const emptyIndex = await techinasia.fetch(
     { name: 'X', provider: 'techinasia' },

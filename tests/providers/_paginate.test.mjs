@@ -3,10 +3,17 @@ import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
-const { paginate, reportWalks, SAFETY_CEILING_PAGES } = await import(pathToFileURL(join(ROOT, 'providers/_paginate.mjs')).href);
+const { paginate: paginateRaw, reportWalks, SAFETY_CEILING_PAGES, rowFingerprint } = await import(pathToFileURL(join(ROOT, 'providers/_paginate.mjs')).href);
 const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
 const idOf = (j) => j.id;
+// Most fakes here serve postings that ARE the source rows: give each page
+// `rows: items` unless it states its own rows, and key progress on the row id.
+const paginate = (ctx, entry, opts) => paginateRaw(ctx, entry, {
+  rowId: idOf,
+  ...opts,
+  fetchPage: async (c, i) => { const p = await opts.fetchPage(c, i); return p && !('rows' in p) ? { ...p, rows: p.items } : p; },
+});
 // A fake offset board: `total` postings, `size` per page.
 function board(total, size, { reportTotal = true, calls = { n: 0 } } = {}) {
   return async (offset) => {
@@ -53,11 +60,11 @@ try {
     if (w.items.length === 100 && w.end === 'no-new-ids' && calls.n === 101 && w.truncated === null) pass('paginate stops on a page holding only already-seen ids');
     else fail(`paginate wrap: ${w.items.length}, end=${w.end}, calls=${calls.n}`);
   }
-  // 4. `ids` judges progress on source rows, so dropped rows do not end the walk.
+  // 4. Progress is judged on the source rows, so dropped rows do not end the walk.
   {
     const w = await paginate({}, {}, {
       start: 0,
-      fetchPage: async (o) => (o < 3 ? { items: o === 1 ? [] : [{ id: `k${o}` }], ids: [`r${o}`], next: o + 1 } : { items: [], ids: [] }),
+      fetchPage: async (o) => (o < 3 ? { items: o === 1 ? [] : [{ id: `k${o}` }], rows: [{ id: `r${o}` }], next: o + 1 } : { items: [], rows: [] }),
       idOf,
     });
     if (w.items.length === 2 && w.end === 'empty' && w.pages === 4) pass('paginate counts source ids, so a page whose rows were all dropped does not end the walk');
@@ -97,20 +104,35 @@ try {
       && w3.items.length === 500 && w3.truncated === null) pass('paginate: entry max_pages/max_jobs is honoured and reported as entry-limit; a board within it is whole');
     else fail(`paginate entry limit: ${w.items.length}/${JSON.stringify(w.truncated)} ${w2.items.length}/${JSON.stringify(w2.truncated)} ${w3.items.length}`);
   }
-  // 8. Errors: first page throws; later pages throw or report partial per onError.
+  // 8. Errors: a first-page error, a probe's error, and a failure with nothing
+  // read are rethrown unchanged; any other later-page failure keeps what was read.
   {
-    let threw = 0;
-    try { await paginate({}, {}, { start: 0, fetchPage: async () => { throw new Error('down'); }, idOf, onError: 'partial' }); } catch { threw++; }
+    const down = new Error('down');
+    let first = null;
+    try { await paginate({}, {}, { start: 0, fetchPage: async () => { throw down; }, idOf }); } catch (e) { first = e; }
     const flaky = async (o) => { if (o === 50) throw new Error('blip'); return { items: [{ id: `f${o}` }], next: o + 1 }; };
-    try { await paginate({}, {}, { start: 0, fetchPage: flaky, idOf }); } catch { threw++; }
-    const w = await paginate({}, {}, { start: 0, fetchPage: flaky, idOf, onError: 'partial' });
-    if (threw === 2 && w.items.length === 50 && w.truncated?.reason === 'fetch-error' && w.error instanceof Error) pass('paginate: a first-page error throws; a later one throws by default or is a reported partial with onError:"partial"');
-    else fail(`paginate errors: threw=${threw}, ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+    const w = await paginate({}, {}, { start: 0, fetchPage: flaky, idOf });
+    let probeErr = null;
+    const probeFail = Object.assign(new Error('budget'), { name: 'ProbePageBudgetReached' });
+    try { await paginate({ maxPages: 5 }, {}, { start: 0, fetchPage: async (o) => { if (o === 1) throw probeFail; return { items: [{ id: `q${o}` }], next: o + 1 }; }, idOf }); } catch (e) { probeErr = e; }
+    let nothing = null;
+    const dropped = new Error('page 2 down');
+    try { await paginate({}, {}, { start: 0, fetchPage: async (o) => { if (o === 1) throw dropped; return { items: [], rows: [{ id: 'r0' }], next: 1 }; }, idOf }); } catch (e) { nothing = e; }
+    if (first === down && w.items.length === 50 && w.truncated?.reason === 'fetch-error' && w.error instanceof Error && probeErr === probeFail && nothing === dropped)
+      pass('paginate: first-page, probe and nothing-to-keep failures rethrow unchanged; a later failure keeps what was read as a fetch-error partial');
+    else fail(`paginate errors: first=${first?.message}, ${w.items.length}, ${JSON.stringify(w.truncated)}, probe=${probeErr?.message}, nothing=${nothing?.message}`);
+    let removed = 0;
+    for (const extra of [{ onError: 'partial' }, { ids: [] }]) {
+      try { await paginateRaw({}, {}, { start: 0, fetchPage: async () => ({ items: [], rows: [] }), idOf, rowId: idOf, ...extra }); } catch (e) { if (e instanceof TypeError) removed++; }
+    }
+    try { await paginateRaw({}, {}, { start: 0, fetchPage: async () => ({ items: [], rows: [] }), idOf }); } catch (e) { if (e instanceof TypeError) removed++; }
+    if (removed === 3) pass('paginate: onError/ids are refused and rowId is required, so no caller can opt out of raw-row progress or of keeping a partial read');
+    else fail(`paginate removed options: ${removed}/3 refused`);
   }
   // 8b. A named refusal is reported under its own reason.
   {
     const windowed = async (o) => { if (o >= 100) throw Object.assign(new Error('window'), { walkReason: 'source-window' }); return { items: [{ id: `w${o}` }], next: o + 1 }; };
-    const w = await paginate({}, {}, { start: 0, fetchPage: windowed, idOf, onError: 'partial' });
+    const w = await paginate({}, {}, { start: 0, fetchPage: windowed, idOf });
     if (w.items.length === 100 && w.truncated?.reason === 'source-window') pass('paginate: an error carrying walkReason is reported under that reason (source-window)');
     else fail(`paginate walkReason: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
   }
@@ -128,7 +150,7 @@ try {
   // 9a. A failed page in parallel mode keeps its already-fetched siblings, and is still partial.
   {
     const fetchPage = async (o) => { if (o === 10) throw new Error('503'); return { items: Array.from({ length: 10 }, (_, i) => ({ id: `s${o + i}` })), next: o + 10, total: 30 }; };
-    const w = await paginate({}, {}, { start: 0, fetchPage, idOf, onError: 'partial', parallel: { width: 6, step: (o) => o + 10 } });
+    const w = await paginate({}, {}, { start: 0, fetchPage, idOf, parallel: { width: 6, step: (o) => o + 10 } });
     if (w.items.length === 20 && w.truncated?.reason === 'fetch-error') pass('paginate parallel: a failed page keeps its fetched siblings and reports fetch-error');
     else fail(`paginate sibling: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
   }
@@ -150,7 +172,7 @@ try {
   {
     const lines = [];
     const prev = console.error; console.error = (m) => lines.push(String(m));
-    const w = await paginate({}, {}, { start: 0, onError: 'partial', idOf, fetchPage: async (o) => {
+    const w = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => {
       if (o === 3) throw Object.assign(new Error('shell'), { walkReason: 'unrecognised-page', walkDetail: 'page 4 came back as an empty results shell' });
       return { items: [{ id: `u${o}` }], next: o + 1 };
     } });
@@ -159,6 +181,12 @@ try {
     const line = lines.join('\n');
     if (jobs.truncated?.reason === 'unrecognised-page' && line.includes('empty results shell') && !line.includes('provider bug'))
       pass('reportWalks: a provider-named reason prints its own detail, not the ceiling text');
+    else fail(`reportWalks named reason: ${JSON.stringify(jobs.truncated)} / ${line}`);
+    const lines2 = []; console.error = (m) => lines2.push(String(m));
+    reportWalks([{ id: 1 }], 'fake', 'Feed', [{ reason: 'source-window', fetched: 1, detail: 'the feed has no paging parameter' }]);
+    console.error = prev;
+    if (/no paging parameter/.test(lines2[0] ?? '') && !/split the entry/.test(lines2[0] ?? ''))
+      pass('reportWalks: a provider detail wins over the generic advice for a known reason (no "split the entry" for a feed with no filters)');
     else fail(`reportWalks named reason: ${JSON.stringify(jobs.truncated)} / ${line}`);
   }
   // 12. An entry max_jobs sample holds on the final page too.
@@ -192,6 +220,97 @@ try {
       : { items: [], next: null }) });
     if (w.items.length === 4 && w.end === 'empty' && w.truncated === null) pass('paginate: a row with a malformed id is kept and never ends or throws the walk');
     else fail(`paginate malformed id: ${w.items.length}, end=${w.end}`);
+  }
+
+  // 15. Id-less rows get a stable key: a re-served page of them ends the walk,
+  // a page of different id-less rows is progress.
+  {
+    const calls = { n: 0 };
+    const same = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => { calls.n++; return { items: [{ title: 'a' }, { title: 'b' }], next: o + 1 }; } });
+    const diff = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => (o < 5 ? { items: [{ title: `t${o}` }], next: o + 1 } : { items: [], next: null }) });
+    if (same.end === 'no-new-ids' && calls.n === 2 && diff.end === 'empty' && diff.items.length === 5
+      && rowFingerprint({ a: 1, b: 2 }) === rowFingerprint({ b: 2, a: 1 }) && rowFingerprint({ a: 1n }) !== rowFingerprint({ a: 2n }))
+      pass('paginate: id-less rows are keyed by a stable fingerprint, so a re-served page ends the walk and new rows still count');
+    else fail(`paginate fingerprint: same=${same.end}/${calls.n}, diff=${diff.end}/${diff.items.length}`);
+  }
+  // 16. A page without a row list is a failed page, never an empty board.
+  {
+    let first = null;
+    try { await paginateRaw({}, {}, { start: 0, idOf, rowId: idOf, fetchPage: async () => ({ items: [], rows: undefined }) }); } catch (e) { first = e; }
+    const w = await paginateRaw({}, {}, { start: 0, idOf, rowId: idOf, fetchPage: async (o) => (o < 3 ? { items: [{ id: `v${o}` }], rows: [{ id: `v${o}` }], next: o + 1 } : { items: [], rows: null, next: null }) });
+    if (first?.walkReason === 'malformed-page' && w.items.length === 3 && w.truncated?.reason === 'malformed-page')
+      pass('paginate: a page with no row list throws on page one and is a malformed-page partial later, never an empty board');
+    else fail(`paginate malformed page: first=${first?.message}, ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+  }
+  // 17. A transient transport failure is retried once at the helper, and not
+  // again when the provider's own fetch*WithRetry already spent its retries.
+  {
+    let n = 0;
+    const sleeps = [];
+    const ctx = { sleep: async (ms) => { sleeps.push(ms); } };
+    const w = await paginate(ctx, {}, { start: 0, idOf, fetchPage: async (o) => {
+      if (o === 1 && n++ === 0) throw Object.assign(new Error('503'), { status: 503 });
+      return o < 3 ? { items: [{ id: `y${o}` }], next: o + 1 } : { items: [], next: null };
+    } });
+    let m = 0;
+    const w2 = await paginate(ctx, {}, { start: 0, idOf, fetchPage: async (o) => {
+      if (o === 1) { m++; throw Object.assign(new Error('503 after retries'), { status: 503, attempts: 3 }); }
+      return { items: [{ id: `z${o}` }], next: o + 1 };
+    } });
+    let p = 0;
+    const w3 = await paginate(ctx, {}, { start: 0, idOf, fetchPage: async (o) => {
+      if (o === 1) { p++; throw new TypeError('bad payload'); }
+      return { items: [{ id: `x${o}` }], next: o + 1 };
+    } });
+    if (w.items.length === 3 && w.truncated === null && m === 1 && w2.truncated?.reason === 'fetch-error' && w2.error?.attempts === 3 && p === 1 && w3.truncated?.reason === 'fetch-error')
+      pass('paginate: a 503 is retried once at the helper; a provider-retried error and a parse error are not retried again');
+    else fail(`paginate retry: ${w.items.length}/${JSON.stringify(w.truncated)}, provider-retried calls=${m}, parse calls=${p}`);
+  }
+  // 18. Pacing: every page after the first waits opts.delayMs, else ctx.pageDelayMs.
+  {
+    const sleeps = [];
+    const ctx = { pageDelayMs: 250, sleep: async (ms) => { sleeps.push(ms); } };
+    await paginate(ctx, {}, { start: 0, idOf, fetchPage: board(30, 10, { reportTotal: false }) });
+    const own = [];
+    await paginate({ pageDelayMs: 250, sleep: async (ms) => { own.push(ms); } }, {}, { start: 0, idOf, delayMs: 1000, fetchPage: board(30, 10, { reportTotal: false }) });
+    const none = [];
+    await paginate({ sleep: async (ms) => { none.push(ms); } }, {}, { start: 0, idOf, fetchPage: board(30, 10, { reportTotal: false }) });
+    if (JSON.stringify(sleeps) === '[250,250,250]' && JSON.stringify(own) === '[1000,1000,1000]' && none.length === 0)
+      pass('paginate paces each page after the first: the provider\'s delayMs, else the transport\'s pageDelayMs; an unpaced test ctx waits nothing');
+    else fail(`paginate pacing: ${JSON.stringify(sleeps)} ${JSON.stringify(own)} ${JSON.stringify(none)}`);
+  }
+  // 19. The board's watchdog deadline: stop with what was read, reported partial.
+  {
+    const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
+    const ac = new AbortController();
+    const w = await withAbortScope(ac.signal, () => paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return { items: [{ id: `dl${o}` }], next: o + 1 };
+    } }), Date.now() + 300);
+    if (w.truncated?.reason === 'deadline' && w.items.length > 0 && w.items.length < 15)
+      pass(`paginate: near the board's watchdog deadline the walk stops and returns ${w.items.length} postings as a deadline partial`);
+    else fail(`paginate deadline: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+  }
+  // 20. Prefetched pages are settled before the walk returns.
+  {
+    let pending = 0;
+    const fetchPage = async (o) => {
+      pending++;
+      await new Promise((r) => setTimeout(r, o === 0 ? 0 : 15));
+      pending--;
+      return { items: o === 10 ? [{ id: 'short' }] : Array.from({ length: 10 }, (_, i) => ({ id: `pf${o + i}` })), next: o === 10 ? null : o + 10, total: 100 };
+    };
+    const w = await paginate({}, {}, { start: 0, idOf, fetchPage, parallel: { width: 6, step: (o) => o + 10 } });
+    if (w.end === 'last-page' && pending === 0) pass('paginate: prefetched pages still in flight are settled before the walk returns');
+    else fail(`paginate drain: end=${w.end}, pending=${pending}`);
+  }
+  // 21. A repeated page short of the reported total is partial; past it, complete.
+  {
+    const rep = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => ({ items: [{ id: `r${Math.min(o, 4)}` }], next: o + 1, total: 50 }) });
+    const ok = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => ({ items: [{ id: `r${Math.min(o, 4)}` }], next: o + 1, total: 5 }) });
+    if (rep.truncated?.reason === 'repeated-page' && rep.items.length === 5 && ok.truncated === null && ok.end === 'no-new-ids')
+      pass('paginate: a re-served page while the source reports more is a repeated-page partial; at the total it is the board\'s end');
+    else fail(`paginate repeated page: ${JSON.stringify(rep.truncated)} / ${ok.end}`);
   }
 } finally {
   console.error = origErr;

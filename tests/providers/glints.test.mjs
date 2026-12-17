@@ -290,6 +290,21 @@ try {
   if (missingThrew) pass('glints.fetch() throws on unexpected API response shape');
   else fail('glints.fetch() should throw when searchJobsV3 is missing');
 
+  {
+    // The `maxPages` entry alias is still an explicit, reported sample.
+    let pagesAsked = 0;
+    const origError = console.error; console.error = () => {};
+    let sampled;
+    try {
+      sampled = await glints.fetch(
+        { name: 'Glints ID', provider: 'glints', searchKeywords: 'dev', pageSize: 2, maxPages: 1 },
+        { transport: 'http', sleep: async () => {}, fetchText: async () => { throw new Error('no'); },
+          fetchJson: async (_u, opts) => { pagesAsked++; const p = JSON.parse(opts.body).variables.data.page; return { data: { searchJobsV3: { jobsInPage: [{ id: `a${p}`, title: 'Dev A' }, { id: `b${p}`, title: 'Dev B' }], hasMore: true } } }; } },
+      );
+    } finally { console.error = origError; }
+    if (pagesAsked === 1 && sampled.length === 2 && sampled.truncated?.reason === 'entry-limit') pass('glints.fetch() honors the maxPages entry alias as a reported entry-limit sample');
+    else fail(`glints.fetch() maxPages alias: ${pagesAsked} pages, ${sampled?.length} jobs, ${JSON.stringify(sampled?.truncated)}`);
+  }
 } catch (e) {
   fail(`glints provider tests crashed: ${e.message}`);
 }

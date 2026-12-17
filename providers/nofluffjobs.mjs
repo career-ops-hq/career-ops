@@ -6,8 +6,8 @@
 // salary metadata can be added later if the provider contract is expanded.
 //
 // The walk reads `pageTo=1, 2, ...` until the board proves it is done
-// (providers/_paginate.mjs): the API's `totalPages`, an empty page, or a page of
-// postings already seen. There is no page cap: a fixed count silently cut every
+// (providers/_paginate.mjs): a short page, an empty page, or a page of
+// rows already seen (the API's `totalPages` is never an end). There is no page cap: a fixed count silently cut every
 // search bigger than it. An entry `max_pages` / `max_jobs` is an explicit sample,
 // reported as a partial read.
 
@@ -203,16 +203,17 @@ export default {
           if (known && known.slug <= group.slug) continue;
           byKey.set(group.key, group);
         }
-        // Progress is judged on every raw row, so a page whose rows the parser
-        // drops (no title) neither ends the walk early nor reads as empty.
-        const ids = json.postings.map((posting, i) => {
-          const ref = String(posting?.reference || '').trim();
-          const slug = String(posting?.url || posting?.id || '').trim();
-          return ref ? `ref:${ref}` : slug ? `url:${slug}` : `row:${pageTo}:${i}`;
-        });
-        const totalPages = Number(json?.totalPages || 0);
-        return { items: groups, ids, next: totalPages && pageTo >= totalPages ? null : pageTo + 1 };
+        // A short page (by the rows the source sent for the requested page
+        // size) is the last one. `totalPages` is never an end: a total the API
+        // understates would cut the search silently.
+        const size = Number(entry.page_size || PAGE_SIZE);
+        return { rows: json.postings, items: groups, next: json.postings.length < size ? null : pageTo + 1 };
       },
+      // Progress is judged on every raw row, one per posting and place (its own
+      // url slug), so a page of new place rows for known postings still
+      // advances, and a page whose rows the parser drops neither ends the walk
+      // early nor reads as empty.
+      rowId: (/** @type {any} */ posting) => posting?.url ?? posting?.id,
     });
 
     // walk.items holds each posting once, in first-seen order; byKey holds its kept row.

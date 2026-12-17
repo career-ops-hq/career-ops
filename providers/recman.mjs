@@ -28,7 +28,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -181,7 +181,6 @@ export default {
      */
     const fetchPage = async (i) => {
       const id = ids[i];
-      if (i > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const next = i + 1 < ids.length ? i + 1 : null;
       let html;
       try {
@@ -189,13 +188,13 @@ export default {
       } catch (err) {
         if (probing) throw err;
         if (err?.status !== 404 && err?.status !== 410) failed++;
-        return { items: [], ids: [id], next, total: ids.length };
+        return { items: [], rows: [id], next, total: ids.length };
       }
       const job = parsePosting(html, board.origin, id, company, board.host);
       if (!job) unreadable++;
-      return { items: job ? [job] : [], ids: [id], next, total: ids.length };
+      return { items: job ? [job] : [], rows: [id], next, total: ids.length };
     };
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
     const jobs = walk.items;
     const read = walk.pages;
     if (read > 0 && !jobs.length && failed + unreadable === read) {

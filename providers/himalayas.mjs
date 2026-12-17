@@ -286,14 +286,15 @@ export default {
         throw new Error(`himalayas: unexpected API response - expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
       }
     };
-    // Progress counts every row the API returned, kept or not.
-    /** @param {any[]} rows @param {string} tag */
-    const rawIds = (rows, tag) => rows.map((item, i) => String(cleanText(item?.applicationLink) || cleanText(item?.guid) || `${tag}:${i}`));
+    // Progress counts every row the API returned, kept or not, keyed by the
+    // posting's own guid (unique per job; an applicationLink can be shared by
+    // several jobs that apply off-site). A row without one is fingerprinted.
+    /** @param {any} row */
+    const rowId = (row) => cleanText(row?.guid) || cleanText(row?.applicationLink) || null;
 
     if (Object.keys(filters).length > 0) {
       /** @param {number} page */
       const fetchPage = async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const searchUrl = buildHimalayasSearchUrl(filters, page);
         let json;
         try {
@@ -307,16 +308,15 @@ export default {
         assertShape(json);
         // Himalayas totalCount is a cached estimate and pages can hold fewer
         // than 20 jobs before the end, so only an empty page proves exhaustion.
-        return { items: parseHimalayasResponse(json), ids: rawIds(json.jobs, `s${page}`), next: page + 1 };
+        return { rows: json.jobs, items: parseHimalayasResponse(json), next: page + 1 };
       };
-      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId, delayMs: INTER_PAGE_DELAY_MS });
       return reportWalks(walk.items, 'himalayas', name, [walk.truncated]);
     }
 
     const cursors = new Set();
-    /** @param {string | null} cursor @param {number} page */
-    const fetchPage = async (cursor, page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {string | null} cursor */
+    const request = async (cursor) => {
       const url = new URL(FEED_URL);
       // A cursor is an opaque token, never a URL to follow. Encoding it as a
       // query value keeps every request on the same pinned endpoint.
@@ -329,10 +329,24 @@ export default {
         if (typeof next !== 'string') throw new Error('himalayas: nextCursor must be a string');
         if (cursors.has(next)) throw new Error('himalayas: repeated cursor in API response');
         cursors.add(next);
+        return { json, next };
       }
-      return { items: parseHimalayasResponse(json), ids: rawIds(json.jobs, `f${page}`), next: next === '' ? null : next };
+      return { json, next: null };
     };
-    const walk = await paginate(ctx, entry, { start: /** @type {string | null} */ (null), fetchPage, idOf: (job) => job.url });
+    /** @param {string | null} cursor */
+    const fetchPage = async (cursor) => {
+      // The browse feed ends only when a response omits nextCursor: an empty
+      // `jobs` that still carries one is not the end. Follow it within this
+      // page (the repeated-cursor guard bounds the chain), so the walk's
+      // empty-page rule only ever sees an empty page the feed really ended on.
+      let { json, next } = await request(cursor);
+      while (json.jobs.length === 0 && next !== null) {
+        await sleep(INTER_PAGE_DELAY_MS, ctx);
+        ({ json, next } = await request(next));
+      }
+      return { rows: json.jobs, items: parseHimalayasResponse(json), next };
+    };
+    const walk = await paginate(ctx, entry, { start: /** @type {string | null} */ (null), fetchPage, idOf: (job) => job.url, rowId, delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'himalayas', name, [walk.truncated]);
   },
 };

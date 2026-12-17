@@ -18,7 +18,7 @@
 // so the walk follows `next` only as a "there is more" flag: it points at
 // another host (core.api.manatal.com) and is never fetched.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
@@ -124,22 +124,18 @@ export default {
     // The walk ends only on proof the board is done (providers/_paginate.mjs):
     // no `next` link, an empty page, or a page of postings already seen. An entry
     // `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
-    const probing = Number(ctx?.maxPages) > 0;
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      // A later-page failure keeps what was read (reported partial); a first-page
-      // failure is the board failing, and a probe needs the error as is.
-      onError: probing ? 'throw' : 'partial',
+      // Progress is every raw row's id (hash, else numeric id), so a dropped
+      // (title-less) row is not "nothing new".
+      rowId: (/** @type {any} */ r) => r?.hash ?? r?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const json = await fetchJsonWithRetry(ctx, pageUrl(slug, page), { redirect: 'error' });
         const items = parseManatalResponse(json, entry.name, slug);
-        // Every raw row counts as progress, so a dropped (title-less) row is not "nothing new".
-        const ids = json.results.map((/** @type {any} */ r) => (typeof r?.hash === 'string' && r.hash ? `h:${r.hash}`
-          : Number.isSafeInteger(r?.id) ? `id:${r.id}` : `#${JSON.stringify(r)}`));
         // A posting published mid-walk shifts rows onto the next page; dedup is by url.
-        return { items, ids, next: json.next ? page + 1 : null };
+        return { rows: json.results, items, next: json.next ? page + 1 : null };
       },
     });
     return reportWalks(walk.items, 'manatal', entry.name, [walk.truncated]);

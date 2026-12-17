@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks, scalarId } from './_paginate.mjs';
@@ -180,15 +180,8 @@ function toJob(r, company) {
  * @param {string} html
  * @param {string} url  the page fetched, named in the error
  * @param {string} company
- * @returns {{ jobs: Job[], ids: string[], rowCount: number, total: number }}
+ * @returns {{ jobs: Job[], rows: unknown[], rowCount: number, total: number }}
  */
-/**
- * Progress key for a row without a usable id: its content, so a page that
- * repeats such rows is still seen as repeated. Rows come from JSON.parse, so
- * they always serialize.
- * @param {unknown} r
- */
-const rowKey = (r) => `#row:${JSON.stringify(r)}`;
 
 export function parseSearchPage(html, url, company) {
   const search = parseHydration(html);
@@ -206,11 +199,10 @@ export function parseSearchPage(html, url, company) {
     const job = toJob(r, company);
     if (job) jobs.push(job);
   }
-  // ids: every row Apple returned, kept or not, so the walk's progress is read
-  // from the page itself and a dropped row never ends a walk.
-  // A malformed id (not a string or number) is a dropped row, never a thrown page.
-  const ids = rows.map((r) => scalarId(r?.id) ?? rowKey(r));
-  return { jobs, ids, rowCount: rows.length, total: Number(search.totalRecords) || 0 };
+  // rows: every row Apple returned, kept or not, so the walk's progress is read
+  // from the page itself and a dropped row never ends a walk. A malformed id
+  // (not a string or number) is a dropped row, never a thrown page.
+  return { jobs, rows, rowCount: rows.length, total: Number(search.totalRecords) || 0 };
 }
 
 /** @param {Record<string, string>} params */
@@ -273,7 +265,6 @@ export default {
       const fetchPage = async (page) => {
         const url = searchUrl({ ...base, page: String(page) });
         assertAppleUrl(url);
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
         // Throws on a changed page shape rather than returning what we have: a
         // silent 0 reads as "no matching roles" forever, where a descriptive
@@ -286,12 +277,12 @@ export default {
           shapeError = err;
           throw err;
         }
-        const { jobs, ids, rowCount } = parsed;
-        return { items: jobs, ids, next: rowCount < PAGE_SIZE ? null : page + 1 };
+        const { jobs, rows, rowCount } = parsed;
+        return { rows, items: jobs, next: rowCount < PAGE_SIZE ? null : page + 1 };
       };
       let walk;
       try {
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ r) => r?.id, delayMs: INTER_PAGE_DELAY_MS });
       } catch (err) {
         // While PROBING the rejection propagates unwrapped, or verify-portals
         // reads its own request-budget sentinel as a broken board; a changed

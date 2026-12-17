@@ -200,8 +200,10 @@ test('generic "cloudflare" / "captcha" words on a normal page do not abort it', 
 
 test('a challenge on a later page keeps the earlier pages and warns', async () => {
   const warn = console.warn;
+  const error = console.error;
   const warnings = [];
   console.warn = (m) => warnings.push(m);
+  console.error = (m) => warnings.push(m);
   try {
     const challenge = '<html><head><title>Attention Required! | Cloudflare</title></head></html>';
     const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card('L1')), 2: challenge }).ctx);
@@ -210,6 +212,20 @@ test('a challenge on a later page keeps the earlier pages and warns', async () =
     assert.deepEqual(jobs.truncated, { fetched: 1, reason: 'challenge' });
   } finally {
     console.warn = warn;
+    console.error = error;
+  }
+});
+
+test('a later page that links postings but parses no card is a partial read, not the end (markup drift)', async () => {
+  const error = console.error;
+  console.error = () => {};
+  try {
+    const changed = page('<div class="new_card"><a href="/ofertas-de-trabajo/oferta-de-trabajo-de-x-1">X</a></div>');
+    const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card('M1')), 2: changed }).ctx);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs.truncated?.reason, 'malformed-page');
+  } finally {
+    console.error = error;
   }
 });
 

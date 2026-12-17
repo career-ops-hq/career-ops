@@ -11,7 +11,7 @@
 // holds at most pageSize (500) offers. Later pages are read with
 // `&pageSize=<n>&pageIndex=<k>`; pageIndex is ignored unless pageSize is sent too.
 
-import { sleep, fetchJsonWithRetry } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // The walk ends only on proof the board is done (providers/_paginate.mjs): an
@@ -80,15 +80,19 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (j) => j.url.trim(),
+      // A url-less row counts by its content (a fingerprint), not its position:
+      // a server that repeats a page must read as "nothing new".
+      rowId: (j) => (j && typeof j === 'object' && typeof j.url === 'string' ? j.url.trim() : null),
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        let pageUrl = url;
-        if (page > 0) {
-          await sleep(INTER_PAGE_DELAY_MS, ctx);
-          const next = new URL(url);
-          next.searchParams.set('pageSize', String(pageSize));
-          next.searchParams.set('pageIndex', String(page));
-          pageUrl = assertUrl(next.href);
-        }
+        // Every request names its own page, from 0: a configured URL that
+        // already carries `pageIndex` (e.g. a copied page-2 link) must not
+        // make the first request read that page and the second read it again.
+        // Other query parameters (campaign, filters) are kept as configured.
+        const next = new URL(url);
+        if (page > 0) next.searchParams.set('pageSize', String(pageSize));
+        next.searchParams.set('pageIndex', String(page));
+        const pageUrl = assertUrl(next.href);
         // redirect:'error' prevents SSRF via server-side redirects
         // a capped probe makes exactly one list request, so it is not retried
         const json = probing
@@ -101,12 +105,8 @@ export default {
         /** @type {any[]} */
         const rows = json.jobs;
         const items = rows.filter((j) => j && typeof j === 'object' && typeof j.url === 'string' && j.url.trim() !== '');
-        // every row counts as progress, a url-less one by its content (not its
-        // position: a server that repeats a page must read as "nothing new")
-        const kept = new Set(items);
-        const ids = rows.map((j) => (kept.has(j) ? j.url.trim() : `#${JSON.stringify(j)}`));
         // a short page is the last one; the reported totals are not trusted
-        return { items, ids, next: rows.length < /** @type {number} */ (pageSize) ? null : page + 1 };
+        return { items, rows, next: rows.length < /** @type {number} */ (pageSize) ? null : page + 1 };
       },
     });
     const jobs = walk.items;

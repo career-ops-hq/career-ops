@@ -366,4 +366,11 @@ for (const [label, laterPage] of [
   else fail(`probe sentinel = ${sentinel && sentinel.constructor.name}`);
   if (attempts === 1) pass('fetch() does not retry while probing');
   else fail(`probe sentinel took ${attempts} requests`);
+  // The rejection is propagated as is: a primitive is not boxed, an Error is
+  // not tagged (PRRT_kwDOR50T8s7FbTD-).
+  const offline = await rejection(pageup.fetch(entry, { async sleep() {}, maxPages: 1, async fetchText() { throw 'offline'; } }));
+  if (offline === 'offline') pass('fetch() propagates a primitive probe rejection unchanged');
+  else fail(`probe primitive rejection = ${typeof offline} ${String(offline)}`);
+  if (!Object.prototype.hasOwnProperty.call(sentinel, 'pageupProbe')) pass('fetch() leaves no tag on a probe rejection');
+  else fail('probe rejection was tagged with pageupProbe');
 }

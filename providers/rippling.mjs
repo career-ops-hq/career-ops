@@ -19,7 +19,7 @@
 // `totalItems` are not trusted as the end (a posting fans out into one row per
 // location, so the row count is not a posting count).
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { ripplingBoardSlug } from './_rippling-board.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -119,7 +119,12 @@ function formatLocation(l) {
   return remote && !containsWholeWord(base, 'remote') ? (base ? `${base}, Remote` : 'Remote') : base;
 }
 
-function parseRipplingPageInto(json, companyName, slug, byUrl) {
+/**
+ * Parse one page into `byUrl`, merging sibling rows' locations. `added`, when
+ * given, receives each posting URL the first time it is inserted, so a caller
+ * never rescans the whole map to find what a page added.
+ */
+function parseRipplingPageInto(json, companyName, slug, byUrl, added) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.items)) {
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
     throw new Error(`rippling: unexpected response — expected items[], got: [${got}]`);
@@ -150,6 +155,7 @@ function parseRipplingPageInto(json, companyName, slug, byUrl) {
         seenLocs: new Set(),
       };
       byUrl.set(url, entry);
+      added?.push(url);
     } else if (!entry.job.listingIdentity && listingIdentity) {
       entry.job.listingIdentity = listingIdentity;
     }
@@ -226,7 +232,6 @@ export default {
     const byUrl = new Map();
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = apiUrlForSlug(slug, page);
       assertRipplingApiUrl(url);
       // A first-page failure (and any failure under a health probe, which
@@ -234,20 +239,19 @@ export default {
       // partial board to keep, and verify-portals identifies
       // ProbePageBudgetReached by instanceof.
       const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' }, RETRY_POLICY);
-      const before = new Set(byUrl.keys());
-      const rawCount = parseRipplingPageInto(json, entry.name, slug, byUrl);
-      const rows = /** @type {any[]} */ (json.items);
+      /** @type {string[]} */
       const urls = [];
-      for (const k of byUrl.keys()) if (!before.has(k)) urls.push(k);
-      // Progress is read from every row the source returned (kept or not),
-      // keyed by its full identity, so a dropped row never reads as "no new
-      // rows" and a server that ignores `page` ends the walk.
-      const ids = rows.map((j) => JSON.stringify([j?.id ?? null, j?.url ?? null, j?.locations ?? null, j?.name ?? null]));
+      const rawCount = parseRipplingPageInto(json, entry.name, slug, byUrl, urls);
       // A short page (the source's own raw row count, before malformed-row
       // filtering) is the last one.
-      return { items: urls, ids, next: rawCount < PAGE_SIZE ? null : page + 1 };
+      return { items: urls, rows: /** @type {any[]} */ (json.items), next: rawCount < PAGE_SIZE ? null : page + 1 };
     };
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (u) => u, onError: 'partial' });
+    // Progress is read from every row the source returned (kept or not),
+    // keyed by its full identity: sibling rows share a posting id but differ
+    // by location, so a dropped row never reads as "no new rows" and a server
+    // that ignores `page` ends the walk.
+    const rowId = (j) => JSON.stringify([j?.id ?? null, j?.url ?? null, j?.locations ?? null, j?.name ?? null]);
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (u) => u, rowId, delayMs: INTER_PAGE_DELAY_MS });
     if (walk.error) {
       const err = /** @type {any} */ (walk.error);
       console.error(`⚠️  rippling: ${entry.name} stopped at page ${walk.pages + 1} after ${err?.attempts ?? RETRY_POLICY.retries + 1} attempts (${walk.items.length} jobs): ${err?.message ?? err}`);

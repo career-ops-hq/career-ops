@@ -1,6 +1,6 @@
 // @ts-check
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, resolveDefaultTimeoutMs, sleep } from './_http.mjs';
+import { fetchTextWithRetry, resolveDefaultTimeoutMs } from './_http.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -136,7 +136,6 @@ export default {
     const company = fallbackCompany(entry);
     // verify-portals' liveness probe sets `ctx.maxPages: 1` (a silent bound,
     // read by the helper); a probe sees a page error unwrapped.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
     // Each attempt may run for the request timeout (10 s, or
     // CAREER_OPS_HTTP_TIMEOUT_MS when set). A page starts only while one attempt
@@ -154,10 +153,7 @@ export default {
     // budget is the one other stop, and it is reported ('time-budget').
     /** @param {number} offset @param {number} index */
     const fetchPage = async (offset, index) => {
-      if (index > 0) {
-        if (Date.now() - startedAt >= budgetMs) throw Object.assign(new Error('time budget'), { timeBudget: true });
-        await sleep(INTER_PAGE_DELAY_MS, ctx);
-      }
+      if (index > 0 && Date.now() - startedAt >= budgetMs) throw Object.assign(new Error('time budget'), { timeBudget: true });
       const pageUrl = offset === 0 ? feedUrl : `${feedUrl}?offset=${offset}`;
       const lastStretch = Date.now() - startedAt >= retryUntilMs;
       const text = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' }, lastStretch ? { retries: 0 } : {});
@@ -171,7 +167,7 @@ export default {
       lastRawCount = items.length;
       return {
         items: parseTeamtailorFeed(text, company),
-        ids: items,
+        rows: items,
         next: items.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
       };
     };
@@ -180,7 +176,7 @@ export default {
     // so, and marks the board partial. The feed can shift while it is walked:
     // a posting seen on an earlier page is kept once.
     const walk = await paginate(ctx, entry, {
-      start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (item) => item, delayMs: INTER_PAGE_DELAY_MS,
     });
     const jobs = walk.items;
 

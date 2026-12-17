@@ -264,16 +264,18 @@ export default {
     const fetchKeyword = async (trefwoord) => {
       const walk = await paginate(ctx, entry, {
         start: 0,
-        idOf: (/** @type {any} */ r) => {
-          const id = r?.id?.id;
-          return typeof id === 'string' || typeof id === 'number' ? `id:${id}` : `#${JSON.stringify(r)}`;
-        },
+        // Rows are normalized before dedup, so a malformed copy of a posting
+        // cannot shadow its valid copy; progress is judged on the raw rows.
+        idOf: (job) => job.id,
+        rowId: (/** @type {any} */ r) => r?.id?.id,
         fetchPage: async (pagina) => {
           const body = buildSearchBody(trefwoord, { days, size, pagina });
           // redirect:'error' prevents SSRF via server-side redirects.
           const json = await postSearch(body);
-          const page = Array.isArray(json && json.resultaten) ? json.resultaten : [];
-          return { items: page, next: page.length < size ? null : pagina + 1 }; // short page → done
+          // No `resultaten` array is a page that could not be read, not an empty one.
+          const rows = Array.isArray(json && json.resultaten) ? json.resultaten : null;
+          const items = (rows ?? []).map(normalizeJob).filter(Boolean);
+          return { rows, items, next: rows && rows.length < size ? null : pagina + 1 }; // short page → done
         },
       });
       walks.push(walk.truncated);
@@ -294,9 +296,8 @@ export default {
         errors.push(`"${kw}": ${(err && err.message) || err}`);
         continue;
       }
-      for (const r of raw) {
-        const job = normalizeJob(r);
-        if (job && !byId.has(job.id)) byId.set(job.id, job);
+      for (const job of raw) {
+        if (!byId.has(job.id)) byId.set(job.id, job);
       }
     }
 

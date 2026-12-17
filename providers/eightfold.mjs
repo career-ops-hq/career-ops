@@ -509,6 +509,21 @@ export default {
     /** @type {Set<string>} */
     const seen = new Set();
     const keyOf = (/** @type {any} */ job) => (job.externalId ? `id:${job.externalId}` : `url:${job.url}`);
+    // A raw position's progress key, in the same id/url space as keyOf: its
+    // posting id, else its canonical https URL, so a re-served page of id-less
+    // postings reads as "no new ids" instead of new rows on every offset.
+    // Neither: the walker's stable row fingerprint.
+    const rowIdOf = (/** @type {any} */ p) => {
+      if (!p || typeof p !== 'object') return null;
+      const id = coerceId(p.id) ?? coerceId(p.position_id);
+      if (id) return `id:${id}`;
+      const canonical = typeof p.canonicalPositionUrl === 'string' ? p.canonicalPositionUrl.trim() : '';
+      try {
+        const parsed = new URL(canonical);
+        if (parsed.protocol === 'https:') return `url:${parsed.href}`;
+      } catch { /* no usable URL */ }
+      return null;
+    };
     // Which API this tenant serves, decided once per fetch and reused for every
     // page of every query: 'v2' unless the FIRST page answers 403, then 'pcsx'
     // if the PCSX endpoint answers with a well-formed page. A 403 after v2 has
@@ -580,8 +595,8 @@ export default {
       /**
        * One page of this walk, at `start`. Transient failures are waited out
        * and the SAME page asked again (#6633) until the board's patience budget
-       * is spent; whatever still fails is thrown to paginate(), whose
-       * onError: 'partial' keeps the pages already read for the caller below
+       * is spent; whatever still fails is thrown to paginate(), which
+       * keeps the pages already read for the caller below
        * to classify. The walk ends only on the source's own end: an empty or
        * short page (`next: null`) or a page of ids already seen.
        *
@@ -625,21 +640,19 @@ export default {
             }
             throw err;
           }
-          const positions = Array.isArray(json?.positions) ? json.positions : [];
+          // readPage() has already refused a body with no positions list, on
+          // either scope: here `positions` is the source's own row list.
+          const positions = json.positions;
           if (total === null && typeof json?.count === 'number' && Number.isFinite(json.count)) total = json.count;
           pagesRead += 1;
           pagesReadTotal += 1;
-          // Progress is judged on the source's own rows, so a row the parser
-          // drops (no title, no URL) neither ends the walk nor reads as "no
-          // new ids". `count` is reported, never an end rule: it is the
-          // pre-filter total on some tenants.
-          const ids = positions.map((/** @type {any} */ p, /** @type {number} */ i) => {
-            const id = p && typeof p === 'object' ? (coerceId(p.id) ?? coerceId(p.position_id)) : undefined;
-            return id ? `id:${id}` : `row:${start + i}`;
-          });
+          // Progress is judged on the source's own rows (rowIdOf below), so a
+          // row the parser drops (no title, no URL) neither ends the walk nor
+          // reads as "no new ids". `count` is reported, never an end rule: it
+          // is the pre-filter total on some tenants.
           return {
+            rows: positions,
             items: parseEightfoldResponse(json, tenant, entry.name),
-            ids,
             total,
             // The page size is server-capped at PAGE_SIZE, so a short page is
             // the end of the board (or of this query).
@@ -747,12 +760,12 @@ export default {
           }
           return { positions: normalized.positions, ...(normalized.count === undefined ? {} : { count: normalized.count }) };
         }
-        // In a query walk, a 2xx body with no `positions` list (an error
-        // object, `positions: null`) is a failed page, not an empty one:
-        // read as empty, it would end the query as complete and leave the
-        // board unmarked. An empty list stays a real end of results. The
-        // full walk keeps its existing reading.
-        if (query !== null && !Array.isArray(json?.positions)) {
+        // A 2xx body with no `positions` list (an error object, `positions:
+        // null`) is a failed page, not an empty one, on a query walk and the
+        // full-board walk alike: read as empty, it would end the walk as
+        // complete and leave the board unmarked. An empty list stays a real
+        // end of results.
+        if (!Array.isArray(json?.positions)) {
           throw new Error(`eightfold: ${entry.name} returned a ${api === 'pcsx' ? '/api/pcsx/search' : '/api/apply/v2/jobs'} body with no positions list at start=${start}`);
         }
         return json;
@@ -767,7 +780,9 @@ export default {
           start: 0,
           fetchPage,
           idOf: keyOf,
-          onError: 'partial',
+          rowId: rowIdOf,
+          // fetchPage paces itself (pacingMs() slows after a rate limit).
+          delayMs: 0,
         });
         walkItems = walk.items;
         if (walk.error !== undefined) walkError = walk.error;

@@ -253,6 +253,22 @@ try {
   } else {
     fail(`mid-walk 503: attempts=${attempts}, ${flakyRun.result.length} postings, ${JSON.stringify(flakyRun.result.truncated)}, lines=${JSON.stringify(flakyRun.lines)}`);
   }
+  // Rows with a blank id are not all "the same row": distinct rows on two
+  // full pages keep the walk going (PRRT_kwDOR50T8s7FbUn8).
+  {
+    const calls = [];
+    const blank = await provider.fetch({ name: 'Acme', careers_url: SITE }, {
+      sleep: async () => {},
+      fetchJson: async (url, opts) => {
+        const { offset } = JSON.parse(opts.body);
+        calls.push(offset);
+        const n = offset < 200 ? 100 : 3;
+        return { code: 0, data: { count: 0, job_post_list: Array.from({ length: n }, (_, i) => ({ ...post(String(8000000000000000000n + BigInt(offset + i)), `Blank ${offset + i}`), id: '' })) } };
+      },
+    });
+    if (calls.join(',') === '0,100,200' && !blank.truncated) pass('tiktok.fetch() keeps walking past full pages of blank-id rows');
+    else fail(`blank ids: offsets ${calls.join(',')} truncated=${JSON.stringify(blank.truncated)}`);
+  }
   let firstErr = null;
   try {
     await provider.fetch({ name: 'Acme', careers_url: SITE }, {

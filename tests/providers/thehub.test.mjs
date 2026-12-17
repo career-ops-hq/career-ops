@@ -162,15 +162,16 @@ try {
     fail(`thehub.fetch() externalId = ${JSON.stringify({ first: paged[0]?.externalId, last: paged[16]?.externalId })}`);
   }
 
-  // Stops at the reported total pages even when every page is full.
+  // A reported `pages` count is not proof of the end: a full page keeps the
+  // walk going, and only a short page ends it (PRRT_kwDOR50T8s7FbUn4).
   const fullReq = [];
-  const fullPage = (page) => ({ jobs: { docs: Array.from({ length: 15 }, (_, i) => mk(page * 100 + i)), page, pages: 2, limit: 15 } });
-  await thehub.fetch(
-    { name: 'The Hub', max_pages: 10 },
+  const fullPage = (page) => ({ jobs: { docs: Array.from({ length: page <= 3 ? 15 : 4 }, (_, i) => mk(page * 100 + i)), page, pages: 1, limit: 15 } });
+  const pastPages = await thehub.fetch(
+    { name: 'The Hub' },
     { fetchJson: async (url) => { const p = Number(new URL(url).searchParams.get('page')); fullReq.push(p); return fullPage(p); } },
   );
-  if (fullReq.length === 2 && fullReq[0] === 1 && fullReq[1] === 2) {
-    pass('thehub.fetch() stops at the reported total pages (pages:2) even with a higher max_pages');
+  if (fullReq.join(',') === '1,2,3,4' && pastPages.length === 49) {
+    pass('thehub.fetch() keeps walking past a reported pages:1 while pages are full, ending on the short page');
   } else {
     fail(`thehub.fetch() pages-stop requested ${JSON.stringify(fullReq)}`);
   }

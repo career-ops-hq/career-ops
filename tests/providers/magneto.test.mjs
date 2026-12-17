@@ -207,3 +207,25 @@ test('no page or job cap: a 3,000-posting search (30x the old 100-job default, 6
     console.error = error;
   }
 });
+
+test('a later page of changed markup is a failed page, not the end; a page of titleless cards still advances', async () => {
+  const { warn, error } = console;
+  console.warn = () => {};
+  console.error = () => {};
+  try {
+    const changed = `<html><body><div class="new-card"><a href="https://www.magneto365.com/co/empleos/analista-55">Analista</a></div></body></html>`;
+    const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card(1)), 2: changed }).ctx);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs.truncated?.reason, 'malformed-page');
+    // Page 2 holds only cards dropped for a blank title: it is not empty, so page 3 is read.
+    const titleless = card(2).replace(/(<a\b[^>]*empleos[^>]*>)[\s\S]*?(<\/a>)/i, '$1$2');
+    const walk = makeCtx({ 1: page(card(1)), 2: page(titleless), 3: page(card(3)) });
+    const all = await provider.fetch({ name: 'X', careers_url: BASE }, walk.ctx);
+    assert.deepEqual(all.map((j) => j.url).length, 2);
+    assert.equal(walk.calls.length, 4);
+    assert.equal(all.truncated, undefined);
+  } finally {
+    console.warn = warn;
+    console.error = error;
+  }
+});

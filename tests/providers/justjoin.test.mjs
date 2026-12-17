@@ -145,6 +145,36 @@ try {
       const t = boardTruncation(jobs);
       if (jobs.length === 300 && calls.n === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /JJ partly read \(entry-limit/.test(warns[0])) pass('justjoin entry max_pages is a reported partial read (entry-limit)');
       else fail(`justjoin entry limit wrong: ${jobs.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+      // A page whose offers all lack slugs is not an empty page: the cursor is followed.
+      warns.length = 0; calls = { n: 0 };
+      const noSlug = {
+        transport: 'http',
+        fetchJson: async (url) => {
+          calls.n++;
+          const from = Number(new URL(url).searchParams.get('from'));
+          if (from === 0) return { data: [{ slug: 'a', title: 'A' }], meta: { next: { cursor: 1 } } };
+          if (from === 1) return { data: [{ title: 'No slug 1' }, { title: 'No slug 2' }], meta: { next: { cursor: 3 } } };
+          return { data: [{ slug: 'b', title: 'B' }], meta: { next: { cursor: null } } };
+        },
+      };
+      jobs = await jj.fetch(e(), noSlug);
+      if (calls.n === 3 && jobs.length === 2 && !boardTruncation(jobs)) pass('justjoin follows the cursor past a page whose offers all lack slugs');
+      else fail(`justjoin slug-less page: ${calls.n} calls, ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}`);
+
+      // Pages after the first are paced (ctx.pageDelayMs) and a transient failure is retried.
+      warns.length = 0; calls = { n: 0 };
+      const slept = [];
+      let failedOnce = false;
+      const flaky = { ...board(300, calls), pageDelayMs: 250, sleep: async (ms) => { slept.push(ms); } };
+      const inner = flaky.fetchJson;
+      flaky.fetchJson = async (url) => {
+        if (!failedOnce && new URL(url).searchParams.get('from') === '100') { failedOnce = true; calls.n++; throw Object.assign(new Error('HTTP 503'), { status: 503 }); }
+        return inner(url);
+      };
+      jobs = await jj.fetch(e(), flaky);
+      if (jobs.length === 300 && !boardTruncation(jobs) && slept.filter((ms) => ms === 250).length === 2) pass('justjoin pages are paced and a transient page failure is retried');
+      else fail(`justjoin pacing/retry: ${jobs.length} jobs, slept=${JSON.stringify(slept)}, t=${JSON.stringify(boardTruncation(jobs))}`);
     } finally {
       console.error = origErr;
     }

@@ -696,6 +696,18 @@ try {
   const viaFetch = await provider.fetch({ name: 'sr' }, recordCtx([], { jobs: [oneJob({ comp_min: 120000, comp_max: 160000, comp_currency: 'USD', comp_period: null })], total_pages: 1 }));
   if (viaFetch[0]?.salary?.min === 120000 && viaFetch[0].salary.max === 160000) pass('fetch() carries the feed comp band through as salary');
   else fail(`fetch() salary = ${JSON.stringify(viaFetch[0]?.salary)}`);
+  // A full page of listings with no id is still progress: kept, and the next
+  // page is read (PRRT_kwDOR50T8s7FbOuc). A re-served id-less page still ends.
+  {
+    const calls = [];
+    const page0 = Array.from({ length: 50 }, (_, i) => ({ title: `T${i}`, url: srUrl(1000 + i) }));
+    const page1 = [{ title: 'Last', url: srUrl(2000) }];
+    const got = await provider.fetch({ name: 'sr' }, { fetchJson: async (url) => { calls.push(url); return { jobs: /page=0/.test(url) ? page0 : page1 }; } });
+    const repeatCalls = [];
+    const rep = await provider.fetch({ name: 'sr' }, { fetchJson: async (url) => { repeatCalls.push(url); return { jobs: page0 }; } });
+    if (got.length === 51 && calls.length === 2 && rep.length === 50 && repeatCalls.length === 2 && !rep.truncated) pass('fetch() keeps id-less listings and walks on; a re-served id-less page ends the walk (no-new-ids)');
+    else fail(`id-less pages: got=${got.length} calls=${calls.length} rep=${rep.length} repeatCalls=${repeatCalls.length}`);
+  }
 } catch (e) {
   fail(`a16z-speedrun-talent provider test crashed: ${e?.stack || e}`);
 }

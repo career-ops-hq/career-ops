@@ -194,20 +194,24 @@ try {
       },
     };
     let thrown = null;
+    let kept = null;
     const errors = [];
     const original = console.error;
     console.error = (...args) => errors.push(args.join(' '));
     try {
-      await sr.fetch(bosch, down);
+      kept = await sr.fetch(bosch, down);
     } catch (e) {
       thrown = e;
     } finally {
       console.error = original;
     }
-    if (thrown?.status === 503 && attempts === 4 && !errors.some((e) => e.includes('truncated'))) {
-      pass('a page that keeps failing ends the board with its error after 3 retries, not as a partial board');
+    // The pages already read are kept and the board is reported partly read
+    // (providers/_paginate.mjs), never returned as whole and never discarded.
+    if (thrown === null && kept?.length === 100 && attempts === 4 && boardTruncation(kept)?.reason === 'fetch-error'
+      && errors.some((e) => /partly read \(fetch-error/.test(e))) {
+      pass('a page that keeps failing after 3 retries keeps the pages read, reported partly read (fetch-error)');
     } else {
-      fail(`exhaustion: thrown ${JSON.stringify(thrown && { message: thrown.message, status: thrown.status })}, attempts ${attempts}, errors ${JSON.stringify(errors)}`);
+      fail(`exhaustion: thrown ${JSON.stringify(thrown && { message: thrown.message, status: thrown.status })}, kept ${kept?.length}, attempts ${attempts}, errors ${JSON.stringify(errors)}`);
     }
   }
 

@@ -32,7 +32,6 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -135,7 +134,6 @@ export default {
     // verify-portals' health probe sets ctx.maxPages: one page, no retries,
     // and a fetch rejection propagates unwrapped.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    let challengedOnPage = 0;
 
     /** @param {number} page @param {number} index */
     const fetchPage = async (page, index) => {
@@ -169,34 +167,34 @@ export default {
       if (cards.length === 0) {
         const challenged = CHALLENGE_RE.test(html);
         if (index === 0) {
-          if (challenged) throw Object.assign(new Error(`computrabajo: anti-bot challenge on ${pageUrl.href}, no postings readable`), { computrabajoHard: true });
-          if (POSTING_HREF_RE.test(html)) throw Object.assign(new Error(`computrabajo: ${pageUrl.href} links postings but no card parsed (markup change?)`), { computrabajoHard: true });
+          if (challenged) throw new Error(`computrabajo: anti-bot challenge on ${pageUrl.href}, no postings readable`);
+          if (POSTING_HREF_RE.test(html)) throw new Error(`computrabajo: ${pageUrl.href} links postings but no card parsed (markup change?)`);
         } else if (challenged) {
-          challengedOnPage = page;
+          // A challenge on a later page is a partial read the helper keeps and reports.
+          throw Object.assign(new Error(`computrabajo: anti-bot challenge on page ${page}`), {
+            walkReason: 'challenge',
+            walkDetail: `anti-bot challenge on page ${page}; the postings from earlier pages are kept`,
+          });
         }
-        return { items: [], next: null }; // a search with no (more) results
+        // Posting links with no parseable card is changed markup, on any page:
+        // a failed page (the helper rethrows it on page 1, reports it partial after).
+        if (POSTING_HREF_RE.test(html)) return { rows: null, items: [], next: null };
+        return { rows: [], items: [], next: null }; // a search with no (more) results
       }
       // No pager on the page and the page size is only measured on one host, so a
       // short page is not taken as the end: the walk ends on an empty page or a
       // page of ids already seen (a `?p=` the board ignores re-serves page 1).
-      return { items: cards, next: page + 1 };
+      return { rows: cards, items: cards, next: page + 1 };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (card) => card.id, onError: probing ? 'throw' : 'partial' });
+    // The random 2-5 s pause above is this source's own pacing, so the helper adds none.
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (card) => card.id, rowId: (card) => card.id, delayMs: 0 });
     const err = /** @type {any} */ (walk.error);
-    if (err?.computrabajoHard) throw err;
     const jobs = walk.items.map((card) => ({ title: card.title, url: card.url, company: card.company, location: card.location }));
-    if (err) {
+    if (err && walk.truncated?.reason === 'fetch-error') {
       console.warn(`[computrabajo] ${entry.name}: page ${walk.pages + 1} failed (${err?.message ?? err}); keeping the ${jobs.length} posting(s) from earlier pages.`);
     }
-    if (challengedOnPage && !probing) {
-      // A partly read board says so in the return value, so scan.mjs logs it
-      // `partial` instead of `reachable` (lib/board-truncation.mjs).
-      console.warn(`[computrabajo] ${entry.name}: anti-bot challenge on page ${challengedOnPage}; keeping the ${jobs.length} posting(s) from earlier pages.`);
-      markTruncated(jobs, 'challenge', { fetched: jobs.length });
-    } else {
-      reportWalks(jobs, 'computrabajo', entry.name, [walk.truncated]);
-    }
+    reportWalks(jobs, 'computrabajo', entry.name, [walk.truncated]);
     return jobs;
   },
 };

@@ -399,16 +399,16 @@ try {
       fail(`velorahr probe rejection: ${thrown?.message}, ${thrownText?.message}, ${listCtx.calls.list.length}/${textCtx.calls.text.length} requests, ${listCtx.calls.sleeps + textCtx.calls.sleeps} sleeps`);
     }
 
-    // Failure on page 2 that retry cannot clear fails the board (no silent partial list) and
-    // prints no partial-read warning.
+    // Failure on page 2 that retry cannot clear keeps page 1 and reports the
+    // board partly read (fetch-error), not a silent complete list.
     const flaky = makeCtx({ list: (u) => { if (rangeStart(u) === 0) return page(all.slice(0, 100), 230); throw httpError(404); } });
-    const { result: flakyErr, errors: flakyErrors } = await captureConsoleErrors(async () => {
-      try { await velorahr.fetch(entry, flaky); return null; } catch (e) { return e; }
+    const { result: flakyRes, errors: flakyErrors } = await captureConsoleErrors(async () => {
+      try { return await velorahr.fetch(entry, flaky); } catch (e) { return e; }
     });
-    if (flakyErr?.status === 404 && flaky.calls.list.length === 2 && flakyErrors.length === 0) {
-      pass('velorahr.fetch() fails the board when a later page cannot be read, with no partial-read warning');
+    if (Array.isArray(flakyRes) && flakyRes.length === 100 && flakyRes.truncated?.reason === 'fetch-error' && flaky.calls.list.length === 2 && /partly read \(fetch-error, 100 of 230\)/.test(String(flakyErrors))) {
+      pass('velorahr.fetch() keeps page 1 and reports the board partly read when a later page cannot be read');
     } else {
-      fail(`velorahr page-2 failure: ${flakyErr?.message}, ${flakyErrors}`);
+      fail(`velorahr page-2 failure: ${flakyRes?.message ?? flakyRes?.length}, ${flakyErrors}`);
     }
 
     // Transient 5xx is retried through the shared helper (first attempt fails, second succeeds).

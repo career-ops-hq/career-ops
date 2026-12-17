@@ -155,12 +155,13 @@ const makeCtx = (pages, log = []) => ({
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
+  const e0 = console.error; const warned = []; console.error = (m) => warned.push(String(m));
   let err;
+  let kept;
   try {
-    await prospective.fetch(entry, { fetchText: async (url) => { if (url.endsWith('seq=2')) throw boom; return listPage([classic(ID1, 'One')], 2); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
+    kept = await prospective.fetch(entry, { fetchText: async (url) => { if (url.endsWith('seq=2')) throw boom; return listPage([classic(ID1, 'One')], 2); }, sleep: async () => {} });
+  } catch (e) { err = e; } finally { console.error = e0; }
+  check(err === undefined && kept?.length === 1 && boardTruncation(kept)?.reason === 'fetch-error' && warned.length === 1, 'a failing later page keeps the page already read, reported partly read (fetch-error)');
   err = undefined;
   try { await prospective.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');

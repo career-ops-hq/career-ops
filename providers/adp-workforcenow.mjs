@@ -385,8 +385,7 @@ export default {
     const cfg = { cid, ccId, companyName: entry.name };
 
     /** @param {number} skip ADP's one-based $skip */
-    const fetchPage = async (skip, page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const fetchPage = async (skip) => {
       const listUrl = assertAdpUrl(buildListUrl(cid, ccId, skip, lang));
       const json = await fetchJsonWithRetry(ctx, listUrl, { redirect: 'error' }, RETRY_POLICY);
 
@@ -399,18 +398,20 @@ export default {
       }
 
       const { jobs: pageJobs, total, raw } = parseListPage(json, cfg);
-      // Progress counts every row the page returned, usable or not, so a page
-      // of unusable rows is not read as the end.
-      const ids = raw.map((row, i) => (typeof row?.itemID === 'string' && row.itemID.trim()) || `${skip}:${i}`);
       // $skip advances by rows actually returned, never PAGE_SIZE; a short
       // page (fewer rows than PAGE_SIZE) is the board's own end.
-      return { items: pageJobs, ids, next: raw.length < PAGE_SIZE ? null : skip + raw.length, total };
+      // Progress counts every row the page returned (rows), usable or not, so
+      // a page of unusable rows is not read as the end.
+      return { rows: raw, items: pageJobs, next: raw.length < PAGE_SIZE ? null : skip + raw.length, total };
     };
 
     // verify-portals' liveness probe sets ctx.maxPages (paginate() reads it),
     // so the probe costs one request.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => /** @type {any} */ (job)._itemId });
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => /** @type {any} */ (job)._itemId, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ row) => (typeof row?.itemID === 'string' ? row.itemID.trim() : null),
+    });
     const jobs = walk.items;
 
     // Detail enrichment answers "what does this job say", not "is this

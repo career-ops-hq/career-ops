@@ -231,7 +231,7 @@ export function parseQueryResponse(json, site) {
     jobs.push(job);
   }
   const total = Number.isInteger(json.total) && json.total >= 0 ? json.total : null;
-  return { jobs, rawCount: rows.length, total, hasNextPage: json.hasNextPage === true };
+  return { jobs, rows, rawCount: rows.length, total, hasNextPage: json.hasNextPage === true };
 }
 
 /** @type {Provider} */
@@ -279,7 +279,6 @@ export default {
       let last = null;
       /** @param {number} page */
       const fetchPage = async (page) => {
-        if (requests > 0) await sleep(INTER_REQUEST_DELAY_MS, ctx);
         requests++;
         let result;
         try {
@@ -305,24 +304,36 @@ export default {
         // logarithmic number of requests, not one per 10 rows.
         const covering = result.total !== null ? Math.ceil(result.total / PAGE_SIZE) : 0;
         return {
+          // Progress is judged on every raw row (by postingId), so a response
+          // of unusable rows is not read as an empty list.
+          rows: result.rows,
           items: result.jobs,
-          ids: result.jobs.map((j) => j.url),
           next: result.hasNextPage ? Math.max(covering, page * 2) : null,
           total: result.total,
         };
       };
 
-      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
-      // verify-portals reads its own budget error by identity.
-      if (probing && walk.error && !/** @type {any} */ (walk.error).notCumulative) throw walk.error;
+      // Locales after the first are paced like any later request.
+      if (requests > 0) await sleep(INTER_REQUEST_DELAY_MS, ctx);
+      const walk = await paginate(ctx, entry, {
+        start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_REQUEST_DELAY_MS,
+        rowId: (/** @type {any} */ row) => row?.postingId,
+      });
       perLocale.push(walk.items);
+      // A walk that stopped on a page adding nothing while the source still
+      // says hasNextPage is one condition here, whatever the reported total
+      // says: the helper names it 'repeated-page' when the total is above the
+      // rows seen, and ends it 'no-new-ids' / 'empty' otherwise. This provider
+      // reads hasNextPage, the source's own word, so all three are the one
+      // 'source-reports-more' stop with its one message.
+      const stalled = (walk.end === 'no-new-ids' || walk.end === 'empty' || walk.truncated?.reason === 'repeated-page') && last?.hasNextPage;
       if (/** @type {any} */ (walk.error)?.notCumulative) {
         reasons.push('not-cumulative');
-      } else if (walk.truncated) {
+      } else if (walk.truncated && !stalled) {
         walkCuts.push(walk.truncated);
         reasons.push(walk.truncated.reason);
-      } else if (!probing && walk.end === 'no-new-ids' && last?.hasNextPage) {
-        // The source reports more rows but the response added none.
+      } else if (!probing && stalled) {
+        // The source reports more rows but the response added none (or none at all).
         reasons.push('source-reports-more');
         console.error(`⚠️  aldi-nord: ${company} (${locale}) incomplete: page ${last.page} returned ${last.rawCount} postings (total ${last.total ?? '?'}) and the source reports more — the list grew during the scan, or its total is too low`);
       }

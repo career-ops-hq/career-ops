@@ -26,10 +26,10 @@
 // 20 pages gave 600 rows but 506 distinct postings of 1,363). `_id` is unique,
 // so sorting on it alone serves each posting exactly once.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { hasWholeWord as containsWholeWord } from './_country.mjs';
 import { parseDate } from '../lib/parse-date.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const API_URL = 'https://www-api.ibm.com/search/api/v2';
 const PAGE_SIZE = 30;
@@ -122,11 +122,9 @@ export default {
    */
   async fetch(entry, ctx) {
     const postFilter = buildPostFilter(entry.ibm || {});
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
     /** @param {number} from */
     const fetchPage = async (from) => {
-      if (from > 0) await sleep(PAGE_DELAY_MS, ctx);
       const body = {
         appId: 'careers',
         scopes: ['careers2'],
@@ -151,19 +149,19 @@ export default {
       });
       const items = parseIbmResponse(json);
       const hits = json.hits.hits;
-      // Progress is judged on every row served, not only the kept ones, so a
-      // page of malformed rows is not mistaken for a repeat.
-      const ids = hits.map((h, i) => String(h?._id ?? h?._source?.url ?? `${from + i}`));
       const t = json.hits.total;
       const total = Number.isInteger(t) ? t : Number.isInteger(t?.value) && t.relation === 'eq' ? t.value : null;
-      return { items, ids, total, next: hits.length < PAGE_SIZE ? null : from + hits.length };
+      // Progress is judged on every row served (rows), not only the kept ones.
+      return { rows: hits, items, total, next: hits.length < PAGE_SIZE ? null : from + hits.length };
     };
 
     // A failed first page is a broken board, not an empty one, and a probe needs
     // the rejection unwrapped (ProbePageBudgetReached). Past page one in a real
     // scan, keep what was collected and report the board partial (fetch-error).
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: 'partial' });
-    if (walk.error !== undefined && probing) throw walk.error;
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: PAGE_DELAY_MS,
+      rowId: (h) => scalarId(h?._id) ?? scalarId(h?._source?.url),
+    });
     if (walk.error !== undefined) console.error(`⚠️  ibm: ${entry.name} page ${walk.pages + 1} failed: ${/** @type {any} */ (walk.error)?.message ?? walk.error}`);
     return reportWalks(walk.items, 'ibm', entry.name, [walk.truncated]);
   },

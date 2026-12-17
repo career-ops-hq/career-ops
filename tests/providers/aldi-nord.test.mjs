@@ -473,3 +473,18 @@ test('every confirmed site builds its posting URL on its own host', async () => 
     }
   }
 });
+
+test('a covering response of unusable rows is progress by its raw ids; a stalled source with hasNextPage is incomplete', async () => {
+  // Page 1: 10 good rows; covering page: 20 rows, the 10 new ones unusable
+  // (no title), hasNextPage still true; it then never grows.
+  const good = Array.from({ length: 10 }, (_, i) => row(i + 1));
+  const bad = Array.from({ length: 10 }, (_, i) => row(100 + i, { title: '' }));
+  const { ctx, calls } = makeCtx((body) => ({
+    total: 30, hasNextPage: true, page: body.page, locale: 'de-DE',
+    results: body.page === 1 ? good : [...good, ...bad],
+  }));
+  const { result } = await captureErrors(() => provider.fetch(entry(), ctx));
+  assert.equal(result.length, 10);
+  assert.ok(calls.length >= 3, `the unusable rows counted as progress, so the walk asked again (${calls.length} calls)`);
+  assert.equal(boardTruncation(result)?.reason, 'source-reports-more');
+});

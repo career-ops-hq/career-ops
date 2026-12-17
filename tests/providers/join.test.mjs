@@ -357,8 +357,9 @@ try {
   if (badLocations.length === 0) pass('join.formatLocation() labels on-site, hybrid and remote postings like the careers page');
   else fail(`join.formatLocation() wrong: ${JSON.stringify(badLocations)}`);
 
-  // fetch() — a later page that fails after every retry fails the board, and
-  // the "raise max_pages" warning stays silent (it is for the page cap only).
+  // fetch() — a later page that fails after every retry keeps the pages already
+  // read, reported partial (fetch-error), so a cut board never reads as postings
+  // that closed; the "raise max_pages" advice stays silent (it is for the cap only).
   const brokenPage2Ctx = makeCtx(({ paginationPage }) => {
     if (paginationPage.page === 1) return gqlPage([job(1)], 3);
     throw Object.assign(new Error('HTTP 503'), { status: 503 });
@@ -366,18 +367,30 @@ try {
   const page2Warnings = [];
   const consoleErrorBefore = console.error;
   console.error = (...args) => page2Warnings.push(args.join(' '));
-  let page2Error = null;
+  let page2Jobs = null;
   try {
-    await joinProvider.fetch(entry, brokenPage2Ctx);
+    page2Jobs = await joinProvider.fetch(entry, brokenPage2Ctx);
   } catch (err) {
-    page2Error = err;
+    page2Jobs = err;
   } finally {
     console.error = consoleErrorBefore;
   }
-  if (page2Error?.status === 503 && brokenPage2Ctx.jsonCalls.length === 7 && !page2Warnings.some(w => w.includes('max_pages'))) {
-    pass('join.fetch() fails the board when page 2 still fails after the retries, without the max_pages warning');
+  if (Array.isArray(page2Jobs) && page2Jobs.length === 1 && page2Jobs.truncated?.reason === 'fetch-error'
+      && brokenPage2Ctx.jsonCalls.length === 7 && !page2Warnings.some(w => /max_pages/i.test(w) && /raise/i.test(w))) {
+    pass('join.fetch() keeps page 1, reported partial, when page 2 still fails after its own retries (not retried again)');
   } else {
-    fail(`join.fetch() page-2 failure wrong: error=${page2Error?.message}, calls=${brokenPage2Ctx.jsonCalls.length}, warnings=${JSON.stringify(page2Warnings)}`);
+    fail(`join.fetch() page-2 failure wrong: result=${page2Jobs instanceof Error ? page2Jobs.message : JSON.stringify(page2Jobs?.truncated)}, calls=${brokenPage2Ctx.jsonCalls.length}, warnings=${JSON.stringify(page2Warnings)}`);
+  }
+
+  // fetch() — a blank-title row is dropped before output dedup, so it cannot
+  // shadow a valid row with the same id later on the board.
+  {
+    const shadowCtx = makeCtx(({ paginationPage }) => (paginationPage.page === 1
+      ? gqlPage([job(7, '   ')], 2)
+      : gqlPage([job(7, 'Real Title')], 2)));
+    const shadowJobs = await joinProvider.fetch(entry, shadowCtx);
+    if (shadowJobs.length === 1 && shadowJobs[0].title === 'Real Title') pass('join.fetch() keeps a valid row whose id an earlier malformed row carried');
+    else fail(`join.fetch() malformed row shadowed a valid one: ${JSON.stringify(shadowJobs)}`);
   }
 
   // fetch() — under the health probe a ctx.fetch* rejection propagates unwrapped.
@@ -408,19 +421,29 @@ try {
   await expectThrow('publicJobs returns any other GraphQL error', () =>
     joinProvider.fetch(entry, makeCtx(() => ({ errors: [{ message: 'Server error' }], data: { publicJobs: null } }))));
   await expectThrow('publicJobs items is not an array on the first page', () => joinProvider.fetch(entry, makeCtx(() => gqlPage({ not: 'an array' }))));
-  await expectThrow('publicJobs items is not an array on a later page', () =>
+  // A broken envelope on a LATER page is a failed page: page 1 is kept, and the
+  // board is reported partial, never complete.
+  const expectPartial = async (label, run) => {
+    const before = console.error;
+    console.error = () => {};
+    let got;
+    try { got = await run(); } catch (err) { got = err; } finally { console.error = before; }
+    if (Array.isArray(got) && got.length === 1 && got.truncated?.reason === 'fetch-error') pass(`join.fetch() reports a partial read when ${label}`);
+    else fail(`join.fetch() should report a partial read when ${label}, got ${got instanceof Error ? got.message : JSON.stringify(got?.truncated)}`);
+  };
+  await expectPartial('publicJobs items is not an array on a later page', () =>
     joinProvider.fetch(entry, makeCtx(({ paginationPage }) => (paginationPage.page === 1 ? gqlPage([job(1)], 2) : gqlPage(null, 2)))));
   await expectThrow('publicJobs has no pageInfo', () =>
     joinProvider.fetch(entry, makeCtx(() => ({ data: { publicJobs: { items: [job(1)] } } }))));
   await expectThrow('pageInfo.pageCount is not a non-negative integer', () =>
     joinProvider.fetch(entry, makeCtx(() => ({ data: { publicJobs: { items: [job(1)], pageInfo: { pageCount: '2' } } } }))));
-  await expectThrow('a later page has no pageInfo.pageCount', () =>
+  await expectPartial('a later page has no pageInfo.pageCount', () =>
     joinProvider.fetch(entry, makeCtx(({ paginationPage }) => (paginationPage.page === 1
       ? gqlPage([job(1)], 2)
       : { data: { publicJobs: { items: [job(2)], pageInfo: {} } } }))));
   await expectThrow('a page with jobs reports pageInfo.pageCount 0', () =>
     joinProvider.fetch(entry, makeCtx(() => gqlPage([job(1)], 0))));
-  await expectThrow('a later page with jobs reports a pageCount below its own number', () =>
+  await expectPartial('a later page with jobs reports a pageCount below its own number', () =>
     joinProvider.fetch(entry, makeCtx(({ paginationPage }) => (paginationPage.page === 1
       ? gqlPage([job(1)], 2)
       : gqlPage([job(2)], 1)))));

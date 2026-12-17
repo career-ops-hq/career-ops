@@ -194,6 +194,20 @@ try {
     else if (!badThrew) fail(`dassault.parseHits() degraded title wrong: ${JSON.stringify(bj && bj.title)}`);
   }
 
+  {
+    // An error document with no <hits> list is a failed page, never an empty board:
+    // page 1 throws, a later page keeps what was read and reports malformed-page.
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const okPage = `<Answer><hits>${mkHit({ id: 'e1', title: 'E', cta1: 'https://www.3ds.com/careers/jobs/e-e1' })}</hits></Answer>`;
+    let threw = false;
+    try { await dassault.fetch({ name: 'Err' }, { fetchText: async () => '<Error>Unavailable</Error>' }); } catch { threw = true; }
+    const errOut = console.error; console.error = () => {};
+    let n = 0, later;
+    try { later = await dassault.fetch({ name: 'Err2' }, { fetchText: async () => (n++ === 0 ? okPage : '<Error>Unavailable</Error>') }); } finally { console.error = errOut; }
+    if (threw && later.length === 1 && boardTruncation(later)?.reason === 'malformed-page') pass('dassault.fetch() tells an XML error from an empty page (throws on page 1, partial after)');
+    else fail(`dassault.fetch() XML error: threw=${threw}, later=${later?.length} ${JSON.stringify(boardTruncation(later))}`);
+  }
+
 } catch (e) {
   fail(`dassault provider tests crashed: ${e.message}`);
 }

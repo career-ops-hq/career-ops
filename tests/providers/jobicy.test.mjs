@@ -308,19 +308,19 @@ try {
   // ── fetch(): page ceilings ────────────────────────────────────────────────
 
   // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
-  // (a) 80 pages of 100 = 8,000 postings: 3.2x the old 25-page default, past the old 100-page hard cap.
+  // (a) 120 pages of 100 = 12,000 postings: 4.8x the old 25-page default, past the old 100-page hard cap.
   let bigCalls = 0;
   const bigCtx = {
     sleep: async () => {},
     fetchJson: async () => {
       bigCalls++;
       const ids = Array.from({ length: 100 }, (_, i) => (bigCalls - 1) * 100 + i);
-      return feedPage(ids, bigCalls < 80 ? `cursor-${bigCalls}` : null);
+      return feedPage(ids, bigCalls < 120 ? `cursor-${bigCalls}` : null);
     },
   };
   const { result: big, errors: bigWarnings } = await captureConsoleErrors(() => jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, bigCtx));
-  if (bigCalls === 80 && big.length === 8000 && new Set(big.map((j) => j.url)).size === 8000 && bigWarnings.length === 0 && !boardTruncation(big)) {
-    pass('jobicy.fetch() reads an 8,000-posting feed (80 pages, past the old 25-page default and 100-page cap) whole, silently');
+  if (bigCalls === 120 && big.length === 12000 && new Set(big.map((j) => j.url)).size === 12000 && bigWarnings.length === 0 && !boardTruncation(big)) {
+    pass('jobicy.fetch() reads a 12,000-posting feed (120 pages, past the old 25-page default and 100-page cap) whole, silently');
   } else {
     fail(`jobicy.fetch() big feed: ${bigCalls} requests, ${big.length} jobs, warnings ${JSON.stringify(bigWarnings)}, t=${JSON.stringify(boardTruncation(big))}`);
   }
@@ -456,6 +456,24 @@ try {
   } else {
     fail(`jobicy.fetch() repeated cursor: ${looping.calls.length} requests, warnings ${JSON.stringify(loopWarnings)}`);
   }
+
+  // The same repeated cursor on a page of ids already seen: the walk ends on
+  // no-new-ids first, and the bad cursor must still be reported, not hidden.
+  const loopingSeen = pagedCtx([feedPage([1], 'same'), feedPage([1], 'same'), feedPage([3], 'same')]);
+  const { result: loopSeenJobs, errors: loopSeenWarnings } = await captureConsoleErrors(() =>
+    jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, loopingSeen.ctx));
+  if (loopingSeen.calls.length === 2 && loopSeenJobs.length === 1 && boardTruncation(loopSeenJobs)?.reason === 'unrecognised-page' && loopSeenWarnings.some((w) => /a cursor it had already returned/.test(w))) {
+    pass('jobicy.fetch() reports a repeated cursor even when its page has no new ids');
+  } else {
+    fail(`jobicy.fetch() repeated cursor on a seen page: ${loopingSeen.calls.length} requests, t=${JSON.stringify(boardTruncation(loopSeenJobs))}, warnings ${JSON.stringify(loopSeenWarnings)}`);
+  }
+
+  // A row whose id is an object is no id: it neither aborts the page nor
+  // fakes a repeat; the rest of the page stands.
+  const objId = pagedCtx([{ ...feedPage([1, 2]), jobs: [...feedPage([1, 2]).jobs, { ...feedPage([3]).jobs[0], id: { toString: null } }] }]);
+  const { result: objJobs } = await captureConsoleErrors(() => jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, objId.ctx));
+  if (objJobs.length >= 2 && !boardTruncation(objJobs)) pass('jobicy.fetch() a malformed (object) id does not abort the page');
+  else fail(`jobicy.fetch() object id: ${objJobs.length} jobs, t=${JSON.stringify(boardTruncation(objJobs))}`);
 
 } catch (e) {
   fail(`jobicy provider tests crashed: ${e.message}`);

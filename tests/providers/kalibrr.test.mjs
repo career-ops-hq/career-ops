@@ -146,6 +146,25 @@ try {
   if (fetched.length === 2) pass('kalibrr.fetch() returns both rows and stops at count');
   else fail(`kalibrr.fetch() returned ${fetched.length} jobs (expected 2)`);
 
+  // A row whose id is an object is no id: it is not coerced (String() would
+  // throw or collapse to "[object Object]"), and its page still counts as progress.
+  {
+    let calls = 0;
+    const row = (id) => ({ id, name: `Role ${id}`, slug: `r-${id}`, company: { code: 'acme', name: 'Acme' } });
+    const objIdJobs = await kalibrr.fetch(
+      { name: 'Obj', provider: 'kalibrr', pageSize: 2 },
+      { sleep: async () => {}, fetchJson: async (url) => {
+        calls++;
+        const offset = Number(new URL(url).searchParams.get('offset'));
+        if (offset === 0) return { count: 5, jobs: [row(1), { id: { toString: null }, name: 'Broken' }] };
+        if (offset === 2) return { count: 5, jobs: [{ id: { toString: null }, name: 'Broken 2', x: 1 }, { id: { v: 2 }, name: 'Broken 3' }] };
+        return { count: 5, jobs: [row(5)] };
+      } },
+    );
+    if (calls === 3 && objIdJobs.length === 2 && !objIdJobs.truncated) pass('kalibrr.fetch() does not coerce object ids and keeps walking past a page of them');
+    else fail(`kalibrr.fetch() object ids: ${calls} calls, ${objIdJobs.length} jobs, truncated=${JSON.stringify(objIdJobs.truncated)}`);
+  }
+
   // searchKeywords maps to the API's own `text` param.
   let kwUrl = null;
   await kalibrr.fetch(

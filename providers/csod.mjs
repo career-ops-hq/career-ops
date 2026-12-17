@@ -39,7 +39,6 @@
 // vetoes "Sales &amp; Marketing Lead". Shared decoder, same as softgarden and
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
-import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -217,8 +216,9 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (row) => row.id,
-      fetchPage: async (page, index) => {
-        if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+      rowId: (r) => (r && typeof r === 'object' ? r.requisitionId : null),
+      delayMs: PAGE_DELAY_MS,
+      fetchPage: async (page) => {
         const json = await ctx.fetchJson(cfg.searchApi, {
           method: 'POST',
           redirect: 'error',
@@ -250,13 +250,11 @@ export default {
         const total = Number.isFinite(json?.data?.totalCount) && json.data.totalCount >= 0 ? json.data.totalCount : null;
         // Rows the source returned, before parseRequisitions() dropped any. Progress
         // and the short-page stop use these: a full page with one untitled
-        // requisition would otherwise read as the last page.
-        const raw = Array.isArray(json?.data?.requisitions) ? json.data.requisitions : [];
-        const ids = raw.map((r, i) => {
-          const id = r && typeof r === 'object' && r.requisitionId != null ? String(r.requisitionId).trim() : '';
-          return id || `row:${page}:${i}`;
-        });
-        return { items: parseRequisitions(json, cfg), ids, total, next: raw.length < PAGE_SIZE ? null : page + 1 };
+        // requisition would otherwise read as the last page. A response with no
+        // requisitions array is a failed page, never an empty board.
+        const raw = Array.isArray(json?.data?.requisitions) ? json.data.requisitions : null;
+        if (!raw) return { rows: null, items: [], next: null };
+        return { rows: raw, items: parseRequisitions(json, cfg), total, next: raw.length < PAGE_SIZE ? null : page + 1 };
       },
     });
     const jobs = walk.items.map((row) => {

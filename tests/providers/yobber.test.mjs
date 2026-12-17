@@ -221,18 +221,24 @@ test('pagination: full pages continue, a short page ends the walk; no page cap, 
   }
 });
 
-test('a failed second page fails loud and does not claim the cap was hit', async () => {
+test('a failed second page keeps page one as a fetch-error partial read and does not claim the cap was hit', async () => {
   const warned = [];
   const warn = console.warn;
-  console.warn = (m) => warned.push(m);
+  const error = console.error;
+  console.warn = (m) => warned.push(String(m));
+  console.error = (m) => warned.push(String(m));
+  let jobs;
   try {
     const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
     const full = Array.from({ length: PAGE_SIZE }, (_, i) => row(i));
-    await assert.rejects(yobber.fetch(entry, /** @type {any} */ (makeCtx({ pages: [full, boom, boom, boom] }))), (err) => err.status === 503);
+    jobs = await yobber.fetch(entry, /** @type {any} */ (makeCtx({ pages: [full, boom, boom, boom] })));
   } finally {
     console.warn = warn;
+    console.error = error;
   }
-  assert.equal(warned.length, 0);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.ok(warned.every((m) => !/max_pages/.test(m)), `no cap advice: ${JSON.stringify(warned)}`);
 });
 
 test('probe: ctx.maxPages 1 reads exactly one listings request, and a rejection propagates unwrapped', async () => {

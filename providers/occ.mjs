@@ -123,17 +123,35 @@ export function isEmptyResultPage(html) {
 }
 
 /**
- * Parse the job cards out of one rendered search page.
+ * The raw job cards of one rendered search page (the page's source rows).
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function rawCards(html) {
+  // Split on the card class rather than regex-matching the whole card: the
+  // markup nests divs several levels deep and a greedy match would swallow
+  // the next card.
+  return String(html).split('class="card-job-offer').slice(1);
+}
+
+/**
+ * A raw card's posting id (its `data-id`), for walk progress.
+ * @param {string} chunk
+ * @returns {string | undefined}
+ */
+export function rawCardId(chunk) {
+  return String(chunk).match(/data-id='(\d+)'/)?.[1];
+}
+
+/**
+ * Parse the job cards out of one rendered search page, dropping a card
+ * without an id or title.
  * @param {string} html
  * @returns {Array<{title:string,url:string,company:string,location:string,id:string}>}
  */
 export function parseCards(html) {
   const out = [];
-  // Split on the card class rather than regex-matching the whole card: the
-  // markup nests divs several levels deep and a greedy match would swallow
-  // the next card.
-  const chunks = String(html).split('class="card-job-offer');
-  for (const chunk of chunks.slice(1)) {
+  for (const chunk of rawCards(html)) {
     const idM = chunk.match(/data-id='(\d+)'/);
     if (!idM) continue;
     const id = idM[1];
@@ -205,11 +223,12 @@ export default {
           walk = await paginate(ctx, entry, {
             start: 1,
             idOf: (job) => job.url,
-            // A later page failing keeps the pages already read (reported
-            // partial); while probing, any error propagates unwrapped.
-            onError: probing ? 'throw' : 'partial',
+            // Progress is every card the page carried, dropped ones included.
+            rowId: rawCardId,
+            delayMs: INTER_REQUEST_DELAY_MS,
             fetchPage: async (page) => {
-              await sleep(INTER_REQUEST_DELAY_MS, ctx);
+              // Later pages are paced by paginate(); a query's first page here.
+              if (page === 1) await sleep(INTER_REQUEST_DELAY_MS, ctx);
               const url = buildSearchUrl(query, state, page);
               const html = await fetchTextWithRetry(ctx, url, {
                 headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
@@ -219,18 +238,21 @@ export default {
               // would burn the probe's remaining budget re-raising the same stop
               // signal. The probe wants one page, so it gets one request.
               }, probing ? { retries: 0 } : {});
-              const cards = parseCards(html);
-              if (!cards.length) {
-                // A first page that parses to nothing is only "no matches" when the
-                // board says so. Anything else — a challenge interstitial, an error
-                // page, a markup change — is a scraper break, and must not count as
-                // a page the board answered, or it would slip past the outage guard
-                // below on a 200 the way it used to slip past on a 403.
-                if (page === 1 && !isEmptyResultPage(html)) {
-                  throw new Error(`page 1 parsed to zero cards and is not OCC's empty-result page (challenge or markup change) — ${url}`);
+              const rows = rawCards(html);
+              if (!rows.length) {
+                // A page with no cards is only "no matches" when the board says
+                // so, on any page. Anything else — a challenge interstitial, an
+                // error page, a markup change — is a scraper break: on page 1 it
+                // must not count as a page the board answered (outage guard
+                // below), and on a later page it is a failed page (partial),
+                // never the end of the search.
+                if (!isEmptyResultPage(html)) {
+                  if (page === 1) throw new Error(`page 1 parsed to zero cards and is not OCC's empty-result page (challenge or markup change) — ${url}`);
+                  return { rows: null, items: [] };
                 }
-                return { items: [], next: null };
+                return { rows, items: [], next: null };
               }
+              const cards = parseCards(html);
               const items = cards.map((c) => ({
                 title: c.title,
                 url: c.url,
@@ -243,7 +265,7 @@ export default {
               }));
               // No short-page rule: OCC's page size varies. An out-of-range page
               // re-serves page 1, which reads as "no new ids" and ends the walk.
-              return { items, next: page + 1 };
+              return { rows, items, next: page + 1 };
             },
           });
         } catch (err) {

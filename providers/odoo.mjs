@@ -22,14 +22,14 @@
 // publication date is not read: older versions print it as dd/mm/yyyy or mm/dd/yyyy
 // by locale. A further page is requested only when the page links to
 // `/jobs/page/<n+1>` (Odoo's own pager). The walk ends only on proof the board is
-// done (providers/_paginate.mjs): no link onward, an empty page, or a page of
-// postings already seen (a server that ignores the page path, or loops). An entry
+// done (providers/_paginate.mjs): no link onward, or an empty page. A page that
+// repeats postings but links onward is followed (the pager is the proof). An entry
 // `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
 //
 // A page with no Odoo recruitment container throws; a container with no postings
 // is an empty board; posting links that yield no card throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -113,7 +113,7 @@ export function parseListPage(html, host, company) {
   // `links` counts every matched posting anchor, including one skipped above for having no
   // closing `</a>`: a page whose only posting link is unclosed must read as a markup change
   // (links > 0, no cards), not as an empty board.
-  return { jobs, links: new Set(anchors.map((a) => a.path)).size, hasPage: (n) => new RegExp(`href="/jobs/page/${n}(?:[?"#])`).test(source) };
+  return { jobs, paths: [...new Set(anchors.map((a) => a.path))], links: new Set(anchors.map((a) => a.path)).size, hasPage: (n) => new RegExp(`href="/jobs/page/${n}(?:[?"#])`).test(source) };
 }
 
 /** @type {Provider} */
@@ -134,16 +134,21 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
+      // Odoo's own pager is the proof of progress: a page that repeats earlier
+      // postings but links onward is still followed, so a row is keyed by its
+      // page as well as its posting path. A pager that never ends meets the
+      // shared safety ceiling.
+      rowId: (/** @type {{ page: number, path: string }} */ row) => `${row.page}:${row.path}`,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const url = `https://${host}/jobs${page > 1 ? `/page/${page}` : ''}`;
         const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-        const { jobs: parsed, links, hasPage } = parseListPage(html, host, company);
+        const { jobs: parsed, paths, links, hasPage } = parseListPage(html, host, company);
         if (links > 0 && parsed.length === 0) {
           throw new Error(`odoo: ${url} links to postings but no card could be parsed — the listing markup changed`);
         }
         // Odoo's own pager decides whether there is a next page.
-        return { items: parsed, next: hasPage(page + 1) ? page + 1 : null };
+        return { rows: paths.map((path) => ({ page, path })), items: parsed, next: hasPage(page + 1) ? page + 1 : null };
       },
     });
     return reportWalks(walk.items, 'odoo', entry?.name || host, [walk.truncated]);

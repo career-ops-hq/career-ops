@@ -210,6 +210,24 @@ try {
   if (badThrew) pass('4dayweek.fetch() throws on unexpected API response shape (no jobs array)');
   else fail('4dayweek.fetch() should throw when the jobs array is absent');
 
+  // A malformed id on a dropped row is a progress key, never a String() crash
+  // (PRRT_kwDOR50T8s7FbOuY); a later-page 503 keeps page 1, marked partial.
+  {
+    const bad = { title: '', slug: '', id: { toString: 0 } };
+    const good = (n) => ({ title: `Job ${n}`, slug: `job-${n}`, id: n, company: { name: 'C' } });
+    const page1 = Array.from({ length: 49 }, (_, i) => good(i)).concat([bad]);
+    const calls = [];
+    const jobs = await fourdayweek.fetch({ name: 'X' }, {
+      fetchJson: async (url) => {
+        calls.push(url);
+        if (url.endsWith('page=1')) return { data: page1, has_more: true };
+        throw Object.assign(new Error('HTTP 400'), { status: 400 });
+      },
+    });
+    if (jobs.length === 49 && jobs.truncated?.reason === 'fetch-error') pass('4dayweek: a malformed row id does not crash the page; a later-page failure keeps page 1, marked partial');
+    else fail(`4dayweek malformed id / partial = ${jobs.length} ${JSON.stringify(jobs.truncated)} calls=${calls.length}`);
+  }
+
 } catch (e) {
   fail(`4dayweek provider tests crashed: ${e.message}`);
 }

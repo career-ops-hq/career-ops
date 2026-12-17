@@ -256,10 +256,16 @@ export default {
         walk = await paginate(ctx, entry, {
           start: 0,
           idOf: (job) => job.url,
-          onError: 'partial',
+          // Progress keys off the raw API rows, not the normalized jobs: the
+          // parser may drop a malformed row from an otherwise-full page, which
+          // must not hide every later page.
+          rowId: (/** @type {any} */ j) => j?.id,
+          delayMs: INTER_PAGE_DELAY_MS,
           fetchPage: async (offset) => {
+            // Later pages are paced by paginate(); here only the pause before
+            // a keyword's first request.
             if (firstRequest) firstRequest = false;
-            else await sleep(INTER_PAGE_DELAY_MS, ctx);
+            else if (offset === 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
             const envelope = /** @type {any} */ (await ctx.fetchJson(tenant.apiUrl, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -278,13 +284,11 @@ export default {
               throw new Error(`API error: ${decrypted.msg || decrypted.code || 'success=false'}`);
             }
             succeededOnce = true;
-            const rawJobs = Array.isArray(decrypted?.data?.jobs) ? decrypted.data.jobs : [];
+            // No jobs array is a changed envelope (a failed page), not an empty keyword.
+            const rawJobs = Array.isArray(decrypted?.data?.jobs) ? decrypted.data.jobs : null;
+            if (!rawJobs) return { rows: null, items: [] };
             const jobs = rawJobs.length ? parseMokaHrJobs(decrypted, entry.name || tenant.orgId, tenant.baseUrl) : [];
-            // Progress and the stop key off the raw API page, not the normalized
-            // jobs: the parser may drop one malformed row from an otherwise-full
-            // page, which must not hide every later page.
-            const ids = rawJobs.map((j, i) => (j?.id != null ? `id:${j.id}` : `row:${offset + i}`));
-            return { items: jobs, ids, next: rawJobs.length < MAX_LIMIT ? null : offset + rawJobs.length };
+            return { rows: rawJobs, items: jobs, next: rawJobs.length < MAX_LIMIT ? null : offset + rawJobs.length };
           },
         });
       } catch (err) {

@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // NEOGOV provider — public-sector and education careers sites on
@@ -89,21 +89,20 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      // onError 'throw' (the default): rejections (incl. the probe's
-      // ProbePageBudgetReached) propagate unwrapped, and a real failure fails
-      // the target rather than returning a partial list.
       const html = await fetchTextWithRetry(ctx, pageUrl(t, page), {
         redirect: 'error',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       });
+      // parseNeogovPage throws on a page that is not a NEOGOV list, so an
+      // empty card list here is the page's own "no jobs" container.
       const items = parseNeogovPage(html, entry.name, t.origin);
-      // Fullness counts the cards the source sent, before malformed ones are
-      // dropped: one bad card must not make a full page look short.
-      return { items, next: countNeogovCards(html) < PAGE_SIZE ? null : page + 1 };
+      // Progress and fullness count the cards the source sent, before
+      // malformed ones are dropped: one bad card must not make a full page look short.
+      const rows = neogovCards(html);
+      return { rows, items, next: rows.length < PAGE_SIZE ? null : page + 1 };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: neogovCardId, delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'neogov', entry.name, [walk.truncated]);
   },
 };
@@ -119,7 +118,25 @@ const text = (s) => decodeEntities(String(s).replace(/<([^>]*)(>?)/g, (tag, body
  * @returns {number}
  */
 export function countNeogovCards(html) {
-  return typeof html === 'string' ? html.split(/<li class="list-item"/i).length - 1 : 0;
+  return neogovCards(html).length;
+}
+
+/**
+ * The job cards of a list page as the source sent them (the page's raw rows).
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function neogovCards(html) {
+  return typeof html === 'string' ? html.split(/<li class="list-item"/i).slice(1) : [];
+}
+
+/**
+ * A raw card's posting id (its `/jobs/<id>` link), for walk progress.
+ * @param {string} card
+ * @returns {string | undefined}
+ */
+function neogovCardId(card) {
+  return String(card).match(/\/jobs\/(\d+)/)?.[1];
 }
 
 /**

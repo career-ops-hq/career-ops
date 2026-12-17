@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
@@ -278,13 +278,20 @@ export default {
 
     const gqlCtx = rateLimitAware(ctx);
 
-    // A page that still fails after the retries fails the whole board: a
-    // partial list would read as postings that closed.
+    // A later page that still fails after the retries keeps the pages already
+    // read, reported partial (so it never reads as postings that closed); a
+    // first page that fails fails the board.
+    // A row without an integer id or a title is malformed: it is dropped
+    // before output dedup (so it cannot shadow a valid row with the same id),
+    // and still counts as progress through the raw rows.
+    /** @param {any} j */
+    const valid = (j) => Number.isInteger(j?.id) && typeof j.title === 'string' && j.title.trim() !== '';
     const walk = await paginate(ctx, entry, {
       start: 1,
-      idOf: (j) => (Number.isInteger(j?.id) ? `id:${j.id}` : `#${JSON.stringify(j)}`),
+      idOf: (j) => j.id,
+      rowId: (j) => j?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const json = /** @type {any} */ (await fetchJsonWithRetry(gqlCtx, GRAPHQL_URL, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -310,7 +317,7 @@ export default {
         if (items.length > 0 && pageCount < page) {
           throw new Error(`join: publicJobs page ${page} has ${items.length} jobs but pageInfo.pageCount is ${pageCount}`);
         }
-        return { items, next: items.length < PAGE_SIZE && page >= pageCount ? null : page + 1 };
+        return { rows: items, items: items.filter(valid), next: items.length < PAGE_SIZE && page >= pageCount ? null : page + 1 };
       },
     });
     const allItems = walk.items;
@@ -328,10 +335,8 @@ export default {
     // year old. The list payload carries each posting's full body, so the
     // description costs no extra request. `language` is the posting text's
     // ISO 639-1 code.
-    // A row without an integer id or a title is malformed: it is dropped and
-    // the rest of the board stands.
+    // Malformed rows were dropped in fetchPage (see `valid`).
     const jobs = allItems
-      .filter(j => Number.isInteger(j?.id) && typeof j.title === 'string' && j.title.trim())
       .map(j => {
         const postedAt = toEpochMs(j.createdAt);
         const description = htmlToText(j.descriptionHtml);

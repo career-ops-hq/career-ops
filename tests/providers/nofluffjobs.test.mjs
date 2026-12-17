@@ -136,7 +136,7 @@ try {
   ];
   let call = 0;
   const swept = await nfj.fetch(
-    { name: 'NoFluff', careers_url: 'https://nofluffjobs.com/pl', max_pages: 2 },
+    { name: 'NoFluff', careers_url: 'https://nofluffjobs.com/pl', max_pages: 2, page_size: 2 },
     { transport: 'http', fetchJson: async () => pages[call++], fetchText: async () => '' },
   );
   if (swept.length === 2) pass('nofluffjobs.fetch() collapses a posting whose rows span pages');
@@ -149,13 +149,31 @@ try {
   ];
   let lateCall = 0;
   const lateSwept = await nfj.fetch(
-    { name: 'NoFluff', careers_url: 'https://nofluffjobs.com/pl', max_pages: 2 },
+    { name: 'NoFluff', careers_url: 'https://nofluffjobs.com/pl', max_pages: 2, page_size: 2 },
     { transport: 'http', fetchJson: async () => late[lateCall++], fetchText: async () => '' },
   );
   if (lateSwept.length === 2 && lateSwept.some(j => j.url === 'https://nofluffjobs.com/pl/job/sn-consultant-sii-polska-krakow')) {
     pass('nofluffjobs.fetch() keeps the smallest slug when it arrives on a later page');
   } else {
     fail(`nofluffjobs.fetch() kept ${lateSwept.map(j => j.url).join(', ')}, expected the krakow variant`);
+  }
+
+  // Page 2 holds only new place rows of a posting seen on page 1: still progress,
+  // so page 3's different posting is read (PRRT_kwDOR50T8s7FbTDb, PRRT_kwDOR50T8s7FbWIy).
+  {
+    const row = (ref, slug, city) => ({ title: `T ${ref}`, name: 'X', reference: ref, url: slug, location: { places: [{ city }] } });
+    const placePages = [
+      { postings: [row('A', 'a-1', 'Łódź'), row('B', 'b-1', 'Łódź')] },
+      { postings: [row('A', 'a-2', 'Kraków'), row('A', 'a-3', 'Gdańsk')] },
+      { postings: [row('C', 'c-1', 'Poznań')] },
+    ];
+    let pc = 0;
+    const placeSwept = await nfj.fetch(
+      { name: 'NoFluff', careers_url: 'https://nofluffjobs.com/pl', page_size: 2 },
+      { transport: 'http', fetchJson: async () => placePages[pc++] ?? { postings: [] }, fetchText: async () => '' },
+    );
+    if (pc === 3 && placeSwept.length === 3 && !placeSwept.truncated) pass('nofluffjobs counts new place rows of a known posting as progress and reads the next page');
+    else fail(`nofluffjobs place-row progress: ${pc} calls, ${placeSwept.length} jobs`);
   }
 
   const noRef = parseNoFluffJobsResponse({ postings: [
@@ -177,7 +195,7 @@ try {
         const p = Number(new URL(url).searchParams.get('pageTo'));
         const n = Math.max(0, Math.min(PER, TOTAL - (p - 1) * PER));
         const postings = Array.from({ length: n }, (_, i) => ({ title: `Role ${(p - 1) * PER + i}`, name: 'X', url: `role-${(p - 1) * PER + i}`, reference: `R${(p - 1) * PER + i}` }));
-        return reportPages ? { postings, totalPages: PAGES } : { postings };
+        return reportPages === 'understated' ? { postings, totalPages: 1 } : reportPages ? { postings, totalPages: PAGES } : { postings };
       },
     });
     const warns = [];
@@ -186,8 +204,15 @@ try {
     try {
       let calls = { n: 0 };
       let jobs = await nfj.fetch({ name: 'Big', careers_url: 'https://nofluffjobs.com/pl' }, board(calls));
-      if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && calls.n === PAGES && !boardTruncation(jobs) && warns.length === 0) pass('nofluffjobs reads a 5,000-posting search (250 pages) whole, ending on totalPages, unreported');
+      // totalPages is never an end: the walk still proves the end with the
+      // empty page past the last full one (PRRT_kwDOR50T8s7FbWKq).
+      if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && calls.n === PAGES + 1 && !boardTruncation(jobs) && warns.length === 0) pass('nofluffjobs reads a 5,000-posting search (250 pages) whole, ending on the empty page past the end (totalPages is not an end), unreported');
       else fail(`nofluffjobs big board wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+      // An understated totalPages (1) does not cut the search (PRRT_kwDOR50T8s7FbTDf).
+      calls = { n: 0 };
+      jobs = await nfj.fetch({ name: 'Understated', careers_url: 'https://nofluffjobs.com/pl' }, board(calls, { reportPages: 'understated' }));
+      if (jobs.length === TOTAL && calls.n === PAGES + 1 && !boardTruncation(jobs)) pass('nofluffjobs reads past an understated totalPages to the board\'s real end');
+      else fail(`nofluffjobs understated totalPages wrong: ${jobs.length} jobs, ${calls.n} calls`);
       calls = { n: 0 };
       jobs = await nfj.fetch({ name: 'NoTotal', careers_url: 'https://nofluffjobs.com/pl' }, board(calls, { reportPages: false }));
       if (jobs.length === TOTAL && calls.n === PAGES + 1 && !boardTruncation(jobs)) pass('nofluffjobs without totalPages ends on the empty page past the end');

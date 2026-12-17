@@ -194,9 +194,9 @@ try {
       else fail(`neogov.fetch() wrapped the rejection: ${e?.constructor?.name}: ${e?.message}`);
     }
 
-    // transient failure on page 2 that retry cannot clear → fail loud, no partial-read warning
+    // transient failure on page 2 that retry cannot clear → page 1 is kept and
+    // the board is reported partly read (fetch-error), never returned as whole
     calls = [];
-    warnings.length = 0;
     ctx = {
       fetchText: async (url) => {
         calls.push(url);
@@ -205,10 +205,15 @@ try {
       },
       sleep: noSleep,
     };
-    try { await neogov.fetch(entry, ctx); fail('neogov.fetch() should fail loudly when page 2 keeps failing'); }
-    catch (e) { if (e.status === 503 && calls.length === 4) pass('neogov.fetch() retries the failing page then fails loud (no silent partial board)'); else fail(`neogov.fetch() page-2 failure: status ${e.status}, ${calls.length} calls`); }
-    if (warnings.length === 0) pass('neogov.fetch() prints no warning when it failed loud on a fetch error');
-    else fail(`neogov.fetch() warned on a fetch error: ${JSON.stringify(warnings)}`);
+    {
+      const realError = console.error; const errs = []; console.error = (...a) => errs.push(a.join(' '));
+      try {
+        const jobs = await neogov.fetch(entry, ctx);
+        if (jobs.length === 10 && jobs.truncated?.reason === 'fetch-error' && calls.length === 4 && errs.some((l) => /partly read \(fetch-error/.test(l))) pass('neogov.fetch() retries the failing page, then keeps page 1 reported partly read (fetch-error)');
+        else fail(`neogov.fetch() page-2 failure: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, ${calls.length} calls`);
+      } catch (e) { fail(`neogov.fetch() page-2 failure threw: ${e.message}`); }
+      finally { console.error = realError; }
+    }
 
     // a wrong agency slug is answered with a redirect, which redirect:'error' turns into a failure
     try {

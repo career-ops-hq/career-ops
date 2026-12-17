@@ -431,6 +431,30 @@ try {
     else fail(`relative-then-absolute repeat: ${jobs.length} jobs (expected 14), offset fallback requested: ${calls.some((u) => /[?&]offset=/.test(u))}`);
   }
 
+  // A first page of cards with no usable title or link that jobOffset repeats is
+  // a stall by the same raw-card test the walk uses, so the offset= fallback is
+  // tried before the walk ends (PRRT_kwDOR50T8s7FbQDA).
+  {
+    const blank = (i) => `<article class="article article--result"><h3 class="title"><span>slot ${i}</span></h3></article>`;
+    const card = (id) => `<article class="article article--result"><h3 class="title"><a class="link" href="${originB}/careers/JobDetail/Role-${id}/${id}">Role ${id}</a></h3></article>`;
+    const blanks = [1, 2, 3, 4, 5, 6].map(blank).join('');
+    const calls = [];
+    let jobs, err;
+    try {
+      jobs = await avature.fetch({ name: 'X', api: base }, {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          calls.push(url);
+          const u = new URL(url);
+          if (u.searchParams.get('jobOffset') !== null) return emptyListing + blanks;
+          return Number(u.searchParams.get('offset')) === 6 ? emptyListing + card(7) + card(8) : emptyListing + blanks;
+        },
+      });
+    } catch (e) { err = e; }
+    if (jobs?.length === 2 && calls.some((u) => /[?&]offset=6/.test(u))) pass('avature.fetch() treats a repeated page of unusable cards as a stall and tries the offset= fallback');
+    else fail(`unusable-card repeat: ${jobs?.length ?? err?.message}, offset fallback: ${calls.some((u) => /[?&]offset=/.test(u))}`);
+  }
+
   // A challenge, login or error page served with HTTP 200 is a named failure on every page.
   {
     const page = (n) => mkHtml([1, 2, 3, 4, 5, 6].map((i) => i + n * 6));
@@ -443,16 +467,19 @@ try {
     else fail(`challenge on page 0: ${JSON.stringify(first.jobs ?? first.err?.message)}`);
 
     const later = await run({ sleep: async () => {}, fetchText: async (url) => (Number(new URL(url).searchParams.get('jobOffset')) === 0 ? page(0) : challengePage) });
-    if (named(later)) pass('avature.fetch() throws when a later page is a 200 challenge page, instead of returning the earlier pages as a complete board');
+    // A later challenge page is a failed page: the earlier pages are kept and the
+    // board is reported partial (malformed-page), never returned as complete.
+    const partialMalformed = (r) => r.jobs && r.jobs.truncated?.reason === 'malformed-page';
+    if (partialMalformed(later) && later.jobs.length === 6) pass('avature.fetch() reports a later 200 challenge page as a partial read (malformed-page), never a complete board');
     else fail(`challenge on page 1: ${JSON.stringify(later.jobs?.length ?? later.err?.message)}`);
 
     const third = await run({ sleep: async () => {}, fetchText: async (url) => { const n = Number(new URL(url).searchParams.get('jobOffset')) / 6; return n < 2 ? page(n) : challengePage; } });
-    if (named(third)) pass('avature.fetch() throws on a challenge page after several good pages');
+    if (partialMalformed(third) && third.jobs.length === 12) pass('avature.fetch() keeps several good pages and reports a later challenge page partial (malformed-page)');
     else fail(`challenge on page 2: ${JSON.stringify(third.jobs?.length ?? third.err?.message)}`);
 
     // Self-heal retry: page 1 repeats page 0 under jobOffset, and the offset retry is the challenge.
     const heal = await run({ sleep: async () => {}, fetchText: async (url) => (new URL(url).searchParams.get('offset') !== null && Number(new URL(url).searchParams.get('offset')) > 0 ? challengePage : page(0)) });
-    if (named(heal)) pass('avature.fetch() throws when the self-heal retry page is a challenge page');
+    if (partialMalformed(heal) && heal.jobs.length === 6) pass('avature.fetch() reports a challenge on the self-heal retry page as a partial read (malformed-page)');
     else fail(`challenge on the heal retry: ${JSON.stringify(heal.jobs?.length ?? heal.err?.message)}`);
 
     const probe = await run({ maxPages: 5, sleep: async () => {}, fetchText: async (url) => (Number(new URL(url).searchParams.get('jobOffset')) === 0 ? page(0) : challengePage) });
@@ -648,8 +675,14 @@ try {
   if (firstErr && firstErr.status === 503) pass('avature.fetch() still throws when the first page fails (nothing to keep)');
   else fail('avature.fetch() swallowed a first-page failure');
   const blockedErr = await throwsOn(flaky((n) => (n === 1 ? http(403) : null)));
-  if (blockedErr && blockedErr.status === 403) pass('avature.fetch() throws on a non-transient 403 instead of returning a partial board');
-  else fail('avature.fetch() swallowed a 403 on a later page');
+  // A later 403 is a failed page like any other: kept pages, reported partial.
+  if (blockedErr === null) {
+    const origErr2 = console.error; console.error = () => {};
+    let blocked;
+    try { blocked = await avature.fetch(countryEntry, flaky((n) => (n === 1 ? http(403) : null))); } finally { console.error = origErr2; }
+    if (blocked.length === 6 && blocked.truncated?.reason === 'fetch-error') pass('avature.fetch() keeps the pages read on a later 403 and reports the board partial (fetch-error)');
+    else fail(`avature.fetch() later 403: ${blocked.length} ${JSON.stringify(blocked.truncated)}`);
+  } else fail(`avature.fetch() threw on a later 403: ${blockedErr.message}`);
   const probeCtx = flaky((n) => (n === 1 ? http(503) : null));
   probeCtx.maxPages = 2; // a probe that reads past page 0 still never swallows a failure
   const probeErr = await throwsOn(probeCtx);

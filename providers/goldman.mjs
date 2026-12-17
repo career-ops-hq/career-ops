@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { identityId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -158,7 +158,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const body = JSON.stringify({
         operationName: 'GetRoles',
         query: QUERY,
@@ -185,22 +184,21 @@ export default {
         const job = toJob(it, entry.name);
         if (job) items.push(job);
       }
-      // Progress is judged on the raw page, not on what survived toJob(): a full
-      // page of malformed rows is still a distinct page, and the next one can
-      // hold valid roles. A row with no id is identified by its content.
-      const ids = rs.items.map((it) => {
-        const raw = it?.externalSource?.sourceId ?? it?.roleId;
-        return typeof raw === 'string' || typeof raw === 'number' ? `id:${raw}` : `row:${JSON.stringify(it)}`;
-      });
       return {
+        // Progress is judged on the raw page, not on what survived toJob(): a full
+        // page of malformed rows is still a distinct page, and the next one can
+        // hold valid roles. A row with no id is keyed by the walker's fingerprint.
+        rows: rs.items,
         items,
-        ids,
         total: Number.isInteger(rs.totalCount) ? rs.totalCount : null,
         next: rs.items.length < PAGE_SIZE ? null : page + 1,
       };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ it) => it?.externalSource?.sourceId ?? it?.roleId,
+    });
     const jobs = reportWalks(walk.items, 'goldman', entry.name, [walk.truncated]);
     return jobs;
   },

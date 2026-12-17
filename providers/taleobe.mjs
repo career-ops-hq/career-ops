@@ -20,7 +20,7 @@
 import { paginate, reportWalks } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { fetchResponseWithRetry, sleep } from './_http.mjs';
+import { fetchResponseWithRetry } from './_http.mjs';
 
 const HOST_RE = /^(?!static)[a-z0-9][a-z0-9-]*\.tbe\.taleo\.net$/;
 const INSTANCE_RE = /^\/([\w-]+)\/ats\/careers\/v2\//;
@@ -64,14 +64,18 @@ function resolveBoard(entry) {
  * @param {string} html
  * @param {{ base: string, org: string, cws: string }} board
  * @param {string} company
- * @returns {{ jobs: any[], rawCount: number }}
+ * `rids` is every requisition id the page linked, in order, kept or not.
+ * @returns {{ jobs: any[], rawCount: number, rids: string[] }}
  */
 export function parseTaleoBePage(html, board, company) {
   const jobs = [];
+  /** @type {string[]} */
+  const rids = [];
   let rawCount = 0;
   const re = /<a\b[^>]*\bhref=["'][^"']*viewRequisition\?[^"']*\brid=(\d+)[^"']*["'][^>]*\bclass=["'][^"']*\bviewJobLink\b[^"']*["'][^>]*>([\s\S]*?)<\/a>(?=([\s\S]{0,600}))/gi;
   for (const m of String(html).matchAll(re)) {
     rawCount++;
+    rids.push(m[1]);
     const title = visibleText(m[2]);
     if (!title) continue;
     // After the title the head block lists a department div, then the place, as plain divs.
@@ -87,7 +91,7 @@ export function parseTaleoBePage(html, board, company) {
   if (rawCount === 0 && /viewRequisition\?[^"']*rid=\d+/i.test(html)) {
     throw new Error(`taleobe: ${company} has requisition links but no row could be parsed — the page markup changed`);
   }
-  return { jobs, rawCount };
+  return { jobs, rawCount, rids };
 }
 
 /** @param {Response} res */
@@ -108,8 +112,6 @@ export default {
   async fetch(entry, ctx) {
     const board = resolveBoard(entry);
     if (!board) throw new Error(`taleobe: careers_url must be a *.tbe.taleo.net career center link with org and cws for ${entry?.name}`);
-    const ctxMax = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMax) && ctxMax > 0;
 
     const seen = new Set();
     let cookie = '';
@@ -117,7 +119,6 @@ export default {
     let lastSig = '';
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = page === 0
         ? `${board.base}/searchResults?org=${board.org}&cws=${board.cws}`
         : `${board.base}/searchResults?next&rowFrom=${page * PAGE_SIZE}&act=null&sortColumn=null&sortOrder=null`;
@@ -142,11 +143,14 @@ export default {
       } catch (err) {
         throw Object.assign(/** @type {Error} */ (err), { fatal: true });
       }
-      const { jobs: rows, rawCount } = parsed;
+      const { jobs: rows, rawCount, rids } = parsed;
+      // Freshness and the repeat signature are judged on the requisitions the
+      // source linked, kept or not: a page of title-less rows is not a repeat
+      // of another such page unless its requisition ids are the same.
       let fresh = 0;
-      for (const job of rows) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
+      for (const rid of rids) {
+        if (seen.has(rid)) continue;
+        seen.add(rid);
         fresh++;
       }
       // The end is a short page (by the rows the source returned, not the rows kept). Offset paging
@@ -157,18 +161,20 @@ export default {
       // progress ids are row positions, not posting ids: the helper's "page of only seen ids" end would
       // stop at the first overlap page; the repeat rule below is this source's proof of its end, and an
       // endless source still meets the helper's safety ceiling.
-      const sig = rows.map((j) => j.url).join('\n');
+      const sig = rids.join('\n');
       dupPages = fresh === 0 ? (sig === lastSig ? dupPages + 1 : 0) : 0;
       lastSig = sig;
-      const ids = Array.from({ length: rawCount }, (_, i) => `row:${page * PAGE_SIZE + i}`);
       return {
-        items: rows, ids,
+        items: rows,
+        rows: rids.map((rid, i) => ({ position: page * PAGE_SIZE + i, rid })),
         next: rawCount < PAGE_SIZE ? null : page + 1,
         ...(dupPages >= 2 ? { end: 'repeats-last-page' } : {}),
       };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+    // Progress is a row's position, by design (see above): the repeat rule is
+    // this source's proof of its end.
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (row) => `row:${row.position}`, delayMs: INTER_PAGE_DELAY_MS });
     if (/** @type {any} */ (walk.error)?.fatal) throw walk.error;
     if (walk.error) console.warn(`taleobe: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
     return reportWalks(walk.items, 'taleobe', entry?.name, [walk.truncated]);

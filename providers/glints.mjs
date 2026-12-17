@@ -23,11 +23,10 @@
 //   graphqlQuery    — Custom GraphQL query string. If not provided, the
 //                     built-in default query is used.
 
-import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { boundedPositiveInt } from './_config-utils.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { aliasLimits, paginate, reportWalks } from './_paginate.mjs';
 
 const DEFAULT_API = 'https://glints.com/api/v2-alc/graphql';
 const DEFAULT_COUNTRY = 'ID';
@@ -226,8 +225,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      // Rate-limit courtesy delay
-      if (page > 1) await sleep(300, ctx);
       const variables = {
         data: {
           SearchTerm: keywords,
@@ -249,8 +246,10 @@ export default {
       const jobsInPage = json?.data?.searchJobsV3?.jobsInPage;
       if (!Array.isArray(jobsInPage)) {
         if (page === 1) throw new Error(`glints: unexpected API response — ${JSON.stringify(json).slice(0, 200)}`);
-        console.error(`glints: page ${page} returned an unexpected response — keeping the jobs read so far`);
-        throw Object.assign(new Error(`glints: page ${page} returned an unexpected response`), { unrecognised: true });
+        throw Object.assign(new Error(`glints: page ${page} returned an unexpected response`), {
+          walkReason: 'unrecognised-page',
+          walkDetail: `page ${page} returned an unexpected response; the jobs read before it are kept`,
+        });
       }
 
       const items = [];
@@ -258,19 +257,15 @@ export default {
         const job = parseGlintsItem(item, baseUrl, fallbackCompany);
         if (job) items.push(job);
       }
-      // Progress ids cover every row the API returned, kept or not.
-      const ids = jobsInPage.map((/** @type {any} */ item, /** @type {number} */ i) => normalizeId(item?.id) || `row:${page}:${i}`);
       const last = json?.data?.searchJobsV3?.hasMore === false || jobsInPage.length < pageSize;
-      return { items, ids, next: last ? null : page + 1 };
+      // Progress covers every row the API returned, kept or not.
+      return { rows: jobsInPage, items, next: last ? null : page + 1 };
     };
 
     // A later page that fails keeps the pages read; the board is reported partial.
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
-    if (/** @type {any} */ (walk.error)?.unrecognised) {
-      // A partly read board says so in the return value, so scan.mjs logs it
-      // `partial` instead of `reachable` (lib/board-truncation.mjs).
-      return markTruncated(walk.items, 'unrecognised-page', { fetched: walk.items.length });
-    }
+    // `maxPages`, this provider's older spelling of `max_pages`, stays an explicit,
+    // reported sample (entry-limit); ctx.maxPages, the probe bound, is separate.
+    const walk = await paginate(ctx, aliasLimits(entry, { pages: entry.maxPages }), { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ item) => normalizeId(item?.id), delayMs: 300 });
     return reportWalks(walk.items, 'glints', entry.name, [walk.truncated]);
   },
 };

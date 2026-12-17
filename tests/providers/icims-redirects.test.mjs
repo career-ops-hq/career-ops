@@ -139,11 +139,16 @@ const entry = {
     laterMode = opts.redirect;
     throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
   };
+  // Kept as a partial read of a live board: page 1 stands, the walk is marked.
+  const orig = console.error;
+  console.error = () => {};
   try {
-    await icims.fetch({ name: 'acmefreight', careers_url: `${PRIMARY}/jobs/search?ss=1` }, ctx);
-    fail('fetch resolved despite a later-page redirect');
+    const jobs = await icims.fetch({ name: 'acmefreight', careers_url: `${PRIMARY}/jobs/search?ss=1` }, ctx);
+    if (laterMode === 'error' && jobs.length === 1 && jobs.icimsTruncated === 'fetch-error') pass('a later-page redirect is not turned into a 404: page 1 kept, partial');
+    else fail(`later page: mode=${laterMode} jobs=${jobs.length} truncated=${jobs.icimsTruncated}`);
   } catch (err) {
-    if (laterMode === 'error' && err.status === undefined && err.firstPage === false) pass('a later-page redirect is not turned into a 404');
-    else fail(`later page: mode=${laterMode} status=${err.status} firstPage=${err.firstPage}`);
+    fail(`later page threw: ${err.message}`);
+  } finally {
+    console.error = orig;
   }
 }

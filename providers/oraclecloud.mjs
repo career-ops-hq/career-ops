@@ -51,7 +51,7 @@
 // User-Agent is sent to reduce (not eliminate) WAF friction.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -318,29 +318,36 @@ export default {
     // the 100-page ceiling that replaced it only moved the cliff. A health
     // probe (ctx.maxPages) is a silent bound the helper applies; an entry's
     // max_pages / max_jobs is an explicit sample, reported as a partial read.
+    // Whether any page of this walk has reported a total: once one has, a
+    // short page is never the end (see below), even on a page that omits it.
+    let countsReported = false;
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      fetchPage: async (offset, index) => {
+      // Progress is judged on the raw rows, so a row the parser drops (no
+      // URL) neither ends the walk nor reads as "no new ids".
+      rowId: (/** @type {any} */ req) => req?.Id ?? req?.RequisitionNumber,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
         const apiUrl = buildApiUrl(site, offset, PAGE_SIZE);
         assertOracleUrl(apiUrl, brandedOracleHost(entry)); // SSRF guard before every fetch
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
 
         const json = await fetchJsonWithRetry(ctx, apiUrl, {
           redirect: 'error',
           headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json' },
         }, RETRY_POLICY);
 
+        // The envelope: `items: []` is the documented empty result; an
+        // `items[0]` without a `requisitionList` array, or no `items` array at
+        // all, is a changed or broken response — a failed page, never the end.
+        if (!Array.isArray(json?.items)) return { rows: null, items: [] };
+        const item = json.items[0];
+        if (item === undefined) return { rows: [], items: [] };
+        if (!item || typeof item !== 'object' || !Array.isArray(item.requisitionList)) return { rows: null, items: [] };
+        const list = item.requisitionList;
         const items = parseOracleResponse(json, site, entry?.name);
-        const item = Array.isArray(json?.items) ? json.items[0] : null;
-        const list = item && Array.isArray(item.requisitionList) ? item.requisitionList : [];
-        const total = item && Number.isFinite(item.TotalJobsCount) && item.TotalJobsCount >= 0 ? item.TotalJobsCount : null;
-        // Progress is judged on the raw rows, so a row the parser drops (no
-        // URL) neither ends the walk nor reads as "no new ids".
-        const ids = list.map((req, i) => {
-          const id = req && typeof req === 'object' ? (req.Id ?? req.RequisitionNumber) : null;
-          return id != null && String(id).trim() ? `id:${String(id).trim()}` : `row:${offset + i}`;
-        });
+        const total = Number.isFinite(item.TotalJobsCount) && item.TotalJobsCount >= 0 ? item.TotalJobsCount : null;
+        if (total !== null) countsReported = true;
 
         // End of the board. NOTE: `hasMore` is unreliable on some tenants (e.g.
         // JPMC returns hasMore:false on EVERY page even with 7000+ jobs), so it
@@ -355,13 +362,13 @@ export default {
         // even if not at the end of the collection" (Google AIP-158). So such a
         // walk reads on until the empty page past the end; the total is never
         // an end rule (a stale or clamped count must not decide the board's
-        // size). A short page ends the walk only when the tenant reports no
-        // total, where it is the only signal the source gives.
+        // size). A short page ends the walk only when no page of this walk has
+        // reported a total, where it is the only signal the source gives.
         //
         // The next offset steps by PAGE_SIZE, the window asked for, not by the
         // rows served: a server-filtered row still occupies its slot.
-        const lastPage = total === null && list.length < PAGE_SIZE;
-        return { items, ids, total, next: lastPage ? null : offset + PAGE_SIZE };
+        const lastPage = !countsReported && list.length < PAGE_SIZE;
+        return { rows: list, items, total, next: lastPage ? null : offset + PAGE_SIZE };
       },
     });
     const all = reportWalks(walk.items, 'oraclecloud', entry?.name, [walk.truncated]);

@@ -4,7 +4,7 @@
 import { countryName } from './_country.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchResponseWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchResponseWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -180,13 +180,12 @@ export default {
     let offset = 0; // rows the source has returned so far, the next range start
     let rawTotal = 0; // rows the source returned, before normalisation
     /** @param {number} start */
-    const fetchPage = async (start, page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const fetchPage = async (start) => {
       const url = new URL(`${API_ROOT}/${site.siteId}/offers`);
       url.searchParams.set('range', `[${start},${start + PAGE_SIZE - 1}]`);
       url.searchParams.set('sort', JSON.stringify(['created_at', 'DESC']));
-      // A page that fails after retry fails the board (onError 'throw', the
-      // default): a partial list would read as a complete one.
+      // A first page that fails after retry fails the board; a later one keeps
+      // the pages read and is reported partial (providers/_paginate.mjs).
       const res = await fetchResponseWithRetry(ctx, url.href, { redirect: 'error' });
       let json;
       try {
@@ -201,13 +200,14 @@ export default {
       total = reportedMatch ? Number(reportedMatch[1]) : null;
       offset = start + rawCount;
       rawTotal += rawCount;
-      // Progress ids cover every row the source returned, kept or not.
-      const ids = json.data.map((/** @type {any} */ r, /** @type {number} */ i) => coerceId(r?.id) || `row:${start + i}`);
+      // Progress covers every row the source returned, kept or not.
       const last = rawCount < PAGE_SIZE && (total === null || offset >= total);
-      return { items: pageJobs, ids, next: last ? null : offset, total };
+      return { rows: json.data, items: pageJobs, next: last ? null : offset, total };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (r) => r?.id, delayMs: INTER_PAGE_DELAY_MS,
+    });
     const jobs = reportWalks(walk.items, 'velorahr', entry.name, [walk.truncated]);
 
     // An empty page while the reported total is not reached is an incomplete

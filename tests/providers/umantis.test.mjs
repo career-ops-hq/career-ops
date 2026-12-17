@@ -152,12 +152,12 @@ const makeCtx = (pages, log = []) => ({
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let err;
+  const errLog = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let err; let got;
   try {
-    await umantis.fetch(entry, { fetchText: async (url) => { if (url.includes('tc66856=p2')) throw boom; return page([row(1, 'One')], N2); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
+    got = await umantis.fetch(entry, { fetchText: async (url) => { if (url.includes('tc66856=p2')) throw boom; return page([row(1, 'One')], N2); }, sleep: async () => {} });
+  } catch (e) { err = e; } finally { console.error = errLog; }
+  check(!err && got?.length === 1 && got.truncated?.reason === 'fetch-error' && warned.some((w) => /partly read \(fetch-error/.test(w)), 'a failing later page keeps page 1 and is reported partly read (fetch-error)');
   err = undefined;
   try { await umantis.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');

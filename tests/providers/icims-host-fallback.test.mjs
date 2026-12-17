@@ -87,18 +87,23 @@ const onlyPrimary = (ctx) => ctx.calls.length > 0 && ctx.calls.every((c) => c.st
   }
 }
 
-// A 404 after the first page is a problem on a real board, not a missing board.
+// A 404 after the first page is a problem on a real board, not a missing board:
+// no host switch, and the pages already read are kept, reported partial.
 {
   const ctx = mkCtx({
     [PRIMARY]: (pr) => { if (pr === 0) return page(card(PRIMARY, 4, 'Role D')); throw httpError(404); },
     [FALLBACK]: [page(card(FALLBACK, 5, 'Role E'))],
   });
+  const orig = console.error;
+  console.error = () => {};
   try {
-    await icims.fetch(entry, ctx);
-    fail('fetch resolved despite a later-page 404');
+    const jobs = await icims.fetch(entry, ctx);
+    if (jobs.length === 1 && jobs[0].title === 'Role D' && jobs.icimsTruncated === 'fetch-error' && onlyPrimary(ctx)) pass('a later-page 404 does not switch hosts and keeps page 1, partial');
+    else fail(`later-page 404: jobs=${jobs.length} truncated=${jobs.icimsTruncated} calls=${ctx.calls.join(',')}`);
   } catch (err) {
-    if (err.status === 404 && onlyPrimary(ctx)) pass('a later-page 404 does not switch hosts');
-    else fail(`later-page 404: status=${err.status} calls=${ctx.calls.join(',')}`);
+    fail(`later-page 404 threw: ${err.message}`);
+  } finally {
+    console.error = orig;
   }
 }
 
@@ -112,7 +117,10 @@ const onlyPrimary = (ctx) => ctx.calls.length > 0 && ctx.calls.every((c) => c.st
     await icims.fetch(entry, ctx);
     fail('fetch swallowed a 429 raised by the fallback host');
   } catch (err) {
-    if (err.status === 429 && ctx.calls.join(',') === `${PRIMARY}#0,${FALLBACK}#0`) pass('a 429 from the fallback host surfaces, after exactly one request per host');
+    // The walk's shared retry may re-ask the fallback's first page; it never
+    // re-asks the primary (a 404 is not transient) and never leaves page 0.
+    const [first, ...rest] = ctx.calls;
+    if (err.status === 429 && first === `${PRIMARY}#0` && rest.length >= 1 && rest.every((c) => c === `${FALLBACK}#0`)) pass('a 429 from the fallback host surfaces, the primary asked once');
     else fail(`fallback 429: status=${err.status} calls=${ctx.calls.join(',')}`);
   }
 }

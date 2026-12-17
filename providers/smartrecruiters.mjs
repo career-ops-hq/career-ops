@@ -32,9 +32,9 @@ import { workplaceField } from './_workplace-type.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const ALLOWED_SMARTRECRUITERS_HOSTS = new Set(['api.smartrecruiters.com']);
 const SR_CAREERS_HOSTS = new Set(['careers.smartrecruiters.com', 'jobs.smartrecruiters.com']);
@@ -181,8 +181,11 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      fetchPage: async (offset, index) => {
-        if (index > 0) await sleep(SR_INTER_PAGE_DELAY_MS, ctx);
+      // A ref-only posting (no id) is keyed by its ref, so a re-served page of
+      // them reads as "nothing new"; a row with neither is fingerprinted.
+      rowId: (row) => scalarId(row?.id) ?? scalarId(row?.ref),
+      delayMs: SR_INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
         const apiUrl = buildPostingsUrl(slug, offset);
         assertSmartRecruitersUrl(apiUrl);
         const json = await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }, SR_RETRY_POLICY);
@@ -191,10 +194,9 @@ export default {
         // Progress is judged on the raw rows, so a malformed row the parser
         // drops neither ends the walk nor shifts the next offset.
         const rows = json.content;
-        const ids = rows.map((j, i) => (typeof j?.id === 'string' || typeof j?.id === 'number' ? `id:${j.id}` : `row:${offset + i}`));
         return {
           items,
-          ids,
+          rows,
           total: Number.isSafeInteger(json?.totalFound) && json.totalFound >= 0 ? json.totalFound : null,
           next: rows.length < SR_PAGE_SIZE ? null : offset + rows.length,
         };

@@ -28,8 +28,7 @@
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { sleep } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // The walk ends only on proof the board is done (providers/_paginate.mjs):
 // `nextPage: null`, an empty page, or a page of ids already seen. No page or
@@ -125,7 +124,7 @@ export function parseQuery(json, cfg) {
   for (const item of list) {
     const d = item?.data;
     if (!d) continue;
-    const id = d.id != null ? String(d.id) : '';
+    const id = scalarId(d.id) ?? '';
     const title = decodeEntities(String(d.title || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!id || !title) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
@@ -160,7 +159,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       const json = await ctx.fetchJson(cfg.queryApi, {
         method: 'POST',
         redirect: 'error',
@@ -174,13 +172,14 @@ export default {
         return job;
       });
       // Progress counts every record returned, including id/title-less ones
-      // parseQuery skips, so a page of skipped records is not the end.
-      const list = Array.isArray(json?.jobs) ? json.jobs : [];
-      const ids = list.map((item, i) => (item?.data?.id != null && String(item.data.id) !== '' ? String(item.data.id) : `${page}:${i}`));
-      return { items, ids, next: nextPage === null ? null : page + 1, total };
+      // parseQuery skips, so a page of skipped records is not the end. No
+      // `jobs` array is a page that could not be read, not an empty one.
+      return { rows: Array.isArray(json?.jobs) ? json.jobs : null, items, next: nextPage === null ? null : page + 1, total };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.id });
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.id, rowId: (item) => item?.data?.id, delayMs: PAGE_DELAY_MS,
+    });
     const jobs = walk.items.map(({ id: _id, ...job }) => job);
     return reportWalks(jobs, 'tkms', entry.name, [walk.truncated]);
   },

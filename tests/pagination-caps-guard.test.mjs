@@ -58,7 +58,9 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_
   const code = readFileSync(join(dir, file), 'utf8').split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l));
   // ctx.maxPages is the health-probe hint (verify-portals asks for one page),
   // not a cap; the helper reads it, and a provider may check it to skip extras.
-  const hit = code.find((l) => CAP_RE.test(l.replace(/\bctx\??\.maxPages\b/g, '')));
+  // aliasLimits(entry, { pages: entry.getro_max_pages }) turns a legacy alias
+  // into a reported entry-limit sample, so a line that calls it is not a cap.
+  const hit = code.find((l) => !/\baliasLimits\(/.test(l) && CAP_RE.test(l.replace(/\bctx\??\.maxPages\b/g, '')));
   if (hit && !NOT_YET_MIGRATED.has(file) && !(RESUMES_ACROSS_SCANS.has(file) && !resumeBroken.includes(file))) offenders.push(`${file}: ${hit.trim()}`);
   if (!hit && NOT_YET_MIGRATED.has(file)) stale.push(file);
 }
@@ -84,3 +86,19 @@ if (capReasons.length === 0) pass("no provider marks a board truncated with a ca
 else fail(`providers label a count-based stop as a cap; walk with providers/_paginate.mjs (or report 'source-window' for a one-window source):\n    ${capReasons.join('\n    ')}`);
 if (resumeBroken.length === 0) pass(`every resume-across-scans exemption still saves its cursor (${RESUMES_ACROSS_SCANS.size})`);
 else fail(`exempt as resuming across scans, but the cursor-saving line is gone: ${resumeBroken.join(', ')}`);
+
+// The raw-row contract (providers/_paginate.mjs): progress and the 'empty' end
+// are judged on `rows`, the source rows as returned. A walk that defaults a
+// missing row list to [] turns a changed envelope or markup into an empty,
+// "complete" board, which is the defect this contract exists to prevent.
+// paginate() itself refuses `ids`/`onError` and a missing rowId at run time;
+// this catches the default that run time cannot see.
+const ROWS_DEFAULT_RE = /\brows\s*:\s*[^,}\n]*(?:\?\?|\|\|)\s*\[\s*\]/;
+const rowsDefaults = [];
+for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {
+  const code = readFileSync(join(dir, file), 'utf8').split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l));
+  for (const l of code) if (ROWS_DEFAULT_RE.test(l)) rowsDefaults.push(`${file}: ${l.trim()}`);
+}
+if (rowsDefaults.length === 0) pass('no paginated provider defaults a missing row list to [] (a malformed page is a failed page, not an empty board)');
+else fail(`providers default a missing row list to [], hiding a malformed page as the board's end:\n  ${rowsDefaults.join('\n  ')}`);
+

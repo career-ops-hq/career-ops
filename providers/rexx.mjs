@@ -4,7 +4,6 @@
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // rexx systems provider — the server-rendered job portal ("Jobportal") that
@@ -165,7 +164,9 @@ function postingLink(rawHref, baseUrl, host) {
  * Parse one list page.
  *
  * `rawCount` is the number of cards the SOURCE rendered (the pagination step
- * and short-page test read it), `rows` the cards that parsed into a posting.
+ * and short-page test read it), `cards` those cards as rendered (each with its
+ * posting id when it has a posting link: the walk's progress is judged on
+ * them), `rows` the cards that parsed into a posting.
  * `hasContainer` / `hasDetailLinks` feed the empty-vs-broken decision.
  *
  * @param {string} html @param {string} baseUrl @param {string} host
@@ -174,6 +175,8 @@ export function parseListPage(html, baseUrl, host) {
   const text = typeof html === 'string' ? html : '';
   const starts = [...text.matchAll(CARD_START_RE)].map((m) => /** @type {number} */ (m.index));
   const rows = [];
+  /** @type {{ id: string | null, html: string }[]} */
+  const cards = [];
   for (let i = 0; i < starts.length; i++) {
     const card = text.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : undefined);
     let link = null;
@@ -185,6 +188,7 @@ export function parseListPage(html, baseUrl, host) {
         break;
       }
     }
+    cards.push({ id: link?.id ?? null, html: card });
     if (!link || !title) continue;
 
     let location = '';
@@ -200,6 +204,7 @@ export function parseListPage(html, baseUrl, host) {
   const allCount = text.match(ALL_COUNT_RE);
   return {
     rows,
+    cards,
     rawCount: starts.length,
     total: allCount ? Number(allCount[1]) : null,
     hasContainer: JOBOFFERS_CONTAINER_RE.test(text),
@@ -208,10 +213,11 @@ export function parseListPage(html, baseUrl, host) {
 }
 
 /**
- * First-page sanity: a page that carries postings but parsed to none is a
- * markup change, and a page with neither cards nor the #joboffers container
- * is not a rexx list page at all. Both throw; a container with no cards and
- * no posting links is an empty board.
+ * Page sanity, on every page: a page that carries postings but parsed to none
+ * is a markup change, and a page with neither cards nor the #joboffers
+ * container is not a rexx list page at all. Both throw (on a later page the
+ * walk keeps what it read, reported partial); a container with no cards and
+ * no posting links is an empty board, or the empty tail of one.
  * @param {ReturnType<typeof parseListPage>} page @param {string} url
  */
 export function assertListPage(page, url) {
@@ -302,54 +308,46 @@ export default {
 
     let feedUrl = null;
     let pageSize = 0;
-    /** @type {number | null} */
-    let total = null;
     let offset = 0;
     let kept = 0;
     /** @param {number} start */
     const fetchPage = async (start, page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = pageUrl(cfg.listUrl, start);
       let html;
       try {
         html = await fetchTextWithRetry(ctx, url, { redirect: 'error', headers: { accept: 'text/html' } });
       } catch (err) {
         // The first page, or any page while probing, propagates unwrapped
-        // (onError below). A later page in a real scan keeps what was read
-        // and says so.
+        // (providers/_paginate.mjs). A later page in a real scan keeps what
+        // was read and says so.
         if (page > 0 && !probing) console.error(`⚠️  rexx: ${entry.name} stopped at page ${page + 1} (${kept} jobs kept): ${err.message}`);
         throw err;
       }
       const parsed = parseListPage(html, url, cfg.host);
+      assertListPage(parsed, url);
       if (page === 0) {
-        assertListPage(parsed, url);
         feedUrl = findFeedUrl(html, url, cfg.host);
         pageSize = parsed.rawCount;
       }
-      if (total === null) total = parsed.total;
       kept += parsed.rows.length;
       offset = start + parsed.rawCount;
       // Natural end, judged on the cards the SOURCE rendered: an empty or
       // short page. The stated total never ends the walk.
       const last = parsed.rawCount === 0 || parsed.rawCount < pageSize;
-      return { items: parsed.rows, next: last ? null : offset, total: parsed.total };
+      return { items: parsed.rows, rows: parsed.cards, next: last ? null : offset, total: parsed.total };
     };
 
     const walk = await paginate(ctx, entry, {
-      start: 0, fetchPage, idOf: (row) => row.id, onError: probing ? 'throw' : 'partial',
+      start: 0, fetchPage, idOf: (row) => row.id, rowId: (card) => card.id, delayMs: INTER_PAGE_DELAY_MS,
     });
     /** @type {import('./_types.js').Job[]} */
     const jobs = walk.items.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));
     /** rexx job id per entry of `jobs`, for the feed-date join. */
     const ids = walk.items.map((row) => row.id);
 
-    // A full page that brought nothing new: the portal ignored ?start=. Not a
-    // natural end: when the portal states more postings than were read, the
-    // board is marked incomplete.
-    const repeated = walk.end === 'no-new-ids' && total !== null && total > jobs.length;
-    if (repeated) {
-      console.error(`⚠️  rexx: ${entry.name} repeated a page at ?start=${offset - pageSize} (${jobs.length} of ${total} jobs read) — the portal may not page this list`);
-    }
+    // A page that brought nothing new while the portal states more postings
+    // than were read (the portal ignored ?start=) is reported partial by the
+    // helper itself ('repeated-page', providers/_paginate.mjs).
 
     // Posting dates from the advertised feed: one request, real scans only.
     if (feedUrl && !probing && jobs.length > 0) {
@@ -369,8 +367,6 @@ export default {
       }
     }
 
-    reportWalks(jobs, 'rexx', entry.name, [walk.truncated]);
-    if (repeated) markTruncated(jobs, 'repeat-page', { fetched: jobs.length, total: /** @type {number} */ (total) });
-    return jobs;
+    return reportWalks(jobs, 'rexx', entry.name, [walk.truncated]);
   },
 };

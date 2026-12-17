@@ -212,6 +212,23 @@ await check('a failure on page two keeps page one, marks fetch-error and does no
   assert.equal(warned.some((m) => /raise max_pages/.test(m)), false);
 });
 
+await check('a row with no advert id or url cannot collide with a real advert id (PRRT_kwDOR50T8s7FbUoA)', async () => {
+  // Page 1 carries advert 1100 among others; page 2 repeats 99 adverts and
+  // adds one unidentifiable row. The old position fallback keyed that row as
+  // "100", the same key as advertId 100, and the walk ended as no-new-ids.
+  const p1 = Array.from({ length: 100 }, (_, i) => advert(i, { advertId: i === 0 ? 100 : 1000 + i }));
+  const p2 = [{ title: 'no id, no url' }, ...p1.slice(1)];
+  const ctx = stubCtx((url) => {
+    const offset = Number(new URL(url).searchParams.get('offset'));
+    if (offset === 0) return page(p1);
+    if (offset === 100) return page(p2);
+    return page([advert(500)]);
+  });
+  const jobs = await traffit.fetch(entry, ctx);
+  assert.equal(ctx.calls.length, 3, 'offset 200 must be requested');
+  assert.ok(jobs.some((j) => /hash500/.test(j.url)));
+});
+
 await check('a failure on page one is thrown', async () => {
   const boom = Object.assign(new Error('gone'), { status: 404 });
   await assert.rejects(() => traffit.fetch(entry, stubCtx(() => { throw boom; })), (e) => e === boom);

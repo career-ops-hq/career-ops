@@ -128,29 +128,30 @@ export default {
       : DEFAULT_KEYWORDS;
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
-    let firstRequest = true;
     let succeededOnce = false;
     /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
     const walks = [];
 
     for (const [keywordIndex, keyword] of keywords.entries()) {
+      // paginate() paces pages within a keyword; this paces the step between keywords.
+      if (keywordIndex > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       /** @param {number} page */
       const fetchPage = async (page) => {
-        if (firstRequest) firstRequest = false;
-        else await sleep(INTER_PAGE_DELAY_MS, ctx);
         const json = /** @type {any} */ (await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' }));
         succeededOnce = true;
         const { jobs, total, rawCount = 0 } = parseTencentResponse(json, entry.name || '腾讯');
-        // Progress counts every post the API returned, kept or not, so a page
-        // of unusable posts is not read as the end.
-        const posts = Array.isArray(json?.Data?.Posts) ? json.Data.Posts : [];
-        const ids = posts.map((p, i) => String(p?.PostId ?? p?.PostURL ?? `${keyword}:${page}:${i}`));
+        // The raw posts the API returned, kept or not: progress and the end are
+        // judged on these, so a page of unusable posts is not read as the end.
+        // No Posts array is a page that could not be read, not an empty one.
+        const rows = Array.isArray(json?.Data?.Posts) ? json.Data.Posts : null;
         // A short page is the last page (with or without a reported Count).
-        return { items: jobs, ids, next: rawCount < PAGE_SIZE ? null : page + 1, ...(total > 0 ? { total } : {}) };
+        return { rows, items: jobs, next: rawCount < PAGE_SIZE ? null : page + 1, ...(total > 0 ? { total } : {}) };
       };
       let walk;
       try {
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: 'partial' });
+        walk = await paginate(ctx, entry, {
+          start: 1, fetchPage, idOf: (job) => job.url, rowId: (p) => p?.PostId ?? p?.PostURL, delayMs: INTER_PAGE_DELAY_MS,
+        });
       } catch (err) {
         // The first page of a keyword failed. A dead board (no request has
         // ever answered) still reads as a failure; a mid-run blip must not

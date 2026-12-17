@@ -509,10 +509,14 @@ const walk = await paginate(ctx, entry, {
   start: 0,
   fetchPage: async (offset) => {
     const json = await ctx.fetchJson(`${api}?offset=${offset}&limit=${PAGE_SIZE}`);
-    const rows = Array.isArray(json?.jobs) ? json.jobs : [];
-    return { items: rows.map(toJob), next: rows.length < PAGE_SIZE ? null : offset + rows.length, total: json?.total };
+    // `rows` is the source's own row list, as returned. Never default it to []:
+    // a response without it is a malformed page, and paginate() reports it so.
+    const rows = Array.isArray(json?.jobs) ? json.jobs : null;
+    return { rows, items: (rows ?? []).map(toJob).filter(Boolean), next: rows && rows.length === PAGE_SIZE ? offset + rows.length : null, total: json?.total };
   },
-  idOf: (job) => job.id,
+  rowId: (row) => row?.id,   // the raw row's id: progress is judged on source rows
+  idOf: (job) => job.id,     // a kept posting's id: dedup of the output
+  delayMs: PAGE_DELAY_MS,    // optional: this source's pause; default ctx.pageDelayMs
 });
 return reportWalks(walk.items, 'myprovider', entry.name, [walk.truncated]);
 ```
@@ -526,9 +530,23 @@ ends it for a documented, deliberate early stop (`--since`). A reported
 Everything else that stops a walk is a partial read that `reportWalks()`
 marks on the result: the `SAFETY_CEILING_PAGES` (10,000 requests) guard
 against an endless source — a provider bug to fix, never a number to raise —,
-an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), and a
-mid-walk error with `onError: 'partial'`. The helper reads `ctx.maxPages`
-(the health probe) and `entry.max_pages` itself, so a provider never does.
+an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), a
+later page that fails or comes back without its row list (`fetch-error`,
+`malformed-page`; what was read is kept), and the board's watchdog deadline
+(`deadline`). A first-page failure, a failure with nothing read, and any
+failure under a health probe are rethrown unchanged. The helper also paces
+every page after the first (`delayMs`, else `ctx.pageDelayMs`) and retries a
+transient transport failure (not again if your `fetchPage` already used
+`fetchJsonWithRetry`), so a provider needs neither its own `sleep` between
+pages nor its own partial-on-error handling. It reads `ctx.maxPages` (the
+health probe) and `entry.max_pages` itself, so a provider never does; a legacy
+alias goes through `aliasLimits(entry, { pages: entry.old_alias })`.
+
+Progress is judged on `rows`, never on the postings you keep: a page of rows
+your parser drops is still a page with rows, and `rowId` keys each one (a row
+with no usable id is keyed by a stable fingerprint, so a re-served page reads
+as already seen). That is why `rows` and `rowId` are required: a walk cannot
+end on a page of malformed rows, or run forever on rows keyed by position.
 `tests/pagination-caps-guard.test.mjs` fails a provider that names a page or
 job cap; `tests/providers/{name}.test.mjs` must read a fake board bigger than
 any count you might have been tempted to pick.
@@ -654,8 +672,8 @@ per-posting detail fetches:
 error carries `.attempts` (the real request count). Decide per provider: keep
 the pages already collected and `warn` (`workday.mjs`), or fail loud rather
 than hand back a silent partial board (`a16z-speedrun-talent.mjs`). Either
-way, a fetch-error stop is reported as `fetch-error` (`paginate()` with
-`onError: 'partial'` does this), never as a ceiling.
+way, a fetch-error stop is reported as `fetch-error` (`paginate()` does this
+for every later page), never as a ceiling.
 
 The same distinction carries to any incomplete marker a provider puts on the
 returned array: track *why* the walk stopped — ceiling, fetch error,
@@ -675,8 +693,8 @@ A short final page is the board's own end. Decide "short" on the rows the
 **source** returned for that page (the raw count, before malformed rows are
 dropped), and return `next: null` for it; `paginate()` then ends the walk
 as `last-page`, unmarked, even when an entry `max_pages` would have stopped
-it on the next request. Pass the raw ids as `ids` too, so a page whose rows
-all parse away is not read as a page of nothing new.
+it on the next request. Because `rows` carries the raw rows, a page whose
+rows all parse away is not read as a page of nothing new.
 
 A paginating JSON API can also hit a hard, source-side result-window
 ceiling that looks nothing like a short page: every page up to some round

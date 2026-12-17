@@ -261,9 +261,32 @@ try {
     const sameTot = listPage([newCard(1, 'A', 'X'), newCard(2, 'B', 'X')], { allCount: 30 });
     const totCtx = makeCtx({ [LIST]: sameTot, [`${LIST}?start=2`]: sameTot });
     const rep = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, totCtx));
-    if (rep.result.length === 2 && totCtx.calls.length === 2 && rep.result.truncated?.reason === 'repeat-page' && rep.result.truncated.total === 30
-      && rep.errors.some((e) => /repeated a page/.test(e))) pass('rexx.fetch() marks a repeated page as truncated (repeat-page) when data-all-count exceeds what was read');
+    if (rep.result.length === 2 && totCtx.calls.length === 2 && rep.result.truncated?.reason === 'repeated-page'
+      && rep.errors.some((e) => /Acme partly read \(repeated-page/.test(e))) pass('rexx.fetch() marks a repeated page as truncated (repeated-page) when data-all-count exceeds what was read');
     else fail(`rexx.fetch() repeat-page with a larger total wrong: ${JSON.stringify(rep.result.truncated)} ${JSON.stringify(rep.errors)}`);
+
+    // A SHORT tail page holding one already-seen posting is the list's own end,
+    // not a portal ignoring ?start=: never marked repeat-page.
+    const tailCtx = makeCtx({
+      [LIST]: listPage([newCard(1, 'A', 'X'), newCard(2, 'B', 'X')], { allCount: 3 }),
+      [`${LIST}?start=2`]: listPage([newCard(2, 'B', 'X')], { allCount: 3 }),
+    });
+    const tail = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, tailCtx));
+    if (tail.result.length === 2 && tail.result.truncated === undefined && !tail.errors.some((e) => /repeated a page/.test(e))) pass('rexx.fetch() does not report repeat-page for a short duplicate tail page');
+    else fail(`rexx.fetch() short duplicate tail wrong: ${JSON.stringify(tail.result.truncated)} ${JSON.stringify(tail.errors)}`);
+  }
+
+  // ── fetch: a later page whose cards no longer parse ───────────────
+  // Cards with posting links but no titles are a markup change, on any page:
+  // the walk keeps what it read and reports it partial, never a silent end.
+  {
+    const ctx = makeCtx({
+      [LIST]: listPage([newCard(1, 'A', 'X'), newCard(2, 'B', 'X')]),
+      [`${LIST}?start=2`]: listPage([newCard(3, '', 'X'), newCard(4, '', 'X')]),
+    });
+    const r = await captureConsoleErrors(() => rexx.fetch({ name: 'Acme', careers_url: LIST }, ctx));
+    if (r.result.length === 2 && r.result.truncated?.reason === 'fetch-error' && r.errors.some((e) => /partly read/.test(e))) pass('rexx.fetch() reports a later page of unparseable cards as a partial read, not an empty tail');
+    else fail(`rexx.fetch() unparseable later page wrong: ${JSON.stringify(r.result.truncated)} ${JSON.stringify(r.errors)}`);
   }
 
   // ── SSRF: the URL guard runs before any request ───────────────────

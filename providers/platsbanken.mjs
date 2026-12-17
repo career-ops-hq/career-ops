@@ -42,8 +42,12 @@
 // reachable in one sweep. The window is surfaced, not hidden: a keyword walk
 // that comes back empty while the source's own `total.value` says more hits
 // remain is reported as a partial read ('source-window'), never as its end.
-// The 2000 figure itself is not hard-coded: the walk reads until the source
-// stops serving (providers/_paginate.mjs), so a wider window is read whole.
+// The window does not stop the walk: the walk reads until the source stops
+// serving (providers/_paginate.mjs), so a wider window is read whole. It only
+// classifies an empty page: past the measured window (SOURCE_WINDOW_OFFSET)
+// with hits still reported, it is the window; below it, it is the keyword's
+// end, whatever a stale `total.value` says ("reported totals do not prove
+// completion", and they do not prove a refusal either).
 //
 // MEASURED PAYLOAD (2026-10-12, a 100-row sample of the live feed):
 //   id / headline / webpage_url / publication_date / application_deadline /
@@ -68,7 +72,7 @@
 // `requisitionId` and `language` are left unset rather than guessed.
 
 import { closesAtIso } from '../lib/posting-close.mjs';
-import { fetchJsonWithRetry, BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -87,6 +91,13 @@ const PAGE_SIZE = 100;
 // (`offset=2000`) is the last page that returns rows and page 22
 // (`offset=2100`) returns 0 with a plain HTTP 200. That empty page is told
 // apart from the keyword's real end by the source's own `total.value`.
+
+/**
+ * The last offset the source serves (measured 2026-10-12: `offset=2000`
+ * answers, `offset=2100` answers 0). An empty page is read as the source's
+ * result window only past it; never a stop rule.
+ */
+const SOURCE_WINDOW_OFFSET = 2000;
 
 /** Self-imposed pacing between pages past the first. See the header comment. */
 const INTER_PAGE_DELAY_MS = 1000;
@@ -273,7 +284,6 @@ export default {
     for (const keyword of keywords) {
       /** @param {number} page */
       const fetchPage = async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const json = await fetchJsonWithRetry(ctx, buildSearchUrl(keyword, page), {
           headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
           redirect: 'error',
@@ -282,7 +292,7 @@ export default {
         const items = parsePlatsbankenResponse(json);
         const total = Number(/** @type {any} */ (json)?.total?.value);
         const offset = (page - 1) * PAGE_SIZE;
-        if (rawCount === 0 && page > 1 && Number.isFinite(total) && total > offset) {
+        if (rawCount === 0 && offset > SOURCE_WINDOW_OFFSET && Number.isFinite(total) && total > offset) {
           // The source answered an empty page while its own count says hits
           // remain past this offset: it refuses to page further (its result
           // window), which is not this keyword's end.
@@ -290,15 +300,12 @@ export default {
           err.walkReason = 'source-window';
           throw err;
         }
-        // Every raw hit counts as progress, kept or not: a full page with one
-        // bad row is still a full page (rawHitCount).
-        const ids = (Array.isArray(/** @type {any} */ (json)?.hits) ? /** @type {any} */ (json).hits : []).map((/** @type {any} */ h, /** @type {number} */ n) => {
-          const id = h && typeof h === 'object' ? h.id : undefined;
-          return id !== undefined && id !== null && id !== '' ? `id:${id}` : `#${n}:${JSON.stringify(h)?.slice(0, 200)}`;
-        });
         return {
+          // Every raw hit counts as progress, kept or not: a full page with one
+          // bad row is still a full page. parsePlatsbankenResponse has already
+          // thrown on an envelope without a hits array.
+          rows: /** @type {any} */ (json).hits,
           items,
-          ids,
           next: rawCount < PAGE_SIZE ? null : page + 1, // short page — this keyword's own end
           ...(Number.isFinite(total) && total >= 0 ? { total } : {}),
         };
@@ -307,7 +314,7 @@ export default {
       try {
         // A later page failing keeps the pages already collected: recall-first,
         // the same trade arbeitsagentur.mjs and jobbankca.mjs make, reported partial.
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ h) => h?.id, delayMs: INTER_PAGE_DELAY_MS });
       } catch (err) {
         // Under a probe the rejection propagates unwrapped — the caller is
         // classifying THIS failure (`vdab.mjs` behaves the same).

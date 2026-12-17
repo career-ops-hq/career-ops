@@ -326,6 +326,28 @@ try {
     return { calls, ctx: { transport: 'http', sleep: async () => {}, fetchText: async () => { throw new Error('no fetchText'); }, fetchJson: async (url, opts) => { const c = { url, opts, n: calls.length }; calls.push(c); return respond(c); } } };
   };
 
+  // Contract (providers/_paginate.mjs): a full-board page with no positions
+  // list is a failed page (the full walk's rule: a later non-transient failure throws), and a re-served page of id-less postings ends on
+  // their canonical URLs instead of reading as new rows at every offset.
+  {
+    let caught = null;
+    const { ctx } = recording((c) => {
+      const start = Number(new URL(c.url).searchParams.get('start') || 0);
+      return start === 0 ? { count: 30, positions: Array.from({ length: 10 }, (_, i) => position(String(i), `Role ${i}`)) } : { positions: null };
+    });
+    await ef.fetch(TENANT, ctx).catch((e) => { caught = e; });
+    caught && /no positions list at start=10/.test(caught.message)
+      ? pass('eightfold full-board walk refuses a later {positions: null} page (a failed page, never the board\'s end)')
+      : fail(`full-board positions:null: ${caught?.message ?? 'returned as complete'}`);
+    let n = 0;
+    const idless = Array.from({ length: 10 }, (_, i) => ({ name: `Role ${i}`, canonicalPositionUrl: `https://microsoft.eightfold.ai/careers/job/u${i}` }));
+    const { ctx: repCtx } = recording(() => { n++; return { positions: idless }; });
+    const rep = await ef.fetch(TENANT, repCtx);
+    n === 2 && rep.length === 10
+      ? pass('eightfold ends on a re-served page of id-less postings (canonical URL progress key)')
+      : fail(`id-less re-served page: ${n} requests, ${rep.length} jobs`);
+  }
+
   // v2 403 -> one PCSX probe on the same host -> paging continues on PCSX.
   {
     const { ctx, calls } = recording((c) => {
@@ -965,8 +987,8 @@ try {
       // A server that ignores `start` ends on a page of ids already seen.
       b = recording(() => ({ positions: Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), count: 5000 }));
       jobs = await ef.fetch(TENANT, b.ctx);
-      jobs.length === 10 && b.calls.length === 2 && !boardTruncation(jobs)
-        ? pass('eightfold ends a walk whose server ignores start on a page of already-seen ids')
+      jobs.length === 10 && b.calls.length === 2 && boardTruncation(jobs)?.reason === 'repeated-page'
+        ? pass('eightfold ends a walk whose server ignores start on a page of already-seen ids, reported partial while count says more')
         : fail(`start ignored: ${jobs.length} jobs in ${b.calls.length} requests`);
 
       // A probe reads one page of a big board, silently.

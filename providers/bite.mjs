@@ -24,7 +24,7 @@
 import { paginate, reportWalks } from './_paginate.mjs';
 import { coerceId } from './_ids.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 
 const ASSET_HOST = 'cs-assets.b-ite.com';
@@ -147,8 +147,6 @@ export default {
   async fetch(entry, ctx) {
     const board = resolveListing(entry);
     if (!board) throw new Error(`bite: cannot derive a <customer>/<listing> for ${entry?.name}`);
-    const ctxMax = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMax) && ctxMax > 0;
 
     // One-shot bootstrap (not a results page): the listing definition's public key.
     const def = await fetchTextWithRetry(
@@ -161,7 +159,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const offset = page * PAGE_SIZE;
       const json = await fetchJsonWithRetry(ctx, API_URL, {
         method: 'POST',
@@ -170,23 +167,24 @@ export default {
         headers: { 'content-type': 'application/json;charset=utf-8', accept: 'application/json' },
         body: JSON.stringify({ key, filter: {}, limit: PAGE_SIZE, offset }),
       });
-      // Only a failed request is a partial read; a wrong envelope fails the scan
-      // loud on any page, as before.
+      // A wrong envelope fails page 1 loud; on a later page it is a failed page,
+      // reported as 'malformed-page' (never read as the end).
       let parsed;
       try {
         parsed = parseBitePage(json, board, entry.name);
       } catch (err) {
-        throw Object.assign(/** @type {Error} */ (err), { fatal: true });
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
       }
       const { jobs: rows, rawCount } = parsed;
-      // Progress ids cover every row the source returned, kept or not.
-      const ids = json.jobPostings.map((/** @type {any} */ p, /** @type {number} */ i) => coerceId(p?.id) || `row:${offset + i}`);
       const total = Number.isFinite(json?.page?.total) ? json.page.total : null;
-      return { items: rows, ids, next: rawCount < PAGE_SIZE ? null : page + 1, total };
+      // Progress covers every row the source returned (rows), kept or not.
+      return { rows: json.jobPostings, items: rows, next: rawCount < PAGE_SIZE ? null : page + 1, total };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
-    if (/** @type {any} */ (walk.error)?.fatal) throw walk.error;
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ p) => coerceId(p?.id),
+    });
     if (walk.error) console.warn(`bite: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
     return reportWalks(walk.items, 'bite', entry?.name, [walk.truncated]);
   },

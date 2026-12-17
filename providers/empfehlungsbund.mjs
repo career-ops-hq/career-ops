@@ -87,6 +87,17 @@ function isRecognizedSearchPage(html) {
 }
 
 /**
+ * The posting id a raw card links to (`/jobs/<id>`), parsed or not: the walk's
+ * progress key for that card.
+ * @param {string} card
+ * @returns {string | undefined}
+ */
+export function cardJobId(card) {
+  const link = /<a\b[^>]*\sclass=(?:"[^"]*\bstretched-link\b[^"]*"|'[^']*\bstretched-link\b[^']*')[^>]*>/i.exec(card);
+  return link ? attribute(link[0], 'href').match(/\/jobs\/(\d+)(?:[/?#]|$)/)?.[1] : undefined;
+}
+
+/**
  * Parse one public search page into raw job rows. Every card is parsed in
  * isolation so an employer or location cannot be paired with the next card.
  *
@@ -205,8 +216,10 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (row) => row.id,
-      fetchPage: async (page, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // Progress on every card the page carried, parsed or dropped.
+      rowId: cardJobId,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
         const url = new URL(resolved);
         url.searchParams.set('page', String(page));
         const html = await fetchTextWithRetry(ctx, url.href, {
@@ -226,7 +239,7 @@ export default {
           }
         }
         // The page size is not fixed, so only an empty page or a page of seen ids ends the walk.
-        return { items: rows, next: page + 1 };
+        return { rows: typeof html === 'string' ? extractCardFragments(html) : [], items: rows, next: page + 1 };
       },
     });
     const jobs = walk.items.map((row) => ({

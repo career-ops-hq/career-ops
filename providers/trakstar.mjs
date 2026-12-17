@@ -1,10 +1,10 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // Trakstar Hire provider (→ tracked_companies:). The product was Recruiterbox.
 // A tenant board is https://<client>.hire.trakstar.com (legacy host
@@ -105,8 +105,9 @@ function postingUrl(row, client) {
       // Fall through and rebuild from the id.
     }
   }
-  const id = row?.id;
-  if (id === undefined || id === null || id === '') return null;
+  // Only a scalar id builds a URL; an object id is no id (never String()-ed).
+  const id = scalarId(row?.id);
+  if (id === null) return null;
   const encoded = safeEncodeURIComponent(id);
   if (!encoded) return null;
   return `https://${hireHost}/jobs/${encoded}/`;
@@ -140,9 +141,8 @@ export function parseTrakstarPage(json, company, client) {
     }
     jobs.push(job);
   }
-  // Every raw row counts as progress (a dropped row is not "nothing new"): by its id, else its content.
-  const rawIds = rows.map((r) => (r && typeof r === 'object' && r.id != null ? `id:${r.id}` : `#${JSON.stringify(r)}`));
-  return { rawCount: rows.length, rawIds, total, jobs };
+  // `rows`: every raw row, for walk progress (a dropped row is not "nothing new").
+  return { rawCount: rows.length, rows, total, jobs };
 }
 
 /** @type {Provider} */
@@ -159,21 +159,19 @@ export default {
     if (!client) {
       throw new Error(`trakstar: cannot derive the client name for ${entry?.name}. Set careers_url to https://<client>.hire.trakstar.com`);
     }
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMaxPages) && ctxMaxPages > 0;
-
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      // A later-page failure keeps the pages read (reported partial); a probe needs the error as is.
-      onError: probing ? 'throw' : 'partial',
-      fetchPage: async (offset, index) => {
-        if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+      // A scalar id keys the row; any other value is no id, and the helper
+      // keys that row by its content (never String() on an object).
+      rowId: (r) => r?.id,
+      delayMs: PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
         const apiUrl = `https://${API_HOST}/v1/openings?client_name=${client}&limit=${PAGE_SIZE}&offset=${offset}`;
         const parsed = parseTrakstarPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, client);
         return {
+          rows: parsed.rows,
           items: parsed.jobs,
-          ids: parsed.rawIds,
           total: parsed.total,
           // A short page is the walk's own end.
           next: parsed.rawCount < PAGE_SIZE ? null : offset + parsed.rawCount,

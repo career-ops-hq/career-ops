@@ -33,10 +33,9 @@
 //     modules (`JobCard-module-scss-module__ki5xOq__JobCard`) that change on
 //     every rebuild.
 
-import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const SEARCH_URL = 'https://www.prace.cz/nabidky/';
@@ -67,6 +66,30 @@ export function parsePraceCzConfig(entry) {
 export function buildSearchUrl(keyword, page, location) {
   const path = location ? `${encodeURIComponent(location)}/` : '';
   return `${SEARCH_URL}${path}?q=${encodeURIComponent(keyword)}${page > 1 ? `&page=${page}` : ''}`;
+}
+
+/**
+ * Whether a refused page request is prace.cz's own past-the-last-page
+ * redirect: a 3xx whose Location is the same search (same path and query
+ * words) at an earlier page. Anything else (a challenge, a login, another
+ * search) is not proof of the end.
+ * @param {any} err
+ * @param {string} keyword
+ * @param {number} page
+ * @param {string | undefined} location
+ * @returns {boolean}
+ */
+export function isLastPageRedirect(err, keyword, page, location) {
+  const status = err?.status;
+  if (typeof status !== 'number' || status < 300 || status >= 400 || typeof err?.location !== 'string') return false;
+  const asked = new URL(buildSearchUrl(keyword, page, location));
+  let to;
+  try { to = new URL(err.location, asked); } catch { return false; }
+  if (to.origin !== asked.origin || to.pathname !== asked.pathname) return false;
+  if (to.searchParams.getAll('q').join('\u0000') !== keyword) return false;
+  const p = to.searchParams.get('page');
+  const landed = p === null ? 1 : (/^\d+$/.test(p) ? Number(p) : NaN);
+  return Number.isInteger(landed) && landed >= 1 && landed < page;
 }
 
 /**
@@ -190,9 +213,9 @@ export default {
     /** @type {Map<string, Job>} */
     const byId = new Map();
     const errors = [];
-    // Why part of the board went unread (a keyword whose page 1 failed); the
-    // per-keyword walks report their own partial reads.
-    let partialReason = null;
+    // One entry per keyword, in order: a keyword whose page 1 failed is a
+    // fetch-error walk like any other, so reportWalks ranks it over a later
+    // keyword's entry-limit sample.
     /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
     const walks = [];
 
@@ -201,14 +224,17 @@ export default {
     for (const keyword of keywords) {
       /** @param {number} page @param {number} index */
       const fetchPage = async (page, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         let html;
         try {
-          html = await fetchTextWithRetry(ctx, buildSearchUrl(keyword, page, location), { redirect: 'error' });
+          // redirect:'manual': a 3xx is never followed, but its Location is
+          // read, so the source's own last-page redirect is told apart from a
+          // redirect anywhere else (a challenge, a login, a moved search).
+          html = await fetchTextWithRetry(ctx, buildSearchUrl(keyword, page, location), { redirect: 'manual' });
         } catch (err) {
-          // A page past the last redirects to the last page: the source's own
-          // "no such page", so the walk has reached the end.
-          if (index > 0 && isRefusedRedirectError(err)) return { items: [], next: null };
+          // A page past the last redirects to the last page of the SAME
+          // search: the source's own "no such page", so the walk has reached
+          // the end. Any other redirect is a failed page.
+          if (index > 0 && isLastPageRedirect(err, keyword, page, location)) return { rows: [], items: [], next: null };
           throw err;
         }
         let totalItems;
@@ -227,24 +253,25 @@ export default {
         if (index === 0 && totalItems > 0 && !kept.length) {
           throw fatal(new Error(`pracecz: "${keyword}" reports ${totalItems} offers but none parsed — page markup changed?`));
         }
-        // Progress counts every row the source returned with an id, so rows
-        // normalization drops do not read as "no new ids". A short page,
-        // counted in the source's items, is the natural end.
-        const ids = items.map((item) => item?.metadata?.advertId).filter((id) => id != null).map(String);
-        return { items: kept, ids, total: totalItems, next: items.length < PAGE_SIZE ? null : page + 1 };
+        // Progress counts every row the source returned, id or not, so rows
+        // normalization drops do not read as "no new ids" or as empty. A short
+        // page, counted in the source's items, is the natural end.
+        return { rows: items, items: kept, total: totalItems, next: items.length < PAGE_SIZE ? null : page + 1 };
       };
 
       let walk;
       try {
         walk = await paginate(ctx, entry, {
-          start: 1, fetchPage, idOf: (row) => row.id, onError: probing ? 'throw' : 'partial',
+          start: 1, fetchPage, idOf: (row) => row.id,
+          rowId: (/** @type {any} */ item) => item?.metadata?.advertId,
+          delayMs: INTER_PAGE_DELAY_MS,
         });
       } catch (err) {
         // A page-1 failure (any failure under a probe) — the probe needs it unwrapped.
         if (probing) throw err;
         if (/** @type {any} */ (err)?.pracecFatal) throw err;
-        partialReason ??= 'fetch-error';
         errors.push([keyword, (err && /** @type {Error} */ (err).message) || err]);
+        walks.push({ reason: 'fetch-error', fetched: 0 });
         continue;
       }
       if (/** @type {any} */ (walk.error)?.pracecFatal) throw walk.error;
@@ -268,9 +295,6 @@ export default {
     // answered, a later page failed, or an entry max_pages sampled a keyword.
     // scan.mjs takes a board's health from the returned array, so the result
     // says so; unmarked, the board is logged reachable as if fully read.
-    if (walks.some(Boolean)) reportWalks(jobs, 'pracecz', entryName, walks);
-    // After the walks: markTruncated keeps this failure over an entry-limit sample.
-    if (partialReason) markTruncated(jobs, partialReason, { fetched: jobs.length });
-    return jobs;
+    return reportWalks(jobs, 'pracecz', entryName, walks);
   },
 };

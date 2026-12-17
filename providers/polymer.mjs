@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -160,12 +160,8 @@ export function parsePolymerPage(json, company, slug) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
   }
-  // Identity of every row the source returned, kept or not, for walk progress.
-  const rawIds = rows.map((r, i) => {
-    const id = r && typeof r === 'object' ? r.id ?? r.job_id ?? null : null;
-    return id === null || id === undefined || id === '' ? `#${i}:${JSON.stringify(r)}` : `id:${String(id)}`;
-  });
-  return { rawCount: rows.length, rawIds, isLast: meta.is_last === true, count, jobs };
+  // `rows`: every row the source returned, kept or not, for walk progress.
+  return { rawCount: rows.length, rows, isLast: meta.is_last === true, count, jobs };
 }
 
 /** @type {Provider} */
@@ -182,20 +178,21 @@ export default {
     if (!slug) {
       throw new Error(`polymer: cannot derive the organization slug for ${entry?.name}. Set careers_url to https://${BOARD_HOST}/<slug>`);
     }
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMaxPages) && ctxMaxPages > 0;
 
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const apiUrl = `https://${API_HOST}/v1/hire/organizations/${slug}/jobs?page=${page}`;
       const parsed = parsePolymerPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, slug);
       // `is_last` is trusted only on a page that has rows; an empty page ends the walk on its own.
-      return { items: parsed.jobs, ids: parsed.rawIds, next: parsed.isLast ? null : page + 1 };
+      return { rows: parsed.rows, items: parsed.jobs, next: parsed.isLast ? null : page + 1 };
     };
     // Page one failing, or any failure under a probe, propagates unwrapped; a
     // later page failing on a scan keeps what was read (a reported partial).
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ r) => r?.id ?? r?.job_id,
+      delayMs: PAGE_DELAY_MS,
+    });
     if (walk.error) {
       console.error(`⚠️  polymer: ${entry.name} truncated at page ${walk.pages + 1} (${walk.items.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     }

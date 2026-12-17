@@ -218,7 +218,7 @@ try {
     // A source that ignores /page,N ends on the repeated page, not a cap.
     const { ctx, calls } = makeCtx(new Proxy({}, { get: () => page(postings(50, 0), 900) }));
     const jobs = await bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs' }, ctx);
-    if (jobs.length === 50 && calls.length === 2 && !boardTruncation(jobs)) pass('fetch() ends on a page of already-seen postings (source ignoring the page)');
+    if (jobs.length === 50 && calls.length === 2 && boardTruncation(jobs)?.reason === 'repeated-page') pass('fetch() ends on a page of already-seen postings (source ignoring the page), reported partial while the total says more');
     else fail(`fetch() repeated page: ${jobs.length} jobs, ${calls.length} requests`);
   }
 

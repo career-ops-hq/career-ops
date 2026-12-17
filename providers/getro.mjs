@@ -51,9 +51,9 @@
 // via the shared fetchJsonWithRetry — a large board runs into the hundreds of
 // pages, so one blip mid-sweep shouldn't truncate the whole run (#2506).
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { aliasLimits, paginate, reportWalks } from './_paginate.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 
 // Getro returns `created_at` as Unix seconds, but older boards have been seen
@@ -244,7 +244,6 @@ export default {
     let total = null;
     /** @param {number} page @param {number} index */
     const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       let json;
       try {
         // Retried on transient upstream failures (429/5xx/timeout-abort): this
@@ -279,14 +278,17 @@ export default {
         throw err;
       }
 
-      const results = json?.results || {};
-      const jobs = Array.isArray(results.jobs) ? results.jobs : [];
+      // A response without a results.jobs list is a failed page, never the
+      // board's end: the walker throws it on page 1 and keeps a partial after.
+      const results = json?.results;
+      const jobs = Array.isArray(results?.jobs) ? results.jobs : null;
+      if (!jobs) return { rows: null, items: [], next: null };
       if (typeof results.count === 'number') total = results.count;
 
       const items = [];
       let reachedOld = false;
       for (const j of jobs) {
-        const url = j.url || '';
+        const url = (j && typeof j === 'object' && j.url) || '';
         if (!url) continue;
         // Jobs are newest-first; a dated posting older than the cutoff (and
         // everything after it) is stale. Keep undated jobs (missing = pass).
@@ -321,9 +323,9 @@ export default {
         items.push(row);
       }
       return {
-        items,
         // Progress counts every row the API returned, kept or dropped.
-        ids: jobs.map(listingKey),
+        rows: jobs,
+        items,
         // A short page is the last one, whatever the count says.
         next: jobs.length < HITS_PER_PAGE ? null : page + 1,
         total,
@@ -333,7 +335,9 @@ export default {
       };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (row) => row._key, onError: 'partial' });
+    // `getro_max_pages`, this provider's older spelling of `max_pages`, stays an
+    // explicit sample the walker reports (entry-limit), never a silent cap.
+    const walk = await paginate(ctx, aliasLimits(entry, { pages: entry.getro_max_pages }), { start: 0, fetchPage, idOf: (row) => row._key, rowId: (/** @type {any} */ j) => j?.id, delayMs: INTER_PAGE_DELAY_MS });
     if (walk.error) {
       const err = /** @type {any} */ (walk.error);
       // err.attempts is the real request count: a non-retryable error ends the

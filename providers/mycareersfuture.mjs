@@ -183,14 +183,16 @@ export default {
           redirect: 'error',
           timeoutMs: 12_000,
         });
-        const results = Array.isArray(json && json.results) ? json.results : [];
+        // No results array is a changed envelope: a failed page, never an empty search.
+        const results = Array.isArray(json && json.results) ? json.results : null;
+        if (!results) return { rows: null, items: [] };
         const items = results.map(normalizeJob).filter(Boolean);
-        // Progress counts every record returned, kept or not.
-        const ids = results.map((r, i) => String(r?.metadata?.jobPostId ?? `${keyword}:${page}:${i}`));
-        return { items, ids, next: results.length < size ? null : page + 1 }; // short page → done
+        return { rows: results, items, next: results.length < size ? null : page + 1 }; // short page → done
       },
       idOf: (job) => job.id,
-      onError: probing ? 'throw' : 'partial',
+      // Progress counts every record returned, kept or not; one with a blank
+      // or missing jobPostId is keyed by its row fingerprint.
+      rowId: (/** @type {any} */ r) => r?.metadata?.jobPostId,
     });
 
     const byId = new Map();

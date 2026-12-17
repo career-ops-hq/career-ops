@@ -40,8 +40,7 @@
 // vetoes "Sales &amp; Marketing Lead". Shared decoder, same as softgarden and
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
-import { sleep } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const PAGE_SIZE = 100; // verified: the endpoint happily serves 100+/page
 const PAGE_DELAY_MS = 150; // polite pacing between page requests
@@ -109,20 +108,20 @@ export function parseBeesiteDate(raw) {
 /**
  * Map one search response to raw {id, title, url, location, postedAt} records.
  * @param {any} json
- * `rawCount` is the number of items the source returned, before rows are rejected;
- * `rawIds` is an id for each of them (kept or not), for the walk's progress rule.
- * @returns {{total: number|null, rawCount: number, rawIds: string[], rows: Array<{id:string,title:string,url:string,location:string,postedAt?:number}>}}
+ * `raw` is every item the source returned, before rows are rejected (null when
+ * the response has no SearchResultItems list: a failed page, not an empty one);
+ * `rawCount` is its length.
+ * @returns {{total: number|null, rawCount: number, raw: unknown[] | null, rows: Array<{id:string,title:string,url:string,location:string,postedAt?:number}>}}
  */
 export function parseSearchResult(json) {
   const sr = json?.SearchResult;
   const total = typeof sr?.SearchResultCountAll === 'number' ? sr.SearchResultCountAll : null;
-  const items = Array.isArray(sr?.SearchResultItems) ? sr.SearchResultItems : [];
+  const raw = Array.isArray(sr?.SearchResultItems) ? sr.SearchResultItems : null;
   const rows = [];
-  const rawIds = [];
-  for (const [n, item] of items.entries()) {
+  for (const item of raw ?? []) {
     const d = item?.MatchedObjectDescriptor;
-    const id = item?.MatchedObjectId != null ? String(item.MatchedObjectId) : String(d?.PositionID || '');
-    rawIds.push(id || `#${n}:${JSON.stringify(item)?.slice(0, 200)}`);
+    // Only a string or number is an id; a malformed one drops the row, never throws.
+    const id = rawItemId(item) ?? '';
     if (!d) continue;
     const title = decodeEntities(String(d.PositionTitle || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     const rawUrl = String(d.PositionURI || '').trim();
@@ -150,8 +149,11 @@ export function parseSearchResult(json) {
       postedAt: parseBeesiteDate(d.PublicationStartDate),
     });
   }
-  return { total, rows, rawIds, rawCount: items.length };
+  return { total, rows, raw, rawCount: raw?.length ?? 0 };
 }
+
+/** An item's source id (MatchedObjectId, else its PositionID), or null. @param {any} item */
+const rawItemId = (item) => scalarId(item?.MatchedObjectId) ?? scalarId(item?.MatchedObjectDescriptor?.PositionID);
 
 /** @type {Provider} */
 export default {
@@ -168,21 +170,22 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`beesite: cannot resolve search host for ${entry?.name || 'beesite'}`);
 
-    // Any page failure throws, as before: a beesite board is one search, with
-    // no partial board kept.
+    // A first-page failure throws; a later one keeps what was read, reported
+    // partial (providers/_paginate.mjs).
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (row) => row.id,
-      fetchPage: async (firstItem, index) => {
-        if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+      rowId: rawItemId,
+      delayMs: PAGE_DELAY_MS,
+      fetchPage: async (firstItem) => {
         const json = await ctx.fetchJson(buildSearchUrl(cfg, firstItem), {
           redirect: 'error',
           headers: { accept: 'application/json' },
         });
-        const { total, rows, rawIds, rawCount } = parseSearchResult(json);
+        const { total, rows, raw, rawCount } = parseSearchResult(json);
         return {
+          rows: raw,
           items: rows,
-          ids: rawIds,
           next: rawCount < PAGE_SIZE ? null : firstItem + rawCount,
           ...(total !== null ? { total } : {}),
         };

@@ -55,7 +55,8 @@
 // that centralizing it would buy nothing.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const ORIGIN = 'https://remotli.ch';
 const API_PATH = '/api/v1/jobs';
@@ -272,16 +273,23 @@ export default {
     // later failure keeps what was collected and is reported as a partial read
     // ('fetch-error'), never returned as the whole board. A health probe
     // (verify-portals, ctx.maxPages) reads its pages only.
+    /** A row's source identity: the posting id, else its slug. @param {any} row */
+    const sourceKey = (row) => scalarId(row?.jobs?.id) ?? scalarId(row?.jobs?.slug);
     const walk = await paginate(ctx, entry, {
       start: 1,
-      idOf: (job) => job.url,
-      onError: 'partial',
+      // Output dedup by the source posting, not the application URL: two
+      // postings that share an employer URL stay two postings (the scanner
+      // filters titles before its own URL dedup).
+      idOf: (kept) => kept.key ?? kept.job.url,
+      // Progress on every row the source returned, kept or not; a row with no
+      // id or slug is keyed by a fingerprint of the whole row.
+      rowId: sourceKey,
       fetchPage: async (page) => {
         const url = `${ORIGIN}${API_PATH}?page=${page}&limit=${PAGE_SIZE}&${ALL_WORK_MODES}`;
         assertRemotliUrl(url);
         // redirect:'error' prevents SSRF via server-side redirects; combined with
         // assertRemotliUrl this pins every hop to remotli.ch.
-        const data = await ctx.fetchJson(url, { redirect: 'error' });
+        const data = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
         if (!data || typeof data !== 'object' || !Array.isArray(/** @type {any} */ (data).jobs)) {
           throw new Error(
             `remotli: unexpected API response — expected { jobs: [...] }, got ${data === null ? 'null' : typeof data}`,
@@ -290,26 +298,20 @@ export default {
         /** @type {any[]} */
         const rows = /** @type {any} */ (data).jobs;
         const items = [];
-        // Every row the source returned, kept or not (closed/draft rows are
-        // dropped), so a page of dropped rows still counts as progress.
-        const ids = [];
-        for (const [n, row] of rows.entries()) {
-          const raw = row?.jobs;
-          const key = raw?.id ?? raw?.slug;
-          ids.push(key !== undefined && key !== null && key !== '' ? `id:${key}` : `#${n}:${JSON.stringify(row)?.slice(0, 200)}`);
+        for (const row of rows) {
           const job = normalizeRemotliJob(row, entry?.name);
-          if (job) items.push(job);
+          if (job) items.push({ key: sourceKey(row), job });
         }
         const total = Number(/** @type {any} */ (data).pagination?.total);
         return {
           items,
-          ids,
+          rows,
           // A short page means the board ended.
           next: rows.length < PAGE_SIZE ? null : page + 1,
           ...(Number.isInteger(total) && total >= 0 ? { total } : {}),
         };
       },
     });
-    return reportWalks(walk.items, 'remotli', entry?.name, [walk.truncated]);
+    return reportWalks(walk.items.map((k) => k.job), 'remotli', entry?.name, [walk.truncated]);
   },
 };

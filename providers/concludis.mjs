@@ -26,7 +26,7 @@
 // A page without the `cJobboard` script marker throws; a marked page with no postings
 // is an empty board; postings that cannot be parsed throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -67,7 +67,7 @@ function resolveBoard(entry) {
  * @param {string} html
  * @param {string} host
  * @param {string} company
- * @returns {{ jobs: import('./_types.js').Job[], rows: number, pages: number }}
+ * @returns {{ jobs: import('./_types.js').Job[], rows: number, links: string[], pages: number }}
  */
 export function parseListPage(html, host, company) {
   const source = String(html ?? '');
@@ -94,7 +94,7 @@ export function parseListPage(html, host, company) {
   // Loop, not Math.max(...nums): a large pager must not exceed the argument limit.
   let pages = 1;
   for (const m of select.matchAll(/<option\b[^>]*\bvalue="(\d+)"/gi)) pages = Math.max(pages, Number(m[1]));
-  return { jobs, rows: parts.length, pages };
+  return { jobs, rows: parts.length, links: parts.map((part) => part.split("'", 1)[0]), pages };
 }
 
 /** @type {Provider} */
@@ -110,16 +110,21 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      fetchPage: async (page, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // The pager is this source's proof of progress: each advertised page is a
+      // page of its own even when it re-lists a posting an earlier page showed
+      // (concludis pages overlap), and a ?page= the server ignored still ends on
+      // the pager's last option. So a raw row is keyed by its page and link.
+      rowId: (row) => row.key,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
         const url = `https://${host}${path}${page > 1 ? `?page=${page}` : ''}`;
         const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-        const { jobs: parsed, rows, pages } = parseListPage(html, host, company);
+        const { jobs: parsed, rows, links, pages } = parseListPage(html, host, company);
         if (rows > 0 && parsed.length === 0) {
           throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);
         }
         // The pager is the source's own end: no page after its last option.
-        return { items: parsed, next: page < pages ? page + 1 : null };
+        return { rows: links.map((link) => ({ key: `${page}#${link}` })), items: parsed, next: page < pages ? page + 1 : null };
       },
     });
     return reportWalks(walk.items, 'concludis', entry?.name || host, [walk.truncated]);

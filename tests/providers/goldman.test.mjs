@@ -222,7 +222,7 @@ try {
   if (stop instanceof ProbeStop) pass('goldman.fetch() propagates a ctx.fetchJson rejection unwrapped during a probe');
   else fail(`probe rejection = ${stop}`);
 
-  // ── transient failure mid-walk: retried, then loud ──
+  // ── transient failure mid-walk: retried, then kept partial ──
   let attempts = 0;
   const flaky = boardCtx(936, []);
   const okFetch = flaky.fetchJson;
@@ -235,8 +235,8 @@ try {
   const flakyRun = await quiet(async () => {
     try { return await provider.fetch({ name: 'Acme', careers_url: SITE }, flaky); } catch (e) { flakyErr = e; return null; }
   });
-  if (flakyErr && attempts > 1 && !flakyRun.lines.some((l) => l.includes('max_pages'))) {
-    pass('goldman.fetch() retries a 503 mid-walk, then fails loud without the "raise max_pages" warning');
+  if (!flakyErr && attempts > 1 && flakyRun.result?.length > 0 && flakyRun.result?.truncated?.reason === 'fetch-error' && !flakyRun.lines.some((l) => l.includes('max_pages'))) {
+    pass('goldman.fetch() retries a 503 mid-walk, then keeps the pages read, reported partial (fetch-error), without the "raise max_pages" warning');
   } else {
     fail(`mid-walk 503: err=${flakyErr}, attempts=${attempts}, lines=${JSON.stringify(flakyRun.lines)}`);
   }

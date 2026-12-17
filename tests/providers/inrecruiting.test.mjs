@@ -321,7 +321,8 @@ else fail(`provider id: ${provider.id}`);
   else fail(`probe on restyled page 2: ${err ? err.message : 'no throw'}`);
 }
 
-// ── a page holding only already-seen postings ends the walk (no-new-ids) ──
+// ── a page holding only already-seen postings, with a pager that advances, is not the end ──
+// The site overlaps pages; the strictly-forward pager is the proof of progress.
 {
   const page1 = careerPage(card('data-analyst-601', 'Data Analyst', 'Bologna Italia'), 2);
   const { ctx, calls } = mockCtx(page1, (page) => {
@@ -330,8 +331,8 @@ else fail(`provider id: ${provider.id}`);
     throw new Error(`unexpected page ${page}`);
   });
   const jobs = await provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, ctx);
-  if (calls.length === 2 && jobs.length === 1 && !boardTruncation(jobs)) {
-    pass('a duplicate-only page 2 is the board\'s proof of its end (providers/_paginate.mjs no-new-ids)');
+  if (calls.length === 3 && jobs.map((j) => j.title).join() === 'Data Analyst,Stage BI' && !boardTruncation(jobs)) {
+    pass('a duplicate-only page 2 whose pager advances is followed to page 3, output deduplicated');
   } else {
     fail(`duplicate-only page: calls=${calls.length} titles=${JSON.stringify(jobs.map((j) => j.title))}`);
   }

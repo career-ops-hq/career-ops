@@ -124,25 +124,26 @@ export default {
           u2.searchParams.set('page', String(page));
           pageUrl = u2.toString();
         }
+        // The walk retries a transient failure of this request (_paginate.mjs).
         const json = await ctx.fetchJson(pageUrl, { redirect: 'error' });
-        const raw = Array.isArray(json?.jobs) ? json.jobs : [];
-        if (page === 1) pageSize = raw.length;
-        // Progress follows every row the API returned, not only the ones the
-        // parser keeps, so a page of title-less rows is not read as the end.
-        const ids = raw.map((item, i) => {
-          const d = item?.data && typeof item.data === 'object' ? item.data : item;
-          return slugVal(d?.slug) || slugVal(d?.req_id) || `#${page}:${i}`;
-        });
+        // A body without a `jobs` array is a page that could not be read, not
+        // the end of the board: rows stays non-array and the walk reports it.
+        const raw = Array.isArray(json?.jobs) ? json.jobs : null;
+        if (page === 1 && raw) pageSize = raw.length;
         return {
-          items: parseJibeapplyResponse({ jobs: raw }, entry),
-          ids,
+          // Progress follows every row the API returned, not only the ones the
+          // parser keeps, so a page of title-less rows is not read as the end.
+          rows: raw,
+          items: raw ? parseJibeapplyResponse({ jobs: raw }, entry) : [],
           total: Number.isFinite(json?.totalCount) ? json.totalCount : null,
-          next: page > 1 && raw.length < pageSize ? null : page + 1,
+          next: page > 1 && raw && raw.length < pageSize ? null : page + 1,
         };
       },
       idOf: (job) => job.url,
-      // A health probe (ctx.maxPages set) must see a page failure, not first-page jobs as success.
-      onError: ctx.maxPages != null ? 'throw' : 'partial',
+      rowId: (item) => {
+        const d = item?.data && typeof item.data === 'object' ? item.data : item;
+        return slugVal(d?.slug) || slugVal(d?.req_id) || null;
+      },
     });
     if (walk.error) {
       console.error(`⚠️  jibeapply: ${entry.name} page ${walk.pages + 1} fetch failed — ${/** @type {any} */ (walk.error)?.message} (returning ${walk.items.length} jobs fetched so far)`);

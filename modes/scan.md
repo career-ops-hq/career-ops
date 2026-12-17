@@ -402,8 +402,11 @@ It **filters**, exactly like `--posted-after` does — same semantics as
 The bound is also passed to providers as an **early-stop hint** — whichever
 lower bound ends up in effect, so `--posted-after` unlocks this too. Providers
 that return postings newest-first (currently `providers/workday.mjs`) can stop paginating
-once a page's oldest dated posting is past that bound instead of walking on to
-the board's own end.
+once a page's oldest dated posting is more than **two days** older than that
+bound, instead of walking on to the board's own end. The two-day margin covers
+the day-to-day jitter in Workday's newest-first order, so a page whose oldest
+posting is only one day past the bound still leads to the next page. The date
+filter itself is exact; only the paging stop has the margin.
 
 How much that saves depends on how far the board runs past the window. One
 measured run against an ~18,000-posting Workday tenant, then read to a 300-page

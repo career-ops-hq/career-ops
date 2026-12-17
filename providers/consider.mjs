@@ -366,7 +366,6 @@ export default {
     if (cookie) csrfHeaders.cookie = cookie;
     if (csrfToken) csrfHeaders['x-csrf-token'] = csrfToken;
 
-    const probing = isProbe(ctx);
 
     // One walk to the board's proven end. A health probe (ctx.maxPages) is a
     // silent bound the helper applies; an entry max_pages/max_jobs is a reported
@@ -375,9 +374,11 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: /** @type {string | null} */ (null),
       idOf: (row) => row.url,
-      onError: probing ? 'throw' : 'partial',
-      fetchPage: async (sequence, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      // Progress is judged on every raw job, so a job toRow() drops (no title,
+      // a bad url) neither ends the walk nor reads as an empty page.
+      rowId: (job) => (typeof job?.url === 'string' && job.url ? `url:${job.url}` : typeof job?.applyUrl === 'string' && job.applyUrl ? `apply:${job.applyUrl}` : null),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (sequence) => {
         const json = await fetchJsonWithRetry(ctx, origin + ENDPOINT_PATH, {
           method: 'POST',
           // redirect:'error' so a 3xx from the (config-driven) board host can't be
@@ -396,19 +397,19 @@ export default {
           }),
         }, retryPolicy(ctx));
 
-        const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
+        // A missing or wrong-shaped `jobs` envelope is a failed page, never the
+        // board's end; `jobs: []` is a real empty page.
+        const jobs = Array.isArray(json?.jobs) ? json.jobs : null;
+        if (!jobs) return { rows: null, items: [], next: null };
         const items = [];
         for (const job of jobs) {
           const row = toRow(job, origin, entry);
           if (row) items.push(row);
         }
-        // Progress is judged on every raw job, so a job toRow() drops (no title,
-        // a bad url) neither ends the walk nor reads as an empty page.
-        const ids = jobs.map((job, i) => (typeof job?.url === 'string' && job.url ? `url:${job.url}` : typeof job?.applyUrl === 'string' && job.applyUrl ? `apply:${job.applyUrl}` : `row:${index}:${i}`));
         // The board ended: a short page, no cursor, or a cursor that does not move.
         const nextSeq = json?.meta?.sequence;
         const last = jobs.length < size || !nextSeq || nextSeq === sequence;
-        return { items, ids, total: Number.isInteger(json?.total) ? json.total : null, next: last ? null : nextSeq };
+        return { rows: jobs, items, total: Number.isInteger(json?.total) ? json.total : null, next: last ? null : nextSeq };
       },
     });
     if (walk.error) {

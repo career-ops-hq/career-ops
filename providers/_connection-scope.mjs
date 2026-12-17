@@ -71,17 +71,17 @@ export function currentConnectionScope() {
  * @param {{ agentOptions?: object }} [options]
  * @returns {Promise<T>}
  */
-export async function withConnectionScope(fn, { agentOptions, signal } = {}) {
+export async function withConnectionScope(fn, { agentOptions, signal, deadlineAt } = {}) {
   // The board-level abort signal (a sweep's per-company watchdog) rides in the
   // same store, so every scoped request can fold it into its own timeout and a
   // timed-out board stops issuing work instead of running on in the background
   // (#5570). It is carried even when the pool itself is skipped, so cancellation
   // never depends on undici being present.
   if (process.env.CAREER_OPS_CONNECTION_SCOPE === '0') {
-    return signal ? storage.run({ signal }, fn) : fn();
+    return signal ? storage.run({ signal, deadlineAt }, fn) : fn();
   }
   const undici = await loadUndici();
-  if (!undici) return signal ? storage.run({ signal }, fn) : fn();
+  if (!undici) return signal ? storage.run({ signal, deadlineAt }, fn) : fn();
   const resolvedAgentOptions = typeof agentOptions?.connect === 'function'
     ? agentOptions
     : (() => {
@@ -110,7 +110,7 @@ export async function withConnectionScope(fn, { agentOptions, signal } = {}) {
     })();
   const agent = new undici.Agent(resolvedAgentOptions);
   try {
-    return await storage.run({ agent, fetch: undici.fetch, signal }, fn);
+    return await storage.run({ agent, fetch: undici.fetch, signal, deadlineAt }, fn);
   } finally {
     await agent.destroy().catch(() => {});
   }
@@ -126,8 +126,8 @@ export async function withConnectionScope(fn, { agentOptions, signal } = {}) {
  * @param {() => T} fn
  * @returns {T}
  */
-export function withAbortScope(signal, fn) {
-  return storage.run({ signal }, fn);
+export function withAbortScope(signal, fn, deadlineAt) {
+  return storage.run({ signal, deadlineAt }, fn);
 }
 
 /**
@@ -136,6 +136,17 @@ export function withAbortScope(signal, fn) {
  */
 export function currentAbortSignal() {
   return storage.getStore()?.signal ?? null;
+}
+
+/**
+ * When the watchdog of the unit of work currently running will give up on it
+ * (epoch ms), if it set one. A paginated walk reads it to stop and return
+ * what it has read, marked partial, before the watchdog discards it all.
+ * @returns {number | null}
+ */
+export function currentDeadline() {
+  const at = storage.getStore()?.deadlineAt;
+  return Number.isFinite(at) ? at : null;
 }
 
 /** Test hook: forget the cached import result. */

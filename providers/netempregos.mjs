@@ -53,7 +53,7 @@
 // Those name no employer (Source Indexing Policy rule 1), so they are counted
 // in `providerStats` under `no_employer` and not returned.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 import { siteCookieFor } from '../lib/site-cookies.mjs';
@@ -165,15 +165,15 @@ function toEpochMs(value) {
  * Parse one Net-Empregos listing page. Exported for unit tests.
  * Returns the postings of the results, `rawCount` (cards in the results,
  * before any is dropped), `noEmployer` (cards naming no employer),
- * `unrecognised` (cards without a posting link or a title), `ids` (the posting
- * url of every card with a posting link, dropped employers included: the
- * walk's progress) and `total` (the count the page states, or undefined on a
+ * `unrecognised` (cards without a posting link or a title), `cards` (every
+ * card as the source sent it, titleless and dropped-employer cards included:
+ * the walk's progress rows, keyed by netEmpregosCardId) and `total` (the count the page states, or undefined on a
  * page with no results).
  * Throws when the page is the site's login page, when it is not a listing
  * page, or when its results hold cards or posting links and no card could be
  * read (the markup changed).
  * @param {string} html
- * @returns {{ jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], rawCount: number, noEmployer: number, unrecognised: number, ids: string[], total?: number }}
+ * @returns {{ jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], rawCount: number, noEmployer: number, unrecognised: number, cards: string[], total?: number }}
  */
 export function parseNetEmpregosPage(html) {
   const body = String(html ?? '');
@@ -184,7 +184,7 @@ export function parseNetEmpregosPage(html) {
     throw new Error('netempregos: the site answered with its login page instead of the listing (it does this after many requests in a short time); try again later');
   }
   if (/N[ãa]o encontr[áa]mos nenhuma oferta/i.test(body)) {
-    return { jobs: [], rawCount: 0, noEmployer: 0, unrecognised: 0, ids: [] };
+    return { jobs: [], rawCount: 0, noEmployer: 0, unrecognised: 0, cards: [] };
   }
   const header = body.match(/(\d[\d.]*)\s+ofertas?\s+encontradas?/i);
   if (!header || header.index === undefined) {
@@ -204,11 +204,12 @@ export function parseNetEmpregosPage(html) {
   }
   const jobs = [];
   /** @type {string[]} */
-  const ids = [];
+  const cards = [];
   let noEmployer = 0;
   let unrecognised = 0;
   for (let i = 0; i < starts.length; i++) {
     const card = results.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : results.length);
+    cards.push(card);
     const link = card.match(/<h2\b[^>]*>\s*<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/i);
     const href = link ? decodeEntities(link[1] ?? link[2] ?? link[3] ?? '') : '';
     const title = link ? clean(link[4]) : '';
@@ -216,7 +217,6 @@ export function parseNetEmpregosPage(html) {
       unrecognised++;
       continue;
     }
-    ids.push(`${ORIGIN}${href}`);
     const company = itemText(card, 'flaticon-work');
     if (!company || NO_EMPLOYER.has(foldName(company))) {
       noEmployer++;
@@ -234,7 +234,19 @@ export function parseNetEmpregosPage(html) {
   if (starts.length && !jobs.length && !noEmployer) {
     throw new Error(`netempregos: ${starts.length} card(s) but none recognised — the page markup may have changed`);
   }
-  return { jobs, rawCount: starts.length, noEmployer, unrecognised, ids, total };
+  return { jobs, rawCount: starts.length, noEmployer, unrecognised, cards, total };
+}
+
+/**
+ * A raw card's posting url, whether or not the card has a title: the walk's
+ * progress key (a card without a posting link falls back to its fingerprint).
+ * @param {string} card
+ * @returns {string | undefined}
+ */
+export function netEmpregosCardId(card) {
+  const link = String(card).match(/<h2\b[^>]*>\s*<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const href = link ? decodeEntities(link[1] ?? link[2] ?? link[3] ?? '') : '';
+  return POSTING_HREF_RE.test(href) ? `${ORIGIN}${href}` : undefined;
 }
 
 /** @type {Provider} */
@@ -251,28 +263,27 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     buildPageUrl(entry?.careers_url, 1); // config errors throw before any request
 
     const stats = { dropped: {} };
     /** @param {number} page @param {number} index */
     const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const pageUrl = buildPageUrl(entry?.careers_url, page);
       // Without the cookie the site's script sets, every page redirects to a
       // cookie-setting page (lib/site-cookies.mjs), which redirect: 'error' refuses.
       const html = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error', charset: CHARSET, headers: { cookie: siteCookieFor(pageUrl) } });
-      const { jobs, rawCount, noEmployer, unrecognised, ids, total } = parseNetEmpregosPage(html);
+      const { jobs, rawCount, noEmployer, unrecognised, cards, total } = parseNetEmpregosPage(html);
       if (noEmployer) stats.dropped.no_employer = (stats.dropped.no_employer || 0) + noEmployer;
       if (unrecognised) stats.dropped.unrecognised = (stats.dropped.unrecognised || 0) + unrecognised;
       // A short page is the last one; a page past the end has no cards.
-      return { items: jobs, ids, total, next: rawCount < PAGE_SIZE ? null : page + 1 };
+      // Progress is every card the source sent, titleless ones included.
+      return { rows: cards, items: jobs, total, next: rawCount < PAGE_SIZE ? null : page + 1 };
     };
     // A failed or broken later page (including the login page the site serves
     // when it limits requests) keeps the pages already read, reported partial.
     // The first page, and any page under a probe, throws unwrapped.
     const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial',
+      start: 1, fetchPage, idOf: (job) => job.url, rowId: netEmpregosCardId, delayMs: INTER_PAGE_DELAY_MS,
     });
     const jobs = walk.items;
     // Read by scan.mjs for the per-source summary; not part of the job list.

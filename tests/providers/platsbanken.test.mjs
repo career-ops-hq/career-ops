@@ -443,6 +443,24 @@ try {
     else fail(`platsbanken.fetch() window message: ${JSON.stringify(text)}`);
   }
 
+  // ── fetch(): an empty page below the measured window is the keyword's end,
+  // even when a stale total says one more hit remains (PRRT_kwDOR50T8s7FbWI6). ──
+  {
+    let requests = 0;
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    let jobs;
+    try {
+      jobs = await platsbanken.fetch(
+        { provider: 'platsbanken', name: 'Stale', platsbanken: { keywords: ['x'] } },
+        { sleep: async () => {}, fetchJson: async (url) => { requests += 1; const off = Number(new URL(url).searchParams.get('offset')); return { total: { value: 101 }, hits: off >= 100 ? [] : Array.from({ length: 100 }, (_, i) => ad({ id: String(30_000_000 + i) })) }; } },
+      );
+    } finally { console.error = origErr; }
+    if (jobs.length === 100 && requests === 2 && !jobs.truncated && errs.length === 0) pass('platsbanken.fetch() reads an empty page below the window as the end, despite a stale total');
+    else fail(`platsbanken.fetch() stale total: ${jobs.length} rows, ${requests} requests, ${JSON.stringify(jobs.truncated)}`);
+  }
+
   // ── fetch(): ctx.maxPages caps entry.max_pages, not the other way around,
   // and a probe is exactly one list request. ──
   {
@@ -539,17 +557,20 @@ try {
   {
     const origErr = console.error;
     console.error = () => {};
-    const fetched = await platsbanken.fetch(
-      { provider: 'platsbanken', name: 'Cap then failure', platsbanken: { keywords: ['capped', 'bad'] }, max_pages: 1 },
-      {
-        sleep: async () => {},
-        fetchJson: async (url) => {
-          if (new URL(url).searchParams.get('q') === 'bad') throw new Error('network error');
-          return response(Array.from({ length: 100 }, (_, i) => ad({ id: `6${i}` })));
+    let fetched;
+    // Restored even if fetch() rejects, so later suites keep stderr (PRRT_kwDOR50T8s7FbWLB).
+    try {
+      fetched = await platsbanken.fetch(
+        { provider: 'platsbanken', name: 'Cap then failure', platsbanken: { keywords: ['capped', 'bad'] }, max_pages: 1 },
+        {
+          sleep: async () => {},
+          fetchJson: async (url) => {
+            if (new URL(url).searchParams.get('q') === 'bad') throw new Error('network error');
+            return response(Array.from({ length: 100 }, (_, i) => ad({ id: `6${i}` })));
+          },
         },
-      },
-    );
-    console.error = origErr;
+      );
+    } finally { console.error = origErr; }
     if (fetched.truncated?.reason === 'fetch-error') pass('platsbanken.fetch(): a later keyword failure is reported over an earlier entry-limit sample');
     else fail(`a failure should outrank a sample: got ${JSON.stringify(fetched.truncated)}`);
   }

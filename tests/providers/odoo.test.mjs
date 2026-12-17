@@ -136,7 +136,9 @@ const makeCtx = (pages, log = []) => ({
   log.length = 0;
   const skip = new Map([[U, page([card('/jobs/a-1', 'A')], 2)], [`${U}/page/2`, page([card('/jobs/a-1', 'A')], 3)], [`${U}/page/3`, page([card('/jobs/c-3', 'C')])]]);
   const three = await odoo.fetch(entry, makeCtx(skip, log));
-  check(three.length === 1 && log.length === 2 && !three.truncated, 'a duplicate-only page ends the walk even if it links onward (the server ignored the page path, or loops)');
+  // Odoo's pager is the proof of progress: a page repeating earlier postings
+  // that still links onward is followed (PRRT_kwDOR50T8s7FbTDo).
+  check(three.length === 2 && log.length === 3 && !three.truncated, 'a duplicate-only page that links onward is followed to the next page (the pager is the proof)');
 }
 {
   const log = [];
@@ -170,13 +172,13 @@ const makeCtx = (pages, log = []) => ({
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let err;
+  const errLog = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let jobs;
   try {
-    await odoo.fetch(entry, { fetchText: async (url) => { if (url.includes('/page/2')) throw boom; return page([card('/jobs/a-1', 'A')], 2); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
-  err = undefined;
+    jobs = await odoo.fetch(entry, { fetchText: async (url) => { if (url.includes('/page/2')) throw boom; return page([card('/jobs/a-1', 'A')], 2); }, sleep: async () => {} });
+  } finally { console.error = errLog; }
+  check(jobs.length === 1 && boardTruncation(jobs)?.reason === 'fetch-error' && warned.some((m) => /partly read \(fetch-error/.test(m)), 'a failing later page keeps page 1, reported partly read (fetch-error)');
+  let err;
   try { await odoo.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');
 }

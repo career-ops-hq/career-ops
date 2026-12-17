@@ -1805,7 +1805,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         // quarantining prevents queued work from replacing it.
         operationPromise.catch(() => {});
       }
-      }, { signal: controller.signal });
+      }, { signal: controller.signal, deadlineAt: Date.now() + timeoutMs });
     });
   }, () => { if (progress) progress.companiesScanned++; });
 
@@ -1845,9 +1845,12 @@ export function boardScope(source, label, timeoutMs, fn) {
   // fallback work (e.g. processing a deferred board's partial page outside the
   // scope, where it would run uncancelled, #5570).
   const run = () => withTimeout(fn(controller.signal), timeoutMs, label, () => controller.abort());
+  // The deadline rides in the scope with the signal, so a paginated walk can
+  // stop and hand back what it has read before the watchdog discards it.
+  const deadlineAt = Date.now() + timeoutMs;
   return source.singleHost
-    ? withAbortScope(controller.signal, run)
-    : withConnectionScope(run, { signal: controller.signal });
+    ? withAbortScope(controller.signal, run, deadlineAt)
+    : withConnectionScope(run, { signal: controller.signal, deadlineAt });
 }
 
 export function createKeyedLimiter(limit) {

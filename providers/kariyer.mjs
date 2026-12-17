@@ -6,7 +6,7 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, rowFingerprint } from './_paginate.mjs';
 
 // kariyer.net — Turkey's largest job board (operator: Kariyer.net Elektronik
 // Yayıncılık ve İletişim Hizmetleri A.Ş., named in the site's own footer).
@@ -390,16 +390,20 @@ export default {
     // Raw row ids already read, for telling the gateway's page clamp from the board's end.
     const rawSeen = new Set();
 
+    /** A raw row's source id, else null (the walk then fingerprints it). @param {any} item */
+    const rawId = (item) => (item && typeof item === 'object' ? coerceId(item.id) : null);
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
+      // Every raw row counts as progress, kept or not (the 3 promoted pins
+      // repeat on every page and dedupe by URL).
+      rowId: rawId,
       // While probing, a ctx.fetch* rejection (e.g. ProbePageBudgetReached)
-      // must propagate unwrapped so verify-portals reads it as "live, count
-      // unknown" rather than a broken board. A first page that cannot be
-      // fetched always throws: returning [] would read as a live but empty board.
-      onError: probing ? 'throw' : 'partial',
+      // propagates unwrapped (_paginate.mjs), so verify-portals reads it as
+      // "live, count unknown". A first page that cannot be fetched always
+      // throws: returning [] would read as a live but empty board.
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const json = await fetchJsonWithRetry(ctx, SEARCH_URL, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -421,12 +425,8 @@ export default {
         const pageTotal = json?.data?.totalJobCount;
         const total = Number.isFinite(pageTotal) ? pageTotal : null;
 
-        // Every raw row counts as progress, kept or not (the 3 promoted pins
-        // repeat on every page and dedupe by URL).
-        const ids = items.map((item) => {
-          const id = item && typeof item === 'object' ? coerceId(item.id) : null;
-          return id ? `id:${id}` : `#${JSON.stringify(item)}`;
-        });
+        // The same keys the walk reads progress by.
+        const ids = items.map((item) => rawId(item) ?? rowFingerprint(item));
         const fresh = ids.filter((id) => !rawSeen.has(id)).length;
         for (const id of ids) rawSeen.add(id);
         if (page > 1 && items.length > 0 && fresh === 0 && total !== null && total > rawSeen.size) {
@@ -444,7 +444,7 @@ export default {
         }
         // The stop condition reads the row count the SOURCE returned for this
         // page, before de-duplication and before malformed rows are dropped.
-        return { items: jobsOnPage, ids, total, next: items.length < PAGE_SIZE ? null : page + 1 };
+        return { rows: items, items: jobsOnPage, total, next: items.length < PAGE_SIZE ? null : page + 1 };
       },
     });
     if (walk.error && !(/** @type {any} */ (walk.error)?.walkReason)) {

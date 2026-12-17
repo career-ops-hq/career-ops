@@ -3,6 +3,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { isClassicCareerUrl } from './successfactors-classic.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
+import { boardTruncation } from '../lib/board-truncation.mjs';
 
 // SAP SuccessFactors provider — Recruiting Marketing (RMK, ex-jobs2web) career
 // sites (Career Site Builder's branded job boards). These are the portals big
@@ -373,6 +374,7 @@ export function parseCsbJobs(json, cfg, locale) {
 // NOT read as a dead board — return [] instead of throwing.
 /** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx @param {{probe?: boolean}} [opts] */
 async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
+  const healthProbe = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
   let locales = CSB_DEFAULT_LOCALES;
   try {
     const html = await ctx.fetchText(cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } });
@@ -404,24 +406,31 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
         body: JSON.stringify({ keywords: '', locale, location: '', pageNumber, sortBy: CSB_SORT }),
       });
       succeededOnce = true;
-      const raw = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult : [];
       // Progress is judged on the records the API returned, not the rows
       // parseCsbJobs kept: a dropped id/title-less record must not read as
-      // "no new ids" or a short page.
-      const ids = raw.map((r, i) => String(r?.response?.id ?? `#${pageNumber}:${i}`));
+      // "no new ids" or a short page. A reply without the record list is a
+      // failed page (providers/_paginate.mjs), never an empty locale.
+      const raw = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult : null;
       return {
-        items: parseCsbJobs(json, cfg, locale),
-        ids,
+        items: raw ? parseCsbJobs(json, cfg, locale) : [],
+        rows: raw,
         total: Number.isFinite(json?.totalJobs) && json.totalJobs >= 0 ? json.totalJobs : null,
-        next: raw.length < CSB_PAGE_SIZE ? null : pageNumber + 1,
+        next: raw && raw.length < CSB_PAGE_SIZE ? null : pageNumber + 1,
       };
     };
     const localeIds = new Set();
     let walk = null;
     for (let sweep = 0; sweep < CSB_SWEEPS; sweep++) {
       try {
-        walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (row) => row.id, onError: 'partial', parallel: { width: CSB_PAGE_CONCURRENCY, step: (p) => p + 1 } });
+        walk = await paginate(ctx, entry, {
+          start: 0, fetchPage, idOf: (row) => row.id, rowId: (record) => record?.response?.id,
+          parallel: { width: CSB_PAGE_CONCURRENCY, step: (p) => p + 1 },
+        });
       } catch (err) {
+        // A health probe's answer (ProbePageBudgetReached, or any request
+        // error) is verify-portals' to read: it propagates unwrapped, also
+        // when CSB is reached through the RMK fallback.
+        if (healthProbe) throw err;
         firstErr ??= err;
         walk = null;
         break;
@@ -436,12 +445,16 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
         jobs.push(job);
       }
       // A second sweep only picks up ties the unstable sort moved across pages;
-      // it is pointless once the locale's reported total is covered.
-      if (walk.truncated || walk.total === null || localeIds.size >= walk.total) break;
+      // it is pointless once the locale's reported total is covered, after a
+      // partial read (a further sweep would stop the same way), and in a
+      // health probe (it only asks whether the board answers).
+      if (walk.end === 'probe' || walk.truncated || walk.total === null || localeIds.size >= walk.total) break;
     }
-    // A truncation seen in an early sweep no longer applies once a later sweep
-    // has read every posting the board reported.
-    if (walk?.truncated && !(walk.total !== null && localeIds.size >= walk.total)) walks.push(walk.truncated);
+    // One entry per locale walk run, null when read to its end. A truncation
+    // stands even when the reported total looks covered: a total is not proof
+    // of completion, and the sweep loop ends on the first truncated sweep, so
+    // no later sweep ever establishes coverage after it.
+    if (walk) walks.push(walk.truncated);
   }
   if (!probe && !succeededOnce && firstErr) throw firstErr;
   if (probe && jobs.length === 0) return jobs;
@@ -466,10 +479,10 @@ async function fetchRmk(entry, cfg, ctx) {
     // kept: a title-less tile must not end the walk or leave the next offset
     // overlapping. The fragment carries no total, so the walk ends on an empty
     // page or a page of ids already seen.
-    const ids = [...htmlText.matchAll(/<li class="job-tile job-id-(\d+)/g)].map((m) => m[1]);
-    return { items: parseTiles(htmlText, cfg.jobBase), ids, next: startrow + ids.length };
+    const tiles = [...htmlText.matchAll(/<li class="job-tile job-id-(\d+)/g)].map((m) => m[1]);
+    return { items: parseTiles(htmlText, cfg.jobBase), rows: tiles, next: startrow + tiles.length };
   };
-  const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (tile) => tile.id, onError: 'partial' });
+  const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (tile) => tile.id, rowId: (tileId) => tileId });
   const jobs = walk.items.map((tile) => ({ title: tile.title, url: tile.url, company: entry.name, location: tile.location }));
   return reportWalks(jobs, 'successfactors', entry.name, [walk.truncated]);
 }
@@ -509,7 +522,10 @@ export default {
       return fetchCsb(entry, cfg, ctx);
     }
     const rmkJobs = await fetchRmk(entry, cfg, ctx);
-    if (rmkJobs.length > 0) return rmkJobs;
+    // Only a COMPLETE empty RMK read is the CSB empty-shell signature: a
+    // partial RMK read (even one that kept zero postings) is returned as it
+    // is, with its partial mark, never replaced by an unmarked CSB answer.
+    if (rmkJobs.length > 0 || boardTruncation(rmkJobs)) return rmkJobs;
     // RMK answered (healthy, possibly legitimately empty) — the CSB call here
     // is only a probe for the empty-shell signature, so it must not turn a
     // failing/absent CSB endpoint into a dead-board throw.

@@ -38,21 +38,24 @@
 // is an explicit, reported sample, and a source that never ends hits the
 // helper's reported safety ceiling. Every page must look like a Bizneo career site
 // (`career-site` body class; a page past the end still carries it): one that
-// does not, such as an error or maintenance page answered with 200, throws
-// instead of ending the walk as if the board were complete. On every page,
-// cards of which none parse, or `/jobs/<slug>` links with no card at all, mean
-// the markup changed and this throws instead of reading as an empty board.
+// does not, such as an error or maintenance page answered with 200, is a failed
+// page (page 1 throws; a later page is a reported 'malformed-page' partial read),
+// never the end of the board. On every page, cards of which none parse, or
+// `/jobs/<slug>` links with no card at all, mean the markup changed: also a
+// failed page, never an empty board.
 //
 // `careers_url` must be a public named https host (no credentials, port, IP
 // address or local name; checked on the hostname only, before any request).
 // Private resolved addresses are blocked by the shared DNS guard, which
 // `CAREER_OPS_NO_DNS_CACHE=1` disables.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const INTER_PAGE_DELAY_MS = 250;
+// Key of the one progress row that carries a page's own number.
+const PAGE_MARK = Symbol('bizneo.page');
 
 /** Any link to a single posting page (`/jobs/<slug>`), a card or not. */
 const POSTING_LINK_RE = /\bhref="(?:https?:\/\/[^\/"]+)?\/jobs\/[^\/"?#][^"]*"/i;
@@ -108,17 +111,20 @@ function boardHost(raw) {
  * @param {string} html
  * @param {string} host - Board hostname; cards linking elsewhere are not postings of this board.
  * @param {string} company
- * @returns {{ jobs: any[], cards: number }} `cards` counts the cards seen, parsed or not.
+ * @returns {{ jobs: any[], cards: number, blocks: string[] }} `cards` counts the cards seen, parsed or not; `blocks` is each card's markup.
  */
 export function parseListingPage(html, host, company) {
   const source = String(html ?? '');
   /** @type {any[]} */
   const jobs = [];
   let cards = 0;
+  /** @type {string[]} */
+  const blocks = [];
   CARD_RE.lastIndex = 0;
   let m;
   while ((m = CARD_RE.exec(source)) !== null) {
     cards++;
+    blocks.push(m[0]);
     const href = HREF_RE.exec(m[1]);
     const titleHtml = TITLE_RE.exec(m[2]);
     if (!href || !titleHtml) continue;
@@ -163,7 +169,7 @@ export function parseListingPage(html, host, company) {
       ...(workplaceType ? { workplaceType } : {}),
     });
   }
-  return { jobs, cards };
+  return { jobs, cards, blocks };
 }
 
 /** @type {Provider} */
@@ -175,9 +181,11 @@ export default {
     const company = String(entry?.name ?? '');
     let lastUrls = '';
 
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** A failed page: page 1 throws it, a later one is reported 'malformed-page'. @param {string} message */
+    const malformed = (message) => Object.assign(new Error(message), { walkReason: 'malformed-page', walkDetail: message });
+
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = `https://${host}/jobs${page > 1 ? `?page=${page}` : ''}`;
       const html = await fetchTextWithRetry(ctx, url, {
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, 'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8' },
@@ -187,31 +195,36 @@ export default {
       // Every page is checked: an error page answered with 200 has no cards either,
       // and must not read as the end of the board.
       if (!CAREER_SITE_RE.test(html)) {
-        throw new Error(`bizneo: ${url} does not look like a Bizneo career site (no career-site page)`);
+        throw malformed(`bizneo: ${url} does not look like a Bizneo career site (no career-site page)`);
       }
-      const { jobs: parsed, cards } = parseListingPage(html, host, company);
+      const { jobs: parsed, cards, blocks } = parseListingPage(html, host, company);
       // A markup change can start on a later page too.
       if (cards > 0 && parsed.length === 0) {
-        throw new Error(`bizneo: ${url} has job cards but none could be parsed — the listing markup changed`);
+        throw malformed(`bizneo: ${url} has job cards but none could be parsed — the listing markup changed`);
       }
       if (cards === 0) {
         if (POSTING_LINK_RE.test(html)) {
-          throw new Error(`bizneo: ${url} links to postings but has no job cards — the listing markup changed`);
+          throw malformed(`bizneo: ${url} links to postings but has no job cards — the listing markup changed`);
         }
-        return { items: [], next: null }; // a page past the end
+        return { rows: [], items: [], next: null }; // a page past the end
       }
       // A board that ignores `page` serves the same list again: that page is the end.
       const urls = parsed.map((j) => j.url).join('\n');
       const repeat = urls === lastUrls;
       lastUrls = urls;
       return {
+        // The page number is progress next to the raw cards (see the header): a
+        // page of only already-seen postings does not end the walk, a repeat does.
+        rows: [{ [PAGE_MARK]: page }, ...blocks],
         items: parsed,
-        ids: [`page:${page}`, ...parsed.map((j) => j.url)],
         next: page + 1,
         ...(repeat ? { end: 'repeat-page' } : {}),
       };
     };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ row) => (typeof row === 'string' ? HREF_RE.exec(row)?.[1] : `page:${row?.[PAGE_MARK]}`),
+    });
     return reportWalks(walk.items, 'bizneo', entry?.name || host, [walk.truncated]);
   },
 };

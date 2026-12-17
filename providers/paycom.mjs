@@ -26,7 +26,7 @@
 // carries a `/portal/<clientKey>/` segment. An entry can also set
 // `provider: paycom` with `client_key`.
 
-import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -104,8 +104,12 @@ export default {
   async fetch(entry, ctx) {
     const key = resolvePaycomClientKey(entry);
     if (!key) throw new Error(`paycom: cannot derive client key for ${entry.name}`);
+    // A probe wants one attempt per request and its failure back unwrapped.
+    const probing = ctx?.maxPages != null;
 
-    const html = await ctx.fetchText(careerPageUrl(key), { headers: HEADERS, redirect: 'error' });
+    // The one-shot session bootstrap is retried like any page: a transient
+    // failure here would otherwise fail the whole board before page one.
+    const html = await fetchTextWithRetry(ctx, careerPageUrl(key), { headers: HEADERS, redirect: 'error' }, probing ? { retries: 0 } : {});
     const session = extractPaycomSession(html);
     if (!session) throw new Error(`paycom: no anonymous token or service url in the career page for ${entry.name}`);
 
@@ -115,15 +119,16 @@ export default {
     if (!svcHost.endsWith('.paycomonline.net')) throw new Error(`paycom: untrusted service host ${svcHost}`);
 
     const searchUrl = `${session.serviceUrl}api/ats/job-posting-previews/search`;
-    const probing = ctx?.maxPages != null;
     /** @param {number} skip */
     const fetchPage = async (skip) => {
-      const payload = await ctx.fetchJson(searchUrl, {
+      // A read-only search POST: retried on a transient failure, same body.
+      // paginate() paces the requests after the first (ctx.pageDelayMs).
+      const payload = await fetchJsonWithRetry(ctx, searchUrl, {
         method: 'POST',
         headers: { ...HEADERS, authorization: session.jwt, 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(searchBody(skip)),
         redirect: 'error',
-      });
+      }, probing ? { retries: 0 } : {});
       let items;
       try {
         items = parsePaycom(payload, key, entry.name);
@@ -132,16 +137,12 @@ export default {
         throw Object.assign(/** @type {Error} */ (err), { paycomShape: true });
       }
       const previews = payload.jobPostingPreviews;
-      // Progress counts every row the source returned, including rows dropped
-      // for a missing title, so a page of dropped rows is not read as the end.
-      const ids = previews.map((p, i) => {
-        const id = p?.jobId;
-        return (typeof id === 'string' && id !== '') || typeof id === 'number' ? `id:${id}` : `row:${skip + i}`;
-      });
       const total = payload.jobPostingPreviewsCount;
       return {
+        // Progress counts every row the source returned, including rows dropped
+        // for a missing title, so a page of dropped rows is not read as the end.
+        rows: previews,
         items,
-        ids,
         // Natural end: a short page (raw rows, before filtering).
         next: previews.length < PAGE_SIZE ? null : skip + previews.length,
         ...(typeof total === 'number' ? { total } : {}),
@@ -150,7 +151,7 @@ export default {
 
     // A probe wants a failure back at once; a scan keeps the pages it read
     // and reports the board partial (lib/board-truncation.mjs).
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (j) => j.url, rowId: (/** @type {any} */ p) => p?.jobId });
     if (/** @type {any} */ (walk.error)?.paycomShape) throw walk.error;
     const jobs = walk.items;
     if (walk.error) {

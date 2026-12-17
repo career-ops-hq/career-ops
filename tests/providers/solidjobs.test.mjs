@@ -234,8 +234,17 @@ try {
     if (got.length === 1310) pass('solidjobs.fetch() reads every page of the API');
     else fail(`solidjobs.fetch() returned ${got.length} of 1310 offers`);
     const idx = requested.map((u) => new URL(u).searchParams.get('pageIndex'));
-    if (JSON.stringify(idx) === JSON.stringify([null, '1', '2'])) pass('solidjobs.fetch() stops on a short last page and keeps the campaign parameter');
+    if (JSON.stringify(idx) === JSON.stringify(['0', '1', '2'])) pass('solidjobs.fetch() stops on a short last page, every request naming its page from 0');
     else fail(`solidjobs.fetch() requested pageIndex ${JSON.stringify(idx)}`);
+  }
+  {
+    // A configured URL that already carries pageSize/pageIndex (a copied page-2
+    // link) still reads the board from page 0, each page once, keeping campaign.
+    const requested = [];
+    const got = await sj.fetch({ name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops&pageSize=500&pageIndex=1' }, { fetchJson: pagedStub(requested) });
+    const idx = requested.map((u) => new URL(u).searchParams.get('pageIndex'));
+    if (got.length === 1310 && JSON.stringify(idx) === JSON.stringify(['0', '1', '2']) && requested.every((u) => new URL(u).searchParams.get('campaign') === 'career-ops')) pass('solidjobs.fetch() starts at page 0 even when the configured URL names another page');
+    else fail(`solidjobs configured pageIndex: ${got.length} offers, pageIndex ${JSON.stringify(idx)}`);
     if (requested.every((u) => new URL(u).searchParams.get('campaign') === 'career-ops')) pass('solidjobs.fetch() sends campaign on every page');
     else fail('solidjobs.fetch() dropped the campaign parameter on a later page');
   }

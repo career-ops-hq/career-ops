@@ -92,11 +92,12 @@ try {
   const rc = await provider.fetch(entry, clamp);
   if (rc.length === 2 && clamp.calls.length === 2) pass('with no pager total, a page with nothing new ends the walk'); else fail(`clamp calls=${clamp.calls.length}`);
 
-  // A page of only already-seen postings is the board's proof it ignored ?pge
-  // (providers/_paginate.mjs 'no-new-ids'), whatever the pager total says.
+  // A page of only already-seen postings ends the walk (more requests would
+  // re-serve it); while the pager total says more remain it is a partial read
+  // ('repeated-page', providers/_paginate.mjs), not the board's end.
   const rep = makeCtx([full(1, 2, 4), full(1, 2, 4), full(3, 2, 4)]);
   const rr = await provider.fetch(entry, rep);
-  if (rr.length === 2 && rep.calls.length === 2 && !rr.truncated) pass('a repeated page ends the walk (no-new-ids), pager total notwithstanding'); else fail(`rep calls=${rep.calls.length} n=${rr.length}`);
+  if (rr.length === 2 && rep.calls.length === 2 && rr.truncated?.reason === 'repeated-page') pass('a repeated page ends the walk, reported partial (repeated-page) while the pager total says more'); else fail(`rep calls=${rep.calls.length} n=${rr.length}`);
 
   // detail links but the data-table id changed: markup change, not an empty board
   try { mod.parseOpeningsPage(`<html><link href="https://${HOST}/x.css"><body><table id="renamed"><tr><td><a href="/x/detail/a1">A</a></td></tr></table></body></html>`, HOST, 'A'); fail('renamed table should throw'); } catch (e) {
@@ -133,6 +134,13 @@ try {
   let rf;
   try { rf = await provider.fetch(entry, makeCtx([full(1, 3, 9), Object.assign(new Error('HTTP 503'), { status: 503 })], { fetchText: async (url) => { if (url.includes('pge=2')) throw Object.assign(new Error('HTTP 503'), { status: 503 }); return full(1, 3, 9); } })); } finally { console.error = realErr; }
   if (rf.length === 3 && boardTruncation(rf)?.reason === 'fetch-error' && !w2.some((w) => /max_pages/.test(w))) pass('a failing page 2 keeps page 1, marks fetch-error and does not blame max_pages'); else fail(`rf=${rf.length} ${JSON.stringify(rf.truncated)} ${JSON.stringify(w2)}`);
+  // markup change on page 2: kept apart from a request failure (PRRT_kwDOR50T8s7FbQC1)
+  {
+    let rm;
+    const w3 = []; console.error = (...a) => w3.push(a.join(' '));
+    try { rm = await provider.fetch(entry, makeCtx([], { fetchText: async (url) => (url.includes('pge=2') ? `<html><a href="https://${HOST}/x/detail/p9">x</a> applicantstack.com</html>` : full(1, 3, 9)) })); } finally { console.error = realErr; }
+    if (rm.length === 3 && boardTruncation(rm)?.reason === 'malformed-page') pass('a page-2 markup change keeps page 1 and is reported malformed-page, not fetch-error'); else fail(`rm=${rm?.length} ${JSON.stringify(boardTruncation(rm))}`);
+  }
   try { await provider.fetch(entry, makeCtx([], { fetchText: async () => { throw Object.assign(new Error('HTTP 500'), { status: 500 }); } })); fail('page 1 failure should throw'); } catch { pass('a failing page 1 throws'); }
 
   // empty vs broken

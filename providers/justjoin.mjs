@@ -124,17 +124,19 @@ export default {
       const url = buildApiUrl(entry, from);
       const json = await ctx.fetchJson(url, { redirect: 'error' });
       const items = parseJustJoinResponse(json);
-      // Progress counts every offer the API returned, not only the ones the
-      // parser keeps, so a page of malformed rows is not read as "no new ids".
-      const ids = json.data
-        .map((offer) => String(offer?.slug || '').trim())
-        .filter(Boolean)
-        .map((slug) => `${JOB_BASE}${slug}`);
       const cursor = json?.meta?.next?.cursor;
       const next = cursor == null || !Number.isFinite(Number(cursor)) ? null : Number(cursor);
-      return { items, ids, next };
+      // Progress counts every offer the API returned, not only the ones the
+      // parser keeps, so a page of malformed rows (missing slugs) is not read
+      // as an empty page or as "no new ids".
+      return { rows: json?.data, items, next };
     };
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url });
+    // Pacing and a transient-failure retry come from the walk (_paginate.mjs:
+    // ctx.pageDelayMs between pages, one bounded retry per page).
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ offer) => (typeof offer?.slug === 'string' ? offer.slug.trim() : null) || null,
+    });
     return reportWalks(walk.items, 'justjoin', entry.name, [walk.truncated]);
   },
 };

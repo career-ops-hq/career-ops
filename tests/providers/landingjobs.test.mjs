@@ -195,6 +195,20 @@ try {
     else fail(`landingjobs one-page probe: ${jobs.length} jobs, ${requested.length} requests`);
   }
   {
+    // Output is keyed by the posting's source id: two rows with one id are one
+    // posting, even under different URLs. An invalid row with that id does not
+    // reserve it, so a later valid row still counts.
+    const rows = [
+      { id: 7, title: '', url: 'https://landing.jobs/at/acme/job-7-broken' },
+      { id: 7, title: 'Engineer 7', url: 'https://landing.jobs/at/acme/job-7' },
+      { id: 7, title: 'Engineer 7 (moved)', url: 'https://landing.jobs/at/acme/job-7-moved' },
+      { id: 8, title: 'Engineer 8', url: 'https://landing.jobs/at/acme/job-8' },
+    ];
+    const jobs = await landingjobs.fetch({ name: 'LJ' }, { fetchJson: async () => rows });
+    if (jobs.length === 2 && jobs[0].url === 'https://landing.jobs/at/acme/job-7' && jobs[1].url.endsWith('job-8')) pass('landingjobs.fetch dedups by the source posting id, reserved only by a valid row');
+    else fail(`landingjobs id dedup: ${JSON.stringify(jobs.map((j) => j.url))}`);
+  }
+  {
     // A page of only postings already seen is the feed's proof it ignored the
     // offset (providers/_paginate.mjs 'no-new-ids'); a page that merely
     // overlaps (some repeats, some new) keeps the walk going.

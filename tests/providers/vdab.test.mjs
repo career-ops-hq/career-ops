@@ -120,6 +120,16 @@ try {
   );
   if (fetched.length === 1 && !('id' in fetched[0])) pass('vdab.fetch() dedups by id and strips id from output');
   else fail(`vdab.fetch() returned ${JSON.stringify(fetched)}`);
+  // A malformed copy of a posting (no title) ahead of its valid copy must not
+  // shadow it: rows are normalized before dedup (PRRT_kwDOR50T8s7FbWJT).
+  {
+    const shadow = await vdab.fetch(
+      { name: 'VDAB', vdab: { keywords: ['python'], size: 5 } },
+      { fetchJson: async () => ({ resultaten: [job(7, ''), job(7, 'Real Title')] }) },
+    );
+    if (shadow.length === 1 && shadow[0].title === 'Real Title') pass('vdab.fetch() keeps the valid copy of a posting whose earlier copy is malformed');
+    else fail(`vdab.fetch() malformed-first copy: ${JSON.stringify(shadow)}`);
+  }
   if (sentKey === 'b277002f-e1fa-4fc5-868a-fdab633c3851') pass('vdab.fetch() sends the vej-key-monitor header');
   else fail(`vdab.fetch() vej-key-monitor = ${JSON.stringify(sentKey)}`);
 
@@ -265,36 +275,31 @@ try {
     }
   }
 
-  // fetch() — a malformed/missing resultaten shape degrades to an empty page
-  // instead of throwing (e.g. TypeError on a non-iterable).
+  // fetch() — a response without a `resultaten` array could not be read: it
+  // is a failed request, never an empty board. Every keyword failing that way
+  // fails the board loud; a later page failing that way keeps what was read
+  // and reports the board partial (malformed-page).
   {
-    let malformedThrew = false;
-    let malformedResult;
-    try {
-      malformedResult = await vdab.fetch(
-        { name: 'VDAB', vdab: { keywords: ['python'] } },
-        { fetchJson: async () => ({}) }, // no resultaten key at all
-      );
-    } catch { malformedThrew = true; }
-    if (!malformedThrew && Array.isArray(malformedResult) && malformedResult.length === 0) {
-      pass('vdab.fetch() treats a missing resultaten key as an empty page, not a throw');
-    } else {
-      fail(`vdab.fetch() malformed response: threw=${malformedThrew}, result=${JSON.stringify(malformedResult)}`);
+    for (const body of [{}, { resultaten: null }, { resultaten: 'oops' }]) {
+      let threw = null;
+      try {
+        await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'] } }, { fetchJson: async () => body });
+      } catch (e) { threw = e; }
+      if (threw && /all 1 keyword request\(s\) failed/.test(threw.message)) pass(`vdab.fetch() fails loud on a response with no resultaten array (${JSON.stringify(body)})`);
+      else fail(`vdab.fetch() malformed ${JSON.stringify(body)}: threw=${threw && threw.message}`);
     }
-
-    let nullThrew = false;
+    let call = 0;
+    const errs = [];
+    const orig = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    let later;
     try {
-      await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'] } }, { fetchJson: async () => ({ resultaten: null }) });
-    } catch { nullThrew = true; }
-    let nonArrayThrew = false;
-    try {
-      await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'] } }, { fetchJson: async () => ({ resultaten: 'oops' }) });
-    } catch { nonArrayThrew = true; }
-    if (!nullThrew && !nonArrayThrew) {
-      pass('vdab.fetch() does not throw on a null or non-array resultaten value');
-    } else {
-      fail(`vdab.fetch() malformed resultaten: nullThrew=${nullThrew}, nonArrayThrew=${nonArrayThrew}`);
-    }
+      later = await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'], size: 2 } }, { fetchJson: async () => (++call === 1
+        ? { resultaten: [{ id: { id: 1 }, vacaturefunctie: { naam: 'A' } }, { id: { id: 2 }, vacaturefunctie: { naam: 'B' } }] }
+        : {}) });
+    } finally { console.error = orig; }
+    if (later?.truncated?.reason === 'malformed-page') pass('vdab.fetch() reports a later page with no resultaten array as partial (malformed-page)');
+    else fail(`vdab.fetch() later malformed page: ${JSON.stringify(later?.truncated)} (${later?.length} jobs)`);
   }
 
   // fetch() — keyword fallback to config/profile.yml's target_roles. Runs in

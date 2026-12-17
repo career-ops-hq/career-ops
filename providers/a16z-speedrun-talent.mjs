@@ -386,8 +386,9 @@ export default {
       // Retried on transient upstream failures (429/5xx/timeout): this board
       // paginates into the hundreds of pages, so a single blip mid-sweep used
       // to abort the whole provider and return NOTHING. Retries are bounded
-      // and, once exhausted, the error still propagates — a silent partial
-      // board would be worse than an loud empty one (#2506).
+      // and, once exhausted, the error propagates: a first-page failure fails
+      // the board, a later one is a reported partial read (paginate), never a
+      // silent one (#2506).
       const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
       if (!json || !Array.isArray(json.jobs)) {
         throw new Error(
@@ -411,14 +412,15 @@ export default {
       const morePages = Number.isInteger(json.total_pages) && json.total_pages > 0 && page + 1 < json.total_pages;
       const lastPage = json.jobs.length < PER_PAGE && !morePages;
       return {
+        // Progress counts every row the feed returned, kept or not, with or
+        // without an id (an id-less row is keyed by its content).
+        rows: json.jobs,
         items,
-        // Progress counts every row the feed returned with an id, kept or not.
-        ids: json.jobs.filter((j) => j?.id != null).map((j) => String(j.id)),
         total: Number.isInteger(json.total) ? json.total : null,
         next: lastPage ? null : page + 1,
       };
     };
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.externalId ?? job.url });
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.externalId ?? job.url, rowId: (j) => j?.id });
     const name = typeof fallbackCompany === 'string' && fallbackCompany ? fallbackCompany : 'a16z speedrun talent network';
     const out = reportWalks(walk.items, 'a16z-speedrun-talent', name, [walk.truncated]);
 

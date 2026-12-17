@@ -63,15 +63,29 @@ const sweeps = (err, times, rows = new Map()) => {
 try {
   // ── what the provider throws ──
   const firstPage404 = await failureFrom(0, 404);
-  const laterPage404 = await failureFrom(1, 404);
-  const laterPage429 = await failureFrom(2, 429);
 
   if (firstPage404.status === 404 && firstPage404.firstPage === true) pass('a first-page 404 is marked firstPage: true');
   else fail(`first-page 404: status=${firstPage404.status} firstPage=${firstPage404.firstPage}`);
 
-  // The status is left alone: the host-fallback suite reads it.
-  if (laterPage404.status === 404 && laterPage404.firstPage === false) pass('a later-page 404 keeps its status and is marked firstPage: false');
-  else fail(`later-page 404: status=${laterPage404.status} firstPage=${laterPage404.firstPage}`);
+  // A later-page failure no longer reaches the sweep's failure path at all:
+  // the walk keeps the pages already read and the board resolves, marked
+  // partial (providers/_paginate.mjs), so it can never be counted as a miss.
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    for (const [failOn, status] of [[1, 404], [2, 429]]) {
+      const jobs = await icims.fetch(entry, ctxFailingOn(failOn, status));
+      if (jobs.length === failOn && jobs.icimsTruncated === 'fetch-error') pass(`a later-page ${status} resolves with the ${failOn} page(s) read, marked partial`);
+      else fail(`later-page ${status}: ${jobs.length} jobs, icimsTruncated=${jobs.icimsTruncated}`);
+    }
+  } finally {
+    console.error = origErr;
+  }
+
+  // The provider still marks a later page's error firstPage: false (the status
+  // left alone), and the cache reads that mark wherever such an error reaches it.
+  const laterPage404 = Object.assign(httpError(404), { firstPage: false });
+  const laterPage429 = Object.assign(httpError(429), { firstPage: false });
 
   // ── what three sweeps of each do to the cache ──
   // Control first: a board that is really gone must still be retired, or the

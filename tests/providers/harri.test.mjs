@@ -140,7 +140,7 @@ try {
     // A server that ignores `start` ends on the page of already-seen rows.
     searches = 0;
     const loop = await p.fetch(ENTRY, mkCtx(() => { searches++; return search(full(1), 99999); }));
-    check(loop.length === 100 && searches === 2 && !boardTruncation(loop), 'a server ignoring start ends on a page of already-seen rows');
+    check(loop.length === 100 && searches === 2 && boardTruncation(loop)?.reason === 'repeated-page', 'a server ignoring start ends on a page of already-seen rows, reported partial while hits says more');
 
     searches = 0;
     const probe = await quiet(() => p.fetch(ENTRY, { ...many, maxPages: 1 }));
@@ -168,6 +168,16 @@ try {
     let seenErr = null;
     try { await p.fetch(ENTRY, { sleep: async () => {}, maxPages: 1, fetchJson: async (u) => { if (u.includes('/profile/')) return PROFILE; throw boom; } }); } catch (e) { seenErr = e; }
     check(seenErr === boom, 'a ctx.fetchJson rejection propagates unwrapped while ctx.maxPages is set');
+  }
+  {
+    // Rows without ids that share a 200-character prefix but differ after it are
+    // distinct progress (full-row fingerprint): two such full pages do not read
+    // as a repeat, so page three is fetched.
+    const pad = 'x'.repeat(400);
+    const idless = (pageN) => Array.from({ length: 100 }, (_, i) => ({ id: null, note: `${pad}|${pageN}-${i}` }));
+    let n = 0;
+    const jobs = await p.fetch(ENTRY, mkCtx(() => { n++; return n <= 2 ? search(idless(n)) : search([row(7001)]); }));
+    check(n === 3 && jobs.length === 1, 'id-less rows that match only in a prefix are not read as a repeated page');
   }
 } catch (e) {
   fail(`harri provider tests crashed: ${e.message}`);

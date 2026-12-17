@@ -26,7 +26,7 @@
 // explicit sample, reported as a partial read.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const PAGE_PARAM = 'paginator[page]';
@@ -72,6 +72,32 @@ export function buildPageUrl(listUrl, page) {
 }
 
 /**
+ * The raw result cards (<article class="card-jobs ...">) of one search page,
+ * before any is dropped for a missing title or link: the page's source rows.
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function rawCards(html) {
+  const out = [];
+  for (const chunk of String(html).split(/<article\b/i).slice(1)) {
+    const card = chunk.split(/<\/article>/i)[0];
+    // Only result cards; the page's detail-preview panel is an <article> too.
+    const openTag = card.slice(0, card.indexOf('>') + 1);
+    if (/card-jobs/.test(openTag)) out.push(card);
+  }
+  return out;
+}
+
+/**
+ * The posting id a raw result card links to, if any (its progress key).
+ * @param {string} card
+ * @returns {string | undefined}
+ */
+export function rawCardId(card) {
+  return String(card).match(/href="[^"]*\/[a-z]{2}\/empleos\/[a-z0-9-]+-(\d+)\/?"/i)?.[1];
+}
+
+/**
  * Parse the job cards out of one search page.
  * @param {string} html
  * @param {string} origin - e.g. https://www.magneto365.com
@@ -79,11 +105,7 @@ export function buildPageUrl(listUrl, page) {
  */
 export function parseCards(html, origin) {
   const out = [];
-  for (const chunk of String(html).split(/<article\b/i).slice(1)) {
-    const card = chunk.split(/<\/article>/i)[0];
-    // Only result cards; the page's detail-preview panel is an <article> too.
-    const openTag = card.slice(0, card.indexOf('>') + 1);
-    if (!/card-jobs/.test(openTag)) continue;
+  for (const card of rawCards(html)) {
 
     let url = null;
     let id = '';
@@ -157,25 +179,27 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      // Random 1-2 s pause between pages, never before the first one.
-      if (page > 1) await sleep(1000 + Math.random() * 1000, ctx);
       const pageUrl = buildPageUrl(listUrl, page);
       const html = await fetchTextWithRetry(ctx, pageUrl, {
         redirect: 'error',
         headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
       }, probing ? { retries: 0 } : {});
-      const cards = parseCards(html, listUrl.origin);
-      if (cards.length === 0 && page === 1 && POSTING_HREF_RE.test(html)) {
-        throw new Error(`magneto: ${pageUrl} links postings but no job card parsed (markup change?)`);
+      const rows = rawCards(html);
+      // A page that links postings but carries no result card is changed
+      // markup, on any page: a failed page (rows: null), never the board's end.
+      if (rows.length === 0 && POSTING_HREF_RE.test(html)) {
+        if (page === 1) throw new Error(`magneto: ${pageUrl} links postings but no job card parsed (markup change?)`);
+        return { rows: null, items: [] };
       }
       // No end signal in the markup: an empty page (no results, or past the
       // last page) or a page of seen ids ends the walk.
-      return { items: cards, next: page + 1 };
+      return { rows, items: parseCards(html, listUrl.origin), next: page + 1 };
     };
 
+    // Random 1-2 s pause between pages, never before the first one.
     const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (card) => card.id,
-      onError: probing ? 'throw' : 'partial',
+      start: 1, fetchPage, idOf: (card) => card.id, rowId: rawCardId,
+      delayMs: 1000 + Math.random() * 1000,
     });
     const jobs = walk.items.map((card) => ({ title: card.title, url: card.url, company: card.company, location: card.location }));
     // A partly read board says so in the return value, so scan.mjs logs it

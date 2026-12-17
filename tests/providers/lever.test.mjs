@@ -613,6 +613,19 @@ try {
       } });
       if (jobs.length === 100 && calls.n === 2 && !boardTruncation(jobs)) pass('lever paged read stops when the server ignores skip (page of already-seen ids)');
       else fail(`lever ignored-skip wrong: ${jobs.length} jobs, ${calls.n} pages`);
+
+      // Near the board watchdog's deadline (carried in the board scope), the
+      // walk stops and keeps what it read, reported partial, instead of the
+      // watchdog discarding the whole board (PRRT_kwDOR50T8s7FbTC9).
+      const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
+      calls = { n: 0 }; warns.length = 0;
+      const slow = bigBoard(10_000, calls);
+      const fast = slow.fetchJson;
+      slow.fetchJson = async (url) => { await new Promise((r) => setTimeout(r, 30)); return fast(url); };
+      jobs = await withAbortScope(new AbortController().signal, () => lever.fetch(entry, slow), Date.now() + 700);
+      const dt = boardTruncation(jobs);
+      if (dt?.reason === 'deadline' && jobs.length > 0 && jobs.length < 10_000 && jobs.length === calls.n * 100 && /partly read \(deadline/.test(warns.join('\n'))) pass('lever paged read stops before the board deadline and keeps what it read (partial: deadline)');
+      else fail(`lever deadline wrong: ${jobs.length} jobs, ${calls.n} pages, t=${JSON.stringify(dt)}, warns=${JSON.stringify(warns)}`);
     } finally { console.error = origErr; console.warn = origWarn; }
   }
 

@@ -33,7 +33,7 @@
 // keyword whose offers fill the last page exactly costs one more request, the
 // refused redirect. There is no page cap.
 
-import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
@@ -97,12 +97,21 @@ function cleanText(html) {
 }
 
 /**
+ * Every result card the page sent, parsed or not: the walk's progress rows.
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function resultCards(html) {
+  return String(html).split(/<article\s+class="SearchResultCard[^"]*"/).slice(1);
+}
+
+/**
  * @param {string} html
  * @param {number} [nowMs]
- * @returns {{ total: number, jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[] }}
+ * @returns {{ total: number, jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], cardCount?: number }}
  */
 export function parseJobsCzPage(html, nowMs = Date.now()) {
-  const cards = html.split(/<article\s+class="SearchResultCard[^"]*"/).slice(1);
+  const cards = resultCards(html);
   const jobs = [];
   for (const card of cards) {
     const id = /data-jobad-id="(\d+)"/.exec(card)?.[1];
@@ -129,6 +138,31 @@ export function parseJobsCzPage(html, nowMs = Date.now()) {
   // cardCount is what the source sent, before cards without an id or a title
   // are dropped: the page-fullness check reads it, not the jobs kept.
   return { total: Number(digits), jobs, cardCount: cards.length };
+}
+
+/**
+ * True when `err` is a 3xx whose Location is an earlier page of the same
+ * search as `requested`: what jobs.cz answers for a page past the last.
+ * @param {any} err
+ * @param {string} requested - the URL asked for.
+ * @param {number} page - the page asked for.
+ */
+export function isRedirectToEarlierPage(err, requested, page) {
+  const status = err?.status;
+  if (typeof status !== 'number' || status < 300 || status >= 400 || typeof err?.location !== 'string') return false;
+  let to;
+  try {
+    to = new URL(err.location, requested);
+  } catch {
+    return false;
+  }
+  const from = new URL(requested);
+  if (to.origin !== from.origin || to.pathname !== from.pathname) return false;
+  const query = (/** @type {URL} */ u) => JSON.stringify(u.searchParams.getAll('q[]'));
+  if (query(to) !== query(from)) return false;
+  const raw = to.searchParams.get('page');
+  const target = raw === null ? 1 : /^\d+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isInteger(target) && target >= 1 && target < page;
 }
 
 /** @type {Provider} */
@@ -159,14 +193,19 @@ export default {
     for (const keyword of keywords) {
       /** @param {number} page */
       const fetchPage = async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const url = buildSearchUrl(keyword, page, location);
         let html;
         try {
-          html = await fetchTextWithRetry(ctx, buildSearchUrl(keyword, page, location), { redirect: 'error' });
+          // A later page asks with redirect:'manual' (never followed): the 3xx
+          // arrives with its Location, so the walk can tell the source's own
+          // "no page N" answer from any other redirect.
+          html = await fetchTextWithRetry(ctx, url, { redirect: page > 1 ? 'manual' : 'error' });
         } catch (err) {
-          // A page past the last 302-redirects back to the last page: the source's
-          // own "no page N" answer, so the keyword's walk is complete.
-          if (page > 1 && isRefusedRedirectError(err)) return { items: [], next: null };
+          // A page past the last 302-redirects back to the last page of the same
+          // search: the source's own "no page N" answer, so the keyword's walk is
+          // complete. Any other redirect (an interstitial, another search) is a
+          // failed page, reported partial.
+          if (page > 1 && isRedirectToEarlierPage(err, url, page)) return { rows: [], items: [], next: null };
           throw err;
         }
         let parsed;
@@ -179,15 +218,18 @@ export default {
           throw Object.assign(new Error(`jobscz: "${keyword}" reports ${parsed.total} offers but none parsed — page markup changed?`), { jobsczMarkup: true });
         }
         // A short page is the board's natural end, whatever page 1 reported (the
-        // count can shrink mid-walk); cardCount is what the source sent, before
-        // cards without an id or a title are dropped.
-        const cardCount = parsed.cardCount ?? 0;
-        return { items: parsed.jobs, next: cardCount < PAGE_SIZE ? null : page + 1, total: parsed.total };
+        // count can shrink mid-walk). Progress and fullness read every card the
+        // source sent, before cards without an id or a title are dropped.
+        const cards = resultCards(html);
+        return { rows: cards, items: parsed.jobs, next: cards.length < PAGE_SIZE ? null : page + 1, total: parsed.total };
       };
 
       let walk;
       try {
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
+        walk = await paginate(ctx, entry, {
+          start: 1, fetchPage, idOf: (j) => j.url, delayMs: INTER_PAGE_DELAY_MS,
+          rowId: (/** @type {string} */ card) => /data-jobad-id="(\d+)"/.exec(card)?.[1],
+        });
       } catch (err) {
         // A page-1 failure (paginate rethrows it): a probe wants it unwrapped, and
         // a markup change fails the scan; any other failure skips the keyword.

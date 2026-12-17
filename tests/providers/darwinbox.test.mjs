@@ -354,8 +354,9 @@ const fullPage = (prefix, jobCounts) => envelope(Array.from({ length: PAGE_SIZE 
 // A server ignoring `page` ends on the repeated page.
 {
   const ctx = pagedCtx([fullPage('a', 5000), fullPage('a', 5000), fullPage('b', 5000)]);
-  const jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx);
-  if (ctx.calls.length === 2 && jobs.length === PAGE_SIZE && !boardTruncation(jobs)) pass('darwinbox.fetch() ends on a page of ids already seen');
+  let jobs;
+  await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); });
+  if (ctx.calls.length === 2 && jobs.length === PAGE_SIZE && boardTruncation(jobs)?.reason === 'repeated-page') pass('darwinbox.fetch() ends on a page of ids already seen, reported partial while job_counts says more');
   else fail(`darwinbox.fetch() repeated page: ${ctx.calls.length} calls, ${jobs.length} jobs`);
 }
 // An entry max_pages is an explicit sample, reported entry-limit.
@@ -449,4 +450,15 @@ const fullPage = (prefix, jobCounts) => envelope(Array.from({ length: PAGE_SIZE 
   const empty = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, pagedCtx([envelope([])]));
   if (Array.isArray(empty) && empty.length === 0) pass('darwinbox.fetch() returns [] for a live empty board');
   else fail(`darwinbox.fetch() empty: ${JSON.stringify(empty)}`);
+}
+{
+  // An id-less row too deeply nested to serialize must not reject the board:
+  // the walker keys it with a bounded fingerprint, and the page's valid rows are kept.
+  let deep = {};
+  for (let i = 0; i < 12000; i++) deep = { n: deep };
+  const ctx = pagedCtx([envelope([row('d1'), { title: 'x', nested: deep }])]);
+  let jobs; let err;
+  try { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); } catch (e) { err = e; }
+  if (!err && jobs.length === 1) pass('darwinbox.fetch() keeps a page with an unserializable id-less row');
+  else fail(`darwinbox.fetch() deep id-less row: ${err?.message ?? jobs?.length}`);
 }

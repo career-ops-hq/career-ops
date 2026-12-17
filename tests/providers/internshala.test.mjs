@@ -268,6 +268,15 @@ try {
     const loop = await internshala.fetch({ name: 'Loop' }, { fetchText: async () => { calls.n++; return JSON.stringify({ internship_list_html: cardN(1) + cardN(2) }); }, sleep: async () => {} });
     if (loop.length === 2 && calls.n === 2) pass('fetch() stops on a page of already-seen cards');
     else fail(`fetch() looping server: ${loop.length} rows, ${calls.n} requests`);
+
+    // The same, with a card that has no detail link: its key is a stable
+    // fingerprint of the card, so the re-served page still reads as repeated
+    // (a per-request position key would look new forever, to the safety ceiling).
+    calls = { n: 0 };
+    const linkless = '<div class="container-fluid individual_internship">no link</div>';
+    const loop2 = await internshala.fetch({ name: 'Loop' }, { fetchText: async () => { calls.n++; return JSON.stringify({ internship_list_html: cardN(1) + linkless }); }, sleep: async () => {} });
+    if (loop2.length === 1 && calls.n === 2 && !loop2.truncated) pass('fetch() stops on a re-served page holding a card with no detail link');
+    else fail(`fetch() looping server with a linkless card: ${loop2.length} rows, ${calls.n} requests`);
   }
 
   // fetch() — malformed envelope must reject, not silently return zero jobs.

@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchResponseWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchResponseWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -267,8 +267,20 @@ export function parseSearchReply(objects, cfg, companyName, lang) {
       listingIdentity: { ats_provider: 'successfactors-classic', board_slug: cfg.company, posting_id: String(coerceId(p.id)) },
     });
   }
-  const keys = rows.map((p) => `${typeof p.id === 'string' || typeof p.id === 'number' ? p.id : ''}|${typeof p.title === 'string' ? p.title : ''}`);
-  return { jobs, rawCount: results.postings.length, total, keys };
+  const keys = rows.map(postingKey);
+  // `postings`: every slot the source sent, null ones included, for the walk's
+  // progress (a full page of null slots is not an empty page).
+  return { jobs, rawCount: results.postings.length, total, keys, postings: results.postings };
+}
+
+/**
+ * A raw posting slot's identity as the source sent it; null for a slot that is
+ * not a posting object (the walk then keys it by a fingerprint).
+ * @param {any} p
+ */
+export function postingKey(p) {
+  if (!p || typeof p !== 'object') return null;
+  return `${typeof p.id === 'string' || typeof p.id === 'number' ? p.id : ''}|${typeof p.title === 'string' ? p.title : ''}`;
 }
 
 /** @type {Provider} */
@@ -365,7 +377,6 @@ export default {
     const seenKeys = new Set(); // raw rows of earlier pages, as the source returned them
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const reply = await dwr('search', summaryPage, [
         {
           pagination: {
@@ -392,13 +403,12 @@ export default {
       // Rows the source returned, before malformed ones were dropped: a short or empty page is
       // the board's own end. A full page whose rows all failed normalization is not: the next
       // page may hold valid ones (its raw keys are still progress).
-      return { items: parsed.jobs, ids: parsed.keys, next: parsed.rawCount < PAGE_SIZE ? null : page + 1, total: parsed.total };
+      return { items: parsed.jobs, rows: parsed.postings, next: parsed.rawCount < PAGE_SIZE ? null : page + 1, total: parsed.total };
     };
 
     // The first page, and any page of a health probe, fails loud and unwrapped.
     const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.listingIdentity.posting_id,
-      onError: probing ? 'throw' : 'partial',
+      start: 1, fetchPage, idOf: (job) => job.listingIdentity.posting_id, rowId: postingKey, delayMs: INTER_PAGE_DELAY_MS,
     });
     const jobs = walk.items;
     if (total !== null && total > 0 && jobs.length === 0) {

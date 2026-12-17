@@ -122,6 +122,22 @@ try {
     } });
     if (skipped.length === 1 && calls.n === 2) pass('tkms.fetch() a page of only skipped records does not end the walk');
     else fail(`tkms skipped page: ${skipped.length} jobs, ${calls.n} calls`);
+
+    // A later response without a `jobs` array is a page that could not be
+    // read: reported partial (malformed-page), never the board's end.
+    calls = { n: 0 };
+    const noEnv = await captureConsoleErrors(() => tkms.fetch({ name: 'NoEnv', api: 'https://jobs.tkmsgroup.com/en' }, { sleep: async () => {}, fetchJson: async () => {
+      calls.n++;
+      if (calls.n === 1) return { nextPage: 1, jobs: [{ data: { id: '1', title: 'One' } }] };
+      return { error: 'maintenance' };
+    } }));
+    if (noEnv.result.length === 1 && boardTruncation(noEnv.result)?.reason === 'malformed-page') pass('tkms.fetch() a later page with no jobs array is a reported partial read, not the end');
+    else fail(`tkms missing envelope: ${noEnv.result.length} jobs, t=${JSON.stringify(boardTruncation(noEnv.result))}`);
+
+    // An object id is no id: it costs that record, never the page (no throw).
+    const objId = await tkms.fetch({ name: 'Obj', api: 'https://jobs.tkmsgroup.com/en' }, { sleep: async () => {}, fetchJson: async () => ({ nextPage: null, jobs: [{ data: { id: { toString: null }, title: 'Bad' } }, { data: { id: '2', title: 'Good' } }] }) });
+    if (objId.length === 1 && objId[0].title === 'Good') pass('tkms.fetch() skips a record whose id is an object instead of failing the page');
+    else fail(`tkms object id: ${JSON.stringify(objId)}`);
   }
 } catch (e) {
   fail(`tkms provider tests crashed: ${e.message}`);

@@ -38,10 +38,10 @@
 // array, which is an empty board. The vendor's own service hosts (see
 // VENDOR_LABELS) are not boards and are never claimed.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { hasWholeWord as containsWholeWord } from './_country.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 export const HIREHIVE_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.hirehive\.com$/;
 
@@ -223,7 +223,6 @@ export default {
     }
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const url = `${origin}/api/v2/jobs?page=${page}&page_size=${PAGE_SIZE}`;
       let json;
       try {
@@ -237,17 +236,18 @@ export default {
         throw err;
       }
       const parsed = parseHireHivePage(json, entry.name);
-      // Progress ids cover every row the API returned, kept or not.
-      const ids = json.items.map((/** @type {any} */ r, /** @type {number} */ i) => {
-        const id = r && typeof r === 'object' ? (r.hosted_url ?? r.id) : null;
-        return typeof id === 'string' || typeof id === 'number' ? String(id) : `row:${(page - 1) * PAGE_SIZE + i}`;
-      });
       const total = Number.isFinite(json.meta?.total_items) ? json.meta.total_items : null;
-      return { items: parsed.jobs, ids, next: !parsed.hasNext || parsed.rawCount < PAGE_SIZE ? null : page + 1, total };
+      // Progress covers every row the API returned, kept or not.
+      return { rows: json.items, items: parsed.jobs, next: !parsed.hasNext || parsed.rawCount < PAGE_SIZE ? null : page + 1, total };
     };
 
-    // onError 'throw' (the default): a failed later page fails the fetch.
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    // A failed later page keeps the pages already read, reported partial
+    // (fetch-error); a first page (the 404 tenant check) or a probe rethrows.
+    // Progress keys on the row's own id first: a blank hosted_url is not an id.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (r) => scalarId(r?.id) ?? scalarId(r?.hosted_url),
+    });
     return reportWalks(walk.items, 'hirehive', entry.name, [walk.truncated]);
   },
 };

@@ -39,7 +39,10 @@
 // A health probe (ctx.maxPages, verify-portals) is the one silent bound: it
 // asks only whether the board answers, and its result is never a scan.
 
+import { createHash } from 'node:crypto';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { sleep, withRetry, isRetryableError } from './_http.mjs';
+import { currentDeadline } from './_connection-scope.mjs';
 
 /** Requests per walk after which a walk with no proof of its end is a failure. */
 export const SAFETY_CEILING_PAGES = 10_000;
@@ -47,12 +50,16 @@ export const SAFETY_CEILING_PAGES = 10_000;
 /**
  * @template T, C
  * @typedef {object} Page
+ * @property {unknown[]} rows       REQUIRED: every row the source returned for this
+ *                                  page, as returned, before any filtering. Progress
+ *                                  and the 'empty' end are decided on these, never on
+ *                                  the postings kept, so a page of dropped or id-less
+ *                                  rows can neither end a walk nor look new forever.
+ *                                  Not an array = the page could not be read (a
+ *                                  missing envelope, markup drift): that is a failed
+ *                                  page, never an empty board. Never write
+ *                                  `rows: json.jobs ?? []`.
  * @property {T[]} items            postings to keep from this page.
- * @property {string[]} [ids]       ids of every row the source returned, used for
- *                                  progress; defaults to items.map(idOf). Pass it
- *                                  when the provider drops rows it does not keep
- *                                  (title-less tiles), so a dropped row is not
- *                                  read as "no new ids".
  * @property {C | null} [next]      cursor of the next page; null or undefined
  *                                  means the source says this was the last page.
  * @property {number | null} [total] the board's reported total, when it gives one.
@@ -76,25 +83,99 @@ export function scalarId(v) {
   return null;
 }
 
+/**
+ * A stable, bounded fingerprint of a raw row, for a row with no usable id: the
+ * same row served again gets the same key (so a re-served page reads as
+ * 'no-new-ids', not as progress), a different row a different one. Keys are
+ * sorted so field order does not matter; values that JSON cannot carry
+ * (BigInt, cycles) are replaced rather than thrown on.
+ * @param {unknown} row
+ * @returns {string}
+ */
+export function rowFingerprint(row) {
+  const seen = new WeakSet();
+  let text;
+  try {
+    text = JSON.stringify(row, function (_k, v) {
+      if (typeof v === 'bigint') return `${v}n`;
+      if (v && typeof v === 'object') {
+        if (seen.has(v)) return '[cycle]';
+        seen.add(v);
+        if (!Array.isArray(v)) return Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]));
+      }
+      return v;
+    });
+  } catch {
+    text = String(Object.prototype.toString.call(row));
+  }
+  return `\u0000row:${createHash('sha1').update(text ?? 'undefined').digest('hex')}`;
+}
+
 /** @param {unknown} v */
 function posInt(v) {
   const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
   return Number.isInteger(n) && /** @type {number} */ (n) > 0 ? /** @type {number} */ (n) : null;
 }
 
+/** @param {any} err */
+function isTransportFailure(err) {
+  // A socket/DNS code (ECONNRESET, EAI_AGAIN, UND_ERR_SOCKET...), not any code:
+  // a provider's own error code (ERR_INVALID_URL...) is not transient.
+  const NET = /^(?:E[A-Z]+|UND_ERR_[A-Z_]+)$/;
+  return typeof err?.status === 'number' || NET.test(String(err?.code ?? '')) || NET.test(String(err?.cause?.code ?? ''));
+}
+
+/**
+ * An entry whose legacy sample setting (a provider-specific alias such as
+ * `getro_max_pages`, or camelCase `maxPages`) still applies: the alias becomes
+ * the entry's max_pages / max_jobs, an explicit sample paginate reports as
+ * 'entry-limit', never a silent cap. The canonical key wins when both are set.
+ * Call it on the same line as the alias it reads (the caps guard looks for it).
+ * @template E
+ * @param {E} entry
+ * @param {{ pages?: unknown, jobs?: unknown }} aliases
+ * @returns {E}
+ */
+export function aliasLimits(entry, { pages, jobs } = {}) {
+  const e = /** @type {any} */ (entry ?? {});
+  const out = { ...e };
+  if (posInt(e.max_pages) === null && posInt(pages) !== null) out.max_pages = posInt(pages);
+  if (posInt(e.max_jobs) === null && posInt(jobs) !== null) out.max_jobs = posInt(jobs);
+  return /** @type {E} */ (out);
+}
+
+/** A page whose rows could not be read: a failed page, not an empty board. */
+class MalformedPageError extends Error {
+  constructor(index) {
+    super(`page ${index + 1} could not be read: the response carried no row list (a changed envelope or markup), so it is a failed page, not the board's end`);
+    this.name = 'MalformedPageError';
+    this.walkReason = 'malformed-page';
+  }
+}
+
 /**
  * Walk a paginated board to its proven end.
  *
+ * Every walk gets, from this one place: progress and 'empty' judged on the raw
+ * source rows; a malformed page treated as a failure; a pause before each page
+ * after the first (`delayMs`, else the transport's `ctx.pageDelayMs`); a
+ * bounded retry of a transient page failure (once: a page the provider already
+ * retried with fetchJsonWithRetry is not retried again); a later-page failure
+ * returned as a partial read that keeps what was read; a stop before the
+ * board's watchdog deadline, also partial. A first-page failure, and any
+ * failure in a health probe, is rethrown unchanged.
+ *
  * @template T, C
- * @param {{ maxPages?: unknown } | undefined | null} ctx - provider ctx; only ctx.maxPages (a health probe) is read.
+ * @param {{ maxPages?: unknown, pageDelayMs?: unknown, sleep?: (ms: number) => Promise<void> } | undefined | null} ctx - provider ctx.
  * @param {{ max_pages?: unknown, max_jobs?: unknown } | undefined | null} entry - the portals.yml entry; max_pages / max_jobs are an explicit, reported limit.
  * @param {object} opts
  * @param {C} opts.start - cursor of the first page (offset 0, page 1, a token, ...).
  * @param {(cursor: C, index: number) => Promise<Page<T, C>>} opts.fetchPage
- * @param {(item: T) => string} opts.idOf - stable posting id, for dedup and progress.
- * @param {'throw' | 'partial'} [opts.onError] - a page that throws after the first
- *   page: 'throw' (default) rethrows; 'partial' keeps what was read and reports the
- *   walk as partial ('fetch-error'). A first-page error always throws.
+ * @param {(item: T) => unknown} opts.idOf - a kept posting's id, for dedup of the output.
+ * @param {(row: any) => unknown} opts.rowId - a raw source row's id, for progress. A row
+ *   whose id is missing or not a scalar is keyed by rowFingerprint(row), so it stays
+ *   stable across a re-served page.
+ * @param {number} [opts.delayMs] - this source's own pause between pages; defaults to ctx.pageDelayMs.
  * @param {{ width: number, step: (cursor: C) => C }} [opts.parallel] - once the board
  *   has reported a total, fetch up to `width` pages at a time; `step` gives the
  *   cursor of the page after `cursor` (offset + page size, page + 1). Pages are
@@ -104,10 +185,14 @@ function posInt(v) {
  * @param {number} [opts.ceiling] - test seam for SAFETY_CEILING_PAGES; never set by a provider.
  * @returns {Promise<{ items: T[], end: string, truncated: WalkTruncation | null, total: number | null, pages: number, error?: unknown }>}
  */
-export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = 'throw', parallel, ceiling = SAFETY_CEILING_PAGES }) {
+export async function paginate(ctx, entry, opts) {
+  const { start, fetchPage, idOf, rowId, delayMs, parallel, ceiling = SAFETY_CEILING_PAGES } = opts;
+  if (typeof rowId !== 'function') throw new TypeError('paginate: opts.rowId is required: progress is judged on the raw source rows');
+  if ('onError' in opts || 'ids' in opts) throw new TypeError('paginate: onError/ids were removed: pass page.rows and opts.rowId');
   const probe = posInt(ctx?.maxPages);
   const limitPages = posInt(entry?.max_pages);
   const limitJobs = posInt(entry?.max_jobs);
+  const pause = Number.isFinite(delayMs) ? /** @type {number} */ (delayMs) : (Number.isFinite(ctx?.pageDelayMs) ? Number(ctx?.pageDelayMs) : 0);
   /** @type {T[]} */
   const items = [];
   const kept = new Set();
@@ -116,81 +201,151 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
   let total = null;
   let cursor = start;
   let pages = 0;
+  let slowest = 0;
   /** @type {Promise<Page<T, C>>[]} prefetched pages, in order, starting at `cursor` */
   const queue = [];
-  /** @param {string} reason */
-  const partial = (reason, detail) => ({
-    items, end: reason, total, pages,
-    truncated: /** @type {WalkTruncation} */ ({ reason, fetched: items.length, ...(total === null ? {} : { total }), ...(detail ? { detail } : {}) }),
-  });
-  for (;;) {
-    if (probe !== null && pages >= probe) return { items, end: 'probe', truncated: null, total, pages };
-    // A probe only asks whether the board answers: no bound it meets is a partial read (#7180).
-    if (limitPages !== null && pages >= limitPages) return probe !== null ? { items, end: 'probe', truncated: null, total, pages } : partial('entry-limit');
-    if (pages >= ceiling) return partial('safety-ceiling');
-    let page;
-    try {
-      page = await (queue.shift() ?? fetchPage(cursor, pages));
-    } catch (error) {
-      if (onError !== 'partial' || pages === 0) throw error;
-      // Pages already in flight were requested before the failure; one that
-      // came back is a real part of the board, so keep it (the walk is still
-      // reported partial: the failed page's postings were not read).
-      for (const pending of queue.splice(0)) {
-        try {
-          const sibling = await pending;
-          const rows = Array.isArray(sibling?.items) ? sibling.items : [];
-          for (const row of rows) {
-            const id = scalarId(idOf(row));
-            if (id !== null) {
-              if (kept.has(id)) continue;
-              kept.add(id);
-            }
-            items.push(row);
-          }
-          pages++;
-        } catch {
-          // a failed sibling adds nothing
-        }
-      }
-      // A provider names a known refusal (e.g. 'source-window': the API will not
-      // serve past offset N) with `error.walkReason`, so it is reported as what it is.
-      const reason = typeof (/** @type {any} */ (error))?.walkReason === 'string' ? /** @type {any} */ (error).walkReason : 'fetch-error';
-      // A provider-named reason may say what happened in its own words
-      // (`error.walkDetail`); reportWalks prints it instead of a generic line.
-      const detail = typeof (/** @type {any} */ (error))?.walkDetail === 'string' ? /** @type {any} */ (error).walkDetail : undefined;
-      return { ...partial(reason, detail), error };
-    }
-    pages++;
-    const rows = Array.isArray(page?.items) ? page.items : [];
-    // A malformed id is never coerced: it counts as a fresh row (so it cannot
-    // fake a repeated page), and its row is kept without dedup.
-    const ids = (Array.isArray(page?.ids) ? page.ids : rows.map((r) => idOf(r))).map((v, i) => scalarId(v) ?? `\u0000unkeyed:${pages}:${i}`);
-    if (Number.isFinite(page?.total) && /** @type {number} */ (page.total) >= 0) total = /** @type {number} */ (page.total);
-    if (ids.length === 0) return { items, end: 'empty', truncated: null, total, pages };
-    let fresh = 0;
-    for (const id of ids) if (!seen.has(id)) { seen.add(id); fresh++; }
+  /** @param {unknown} row */
+  const progressKey = (row) => {
+    let raw;
+    try { raw = rowId(row); } catch { raw = undefined; }
+    return scalarId(raw) ?? rowFingerprint(row);
+  };
+  /** @param {T[]} rows */
+  const keep = (rows) => {
     for (const row of rows) {
-      const id = scalarId(idOf(row));
+      let raw;
+      try { raw = idOf(row); } catch { raw = undefined; }
+      const id = scalarId(raw);
       if (id !== null) {
         if (kept.has(id)) continue;
         kept.add(id);
       }
       items.push(row);
     }
+  };
+  /** One page request, paced and retried once, at this one place. */
+  const request = (c, i) => {
+    // A health probe asks whether the board answers, as it answers now: one
+    // request per page, no retry of its own.
+    if (probe !== null) return Promise.resolve().then(() => fetchPage(c, i)).then((page) => {
+      if (!Array.isArray(page?.rows)) throw new MalformedPageError(i);
+      return page;
+    });
+    const deadlineAt = currentDeadline();
+    /** errors the provider's own fetch*WithRetry already retried, with its attempt count */
+    const inner = new WeakMap();
+    return withRetry(async () => {
+      try {
+        const page = await fetchPage(c, i);
+        if (!Array.isArray(page?.rows)) throw new MalformedPageError(i);
+        return page;
+      } catch (err) {
+        // The provider's own fetch*WithRetry already spent the retries on it.
+        if (err && typeof err === 'object' && 'attempts' in err) inner.set(err, err.attempts);
+        throw err;
+      }
+    }, ctx ?? {}, {
+      // Only a transport failure (an HTTP status, or a socket error code) is
+      // retried here: a provider's own parse error or a malformed page is not
+      // transient, and the same response would fail the same way.
+      isRetryable: (err) => !(err && typeof err === 'object' && inner.has(err)) && isTransportFailure(err) && isRetryableError(err),
+      ...(deadlineAt === null ? {} : { deadlineAt }),
+    }).catch((err) => {
+      // The provider's own count is the true one: this wrapper made one call.
+      if (err && typeof err === 'object' && inner.has(err)) err.attempts = inner.get(err);
+      throw err;
+    });
+  };
+  /** Settle prefetched pages before the walk returns: none is left running into the next walk. */
+  const drain = async () => { await Promise.allSettled(queue.splice(0)); };
+  /** @param {string} reason @param {string} [detail] */
+  const partial = async (reason, detail) => {
+    await drain();
+    return {
+      items, end: reason, total, pages,
+      truncated: /** @type {WalkTruncation} */ ({ reason, fetched: items.length, ...(total === null ? {} : { total }), ...(detail ? { detail } : {}) }),
+    };
+  };
+  /** @param {string} end */
+  const done = async (end) => { await drain(); return { items, end, truncated: null, total, pages }; };
+  for (;;) {
+    if (probe !== null && pages >= probe) return done('probe');
+    // A probe only asks whether the board answers: no bound it meets is a partial read (#7180).
+    if (limitPages !== null && pages >= limitPages) return probe !== null ? done('probe') : partial('entry-limit');
+    if (pages >= ceiling) return partial('safety-ceiling');
+    // Stop before the board's watchdog fires, with time for one more page as
+    // slow as the slowest so far, so what was read is returned, not discarded.
+    const deadlineAt = currentDeadline();
+    if (probe === null && pages > 0 && deadlineAt !== null && Date.now() + 2 * slowest + pause >= deadlineAt) {
+      return partial('deadline');
+    }
+    let page;
+    const began = Date.now();
+    try {
+      if (pages > 0 && queue.length === 0 && pause > 0) await sleep(pause, ctx ?? undefined);
+      page = await (queue.shift() ?? request(cursor, pages));
+    } catch (error) {
+      // A probe's answer, and a first page, are the provider's to report as they are.
+      if (probe !== null || pages === 0) throw error;
+      // Pages already in flight were requested before the failure; one that
+      // came back is a real part of the board, so keep it (the walk is still
+      // reported partial: the failed page's postings were not read).
+      for (const pending of queue.splice(0)) {
+        try {
+          const sibling = await pending;
+          keep(Array.isArray(sibling?.items) ? sibling.items : []);
+          pages++;
+        } catch {
+          // a failed sibling adds nothing
+        }
+      }
+      // Nothing read to keep: the failure is the whole answer.
+      if (items.length === 0) throw error;
+      // A provider names a known refusal (e.g. 'source-window': the API will not
+      // serve past offset N) with `error.walkReason`, so it is reported as what it is.
+      const reason = typeof (/** @type {any} */ (error))?.walkReason === 'string' ? /** @type {any} */ (error).walkReason : 'fetch-error';
+      // A provider-named reason may say what happened in its own words
+      // (`error.walkDetail`); reportWalks prints it instead of a generic line.
+      const detail = typeof (/** @type {any} */ (error))?.walkDetail === 'string' ? /** @type {any} */ (error).walkDetail : undefined;
+      return { ...(await partial(reason, detail)), error };
+    }
+    slowest = Math.max(slowest, Date.now() - began);
+    pages++;
+    const rows = /** @type {unknown[]} */ (page.rows);
+    if (Number.isFinite(page?.total) && /** @type {number} */ (page.total) >= 0) total = /** @type {number} */ (page.total);
+    if (rows.length === 0) {
+      keep(Array.isArray(page?.items) ? page.items : []);
+      return done('empty');
+    }
+    let fresh = 0;
+    for (const row of rows) {
+      const key = progressKey(row);
+      if (!seen.has(key)) { seen.add(key); fresh++; }
+    }
+    keep(Array.isArray(page?.items) ? page.items : []);
     // An entry max_jobs sample holds on every page, the last one included: a
     // final page that crosses it is trimmed and reported like any other.
     if (limitJobs !== null && probe === null && items.length > limitJobs) {
-      const r = partial('entry-limit');
+      const r = await partial('entry-limit');
       r.items = items.slice(0, limitJobs);
       r.truncated.fetched = r.items.length;
       return r;
     }
-    if (fresh === 0) return { items, end: 'no-new-ids', truncated: null, total, pages };
-    if (page.end) return { items, end: String(page.end), truncated: null, total, pages };
-    if (page.next === null || page.next === undefined) return { items, end: 'last-page', truncated: null, total, pages };
+    // A page of only already-seen rows ends the walk either way (more requests
+    // would re-serve the same rows), but while the source still reports more
+    // rows than were seen, that end is the source's failure to page, not the
+    // board's end: it is reported partial. An overstated total can only make a
+    // whole read look partial, never a partial one look whole.
+    // Only a page the source says leads on (`next`) is a repeat; a short last
+    // page of seen rows is the board's own tail.
+    if (fresh === 0) {
+      const more = page.next !== null && page.next !== undefined;
+      return more && total !== null && seen.size < total ? partial('repeated-page') : done(more ? 'no-new-ids' : 'last-page');
+    }
+    if (page.end) return done(String(page.end));
+    if (page.next === null || page.next === undefined) return done('last-page');
     if (limitJobs !== null && items.length >= limitJobs && probe === null) {
-      const r = partial('entry-limit');
+      const r = await partial('entry-limit');
       r.items = items.slice(0, limitJobs);
       r.truncated.fetched = r.items.length;
       return r;
@@ -199,16 +354,17 @@ export async function paginate(ctx, entry, { start, fetchPage, idOf, onError = '
     if (parallel && parallel.width > 1 && total !== null && queue.length === 0) {
       // Prefetch only the pages the reported total still needs, and never past
       // a bound the loop would stop at anyway.
-      const left = Math.max(1, Math.ceil((total - seen.size) / ids.length));
+      const left = Math.max(1, Math.ceil((total - seen.size) / rows.length));
       const bound = Math.min(
         left, parallel.width,
         probe === null ? Infinity : probe - pages,
         limitPages === null ? Infinity : limitPages - pages,
         ceiling - pages,
       );
+      if (bound > 0 && pause > 0) await sleep(pause, ctx ?? undefined);
       let c = cursor;
       for (let k = 0; k < bound; k++) {
-        const pending = fetchPage(c, pages + k);
+        const pending = request(c, pages + k);
         pending.catch(() => {}); // consumed (and rethrown) in order above
         queue.push(pending);
         c = parallel.step(c);
@@ -243,17 +399,23 @@ export function reportWalks(jobs, provider, name, walks) {
   const t = hit.find((w) => w.reason !== 'entry-limit') ?? hit[0];
   const total = walks.length === 1 ? t.total : undefined;
   const counts = total === undefined ? `${jobs.length} read` : `${jobs.length} of ${total}`;
-  const why = t.reason === 'entry-limit'
+  // A provider's own detail says what happened on that source (e.g. a feed with
+  // no filter to narrow by), so it wins over the generic advice for the reason.
+  const why = t.detail ? t.detail : t.reason === 'entry-limit'
     ? 'stopped at the max_pages/max_jobs set on this entry; remove them to read the whole board'
     : t.reason === 'fetch-error'
       ? 'a page request failed mid-walk'
+      : t.reason === 'malformed-page'
+        ? 'a page came back without its row list (changed envelope or markup), so the rest of the board was not read'
+      : t.reason === 'repeated-page'
+        ? 'the source re-served earlier postings while reporting more, so the rest could not be paged to'
+      : t.reason === 'deadline'
+        ? 'the board ran out of its time budget; what was read is kept'
       : t.reason === 'source-window'
         ? 'the source refuses to page past its result window; split the entry into narrower queries (facets) to read the rest'
       : t.reason === 'safety-ceiling'
         ? `no proof of the board's end after ${SAFETY_CEILING_PAGES} requests; this is a provider bug, not a cap to raise`
-        // Any other reason is one a provider named itself (error.walkReason):
-        // print its own detail, never the ceiling text.
-        : (t.detail ?? 'the provider stopped this walk before the board\'s end');
+        : 'the provider stopped this walk before the board\'s end';
   console.error(`⚠️  ${provider}: ${name ?? '(unnamed)'} partly read (${t.reason}, ${counts}): ${why}`);
   return markTruncated(jobs, t.reason, { fetched: jobs.length, ...(total === undefined ? {} : { total }) });
 }

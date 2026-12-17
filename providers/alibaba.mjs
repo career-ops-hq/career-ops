@@ -32,7 +32,7 @@ import { randomUUID } from 'crypto';
 import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markKeywordScope } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, aliasLimits } from './_paginate.mjs';
 
 const API_HOST = 'talent.alibaba.com';
 const API = `https://${API_HOST}/position/search`;
@@ -151,14 +151,18 @@ export default {
       // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
       let walk;
       let failure = null;
+      // Every request after the first pays the delay, keyword switches included.
+      if (firstRequest) firstRequest = false;
+      else await sleep(INTER_PAGE_DELAY_MS, ctx);
       try {
-        walk = await paginate(ctx, entry, {
+        // A max_pages written as any positive number ("1e2", 2.5) was always a
+        // sample of that many whole pages here; the helper reads only integers.
+        walk = await paginate(ctx, aliasLimits(entry, { pages: Math.floor(Number(entry?.max_pages)) }), {
           start: 1,
           idOf: (job) => job.url,
-          onError: 'partial',
+          rowId: (/** @type {any} */ p) => p?.id,
+          delayMs: INTER_PAGE_DELAY_MS,
           fetchPage: async (page) => {
-            if (firstRequest) firstRequest = false;
-            else await sleep(INTER_PAGE_DELAY_MS, ctx);
             const json = /** @type {any} */ (await ctx.fetchJson(API, {
               method: 'POST',
               headers: {
@@ -185,8 +189,7 @@ export default {
             const rows = json.content.datas;
             // Progress is judged on the source's own rows: a page whose rows were
             // all rejected does not end the keyword, since later pages may hold valid ones.
-            const ids = rows.map((p, i) => (p && typeof p === 'object' && p.id != null ? `id:${p.id}` : `row:${page}:${i}`));
-            return { items: jobs, ids, total: total > 0 ? total : null, next: rows.length < PAGE_SIZE ? null : page + 1 };
+            return { rows, items: jobs, total: total > 0 ? total : null, next: rows.length < PAGE_SIZE ? null : page + 1 };
           },
         });
       } catch (err) {

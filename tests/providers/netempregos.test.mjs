@@ -440,6 +440,20 @@ try {
     }
   }
 
+  // A full page that repeats every earlier card and adds one new titleless
+  // card is still progress: the walk reads the next page (PRRT_kwDOR50T8s7FbTDS).
+  {
+    const entry = { name: 'Titleless', careers_url: 'https://www.net-empregos.com/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0' };
+    const first = [];
+    for (let i = 0; i < 18; i++) first.push(card({ id: 2000 + i, title: `Engineer ${i}`, employer: 'Acme' }));
+    const second = [...first.slice(1), card({ id: 2999, title: '', employer: 'Acme' })];
+    const pages = [listing(first, { total: 9999 }), listing(second, { total: 9999 }), listing([card({ id: 3000, title: 'Late role', employer: 'Acme' })], { total: 9999 })];
+    let n = 0;
+    const out = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => pages[n++] });
+    if (n === 3 && out.length === 19 && !out.truncated) pass('fetch() counts a titleless card as progress and reads the next page');
+    else fail(`fetch() titleless-card progress: ${n} requests, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
+  }
+
   for (const careers_url of [
     'https://evil.example.com/pesquisa-empregos.asp',
     'https://www.net-empregos.com/16250392/lab-technician/',

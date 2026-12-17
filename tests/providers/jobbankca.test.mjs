@@ -422,6 +422,39 @@ try {
     else fail(`jobbankca.fetch() only slept ${slept}ms total for 2 requests`);
   }
 
+  // A blank <id> is no id: two full pages whose entries all carry blank ids
+  // but distinct links are two pages of progress, not a repeated page.
+  {
+    const blankEntry = (n) => `<entry><title><![CDATA[role ${n}]]></title><link rel="alternate" href="https://www.jobbank.gc.ca/jobsearch/jobposting/${n}"/><id>   </id><updated>2026-08-20T08:00:00Z</updated></entry>`;
+    const feed = (from, n) => `<?xml version="1.0"?><feed>${Array.from({ length: n }, (_, i) => blankEntry(from + i)).join('')}</feed>`;
+    let calls = 0;
+    const got = await jobbankca.fetch(
+      { provider: 'jobbankca', name: 'Blank ids', jobbankca: { keywords: ['developer'] } },
+      { sleep: async () => {}, fetchText: async (url) => { calls++; const page = Number(new URL(url).searchParams.get('page')); return page === 1 ? feed(0, 100) : page === 2 ? feed(100, 100) : feed(200, 1); } },
+    );
+    if (calls === 3 && got.length === 201 && !got.truncated) pass('jobbankca.fetch() treats blank feed ids as missing and keeps walking');
+    else fail(`jobbankca blank ids: ${calls} requests, ${got.length} jobs, truncated=${JSON.stringify(got.truncated)}`);
+  }
+
+  // A health probe's request-budget rejection propagates unchanged, never
+  // recorded as a failed keyword with a partial-read warning.
+  {
+    class ProbePageBudgetReached extends Error {}
+    const budget = new ProbePageBudgetReached('budget');
+    let caught = null;
+    const origErr = console.error;
+    const warned = [];
+    console.error = (m) => warned.push(String(m));
+    try {
+      await jobbankca.fetch(
+        { provider: 'jobbankca', name: 'Probe', jobbankca: { keywords: ['a', 'b'] } },
+        { maxPages: 1, sleep: async () => {}, fetchText: async (url) => { if (url.includes('searchstring=b')) throw budget; return '<?xml version="1.0"?><feed></feed>'; } },
+      );
+    } catch (err) { caught = err; } finally { console.error = origErr; }
+    if (caught === budget && warned.length === 0) pass('jobbankca.fetch() rethrows a probe rejection unchanged');
+    else fail(`jobbankca probe rejection: caught=${caught?.message} warnings=${JSON.stringify(warned)}`);
+  }
+
   // A page can contain the full 100 raw Atom entries even when one is
   // filtered during parsing. Pagination is determined by the upstream page
   // size, not by how many rows survive local validation.

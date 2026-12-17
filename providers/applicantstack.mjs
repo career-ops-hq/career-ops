@@ -24,7 +24,7 @@
 import { departmentTeamFields } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { HTML_TAG_RE } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantstack\.com$/;
@@ -63,7 +63,7 @@ const cellText = (html) => decodeEntities(html.replace(HTML_TAG_RE, ' ')).replac
  * @param {string} html
  * @param {string} host
  * @param {string} companyName
- * @returns {{ jobs: any[], rawRows: number, total: number | undefined }}
+ * @returns {{ jobs: any[], rawRows: number, rows: string[], total: number | undefined }}
  */
 export function parseOpeningsPage(html, host, companyName) {
   if (typeof html !== 'string' || !/applicantstack\.com/i.test(html)) {
@@ -76,15 +76,18 @@ export function parseOpeningsPage(html, host, companyName) {
     if (/href=["'][^"']*\/x\/detail\/[^"']+["']/i.test(html)) {
       throw new Error(`applicantstack: ${companyName} has /x/detail/ links but no data-table — markup changed?`);
     }
-    return { jobs: [], rawRows: 0, total: Number.isFinite(total) ? total : undefined };
+    return { jobs: [], rawRows: 0, rows: [], total: Number.isFinite(total) ? total : undefined };
   }
   const jobs = [];
   const seen = new Set();
   let rawRows = 0;
+  /** @type {string[]} every posting row's markup, kept or not */
+  const rows = [];
   for (const m of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
     const cells = [...m[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]);
     if (cells.length === 0) continue; // header row
     rawRows += 1;
+    rows.push(m[1]);
     const href = cells[0].match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
     let id = '';
     try {
@@ -106,7 +109,7 @@ export function parseOpeningsPage(html, host, companyName) {
   if (rawRows > 0 && jobs.length === 0) {
     throw new Error(`applicantstack: ${companyName} listed ${rawRows} rows but none had a /x/detail/<id> link — markup changed?`);
   }
-  return { jobs, rawRows, total: Number.isFinite(total) ? total : undefined };
+  return { jobs, rawRows, rows, total: Number.isFinite(total) ? total : undefined };
 }
 
 /** @type {Provider} */
@@ -123,16 +126,23 @@ export default {
     if (!host) throw new Error(`applicantstack: cannot derive a <board>.applicantstack.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
     // A first-page failure (and any failure under a health probe) propagates
-    // unwrapped: there is no partial board to keep.
+    // unchanged (paginate). A later page is kept apart by cause: a request that
+    // failed is 'fetch-error', a page whose markup no longer parses is
+    // 'malformed-page', named in the scan's partly-read line.
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      onError: Number.isInteger(ctx?.maxPages) ? 'throw' : 'partial',
+      rowId: (/** @type {string} */ row) => row.match(/\/x\/detail\/([^/"'?#]+)/i)?.[1],
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const html = await fetchTextWithRetry(ctx, `https://${host}/x/openings${page > 1 ? `?pge=${page}` : ''}`, { redirect: 'error' });
-        const parsed = parseOpeningsPage(html, host, name);
-        return { items: parsed.jobs, next: page + 1, ...(parsed.total !== undefined ? { total: parsed.total } : {}) };
+        let parsed;
+        try {
+          parsed = parseOpeningsPage(html, host, name);
+        } catch (err) {
+          throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
+        }
+        return { rows: parsed.rows, items: parsed.jobs, next: page + 1, ...(parsed.total !== undefined ? { total: parsed.total } : {}) };
       },
     });
     if (walk.error) console.error(`⚠️  applicantstack: ${name} page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${walk.items.length} postings`);

@@ -297,6 +297,22 @@ try {
     fail(`mokahr.fetch() calls = ${JSON.stringify(paged.calls)}`);
   }
 
+  // A later page whose envelope has no jobs array is a failed page, not the
+  // keyword's end: the jobs already read are kept, marked partial.
+  const noJobsArray = mkCtx(({ offset }) => ({
+    success: true,
+    data: offset === 0 ? { jobStats: { total: 0 }, jobs: Array.from({ length: 50 }, (_, i) => mkJob(`m${i}`, `岗位M${i}`)) } : { jobStats: { total: 0 } },
+  }));
+  const origErrM = console.error; console.error = () => {};
+  let noJobsArrayJobs;
+  try { noJobsArrayJobs = await mokahr.fetch({ name: 'Example Labs', careers_url: MOKA_URL, keywords: ['AI'] }, noJobsArray.ctx); }
+  finally { console.error = origErrM; }
+  if (noJobsArrayJobs.length === 50 && noJobsArrayJobs.truncated?.reason === 'malformed-page') {
+    pass('mokahr.fetch() reads a later page without a jobs array as a failed page (partial), not the end');
+  } else {
+    fail(`mokahr.fetch() later page without jobs[]: ${noJobsArrayJobs.length} jobs, truncated = ${JSON.stringify(noJobsArrayJobs.truncated)}`);
+  }
+
   const malformedFullPage = mkCtx(({ offset }) => ({
     success: true,
     data: {

@@ -485,29 +485,33 @@ try {
     }
   }
 
-  // ── fetch(): tolerates a malformed/missing `results` field instead of
-  // crashing — a transport bug or an unannounced API shape change should
-  // surface as zero jobs from that page, not an unhandled exception. ──
+  // ── fetch(): a malformed/missing `results` field is a failed page, never an
+  // empty search: read as zero jobs it would hide an unannounced API shape
+  // change as "no openings". With every keyword failing, the board fails;
+  // a later page with no results array keeps what was read, marked partial. ──
   {
-    const malformed = await mycareersfuture.fetch(
-      { provider: 'mycareersfuture', name: 'Malformed', mycareersfuture: { keywords: ['x'] } },
-      { fetchJson: async () => ({ results: null }) },
-    );
-    if (Array.isArray(malformed) && malformed.length === 0) {
-      pass('mycareersfuture.fetch() tolerates a non-array results field, returning no jobs');
-    } else {
-      fail(`mycareersfuture.fetch() with results:null returned ${JSON.stringify(malformed)}`);
+    for (const [label, body] of [['results:null', { results: null }], ['{}', {}]]) {
+      let threw = null;
+      try {
+        await mycareersfuture.fetch(
+          { provider: 'mycareersfuture', name: 'Malformed', mycareersfuture: { keywords: ['x'] } },
+          { fetchJson: async () => body },
+        );
+      } catch (e) { threw = e; }
+      if (threw && /could not be read/.test(threw.message)) pass(`mycareersfuture.fetch() fails on a ${label} response instead of reading it as an empty search`);
+      else fail(`mycareersfuture.fetch() with ${label} response: ${threw ? threw.message : 'did not throw'}`);
     }
-
-    const emptyBody = await mycareersfuture.fetch(
-      { provider: 'mycareersfuture', name: 'Empty body', mycareersfuture: { keywords: ['x'] } },
-      { fetchJson: async () => ({}) },
-    );
-    if (Array.isArray(emptyBody) && emptyBody.length === 0) {
-      pass('mycareersfuture.fetch() tolerates a response with no results key at all');
-    } else {
-      fail(`mycareersfuture.fetch() with {} response returned ${JSON.stringify(emptyBody)}`);
-    }
+    const full = Array.from({ length: 100 }, (_, i) => ({ uuid: `u${i}`, title: `Role ${i}`, metadata: { jobPostId: `MCF-${i}`, jobDetailsUrl: `https://www.mycareersfuture.gov.sg/job/x/role-u${i}` }, postedCompany: { name: 'Acme' } }));
+    const origErr = console.error; console.error = () => {};
+    let later;
+    try {
+      later = await mycareersfuture.fetch(
+        { provider: 'mycareersfuture', name: 'Later malformed', mycareersfuture: { keywords: ['x'] } },
+        { fetchJson: async (url) => (new URL(url).searchParams.get('page') === '0' ? { results: full } : {}) },
+      );
+    } finally { console.error = origErr; }
+    if (later.truncated?.reason === 'malformed-page' && later.length > 0) pass('mycareersfuture.fetch() keeps page 1 and marks partial when a later page has no results array');
+    else fail(`mycareersfuture.fetch() later malformed page: ${later.length} jobs, truncated=${JSON.stringify(later.truncated)}`);
   }
 
   // ── fetch(): a non-ASCII keyword (Mandarin/Malay/Tamil are all official

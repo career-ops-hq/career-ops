@@ -149,13 +149,12 @@ export default {
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
     const companyName = entry.name || origin;
-    let firstRequest = true;
-    /** @param {string} keyword @param {number} offset */
-    const fetchPage = async (keyword, offset) => {
-      // Every request after the first pays the delay; the pages of one parallel
-      // batch are started together, so they wait it out together.
-      if (firstRequest) firstRequest = false;
-      else await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {string} keyword @param {number} offset @param {boolean} firstOfLaterKeyword */
+    const fetchPage = async (keyword, offset, firstOfLaterKeyword) => {
+      // The walker paces the pages of one keyword (delayMs below; a parallel
+      // batch waits it out together). The first page of a later keyword pays
+      // the same delay here, so every request after the first is paced.
+      if (firstOfLaterKeyword) await sleep(INTER_PAGE_DELAY_MS, ctx);
       // The page number rides on a failure, so a mid-batch error names the page
       // that failed rather than the count of pages read before it.
       const tag = (/** @type {any} */ err) => (err && typeof err === 'object' ? Object.assign(err, { feishuPage: offset / PAGE_SIZE + 1 }) : err);
@@ -173,12 +172,16 @@ export default {
       if (json?.code !== 0) {
         throw tag(new Error(`API error: code=${json?.code}`));
       }
-      const sourcePage = Array.isArray(json?.data?.job_post_list) ? json.data.job_post_list : [];
+      // A response with no job_post_list is a failed page, never the end of the keyword.
+      const sourcePage = Array.isArray(json?.data?.job_post_list) ? json.data.job_post_list : null;
+      if (!sourcePage) return { rows: null, items: [], next: null };
       const parsed = parseFeishuJobsResponse(json, companyName, origin);
       return {
+        // Progress counts every row the API returned, kept or not; a row with no
+        // id is keyed by the walker's stable fingerprint, so a full page of
+        // id-less rows is neither an empty page nor new on every offset.
+        rows: sourcePage,
         items: parsed.jobs,
-        // Progress counts every row the API returned with an id, kept or not.
-        ids: sourcePage.filter((p) => p && p.id != null).map((p) => String(p.id)),
         total: parsed.total > 0 ? parsed.total : null,
         // A short page is the end of the keyword.
         next: sourcePage.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
@@ -195,15 +198,18 @@ export default {
       try {
         walk = await paginate(ctx, entry, {
           start: 0,
-          fetchPage: (offset) => fetchPage(keyword, offset),
+          fetchPage: (offset, index) => fetchPage(keyword, offset, index === 0 && keywordIndex > 0),
           idOf: (job) => job.url,
-          onError: 'partial',
+          rowId: (/** @type {any} */ p) => (p && typeof p === 'object' ? p.id : null),
+          delayMs: INTER_PAGE_DELAY_MS,
           parallel: { width: PAGE_CONCURRENCY, step: (offset) => offset + PAGE_SIZE },
         });
       } catch (err) {
-        // A keyword's first page failing: with nothing read yet the board is
-        // broken; otherwise keep what earlier keywords collected.
-        if (seen.size === 0) throw err;
+        // A probe's rejection (verify-portals' page-budget stop included) goes
+        // back as it is, never turned into a fetch-error. A keyword with
+        // nothing to keep failing: with nothing read yet the board is broken;
+        // otherwise keep what earlier keywords collected.
+        if (Number(ctx?.maxPages) > 0 || seen.size === 0) throw err;
         walk = { items: [], error: err, truncated: { reason: 'fetch-error', fetched: 0 } };
       }
       for (const job of walk.items) if (!seen.has(job.url)) seen.set(job.url, job);

@@ -28,15 +28,20 @@ const stub = (respond, extra = {}) => {
 
 const pageOf = (url) => new URL(url).searchParams.get('page') || '1';
 
-// A page past the last 302-redirects to the last page; redirect:'error' refuses it
-// with undici's bare TypeError (providers/_http.mjs isRefusedRedirectError).
-const refusedRedirect = () => new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+// A page past the last 302-redirects to the last page of the same search. A later
+// page is asked with redirect:'manual', so the 3xx arrives as an error carrying
+// its status and Location (providers/_http.mjs), never followed.
+const redirectTo = (url, page) => {
+  const to = new URL(url);
+  if (page > 1) to.searchParams.set('page', String(page)); else to.searchParams.delete('page');
+  return Object.assign(new Error('HTTP 302'), { status: 302, location: to.pathname + to.search });
+};
 // A realistic search of `total` offers: 30 cards a page, a short last page, and a
-// refused redirect for any page past the last.
+// redirect back to the last page for any page past it.
 const board = (total) => (url) => {
   const n = Number(pageOf(url));
   const last = Math.max(1, Math.ceil(total / 30));
-  if (n > last) throw refusedRedirect();
+  if (n > last) throw redirectTo(url, last);
   const count = Math.max(0, Math.min(30, total - (n - 1) * 30));
   return page(Array.from({ length: count }, (_, i) => card({ id: `${n}${String(i).padStart(3, '0')}` })), total);
 };
@@ -197,7 +202,7 @@ try {
     if (calls.length === 2 && calls.every((c) => c.url.split('q%5B%5D=').length === 2)) pass('jobscz.fetch() sends one request per keyword, each with one q[] value');
     else fail(`jobscz.fetch() requested ${JSON.stringify(calls.map((c) => c.url))}`);
 
-    if (calls.length && calls.every((c) => c.opts?.redirect === 'error')) pass('jobscz.fetch() passes redirect:"error" on every request');
+    if (calls.length && calls.every((c) => c.opts?.redirect === (pageOf(c.url) === '1' ? 'error' : 'manual'))) pass('jobscz.fetch() never follows a redirect (page 1 "error", later pages "manual")');
     else fail(`jobscz.fetch() opts = ${JSON.stringify(calls.map((c) => c.opts))}`);
   }
 
@@ -211,12 +216,40 @@ try {
 
   {
     // The count is never an end: a search that fills its last page exactly asks for one more
-    // page, which answers the refused redirect, and the walk is complete.
+    // page, which redirects back to the last page of the same search, and the walk is complete.
     const { calls, ctx } = stub(board(60));
     let jobs = [];
     const text = await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
-    if (calls.length === 3 && jobs.length === 60 && jobs.truncated === undefined && text === '') pass('jobscz.fetch() ends on the refused redirect past a full last page, complete and silent');
+    if (calls.length === 3 && jobs.length === 60 && jobs.truncated === undefined && text === '') pass('jobscz.fetch() ends on the redirect back to the last page past a full last page, complete and silent');
     else fail(`exact multiple: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}, stderr ${JSON.stringify(text)}`);
+  }
+
+  {
+    // Any other redirect on a later page (an interstitial, another search) is a
+    // failed page: page 1 is kept and the walk is reported partial, never complete.
+    const { calls, ctx } = stub((url) => {
+      if (pageOf(url) === '1') return board(60)(url);
+      throw Object.assign(new Error('HTTP 302'), { status: 302, location: '/consent?return=%2Fprace%2F' });
+    });
+    let jobs = [];
+    await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
+    if (calls.length === 2 && jobs.length === 30 && jobs.truncated?.reason === 'fetch-error') pass('jobscz.fetch() reports a later-page redirect elsewhere as a partial read, not the end');
+    else fail(`interstitial redirect: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}`);
+  }
+
+  {
+    // A full page of cards that all fail to parse (no title) is still progress:
+    // the walk asks for the next page instead of reading it as the end.
+    const { calls, ctx } = stub((url) => {
+      const n = pageOf(url);
+      if (n === '1') return page(Array.from({ length: 30 }, (_, i) => card({ id: `1${String(i).padStart(3, '0')}` })), 61);
+      if (n === '2') return page(Array.from({ length: 30 }, (_, i) => card({ id: `2${String(i).padStart(3, '0')}`, title: '' })), 61);
+      return page([card({ id: '3000' })], 61);
+    });
+    let jobs = [];
+    await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
+    if (calls.length === 3 && jobs.length === 31 && jobs.truncated === undefined) pass('jobscz.fetch() keeps walking past a full page of title-less cards');
+    else fail(`title-less page: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}`);
   }
 
   {

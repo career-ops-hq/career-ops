@@ -453,7 +453,8 @@ export default {
         if (cards.length === 0 && postingLinks > 0) {
           unparsablePage = true;
           console.error(`⚠️  google: ${entry.name} stopped ${label} at page ${page}: it links to ${postingLinks} posting(s) but no card could be parsed (${byId.size} jobs so far)`);
-          return { items: [], ids: [], next: null };
+          // Flagged above (unparsable-page) and marked on the result below.
+          return { rows: [], items: [], next: null };
         }
         for (const id of linkIds) linkedIds.add(id);
         const items = [];
@@ -473,11 +474,12 @@ export default {
         // mistaken for Google re-serving an earlier page. "Short" counts every
         // posting link too, so one unparsable card on a full page does not end
         // the walk.
-        return { items, ids: [...linkIds], next: postingLinks < PAGE_SIZE ? null : page + 1 };
+        return { rows: [...linkIds], items, next: postingLinks < PAGE_SIZE ? null : page + 1 };
       };
       let walk;
       try {
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (card) => card.id, onError: 'partial' });
+        // fetchPage paces itself across queries (requestsMade), so the walker adds no pause.
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (card) => card.id, rowId: (/** @type {string} */ id) => id, delayMs: 0 });
       } catch (err) {
         // While probing, a rejection propagates unwrapped (verify-portals needs it),
         // and a markup change is loud. Track page-1 failures across all queries:

@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { randomUUID } from 'node:crypto';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -109,6 +109,13 @@ const PAGE_DELAY_MS = 150; // polite pacing — full walks are >100 sequential r
 // Page size for the JSON fragment transport. 100 is honored live by both known
 // legacy tenants (UHG, Kaiser); the HTML page hard-codes 15.
 const FRAGMENT_RECORDS_PER_PAGE = 100;
+
+// The result window observed live on a very large tenant: its search index
+// serves nothing past offset 10,000 (100 pages of 100, the default
+// Elasticsearch/Solr `max_result_window`) while it claims more. An empty page
+// exactly at that boundary, on a board that claims more results, is that
+// refusal, reported as 'source-window'; any other empty page is a natural end.
+const RESULT_WINDOW = 10_000;
 /** @param {string} s */
 function clean(s) {
   return decodeEntities(s.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
@@ -323,10 +330,23 @@ export function parseLegacyResults(html, origin) {
  * @returns {number}
  */
 export function countResultCards(html) {
-  if (typeof html !== 'string') return 0;
-  const modern = html.split(/<li class="search-results-list__item/).length - 1;
-  const ids = new Set([...html.matchAll(/data-job-id="([^"]+)"/gi)].map((m) => m[1]));
-  return Math.max(modern, ids.size);
+  return resultCards(html).length;
+}
+
+/**
+ * The result cards a page carries as the source sent it, kept or not, each with
+ * the job id it names when it names one: the modern list items, or the distinct
+ * job ids the legacy layouts put on their links (whichever layout shows more).
+ * The walk judges progress on these, so a card the parsers drop is still progress.
+ * @param {string} html
+ * @returns {{ id: string | null, html: string }[]}
+ */
+export function resultCards(html) {
+  if (typeof html !== 'string') return [];
+  const modern = html.split(/<li class="search-results-list__item/).slice(1)
+    .map((card) => ({ id: card.match(/data-job-id="([^"]+)"/i)?.[1] ?? card.match(/href="([^"]+)"/i)?.[1] ?? null, html: card }));
+  const legacy = [...new Set([...html.matchAll(/data-job-id="([^"]+)"/gi)].map((m) => m[1]))].map((id) => ({ id, html: '' }));
+  return modern.length >= legacy.length ? modern : legacy;
 }
 
 /**
@@ -400,7 +420,6 @@ export default {
     // ProbePageBudgetReached, by `instanceof`, and reads it as "endpoint live,
     // count unknown". Reference: providers/vdab.mjs.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const onError = probing ? 'throw' : 'partial';
     // Proof of life across BOTH transports: any resolved request — including a
     // fragment 200 that parses to zero rows — proves the tenant is reachable,
     // so a later HTML page-1 failure must not read as "unreachable".
@@ -419,6 +438,31 @@ export default {
       if (page === 1) learned.size = cards;
       return page > 1 && cards < learned.size ? null : page + 1;
     };
+    /**
+     * One results page as the walk sees it. Cards that are present but none of
+     * which parse is a markup change, never an empty page; an empty page at
+     * the documented result window, on a board claiming more, is the source
+     * refusing to page further.
+     * @param {string} html @param {number} page @param {{size: number}} learned
+     */
+    const toPage = (html, page, learned) => {
+      const cards = resultCards(html);
+      const rows = cards.length ? parseResults(html, origin) : [];
+      if (cards.length > 0 && rows.length === 0) {
+        throw new Error(`radancy: page ${page} of ${entry.name} carries ${cards.length} result cards but none could be parsed — the results markup changed`);
+      }
+      if (cards.length === 0 && page > 1 && (page - 1) * learned.size === RESULT_WINDOW) {
+        const claimed = readFragmentTotals(html).totalResults ?? learned.claimed;
+        if (claimed !== null && claimed !== undefined && claimed > RESULT_WINDOW) {
+          throw Object.assign(new Error(`radancy: ${entry.name} serves no results past offset ${RESULT_WINDOW} while claiming ${claimed}`), {
+            walkReason: 'source-window',
+            walkDetail: `the tenant's search serves no results past offset ${RESULT_WINDOW} (it claims ${claimed}); the rest of the board cannot be paged`,
+          });
+        }
+      }
+      if (page === 1) learned.claimed = readFragmentTotals(html).totalResults;
+      return { items: rows, rows: cards, next: nextAfter(page, cards.length, learned) };
+    };
 
     // ── Preferred transport: the JSON results fragment ───────────────────────
     // Tried first because on legacy-markup tenants the ?p=N HTML page carries a
@@ -427,15 +471,15 @@ export default {
     // through to the HTML walk below, so tenants without this endpoint are
     // unaffected.
     if (typeof ctx.fetchJson === 'function') {
-      const learned = { size: 0 };
+      const learned = { size: 0, claimed: /** @type {number | null} */ (null) };
       let walk = null;
       try {
         walk = await paginate(ctx, entry, {
           start: 1,
           idOf: (row) => row.id,
-          onError,
-          fetchPage: async (page, index) => {
-            if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+          rowId: (card) => card.id,
+          delayMs: PAGE_DELAY_MS,
+          fetchPage: async (page) => {
             const json = await fetchJsonWithRetry(ctx, buildFragmentUrl(listUrl, page), {
               redirect: 'error',
               headers: { accept: 'application/json', 'x-requested-with': 'XMLHttpRequest' },
@@ -455,14 +499,11 @@ export default {
             }
             succeededOnce = true;
             // A clean, structured empty page is the natural end even when it
-            // lands well short of the reported totals. Observed live on one
-            // very large tenant landing exactly at offset 10,000 (100 pages of
-            // 100, the default Elasticsearch/Solr `max_result_window`) while
-            // it claimed 229 pages; TalentBrew's fragment API exposes no
-            // documented facet split to route around it, so that tenant's
-            // read ends there.
-            const rows = json.results ? parseResults(json.results, origin) : [];
-            return { items: rows, next: nextAfter(page, countResultCards(json.results), learned) };
+            // lands well short of the reported totals, except at the result
+            // window (RESULT_WINDOW): there it is the source's refusal, and
+            // TalentBrew's fragment API exposes no documented facet split to
+            // route around it, so it is reported as 'source-window'.
+            return toPage(json.results, page, learned);
           },
         });
       } catch (err) {
@@ -482,20 +523,20 @@ export default {
     // THROW so scan/portal-health record a failure instead of "live but empty"
     // (meituan/tencent idiom). A resolved fragment request above, or a mid-scan
     // failure here, keeps partials instead.
-    const learned = { size: 0 };
+    const learned = { size: 0, claimed: /** @type {number | null} */ (null) };
     let walk;
     try {
       walk = await paginate(ctx, entry, {
         start: 1,
         idOf: (row) => row.id,
-        onError,
-        fetchPage: async (page, index) => {
-          if (index > 0) await sleep(PAGE_DELAY_MS, ctx);
+        rowId: (card) => card.id,
+        delayMs: PAGE_DELAY_MS,
+        fetchPage: async (page) => {
           const html = await fetchTextWithRetry(ctx, `${listUrl}?p=${page}`, { redirect: 'error', headers: { accept: 'text/html' } });
           succeededOnce = true;
           // Past the last page the site returns no rows; a server that clamps
           // ?p= to the last page repeats ids already seen. Both end the walk.
-          return { items: parseResults(html, origin), next: nextAfter(page, countResultCards(html), learned) };
+          return toPage(html, page, learned);
         },
       });
     } catch (err) {

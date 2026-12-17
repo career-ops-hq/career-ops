@@ -496,3 +496,14 @@ test('apply-form links with a bad site id, host or path are not claimed', async 
     assert.equal(talentlink.detect({ name: 'Acme', careers_url }), null, careers_url);
   }
 });
+
+test('a row with a malformed (non-scalar) id is skipped, not thrown on, and its page keeps its other postings', () => {
+  const bad = { id: { toString: null }, jobFields: { jobTitle: 'Broken' } };
+  let out;
+  assert.doesNotThrow(() => {
+    out = parseJobsResponse(jobsPage([bad, row(1)]), { detailPage: `${BOARD}details.html`, company: 'Acme', locations: parseCriteria({}) });
+  });
+  assert.equal(out.jobs.length, 1);
+  assert.equal(out.rawCount, 2);
+  assert.equal(out.rows.length, 2);
+});

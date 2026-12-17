@@ -536,6 +536,17 @@ try {
       'board: a job listed on two filter URLs is returned once; requests are 250 ms apart', `calls=${ctx.calls.length} n=${out.length} sleeps=${ctx.sleeps}`);
   }
   {
+    // Two searches: the second's first page fails after the first search read
+    // jobs. Those jobs are kept and the board is reported partial
+    // (PRRT_kwDOR50T8s7FbUoG); a bad-slug answer on the first search still throws.
+    const companies = [{ slug: 'acme', name: 'Acme', jobs: [result(11)] }];
+    const ctx = makeCtx((url) => (url.endsWith('/berlin') ? httpError(503) : boardPage({ companies })));
+    const { value: out, error } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'], locations: ['germany', 'berlin'] }), ctx));
+    check(!error && out?.length === 1 && out.truncated?.reason === 'fetch-error',
+      'board: a later search failing on its first page keeps the earlier search and marks fetch-error',
+      `error=${error?.message} n=${out?.length} trunc=${JSON.stringify(out?.truncated)}`);
+  }
+  {
     // Pages 1, 2, ... until the board's own end: past pageCount Wellfound answers
     // 303 back to page 1, which ends the walk as complete (pageCount itself is not an end).
     const ctx = makeCtx((url) => {

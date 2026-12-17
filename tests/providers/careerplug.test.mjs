@@ -127,7 +127,13 @@ try {
 
   // empty vs broken
   if ((await provider.fetch(entry, makeCtx([EMPTY]))).length === 0) pass('fetch returns [] for an empty board'); else fail('empty board');
-  try { await provider.fetch(entry, makeCtx([pages(1)[0], '<html>reshaped</html>'])); fail('foreign page 2 should throw'); } catch (e) { if (/careerplug:/.test(e.message)) pass('fetch throws on a later page that is not CareerPlug markup (not a partial read)'); else fail(e.message); }
+  {
+    const realErr2 = console.error; console.error = () => {};
+    let rp;
+    try { rp = await provider.fetch(entry, makeCtx([pages(1)[0], '<html>reshaped</html>'])); } catch (e) { rp = e; } finally { console.error = realErr2; }
+    if (Array.isArray(rp) && rp.length > 0 && boardTruncation(rp)?.reason === 'malformed-page') pass('a later page that is not CareerPlug markup keeps page 1 and is reported malformed-page, never the end');
+    else fail(`foreign page 2: ${rp instanceof Error ? rp.message : JSON.stringify(boardTruncation(rp))}`);
+  }
   try { await provider.fetch(entry, makeCtx(['<html>reshaped</html>'])); fail('foreign page should throw'); } catch (e) { if (/careerplug:/.test(e.message)) pass('fetch throws on a page that is not CareerPlug markup'); else fail(e.message); }
 
   for (const bad of ['https://evil.example/jobs', `http://${HOST}/jobs`, 'https://www.careerplug.com/']) {

@@ -1,7 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { sleep } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 import { coerceId } from './_ids.mjs';
 
@@ -173,7 +172,6 @@ export default {
 
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
       const url = `${FEED_BASE}?page=${page}`;
       // redirect:'error' prevents SSRF via server-side redirects
       const json = await ctx.fetchJson(url, { redirect: 'error' });
@@ -195,10 +193,15 @@ export default {
       // answers with an empty array and hasMore:false. A short-page heuristic
       // is deliberately NOT used: a single short intermediate page would
       // silently truncate the board.
-      return { items, ids: jobs.map(key), next: json.payload.hasMore === true ? page + 1 : null };
+      return { rows: jobs, items, next: json.payload.hasMore === true ? page + 1 : null };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (it) => it.key });
+    // Progress is keyed on the raw row's own id, else its path; a row with
+    // neither is keyed by its content (never by its position on the page).
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (it) => it.key, delayMs: PAGE_DELAY_MS,
+      rowId: (j) => coerceId(j?.id) || (typeof j?.path === 'string' && j.path ? `path:${j.path}` : null),
+    });
     return reportWalks(walk.items.map((it) => it.job), 'yourator', entry?.name, [walk.truncated]);
   },
 };

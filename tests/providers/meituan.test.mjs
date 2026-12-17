@@ -342,6 +342,23 @@ try {
     fail(`meituan.fetch() 0-result keyword then 503: ${zeroThenBlipThrew ? 'threw' : JSON.stringify(zeroThenBlipJobs)}`);
   }
 
+  // A full page of rows that all fail normalization (no title) is still a
+  // full page: the walk reads the next one (PRRT_kwDOR50T8s7FbTDK).
+  const titleless = mkCtx(({ pageNo }) => ({
+    data: {
+      page: { totalCount: 150 },
+      list: pageNo === 1
+        ? Array.from({ length: 100 }, (_, i) => mkJob(5000 + i, ''))
+        : Array.from({ length: 50 }, (_, i) => mkJob(6000 + i, `岗位T${i}`)),
+    },
+  }));
+  const titlelessJobs = await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, titleless.ctx);
+  if (titlelessJobs.length === 50 && titleless.calls.length === 2 && !titlelessJobs.truncated) {
+    pass('meituan.fetch() reads past a full page of title-less rows (progress is the raw rows)');
+  } else {
+    fail(`meituan.fetch() title-less full page: ${titlelessJobs.length} jobs, ${titleless.calls.length} calls, truncated = ${JSON.stringify(titlelessJobs.truncated)}`);
+  }
+
   let firstFailThrew = false;
   const dead = mkCtx(() => { throw new Error('HTTP 500'); });
   try {

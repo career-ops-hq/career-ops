@@ -182,12 +182,10 @@ export default {
           const normalized = normalizeGetonbrdJob(j, fallbackCompany);
           if (normalized) items.push(normalized);
         }
-        // Progress counts every row the feed returned, kept or not.
-        const ids = json.data.map((j) => (j && (typeof j.id === 'string' || typeof j.id === 'number') ? `id:${j.id}` : `row:${JSON.stringify(j)}`));
-        // A short page is the last page.
-        return { items, ids, next: json.data.length < PER_PAGE ? null : page + 1 };
+        // Progress counts every row the feed returned, kept or not. A short page is the last page.
+        return { rows: json.data, items, next: json.data.length < PER_PAGE ? null : page + 1 };
       };
-      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ j) => j?.id });
       walks.push(walk.truncated);
       for (const job of walk.items) {
         if (seen.has(job.url)) continue;

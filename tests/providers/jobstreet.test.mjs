@@ -157,6 +157,26 @@ try {
     fail(`jobstreet.fetch() legacy AU host gave url=${auLegacyHostUrl} redirect=${auLegacyHostRedirect} jobs=${JSON.stringify(auLegacyHostJobs)}`);
   }
 
+  // fetch() — a row whose id is an object is no id: it neither throws out of
+  // the page nor fakes a repeat; the valid rows on that page stand.
+  {
+    let objIdJobs;
+    try {
+      objIdJobs = await jobstreet.fetch(
+        { name: 'Obj id', provider: 'jobstreet', api: 'https://au.seek.com/api/jobsearch/v5/search', siteKey: 'AU-Main', searchKeywords: 'x' },
+        {
+          transport: 'http',
+          fetchJson: async () => ({ data: [{ id: { toString: null }, title: 'Broken' }, { id: '95650205', title: 'Technical Business Analyst' }], totalCount: 2 }),
+          fetchText: async () => { throw new Error('should not be called'); },
+        },
+      );
+    } catch (e) {
+      objIdJobs = e;
+    }
+    if (Array.isArray(objIdJobs) && objIdJobs.some((j) => j.url === 'https://www.seek.com.au/job/95650205')) pass('jobstreet.fetch() a malformed (object) row id does not abort the page');
+    else fail(`jobstreet.fetch() object id: ${objIdJobs instanceof Error ? objIdJobs.message : JSON.stringify(objIdJobs)}`);
+  }
+
   // parseJobstreetItem — uses companyName fallback when advertiser.description is absent
   const noAdvertiserItem = {
     id: '2',

@@ -4,7 +4,7 @@
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { hasControlChar } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // Tes provider — UK and international teaching jobs (https://www.tes.com/jobs),
@@ -274,7 +274,6 @@ export default {
     let kept = 0;
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
       let body;
       try {
         // redirect:'error' prevents SSRF via server-side redirects; retries
@@ -301,14 +300,14 @@ export default {
       kept += items.length;
       // Progress and the end are judged on the rows the source returned for
       // this page, not on how many survived parsing or dedup.
-      const ids = payload.jobs.map((/** @type {any} */ r, /** @type {number} */ i) => (Number.isSafeInteger(r?.id) && r.id > 0 ? String(r.id) : `row:${page}:${i}`));
-      return { items, ids, next: payload.jobs.length < PAGE_SIZE ? null : page + 1 };
+      return { rows: payload.jobs, items, next: payload.jobs.length < PAGE_SIZE ? null : page + 1 };
     };
 
     // A page that fails after page 1 keeps the pages read and is reported
     // partial (fetch-error); a probe and page 1 fail loud.
     const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.externalId || job.url, onError: probing ? 'throw' : 'partial',
+      start: 1, fetchPage, idOf: (job) => job.externalId || job.url,
+      rowId: (r) => (Number.isSafeInteger(r?.id) && r.id > 0 ? r.id : null), delayMs: PAGE_DELAY_MS,
     });
     return reportWalks(walk.items, 'tes', name, [walk.truncated]);
   },

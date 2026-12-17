@@ -3,9 +3,9 @@
 
 import { hasControlChar } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // Jobicy provider — board-wide remote-jobs aggregator feed, for a `job_boards:`
 // entry with `provider: jobicy` (https://jobicy.com/api/v2/remote-jobs).
@@ -142,7 +142,6 @@ export default {
 
     /** @param {string|null} cursor @param {number} page */
     const fetchPage = async (cursor, page) => {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       let json;
       try {
         // redirect:'error' prevents SSRF via server-side redirects; retries
@@ -166,28 +165,32 @@ export default {
       }
 
       const items = parseJobicyResponse(json, name);
-      const ids = rows.map((/** @type {any} */ j, /** @type {number} */ i) => String(j?.id ?? j?.url ?? `${page}:${i}`));
       // The walk's own end: no next cursor, hasMore false, or an empty page.
       const next = typeof json.nextCursor === 'string' ? json.nextCursor : '';
-      if (!next || json.hasMore === false || rows.length === 0) return { items, ids, next: null };
+      if (!next || json.hasMore === false || rows.length === 0) return { rows, items, next: null };
       // A repeated or oversized cursor is a broken page, not a longer board:
       // keep this page, stop, and report the read partial below.
       if (next.length > MAX_CURSOR_LENGTH || cursorsSeen.has(next)) {
         badCursor = cursorsSeen.has(next) ? 'a cursor it had already returned' : 'an oversized cursor';
-        return { items, ids, next: null, end: 'bad-cursor' };
+        return { rows, items, next: null, end: 'bad-cursor' };
       }
       cursorsSeen.add(next);
-      return { items, ids, next };
+      return { rows, items, next };
     };
 
-    const walk = await paginate(ctx, entry, { start: /** @type {string|null} */ (null), fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
+    const walk = await paginate(ctx, entry, {
+      start: /** @type {string|null} */ (null), fetchPage, idOf: (j) => j.url, delayMs: PAGE_DELAY_MS,
+      // The row's own id (scalar only: an object id is no id, and the walk
+      // fingerprints that row), else its URL.
+      rowId: (/** @type {any} */ j) => scalarId(j?.id) ?? scalarId(j?.url),
+    });
     const jobs = walk.items;
     const err = /** @type {any} */ (walk.error);
     if (err?.jobicyUnrecognised) {
       // A later page that is not the documented feed: keep what was read, say the board is partial.
       console.error(`⚠️  jobicy: ${name} truncated at page ${walk.pages + 1} (${jobs.length} jobs kept): ${err.message}`);
       markTruncated(jobs, 'unrecognised-page', { fetched: jobs.length });
-    } else if (walk.end === 'bad-cursor') {
+    } else if (badCursor) {
       console.error(`⚠️  jobicy: ${name} stopped at page ${walk.pages} (${jobs.length} jobs kept): the API returned ${badCursor}`);
       markTruncated(jobs, 'unrecognised-page', { fetched: jobs.length });
     } else {

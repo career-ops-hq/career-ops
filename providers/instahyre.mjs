@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { paginate, reportWalks } from './_paginate.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 
 // Instahyre provider — India tech job board (job_boards: entry):
 // https://www.instahyre.com
@@ -188,12 +188,12 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      onError: probing ? 'throw' : 'partial',
+      rowId: (j) => j?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (offset, index) => {
         // The page would pass the server's 10,000-row result window: the
         // source refuses it, so the walk ends there, reported partial.
         if (offset + PAGE_SIZE > RESULT_WINDOW) throw sourceWindowError();
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         // redirect:'error' prevents SSRF via server-side redirects. The API
         // ignores the requested limit (always 35 rows), but it is sent anyway
         // so the walk's page size is explicit.
@@ -218,11 +218,10 @@ export default {
         }
         // Progress and the short-page stop key off the rows the SOURCE
         // returned, never the count left after malformed rows are dropped.
-        const ids = rows.map((j, i) => (j && (typeof j.id === 'number' || typeof j.id === 'string') && String(j.id) ? `id:${j.id}` : `row:${offset + i}`));
         const total = Number.isSafeInteger(json?.meta?.total_count) && json.meta.total_count >= 0 ? json.meta.total_count : null;
         // A short page, or a null meta.next (the server says there is no next page), ends the board.
         const last = rows.length < PAGE_SIZE || !json.meta || json.meta.next == null;
-        return { items, ids, total, next: last ? null : offset + rows.length };
+        return { rows, items, total, next: last ? null : offset + rows.length };
       },
     });
     if (walk.error && walk.end === 'fetch-error') {

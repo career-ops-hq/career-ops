@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { identityId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
@@ -82,7 +82,7 @@ export function formatPlace(city) {
  * Exported for tests.
  * @param {any} json
  * @param {string} [entryName]
- * @returns {{ jobs: Job[], rawCount: number, rawIds: string[], total: number | undefined }}
+ * @returns {{ jobs: Job[], rows: unknown[], rawCount: number, total: number | undefined }}
  */
 export function parseTikTokResponse(json, entryName) {
   if (!json || typeof json !== 'object' || Array.isArray(json)) {
@@ -137,12 +137,8 @@ export function parseTikTokResponse(json, entryName) {
     };
     jobs.push(job);
   }
-  // Identity of every row the source returned, kept or not, for walk progress.
-  const rawIds = rows.map((r, i) => {
-    const id = r && typeof r === 'object' ? r.id : undefined;
-    return typeof id === 'string' || typeof id === 'number' ? `id:${id}` : `row:${JSON.stringify(r) ?? i}`;
-  });
-  return { jobs, rawCount: rows.length, rawIds, total };
+  // `rows`: every row the source returned, kept or not, for walk progress.
+  return { jobs, rows, rawCount: rows.length, total };
 }
 
 /** @type {Provider} */
@@ -164,11 +160,8 @@ export default {
 
   async fetch(entry, ctx) {
     // verify-portals' liveness probe sets `ctx.maxPages: 1`; paginate() bounds it silently.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-
-    /** @param {number} offset @param {number} index */
-    const fetchPage = async (offset, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} offset */
+    const fetchPage = async (offset) => {
       const json = await fetchJsonWithRetry(ctx, ENDPOINT, {
         method: 'POST',
         redirect: 'error',
@@ -178,8 +171,8 @@ export default {
       const parsed = parseTikTokResponse(json, entry?.name);
       // The source's own row count decides the last page; `count` never ends the walk.
       return {
+        rows: parsed.rows,
         items: parsed.jobs,
-        ids: parsed.rawIds,
         next: parsed.rawCount < PAGE_SIZE ? null : offset + parsed.rawCount,
         total: parsed.total ?? null,
       };
@@ -187,7 +180,10 @@ export default {
     // A failed first page is a broken board, not an empty one, and a probe needs the rejection
     // unwrapped (ProbePageBudgetReached). Past page one in a real scan, keep what was collected
     // and report it as a partial read.
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, onError: probing ? 'throw' : 'partial' });
+    // A blank or non-scalar row id is no id: the helper keys that row by its content.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (r) => r?.id, delayMs: INTER_PAGE_DELAY_MS,
+    });
     if (walk.error) {
       console.error(`⚠️  tiktok: ${entry?.name} truncated at page ${walk.pages + 1} (${walk.items.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     }

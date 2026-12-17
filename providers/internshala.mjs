@@ -32,7 +32,7 @@
 import { coerceId } from './_ids.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const ORIGIN = 'https://internshala.com';
@@ -228,7 +228,7 @@ export function parseJobPostingLd(html) {
  *
  * @param {string} json
  * @param {string} pageUrl
- * @returns {{rows: Array<NonNullable<ReturnType<typeof parseCard>>>, rawCount: number, ids: string[]}}
+ * @returns {{rows: Array<NonNullable<ReturnType<typeof parseCard>>>, rawCount: number, cards: string[]}}
  */
 export function parseJobsPayload(json, pageUrl) {
   let data;
@@ -252,11 +252,17 @@ export function parseJobsPayload(json, pageUrl) {
     const row = parseCard(card, pageUrl);
     if (row) rows.push(row);
   }
-  // One id per card the page served, parsed or not (its detail link), so the
-  // walk can tell a page of new cards from a repeated one.
-  const ids = cards.map((card, i) => card.match(/href="(\/job\/detail\/[^"]+)"/)?.[1] ?? `${pageUrl}#${i}`);
-  return { rows, rawCount: cards.length, ids };
+  // Every card the page served, parsed or not, so the walk can tell a page of
+  // new cards from a repeated one (cardId keys them).
+  return { rows, rawCount: cards.length, cards };
 }
+
+/**
+ * A served card's source id: its detail link. A card without one is keyed by
+ * the walk's stable fingerprint of the card, so a re-served page repeats.
+ * @param {string} card
+ */
+export const cardId = (card) => card.match(/href="(\/job\/detail\/[^"]+)"/)?.[1];
 
 /**
  * @type {Provider}
@@ -289,15 +295,14 @@ export default {
   async fetch(entry, ctx) {
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
       const url = filteredListingUrl(page, entry);
       const json = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      const { rows, ids } = parseJobsPayload(json, url);
+      const { rows, cards } = parseJobsPayload(json, url);
       // The source's end is its first empty page (no reliable last-page flag).
-      return { items: rows, ids, next: page + 1 };
+      return { rows: cards, items: rows, next: page + 1 };
     };
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (row) => row.url });
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (row) => row.url, rowId: cardId, delayMs: PAGE_DELAY_MS });
     const jobs = reportWalks(walk.items, 'internshala', entry?.name, [walk.truncated]);
     return /** @type {import('./_types.js').Job[]} */ (jobs);
   },

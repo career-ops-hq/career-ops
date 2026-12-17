@@ -184,7 +184,7 @@ try {
   // A server that ignores offset (same page forever) ends on the page of seen postings.
   const loopN = { n: 0 };
   const loop = await quiet(() => amazon.fetch({ name: 'Loop', amazon: {} }, { transport: 'http', async fetchJson() { loopN.n++; return { hits: 9000, jobs: Array.from({ length: 100 }, (_, i) => ({ title: `L${i}`, job_path: `/en/jobs/${i}/l` })) }; }, async fetchText() { return ''; } }));
-  if (loopN.n === 2 && loop.result.length === 100 && !loop.result.truncated) pass('amazon.fetch stops when a page repeats only already-seen postings');
+  if (loopN.n === 2 && loop.result.length === 100 && loop.result.truncated?.reason === 'repeated-page') pass('amazon.fetch stops when a page repeats only already-seen postings, reported partial while hits says more remain');
   else fail(`amazon loop: ${loopN.n} calls, ${loop.result.length} jobs`);
 
   // A board that is an exact multiple of the page size ends on an observed empty page, untruncated.
@@ -225,7 +225,9 @@ try {
   else fail(`amazon empty board: ${JSON.stringify(emptyBoard)}`);
   const fullPage = { error: null, hits: 300, jobs: Array.from({ length: 100 }, (_, i) => ({ title: `Role ${i}`, job_path: `/en/jobs/${900000 + i}/role` })) };
   const laterRefused = await fetchWith([fullPage, refused]);
-  if (laterRefused.error?.includes('Result limit cannot be greater than 100')) pass('amazon.fetch throws when a later page is refused in-band, as it does on a later failed request');
+  // A later page refused in-band (outside the result window) is a failed page:
+  // what was read is kept and the board is reported partial (fetch-error).
+  if (laterRefused.jobs?.length === 100 && laterRefused.jobs.truncated?.reason === 'fetch-error') pass('amazon.fetch keeps what was read when a later page is refused in-band, reported partial (fetch-error)');
   else fail(`amazon later in-band error: ${JSON.stringify(laterRefused).slice(0, 200)}`);
 } catch (e) {
   fail(`amazon provider tests crashed: ${e.message}`);

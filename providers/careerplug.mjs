@@ -19,7 +19,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { HTML_TAG_RE } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
@@ -113,25 +113,24 @@ export default {
     if (!host) throw new Error(`careerplug: cannot derive a <board>.careerplug.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
     const probing = Number.isInteger(ctx?.maxPages);
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = `https://${host}/jobs${page > 1 ? `?page=${page}` : ''}`;
       const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
       let parsed;
       try {
         parsed = parseJobsPage(html, host, name);
       } catch (err) {
-        throw Object.assign(/** @type {Error} */ (err), { careerplugMarkup: true });
+        // A page that is not CareerPlug markup (a reshaped board): page 1 fails
+        // the scan, a later page is a reported 'malformed-page' partial read.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
       }
       // No pager on the page: the board ends on an empty page (or a repeated one, below).
-      return { items: parsed.jobs, ids: parsed.ids, next: page + 1 };
+      // rows: every posting link on the page (its id), parsed or not.
+      return { rows: parsed.ids, items: parsed.jobs, next: page + 1 };
     };
-    // A probe wants a failure back at once, unwrapped; a scan keeps the pages it read.
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, onError: probing ? 'throw' : 'partial' });
-    // Only a failed request is a partial read; a page that is not CareerPlug markup
-    // (a reshaped board) fails the scan, on any page, as it always did.
-    if (/** @type {any} */ (walk.error)?.careerplugMarkup) throw walk.error;
+    // A probe gets a failure back at once, unwrapped; a scan keeps the pages it read.
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
     const jobs = walk.items;
     if (walk.error) console.error(`⚠️  careerplug: ${name} page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${jobs.length} postings`);
     // The board ends on an empty page. A page of postings we already hold is a source that

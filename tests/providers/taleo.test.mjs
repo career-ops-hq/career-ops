@@ -220,6 +220,15 @@ try {
       const t = boardTruncation(jobs);
       if (jobs.length === 75 && calls.length === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /SampleCo partly read \(entry-limit/.test(warns[0])) pass('taleo entry max_pages is a reported partial read (entry-limit), never a silent one');
       else fail(`taleo entry limit wrong: ${jobs.length} jobs, ${calls.length} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+      // A later page that exhausts its retries keeps the listings already read,
+      // reported partly read (fetch-error), instead of discarding them.
+      calls = []; warns.length = 0;
+      const board = bigBoard(5000, calls);
+      const failing = { ...board, fetchJson: async (u, o) => { if (JSON.parse(o.body).pageNo === 3) throw Object.assign(new Error('HTTP 503'), { status: 503 }); return board.fetchJson(u, o); } };
+      jobs = await provider.fetch({ name: 'FlakyCo', careers_url: url }, failing);
+      if (jobs.length === 50 && boardTruncation(jobs)?.reason === 'fetch-error' && warns.some((w) => /FlakyCo partly read \(fetch-error/.test(w))) pass('taleo keeps the listings read before a later page that exhausts its retries, reported partial');
+      else fail(`taleo later-page failure wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, warns=${JSON.stringify(warns)}`);
     } finally { console.error = origErr; }
   }
 } catch (e) { fail(`taleo provider tests crashed: ${e.message}`); }

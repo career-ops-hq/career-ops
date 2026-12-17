@@ -61,7 +61,7 @@ import { intInRange } from './_config-utils.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId, rowFingerprint } from './_paginate.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const HOST = 'myjobs.adp.com';
@@ -70,6 +70,8 @@ const API_BASE = `https://${HOST}/public/staffing/v1`;
 const PAGE_SIZE = 200; // verified live: $top=200 is honored
 const INTER_PAGE_DELAY_MS = 250;
 const RETRY_POLICY = { retries: 2, baseDelayMs: 500, maxDelayMs: 8_000 };
+// Key of the one synthetic progress row a tolerated repeated page carries.
+const REPEAT_MARK = Symbol('adp-myjobs.repeatAt');
 
 const SITE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const ORGOID_RE = /^[A-Za-z0-9]{8,64}$/;
@@ -211,7 +213,7 @@ export function extractLocation(row) {
  * a malformed row is dropped.
  * @param {any} json
  * @param {{ site: string, companyName: string }} cfg
- * @returns {{ jobs: Array<Record<string, any>>, total: number | null, rawCount: number }}
+ * @returns {{ jobs: Array<Record<string, any>>, total: number | null, rawCount: number, rows: unknown[] }}
  */
 export function parseListPage(json, cfg) {
   const rows = json && typeof json === 'object' && Array.isArray(json.jobRequisitions) ? json.jobRequisitions : null;
@@ -235,7 +237,7 @@ export function parseListPage(json, cfg) {
     if (requisitionId !== undefined) job.requisitionId = requisitionId;
     jobs.push(Object.assign(job, { _reqId: reqId }));
   }
-  return { jobs, total, rawCount: rows.length };
+  return { jobs, total, rawCount: rows.length, rows };
 }
 
 /** @type {Provider} */
@@ -264,36 +266,44 @@ export default {
     let sawRepeat = false; // a repeated page left a possible gap, even if later pages had new rows
     const seenReq = new Set();
 
-    /** @param {number} skip @param {number} index */
-    const fetchPage = async (skip, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** Progress key of a raw list row: its reqId, else its content. */
+    const rowKey = (/** @type {any} */ row) => scalarId(coerceId(row?.reqId)) ?? rowFingerprint(row);
+
+    /** @param {number} skip */
+    const fetchPage = async (skip) => {
       lastSkip = skip;
       const json = await fetchJsonWithRetry(ctx, buildListUrl(skip), { redirect: 'error', headers }, RETRY_POLICY);
-      const { jobs: pageJobs, total: pageTotal, rawCount } = parseListPage(json, cfg);
+      const { jobs: pageJobs, total: pageTotal, rawCount, rows } = parseListPage(json, cfg);
       if (pageTotal !== null) total = pageTotal;
-      if (rawCount === 0) return { items: [], next: null };
+      if (rawCount === 0) return { rows, items: [], next: null };
+      // Progress is judged on the raw rows (title-less rows included), so a
+      // page of rejected rows is not read as the end.
       let fresh = 0;
-      for (const job of pageJobs) if (!seenReq.has(job._reqId)) { seenReq.add(job._reqId); fresh++; }
+      for (const row of rows) { const k = rowKey(row); if (!seenReq.has(k)) { seenReq.add(k); fresh++; } }
       const next = skip + rawCount;
       // A short page is the last one, unless the source's own count says rows
       // are still ahead (the server clamped $top): then keep walking.
       const last = rawCount < PAGE_SIZE && (total === null || next >= total);
-      /** @type {string[] | undefined} */
-      let ids;
+      /** @type {unknown[]} */
+      let progressRows = rows;
       // Every row on this page was a repeat: $skip may be being ignored. One
-      // repeated page is tolerated (a later page may still carry new rows), so
-      // it is handed on as progress at its own offset; a second in a row has
-      // only seen rows, which ends the walk. Either way the gap is reported.
-      if (fresh === 0 && pageJobs.length > 0 && (total !== null || rawCount >= PAGE_SIZE)) {
+      // repeated page is tolerated (a later page may still carry new rows): it
+      // carries one explicit marker row for its own offset, so it reads as
+      // progress; a second in a row has only seen rows, which ends the walk.
+      // Either way the gap is reported.
+      if (fresh === 0 && (total !== null || rawCount >= PAGE_SIZE)) {
         sawRepeat = true;
-        if (++repeatRun < 2 && !last) ids = [`repeat-at:${skip}`];
+        if (++repeatRun < 2 && !last) progressRows = [...rows, { [REPEAT_MARK]: skip }];
       } else {
         repeatRun = 0;
       }
-      return { items: pageJobs, ...(ids ? { ids } : {}), next: last ? null : next, total };
+      return { rows: progressRows, items: pageJobs, next: last ? null : next, total };
     };
 
-    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job._reqId });
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job._reqId, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ row) => (row && REPEAT_MARK in row ? `repeat-at:${row[REPEAT_MARK]}` : coerceId(row?.reqId)),
+    });
     const jobs = walk.items;
 
     // A stall is not a limit: never blame max_pages for it, but do not let a

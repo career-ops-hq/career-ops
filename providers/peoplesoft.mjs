@@ -72,11 +72,12 @@
 // request this provider makes goes through `ctx.fetchResponse` (Set-Cookie
 // is only visible on the raw Response), so that external safety net does not
 // apply to us at all. This provider's OWN `ctx.maxPages` cooperation is
-// therefore the ONLY thing bounding a probe's request count — not a
-// belt-and-suspenders nicety like it is for a fetchJson/fetchText provider.
-// The load-more walk runs through providers/_paginate.mjs, which reads
-// ctx.maxPages as a silent bound on the TOTAL request count (initial GET
-// included), so a probe of 1 is exactly one GET.
+// therefore the ONLY thing bounding a probe — not a belt-and-suspenders
+// nicety like it is for a fetchJson/fetchText provider. The load-more walk
+// runs through providers/_paginate.mjs, which reads ctx.maxPages as a silent
+// bound on the number of PAGES (initial page included), so a probe of 1 reads
+// one page. That is not one HTTP request: fetching a page can itself follow a
+// same-origin redirect hop or retry a transient failure.
 //
 // ── Session cookies ──────────────────────────────────────────────────────
 // This codebase's one existing precedent (csod.mjs) captures Set-Cookie off
@@ -439,6 +440,7 @@ export function parsePeopleSoftDate(raw) {
  *   valid: boolean,
  *   errorReason: string | null,
  *   rows: Array<{jobId: string, title: string, location: string, department: string, postedRaw: string | null, postedAt: number | undefined}>,
+ *   gridRows: Array<{jobId: string | null, title: string | null}>,
  *   reportedTotal: number | null,
  *   formAction: string | null,
  *   formFields: Record<string, string>,
@@ -448,7 +450,7 @@ export function parseSearchPage(html, config) {
   const str = String(html);
   const hasForm = /<form\b[^>]*\bname=["']win0["']/i.test(str);
   if (!hasForm) {
-    return { valid: false, errorReason: 'unexpected-page', rows: [], reportedTotal: null, formAction: null, formFields: {} };
+    return { valid: false, errorReason: 'unexpected-page', rows: [], gridRows: [], reportedTotal: null, formAction: null, formFields: {} };
   }
 
   const formState = parseFormState(str) || { action: null, fields: {} };
@@ -460,6 +462,10 @@ export function parseSearchPage(html, config) {
   while ((rm = rowRe.exec(str))) rowIndices.push(rm[1] ?? rm[2]);
 
   const rows = [];
+  // Every grid row as served, before any is dropped for a missing id or
+  // title: the load-more walk's progress rows.
+  /** @type {Array<{jobId: string | null, title: string | null}>} */
+  const gridRows = [];
   for (const idx of rowIndices) {
     // PeopleTools names every grid-instance control `{field}$N}` — verified
     // live 2026-09 against a real tenant (Western University), where the
@@ -469,6 +475,7 @@ export function parseSearchPage(html, config) {
     // itself (`HRS_AGNT_RSLT_I$0_row_N`).
     const jobId = extractTextById(str, `HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$${idx}`);
     const title = extractTextById(str, `SCH_JOB_TITLE$${idx}`);
+    gridRows.push({ jobId: jobId || null, title: title || null });
     // No stable dedup key / nothing to show — skip this row, keep the rest.
     if (!jobId || !title) continue;
     // LOCATION / department / posted-date are genuinely tenant-configurable
@@ -492,6 +499,7 @@ export function parseSearchPage(html, config) {
     valid: true,
     errorReason: null,
     rows,
+    gridRows,
     // A counter below the number of rows on this page cannot be the total.
     // Keep it unknown so fetch() does not silently declare a partial page
     // complete and omit peoplesoftIncomplete.
@@ -770,8 +778,8 @@ export default {
 
     // See the module header's "Probe-budget note" — ctx.fetchResponse is NOT
     // covered by verify-portals' external request-budget guard, so the
-    // helper's ctx.maxPages bound is the only thing bounding a probe's
-    // request count.
+    // helper's ctx.maxPages bound (one PAGE per unit, which may take more
+    // than one HTTP request: a redirect hop or a retry) is the only bound.
     const probing = Number(ctx?.maxPages) > 0;
 
     /** @type {number | null} */
@@ -796,9 +804,8 @@ export default {
           );
         }
         if (firstPage.reportedTotal !== null) reportedTotal = firstPage.reportedTotal;
-        return { items: firstPage.rows, next: firstPage, total: firstPage.reportedTotal };
+        return { rows: firstPage.gridRows, items: firstPage.rows, next: firstPage, total: firstPage.reportedTotal };
       }
-      await sleep(INTER_REQUEST_DELAY_MS, ctx);
       const postedStateNum = cursor.formFields?.ICStateNum;
       let next;
       try {
@@ -808,21 +815,24 @@ export default {
       }
       if (!next.valid) {
         // A probe only asks whether the board answers: stop quietly, as before.
-        if (probing) return { items: [], next: null };
+        if (probing) return { rows: [], items: [], next: null };
         throw Object.assign(new Error('a load-more response was not recognizable'), { peoplesoftCause: 'load-more-response-unrecognized' });
       }
       if (next.reportedTotal !== null) reportedTotal = next.reportedTotal;
       lastReplayStale = postedStateNum !== undefined && next.formFields?.ICStateNum === postedStateNum;
-      return { items: next.rows, next, total: next.reportedTotal };
+      return { rows: next.gridRows, items: next.rows, next, total: next.reportedTotal };
     };
 
-    // Probe budget cut-off / any fetch rejection must propagate UNWRAPPED
-    // while probing (ADDING_A_PROVIDER.md); a real scan keeps what it has.
+    // Probe budget cut-off / any fetch rejection propagates UNWRAPPED while
+    // probing (paginate() rethrows a probe's failure as is); a real scan keeps
+    // what it has. Progress is judged on the raw grid rows, so a page whose
+    // rows the parser drops (no title) still submits the load-more form.
     const walk = await paginate(ctx, entry, {
       start: /** @type {any} */ (null),
       fetchPage,
       idOf: (row) => row.jobId,
-      onError: probing ? 'throw' : 'partial',
+      rowId: (/** @type {{ jobId: string | null }} */ row) => row.jobId,
+      delayMs: INTER_REQUEST_DELAY_MS,
     });
     const byId = new Map(walk.items.map((row) => [row.jobId, row]));
 
@@ -845,7 +855,11 @@ export default {
       if (err) {
         stopCause = err.peoplesoftCause ?? 'load-more-fetch-failed';
         stopDetail = stopCause === 'load-more-fetch-failed' ? String(err.message ?? '') : '';
-      } else if (walk.end === 'no-new-ids' || walk.end === 'empty') {
+      } else if (walk.end === 'no-new-ids' || walk.end === 'empty' || walk.truncated?.reason === 'repeated-page') {
+        // The helper names a no-new-rows page below the reported total
+        // 'repeated-page'; this provider tells its two causes apart (a stale
+        // ICStateNum replay vs the tenant's own result cap), so it reports
+        // the stop under its own, more specific cause.
         if (walk.pages > 1 && lastReplayStale) stopCause = 'load-more-stale-state';
         else if (reportedTotal !== null && byId.size < reportedTotal) stopCause = 'load-more-no-progress';
       }

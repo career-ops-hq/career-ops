@@ -123,11 +123,22 @@ try {
   if (considerThrew) pass('consider.fetch() rejects unsafe host before fetch');
   else fail('consider.fetch() must throw on an unsafe host without fetching');
 
-  // Malformed / empty payloads → empty array, no crash.
-  const considerEmpty = await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({}) });
+  // A missing `jobs` envelope is a failed page, never an empty board; a row with
+  // no URL is skipped.
+  const check = (cond, msg) => (cond ? pass(msg) : fail(msg));
+  let malformedThrew = false;
+  try { await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({}) }); } catch (e) { malformedThrew = /could not be read/.test(e.message); }
+  check(malformedThrew, 'consider.fetch() rejects a page-1 response with no jobs array (malformed envelope, not an empty board)');
+  {
+    const error = console.error; console.error = () => {};
+    let n = 0;
+    const later = await consider.fetch({ ...okEntry, consider_size: 10 }, { _acquireHandshake: noHandshake, fetchJson: async () => (n++ === 0 ? { jobs: Array.from({ length: 10 }, (_, i) => ({ title: `T${i}`, url: `https://jobs.example.com/${i}` })), meta: { sequence: 's1' } } : { jobs: null }) }).finally(() => { console.error = error; });
+    check(later.length === 10 && later.truncated?.reason === 'malformed-page', `consider.fetch() keeps earlier pages and reports a later jobs:null page as malformed-page (got ${later.length}, ${later.truncated?.reason})`);
+  }
+  const considerEmpty = await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({ jobs: [] }) });
   const considerNoUrl = await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({ jobs: [{ title: 'No URL' }] }) });
   if (Array.isArray(considerEmpty) && considerEmpty.length === 0 && Array.isArray(considerNoUrl) && considerNoUrl.length === 0) {
-    pass('consider.fetch() tolerates malformed/empty payloads');
+    pass('consider.fetch() tolerates empty payloads and url-less rows');
   } else {
     fail(`consider.fetch() malformed handling: ${JSON.stringify({ considerEmpty, considerNoUrl })}`);
   }

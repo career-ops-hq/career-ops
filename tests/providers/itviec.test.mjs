@@ -461,6 +461,23 @@ try {
   } else {
     fail('a markup change must surface as an error, not as a board with no jobs');
   }
+
+  // ── fetch(): the same markup drift on a later page is a failed page, kept partial ──
+  {
+    const drift = {
+      sleep: async () => {},
+      fetchText: async (url) => (url.includes('page=') ? '<a href="/it-jobs/senior-dev-1234">Senior Dev</a>' : PAGE),
+    };
+    const origErr = console.error;
+    console.error = () => {};
+    let laterDrift;
+    try { laterDrift = await itviec.fetch({ name: 'Drift' }, drift); } finally { console.error = origErr; }
+    if (laterDrift.length > 0 && laterDrift.truncated?.reason === 'fetch-error') {
+      pass('fetch() keeps page 1 and reports partial when a later page has job cards it cannot parse');
+    } else {
+      fail(`later-page markup drift read as the board's end: ${laterDrift.length} jobs, truncated=${JSON.stringify(laterDrift.truncated)}`);
+    }
+  }
 } catch (error) {
   fail(`itviec provider tests could not run: ${error.message}`);
 }

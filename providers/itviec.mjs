@@ -32,7 +32,7 @@ import { citySlug } from './_city-slug.mjs';
 // That silent-zero failure is the whole risk of scraping and the reason for
 // `assertParsedSomething` below.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
@@ -199,6 +199,19 @@ export function parseListingPage(html) {
 }
 
 /**
+ * The slug of every job card the page served, parsed or not, in page order:
+ * the walk's progress rows, so a page of cards the parser drops is still
+ * progress and a re-served page still repeats.
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function cardSlugs(html) {
+  const source = String(html ?? '');
+  const re = new RegExp(CARD_SPLIT_RE.source, CARD_SPLIT_RE.flags);
+  return [...source.matchAll(re)].map((m) => m[1]);
+}
+
+/**
  * A listing page that parses to nothing is either a markup change or a block —
  * both are failures, and both must be reported. Returning [] would show up as a
  * board with no openings, which is indistinguishable from a healthy quiet board
@@ -232,9 +245,7 @@ export default {
     // `ctx.maxPages` is verify-portals' health probe (it passes 1): paginate()
     // bounds it silently. `max_pages` on the entry is a reported sample.
     /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
+    const fetchPage = async (page) => {
       const url = assertItviecUrl(buildListUrl(entry, page));
       const html = await fetchTextWithRetry(ctx, url, {
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
@@ -242,12 +253,14 @@ export default {
       });
 
       const parsed = parseListingPage(html);
-      // Page 1 parsing to nothing is a hard failure; a later page running dry
-      // is the end of the board.
-      if (parsed.length === 0 && page === 1) assertParsedSomething(html, url);
-      return { items: parsed, next: page + 1 };
+      // A page that parses to nothing while it still links job cards is markup
+      // drift, on any page: page 1 throws (a broken board), a later page is a
+      // failed page that keeps what was read, reported partial. A page with no
+      // card links at all is the board's real end.
+      if (parsed.length === 0) assertParsedSomething(html, url);
+      return { rows: cardSlugs(html), items: parsed, next: page + 1 };
     };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (slug) => slug, delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'itviec', entry?.name, [walk.truncated]);
   },
 };

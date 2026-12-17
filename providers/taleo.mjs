@@ -8,7 +8,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const TALEO_HOST_RE = /^[a-z0-9-]+\.taleo\.net$/i;
 const TALEO_BUSINESS_EDITION_HOST = 'tre.taleo.net';
@@ -261,7 +261,6 @@ export default {
     const apiUrl = buildSearchUrl(board, portal);
     /** @param {number} page */
     const fetchPage = async (page) => {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
       const json = await fetchJsonWithRetry(ctx, apiUrl, {
         method: 'POST',
         redirect: 'error',
@@ -271,21 +270,21 @@ export default {
       const items = parseTaleoResponse(json, board, headings, entry.name);
       // Progress follows the rows the source returned, not the ones
       // parseTaleoResponse kept, so a page of id- or title-less rows is not
-      // read as the end. A row with no id is keyed on its columns, which stay
-      // the same if the server serves that page again.
-      const raw = Array.isArray(json?.requisitionList) ? json.requisitionList : [];
-      const ids = raw.map((row) => {
-        const id = String(row?.contestNo ?? '').trim() || String(row?.jobId ?? '').trim();
-        return id || `row:${JSON.stringify(row?.column ?? row)}`;
-      });
+      // read as the end (rowId below). A reply without the list is a failed
+      // page, never an empty one.
+      const raw = Array.isArray(json?.requisitionList) ? json.requisitionList : null;
       const rawTotal = json?.pagingData?.totalCount;
       const total = rawTotal == null || (typeof rawTotal === 'string' && !rawTotal.trim()) ? Number.NaN : Number(rawTotal);
       // A page shorter than pageSize is NOT the end: some Taleo boards return
       // uneven pages (14 rows on page 1, 16 on page 2). The walk ends on an
       // empty page or a page of requisitions already seen.
-      return { items, ids, next: page + 1, total: Number.isFinite(total) ? total : null };
+      return { items, rows: raw, next: page + 1, total: Number.isFinite(total) ? total : null };
     };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url });
+    // A row with no id is keyed by a fingerprint of the whole row, which stays
+    // the same if the server serves that page again.
+    const rowId = (row) => scalarId(typeof row?.contestNo === 'string' ? row.contestNo.trim() : row?.contestNo)
+      ?? scalarId(typeof row?.jobId === 'string' ? row.jobId.trim() : row?.jobId);
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId, delayMs: INTER_PAGE_DELAY_MS });
     const all = walk.items;
 
     // Health probes are deliberately list-only. Normal scans enrich a bounded

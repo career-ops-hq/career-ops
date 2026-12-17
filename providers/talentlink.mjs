@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
@@ -297,11 +297,21 @@ function descriptionOf(customFields) {
 }
 
 /**
+ * A raw FO row's source id, never coerced: a malformed (non-scalar) id is
+ * left to the walk's fingerprint fallback instead of being interpolated.
+ * @param {any} row
+ */
+export function rowKey(row) {
+  return row && typeof row === 'object' ? (row.id ?? row.jobFields?.id) : undefined;
+}
+
+/**
  * Normalize one page of the FO jobs response.
  * @param {any} json
  * @param {{detailPage: string, company: string, locations: ReturnType<typeof parseCriteria>, jobIdPrefix?: string}} opts
- * `rawIds` names every row the source returned, kept or not, for the walk's progress rule.
- * @returns {{jobs: import('./_types.js').Job[], rawCount: number, rawIds: string[], total: number | undefined}}
+ * `rows` is every row the source returned, kept or not, for the walk's progress rule
+ * (keyed by rowKey()).
+ * @returns {{jobs: import('./_types.js').Job[], rawCount: number, rows: any[], total: number | undefined}}
  */
 export function parseJobsResponse(json, { detailPage, company, locations, jobIdPrefix = '' }) {
   // An empty board, and a page past the end, answer `{globals: {jobsCount: 0}}`
@@ -316,10 +326,6 @@ export function parseJobsResponse(json, { detailPage, company, locations, jobIdP
   const totalRaw = globals && globals.jobsCount;
   const total = Number.isInteger(totalRaw) && totalRaw >= 0 ? totalRaw : undefined;
   const jobs = [];
-  const rawIds = rows.map((/** @type {any} */ row, /** @type {number} */ n) => {
-    const key = row && typeof row === 'object' ? row.id ?? row.jobFields?.id : undefined;
-    return key !== undefined && key !== null && key !== '' ? `id:${key}` : `#${n}:${JSON.stringify(row)?.slice(0, 200)}`;
-  });
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     const f = row.jobFields && typeof row.jobFields === 'object' ? row.jobFields : {};
@@ -347,7 +353,7 @@ export function parseJobsResponse(json, { detailPage, company, locations, jobIdP
     if (description) job.description = description;
     jobs.push(job);
   }
-  return { jobs, rawCount: rows.length, rawIds, total };
+  return { jobs, rawCount: rows.length, rows, total };
 }
 
 /** @param {string} siteId */
@@ -441,9 +447,9 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0,
       idOf: (job) => job.url,
-      onError: probing ? 'throw' : 'partial',
+      rowId: rowKey,
+      delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (offset, index) => {
-        if (index > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         const url = `${api}/jobs?firstResult=${offset}&maxResults=${PAGE_SIZE}&sortBy=DPOSTINGSTART&sortOrder=desc`;
         let json;
         try {
@@ -463,7 +469,7 @@ export default {
         const parsed = parseJobsResponse(json, { detailPage, company: entry.name, locations, jobIdPrefix });
         return {
           items: parsed.jobs,
-          ids: parsed.rawIds,
+          rows: parsed.rows,
           next: parsed.rawCount < PAGE_SIZE ? null : offset + parsed.rawCount,
           // A past-the-end page reports jobsCount 0, so only a positive count is a total.
           ...(parsed.total ? { total: parsed.total } : {}),
