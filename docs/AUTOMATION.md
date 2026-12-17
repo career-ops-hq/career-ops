@@ -200,6 +200,14 @@ The runner stamps `<store>.tick` on every start, and the page then shows
 "Ready" while the last check is under 35 minutes old, and "No recent check"
 after that, instead of looking for a crontab line or a launchd agent.
 
+#### Job filters and the weekly sweep
+
+A saved job's title and location lists (`negative`, `allow`, `block`,
+`blockHard`, `alwaysAllow`) replace the matching `portals.yml` list when they
+hold entries. An empty or absent list keeps the `portals.yml` list, so a job
+that sets only `positive` still honors your `negative` and location filters.
+`portals.yml` itself is never changed; the scan reads a temporary copy.
+
 A full-engine job may carry a `fullScan` object to run the reverse-ATS sweep
 (`scan-ats-full.mjs`) on a schedule:
 
