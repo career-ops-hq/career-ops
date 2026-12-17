@@ -379,6 +379,7 @@ export const HOST_FLAG_ENV = "CAREER_OPS_WEB_HOST_FLAG";
  * @returns {Record<string, string|undefined>}
  */
 export function nextChildEnv(baseEnv, plan) {
+  /** @type {Record<string, string|undefined>} */
   const env = { ...baseEnv, NEXT_TELEMETRY_DISABLED: "1" };
   delete env[HOST_FLAG_ENV];
   if (plan.hostFlagSupplied) env[HOST_FLAG_ENV] = "1";
