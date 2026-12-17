@@ -52,6 +52,7 @@ import {
   fetchJdViaKnownApi,
   resolveJdApi,
   normalizeAshbyJob,
+  withApiTextClosure,
   normalizeGreenhouseJob,
   normalizeLeverJob,
   normalizeSmartRecruitersJob,
@@ -894,7 +895,7 @@ export async function fetchJdText(url, { boardCache, ctx = makeHttpCtx() } = {})
   } else {
     json = await get();
   }
-  return jdTextOrThrow(normalize(json, resolved, url, JD_TEXT_CAP), resolved.ats);
+  return jdTextOrThrow(withApiTextClosure(normalize(json, resolved, url, JD_TEXT_CAP), url, resolved.ats), resolved.ats);
 }
 
 // Both read paths above end here, so a closed posting (closedPosting() in

@@ -1221,17 +1221,26 @@ export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs =
   // declares none.
   const budgetMs = resolved.timeoutMs || timeoutMs;
   const result = await fetcher(resolved, url, textCap, budgetMs);
-  if (!result) return null;
-  // The API's own description can carry the closure ("This role is closed.")
-  // with no flag set. Every caller reads the API through here, so the text is
-  // judged once, the way a flag is: a closed result, never JD text to score.
-  if (!result.closed && result.text) {
-    const verdict = classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText: result.text });
-    if (verdict.result === 'expired') {
-      return { ...result, text: '', closed: true, evidence: `closure in the ${resolved.ats} API text (${verdict.reason})`, closedPostingText: result.text, ats: resolved.ats };
-    }
-  }
-  return { ...result, ats: resolved.ats };
+  return result ? { ...withApiTextClosure(result, url, resolved.ats), ats: resolved.ats } : null;
+}
+
+/**
+ * An API's own description can carry the closure ("This role is closed.")
+ * with no flag set. Every reader of a JD normalizer's result passes it through
+ * here (fetchJdViaKnownApi, and jd-years.mjs's direct JSON path), so that text
+ * reads as a closure exactly as a flag does: `closed: true` with no text,
+ * never a JD to score. Pure — exported for jd-years.mjs and tests.
+ * @template {{text?: string, title?: string, closed?: true}} R
+ * @param {R|null} result a normalizer's result
+ * @param {string} url the posting URL
+ * @param {string} ats
+ * @returns {R|null}
+ */
+export function withApiTextClosure(result, url, ats) {
+  if (!result || result.closed || !result.text) return result;
+  const verdict = classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText: result.text });
+  if (verdict.result !== 'expired') return result;
+  return { ...result, ...closedPosting(url, result.title ?? '', `closure text in the ${ats} API description: ${verdict.code}`, result.text) };
 }
 
 /**

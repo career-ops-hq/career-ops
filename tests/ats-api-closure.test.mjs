@@ -56,6 +56,15 @@ const CASES = [
     type: 'text/html',
     body: fixture('ultipro-detail-closed.html'),
   },
+  // No flag at all: the API's own description says the role is closed. The
+  // dispatcher judges that text once, so every caller gets the same closure.
+  {
+    flag: 'closure text in the greenhouse API description: expired_body',
+    url: 'https://job-boards.greenhouse.io/acme/jobs/4000123',
+    api: 'boards-api.greenhouse.io',
+    type: 'application/json',
+    body: JSON.stringify({ id: 4000123, title: 'Planning Lead', content: '<p>This role is closed.</p>' }),
+  },
 ];
 
 // Serve the case's answer for its API request and fail anything else, so a
