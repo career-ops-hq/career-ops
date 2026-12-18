@@ -39,8 +39,15 @@ test('every Workday tenant host maps to one family; other hosts are not paced', 
   assert.equal(hostFamily('visa.wd5.myworkdayjobs.com'), 'workday');
   assert.equal(hostFamily('ms.wd5.myworkdayjobs.com'), 'workday');
   assert.equal(hostFamily('wd3.myworkdaysite.com'), 'workday');
-  assert.equal(hostFamily('boards-api.greenhouse.io'), null);
   assert.equal(hostFamily('myworkdayjobs.com.evil.example'), null);
+  assert.equal(hostFamily('api.lever.co'), null);
+});
+
+test('only the Greenhouse board API host is in the greenhouse family', () => {
+  assert.equal(hostFamily('boards-api.greenhouse.io'), 'greenhouse');
+  assert.equal(hostFamily('BOARDS-API.greenhouse.io'), 'greenhouse');
+  assert.equal(hostFamily('job-boards.greenhouse.io'), null);
+  assert.equal(hostFamily('boards-api.greenhouse.io.evil.example'), null);
 });
 
 test('pacing is off until configured', () => {
@@ -57,7 +64,7 @@ test('the pacing interval is honored ACROSS two Workday hosts (one shared budget
     const a = pacerForHost('visa.wd5.myworkdayjobs.com');
     const b = pacerForHost('adobe.wd5.myworkdayjobs.com');
     assert.equal(a, b, 'two tenants share one pacer');
-    assert.equal(pacerForHost('boards-api.greenhouse.io'), null);
+    assert.notEqual(pacerForHost('boards-api.greenhouse.io'), a, 'another family has its own budget');
     // Three concurrent reservations from two hosts queue 100 ms apart.
     const waits = await Promise.all([a.acquire(), b.acquire(), a.acquire()]);
     assert.deepEqual(waits, [0, 100, 200]);
@@ -170,15 +177,62 @@ test('fetchJson feeds a Cloudflare challenge back into the family pacer', async 
   }
 });
 
-test('pacing is opt-in per family; a bad rate warns and leaves the family unpaced', () => {
+test('Workday pacing is opt-in; a bad Workday rate warns and leaves it unpaced', () => {
   const warnings = [];
-  assert.deepEqual(configureHostPacing({}, { warn: (m) => warnings.push(m) }), {});
+  assert.equal(configureHostPacing({}, { warn: (m) => warnings.push(m) }).workday, undefined);
   assert.equal(pacerForHost('visa.wd5.myworkdayjobs.com'), null);
   const rates = configureHostPacing({ workday: { requests_per_minute: 0 } }, { warn: (m) => warnings.push(m) });
-  assert.deepEqual(rates, {});
+  assert.equal(rates.workday, undefined);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /NOT paced/);
   resetHostPacing();
+});
+
+test('Greenhouse is paced at its default rate unless portals.yml sets one', () => {
+  const warnings = [];
+  try {
+    assert.deepEqual(configureHostPacing({}, { warn: (m) => warnings.push(m) }), { greenhouse: 360 });
+    assert.deepEqual(configureHostPacing(null), { greenhouse: 360 });
+    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 120 } }), { greenhouse: 120 });
+    assert.equal(warnings.length, 0);
+    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 'fast' } }, { warn: (m) => warnings.push(m) }), { greenhouse: 360 });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /greenhouse uses its default of 360\/min/);
+  } finally {
+    resetHostPacing();
+  }
+});
+
+test('fetchJson feeds a Greenhouse 403 back into the family pacer, a 404 not', async () => {
+  configureHostPacing({ greenhouse: { requests_per_minute: 6000 } }, { now: () => 0, sleep: async () => {} }); // 10 ms
+  const realFetch = globalThis.fetch;
+  let status = 403;
+  globalThis.fetch = async () => new Response('{"error":"Rate limit exceeded."}', {
+    status, headers: { 'content-type': 'application/json' },
+  });
+  try {
+    await assert.rejects(fetchJson('https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true'));
+    assert.equal(hostPacingStats().greenhouse.rateLimited, 1, '403 counts for this family');
+    status = 404;
+    await assert.rejects(fetchJson('https://boards-api.greenhouse.io/v1/boards/gone/jobs?content=true'));
+    assert.equal(hostPacingStats().greenhouse.rateLimited, 1, '404 does not');
+  } finally {
+    globalThis.fetch = realFetch;
+    resetHostPacing();
+  }
+});
+
+test('a 403 from a Workday host is not a rate limit', async () => {
+  configureHostPacing({ workday: { requests_per_minute: 6000 } });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('forbidden', { status: 403 });
+  try {
+    await assert.rejects(fetchJson('https://visa.wd5.myworkdayjobs.com/wday/cxs/visa/Visa/jobs'));
+    assert.equal(hostPacingStats().workday.rateLimited, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetHostPacing();
+  }
 });
 
 test('isRateLimitedError: 429 and challenges yes, 403/404/5xx no', () => {

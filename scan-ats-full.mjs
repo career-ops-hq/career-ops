@@ -73,6 +73,7 @@ import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
 import { withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
 import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
+import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import lever from './providers/lever.mjs';
 import ashby from './providers/ashby.mjs';
@@ -150,11 +151,14 @@ const PAYLOCITY_CONCURRENCY = 2;
 // than two workers was no faster and, from four, lost boards whose retries ran
 // out.
 const JOIN_CONCURRENCY = 2;
-// boards-api.greenhouse.io answers a sustained sweep at SINGLE_HOST_CONCURRENCY
-// with HTTP 429 and rate-limit 403s a few thousand boards in, which stops the
-// source (see SUSTAINED_429_LIMIT). Each board is one list request carrying
-// every posting body, so fewer workers is what lowers the request rate here.
-const GREENHOUSE_CONCURRENCY = 2;
+// boards-api.greenhouse.io limits each client by request rate, not by
+// concurrency. The host pacing of the `greenhouse` family sets the rate
+// (providers/_host-pacing.mjs, 360 requests/min unless portals.yml
+// `host_pacing` sets another) and holds every worker after a 429 or a
+// rate-limit 403 until the limit has ended. Workers only hide a slow board's
+// latency: with four, the sweep holds the paced rate while one board downloads
+// a large body.
+const GREENHOUSE_CONCURRENCY = 4;
 // A refusing resolver fails every lookup in milliseconds, so a sweep that
 // keeps going just feeds it (#2229). Stop after this many consecutive
 // resolver-level failures — high enough that a handful of unlucky boards
@@ -2047,6 +2051,14 @@ async function main() {
     else process.stdout.write(s);
   };
 
+  // One request budget per host family that shares an upstream rate limit:
+  // every Greenhouse board is read from one API host (see
+  // GREENHOUSE_CONCURRENCY), and portals.yml `host_pacing` can set a rate per
+  // family, as in scan.mjs. CAREER_OPS_HOST_PACING=0 turns pacing off.
+  if (process.env.CAREER_OPS_HOST_PACING !== '0') {
+    configureHostPacing(config?.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`) });
+  }
+
   const fullTitleFilterConfig = resolveTitleFilterConfig(config);
   // title_filter_overrides is independent of title_filter_full: it broadens
   // the net for specific companies on top of whichever title filter config
@@ -3080,6 +3092,10 @@ async function main() {
   const pacing = dnsPacingStats();
   if (pacing.delayed > 0) {
     log(`DNS pacing:         ${pacing.delayed} lookup${pacing.delayed === 1 ? '' : 's'} delayed, ${Math.round(pacing.waitedMs / 1000)}s total wait (CAREER_OPS_DNS_LOOKUPS_PER_MIN to tune, 0 disables)`);
+  }
+  for (const [family, st] of Object.entries(hostPacingStats())) {
+    if (st.requests === 0) continue;
+    log(`Host pacing:        ${family}: ${st.requests} request(s) at ${Math.round(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${Math.round(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total (portals.yml host_pacing to tune, CAREER_OPS_HOST_PACING=0 disables)`);
   }
   // noDateSkipJobs is a subset of droppedNoDate, not a separate pool: every
   // no-postedOn workday posting counted here also hits the per-job undated
