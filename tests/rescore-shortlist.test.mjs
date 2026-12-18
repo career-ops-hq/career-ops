@@ -15,6 +15,7 @@ import { buildRow } from '../build-features.mjs';
 import { resolveRules, resolveWeights } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
 import { classifyComp, compTargetLine, scoreRow } from '../rescore.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -348,7 +349,7 @@ test('build-features keeps the previous features.json when the new write fails',
       cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
       env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
     });
-    assert.notEqual(r.status, 0, 'the write under the size limit fails');
+    assert.ok(exitedNonZero(r), describeSpawn(r, 'the write under the size limit fails'));
     assert.equal(readFileSync(out, 'utf-8'), '[]\n', 'the previous cache is left whole');
   });
 });
