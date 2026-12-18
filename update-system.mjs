@@ -32,12 +32,22 @@
  *                                     # the default branch (#3846). Without it
  *                                     # the update is applied and staged there,
  *                                     # and the commit is left to you.
+ *   node update-system.mjs apply --include-web --confirm
+ *                                     # …and replace web/ with the target's as
+ *                                     # one unit, then install and build it
+ *                                     # (#3269). Without it web/ is unchanged.
+ *   node update-system.mjs recover-web
+ *                                     # Restore the web/ an interrupted
+ *                                     # web/ update left (lib/update-web.mjs).
  *   node update-system.mjs rollback   # Rollback last update; refuses over
  *                                     # uncommitted edits to the files it
  *                                     # restores
  *   node update-system.mjs rollback --force
  *                                     # …and overwrite them, saving a copy in
  *                                     # .git/career-ops/rollback/<run>/
+ *   node update-system.mjs rollback --include-web --confirm
+ *                                     # …and restore web/ from the backup as
+ *                                     # one unit (#3269).
  *   node update-system.mjs dismiss [--version X.Y.Z]
  *                                     # Don't ask again about this release;
  *                                     # a newer one asks again
@@ -239,6 +249,22 @@ export const REEXEC_BUFFER_TIMEOUT_MS = parsePositiveInt(process.env.CAREER_OPS_
 // "finished, with a follow-up step for the user" from a child that failed
 // partway, which still needs the parent to put its updater files back.
 export const UPDATE_APPLIED_INSTALL_FAILED_EXIT = 3;
+// apply()'s exit code when the core update finished but the web/ update asked
+// for with --include-web did not (deferred, undone, or the dashboard service
+// did not start again). Like the code above, the parent reads it as "the child
+// committed", not as a failure to unwind. lib/update-web.mjs exports the same
+// value (WEB_UPDATE_INCOMPLETE_EXIT); it is repeated here because this file
+// must stay self-loading (see the note above), and a test keeps the two equal.
+export const WEB_UPDATE_INCOMPLETE_EXIT = 4;
+export const INCLUDE_WEB_FLAG = '--include-web';
+// Budgets for the opt-in web/ update (#3269): `npm ci` and `next build` in web/
+// take minutes, not the seconds the core's install does. Waiting for a running
+// scheduled scan to finish is bounded too; past it the web update is deferred.
+export const WEB_INSTALL_TIMEOUT_MS = parsePositiveInt(process.env.CAREER_OPS_WEB_INSTALL_TIMEOUT_MS, 15 * 60_000);
+export const WEB_BUILD_TIMEOUT_MS = parsePositiveInt(process.env.CAREER_OPS_WEB_BUILD_TIMEOUT_MS, 15 * 60_000);
+export const WEB_LOCK_WAIT_MS = parsePositiveInt(process.env.CAREER_OPS_WEB_LOCK_WAIT_MS, 10_000);
+// Stopping, starting and inspecting the dashboard service, and the swap itself.
+const WEB_SERVICE_BUDGET_MS = 2 * 60_000;
 
 // The only byte-exact files the system deliberately owns inside user-layer
 // directories. Keep this escape hatch small and reviewable: aliases, parents,
@@ -2127,7 +2153,12 @@ export function gitTimeoutMs(args) {
   return args[0] === 'fetch' ? DEFAULT_GIT_FETCH_TIMEOUT_MS : DEFAULT_GIT_TIMEOUT_MS;
 }
 
-export function reexecTimeoutMs(updatePathCount = SYSTEM_PATHS.length + BOOTSTRAP_PATHS.length) {
+export function reexecTimeoutMs(updatePathCount = SYSTEM_PATHS.length + BOOTSTRAP_PATHS.length, { includeWeb = false } = {}) {
+  // The child runs the web/ update too when asked (#3269): a budget that ignored
+  // it would kill the child in the middle of `npm ci` or the build.
+  const web = includeWeb
+    ? WEB_INSTALL_TIMEOUT_MS + WEB_BUILD_TIMEOUT_MS + WEB_LOCK_WAIT_MS + WEB_SERVICE_BUDGET_MS
+    : 0;
   return Math.max(
     120000,
     DEFAULT_GIT_FETCH_TIMEOUT_MS +
@@ -2136,7 +2167,8 @@ export function reexecTimeoutMs(updatePathCount = SYSTEM_PATHS.length + BOOTSTRA
       NPM_INSTALL_TIMEOUT_MS +
       PLAYWRIGHT_INSTALL_TIMEOUT_MS +
       DASHBOARD_REBUILD_TIMEOUT_MS +
-      REEXEC_BUFFER_TIMEOUT_MS,
+      REEXEC_BUFFER_TIMEOUT_MS +
+      web,
   );
 }
 
@@ -2311,7 +2343,7 @@ const UPDATE_BRANCH = 'main';
 // branch rollback restores, the VERSION check reads and the marker dismiss
 // writes. All four have to agree on one checkout, or check keeps offering an
 // update that apply installed somewhere else.
-const REDIRECTED_COMMANDS = new Set(['check', 'apply', 'rollback', 'dismiss']);
+const REDIRECTED_COMMANDS = new Set(['check', 'apply', 'rollback', 'dismiss', 'recover-web']);
 
 /**
  * Parse `git worktree list --porcelain` into one record per worktree.
@@ -5626,10 +5658,11 @@ function readDismissMarker() {
 //
 // web/ is a release component of its own (the `web` package in
 // release-please-config.json, tagged web-vX.Y.Z) and is deliberately in no
-// updater manifest, so apply() never touches it: an install keeps the web/ it
-// was cloned with while the core moves on, and the scheduled-scan service keeps
-// running that web/'s runner. Updating web/ is a separate decision. check()
-// only reports it, by comparing the version in the installed web/package.json
+// updater manifest, so a plain apply() never touches it: an install keeps the
+// web/ it was cloned with while the core moves on, and the scheduled-scan service
+// keeps running that web/'s runner. Updating web/ is a separate decision, made
+// with `apply --include-web --confirm` (lib/update-web.mjs). check() only
+// reports it, by comparing the version in the installed web/package.json
 // with the one the target ref ships. release-please writes that field for each
 // web release, so it names the web release, unlike VERSION or HEAD.
 
@@ -5724,8 +5757,250 @@ export function webStaleNotice(result) {
   const web = result?.web;
   if (web?.status !== 'stale') return '';
   return `career-ops update check: web/ is behind. Installed web ${web.local}; ${web.ref} ships web ${web.remote}.\n` +
-    `update-system.mjs apply does not update web/, so it stays at ${web.local} after an update too (#3269).\n` +
-    'How to bring it up to date: docs/SCRIPTS.md, section update:check.\n';
+    `A plain update-system.mjs apply leaves web/ at ${web.local} (#3269); \`apply --include-web --confirm\` updates it too.\n` +
+    'Details: docs/SCRIPTS.md, sections update:check and update.\n';
+}
+
+// ── WEB/ COMPONENT UPDATE (opt-in) ──────────────────────────────
+//
+// `apply --include-web --confirm` and `rollback --include-web --confirm`
+// replace web/ as one unit (#3269). The work is in lib/update-web.mjs, imported
+// only when one of them asks for it (or for `recover-web`), so a plain apply
+// loads none of it and changes nothing under web/.
+
+/**
+ * The journal an interrupted web/ update left in the git directory, or ''.
+ * Read without importing lib/update-web.mjs: on an upgrade to the release that
+ * adds it, the child checks this before that file is checked out.
+ *
+ * @param {string} [root]
+ * @returns {string}
+ */
+export function pendingWebUpdateJournal(root = ROOT) {
+  try {
+    const path = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'web-update', 'journal.json');
+    return existsSync(path) ? path : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * apply and rollback do not start while an interrupted web/ update is pending:
+ * web/ may be missing or hold the new tree uncommitted, and building on that
+ * would make it harder to put back. recover-web restores it first.
+ *
+ * @param {string} cmd
+ */
+function assertNoPendingWebUpdate(cmd) {
+  const journal = pendingWebUpdateJournal();
+  if (!journal) return;
+  throw new Error(
+    `An interrupted web/ update was found (${journal}). Nothing was changed. `
+    + 'Run `node update-system.mjs recover-web` to restore the web/ you had before it, '
+    + `then run ${cmd} again.`,
+  );
+}
+
+/**
+ * The line a plain apply prints when it leaves web/ behind the target, or ''.
+ * Text only; the behaviour of a plain apply is unchanged.
+ *
+ * @param {string} targetCommit
+ * @param {{legacyParent?: boolean, root?: string}} [options]
+ * @returns {string}
+ */
+export function webLeftBehindNotice(targetCommit, { legacyParent = false, root = ROOT } = {}) {
+  const installed = installedWebVersion(root);
+  if (!installed.present || !installed.version) return '';
+  let remote = '';
+  try {
+    remote = webPackageVersion(gitShowRaw(`${targetCommit}:${WEB_PACKAGE_JSON}`));
+  } catch {
+    return '';
+  }
+  if (!remote || compareVersions(installed.version, remote) >= 0) return '';
+  const lines = [
+    `web/ was not updated: it is at web ${installed.version}, and the target ships web ${remote}.`,
+    `To update it too: node update-system.mjs apply ${INCLUDE_WEB_FLAG} --confirm (docs/SCRIPTS.md, section update).`,
+  ];
+  if (legacyParent) {
+    lines.push(`The updater that started this run predates ${INCLUDE_WEB_FLAG}, so the flag, if you gave it, did not reach this step.`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * The line a plain rollback prints when the backup's web/ differs from HEAD's,
+ * or ''. Text only; a plain rollback leaves web/ alone.
+ *
+ * @param {string} backupBranch
+ * @param {string} [root]
+ * @returns {string}
+ */
+export function webRollbackNotice(backupBranch, root = ROOT) {
+  try {
+    const head = gitIn(root, 'rev-parse', '--verify', '--quiet', 'HEAD:web');
+    const backup = gitIn(root, 'rev-parse', '--verify', '--quiet', `${backupBranch}:web`);
+    if (head === backup) return '';
+  } catch {
+    // One side has no web/ tree: nothing a notice can point at.
+    return '';
+  }
+  return `web/ was left as it is. To restore it from ${backupBranch} too: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`;
+}
+
+/** The context lib/update-web.mjs works through, for this checkout. */
+async function webUpdateContext(dataRoot) {
+  const mod = await import('./lib/update-web.mjs');
+  const ctx = mod.createWebUpdateContext({
+    root: ROOT,
+    dataRoot,
+    env: process.env,
+    locallyModified: (paths, ref) => locallyModifiedSystemFiles(paths, ref),
+    installTimeoutMs: WEB_INSTALL_TIMEOUT_MS,
+    buildTimeoutMs: WEB_BUILD_TIMEOUT_MS,
+    lockWaitMs: WEB_LOCK_WAIT_MS,
+  });
+  return { mod, ctx };
+}
+
+/** The data root apply() resolves, for the commands that do not resolve one themselves. */
+async function resolvedDataRoot() {
+  try {
+    const { getCareerOpsRoot } = await import('./path-resolver.mjs');
+    return getCareerOpsRoot();
+  } catch (err) {
+    if (err?.name === 'UnsafeDataRootError') throw err;
+    return ROOT;
+  }
+}
+
+/**
+ * Run the web/ transaction and report it. Never throws: it runs after a
+ * committed core update (or rollback), which an exception must not unwind.
+ *
+ * @param {{source: string, coreVersion: string, dataRoot: string, label: string, rollbackFrom?: string}} options
+ * @returns {Promise<boolean>} true when web/ ended where it was asked to be.
+ */
+async function runWebUpdate({ source, coreVersion, dataRoot, label, rollbackFrom = '' }) {
+  console.log('');
+  console.log(rollbackFrom ? `Restoring web/ from ${rollbackFrom}...` : 'Updating web/ as one unit...');
+  let result;
+  try {
+    const { mod, ctx } = await webUpdateContext(dataRoot);
+    result = await mod.updateWebComponent(ctx, {
+      source,
+      label,
+      message: (plan) => mod.webCommitMessage({ coreVersion, from: plan.from, to: plan.to, rollbackFrom }),
+    });
+  } catch (err) {
+    result = { status: 'deferred', reason: `the web/ update could not start (${err.message})` };
+  }
+  return reportWebResult(result);
+}
+
+/** The web/ files were put back, but HEAD moved on from the web/ commit and was left alone. */
+function webHeadNote(note, commit) {
+  console.error(`HEAD was not changed back: ${note}.`);
+  if (commit) {
+    console.error(`The web/ commit ${commit.slice(0, 12)} stays in history, so web/ now shows as changed (git status -- web/).`);
+    console.error(`To drop it: git revert ${commit.slice(0, 12)}. To keep it: git checkout HEAD -- web, then install and build it`);
+    console.error('(node web/scripts/web-service.mjs restart for the service, or npm ci && npm run build in web/).');
+  }
+}
+
+/**
+ * Print what the web/ transaction did, in the terms the user acts on.
+ *
+ * @param {{status: string, reason?: string, from?: string, to?: string, saved?: string, carried?: string[], serviceError?: string,
+ *   plan?: {localChanges?: string[], untrackedCollisions?: string[]}}} result
+ * @returns {boolean} true when complete.
+ */
+export function reportWebResult(result) {
+  const version = (v) => (v ? `web ${v}` : 'no web/');
+  const listed = (label, files = []) => {
+    if (files.length === 0) return;
+    console.error(`  ${label}:`);
+    for (const file of files.slice(0, 20)) console.error(`    ${file}`);
+    if (files.length > 20) console.error(`    … and ${files.length - 20} more`);
+  };
+  switch (result.status) {
+    case 'current':
+      console.log(result.reason ? `web/ left as it is: ${result.reason}.` : `web/ is already what the target ships (${version(result.to)}).`);
+      return true;
+    case 'updated':
+      console.log(`web/ updated: ${version(result.from)} → ${version(result.to)}.`);
+      if (result.carried?.length) console.log(`Kept ${result.carried.length} untracked or ignored file(s) you had under web/ (for example ${result.carried[0]}).`);
+      if (result.saved) console.log(`Ignored files the new web/ ships in their place were saved in ${result.saved}.`);
+      if (result.cleanupError) console.error(`Cleaning up after the update failed: ${result.cleanupError}. It can be deleted once you have checked web/.`);
+      if (result.serviceError) {
+        console.error(`The dashboard service was running before the update and could not be started again: ${result.serviceError}`);
+        console.error('Start it with: node web/scripts/web-service.mjs restart');
+        return false;
+      }
+      return true;
+    case 'deferred':
+      console.error(`web/ was not updated: ${result.reason}. Nothing under web/ was changed.`);
+      listed('Local changes the update would replace', result.plan?.localChanges);
+      listed('Untracked files where the target ships files', result.plan?.untrackedCollisions);
+      if (result.plan?.localChanges?.length || result.plan?.untrackedCollisions?.length) {
+        console.error('web/ is replaced as one unit, so these cannot be kept. Commit them somewhere else or remove them');
+        console.error('(git status -- web/ lists them), then run the same command again.');
+      }
+      if (result.serviceError) console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+      return false;
+    case 'rolled-back':
+      console.error(`web/ update failed and was undone: ${result.reason}`);
+      console.error(`web/ is back at ${version(result.from)}, with the dependencies and build it had before.`);
+      if (result.headNote) webHeadNote(result.headNote, result.commit);
+      if (result.serviceError) {
+        console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+        console.error('Start it with: node web/scripts/web-service.mjs restart');
+      }
+      console.error('Fix the cause and run the same command again.');
+      return false;
+    default:
+      console.error(`web/ update failed and could not be undone: ${result.reason}`);
+      console.error('Run `node update-system.mjs recover-web` to restore the web/ you had before it.');
+      return false;
+  }
+}
+
+/**
+ * `update-system.mjs recover-web`: restore the web/ an interrupted update left,
+ * and start the dashboard service again if that update stopped it. Changes
+ * nothing else, and needs no network.
+ */
+async function recoverWeb() {
+  assertOwnGitToplevel();
+  if (!claimUpdateLock(ROOT)) {
+    console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+    process.exit(1);
+  }
+  try {
+    const { mod, ctx } = await webUpdateContext(await resolvedDataRoot());
+    const result = mod.recoverWebUpdate(ctx);
+    if (result.status === 'none') {
+      console.log('No interrupted web/ update was found. Nothing to recover.');
+      return;
+    }
+    const { journal } = result;
+    if (result.status === 'finished') {
+      console.log(`The interrupted web/ update had finished (web ${journal.to}); cleaned up what it left.`);
+    } else {
+      console.log(`Restored the web/ you had before the interrupted update (${journal.from ? `web ${journal.from}` : 'no web/'}).`);
+      console.log('The core files were not changed. Run the update again when you are ready.');
+      if (result.headNote) webHeadNote(result.headNote, journal.newCommit);
+    }
+    if (result.serviceError) {
+      console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+      console.error('Start it with: node web/scripts/web-service.mjs restart');
+      process.exitCode = 1;
+    }
+  } finally {
+    releaseUpdateLock(ROOT);
+  }
 }
 
 // ── CHECK ───────────────────────────────────────────────────────
@@ -6009,6 +6284,12 @@ async function check() {
   console.log(JSON.stringify(result));
   const webNotice = webStaleNotice(result);
   if (webNotice) writeSync(process.stderr.fd, webNotice);
+  // stderr only, like the notice above: the JSON contract is unchanged.
+  const webJournal = pendingWebUpdateJournal();
+  if (webJournal) {
+    writeSync(process.stderr.fd, `career-ops update check: an interrupted web/ update was found (${webJournal}). `
+      + 'Run `node update-system.mjs recover-web` to restore the web/ you had before it.\n');
+  }
 }
 
 // ── .gitignore RECONCILE ────────────────────────────────────────
@@ -6458,6 +6739,12 @@ async function apply() {
   const commitOnBranch = commitOnBranchOptIn();
   const updateConfirmed = process.argv.includes('--confirm') ||
     (isReexec && (process.env.CAREER_OPS_UPDATE_CONFIRM === '1' || legacyReexec));
+  // The opt-in web/ update (#3269) is requested on the command line only: the
+  // parent forwards the flag to the child in argv. The environment twin never
+  // requests it; it only tells a child whether its parent knew the flag, so a
+  // child started by an older updater can say the flag did not reach it.
+  const includeWeb = process.argv.includes(INCLUDE_WEB_FLAG);
+  const legacyWebParent = isReexec && process.env.CAREER_OPS_UPDATE_WEB_REQUEST === undefined;
   const initialStatusEntries = gitStatusEntries();
   const initialStatusPaths = new Set(initialStatusEntries.map(entry => entry.path));
   // The pre-update index entry for every staged path, so a failed update can
@@ -6473,7 +6760,7 @@ async function apply() {
   if (!updateConfirmed) {
     throw new Error(
       `Installation requires explicit confirmation. Re-run with ` +
-      `\`node update-system.mjs apply${updateForce ? ' --force' : ''} --confirm\`. ` +
+      `\`node update-system.mjs apply${updateForce ? ' --force' : ''}${includeWeb ? ` ${INCLUDE_WEB_FLAG}` : ''} --confirm\`. ` +
       'A scheduled update check never installs files.',
     );
   }
@@ -6501,6 +6788,7 @@ async function apply() {
   if (olderTarget) {
     console.log(`Installed v${local} is newer than the latest release v${olderTarget}. Nothing to install.`);
     console.log('To install the latest commit on main instead (one-off; checks keep following releases): node update-system.mjs apply --channel main --confirm');
+    if (includeWeb) console.log('web/ was not changed either: there is no newer target to take it from.');
     return;
   }
 
@@ -6511,6 +6799,9 @@ async function apply() {
   }
 
   try {
+    // An interrupted web/ update is put back before anything else changes.
+    assertNoPendingWebUpdate('`node update-system.mjs apply --confirm`');
+
     // 1. Backup: create branch + stash uncommitted work (#915 bug 3).
     // The branch only captures committed state; any uncommitted edits are
     // invisible to `git branch` and can be lost if the update aborts.
@@ -6723,7 +7014,20 @@ async function apply() {
     );
 
     if (!isReexec) {
-      const timeout = reexecTimeoutMs();
+      // The child installs and builds web/ when asked to; its budget covers that.
+      const timeout = reexecTimeoutMs(undefined, { includeWeb });
+      if (includeWeb) {
+        let targetKnowsWeb = false;
+        try {
+          targetKnowsWeb = gitShowRaw(`${targetCommit}:update-system.mjs`).includes(INCLUDE_WEB_FLAG);
+        } catch {
+          // Unreadable: the child reports for itself.
+          targetKnowsWeb = true;
+        }
+        if (!targetKnowsWeb) {
+          console.log(`The target updater predates ${INCLUDE_WEB_FLAG}: this update leaves web/ as it is.`);
+        }
+      }
       // The .bak copies of updater files this install had edited, for the catch:
       // restoring from HEAD alone would leave those edits only in the .bak.
       const bootstrapBackups = [];
@@ -6814,6 +7118,8 @@ async function apply() {
           ...(updateForce ? ['--force'] : []),
           // Forward opt-in to the committing child; the env twin covers older targets.
           ...(commitOnBranch ? [COMMIT_ON_BRANCH_FLAG] : []),
+          // The web/ opt-in survives the self-refresh the same way (#3269).
+          ...(includeWeb ? [INCLUDE_WEB_FLAG] : []),
         ], {
           cwd: ROOT,
           stdio: 'inherit',
@@ -6834,6 +7140,8 @@ async function apply() {
             CAREER_OPS_UPDATE_OVERLAY_SOURCES: JSON.stringify(overlaySources),
             ...(updateForce ? { CAREER_OPS_UPDATE_FORCE: '1' } : {}),
             ...(commitOnBranch ? { CAREER_OPS_UPDATE_COMMIT_ON_BRANCH: '1' } : {}),
+            // Tells the child this parent knows --include-web; it requests nothing.
+            CAREER_OPS_UPDATE_WEB_REQUEST: includeWeb ? '1' : '0',
             // Keep the legacy confirmation channel for older target updaters;
             // this process still requires the authenticated marker above.
             CAREER_OPS_UPDATE_CONFIRM: '1',
@@ -6848,7 +7156,22 @@ async function apply() {
           process.exitCode = UPDATE_APPLIED_INSTALL_FAILED_EXIT;
           return;
         }
+        // Likewise when the core update was committed and only web/ is left.
+        if (err?.status === WEB_UPDATE_INCOMPLETE_EXIT) {
+          process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+          return;
+        }
         const timedOut = isTimeoutLikeError(err);
+        if (pendingWebUpdateJournal()) {
+          // A web/ journal is written only after the child committed the core
+          // update: the updater files on disk are the committed ones, and the
+          // restores below would copy the pre-update versions over them.
+          console.error('The core update was applied, but the web/ update was interrupted.');
+          console.error('Run `node update-system.mjs recover-web` to restore the web/ you had before it.');
+          if (timedOut) console.error(`(The updater timed out after ${timeoutSeconds(timeout)}s.)`);
+          process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+          return;
+        }
         if (timedOut) {
           console.error(`Updater self-reexec timed out after ${timeoutSeconds(timeout)}s.`);
         } else {
@@ -7676,6 +7999,7 @@ async function apply() {
       console.error('\nThis happens when the installed updater predates the paths the target adds.');
       console.error('Run `node update-system.mjs apply --confirm` again — the updater itself is now current,');
       console.error('so the second pass uses the target manifest and picks up what this one missed.');
+      if (includeWeb) console.error(`web/ was not updated: the core update is incomplete. The second pass with ${INCLUDE_WEB_FLAG} updates it.`);
       process.exit(1);
     }
 
@@ -7689,6 +8013,7 @@ async function apply() {
       console.error('Scripts can fail to load until node_modules matches package.json.');
       console.error('Run `npm install`, then `node doctor.mjs`.');
       console.error('Rollback available: node update-system.mjs rollback');
+      if (includeWeb) console.error(`web/ was not updated: the core dependencies must install first. Run the same command again once they do.`);
       process.exitCode = UPDATE_APPLIED_INSTALL_FAILED_EXIT;
       return;
     }
@@ -7706,6 +8031,44 @@ async function apply() {
     } catch (err) {
       // Retention housekeeping must not turn a finished update into a failed one.
       console.error(`Updater warning: could not remove old backup branches (${err.message}).`);
+    }
+
+    // web/ (#3269): replaced as one unit only on request, after the core update
+    // is committed, in a commit of its own. Every outcome from here exits 0 or
+    // WEB_UPDATE_INCOMPLETE_EXIT, never 1: the core update stands either way,
+    // and the parent must not restore updater files over it.
+    if (includeWeb) {
+      try {
+        const webBranch = resolveUpdateCommitBranch(ROOT, { optIn: commitOnBranch });
+        let deferral = '';
+        if (skippedBranchCommit || !webBranch.commit) {
+          deferral = `HEAD is on ${webBranch.currentBranch}, not ${webBranch.defaultBranch}, and the web/ update is committed `
+            + `only where the core update is (run it from ${webBranch.defaultBranch}, or add ${COMMIT_ON_BRANCH_FLAG})`;
+        }
+        let webOk;
+        if (deferral) {
+          webOk = reportWebResult({ status: 'deferred', reason: deferral });
+        } else {
+          webOk = await runWebUpdate({
+            source: targetCommit,
+            coreVersion: remote,
+            dataRoot,
+            label: `apply v${remote}`,
+          });
+          if (webOk) console.log(`To undo web/ as well: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`);
+        }
+        if (!webOk) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      } catch (err) {
+        console.error(`web/ was not updated: ${err.message}`);
+        process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      }
+    } else {
+      try {
+        const notice = webLeftBehindNotice(targetCommit, { legacyParent: legacyWebParent });
+        if (notice) console.log(`\n${notice}`);
+      } catch {
+        // A notice only; never a reason to fail a finished update.
+      }
     }
 
   } finally {
@@ -7974,11 +8337,30 @@ export function saveRollbackBackups(files, ctx = {}) {
   return { dir, saved };
 }
 
-function rollback() {
+async function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
+  // `rollback --include-web --confirm` (#3269) also puts web/ back as one unit.
+  // Without --confirm the flag is refused before anything changes; a plain
+  // rollback is unchanged and leaves web/ alone.
+  const includeWeb = process.argv.includes(INCLUDE_WEB_FLAG);
+  if (includeWeb && !process.argv.includes('--confirm')) {
+    console.error(`Rollback failed: ${INCLUDE_WEB_FLAG} replaces web/ and requires explicit confirmation. `
+      + `Re-run with \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\`. Nothing was changed.`);
+    process.exit(1);
+  }
+  // The web/ transaction runs under the update lock, like apply's.
+  if (includeWeb) {
+    if (!claimUpdateLock(ROOT)) {
+      console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+      process.exit(1);
+    }
+    // rollback() leaves through process.exit, which skips finally blocks.
+    process.once('exit', () => releaseUpdateLock(ROOT));
+  }
   try {
+    assertNoPendingWebUpdate('the rollback');
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
@@ -8316,6 +8698,24 @@ function rollback() {
       process.exitCode = 1;
     }
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
+
+    if (includeWeb) {
+      if (process.exitCode) {
+        console.error('web/ was not restored: the core rollback is incomplete (see above). Run the same command again once it completes.');
+      } else {
+        const webOk = await runWebUpdate({
+          source: latest,
+          coreVersion: localVersion(),
+          dataRoot: await resolvedDataRoot(),
+          label: `rollback ${latest}`,
+          rollbackFrom: latest,
+        });
+        if (!webOk) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      }
+    } else {
+      const notice = webRollbackNotice(latest);
+      if (notice) console.log(notice);
+    }
   } catch (err) {
     console.error('Rollback failed:', err.message);
     process.exit(1);
@@ -8421,10 +8821,11 @@ if (isCli) {
       case 'check': await check(); break;
       case 'status': console.log(`career-ops v${formatLocalVersion()}`); break;
       case 'apply': await apply(); break;
-      case 'rollback': rollback(); break;
+      case 'rollback': await rollback(); break;
+      case 'recover-web': await recoverWeb(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm]|recover-web|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

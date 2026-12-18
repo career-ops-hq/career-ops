@@ -241,6 +241,8 @@ Tracked in the repository, but `update-system.mjs` never writes, updates or dele
 | `employers/` | The employer registry: community-maintained pointers from an employer to its ATS board, CC BY 4.0 (see `employers/README.md`). Each release refreshes `boards/`, `contributions/` (the manifests, which carry the attribution), `LICENSE` and `THIRD_PARTY_NOTICES.md`; `inbox/` stays in the repository. |
 | `employers-gap.mjs` | Lists the job boards in your own files (portals, pipeline, scan history; tracker and reports with `--include-applied`) that the registry does not have, after asking each one, through the scanner's provider, whether it lists jobs. Shares nothing on its own: only `--send <file>`, run after your yes to the share question, sends the board addresses in that file to career-ops.org (`lib/share-client.mjs`), and nothing else |
 
+`web/` (the web UI) is a release component of its own (`web-vX.Y.Z`), in neither layer either. A plain `update-system.mjs apply` never changes it. Only `apply --include-web --confirm` (or `rollback --include-web --confirm`) replaces it, as one unit with the tree the core came from: tracked files you changed under it make that wait instead of being overwritten, and your untracked and ignored files under it (such as `web/.env.local`) move into the new tree. See `docs/SCRIPTS.md` → **update**.
+
 ## The Rule
 
 **If a file is user-owned, no update process may modify or delete it.** The only files the updater writes inside user-layer directories are the system-owned scaffolds listed above: the exact `.gitkeep` files, and the `README.md` in `documents/`, `interview-prep/sessions/` and `writing-samples/`.

@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+/**
+ * updater-web-update-apply.test.mjs — the opt-in web/ update through the CLI
+ * (#3269): what `check` reports, that a missing --confirm or a plain apply never
+ * touches web/, that `apply --include-web --confirm` replaces web/ as one unit
+ * (added, deleted and renamed files; local untracked and ignored files kept;
+ * install and build fresh; the dashboard service stopped and started), that
+ * `rollback --include-web --confirm` restores the backup's web/, that local
+ * modifications defer the update, and the main channel.
+ *
+ * The fixture (tests/helpers/web-update-fixture.mjs) is a disposable copy of
+ * this tree with a local bare upstream and stand-ins for curl, npm and the
+ * service managers; real git and a real filesystem throughout.
+ */
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'fs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+import { execFileSync } from 'child_process';
+import { pass, fail, warn } from './helpers.mjs';
+import { ROOT, fixtureBase, createUpstreamFixture } from './helpers/web-update-fixture.mjs';
+
+const fb = fixtureBase('co-web-apply-');
+const { base, git, sha256, read, tail } = fb;
+
+console.log('\n🧪 web/ update: check, apply --include-web, rollback --include-web, local changes, channels');
+
+try {
+  const fx = createUpstreamFixture(fb);
+  const {
+    inst, v1, installedSha, installedWeb, releaseWeb, mainWeb, svcState, mockLog,
+    cli, calls, npmCalls, serviceCalls, isStop, isStart, head, webAt, diskIs, subjects, journalDir, journalExists, runDirs,
+    installService, serviceSupported, userHashes, reset, releaseCommitted, webFile,
+  } = fx;
+  const webLib = await import(pathToFileURL(join(ROOT, 'lib', 'update-web.mjs')).href);
+  reset();
+
+  // check: JSON and the stale notice.
+  {
+    const r = cli(['check']);
+    let json = null;
+    try { json = JSON.parse(r.stdout.trim().split('\n').pop()); } catch { /* reported below */ }
+    if (r.status === 0 && json?.web?.status === 'stale' && json.web.local === '0.1.0' && json.web.remote === '0.2.0'
+      && /apply --include-web --confirm/.test(r.stderr) && head() === installedSha) {
+      pass('check: one JSON line with web stale 0.1.0 → 0.2.0, and the stderr notice names the opt-in command');
+    } else fail(`check before the update ${tail(r)}`);
+  }
+
+  // Missing confirmation: nothing at all happens.
+  {
+    const r = cli(['apply', '--include-web']);
+    const backups = git(inst, 'branch', '--list', 'backup-pre-update-*');
+    if (r.status !== 0 && /apply --include-web --confirm/.test(r.stderr + r.stdout) && head() === installedSha
+      && diskIs(installedWeb) && backups === '' && npmCalls().length === 0) {
+      pass('apply --include-web without --confirm is refused before any backup, fetch or change');
+    } else fail(`unconfirmed --include-web ${tail(r)}`);
+  }
+
+  // A plain apply, with the env twin set by hand: web/ is not touched.
+  {
+    if (serviceSupported) installService(true);
+    const hashes = userHashes();
+    const r = cli(['apply', '--confirm'], { CAREER_OPS_UPDATE_WEB_REQUEST: '1' });
+    const version = readFileSync(join(inst, 'VERSION'), 'utf-8').trim();
+    if (r.status === 0 && version === v1 && webAt() === installedWeb && diskIs(installedWeb)
+      && read(join(inst, 'web', 'node_modules', '.installed')) === '0.1.0' && read(join(inst, 'web', '.next', 'BUILD_ID')) === '0.1.0'
+      && npmCalls().length === 0 && !serviceCalls().some((c) => isStop(c) || isStart(c))
+      && JSON.stringify(userHashes()) === JSON.stringify(hashes)) {
+      pass('plain apply updates the core and leaves web/ byte-for-byte as it was (an env var cannot request the web/ update)');
+    } else fail(`plain apply ${tail(r)}`);
+    if (/web\/ was not updated: it is at web 0\.1\.0, and the target ships web 0\.2\.0/.test(r.stdout) && /apply --include-web --confirm/.test(r.stdout)) {
+      pass('plain apply says web/ was left behind and how to update it');
+    } else fail(`plain apply notice ${tail(r)}`);
+  }
+
+  // Core current, web/ stale: the opt-in updates only web/, in one commit.
+  {
+    const before = head();
+    const hashes = userHashes();
+    writeFileSync(mockLog, '');
+    const r = cli(['apply', '--include-web', '--confirm']);
+    const own = subjects(`${before}..HEAD`);
+    if (r.status === 0 && webAt() === releaseWeb && diskIs(releaseWeb) && own.length === 1 && /web\/ 0\.1\.0 -> 0\.2\.0/.test(own[0])
+      && git(inst, 'rev-parse', 'HEAD^') === before) {
+      pass('core current, web/ stale: web/ becomes the release\'s tree in one commit on top of the core');
+    } else fail(`opt-in on a current core ${tail(r)} ${JSON.stringify(own)}`);
+    const web = (rel) => join(inst, 'web', rel);
+    if (existsSync(web('src/new-file.ts')) && existsSync(web('src/renamed.ts')) && !existsSync(web('src/old-only.ts')) && !existsSync(web('src/rename-me.ts'))) {
+      pass('added, deleted and renamed upstream files are all in their new state');
+    } else fail('web/ file set after the update is not the release\'s');
+    if (read(web('.env.local')) === 'CAREER_OPS_FIXTURE_SECRET=keep-me\n' && read(web('notes.md')) === 'my own notes\n'
+      && JSON.stringify(userHashes()) === JSON.stringify(hashes)) {
+      pass('ignored (.env.local) and untracked (notes.md) files under web/ are kept; the user layer is byte-identical');
+    } else fail('a kept file under web/ or a user-layer file changed');
+    if (read(web('node_modules/.installed')) === '0.2.0' && read(web('.next/BUILD_ID')) === '0.2.0'
+      && existsSync(web('node_modules/.career-ops-service-install')) && existsSync(web('.next/.career-ops-service-build'))
+      && JSON.stringify(npmCalls()) === JSON.stringify(['ci', 'run build'])) {
+      pass('dependencies and build are fresh for the new tree, through the service\'s own prepare step (stamps written)');
+    } else fail(`install/build after the update: ${JSON.stringify(npmCalls())}`);
+    if (!journalExists() && runDirs().length === 0 && !existsSync(join(inst, '.update-lock'))) pass('no journal, run directory or lock is left behind');
+    else fail(`left behind: journal ${journalExists()}, runs ${runDirs()}`);
+    if (serviceSupported) {
+      const seq = calls().filter((c) => c.k === 'npm' || isStop(c) || isStart(c)).map((c) => (c.k === 'npm' ? c.args[0] : isStop(c) ? 'stop' : 'start'));
+      if (JSON.stringify(seq) === JSON.stringify(['stop', 'ci', 'run', 'start']) && read(svcState) === 'running') {
+        pass(`the running dashboard service (${process.platform}) is stopped before the swap and started after the build`);
+      } else fail(`service sequence ${JSON.stringify(seq)}, state ${read(svcState)}`);
+    }
+    if (!calls().some((c) => JSON.stringify(c.args || []).includes('scheduled-scan') || JSON.stringify(c.args || []).includes('recurring scan'))) {
+      pass('the scheduled-scan job is never installed, stopped or started');
+    } else fail('a scheduled-scan service was touched');
+    const c = cli(['check']);
+    let json = null;
+    try { json = JSON.parse(c.stdout.trim().split('\n').pop()); } catch { /* reported below */ }
+    if (c.status === 0 && json?.web?.status === 'current' && c.stderr.trim() === '') pass('check after the update: web current, nothing on stderr');
+    else fail(`check after the update ${tail(c)}`);
+  }
+
+  // Rollback --include-web restores the backup's web/ (the plain rollback's
+  // notice is checked directly in updater-web-component.test.mjs).
+  {
+    writeFileSync(mockLog, '');
+    const before = head();
+    const unconfirmed = cli(['rollback', '--include-web']);
+    if (unconfirmed.status !== 0 && /requires explicit confirmation/.test(unconfirmed.stderr) && webAt() === releaseWeb) {
+      pass('rollback --include-web without --confirm is refused and changes nothing');
+    } else fail(`unconfirmed rollback --include-web ${tail(unconfirmed)}`);
+    const r = cli(['rollback', '--include-web', '--confirm']);
+    if (r.status === 0 && webAt() === installedWeb && diskIs(installedWeb) && read(join(inst, 'web', 'node_modules', '.installed')) === '0.1.0'
+      && read(join(inst, 'web', '.env.local')) === 'CAREER_OPS_FIXTURE_SECRET=keep-me\n' && subjects(`${before}..HEAD`).some((s) => /restore web\/ 0\.2\.0 -> 0\.1\.0/.test(s))) {
+      pass('rollback --include-web --confirm restores the backup\'s web/ as one unit, reinstalled and rebuilt, keeping local files');
+    } else fail(`rollback --include-web ${tail(r)}`);
+  }
+
+  // Locally modified tracked file, uncommitted: deferred, nothing under web/ changes.
+  for (const [label, commit] of [['uncommitted', false], ['committed by the user', true]]) {
+    reset();
+    writeFileSync(join(inst, 'web', 'src', 'app', 'page.tsx'), 'export default () => "my edit";\n');
+    if (commit) git(inst, 'commit', '-q', '-am', 'my tweak to the dashboard');
+    const before = head();
+    const edited = sha256(join(inst, 'web', 'src', 'app', 'page.tsx'));
+    const r = cli(['apply', '--include-web', '--confirm']);
+    if (r.status === 4 && releaseCommitted(before) && webAt() === git(inst, 'rev-parse', `${before}:web`)
+      && sha256(join(inst, 'web', 'src', 'app', 'page.tsx')) === edited && existsSync(join(inst, 'web', 'src', 'old-only.ts'))
+      && /web\/src\/app\/page\.tsx/.test(r.stderr) && npmCalls().length === 0 && !journalExists()) {
+      pass(`a tracked web/ file modified (${label}): core updated, web/ deferred untouched with the file named, exit 4`);
+    } else fail(`local modification (${label}) ${tail(r)}`);
+  }
+
+  // Main channel.
+  {
+    reset();
+    const r = cli(['apply', '--channel', 'main', '--include-web', '--confirm']);
+    if (r.status === 0 && webAt() === mainWeb && diskIs(mainWeb) && read(join(inst, 'web', '.next', 'BUILD_ID')) === '0.3.0') {
+      pass('main channel: web/ comes from the same main commit as the core');
+    } else fail(`main channel ${tail(r)}`);
+  }
+
+} catch (err) {
+  fail(`web/ update e2e crashed: ${err.stack || err.message}`);
+}
+
+rmSync(base, { recursive: true, force: true, maxRetries: 3 });

@@ -10,14 +10,14 @@ Run `node update-system.mjs check --force --channel "$UPDATE_CHANNEL"` and parse
 
 **When the user asks for the latest `main` instead of the release** (checkout only; a plugin install refuses), run `node update-system.mjs check --force --channel main` instead, so an up-to-date release cannot end the flow, and follow Steps 2 to 4 with `main` as the target: Step 2 fetches `main` instead of the release tag, and Step 4 runs `node update-system.mjs apply --channel main --confirm` after the user confirms. The `check` without `--channel main` reports releases only, never commits merged to `main` between them. Following `main` is a one-off: the choice is not saved, and the session-start check still looks only at releases, so staying on `main` means running this flow again.
 
-- If `up-to-date`: Tell the user "career-ops is up to date (v{version})." and stop. When `web.status` is `stale`, say instead: "The core is up to date (v{version}), but the web UI (`web/`) is at v{web.local} and {web.ref} ships v{web.remote}. Updates don't change `web/`." Show the manual steps from `docs/SCRIPTS.md` → **update:check** and stop. Run none of them yourself.
+- If `up-to-date`: Tell the user "career-ops is up to date (v{version})." and stop. When `web.status` is `stale`, say instead: "The core is up to date (v{version}), but the web UI (`web/`) is at v{web.local} and {web.ref} ships v{web.remote}. A plain update doesn't change `web/`." Then ask: "Update the web UI too? It replaces `web/` as one unit, reinstalls and rebuilds it, and restarts the dashboard service if it is running." Only on an explicit yes to that question, follow **Web UI update** below; otherwise stop.
 - If `offline`: Tell the user "Cannot reach GitHub to check for updates. Try again later." and stop. If the JSON carries a `detail` field, show it verbatim after that sentence: it is a fixed-English diagnostic naming what failed (for example `ENOENT` when curl is not installed, or a proxy or TLS error), and that is what the user needs to fix it.
 - If `no-remote-version`: Tell the user "Couldn't determine the latest career-ops release right now. Try again later." and stop.
 - If `managed-by-plugin`: career-ops runs as a Claude Code plugin, and `apply` and `rollback` refuse. Tell the user that Claude updates the plugin: from the career-ops entry under `/plugin` → **Installed** (**Update now**), or, for a plugin added in Claude desktop, with **Check for updates** under **Customize → Plugins**. Stop.
 - If `worktree-without-main`: Tell the user:
   > "This is a linked git worktree on branch '{worktree_branch}', and no checkout has 'main' checked out, so there is no main checkout to update. Check out main in your main checkout and re-run, or set CAREER_OPS_UPDATE_IN_WORKTREE=1 to update this worktree's branch instead."
   (If the JSON carries a `detail` field, show it verbatim). Stop the workflow here — do not proceed with preview, baseline, or apply against this worktree.
-- If `update-available`: Continue to Step 2. When `web.status` is `stale`, tell the user that the update leaves `web/` at v{web.local}, behind the v{web.remote} that {web.ref} ships, and that `docs/SCRIPTS.md` → **update:check** has the manual steps.
+- If `update-available`: Continue to Step 2. When `web.status` is `stale`, tell the user that a plain update leaves `web/` at v{web.local}, behind the v{web.remote} that {web.ref} ships, and that Step 4 asks whether to update it too.
 
 ### Target Checkout Resolution
 
@@ -98,7 +98,9 @@ Before applying, check if the update might affect the user's customizations:
 Ask the user for confirmation:
 > "Ready to update. Apply changes? (This can be rolled back with `/career-ops update rollback`)"
 
-If yes:
+If yes, and `web.status` was `stale`, ask a second, separate question: "Also update the web UI (`web/`) to v{web.remote}? It replaces `web/` as one unit (local changes under `web/` make it wait), reinstalls and rebuilds it, and restarts the dashboard service if it is running." Add `--include-web` to the command in step 3 only on an explicit yes to this question. A yes to the core update is not a yes for `web/`.
+
+Then:
 0. **Pin the install to the previewed commit.** `apply` fetches the target again, so without a pin it could install a newer commit than Step 2 showed. Pass the commit from Step 2 as `--expect-sha`. `apply` pins its own fetch once and refuses, before changing any file, when that commit differs.
 1. Capture the target checkout's current commit as a run-specific pre-update baseline before apply runs:
    ```bash
@@ -109,7 +111,8 @@ If yes:
 3. Run `node update-system.mjs apply --confirm --channel "$UPDATE_CHANNEL" --expect-sha "$PREVIEW_SHA"`, capturing its exit code without stopping on failure yet — the restore in step 4 must run either way. The `--confirm` flag is required so scheduled checks can never install files silently. (From a linked worktree, `update-system.mjs apply` automatically redirects execution to `TARGET_DIR`).
 4. **Restore local CLAUDE.md additions if apply removed them**, whether step 3 succeeded or failed. Re-read CLAUDE.md in `TARGET_DIR`. If the content saved in step 2 is still in it, which is the default because `apply` kept your version, leave the file as it is: appending the content again would duplicate it, and every later update would add another copy. Only if the saved content is missing, append it after the two-line header.
 5. Now check the exit code captured in step 3:
-   - If non-zero, treat apply as failed. Show the captured output and offer:
+   - Exit code `4` (only with `--include-web`) is not a failed update: the core update was applied and committed, and only `web/` was not completed. Relay the updater's `web/` lines verbatim (the files that made it wait, the failure it undid, or the restart command), continue with steps 6 to 8, and repeat those lines in the final status.
+   - If any other non-zero, treat apply as failed. Show the captured output and offer:
      > "⚠️ Update apply failed. Want me to show the full error, or try `/career-ops update rollback`?"
    - Stop the flow here if apply failed — do not run doctor, verify-pipeline, or reconciliation on a partially-applied update.
 6. Run validation in the updated checkout `TARGET_DIR` (e.g. `(cd "$TARGET_DIR" && node doctor.mjs)`):
@@ -146,12 +149,18 @@ If no:
 1. Run `node update-system.mjs dismiss --version {remote}`
 2. Tell the user they will be asked again when a newer release is out, and can run `/career-ops update` anytime to check again.
 
+## Web UI update
+
+When the user explicitly asks to update the web UI (`web/`), or says yes to one of the questions above, run `node update-system.mjs apply --include-web --confirm` (it also brings the core to the latest release; from a linked worktree it redirects to `TARGET_DIR`). Exit code `0`: tell the user the versions it printed. Exit code `4`: the core is updated and `web/` is not; relay the updater's `web/` lines verbatim. Never run it, or add `--include-web` to any command, without that explicit yes in this conversation.
+
+If any updater command says an interrupted `web/` update was found, show that line and ask whether to restore the previous `web/` with `node update-system.mjs recover-web`. Run it only on an explicit yes, then offer to run the update again.
+
 ## Step 5 — Rollback (if requested)
 
 If the user says "rollback" or runs `/career-ops update rollback`:
 1. Run `node update-system.mjs rollback`
 2. If it refuses because system files it would overwrite have uncommitted changes, show the files it names and ask the user whether to commit or stash them first, or to roll back anyway. Only on an explicit "roll back anyway", run `node update-system.mjs rollback --force`, and tell the user the directory it printed, where it saved a copy of each of those files.
-3. Show what was restored.
+3. Show what was restored. If it printed that `web/` was left as it is, relay that line, and only if the user explicitly asks to restore `web/` too, run `node update-system.mjs rollback --include-web --confirm`.
 
 ## Rules
 
@@ -163,5 +172,6 @@ If the user says "rollback" or runs `/career-ops update rollback`:
 - After a successful apply, `node hired-share.mjs --status` may report a hire that was never asked about, or one marked "later" more than 30 days ago. That earns **at most ONE** gentle mention of the Hired Wall, then the answer is respected — never a scheduled reminder. Cadence and wording: `modes/_community-asks.md` → "Celebrating a hire (the Hired Wall)".
 - Never trim the staged-but-uncommitted notice or its recovery commands (Step 4.8).
 - In a linked git worktree, `update-system.mjs` updates the checkout with `main`. Step 2 preview, Step 4.1 baseline, and Step 4.6 validation commands must execute in that target checkout (`TARGET_DIR`) rather than the calling worktree.
+- Never add `--include-web` or run `recover-web` without the user's explicit yes in this conversation, and never in an unattended run (`modes/_shared.md` → **Unattended runs**).
 - If anything goes wrong, tell the user to run `node update-system.mjs rollback`
 - Keep the output concise — users don't want walls of text during an update

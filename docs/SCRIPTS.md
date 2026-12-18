@@ -36,6 +36,8 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run rollback` | `update-system.mjs rollback` | Rollback last update |
 | `npm run update:test` | `updater-migration-tests.mjs` | Developer check: source-level safety tests for the updater (not a job-search command) |
 | `node update-system.mjs status` | `update-system.mjs status` | Print installed version + short SHA |
+| `node update-system.mjs apply --include-web --confirm` | `update-system.mjs apply --include-web --confirm` | Apply the upstream update and replace `web/` with the same commit's, as one unit (opt-in) |
+| `node update-system.mjs recover-web` | `update-system.mjs recover-web` | Restore the `web/` an interrupted `--include-web` update left |
 | `npm run liveness` | `check-liveness.mjs` | Test if job URLs are still active. A verdict says whether the posting is still listed, never whether an application to it is alive: the `Results:` line is followed by a scope line that says candidacy was not evaluated (#9028) |
 | `node check-liveness.mjs --tracker [--status=Evaluated,Applied]` | `check-liveness.mjs` | Check the postings of open tracker rows (`Evaluated` and `Applied` by default). Each row's posting is its URL cell or its report's `**URL:**`. Rows with neither are listed by number. Each verdict shows the row's status as `(tracker: Applied)`: the status copied from the tracker, not a verdict on that application |
 | `node check-liveness.mjs --tracker --discard-expired [--apply]` | `check-liveness.mjs` | Check the postings of Evaluated and Applied tracker rows, then move Evaluated rows whose posting is `expired` to Discarded with the note `posting closed YYYY-MM-DD`. Without `--apply` it is a dry run. Uncertain verdicts and Applied rows stay as they are |
@@ -1074,19 +1076,21 @@ Possible JSON responses:
 
 The `local` field in the JSON output stays a bare semver string (e.g., `"1.32.0"`). A separate `local_sha` field is provided alongside it when the install is a git checkout — containing the short commit SHA (e.g., `"ae919b6f"`). For tarball installs without git metadata, `local_sha` will be omitted. This lets a bug report identify the exact tree under test, not just the release name (two installs pulled days apart can share a version string while running different code — see #3203).
 
-**`web`: whether `web/` is behind.** `web/` is its own release component (tagged `web-vX.Y.Z`) and `update` never changes it (#3269), so an install keeps the `web/` it was cloned with. That includes `web/scripts/scheduled-jobs-runner.mjs`, which a scheduled-scan service runs. `up-to-date`, `dismissed` and `update-available` therefore also carry a `web` object. It compares the `version` in the installed `web/package.json` with the one the target ships: `web/package.json` at the release tag, or at `main` with `--channel main`. `status` still describes the core only.
+**`web`: whether `web/` is behind.** `web/` is its own release component (tagged `web-vX.Y.Z`) and a plain `update` never changes it (#3269), so an install keeps the `web/` it was cloned with until you ask for it with `--include-web` (see **update** below). That includes `web/scripts/scheduled-jobs-runner.mjs`, which a scheduled-scan service runs. `up-to-date`, `dismissed` and `update-available` therefore also carry a `web` object. It compares the `version` in the installed `web/package.json` with the one the target ships: `web/package.json` at the release tag, or at `main` with `--channel main`. `status` still describes the core only.
 
 | `web.status` | Meaning |
 |---|---|
 | `absent` | No `web/` in this checkout. Nothing to compare, and nothing is fetched |
 | `current` | Same version as the target (`local`, `remote`, `ref`) |
-| `stale` | Older than the target. `check` also prints a notice on stderr; stdout stays one JSON line |
+| `stale` | Older than the target. `check` also prints a notice on stderr naming `apply --include-web --confirm`; stdout stays one JSON line |
 | `ahead` | Newer than the target, as in a checkout ahead of the release |
 | `unknown` | One side's version could not be read (missing or unparseable `web/package.json`, or the target's could not be fetched). `detail` says which. Never treated as stale |
 
 The comparison is by web release version, so on `--channel main` a `web/` that matches main's web version but predates commits made since that web release reads as `current`.
 
-To bring a stale `web/` up to date by hand, run these steps in the checkout `check` reported on. That is the checkout you ran `check` in, including a linked worktree that has `main` checked out. The one exception is a linked worktree on another branch: `check` redirects from there to the checkout that has `main` (see **update** below), so run the steps in that checkout. With `CAREER_OPS_UPDATE_IN_WORKTREE=1` set, `check` reports on the worktree itself. The steps replace any change you made under `web/`. Use `refs/heads/main` in place of the tag if you follow `main`:
+To bring a stale `web/` up to date, run `node update-system.mjs apply --include-web --confirm` (see **Updating `web/` too** under **update**). It updates the core as usual, then replaces `web/` as one unit, installs, builds and restarts the dashboard service if it was running. An interrupted `web/` update is reported on stderr too, with the `recover-web` command that restores it; stdout is unchanged.
+
+The manual steps below do the same without the updater, for example with an installed updater from before `--include-web`. Run them in the checkout `check` reported on. That is the checkout you ran `check` in, including a linked worktree that has `main` checked out. The one exception is a linked worktree on another branch: `check` redirects from there to the checkout that has `main` (see **update** below), so run the steps in that checkout. With `CAREER_OPS_UPDATE_IN_WORKTREE=1` set, `check` reports on the worktree itself. The steps replace any change you made under `web/`. Use `refs/heads/main` in place of the tag if you follow `main`:
 
 ```bash
 git fetch https://github.com/career-ops-hq/career-ops.git refs/tags/career-ops-vX.Y.Z \
@@ -1138,7 +1142,26 @@ npm run update
 
 **From a linked git worktree** (the default session layout of agents such as Claude Code), `check`, `update`, `rollback` and `dismiss` re-run themselves in the checkout that has `main` checked out, so the update is committed to `main` rather than the worktree's throwaway branch. Afterwards, `git merge main` inside the worktree picks it up. If no checkout has `main`, or that checkout has uncommitted changes to tracked files, `update` and `rollback` refuse without changing anything. Set `CAREER_OPS_UPDATE_IN_WORKTREE=1` to update the worktree's own branch instead.
 
-**Exit codes:** `0` success, `1` lock conflict or safety violation, `3` the update was applied but `npm install` failed (run `npm install`). An installed updater from before this exit code existed reports that last case as `1`, after its own "self-reexec failed" lines.
+**Updating `web/` too (`--include-web`).** A plain `update` leaves `web/` as it is and, when the target ships a newer web version, says so. To update it as well, ask for it explicitly:
+
+```bash
+node update-system.mjs apply --include-web --confirm
+```
+
+`--include-web` without `--confirm` is refused like any unconfirmed update, and nothing but the command line can request it (an environment variable cannot). After the core update is committed, `web/` is replaced with the tree of the same commit the core came from, as one unit and in a commit of its own (`chore: auto-update system files to vX.Y.Z: web/ A -> B`). It is never merged file by file, so `web/` never holds files of two versions:
+
+- **Local changes defer it.** A tracked file under `web/` that you changed (uncommitted, or committed by you) and that the target ships differently, or an untracked file where the target ships one, cannot be kept without mixing versions. So does a file under `web/` marked `assume-unchanged` or `skip-worktree`, since git cannot say whether you changed it. `web/` is then left exactly as it is, the files are listed, and the core update still stands (exit `4`). Commit them elsewhere or remove them, then run the command again. There is no `--force` for `web/`.
+- **Your other files under `web/` are kept**: untracked and ignored files such as `web/.env.local` move into the new tree. An ignored file at a path the new tree ships is saved under `.git/career-ops/web-update/saved/<run>/`. Install and build output (`node_modules/`, `.next*/`, `out/`, `dist/`, `.turbo/`, `next-env.d.ts`, `*.tsbuildinfo`) stays with the old tree, which is kept until the update finishes so a failure can put it back without a network.
+- **Install and build.** `npm ci` (from `web/package-lock.json`) and `npm run build` run in the new `web/`, through the dashboard service's own prepare step, so the service finds them current. A failure in either, or in any step before it, puts the previous `web/` back with its own dependencies and build and undoes the `web/` commit (exit `4`). Budgets: `CAREER_OPS_WEB_INSTALL_TIMEOUT_MS` and `CAREER_OPS_WEB_BUILD_TIMEOUT_MS` (15 minutes each).
+- **Services.** If the dashboard service (`node web/scripts/web-service.mjs install`: launchd, `systemd --user` or Task Scheduler) is running, it is stopped before the swap and started again afterwards, on whichever `web/` is then in place. One that is installed but stopped stays stopped, and no service is ever installed, enabled or removed. A scheduled scan that is running defers the update (`CAREER_OPS_WEB_LOCK_WAIT_MS`, default 10 seconds, is how long it waits for one to finish); while `web/` is replaced the scan runner's lock is held, so a scan due meanwhile waits for the next tick. If the service does not start again after a good build, `web/` stays updated and the update says so (exit `4`); start it with `node web/scripts/web-service.mjs restart`.
+- **Interrupted.** Each step is recorded in `.git/career-ops/web-update/journal.json` before it runs. If the update is killed (or the machine stops) part way, `check` reports it on stderr, and `update` and `rollback` refuse to start until `node update-system.mjs recover-web` has restored the `web/` you had before, or kept the new one if it was already installed and built (see **recover-web**).
+- **Commits made meanwhile.** The `web/` commit is made only if `HEAD` is still where it was when the update started. If you commit while `npm ci` or the build runs and that step then fails, the previous `web/` files are put back but `HEAD` is left alone: the `web/` commit stays in history, the output names it, and `git revert <commit>` drops it.
+- **Where it does not run.** While a merge, cherry-pick, revert or rebase is in progress. On a branch other than the default one, where the core update is staged but not committed, `web/` waits too (add `--commit-on-branch` to commit both there). The first run from an installed updater that predates `--include-web` cannot pass the flag on: that run updates the core and says so, and running the command again updates `web/`. A `web/` that exists but is not tracked by git, or a git directory on another filesystem than the checkout, defers the update.
+- **Not detected:** a dashboard you started by hand (`npm start` or `npm run dev` in `web/`, or `npm run ui`). Stop it before updating `web/` and start it again afterwards. On Windows, a file under `web/` held open by another program makes the swap fail after a few retries; the update is then undone and `web/` is as before. On a Windows set to a language other than English, the Task Scheduler's running state is not read, so a running dashboard task is not stopped and the swap usually fails and is undone; stop it first (`node web/scripts/web-service.mjs stop`). The scheduled-scan lock is found from the updater's own environment and data directory: a scan job installed with a different `CAREER_OPS_ROOT`, `CAREER_OPS_DATA_DIR` or `CAREER_OPS_SCHEDULED_JOBS_PATH` is not held off; run the update with the same values.
+
+`rollback --include-web --confirm` does the same in reverse (see **rollback**).
+
+**Exit codes:** `0` success, `1` lock conflict or safety violation, `3` the update was applied but `npm install` failed (run `npm install`), `4` the core update was applied but the `web/` update you asked for was not completed: deferred, undone after a failure, or the dashboard service did not start again (the output says which). An installed updater from before exit code `3` reports that case as `1`, after its own "self-reexec failed" lines.
 
 ---
 
@@ -1151,9 +1174,26 @@ Rollback does not keep local edits the way `update` does. It checks the backup's
 ```bash
 npm run rollback
 node update-system.mjs rollback --force
+node update-system.mjs rollback --include-web --confirm
 ```
 
-**Exit codes:** `0` success, `1` no backup branch found, uncommitted changes to files rollback would overwrite (without `--force`), git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`).
+A plain rollback leaves `web/` as it is. When the backup's `web/` differs, it says so and names `rollback --include-web --confirm`, which, after the core rollback, restores the backup's `web/` with the same one-unit replacement, install, build and service handling as `update --include-web` (see **update**). Without `--confirm` that flag is refused before anything changes.
+
+**Exit codes:** `0` success, `1` no backup branch found, uncommitted changes to files rollback would overwrite (without `--force`), `--include-web` without `--confirm`, an interrupted `web/` update not yet recovered, git error, or a failed `npm install` after the files were restored (rollback reinstalls so `node_modules` matches the restored `package.json`; run `npm install`), `4` the core was rolled back but `web/` was not restored (deferred or undone, as for **update**).
+
+---
+
+## recover-web
+
+Finishes what an interrupted `update --include-web` (or `rollback --include-web`) left. It reads `.git/career-ops/web-update/journal.json`, puts the `web/` from before that update back from what is on disk (the old tree is kept until an update finishes), undoes the `web/` commit if that update made one, and starts the dashboard service again if that update had stopped it. The core files, and the core update the interrupted run committed, are not changed. It needs no network and installs nothing. An update that had in fact finished and was only interrupted while cleaning up is cleaned up instead.
+
+```bash
+node update-system.mjs recover-web
+```
+
+Afterwards, run the same update again. An update interrupted after the new `web/` was installed and built is finished instead: the new `web/` stays and only what the update left is cleaned up. If `HEAD` moved on from the `web/` commit since, the files are still put back, `HEAD` is left alone, and the output names the commit to revert. A journal that cannot be read, or whose fields are not ones the updater writes (a path outside `web/`, a ref that is not a commit id), is reported with its path and left in place, with nothing renamed or deleted: compare `web/` with `HEAD` (`git status -- web/`), and delete the journal once `web/` is right.
+
+**Exit codes:** `0` recovered, or nothing to recover; `1` lock conflict, an unreadable journal, a restore that failed, or a dashboard service that did not start again (start it with `node web/scripts/web-service.mjs restart`).
 
 ---
 

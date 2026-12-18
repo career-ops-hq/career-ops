@@ -2,9 +2,10 @@
  * updater-check-web-staleness.test.mjs — `check` reports a web/ that is behind
  * the web/ its target ships (#3269, warning-only first stage).
  *
- * web/ is its own release component and is in no updater manifest, so `apply`
- * never updates it: an install cloned at an older release keeps that web/ while
- * the core moves on. Before this, `check` answered `up-to-date` from VERSION
+ * web/ is its own release component and is in no updater manifest, so a plain
+ * `apply` never updates it: an install cloned at an older release keeps that
+ * web/ while the core moves on (`apply --include-web --confirm` is the opt-in
+ * that does, tests/updater-web-component.test.mjs). Before this, `check` answered `up-to-date` from VERSION
  * alone, on both channels, with nothing about web/. It now carries a `web`
  * object comparing the installed web/package.json version with the target's:
  * absent | current | stale | ahead | unknown. `status` keeps its meaning (the
@@ -125,8 +126,9 @@ try {
     }
     const notice = webStaleNotice(res);
     if (/web\/ is behind/.test(notice) && notice.includes('0.16.0') && notice.includes('0.19.0') && notice.includes('career-ops-v1.41.0')
-      && /apply does not update web\//.test(notice) && notice.includes('docs/SCRIPTS.md')) {
-      pass('the stale notice names both versions, the target, that apply leaves web/, and where the steps are');
+      && /plain update-system\.mjs apply leaves web\//.test(notice) && notice.includes('apply --include-web --confirm')
+      && notice.includes('docs/SCRIPTS.md')) {
+      pass('the stale notice names both versions, the target, that a plain apply leaves web/, the opt-in command, and where the steps are');
     } else {
       fail(`stale notice: ${JSON.stringify(notice)}`);
     }
