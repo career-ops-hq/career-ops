@@ -801,6 +801,10 @@ const WORLDWIDE_LOCATION_LABELS = new Set([
   'remote (worldwide)',
 ]);
 
+// A location that is only the home country says nothing about where in it the
+// role sits, so it admits a role only when the provider marks it remote.
+const BARE_US_LABELS = new Set(['united states', 'united states of america', 'usa', 'us', 'u.s.', 'u.s']);
+
 const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
@@ -867,6 +871,7 @@ export function buildLocationFilter(locationFilter) {
   });
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
+  const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
@@ -912,6 +917,7 @@ export function buildLocationFilter(locationFilter) {
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
     if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
+    if (usHome && BARE_US_LABELS.has(lower) && (normalizeWorkplaceType(offer?.workplaceType) === 'remote' || offer?.isRemote === true)) return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
