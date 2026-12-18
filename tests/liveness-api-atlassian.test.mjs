@@ -5,10 +5,11 @@
 // button even after the posting has left the jobs list, so the verdict comes
 // from the jobs list page, not from the posting URL:
 //
-//   {id} in the list                          -> active
-//   list parsed, not empty, {id} not in it    -> expired
-//   page without a readable or non-empty list -> uncertain (the browser would read Apply as active)
-//   404 on the list page                      -> null (says nothing about this posting)
+//   {id} in the list                                  -> active
+//   every row has an id, none is {id}                 -> expired
+//   page without a readable or non-empty list         -> uncertain (the browser would read Apply as active)
+//   {id} not found, but a row has no readable id      -> uncertain (that row could be this posting)
+//   list page answers 403/404/410/429/5xx             -> uncertain (says nothing about this posting)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveAtsApi, checkLivenessViaApi, classifyAtlassianBoard, isAtsPosting } from '../liveness-api.mjs';
@@ -85,7 +86,18 @@ test('a page without a readable list, or with an empty one, answers uncertain, n
   }
 });
 
-test('a 404 on the list page is inconclusive, not a closed posting', async () => {
-  const verdict = await withFetch(async () => new Response('', { status: 404 }), () => checkLivenessViaApi(POSTING));
-  assert.equal(verdict, null);
+test('a row without a readable id makes a missing posting uncertain, but a listed one stays active', () => {
+  const partial = page(['11', null]);
+  const missing = classifyAtlassianBoard(partial, '25583');
+  assert.equal(missing.result, 'uncertain');
+  assert.equal(missing.code, 'atlassian_board_partial');
+  assert.equal(classifyAtlassianBoard(page(['25583', null]), '25583').result, 'active');
+});
+
+test('an error status on the list page answers uncertain, never null or expired', async () => {
+  for (const status of [403, 404, 410, 429, 500, 503]) {
+    const verdict = await withFetch(async () => new Response('', { status }), () => checkLivenessViaApi(POSTING));
+    assert.equal(verdict?.result, 'uncertain', String(status));
+    assert.match(verdict.code, /^atlassian_api_unavailable$/, String(status));
+  }
 });

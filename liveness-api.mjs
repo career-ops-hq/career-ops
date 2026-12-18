@@ -458,11 +458,18 @@ const ATS_PROVIDERS = [
     accept: 'text/html',
     // The list page is about 2 MB.
     timeoutMs: 20_000,
-    // A 404 on the list page says nothing about this posting.
-    api404Authoritative: false,
+    // No status of the list page says anything about this posting, and the
+    // browser fallback would read the details page as live. A failing list
+    // page is therefore uncertain: 404/410 and 403 here, 429 and 5xx through
+    // `apiUnavailableUncertain`.
+    interpretStatuses: [200, 403, 404, 410],
+    apiUnavailableUncertain: true,
     async interpret(res, { id }) {
+      if (res.status !== 200) {
+        return { result: 'uncertain', code: 'atlassian_api_unavailable', reason: `Atlassian jobs list page answered ${res.status} — inconclusive, retry later` };
+      }
       let html;
-      try { html = await res.text(); } catch { return null; }
+      try { html = await res.text(); } catch { html = undefined; }
       return classifyAtlassianBoard(html, id);
     },
   },
@@ -1143,12 +1150,13 @@ export function classifyUltiproDetailPage(html, id) {
  * Pure + deterministic (no I/O), mirroring classifyAshbyBoard.
  *
  * The list page embeds every open posting (see providers/atlassian.mjs). If
- * {id} is in the list, the posting is live. If the list parsed, is not empty
- * and does not contain {id}, the posting is closed. A page that does not parse
- * (a markup change, an error page) or an empty list is uncertain, not null:
- * the browser rung would read the details page, which shows an Apply button
- * for a closed posting too. An empty list more likely means a broken page than
- * a closed board.
+ * {id} is in the list, the posting is live. If the list parsed, every row has
+ * an id and none is {id}, the posting is closed. A page that does not parse
+ * (a markup change, an error page), an empty list, or a list with a row
+ * whose id cannot be read is uncertain, not null: the browser rung would read
+ * the details page, which shows an Apply button for a closed posting too. An
+ * empty list more likely means a broken page than a closed board, and a row
+ * without an id could be this posting.
  *
  * @param {any} html - the jobs list page's body
  * @param {string} id - the numeric posting id from the details URL
@@ -1163,15 +1171,21 @@ export function classifyAtlassianBoard(html, id) {
     return unreadable;
   }
   const ids = new Set();
+  let missingIds = 0;
   for (const item of items) {
     const raw = item && typeof item === 'object' ? /** @type {any} */ (item).fields?.id : undefined;
     const value = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
     if (value) ids.add(value);
+    else missingIds += 1;
   }
   if (ids.size === 0) return unreadable;
-  return ids.has(String(id))
-    ? { result: 'active', code: 'atlassian_board_listed', reason: 'Atlassian jobs list includes the posting (live)' }
-    : { result: 'expired', code: 'atlassian_board_unlisted', reason: 'Atlassian jobs list no longer includes the posting' };
+  if (ids.has(String(id))) {
+    return { result: 'active', code: 'atlassian_board_listed', reason: 'Atlassian jobs list includes the posting (live)' };
+  }
+  if (missingIds > 0) {
+    return { result: 'uncertain', code: 'atlassian_board_partial', reason: `Atlassian jobs list has ${missingIds} posting(s) without a readable id, one of them could be this posting` };
+  }
+  return { result: 'expired', code: 'atlassian_board_unlisted', reason: 'Atlassian jobs list no longer includes the posting' };
 }
 
 /**
@@ -1375,9 +1389,10 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
     if (res.status === 200) {
       return { result: 'active', code: `${ats}_api_ok`, reason: 'ATS API returns the posting (live)' };
     }
-    // Workday only: a throttled or failing CXS API says nothing about the
-    // posting, and its browser fallback reads the unrendered SPA as expired.
-    // Report uncertain so a later scan retries.
+    // Providers whose browser fallback cannot decide (Workday reads the
+    // unrendered SPA as expired, Atlassian's details page always shows Apply):
+    // a throttled or failing API says nothing about the posting. Report
+    // uncertain so a later scan retries.
     if (apiUnavailableUncertain && (res.status === 429 || res.status >= 500)) {
       return { result: 'uncertain', code: `${ats}_api_unavailable`, reason: `ATS API answered ${res.status} — inconclusive, retry later` };
     }
