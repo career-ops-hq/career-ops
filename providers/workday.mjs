@@ -1471,13 +1471,14 @@ export default {
       const seen = new Map();
       for (const [termIndex, term] of terms.entries()) {
         if (budgetExhausted) break;
+        // Pace the queries like pages: a term whose first page is short never
+        // reaches the pagination delay, so back-to-back terms would burst. The
+        // budget is read after the wait, which can itself cross the deadline.
+        if (termIndex > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         if (pagesSpent >= pageBudget || overTimeBudget()) {
           budgetExhausted = true;
           break;
         }
-        // Pace the queries like pages: a term whose first page is short never
-        // reaches the pagination delay, so back-to-back terms would burst.
-        if (termIndex > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         let result;
         try {
           result = await runQuery({}, term, `keyword "${term}" `);
