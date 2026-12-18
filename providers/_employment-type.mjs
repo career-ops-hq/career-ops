@@ -39,9 +39,9 @@ export const EMPLOYMENT_TYPES = Object.freeze(['internship', 'temporary', 'contr
 //
 // The negations of the other languages sources write in are listed too
 // ("nicht befristet", "sans stage", "senza stage", "geen stagiair", "bez
-// stazu"), each optionally followed by a small article or "de" ("pas de
-// stage", "ohne ein Praktikum").
-const NOT_NEGATED = String.raw`(?<!\b(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|utan|bez|nie|nao|sem)(?: (?:an?|de|d|ein|eine|einen|un|una|um|uma|een))? )`;
+// stazu", "ikke midlertidig"), each optionally followed by a small article or
+// "de" ("pas de stage", "ohne ein Praktikum", "inte ett tillfälligt jobb").
+const NOT_NEGATED = String.raw`(?<!\b(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|ikke|utan|bez|nie|nao|sem)(?: (?:an?|de|d|ein|eine|einen|un|una|um|uma|een|en|ett|et))? )`;
 
 /**
  * @param {string} terms - the alternation of whole-word terms for one type.
@@ -72,8 +72,8 @@ const PATTERNS = [
     'tempo determinato|temporane[oaie]|stagional[ei]',
     'temporari[oa]s?|prazo determinado|termo certo|sazona(?:l|is)',
     'tijdelijke?|bepaalde tijd|seizoenswerk',
-    'tidsbegransad|visstid|tillfallig[at]?|sasongsarbete|midlertidige?',
-    'czas okreslony|tymczasow[aey]|sezonow[aey]',
+    'tidsbegransa(?:d|t|de)|tidsbegr(?:ae|e)nse(?:t|de)|visstid|tillfallig[at]?|sasongsarbete|midlertidig[et]?',
+    'czas okreslony|tymczasow(?:a|e|y|ej|ego|emu|ych|ym|ymi)|sezonow(?:a|e|y|ej|ego|emu|ych|ym|ymi)',
   ].join('|'))],
   ['contract', termPattern([
     'contract|contractor|contractors|contracts|freelance|freelancer|freelancers|freelancing',

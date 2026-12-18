@@ -38,10 +38,15 @@ test('employment type: an inflected temporary adjective still reads as temporary
     'Befristeter Vertrag', 'Befristete Stelle', 'befristetes Arbeitsverhältnis', 'Zeitlich begrenzte Stelle',
     'Contratos temporales', 'Missions temporaires', 'Saisonnière', 'Posizione temporanea', 'Contratti temporanei',
     'Temporária', 'Contratos temporários', 'Tijdelijke baan', 'Tillfälligt jobb', 'Midlertidige stillinger', 'Praca tymczasowe',
+    'Tidsbegränsat arbete', 'Tidsbegränsade anställningar', 'Tidsbegrænset stilling', 'Tidsbegrenset stilling',
+    'midlertidigt arbejde', 'pracy tymczasowej', 'umowa na prace sezonowa',
   ]) {
     assert.equal(normalizeEmploymentType(v), 'temporary', v);
   }
-  for (const v of ['Unbefristete Stelle', 'Unbefristeter Vertrag', 'nicht befristete Stelle']) {
+  for (const v of [
+    'Unbefristete Stelle', 'Unbefristeter Vertrag', 'nicht befristete Stelle',
+    'Ikke midlertidige stillinger', 'ikke en midlertidig stilling', 'inte ett tillfälligt jobb', 'inte en tidsbegränsad tjänst',
+  ]) {
     assert.equal(normalizeEmploymentType(v), undefined, v);
   }
 });
