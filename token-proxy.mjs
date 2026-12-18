@@ -160,9 +160,13 @@ async function cmdStatus(args) {
 
   const host = process.env.HEADROOM_HOST || DEFAULT_HEADROOM_HOST;
   const port = Number(process.env.HEADROOM_PORT || DEFAULT_HEADROOM_PORT);
-  const headroomUrl = (process.env.HEADROOM_PROXY_URL || `http://${host}:${port}`).replace(/\/$/, '');
-  const headroomLive = await probeHeadroomProxy(headroomUrl, 450);
   const headroomState = readHeadroomState(DATA_ROOT);
+  const headroomUrl = (
+    process.env.HEADROOM_PROXY_URL ||
+    headroomState?.baseUrl ||
+    `http://${host}:${port}`
+  ).replace(/\/$/, '');
+  const headroomLive = await probeHeadroomProxy(headroomUrl, 450);
 
   const cavemanMode = resolveCavemanMode();
   const preview = measureRepoPromptSavings(cavemanMode === 'off' ? 'caveman' : cavemanMode);
@@ -361,9 +365,14 @@ async function cmdWrap(args) {
     if (ensured.running) {
       baseEnv.HEADROOM_PROXY_URL = ensured.baseUrl;
     }
+  } else {
+    delete baseEnv.HEADROOM_PROXY_URL;
+    delete baseEnv.HEADROOM_OPENROUTER_URL;
+    delete baseEnv.HEADROOM_GEMINI_URL;
+    baseEnv.CAREER_OPS_HEADROOM = 'off';
   }
 
-  const childEnv = buildAgentProxyEnv(baseEnv, { dataRoot: DATA_ROOT });
+  const childEnv = buildAgentProxyEnv(baseEnv, useHeadroom ? { dataRoot: DATA_ROOT } : {});
 
   if (useCavemanLayer && detectInstalledTool('caveman', childEnv).installed) {
     const caveLaunch = resolveCliLaunch(

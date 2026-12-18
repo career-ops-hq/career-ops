@@ -21,8 +21,8 @@ node token-proxy.mjs preview
 Enable deterministic Caveman prompt and output compression for direct evaluators (`openai-eval.mjs`, `openai-tailor.mjs`, `gemini-eval.mjs`, `batch-evaluate-gemini.mjs`, `ollama-eval.mjs`, `openrouter-runner.mjs`):
 
 ```ini
-# .env
-CAREER_OPS_CAVEMAN=caveman   # off (default) | caveman | ultracave
+# .env — off (default) | caveman | ultracave
+CAREER_OPS_CAVEMAN=caveman
 ```
 
 Start a local Headroom optimization proxy daemon (`http://127.0.0.1:8787`):

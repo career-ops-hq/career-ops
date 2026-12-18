@@ -49,6 +49,7 @@ import { locateApplyReport } from './apply-scope.mjs';
 import { classifyLiveness, isUnreadableVerdict, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import {
+  assertSafeProxyUrl,
   buildCavemanOutputRule,
   cavemanCompressMarkdown,
   resolveCavemanMode,
@@ -491,7 +492,8 @@ async function callOpenRouter(systemPrompt, userMessage) {
       });
       const targetEndpoint = proxyRoute.via === 'direct'
         ? OPENROUTER_API_URL
-        : `${proxyRoute.baseUrl.replace(/\/$/, '')}/chat/completions`;
+        : `${assertSafeProxyUrl(proxyRoute.baseUrl, 'HEADROOM_OPENROUTER_URL').replace(/\/$/, '')}/chat/completions`;
+      assertSafeProxyUrl(targetEndpoint, 'OpenRouter endpoint');
       // Privacy gate: the complete serialized request is inspected after prompt
       // construction and before the network call. Throws (nothing sent) on a hit.
       assertLlmRequestAllowed(targetEndpoint, body);
@@ -547,6 +549,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
     activeModel = model;
     process.stdout.write(`[model] ${model} ... `);
 
+    let activeRoute = { via: 'direct', baseUrl: 'https://openrouter.ai/api/v1', headers: {} };
     try {
       const maxTokens = getMaxTokens();
       const body = JSON.stringify({
@@ -563,15 +566,16 @@ async function callOpenRouter(systemPrompt, userMessage) {
       const timerId = setTimeout(() => controller.abort(), timeoutMs);
       let data;
       try {
-        const proxyRoute = await resolveLlmProxy({
+        activeRoute = await resolveLlmProxy({
           protocol: 'openrouter',
           baseUrl: 'https://openrouter.ai/api/v1',
           workflow: 'openrouter',
           dataRoot: DATA_ROOT,
         });
-        const targetEndpoint = proxyRoute.via === 'direct'
+        const targetEndpoint = activeRoute.via === 'direct'
           ? OPENROUTER_API_URL
-          : `${proxyRoute.baseUrl.replace(/\/$/, '')}/chat/completions`;
+          : `${assertSafeProxyUrl(activeRoute.baseUrl, 'HEADROOM_OPENROUTER_URL').replace(/\/$/, '')}/chat/completions`;
+        assertSafeProxyUrl(targetEndpoint, 'OpenRouter endpoint');
         // Privacy gate (rotation path). Same rule as the pinned-model path above.
         assertLlmRequestAllowed(targetEndpoint, body);
         const resp = await fetch(targetEndpoint, {
@@ -581,7 +585,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
             'Content-Type': 'application/json',
             'HTTP-Referer': 'https://github.com/career-ops-hq/career-ops',
             'X-Title': 'career-ops',
-            ...proxyRoute.headers,
+            ...activeRoute.headers,
           },
           body,
           signal: controller.signal,
@@ -622,10 +626,17 @@ async function callOpenRouter(systemPrompt, userMessage) {
       lastError = e;
       const msg = e.message.split('\n')[0];
 
+      // An intermediary proxy error (403/429 from local/configured proxy rather
+      // than OpenRouter itself) must never permanently blacklist models in
+      // model-blacklist.json across restarts.
+      const routedViaProxy = activeRoute.via !== 'direct';
       const is403 = msg.includes('HTTP 403');
       const isTimeout = msg.startsWith('Timeout');
       const is429 = msg.includes('HTTP 429') || msg.includes('rate-li') || msg.includes('rate limit') || msg.includes('temporarily rate');
-      if (is403) {
+      if (routedViaProxy && (is403 || is429)) {
+        console.log(`FAILED via proxy (${msg})`);
+        await new Promise(r => setTimeout(r, Math.min(800 * Math.pow(1.5, attempt), 3000)));
+      } else if (is403) {
         blacklistedModels.add(model);
         saveBlacklist(blacklistedModels);
         console.log(`SKIP (blacklisted: ${msg})`);

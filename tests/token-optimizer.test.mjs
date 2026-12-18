@@ -6,14 +6,17 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertSafeProxyUrl,
   buildAgentProxyEnv,
   buildCavemanOutputRule,
   cavemanCompressMarkdown,
+  inspectHeadroomHealth,
   isCavemanEnabled,
   pruneHeadlessOfertaSections,
   resolveCavemanMode,
   resolveLlmProxy,
 } from '../lib/token-optimizer.mjs';
+import { createServer } from 'node:http';
 import { buildBudgetedPrompt } from '../lib/context-budget.mjs';
 import { isLlmRequestUrl } from '../lib/llm-outbound.mjs';
 
@@ -65,6 +68,18 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   assert.ok(res.text.includes('NEVER'));
   assert.ok(res.text.includes('not/no/only'));
   assert.ok(!res.text.includes('══════════'));
+
+  // Indented fenced code blocks (e.g. modes/pdf.md) must also stay verbatim.
+  const indentedSample = [
+    '- Step 1:',
+    '  ```bash',
+    '  echo "You should always utilize the tool in order to test"',
+    '  ```',
+    '- Outside prose should still utilize shorter wording.',
+  ].join('\n');
+  const indentedRes = cavemanCompressMarkdown(indentedSample, { mode: 'caveman' });
+  assert.ok(indentedRes.text.includes('echo "You should always utilize the tool in order to test"'));
+  assert.ok(indentedRes.text.includes('- Outside prose should still use shorter wording.'));
 });
 
 test('pruneHeadlessOfertaSections strips tool-only sections while keeping safety gates and all A-H report rules', () => {
@@ -139,6 +154,27 @@ test('buildBudgetedPrompt preserves default output and compacts system instructi
   assert.ok(optimized.contextBody.includes(jd), 'JD text must remain byte-exact');
   assert.match(buildCavemanOutputRule('caveman'), /Caveman Output Rule/);
   assert.equal(buildCavemanOutputRule('off'), '');
+
+  // Unknown market sections (e.g. modes/in/_shared.md) must survive proactive
+  // generation-only pruning when under budget.
+  const indiaShared = `${shared}\n\n## Indian market rules (IMPORTANT)\n\nNotice periods of 60-90 days are standard; do not penalize.\n`;
+  const indiaPrompt = buildBudgetedPrompt({
+    sharedContent: indiaShared,
+    ofertaContent: oferta,
+    cvContent: cv,
+    jdText: jd,
+    cavemanMode: 'caveman',
+    pruneGenerationSections: true,
+    headlessToolless: true,
+  });
+  assert.ok(
+    indiaPrompt.contextBody.includes('## Indian market rules (IMPORTANT)'),
+    'unknown market section must not be pruned by pruneGenerationSections'
+  );
+  assert.ok(
+    indiaPrompt.contextBody.includes('Notice periods of 60-90 days'),
+    'unknown market section body must survive'
+  );
 });
 
 test('resolveLlmProxy routes through local Headroom Proxy while honoring explicit --url and OpenRouter guard', async () => {
@@ -203,4 +239,44 @@ test('resolveLlmProxy routes through local Headroom Proxy while honoring explici
 
   assert.equal(isLlmRequestUrl('http://127.0.0.1:8787/v1/chat/completions'), true);
   assert.equal(isLlmRequestUrl('http://127.0.0.1:8787/custom'), true);
+
+  // 5. Reject non-loopback plain HTTP proxy URLs before credentials can leave
+  assert.throws(() => assertSafeProxyUrl('http://proxy.lan:8787'), /non-HTTPS remote/);
+  assert.equal(assertSafeProxyUrl('https://proxy.lan:8787/'), 'https://proxy.lan:8787');
+  await assert.rejects(
+    () =>
+      resolveLlmProxy({
+        protocol: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        env: { HEADROOM_OPENROUTER_URL: 'http://proxy.lan:8787' },
+      }),
+    /non-HTTPS remote/
+  );
+});
+
+test('inspectHeadroomHealth rejects 404/foreign services and accepts Headroom /health JSON', async () => {
+  let mode = 'foreign404';
+  const srv = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (mode === 'foreign404') {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: { type: 'cave_gateway_error', code: 'cave_route_not_found' } }));
+      return;
+    }
+    res.statusCode = 200;
+    res.end(JSON.stringify({ status: 'healthy', service: 'headroom', mode: 'cache' }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const addr = srv.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    const foreign = await inspectHeadroomHealth(baseUrl, 500);
+    assert.equal(foreign.ok, false);
+
+    mode = 'headroom200';
+    const healthy = await inspectHeadroomHealth(baseUrl, 500);
+    assert.equal(healthy.ok, true);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
 });
