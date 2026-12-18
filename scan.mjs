@@ -691,19 +691,32 @@ function compileUsStateAbbrev(abbr) {
 // "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
 // The country slot can also hold a country name ("Perth, WA, Australia") and
 // can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
-// skipped only when the part before it is a country name, "US", or a code that
-// is not also a USPS code: in "Cambridge, Middlesex County, MA, 02139" MA is
-// the state, and the FL in "Coconut Creek, FL 33073" stays a state too.
+// skipped only when the part before it is a country name, "US", a code that is
+// not also a USPS code, or a USPS code before a postal code that is not a US
+// ZIP code: in "Cambridge, Middlesex County, MA, 02139" MA is the state, and in
+// "Sydney, Nova Scotia, CA, B1P 7B4" CA is Canada. The FL in "Coconut Creek,
+// FL 33073" stays a state too. A state name after its own code is the state,
+// not a country: "Atlanta, GA, Georgia, 30303".
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
+const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     let parts = place.split(',');
-    const country = (part) => (/^\p{L}{2}$/u.test(part) ? part === 'us' || !USPS_CODES.has(part) : Boolean(canonicalCountryName(part)));
+    const stateNameAfterCode = (ps) => {
+      const abbr = USPS_STATES.find(([name]) => name === ps.at(-1).trim())?.[1];
+      return Boolean(abbr) && ps.at(-2)?.trim() === abbr;
+    };
     const beforePostal = parts.slice();
     while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
-    if (beforePostal.length < parts.length && country(beforePostal.at(-1).trim())) parts = beforePostal;
+    const usZip = US_ZIP_RE.test(parts[beforePostal.length]?.trim() ?? '');
+    const last = beforePostal.at(-1).trim();
+    const country = /^\p{L}{2}$/u.test(last)
+      ? last === 'us' || !USPS_CODES.has(last) || !usZip
+      : Boolean(canonicalCountryName(last)) && !stateNameAfterCode(beforePostal);
+    if (beforePostal.length < parts.length && country) parts = beforePostal;
+    if (stateNameAfterCode(parts)) return [place];
     const code = parts.at(-1).trim();
     if (parts.length >= 2 && !/^\p{L}{2}$/u.test(code) && canonicalCountryName(code)) {
       return canonicalCountryName(code) === 'United States' ? [parts.slice(0, -1).join(',')] : [];
