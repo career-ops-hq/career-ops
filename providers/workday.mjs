@@ -1668,9 +1668,14 @@ export default {
       // "Posted 30+ Days Ago" carries no date, so a single-location posting in
       // that bucket would stay undated forever. It is dated from the same detail
       // document, after the placeholders, inside the same request cap and time
-      // budget.
+      // budget, but only when a --since window reaches past the bucket's
+      // minimum age: then the exact date decides whether the posting is in the
+      // window. With no window, or one that minAgeDays already rules out, the
+      // bucket is the catch-all for most of a large board and a date is not
+      // worth a GET each.
+      const dateDecidesWindow = (j) => sinceMs !== null && sinceMs < Date.now() - j.minAgeDays * 86_400_000;
       const undatedPending = jobs.filter((j) =>
-        j.postedAt === undefined && j.minAgeDays !== undefined
+        j.postedAt === undefined && j.minAgeDays !== undefined && dateDecidesWindow(j)
         && !isMultiLocationPlaceholder(j.location)
         && j.url.startsWith(`${ep.jobBase}/`)
         && (!titleWanted || titleWanted(j.title)));
