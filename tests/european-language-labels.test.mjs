@@ -161,6 +161,8 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'No-Code Entwickler (Homeoffice)',
     'Fundraiser (Homeoffice) - Non-Profit',
     'Berater - Homeoffice - No-Code-Plattformen',
+    'No-Code Entwickler Homeoffice',
+    'Non-Profit Berater Homeoffice',
   ]) {
     assert.equal(titleSignalsRemote(t), true, t);
   }
@@ -181,6 +183,8 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Entwickler: Homeoffice: nicht möglich (m/w/d)',
     'Entwickler (m/w/d): Homeoffice: nicht möglich',
     'Desarrollador - Remoto: no | Madrid',
+    'Entwickler (Non-Homeoffice)',
+    'Entwickler (kein Homeoffice-Job)',
   ]) {
     assert.equal(titleSignalsRemote(t), false, t);
   }
