@@ -1,0 +1,34 @@
+// prescore reads a UK "pcm" or "per calendar month" figure as non-annual pay, the
+// way compensationPeriod() in providers/_salary-text.mjs does, so a monthly
+// £2,500 is never compared against an annual floor. "PCM" in a job title is
+// not a cadence.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractJdComp } from '../prescore.mjs';
+
+test('a "pcm" or "per calendar month" figure is not annual pay', () => {
+  for (const [text, raw] of [
+    ['Salary: £2,500 pcm', '£2,500'],
+    ['£2,000 - £2,500 PCM', '£2,000 - £2,500'],
+    ['£3,000 p.c.m.', '£3,000'],
+    ['£3,000 per calendar month', '£3,000'],
+    ['GBP 2,500 pcm', 'GBP 2,500'],
+  ]) {
+    const comp = extractJdComp(text);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(comp.nonAnnual?.raw, raw, text);
+  }
+});
+
+test('"PCM" in a title leaves the annual salary alone', () => {
+  for (const text of [
+    'PCM Audio Engineer £45,000',
+    'Band 3 PCM Engineer, salary £45,000',
+    'Band 3 AND PCM Engineer, salary £45,000',
+    '£45,000 (PCM team)',
+  ]) {
+    const comp = extractJdComp(text);
+    assert.equal(comp.nonAnnual, null, text);
+    assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[45000, 45000, 'GBP']], text);
+  }
+});

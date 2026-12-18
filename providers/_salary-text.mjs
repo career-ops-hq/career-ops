@@ -313,6 +313,23 @@ export function withoutReviewTiming(raw) {
   return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, ' ').replace(ANNUAL_THEN_REVIEW_RE, ' ');
 }
 
+// "pcm" counts only right after a money figure: one with a currency sign, a k
+// or an upper-case ISO code, or the top of a range that opens with one. "PCM
+// Audio Engineer", "Band 3 PCM Engineer" and "Band 3 AND PCM Engineer" are
+// titles. Groups 1 and 2 hold a code that has to be checked.
+const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
+const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}|\d[\d,.]*\s?[kK]|(?<![A-Za-z])([A-Za-z]{3})\s?${PCM_FIGURE}|\d[\d,.]*\s*([A-Za-z]{3}))`;
+const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=${PCM_MONEY}(?:\s*(?:-|–|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?)(?![\p{L}\p{N}])`, 'giu');
+
+/** @param {string} text */
+function pcmAfterMoney(text) {
+  for (const m of text.matchAll(PCM_RE)) {
+    const code = m[1] ?? m[2];
+    if (!code || (code === code.toUpperCase() && canonicalCurrencyCode(code))) return true;
+  }
+  return false;
+}
+
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -330,8 +347,8 @@ export function compensationPeriod(raw) {
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
-  // "pcm" counts only right after a figure: "PCM Audio Engineer" is a title.
-  if (/(?:(?<=\d[kK]?(?:\s*[A-Z]{3})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?)(?![\p{L}\p{N}])|\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|per\s+calendar\s+month|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
+  if (pcmAfterMoney(withoutBonusInstallment)) return 'monthly';
+  if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|per\s+calendar\s+month|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';
   if (/(?:\/\s*(?:hour|hr|h|stunde|std\.?|heure|hora|ora|uur|godz(?:in[ęe]|\.)?|timme|tim)(?![\p{L}\p{N}])|\bper\s+(?:hour|hr|uur|timme)(?![\p{L}\p{N}])|\b(?:hourly|stundenlohn|stundensatz|pro\s+stunde|st[üu]ndlich|par\s+heure|taux\s+horaire|horaire|por\s+hora|a\s+la\s+hora|all['’]ora|(?:paga|tariffa|compenso|retribuzione|stipendio|salario|costo|lordo)\s+orari[oa]|uurtarief|(?:na|za)\s+godzin[ęe]|i\s+timmen|pr\.\s*time)\b)/iu.test(value)) return 'hourly';

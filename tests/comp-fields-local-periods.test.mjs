@@ -179,6 +179,12 @@ test('a UK "pcm" or "per calendar month" figure is monthly pay', () => {
   assert.deepEqual(range('£3,000 per calendar month'), [36000, 36000, 'GBP', 'year']);
   // "PCM" away from a figure is not a period.
   assert.deepEqual(range('PCM Audio Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  // Nor is "PCM" after a number that is not money, such as a band or grade.
+  assert.deepEqual(range('Band 3 PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('Band 3 and PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('Band 3 AND PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 - 2,500 PCM'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('GBP 2,500 pcm'), [30000, 30000, 'GBP', 'year']);
   assert.deepEqual(range('£30,000 per annum, paid monthly'), [30000, 30000, 'GBP', 'year']);
 });
 
