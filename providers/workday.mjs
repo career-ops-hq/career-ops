@@ -1466,12 +1466,15 @@ export default {
       // posting URL. They share pageBudget and pagesSpent with the whole
       // fetch, so N keywords cannot multiply the tenant's request budget.
       const seen = new Map();
-      for (const term of terms) {
+      for (const [termIndex, term] of terms.entries()) {
         if (budgetExhausted) break;
         if (pagesSpent >= pageBudget || overTimeBudget()) {
           budgetExhausted = true;
           break;
         }
+        // Pace the queries like pages: a term whose first page is short never
+        // reaches the pagination delay, so back-to-back terms would burst.
+        if (termIndex > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         let result;
         try {
           result = await runQuery({}, term, `keyword "${term}" `);

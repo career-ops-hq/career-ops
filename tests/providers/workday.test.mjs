@@ -1508,6 +1508,16 @@ try {
     } else {
       fail(`deriveSearchTerms() per-component prefixes = ${JSON.stringify(prefixedParts)}`);
     }
+    const pacedEvents = [];
+    await workday.fetch(entry, mkWorkdayCtx(async (_url, opts) => {
+      pacedEvents.push(`req:${JSON.parse(opts.body).searchText}`);
+      return { total: 1, jobPostings: [] };
+    }, { titleFilterPositive: ['Fraud', 'Risk', 'Audit'], sleep: async (ms) => { pacedEvents.push(`sleep:${ms}`); } }));
+    if (JSON.stringify(pacedEvents) === JSON.stringify(['req:Fraud', 'sleep:150', 'req:Risk', 'sleep:150', 'req:Audit'])) {
+      pass('workday.fetch() paces derived-term queries, first request immediate');
+    } else {
+      fail(`derived-term pacing: ${JSON.stringify(pacedEvents)}`);
+    }
     const manyTerms = Array.from({ length: 61 }, (_, i) => `Term${i}`);
     const cappedJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms }));
     const exactJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms.slice(0, 60) }));
