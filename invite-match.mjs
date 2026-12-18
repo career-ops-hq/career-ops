@@ -543,6 +543,20 @@ const NON_INTERVIEWER_WORDS = new Set([
   'the recruiter', 'a recruiter', 'someone', 'everyone', 'hr', 'talent acquisition',
 ]);
 
+// Scripts written without spaces between words, where a company name has no
+// word boundary to test and a substring is the only usable signal.
+const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+// Whether an interviewer candidate is (or contains) the company name. The name
+// must stand as whole words: a plain substring test read "Robert Chen" as the
+// company "Ro" and "Steven Park" as "Eve", and dropped the interviewer.
+function candidateNamesCompany(lower, compNorm) {
+  if (lower === compNorm) return true;
+  if (UNSPACED_SCRIPT_RE.test(compNorm)) return lower.includes(compNorm);
+  const escaped = compNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u').test(lower);
+}
+
 /**
  * Best-effort extraction of an interviewer name from raw invite email text (#1960).
  * Only returns plausible person names; returns null if nothing plausible is found.
@@ -561,7 +575,7 @@ export function extractInterviewer(text, company = null) {
       if (candidate.length >= 2 && candidate.length <= 50) {
         const lower = candidate.toLowerCase();
         if (NON_INTERVIEWER_WORDS.has(lower)) continue;
-        if (compNorm && (lower === compNorm || lower.includes(compNorm))) continue;
+        if (compNorm && candidateNamesCompany(lower, compNorm)) continue;
         return candidate;
       }
     }
