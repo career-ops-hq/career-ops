@@ -34,6 +34,8 @@ test('aggregator hosts a search query or a state job bank surfaces are on the li
     'https://www.google.com/search?q=lab+jobs&ibp=htl;jobs',
     'https://www.google.com/search?q=lab+jobs&udm=8',
     'https://www.google.co.uk/search?q=lab+jobs&udm=8',
+    'https://www.google.de/search?q=lab+jobs&udm=8',
+    'https://www.google.com.au/search?q=lab+jobs&udm=8',
   ]) assert.equal(isAggregatorUrl(url), true, url);
 });
 
@@ -48,6 +50,13 @@ test('an employer or ATS URL is not an aggregator, lookalike hosts included', ()
     'https://passwp.com.example.org/jobs/1',
     'https://google.com.example.org/search?q=lab+jobs&udm=8',
   ]) assert.equal(isAggregatorUrl(url), false, url);
+});
+
+test('Google Jobs rejects lookalike suffixes and matches only Google search domains', () => {
+  assert.equal(isAggregatorUrl('https://www.google.de/search?q=lab+jobs&udm=8'), true);
+  for (const host of ['google.xyz', 'google.co.de', 'google.com.de']) {
+    assert.equal(isAggregatorUrl(`https://${host}/search?q=lab+jobs&udm=8`), false, host);
+  }
 });
 
 function runnerFixture({ url }) {

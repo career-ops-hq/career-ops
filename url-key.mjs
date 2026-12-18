@@ -404,13 +404,24 @@ function parseAggregator(raw) {
   // Google Jobs is a search-result vertical on google.com/search. Google's own
   // careers pages sit on the same host under /about/careers, so only the
   // search path with the jobs vertical marks it.
-  if (!domain && /^(www\.)?google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/.test(host) && url.pathname === '/search'
+  if (!domain && GOOGLE_SEARCH_HOSTS.has(host.replace(/^www\./, '')) && url.pathname === '/search'
       && (url.searchParams.get('udm') === '8' || /(^|;)jobs\b/.test(url.searchParams.get('ibp') || '')
         || url.searchParams.has('htidocid'))) {
     domain = 'google.com';
   }
   return domain ? { url, domain } : null;
 }
+
+// Google search domains whose /search can carry the Jobs vertical. An explicit
+// list: a pattern also admits hosts Google does not own (google.co.de, google.xyz).
+const GOOGLE_SEARCH_HOSTS = new Set([
+  'google.com', 'google.ca', 'google.co.uk', 'google.ie', 'google.de', 'google.at', 'google.ch',
+  'google.fr', 'google.be', 'google.nl', 'google.es', 'google.pt', 'google.it', 'google.pl',
+  'google.se', 'google.dk', 'google.no', 'google.fi', 'google.cz', 'google.gr', 'google.ro',
+  'google.hu', 'google.co.in', 'google.co.jp', 'google.co.kr', 'google.co.nz', 'google.co.za',
+  'google.co.il', 'google.com.au', 'google.com.br', 'google.com.mx', 'google.com.ar',
+  'google.com.sg', 'google.com.hk', 'google.com.tr', 'google.com.ph', 'google.com.my',
+]);
 
 /**
  * Is this posting URL hosted by a multi-employer aggregator?
