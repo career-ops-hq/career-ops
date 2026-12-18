@@ -1127,11 +1127,11 @@ export function summarizeDocuments({
   };
 }
 
-const OWN_REPOS_QUERY = 'query($login: String!, $first: Int!) { repositoryOwner(login: $login) { '
+export const OWN_REPOS_QUERY = 'query($login: String!, $first: Int!) { repositoryOwner(login: $login) { '
   + 'repositories(first: $first, ownerAffiliations: OWNER, isFork: false, orderBy: {field: PUSHED_AT, direction: DESC}) { '
   + 'totalCount nodes { nameWithOwner isPrivate isFork isEmpty defaultBranchRef { name } } } } }';
 
-const jsonOrNull = (s) => {
+export const jsonOrNull = (s) => {
   try { return JSON.parse(s); } catch { return null; }
 };
 const boolOrNull = (v) => (typeof v === 'boolean' ? v : null);
