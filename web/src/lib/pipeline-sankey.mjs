@@ -102,7 +102,7 @@ export function statusToken(raw) {
 export function parseStatusLog(tsv) {
   const byNum = new Map();
   const retracted = new Map();
-  for (const line of String(tsv ?? "").split(/\r?\n/)) {
+  for (const line of String(tsv ?? "").replace(/\r/g, "").split("\n")) {
     if (!line.trim()) continue;
     const cols = line.split("\t").map((c) => c.trim());
     if (!/^\d+$/.test(cols[0] ?? "")) continue;
