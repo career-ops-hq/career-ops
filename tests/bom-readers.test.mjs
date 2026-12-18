@@ -84,7 +84,7 @@ test('validate-portals: the portals.yml template saved with a BOM validates', (t
   writeFileSync(join(dataRoot, 'portals.yml'), BOM + readFileSync(join(root, 'templates', 'portals.example.yml'), 'utf8'));
   const r = spawnSync(process.execPath, [join(root, 'validate-portals.mjs')], {
     cwd: dataRoot, encoding: 'utf8', timeout: 60_000, windowsHide: true,
-    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: join(dataRoot, 'portals.yml') },
   });
   assert.equal(r.status, 0, `validate-portals exited ${r.status}: ${r.stdout}${r.stderr}`);
 });
