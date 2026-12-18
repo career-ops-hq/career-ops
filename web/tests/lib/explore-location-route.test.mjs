@@ -129,6 +129,11 @@ for (const [name, profile] of [["flexible", flexible], ["missing", undefined], [
   });
 }
 
+test("flexible search keeps the default generous-finder location instruction", async t => {
+  fixture(t, flexible);
+  assert.match((await search()).prompt, /when a constraint \(location, seniority, stage\) can't be confirmed/);
+});
+
 test("a CR-only strict profile after a comment is still parsed", async t => {
   fixture(t, "# header\rlocation:\r  explore_filter: strict\r");
   assert.equal(countHardFilters((await search()).prompt), 1);
