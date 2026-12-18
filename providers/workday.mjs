@@ -1660,8 +1660,18 @@ export default {
       // is not jobBase-relative has no recoverable path and is filtered out
       // HERE rather than skipped inside the loop, so that the "left unresolved
       // by the cap" count below cannot absorb it and report the wrong reason.
-      const pending = placeholders.filter((j) => j.url.startsWith(`${ep.jobBase}/`));
-      const unaddressable = placeholders.length - pending.length;
+      const placeholderPending = placeholders.filter((j) => j.url.startsWith(`${ep.jobBase}/`));
+      const unaddressable = placeholders.length - placeholderPending.length;
+      // "Posted 30+ Days Ago" carries no date, so a single-location posting in
+      // that bucket would stay undated forever. It is dated from the same detail
+      // document, after the placeholders, inside the same request cap and time
+      // budget.
+      const undatedPending = jobs.filter((j) =>
+        j.postedAt === undefined && j.minAgeDays !== undefined
+        && !isMultiLocationPlaceholder(j.location)
+        && j.url.startsWith(`${ep.jobBase}/`)
+        && (!titleWanted || titleWanted(j.title)));
+      const pending = [...placeholderPending, ...undatedPending];
       let resolved = 0;
       let redated = 0;
       let failed = 0;
@@ -1726,6 +1736,15 @@ export default {
           if (workdayBreakerOpen() || tenantRetryState.get(workdayBudgetKey(`${ep.cxsBase}${externalPath}`))?.skipped) break;
           continue;
         }
+        if (!isMultiLocationPlaceholder(job.location)) {
+          // Date-only fetch: the location is already a real place.
+          const started = postedAtFromDetail(detail);
+          if (started !== undefined) {
+            job.postedAt = started;
+            redated++;
+          }
+          continue;
+        }
         const places = locationsFromDetail(detail);
         if (places === '') {
           failed++;
@@ -1755,8 +1774,8 @@ export default {
         const stopCause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
         // The deadline can also cut off the last pending request, which leaves
         // nothing unattempted to count and is still a time-budget shortfall.
-        const capped = pending.length > attempted
-          ? `, ${pending.length - attempted} left unresolved by the ${stopCause}`
+        const capped = placeholderPending.length > attempted
+          ? `, ${placeholderPending.length - attempted} left unresolved by the ${stopCause}`
           : stoppedByTime ? `, stopped by the ${stopCause}` : '';
         const unreadable = failed - gone > 0 ? `, ${failed - gone} detail document(s) unreadable` : '';
         const removed = gone > 0 ? `, ${gone} posting(s) no longer listed (404)` : '';
