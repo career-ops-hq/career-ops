@@ -180,8 +180,11 @@ function applyReport(report, sentence) {
     if (String(summary.final_decision ?? '').trim() !== 'Skip') next.final_decision = 'Skip';
     const stops = hardStops(summary);
     if (!stops.includes(sentence)) next.hard_stops = [...stops, sentence];
-    const eol = /\r\n$/.test(report.slice(0, fence.start)) ? '\r\n' : '\n';
-    const jsonBody = JSON.stringify(next, null, 2).split('\n').join(eol);
+    const crlf = /\r\n$/.test(report.slice(0, fence.start));
+    const eol = crlf ? '\r\n' : '\n';
+    // The body ends with the \r of its last line, which the closing fence's
+    // line break completes: the rebuilt body has to end the same way.
+    const jsonBody = JSON.stringify(next, null, 2).split('\n').join(eol) + (crlf ? '\r' : '');
     const written = parseSummary(jsonBody);
     if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {
       planError('BAD_PLAN', 'the Machine Summary could not be rewritten safely; edit final_decision and hard_stops by hand');

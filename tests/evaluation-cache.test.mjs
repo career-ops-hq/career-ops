@@ -384,7 +384,8 @@ test('a record the writer cannot stamp is not reused and is left alone', async (
   writeFileSync(path, withComment);
   assertMiss(await lookupJobFacts(f.args));
   const result = await invalidateJobFacts({ ...f.args, liveness: { ...f.liveness, result: 'expired', code: 'expired_body' } });
-  assert.ok(['invalidated', 'miss'].includes(result.status), 'the sweep does not throw');
+  assert.equal(result.status, 'invalidated-partial', 'the closure is reported as incomplete');
+  assert.deepEqual(result.skipped, [path], 'the unstampable copy is named');
   assert.equal(readFileSync(path, 'utf8'), withComment, 'an unstampable record is left exactly as it was');
 });
 

@@ -329,7 +329,7 @@ if [[ "$MODE" == "match" ]]; then
   # gets, resolved here once per run with the same reader the evaluators use.
   if [[ -f "$PROFILE_FILE" ]]; then
     MATCH_OUTPUT_LANGUAGE="$(node --input-type=module -e '
-      import { readFileSync } from "node:fs";
+      import { readFileSync, statSync } from "node:fs";
       import { pathToFileURL } from "node:url";
       const { parseOutputLanguage } = await import(pathToFileURL(process.argv[1]).href);
       process.stdout.write(parseOutputLanguage(readFileSync(process.argv[2], "utf-8")));
@@ -1359,7 +1359,9 @@ apply_ats_comp() {
       const { applyAtsComp } = await import(pathToFileURL(`${project}/lib/comp-fields.mjs`).href);
       const { writeFileAtomic } = await import(pathToFileURL(`${project}/tracker-utils.mjs`).href);
       const next = applyAtsComp(readFileSync(file, "utf8"), ats);
-      if (next !== null) writeFileAtomic(file, next);
+      // The report may be owner-only: the replacement has to keep its mode, or
+      // the write widens access to candidate-fit content.
+      if (next !== null) writeFileAtomic(file, next, { mode: statSync(file).mode & 0o777 });
     ' "$PROJECT_DIR" "$f" "$ats" >/dev/null 2>&1 || true
   done
   return 0

@@ -204,11 +204,16 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       .map(record => Number.isFinite(record.invalidated) ? record.invalidated : -Infinity))).toISOString();
     // Stamp every duplicate so deleting/archiving one report cannot remove
     // the only closure marker and revive another still-fresh copy.
+    let skipped = [];
     for (const record of records) {
       // A record whose block cannot be replaced keeps the tombstone it already
       // has; rewriting it would fail the whole sweep, and dropping it would let
-      // an older duplicate produce a hit.
-      if (!record.stampable) continue;
+      // an older duplicate produce a hit. The closure is then incomplete, and
+      // the result says so rather than reporting a clean sweep.
+      if (!record.stampable) {
+        skipped.push(record.path);
+        continue;
+      }
       const meta = { schema_version: 1, listing_fingerprint: record.meta.listing_fingerprint,
         captured_at: record.meta.captured_at, invalidated_at: invalidatedAt };
       // Replace only this top-level cache block. The rest of the YAML and the
@@ -246,6 +251,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         renameSyncWithRetry(temp, record.path);
       } finally { rmSync(temp, { force: true }); }
     }
+    if (skipped.length) return { status: 'invalidated-partial', invalidated_at: invalidatedAt, skipped };
     return { status: 'invalidated', invalidated_at: invalidatedAt };
   } finally { lock.release(); }
 }
