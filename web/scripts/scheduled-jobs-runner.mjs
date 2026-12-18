@@ -289,7 +289,18 @@ function outageStoppedResult(startedAt, attempt, parsed) {
     rolesFound: parsed.saved === true && Number.isFinite(count) ? count : 0,
     durationMs: Date.now() - startedAt,
     message: outageStoppedMessage(parsed),
+    resumable: parsed.outageCheckpointWritten === true,
   };
+}
+
+/*
+ * A stop the next run continues from a checkpoint is planned, so the process
+ * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * Any other failed result throws, which exits 1.
+ */
+export function completionOutput(claim, result) {
+  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
 /*
@@ -374,7 +385,10 @@ export function executeJob(root, job, options = {}) {
             };
           }
           if (parsed?.stoppedEarly === true) {
-            return stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true);
+            return {
+              ...stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true),
+              resumable: parsed.checkpointAvailable === true,
+            };
           }
           // spawnSync with a timeout drops the handler's stdout and still reports status 0.
           // partialSave counts only when this attempt stamped it. An older
@@ -533,8 +547,7 @@ async function main() {
 
       const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
       await recordCompletion(storePath, claim, result);
-      if (result.state === "failed") throw new Error(result.message);
-      return { status: "success", jobId: claim.job.id, ...result };
+      return completionOutput(claim, result);
     },
     { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
   );
