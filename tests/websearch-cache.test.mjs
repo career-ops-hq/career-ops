@@ -14,7 +14,7 @@ const ANSWER = JSON.stringify({
 });
 
 let base, cache, calls;
-const target = (q = 'site:jobs.lever.co "BSA"') => searchQueryTargets({ search_queries: [{ name: 'q', query: q }] })[0];
+const target = (q = 'site:jobs.lever.co "BSA"') => searchQueryTargets({ search_queries: [{ name: 'q', query: q, enabled: true }] })[0];
 const provider = (extra = {}) => makeWebsearchProvider({
   run: async () => { calls++; return ANSWER; }, log: () => {}, ...extra,
 });
