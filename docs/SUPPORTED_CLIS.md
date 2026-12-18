@@ -7,7 +7,7 @@ Career-ops is AI-agnostic and runs on several command-line agent tools. The core
 | Claude Code | `CLAUDE.md` | Interactive: `claude` (then `/career-ops`). Headless/Batch: `claude -p "prompt"`. From any folder: install the plugin ([CLAUDE_PLUGIN.md](CLAUDE_PLUGIN.md)) |
 | Cursor | `AGENTS.md` | Interactive: open the project in Cursor and ask for `career-ops` (auto-discovered from `.agents/skills/career-ops/SKILL.md`) |
 | Codex | `CODEX.md` (see [`docs/CODEX.md`](CODEX.md)) | Interactive: `codex` (then use plain text). Headless/Batch: `codex exec "prompt"` |
-| OpenCode | `OPENCODE.md` | Interactive: `opencode` (then `/career-ops`). Headless/Batch: `opencode run "prompt"` |
+| OpenCode | `OPENCODE.md` | Interactive: `opencode` (then `/career-ops`). Headless/Batch: `opencode run "prompt"`. Web UI workers: OpenCode 1.4.0 to 1.x, see [OpenCode in the web UI](#opencode-in-the-web-ui) |
 | Pi | `AGENTS.md` | Interactive: `pi` (then `/skill:career-ops`). Headless/Batch: `pi -p --no-approve --no-skills --skill .agents/skills/career-ops "/skill:career-ops <request>"` (Pi 0.79.1+) |
 | Antigravity CLI | `AGENTS.md` | Interactive: `agy` (then `/career-ops`). Headless: `agy -p "prompt"`. Batch: not supported by `batch/batch-runner.sh` yet, see [Antigravity CLI and batch](#antigravity-cli-and-batch) |
 | Grok Build CLI | `AGENTS.md` | Interactive: `grok` (then `/career-ops`). Headless/Batch: `grok -p "prompt"` |
@@ -50,6 +50,26 @@ The web passes the worker the sandbox it decided, the home folder and system set
 Gemini does not stop when a policy file it finds cannot be read or parsed; it prints `Policy file error` and runs without it. With the checks above, that should not happen: the web writes the file itself, in a folder only your account can enter, and every supported sandbox can read it. As a backstop the web watches for that message and kills the worker when it appears: its process group on macOS and Linux, and on Windows the single process Gemini runs in once its self-relaunch is turned off. Gemini prints the message before its first model request, so the kill has a model round trip to win, but it is a race rather than a guarantee.
 
 Headless Gemini also stops in a folder it does not trust (exit code 55); trust the career-ops folder in an interactive `gemini` session first. Trusting a folder lets its `.gemini` settings load, which is why the hooks check reads them.
+
+## OpenCode in the web UI
+
+The web UI runs OpenCode 1.4.0 or later, up to but not including 2.0.0, as `opencode run --pure --agent <name> -- "prompt"`. The agent is created for that one run, under a random name, in the `OPENCODE_CONFIG_CONTENT` variable of the worker's environment. No file is written, so nothing is left behind when a run ends, fails or is stopped. Its `permission` block denies everything, then allows what the worker's capability record needs. A worker that does not write gets `read` (but not `.env` files or MCP resources), `glob` and `grep`, plus `websearch` when it searches and `webfetch` when it is handed a url. No shell, no write tools, no subagents (`task`), no skills, no MCP tools. A writing worker also gets `edit` (which covers OpenCode's write, edit and patch tools) and `bash`, the same grant Claude Code gets. `external_directory` is denied, so the file tools stay inside the career-ops folder. OpenCode checks an agent's own rules after the `permission` blocks in your config files and after any agent override there, so a config file cannot widen this. The same variable turns off every MCP server your config files define, language servers (`lsp`), formatters and session sharing for the run. If you copied `opencode.example.json` to `opencode.json`, its Playwright server does not start for web workers. This is a restriction on the tools the model is given, like Claude Code's, not an operating-system sandbox: a writing worker's `bash` is not confined to the folder.
+
+OpenCode takes its project folder from `PWD`, so the web sets `PWD` to the worker's folder. Otherwise OpenCode would load the config of the folder the web server was started from.
+
+The web refuses to start an OpenCode worker when it can see that OpenCode would load something that could override the agent, or that runs code outside its rules:
+
+- OpenCode is older than 1.4.0 or is 2.0.0 or newer (not checked yet), or its version cannot be read.
+- `OPENCODE_CONFIG_CONTENT` is already set. The web would replace it, and your inline config would be dropped without a word. Put that config in a file instead.
+- `OPENCODE_AUTO_SHARE` is set (OpenCode 1.4.0 uploads every session to opencode.ai with it), or an experimental feature is turned on with `OPENCODE_EXPERIMENTAL` or an `OPENCODE_EXPERIMENTAL_*` variable. `OPENCODE_EXPERIMENTAL_EXA`, `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` and `OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS` are allowed.
+- An administrator has set managed config: `opencode.json` or `opencode.jsonc` in `/Library/Application Support/opencode`, `/etc/opencode` or `%ProgramData%\opencode`, or a macOS configuration profile for `ai.opencode.managed`. OpenCode applies it after the agent.
+- OpenCode is logged in to a provider that serves remote config (`opencode auth login <url>`), or to an organization in `opencode console`. OpenCode fetches that config at startup, and the organization's config is applied after the agent.
+- A config file lists `plugin` entries, or a config folder has `.js` or `.ts` files in `plugin`, `plugins`, `tool` or `tools`. The config folders are `~/.config/opencode`, every `.opencode` folder from the career-ops folder up to its git root, `~/.opencode` and `OPENCODE_CONFIG_DIR`. OpenCode runs that code in its own process at startup. `--pure` does not stop it: custom tools load with `--pure` on 1.4.0 and 1.19.6, and plugin files do on 1.19.6. The `commands` and `skills` folders that career-ops ships in `.opencode` are fine.
+- A config file the web needs to read for these checks exists but cannot be read or parsed, a legacy TOML `~/.config/opencode/config` file exists, or the home folder OpenCode would use cannot be determined (`HOME` is empty).
+
+When OpenCode cannot find the agent named by `--agent`, it prints `Falling back to default agent` and runs as its `build` agent, which can do everything. That should not happen, since the agent is in the worker's environment. As a backstop, the web watches for that message and kills the worker, along with its process group on macOS and Linux. OpenCode prints it before its first model request, so the kill has a model round trip to win, but it is a race rather than a guarantee.
+
+OpenCode itself, outside the worker's tools, still does what it does when you run it yourself. It keeps its sessions and logs in `~/.local/share/opencode`, writes a `.gitignore` into each config folder it can write, and installs its `@opencode-ai/plugin` package there from the npm registry.
 
 ## Kimi Code CLI
 
