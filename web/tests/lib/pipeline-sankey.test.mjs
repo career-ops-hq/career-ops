@@ -97,6 +97,23 @@ test("double undo and re-entering the stage fold in order", () => {
   assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, reentered), "rejectedInterview");
 });
 
+test("undoing a same-stage rewrite keeps the stage for the next transition", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tApplied\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, log), "discarded");
+});
+
+test("a correction keeps the replaced observation's from", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tInterview\tRejected\tset-status\t\n" +
+      "5\t2026-08-21\t-\tRejected\tcorrection\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedInterview");
+});
+
 test("parseStatusLog folds the ledger like funnel-stages parseStatusLogStages", async () => {
   const { parseStatusLogStages } = await import("../../../funnel-stages.mjs");
   const tsv =
@@ -114,7 +131,12 @@ test("parseStatusLog folds the ledger like funnel-stages parseStatusLogStages", 
     "8\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
     "8\t2026-08-22\t Interview \t - \tset-status\tundo\n" +
     "8\t2026-08-23\t Interview \tRejected\tset-status\t\n" +
-    "9\t2026-08-20\tEvaluated\tApp\rlied\tset-status\t\n";
+    "9\t2026-08-20\tEvaluated\tApp\rlied\tset-status\t\n" +
+    "10\t2026-08-20\tApplied\tApplied\tset-status\t\n" +
+    "10\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+    "10\t2026-08-22\tApplied\tDiscarded\tset-status\t\n" +
+    "11\t2026-08-20\tInterview\tRejected\tset-status\t\n" +
+    "11\t2026-08-21\t-\tRejected\tcorrection\t\n";
   const shape = (rows) => rows.map(({ num, from, to }) => ({ num, from, to })).sort((a, b) => a.num - b.num);
   assert.deepEqual(shape(parseStatusLog(tsv)), shape(parseStatusLogStages(tsv)));
 });

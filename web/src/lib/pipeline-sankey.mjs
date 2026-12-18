@@ -119,7 +119,9 @@ export function parseStatusLog(tsv) {
     const observations = byNum.get(row.num);
     if (row.to === "-") {
       const dropped = observations.pop();
-      if (dropped) {
+      // A same-stage rewrite proves the stage either way, so undoing it
+      // retracts nothing.
+      if (dropped && dropped.from.toUpperCase() !== dropped.to.toUpperCase()) {
         if (!retracted.has(row.num)) retracted.set(row.num, new Set());
         retracted.get(row.num).add(dropped.to.toUpperCase());
       }
@@ -130,7 +132,12 @@ export function parseStatusLog(tsv) {
     if (stale?.has(row.from.toUpperCase())) row.from = "-";
     const corrected = row.source === "correction" ? observations.map((o) => o.to).lastIndexOf(row.to) : -1;
     if (corrected === -1) observations.push(row);
-    else observations[corrected] = row;
+    else {
+      // A correction restates the date, not the history: it carries `-` as
+      // its from, so keep the replaced observation's (as funnel-velocity does).
+      row.from = observations[corrected].from;
+      observations[corrected] = row;
+    }
   }
   return [...byNum.values()].flat();
 }
