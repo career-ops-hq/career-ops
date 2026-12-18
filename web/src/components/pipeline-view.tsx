@@ -1477,6 +1477,7 @@ const TrackerRow = memo(function TrackerRow({
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="hover:underline">
             #{r.n}
           </Link>
+          {r.date ? ` · ${t("Evaluated on {date}", { date: r.date })}` : ""}
         </span>
       </td>
       <td className="min-w-0 px-4 py-3 text-muted max-sm:hidden min-[1440px]:overflow-hidden">
