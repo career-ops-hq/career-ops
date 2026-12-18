@@ -167,7 +167,7 @@ const reportFilename = basename(reportPath);
 const redactKey = (text) => redactKeyWith(text, apiKey);
 
 // Upstream endpoint + security guard, followed by optional local Headroom routing.
-let upstreamHost;
+let endpointHost;
 {
   let parsed;
   try {
@@ -180,8 +180,8 @@ let upstreamHost;
     console.error('❌  Refusing OPENAI_BASE_URL with embedded credentials');
     process.exit(1);
   }
-  upstreamHost = parsed.hostname.replace(/\.$/, '').toLowerCase();
-  const isUpstreamLoopback = upstreamHost === 'localhost' || upstreamHost === '127.0.0.1' || upstreamHost === '::1' || upstreamHost === '[::1]';
+  endpointHost = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  const isUpstreamLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1' || endpointHost === '[::1]';
 
   if (!isUpstreamLoopback && parsed.protocol !== 'https:') {
     console.error(`
@@ -194,7 +194,7 @@ let upstreamHost;
 
   if (!isUpstreamLoopback && !apiKey) {
     console.error(`
-❌  No API key for ${upstreamHost}.
+❌  No API key for ${endpointHost}.
    Set one and re-run: OPENAI_API_KEY=your_key node openai-tailor.mjs ...
 `);
     process.exit(1);
@@ -210,7 +210,6 @@ const proxyRoute = await resolveLlmProxy({
 });
 baseUrl = proxyRoute.baseUrl;
 
-let endpointHost;
 {
   let parsed;
   try {
@@ -223,8 +222,8 @@ let endpointHost;
     console.error('❌  Refusing OPENAI_BASE_URL with embedded credentials');
     process.exit(1);
   }
-  endpointHost = parsed.hostname.replace(/\.$/, '').toLowerCase();
-  const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1' || endpointHost === '[::1]';
+  const transportHost = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  const isLoopback = transportHost === 'localhost' || transportHost === '127.0.0.1' || transportHost === '::1' || transportHost === '[::1]';
 
   if (!isLoopback && parsed.protocol !== 'https:') {
     console.error(`
@@ -401,7 +400,7 @@ if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 let careerOpsVersion;
 // VERSION may carry a release-please marker ("1.38.0 # x-release-please-version").
 try { careerOpsVersion = readFileSync(join(ROOT, 'VERSION'), 'utf-8').trim().split(/\s+/)[0] || undefined; } catch { /* default User-Agent version */ }
-Object.assign(headers, endpointHeaders(upstreamHost, randomUUID(), careerOpsVersion));
+Object.assign(headers, endpointHeaders(endpointHost, randomUUID(), careerOpsVersion));
 Object.assign(headers, proxyRoute.headers);
 
 let tailoredHtml;
@@ -411,12 +410,12 @@ try {
   const requestBody = JSON.stringify({
     model:    modelName,
     messages: [
-      buildSystemMessage(systemPrompt, upstreamHost),
+      buildSystemMessage(systemPrompt, endpointHost),
       { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}\n\nJOB DESCRIPTION:\n\n${jdText}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
     ],
     stream:      false,
     temperature: 0.2,
-    ...buildTokenLimit(maxTokens, upstreamHost),
+    ...buildTokenLimit(maxTokens, endpointHost),
   });
   assertLlmRequestAllowed(endpoint, requestBody);
   const res = await fetch(endpoint, {

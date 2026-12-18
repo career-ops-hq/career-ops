@@ -260,7 +260,7 @@ const redactKey = (text) => redactKeyWith(text, apiKey);
 //     endpointHeaders, MiniMax model default) preserves the upstream host even
 //     when transport is routed via a local Headroom proxy.
 // ---------------------------------------------------------------------------
-let upstreamHost;
+let endpointHost;
 {
   let parsed;
   try {
@@ -269,13 +269,13 @@ let upstreamHost;
     console.error(`❌  Invalid OPENAI_BASE_URL: "${baseUrl}"`);
     process.exit(1);
   }
-  upstreamHost = parsed.hostname;
+  endpointHost = parsed.hostname;
   if (!modelName) {
     const isMiniMax = ['https://api.minimax.io', 'https://api.minimax.cn'].includes(parsed.origin)
       && parsed.pathname === '/v1';
     modelName = isMiniMax ? 'MiniMax-M3.1-Flash' : 'gpt-4o-mini';
   }
-  const isUpstreamLoopback = upstreamHost === 'localhost' || upstreamHost === '127.0.0.1' || upstreamHost === '::1';
+  const isUpstreamLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1';
 
   if (!isUpstreamLoopback && parsed.protocol !== 'https:') {
     console.error(`
@@ -289,7 +289,7 @@ let upstreamHost;
 
   if (!isUpstreamLoopback && !apiKey) {
     console.error(`
-❌  No API key for ${upstreamHost}.
+❌  No API key for ${endpointHost}.
 
    Set one and re-run:
      OPENAI_API_KEY=your_key node openai-eval.mjs ...
@@ -308,7 +308,6 @@ const proxyRoute = await resolveLlmProxy({
 });
 baseUrl = proxyRoute.baseUrl;
 
-let endpointHost;
 {
   let parsed;
   try {
@@ -317,8 +316,8 @@ let endpointHost;
     console.error(`❌  Invalid OPENAI_BASE_URL: "${baseUrl}"`);
     process.exit(1);
   }
-  endpointHost = parsed.hostname;
-  const isLoopback = endpointHost === 'localhost' || endpointHost === '127.0.0.1' || endpointHost === '::1';
+  const transportHost = parsed.hostname;
+  const isLoopback = transportHost === 'localhost' || transportHost === '127.0.0.1' || transportHost === '::1';
 
   if (!isLoopback && parsed.protocol !== 'https:') {
     console.error(`
@@ -515,7 +514,7 @@ const headers = { 'Content-Type': 'application/json' };
 if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 // OpenCode Go asks for a session id and an own user agent (observed: HTTP 400 MissingSessionID without it):
 // https://opencode.ai/v2/docs/console/go/#where-can-i-use-it
-Object.assign(headers, endpointHeaders(upstreamHost, SESSION_ID, careerOpsVersion));
+Object.assign(headers, endpointHeaders(endpointHost, SESSION_ID, careerOpsVersion));
 Object.assign(headers, proxyRoute.headers);
 
 let evaluationText;
@@ -532,13 +531,13 @@ try {
     const requestBody = JSON.stringify({
       model:    modelName,
       messages: [
-        buildSystemMessage(systemPrompt, upstreamHost),
+        buildSystemMessage(systemPrompt, endpointHost),
         { role: 'user', content: `${posting.blockG}${untrustedInput(jdText)}` },
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),
       temperature: 0.4,
-      ...buildTokenLimit(maxTokens, upstreamHost),
+      ...buildTokenLimit(maxTokens, endpointHost),
     });
     assertLlmRequestAllowed(endpoint, requestBody);
     return fetch(endpoint, {
