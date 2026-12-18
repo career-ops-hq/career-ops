@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, ListChecks, FileCheck2, Zap } from "lucide-react";
+import { Archive, ListChecks, FileCheck2, Zap, UserRoundSearch } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { CostBadge } from "@/components/cost/cost-badge";
@@ -25,6 +25,7 @@ const DETERMINISTIC: ActionButton[] = [
 const GATED: ActionButton[] = [
   { id: "backfillScores", label: "Score the backlog", hint: "Score every found role that has no score yet", icon: ListChecks },
   { id: "cvReview", label: "CV review", hint: "Check your CV for applicant-tracking parsers, then review it", icon: FileCheck2 },
+  { id: "linkedinReview", label: "LinkedIn review", hint: "Compare your LinkedIn profile with your CV", icon: UserRoundSearch },
 ];
 
 type Confirm = { actionId: string; summary: string; run: () => void };
