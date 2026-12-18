@@ -114,6 +114,7 @@ export function parseStatusLog(tsv) {
       source: cols[4] ?? "",
       note: cols[5] ?? "",
     };
+    if (!row.date.trim() || !row.from.trim() || !row.to.trim()) continue;
     if (!byNum.has(row.num)) byNum.set(row.num, []);
     const observations = byNum.get(row.num);
     if (row.to === "-") {

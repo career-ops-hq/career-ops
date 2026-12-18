@@ -106,7 +106,10 @@ test("parseStatusLog folds the ledger like funnel-stages parseStatusLogStages", 
     "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
     "5\t2026-08-22\tInterview\tRejected\tcorrection\t\n" +
     "6\t2026-08-22\tApplied\t-\tset-status\tundo\n" +
-    "6\t2026-08-23\tApplied\tDiscarded\tset-status\t\n";
+    "6\t2026-08-23\tApplied\tDiscarded\tset-status\t\n" +
+    "7\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "7\t\tInterview\t-\tset-status\t\n" +
+    "7\t2026-08-22\tInterview\tRejected\tset-status\t\n";
   const shape = (rows) => rows.map(({ num, from, to }) => ({ num, from, to })).sort((a, b) => a.num - b.num);
   assert.deepEqual(shape(parseStatusLog(tsv)), shape(parseStatusLogStages(tsv)));
 });
