@@ -6,6 +6,7 @@ import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipel
 import { reportNumberFromCell } from "@/lib/apply/cv-selection.mjs";
 import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import { PipelineView } from "@/components/pipeline-view";
+import { readProfileComp } from "@/lib/comp-server";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
@@ -38,6 +39,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const inboxJobs = fitted && eligibilityOf
     ? fitted.jobs.map((job) => ({ ...job, eligibility: eligibilityOf(job.location) }))
     : fitted?.jobs ?? null;
+  const profile = readProfileComp();
   const trackerShape = readTrackerShape();
   // Tracker row numbers whose tailored CV is indexed (data/pdf-index.tsv) AND on
   // disk; the tracker's own PDF emoji can drift from what output/ really holds.
@@ -93,6 +95,8 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         inbox={inboxJobs}
         inboxCount={pending.length}
         inboxFitError={fitted?.error ?? null}
+        payFloor={profile.floor}
+        payCurrency={profile.currency}
         trackerShape={trackerShape}
         cvRows={cvRows}
         hiddenRows={hiddenRows}
