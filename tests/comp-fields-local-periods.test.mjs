@@ -170,6 +170,18 @@ test('a "p/h" rate keeps the whole figure', () => {
   assert.deepEqual(range('£10 p/h'), [10, 10, 'GBP', 'hour']);
 });
 
+test('a UK "pcm" or "per calendar month" figure is monthly pay', () => {
+  assert.deepEqual(range('£2,500 pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 - £2,500 PCM'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('Salary: £2,500 pcm + benefits'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£3,000 p.c.m.'), [36000, 36000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,500 / pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£3,000 per calendar month'), [36000, 36000, 'GBP', 'year']);
+  // "PCM" away from a figure is not a period.
+  assert.deepEqual(range('PCM Audio Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('£30,000 per annum, paid monthly'), [30000, 30000, 'GBP', 'year']);
+});
+
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
   const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
   const r = compFromReport(md);
