@@ -23,7 +23,7 @@ function tempRoot(prefix) {
 }
 
 test("pipeline input keeps the stored steps when omitted and clears them on null", () => {
-  const base = { verify: true, searchQueries: false, detectReposts: false, liveness: false, archivePostings: false, refresh: false };
+  const base = { verify: true, searchQueries: false, detectReposts: false, liveness: false, archivePostings: false, refresh: false, commute: false };
   assert.equal(cleanPipeline(undefined, base), base);
   assert.equal(cleanPipeline(null, base), undefined);
   assert.throws(() => cleanPipeline([], base), /Invalid pipeline steps/);
@@ -35,6 +35,7 @@ test("pipeline input keeps the stored steps when omitted and clears them on null
     liveness: false,
     archivePostings: false,
     refresh: false,
+    commute: false,
     score: { model: "claude-haiku-5-5", limit: 500, livenessGate: true, resumePaused: false },
   });
   assert.equal(cleanPipeline({ score: {} }).score.limit, 20);
@@ -229,6 +230,71 @@ test("a failed Dayforce read does not fail the scheduled run", () => {
     assert.deepEqual(calls, ["scan.mjs", "scan-dayforce.mjs"]);
     assert.equal(result.state, "success");
     assert.match(result.message, /Follow-up step failed: dayforce\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+function commuteRoot(enabled) {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-pipeline-commute-"));
+  fs.mkdirSync(path.join(dataRoot, "config"));
+  fs.writeFileSync(path.join(dataRoot, "config", "plugins.yml"), `plugins:\n  commute:\n    enabled: ${enabled}\n`, "utf8");
+  return dataRoot;
+}
+
+test("the commute step runs only when the job asks for it and the commute plugin is enabled", () => {
+  const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-pipeline-code-"));
+  const on = commuteRoot(true);
+  const off = commuteRoot(false);
+  try {
+    assert.equal(cleanPipeline({}).commute, false);
+    assert.equal(cleanPipeline({ commute: true }).commute, true);
+    const pipeline = cleanPipeline({ commute: true, liveness: true, score: { limit: 5 } });
+    const steps = postScanSteps({ pipeline }, codeRoot, on);
+    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "commute", "scoring"]);
+    const commute = steps.find((step) => step.name === "commute");
+    assert.deepEqual(commute.args, ["plugins.mjs", "run", "commute", "ingest"]);
+    assert.equal(commute.optional, true);
+    assert.equal(commute.scanLock, false);
+    assert.ok(commute.repeat.maxPasses > 1);
+    assert.equal(postScanSteps({ pipeline }, codeRoot, off).some((step) => step.name === "commute"), false);
+    assert.equal(postScanSteps({ pipeline }, codeRoot, path.join(on, "missing")).some((step) => step.name === "commute"), false);
+    assert.equal(postScanSteps({ pipeline }, codeRoot).some((step) => step.name === "commute"), false);
+    assert.equal(postScanSteps({ pipeline: cleanPipeline({}) }, codeRoot, on).some((step) => step.name === "commute"), false);
+  } finally {
+    for (const dir of [codeRoot, on, off]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the commute step runs again while the plugin reports rows left, up to its pass cap", () => {
+  const temp = commuteRoot(true);
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, commute: true }) };
+  const run = (commuteReply) => {
+    let passes = 0;
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        passes += 1;
+        return commuteReply(passes);
+      },
+    });
+    return { passes, result };
+  };
+  try {
+    const drained = run((pass) => ({ status: 0, stdout: pass < 3 ? "commute: 10 rows, left: run again\n" : "commute: 4 rows\n" }));
+    assert.equal(drained.passes, 3);
+    assert.equal(drained.result.state, "success");
+
+    const endless = run(() => ({ status: 0, stdout: "left: run again\n" }));
+    assert.equal(endless.passes, postScanSteps({ pipeline: job.pipeline }, ".", temp)[0].repeat.maxPasses);
+    assert.equal(endless.result.state, "success");
+
+    const broken = run((pass) => ({ status: pass === 2 ? 1 : 0, stdout: "left: run again\n" }));
+    assert.equal(broken.passes, 2);
+    assert.equal(broken.result.state, "success");
+    assert.match(broken.result.message, /Follow-up step failed: commute\./);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

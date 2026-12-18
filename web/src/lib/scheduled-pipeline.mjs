@@ -29,6 +29,7 @@ export function cleanPipeline(raw, base, options = {}) {
     liveness: flag("liveness"),
     archivePostings: flag("archivePostings"),
     refresh: flag("refresh"),
+    commute: flag("commute"),
   };
   if (raw.score !== undefined && raw.score !== null) {
     const score = raw.score;
@@ -66,6 +67,20 @@ function hasDayforceBoards(root) {
   }
 }
 
+// One plugin call fills about ten rows inside the plugin's hook time limit and
+// says "run again" while rows remain, so the step repeats it within a cap.
+const COMMUTE_MAX_PASSES = 30;
+
+function commutePluginEnabled(dataRoot) {
+  if (!dataRoot) return false;
+  try {
+    const config = loadYaml(fs.readFileSync(path.join(dataRoot, "config", "plugins.yml"), "utf8"));
+    return config?.plugins?.commute?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The commands to run after a successful scan. `optional` steps may fail
  * without failing the run; `scanLock` steps reach job boards and share the
@@ -74,7 +89,7 @@ function hasDayforceBoards(root) {
  * @param {object} job
  * @param {string} codeRoot
  * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
- * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean }[]}
+ * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number } }[]}
  */
 export function postScanSteps(job, codeRoot, root) {
   const pipeline = job.pipeline;
@@ -90,6 +105,16 @@ export function postScanSteps(job, codeRoot, root) {
   }
   if (pipeline.liveness) {
     steps.push({ name: "liveness", command: node, args: ["check-liveness.mjs", "--tracker", "--pipeline", "--discard-expired", "--apply", "--uncertain-ok", "--expired-ok"], optional: true, scanLock: true });
+  }
+  if (pipeline.commute && commutePluginEnabled(root)) {
+    steps.push({
+      name: "commute",
+      command: node,
+      args: ["plugins.mjs", "run", "commute", "ingest"],
+      optional: true,
+      scanLock: false,
+      repeat: { whileOutput: "run again", maxPasses: COMMUTE_MAX_PASSES },
+    });
   }
   if (pipeline.score) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;

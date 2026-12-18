@@ -469,16 +469,30 @@ function stepEnv(root) {
 }
 
 function runStep(root, step, spawnFn) {
-  const result = spawnFn(step.command, step.args, {
+  const spawnOnce = (timeout, capture) => spawnFn(step.command, step.args, {
     cwd: CODE_ROOT,
     env: stepEnv(root),
     encoding: "utf8",
     // Step output goes to the runner's stderr, which the scheduler logs.
-    stdio: ["ignore", 2, 2],
-    timeout: STEP_TIMEOUT_MS,
+    stdio: ["ignore", capture ? "pipe" : 2, 2],
+    timeout,
     windowsHide: true,
   });
-  return { name: step.name, ok: result.status === 0 && !result.error, optional: step.optional };
+  if (!step.repeat) {
+    const result = spawnOnce(STEP_TIMEOUT_MS, false);
+    return { name: step.name, ok: result.status === 0 && !result.error, optional: step.optional };
+  }
+  // A step that does its work in slices runs again while its output says so,
+  // inside one step timeout in total.
+  const deadline = Date.now() + STEP_TIMEOUT_MS;
+  for (let pass = 1; pass <= step.repeat.maxPasses; pass += 1) {
+    const result = spawnOnce(Math.max(1, deadline - Date.now()), true);
+    const output = typeof result.stdout === "string" ? result.stdout : "";
+    if (output) process.stderr.write(output);
+    if (result.status !== 0 || result.error) return { name: step.name, ok: false, optional: step.optional };
+    if (!output.includes(step.repeat.whileOutput) || Date.now() >= deadline) break;
+  }
+  return { name: step.name, ok: true, optional: step.optional };
 }
 
 /*
