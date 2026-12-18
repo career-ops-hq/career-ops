@@ -104,17 +104,27 @@ function contextFor({ fingerprint, liveness, now }) {
 // The tracker that owns these reports: <root>/data/applications.md, or the
 // CAREER_OPS_TRACKER override. Only its path is used, as the lock key.
 function trackerFileFor(reportsDir) {
-  // The tracker of the workspace the reports belong to, not of whatever root the
-  // process happens to be configured with: a reports directory handed in has to
-  // lock against its own workspace.
+  // The same canonical tracker identity debrief-sync locks, so the two writers
+  // really share one lock: resolveTrackerPath honors a CAREER_OPS_TRACKER
+  // override and canonicalizes a path through a symlink.
   const root = dirname(realpathSync(reportsDir));
-  const candidate = join(root, 'data', 'applications.md');
-  if (existsSync(candidate)) return candidate;
+  const local = join(root, 'data', 'applications.md');
+  let tracker;
   try {
-    return resolveTrackerPath(root);
+    tracker = resolveTrackerPath(root);
   } catch {
-    return candidate;
+    tracker = local;
   }
+  // An override can name a tracker in another workspace. Its lock must not be
+  // acquired for reports it does not own, so only a tracker of this workspace is
+  // used; otherwise the local one is.
+  try {
+    const trackerRoot = dirname(dirname(realpathSync(tracker)));
+    if (trackerRoot === root) return tracker;
+  } catch {
+    // The override points somewhere that does not exist: use the local tracker.
+  }
+  return existsSync(local) ? local : tracker;
 }
 
 function reportFiles(reportsDir) {
@@ -278,7 +288,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         const expected = { ...record.parsed.summary, job_facts_cache: meta };
         if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
       } catch (error) {
-        skipped.push({ path: record.path, reason: `the cache block could not be replaced safely: ${error.message}` });
+        skipped.push({ path: record.path, reason: 'the cache block could not be replaced safely' });
         continue;
       }
       const start = record.parsed.rawStart;
@@ -335,7 +345,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       } catch (error) {
         // The copy changed into a layout this writer cannot replace after the
         // scan: skipped, so the copies stamped before it stay stamped.
-        skipped.push({ path: record.path, reason: `the cache block could not be replaced safely: ${error.message}` });
+        skipped.push({ path: record.path, reason: 'the cache block could not be replaced safely' });
         continue;
       }
       const currentStart = current.rawStart;
@@ -392,7 +402,13 @@ async function main() {
   if (!values.identity || !values.liveness) throw new TypeError('--identity and --liveness are required');
   const options = { fingerprint: JSON.parse(readFileSync(values.identity, 'utf8')),
     liveness: JSON.parse(readFileSync(values.liveness, 'utf8')), reportsDir: values.reports };
-  console.log(JSON.stringify(await (values.invalidate ? invalidateJobFacts(options) : lookupJobFacts(options)), null, 2));
+  const result = await (values.invalidate ? invalidateJobFacts(options) : lookupJobFacts(options));
+  console.log(JSON.stringify(result, null, 2));
+  // A caller that reads only the exit status has to see that closure is owed:
+  // a busy lock wrote no marker, and a partial sweep left copies unstamped.
+  if (values.invalidate && (result.status === 'busy' || result.status === 'invalidated-partial')) {
+    process.exitCode = 3;
+  }
 }
 
 if (isMainModule(import.meta.url)) main().catch(() => {

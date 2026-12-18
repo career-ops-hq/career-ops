@@ -313,3 +313,23 @@ test('the cache block keeps the CRLF terminator', async (t) => {
   const after = readFileSync(a, 'utf8');
   assert.ok(!/(^|[^\r])\n/.test(after), 'no bare LF in a CRLF report');
 });
+
+// A skipped copy's reason is written to the CLI's stdout, so it must never carry
+// parser output from the report it could not read.
+test('a skipped-copy reason carries no parser diagnostics', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async () => {
+      // A key the writer will not replace, and a value YAML rejects: the parse
+      // error names a line and a column.
+      const text = readFileSync(a, 'utf8').replace('job_facts_cache:', '"job_facts_cache": [');
+      writeFileSync(a, text);
+    },
+  });
+  const reasons = (result.skipped ?? []).map((entry) => entry.reason).join(' ');
+  assert.ok(reasons.length > 0, 'the copy is reported as skipped');
+  assert.ok(!/line \d+|column \d+|bad indentation|unexpected end/i.test(reasons), 'no parser text in the reason');
+});

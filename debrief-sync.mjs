@@ -288,7 +288,27 @@ export async function applyDebriefSync(plan) {
   }
 
   if (normalized.dealbreaker) {
-    if (appendDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root)) wrote = true;
+    // The report is already changed at this point. The note writer takes the
+    // shared lock, and a cache sweep can hold it, so the append is retried
+    // before the run gives up: the dealbreaker is saved either way, and the
+    // failure has to say the note is owed rather than look like a clean run.
+    let appended = false;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3 && !appended; attempt += 1) {
+      try {
+        appended = appendDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root);
+      } catch (error) {
+        lastError = error;
+        const stderr = String(error.stderr || '');
+        if (!/lock|busy|timed out/i.test(stderr)) break;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * (attempt + 1));
+      }
+    }
+    if (lastError && !appended) {
+      const detail = String(lastError.stderr || lastError.message).replace(/^❌\s*/, '').trim();
+      planError('BAD_PLAN', `the dealbreaker was saved to the report, but its tracker note was not added: ${detail}. Run the command again to add the note.`);
+    }
+    if (appended) wrote = true;
   }
   const contactsPath = join(root, 'data', 'contacts.tsv');
   for (const contact of normalized.contacts) {
