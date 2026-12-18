@@ -667,7 +667,7 @@ check('every Step 10 that passes --dealbreaker checks the delimiters before the 
     writeFileSync(reportPath, scalar);
     const result = run(root, ['--app', '7', '--dealbreaker', SENTENCE]);
     check('a hard_stops value that is not a list is refused, not replaced', () => {
-      assert.notEqual(result.status, 0, describeSpawn(result));
+      assert.ok(exitedNonZero(result), describeSpawn(result, 'a scalar hard_stops is refused'));
       assert.match(String(result.stderr), /hard_stops is not a list/);
       assert.equal(readRoot(root, REPORT_REL), scalar);
     });
