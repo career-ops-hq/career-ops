@@ -394,3 +394,22 @@ test('a record whose cache block the writer cannot stamp is not admitted', async
   const result = await invalidateJobFacts({ ...f.args, liveness: expired });
   assert.equal(result.status, 'miss', 'nothing to invalidate when the record is not admitted');
 });
+
+// #8921: a column-zero comment between the indented cache members makes the
+// block regex stop early. Admission must reject such a record, or the writer's
+// replacement leaves the remaining members behind and the reparse throws,
+// aborting the sweep.
+test('a cache block the writer cannot replace whole is not admitted', async (t) => {
+  const f = fixture(t);
+  const metadata = {
+    schema_version: 1,
+    listing_fingerprint: f.fingerprint,
+    captured_at: iso(NOW - HOUR),
+    invalidated_at: null,
+  };
+  const withComment = `# Evaluation\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: Example\nrole: Engineer\njob_facts_cache:\n  schema_version: 1\n  listing_fingerprint: ${JSON.stringify(f.fingerprint)}\n# a comment at column zero\n  captured_at: ${iso(NOW - HOUR)}\n  invalidated_at: null\n\`\`\`\n`;
+  writeFileSync(join(f.reportsDir, 'comment.md'), withComment);
+  assertMiss(await lookupJobFacts(f.args));
+  const result = await invalidateJobFacts({ ...f.args, liveness: { ...f.liveness, result: 'expired', code: 'expired_body' } });
+  assert.equal(result.status, 'miss', 'an unadmitted record leaves nothing to invalidate');
+});

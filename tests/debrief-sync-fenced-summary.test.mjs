@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -101,6 +101,36 @@ test('dealbreaker updates a summary written as JSON', () => {
     assert.match(readFileSync(f.tracker, 'utf8'), /Dealbreaker: On-site relocation is not possible/);
     assert.equal(run(f.root).status, 0);
     assert.equal(readFileSync(f.reportPath, 'utf8'), actual, 'repeat must be idempotent');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+// #8921: the replacement inode has to keep the report's mode, or an owner-only
+// report becomes readable by other local users.
+test('the rewritten report keeps its owner-only mode', () => {
+  const f = fixture('# Evaluation: Northwind\n\n' + SUMMARY);
+  try {
+    chmodSync(f.reportPath, 0o600);
+    const result = run(f.root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(statSync(f.reportPath).mode & 0o777, 0o600, 'the report must stay owner-only');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+// #8921: a CRLF report keeps CRLF inside the JSON body it rewrites.
+test('a JSON summary in a CRLF report keeps CRLF', () => {
+  const crlf = '# Evaluation: Northwind\r\n\r\n## Machine Summary\r\n\r\n```json\r\n{"company":"Northwind","role":"Platform Engineer","score":4.2,"final_decision":"Apply","hard_stops":[]}\r\n```\r\n';
+  const f = fixture(crlf);
+  try {
+    const result = run(f.root);
+    assert.equal(result.status, 0, result.stderr);
+    const actual = readFileSync(f.reportPath, 'utf8');
+    const body = actual.match(/```json\r\n([\s\S]*?)\r\n```/)[1];
+    assert.ok(!/(^|[^\r])\n/.test(body), 'no bare LF inside a CRLF report body');
+    assert.equal(JSON.parse(body).final_decision, 'Skip');
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }
