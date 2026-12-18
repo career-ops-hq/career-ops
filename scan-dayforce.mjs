@@ -715,7 +715,8 @@ export function foldBoardResult(result, company, acc) {
   ];
   // A posting an earlier board admitted in this run is not also recorded as
   // skipped when a later board's own filters reject it.
-  const admitted = new Set(acc.newOffers.map((offer) => seenJobKey(offer.url)));
+  // A duplicate offer passed a board's filters too, so it counts as admitted.
+  const admitted = new Set([...acc.newOffers, ...acc.dupeSkipped].map((offer) => seenJobKey(offer.url)));
   for (const [skips, into] of pairs) {
     for (const skip of skips) {
       if (admitted.has(seenJobKey(skip.url))) continue;
@@ -724,9 +725,9 @@ export function foldBoardResult(result, company, acc) {
   }
   for (const offer of result.found) {
     const key = seenJobKey(offer.url);
-    if (acc.seen.has(key)) { acc.dupeSkipped.push(offer); continue; }
-    acc.seen.add(key);
-    acc.newOffers.push(offer);
+    const duplicate = acc.seen.has(key);
+    if (duplicate) acc.dupeSkipped.push(offer);
+    else { acc.seen.add(key); acc.newOffers.push(offer); }
     for (const into of [acc.titleSkipped, acc.locationSkipped, acc.contentSkipped, acc.countryEligibilitySkipped, acc.visaSkipped]) {
       for (let i = into.length - 1; i >= 0; i--) if (seenJobKey(into[i].url) === key) into.splice(i, 1);
     }

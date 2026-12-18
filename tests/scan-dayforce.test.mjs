@@ -10,6 +10,7 @@
 // mostly test the mock, not the scanner — those paths are exercised by the
 // live smoke test instead (see the task report, not this file).
 import test from 'node:test';
+import { seenJobKey } from '../scan.mjs';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -597,4 +598,19 @@ test('foldBoardResult: a later board skipping a posting an earlier board admitte
     assert.strictEqual(acc.newOffers.length, 1, `${kind}: the first board's offer stays admitted`);
     assert.deepStrictEqual(acc[kind].map((s) => s.url), [other], `${kind}: only the posting no board admitted is recorded as skipped`);
   }
+});
+
+test('foldBoardResult: a passing duplicate counts as admitted for skips from either board order', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/5';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  const fresh = () => ({ seen: new Set([seenJobKey(url)]), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] });
+  const later = fresh();
+  foldBoardResult({ ...empty(), found: [{ url }] }, 'Board A', later);
+  foldBoardResult({ ...empty(), titleSkipped: [{ url }] }, 'Board B', later);
+  assert.strictEqual(later.dupeSkipped.length, 1);
+  assert.strictEqual(later.titleSkipped.length, 0, 'a skip after a passing duplicate is not recorded');
+  const earlier = fresh();
+  foldBoardResult({ ...empty(), titleSkipped: [{ url }] }, 'Board A', earlier);
+  foldBoardResult({ ...empty(), found: [{ url }] }, 'Board B', earlier);
+  assert.strictEqual(earlier.titleSkipped.length, 0, 'a skip before a passing duplicate is removed');
 });
