@@ -276,3 +276,40 @@ test('a conflict keeps the reasons of the copies skipped before it', async (t) =
   assert.ok(result.not_stamped.includes(a) && result.not_stamped.includes(b));
   assert.ok(result.skipped.some((entry) => entry.path === a && /removed while the invalidation ran/.test(entry.reason)));
 });
+
+// A layout the writer cannot replace is a skipped copy, not an abort, even when
+// it is discovered after the scan.
+test('a late layout change is a skipped copy, not an abort', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const b = f.write('b.md');
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async (path) => {
+      if (path !== b) return;
+      // A quoted key is a layout the writer refuses to replace: it cannot know
+      // the block it would rewrite is the one it read.
+      const text = readFileSync(b, 'utf8').replace('job_facts_cache:', '"job_facts_cache":');
+      writeFileSync(b, text);
+    },
+  });
+  assert.equal(result.status, 'invalidated-partial', 'the sweep reports partial progress instead of aborting');
+  assert.ok(result.stamped.includes(a), 'the copy stamped before it stays stamped');
+  assert.ok(result.skipped.some((entry) => entry.path === b && /could not be replaced safely/.test(entry.reason)));
+});
+
+// A CRLF report keeps CRLF when its cache block is replaced.
+test('the cache block keeps the CRLF terminator', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const crlf = readFileSync(a, 'utf8').replace(/\n/g, '\r\n');
+  writeFileSync(a, crlf);
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+  });
+  assert.equal(result.status, 'invalidated');
+  const after = readFileSync(a, 'utf8');
+  assert.ok(!/(^|[^\r])\n/.test(after), 'no bare LF in a CRLF report');
+});

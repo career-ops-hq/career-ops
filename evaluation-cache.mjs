@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Local report-backed public facts cache (#1025); identity belongs to #1030. */
-import { readFileSync, readdirSync, lstatSync, realpathSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync, existsSync, lstatSync, realpathSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { JSON_SCHEMA } from 'js-yaml';
@@ -104,10 +104,16 @@ function contextFor({ fingerprint, liveness, now }) {
 // The tracker that owns these reports: <root>/data/applications.md, or the
 // CAREER_OPS_TRACKER override. Only its path is used, as the lock key.
 function trackerFileFor(reportsDir) {
+  // The tracker of the workspace the reports belong to, not of whatever root the
+  // process happens to be configured with: a reports directory handed in has to
+  // lock against its own workspace.
+  const root = dirname(realpathSync(reportsDir));
+  const candidate = join(root, 'data', 'applications.md');
+  if (existsSync(candidate)) return candidate;
   try {
-    return resolveTrackerPath(getCareerOpsRoot());
+    return resolveTrackerPath(root);
   } catch {
-    return join(realpathSync(reportsDir), 'applications.md');
+    return candidate;
   }
 }
 
@@ -134,6 +140,10 @@ export function summaryState(summary) {
     final_decision: summary?.final_decision ?? null,
     hard_stops: Array.isArray(summary?.hard_stops) ? summary.hard_stops : [],
     invalidated_at: cache.invalidated_at ?? null,
+    // A changed identity or capture time is a different enrollment, and stamping
+    // over it would keep the change from reaching the cache.
+    listing_fingerprint: cache.listing_fingerprint ?? null,
+    captured_at: cache.captured_at ?? null,
   });
 }
 
@@ -143,8 +153,11 @@ const CACHE_BLOCK_RE = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]
 // the summary with the new metadata. Admission runs it as a dry run, so a record
 // is admitted only when the invalidation writer can really replace its block.
 function stampCacheBlock(raw, summary, meta) {
-  if (!raw.match(CACHE_BLOCK_RE)) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
-  const replacement = `job_facts_cache: ${JSON.stringify(meta)}\n`;
+  const matched = raw.match(CACHE_BLOCK_RE);
+  if (!matched) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
+  // Keep the line ending the block used, so a CRLF report stays CRLF.
+  const eol = matched[0].includes('\r\n') ? '\r\n' : '\n';
+  const replacement = `job_facts_cache: ${JSON.stringify(meta)}${eol}`;
   const updated = raw.replace(CACHE_BLOCK_RE, () => replacement);
   const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
   const expected = { ...summary, job_facts_cache: meta };
@@ -209,7 +222,20 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
   if (!files.length) return miss('no-cached-facts');
   // The same lock debrief-sync takes: both replace the whole report, so they
   // have to compare and replace one at a time rather than under separate locks.
-  const lock = await acquireTrackerLock(trackerLockDirFor(trackerFileFor(reportsDir)), { timeoutMs: 5000 });
+  let lock;
+  try {
+    lock = await acquireTrackerLock(trackerLockDirFor(trackerFileFor(reportsDir)), { timeoutMs: 5000 });
+  } catch (error) {
+    // Another writer holds the lock: a retryable refusal, not bad evidence.
+    if (error.code === 'LOCK_TIMEOUT') {
+      return {
+        status: 'busy',
+        retryable: true,
+        reason: 'another writer holds the tracker lock; retry the invalidation when it clears',
+      };
+    }
+    throw error;
+  }
   try {
     const records = reportFiles(reportsDir).map(path => reportRecord(path, identity, key)).filter(Boolean);
     if (!records.length) return miss('no-cached-facts');
@@ -236,16 +262,25 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       // enrollment must not have it put back.
       // Replace only this top-level cache block. The rest of the YAML and the
       // report stay byte-identical, including private comments and formatting.
-      const block = CACHE_BLOCK_RE;
-      const raw = record.parsed.raw;
-      const matching = raw.match(block);
-      if (!matching) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
-      const replacement = `job_facts_cache: ${JSON.stringify(meta)}\n`;
-      const updated = raw.replace(block, () => replacement);
-      // Reject YAML aliases or unusual layout instead of risking a broader rewrite.
-      const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
-      const expected = { ...record.parsed.summary, job_facts_cache: meta };
-      if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
+      // A layout this writer cannot replace safely is a skipped copy, not an
+      // abort: the copies stamped before it stay stamped and the result says so.
+      try {
+        const block = CACHE_BLOCK_RE;
+        const raw = record.parsed.raw;
+        const matching = raw.match(block);
+        if (!matching) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
+        // Keep the line ending the block used, so a CRLF report stays CRLF.
+        const eol = matching[0].includes('\r\n') ? '\r\n' : '\n';
+        const replacement = `job_facts_cache: ${JSON.stringify(meta)}${eol}`;
+        const updated = raw.replace(block, () => replacement);
+        // Reject YAML aliases or unusual layout instead of risking a broader rewrite.
+        const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
+        const expected = { ...record.parsed.summary, job_facts_cache: meta };
+        if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
+      } catch (error) {
+        skipped.push({ path: record.path, reason: `the cache block could not be replaced safely: ${error.message}` });
+        continue;
+      }
       const start = record.parsed.rawStart;
       // debrief-sync writes the same report under a different lock. If it
       // recorded a dealbreaker since this read, writing the copy taken before it
@@ -291,14 +326,29 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
           reason: 'another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again',
         };
       }
-      const currentUpdated = stampCacheBlock(current.raw, current.summary, {
-        ...currentMeta,
-        invalidated_at: invalidatedAt,
-      });
+      let currentUpdated;
+      try {
+        currentUpdated = stampCacheBlock(current.raw, current.summary, {
+          ...currentMeta,
+          invalidated_at: invalidatedAt,
+        });
+      } catch (error) {
+        // The copy changed into a layout this writer cannot replace after the
+        // scan: skipped, so the copies stamped before it stay stamped.
+        skipped.push({ path: record.path, reason: `the cache block could not be replaced safely: ${error.message}` });
+        continue;
+      }
       const currentStart = current.rawStart;
       const temp = `${record.path}.${randomUUID()}.tmp`;
+      let mode;
       try {
-        const mode = lstatSync(record.path).mode & 0o777;
+        mode = lstatSync(record.path).mode & 0o777;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        skipped.push({ path: record.path, reason: 'the report was removed while the invalidation ran' });
+        continue;
+      }
+      try {
         writeFileSync(temp, currentMarkdown.slice(0, currentStart) + currentUpdated + currentMarkdown.slice(currentStart + current.raw.length), { flag: 'wx', mode: 0o600 });
         // Reports contain private fit: an atomic rewrite must not widen access.
         chmodSync(temp, mode);
