@@ -14,7 +14,7 @@ import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
-import { loadYaml } from "@/lib/core/yaml-document.mjs";
+import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
 import { getProfilePath, profileRef, profileNote } from "@/lib/core/profile-path.mjs";
 import { exploreFilterFromProfile, exploreLocationClause } from "@/lib/explore-location-filter.mjs";
 
@@ -86,7 +86,8 @@ export async function POST(req: Request) {
     profile = loadYaml(text);
     // loadYaml skips a comment-only file without parsing it, so a bad character
     // there (a NUL byte) would pass. Let js-yaml read it behind a null document.
-    if (profile === null && text) loadYaml(`${text}\nnull\n`);
+    // A file with content was parsed already; a valid null document is not reread.
+    if (text && !hasYamlContent(text)) loadYaml(`${text}\nnull\n`);
   } catch (err) {
     // A missing profile keeps the generous default; any other failure is reported.
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
