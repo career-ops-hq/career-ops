@@ -4858,7 +4858,7 @@ export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
       console.error(
         `Warning: ${filePath} header has ${onDisk.trim().split('\t').length} columns but this build writes `
         + `${SCAN_RUNS_HEADER.trim().split('\t').length}. Rows below the header are positionally offset and `
-        + `stats.mjs will exclude them. To keep them, run \`node migrate-scan-runs.mjs\` (a dry run; add --file with this path if the file is not the data root's) `
+        + `stats.mjs will exclude them. To keep them, run \`node "${path.join(CODE_ROOT, 'migrate-scan-runs.mjs')}"\` (a dry run; add --file with this path if the file is not the data root's) `
         + `and then the same with --apply, which saves a .bak first. If rows are still excluded after that, move ${filePath} aside to start a fresh file — deleting only the header does NOT recover it, because the file still exists and the next run would read the first data row as the header.`,
       );
     }

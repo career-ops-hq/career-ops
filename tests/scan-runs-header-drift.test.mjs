@@ -89,8 +89,8 @@ try {
       console.error = realError;
     }
     const warning = errors.find((line) => line.includes('header has')) || '';
-    if (warning.includes('migrate-scan-runs.mjs') && warning.includes('--apply')) {
-      pass('the drift warning names migrate-scan-runs.mjs and --apply');
+    if (warning.includes(`node "${join(ROOT, 'migrate-scan-runs.mjs')}"`) && warning.includes('--apply')) {
+      pass('the drift warning names migrate-scan-runs.mjs by its path in the code root, and --apply');
     } else {
       fail(`the drift warning does not point to the migration: ${JSON.stringify(warning)}`);
     }
@@ -113,26 +113,52 @@ try {
   }
 
   {
-    // stats.mjs prints the same advice for drifted rows; it must point to the same fix.
-    const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-runs-stats-'));
-    mkdirSync(join(dataRoot, 'data'), { recursive: true });
-    writeFileSync(join(dataRoot, 'data', 'scan-runs.tsv'), header + matchingRow + widerRow, 'utf-8');
-    const r = spawnSync(NODE, [join(ROOT, 'stats.mjs'), '--summary'], {
-      cwd: dataRoot,
-      encoding: 'utf-8',
-      timeout: 60_000,
-      windowsHide: true,
-      env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' },
-    });
-    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-    const line = out.split('\n').find((l) => l.includes('row(s) excluded')) || '';
-    if (line.includes('migrate-scan-runs.mjs')) pass('stats.mjs points drifted rows to migrate-scan-runs.mjs');
-    else fail(`stats.mjs drift line: ${JSON.stringify(line)} (exit ${r.status}, ${r.error?.message ?? 'no spawn error'})`);
-    // A row wider than the CURRENT header is one the migration passes through untouched (it reports
-    // "Already on the current schema"), so the line must still offer the way out.
-    if (line.includes('aside')) pass('stats.mjs keeps moving the file aside as the fallback for rows the migration leaves');
-    else fail(`stats.mjs drift line: ${JSON.stringify(line)} (exit ${r.status}, ${r.error?.message ?? 'no spawn error'})`);
-    rmSync(dataRoot, { recursive: true, force: true });
+    // stats.mjs --summary gives the same advice, run from the data root rather than the code root,
+    // so the printed command has to work from there.
+    const { SCAN_RUNS_HEADER } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const script = join(ROOT, 'migrate-scan-runs.mjs');
+    const env = (dataRoot) => ({ ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' });
+    const summaryLine = (text) => {
+      const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-runs-stats-'));
+      mkdirSync(join(dataRoot, 'data'), { recursive: true });
+      writeFileSync(join(dataRoot, 'data', 'scan-runs.tsv'), text, 'utf-8');
+      const r = spawnSync(NODE, [join(ROOT, 'stats.mjs'), '--summary'], {
+        cwd: dataRoot, encoding: 'utf-8', timeout: 60_000, windowsHide: true, env: env(dataRoot),
+      });
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+      return { dataRoot, line: out.split('\n').find((l) => l.includes('row(s) excluded')) || `(no drift line; exit ${r.status})` };
+    };
+
+    // Rows the migration can place: an older release's header, then a row this release wrote.
+    const current = SCAN_RUNS_HEADER.trim().split('\t');
+    const older = current.slice(0, current.length - 2);
+    const row = (n) => Array.from({ length: n }, (_, i) => (i === 0 ? '2026-12-01T00:00:00Z' : i === 1 ? 'completed' : '1')).join('\t');
+    const placeable = summaryLine(`${older.join('\t')}\n${row(older.length)}\n${row(current.length)}\n`);
+    if (placeable.line.includes(`node "${script}"`) && placeable.line.includes('--apply')) {
+      pass('stats.mjs names the migration by its path in the code root, then --apply, when it can place every row');
+    } else {
+      fail(`stats.mjs drift line for placeable rows: ${JSON.stringify(placeable.line)}`);
+    }
+    const quoted = placeable.line.match(/`node "([^"]+)"`/);
+    const dry = quoted
+      ? spawnSync(NODE, [quoted[1]], { cwd: placeable.dataRoot, encoding: 'utf-8', timeout: 60_000, windowsHide: true, env: env(placeable.dataRoot) })
+      : null;
+    if (dry && dry.status === 0 && /header migrated:\s*true/.test(dry.stdout)) {
+      pass('the printed command runs from the data root and previews the migration');
+    } else {
+      fail(`the printed command did not run from the data root: ${JSON.stringify(dry && `${dry.status} ${dry.stdout}${dry.stderr}`)}`);
+    }
+    rmSync(placeable.dataRoot, { recursive: true, force: true });
+
+    // Rows the migration cannot place: a width no release wrote. It would pass them through and
+    // rewrite the header over them, so --apply is not the advice; the rows stay excluded.
+    const unplaceable = summaryLine(header + matchingRow + widerRow);
+    if (!unplaceable.line.includes('--apply') && unplaceable.line.includes('stay excluded') && unplaceable.line.includes('aside')) {
+      pass('stats.mjs does not recommend --apply for rows the migration cannot place, and points to the fallback');
+    } else {
+      fail(`stats.mjs drift line for unplaceable rows: ${JSON.stringify(unplaceable.line)}`);
+    }
+    rmSync(unplaceable.dataRoot, { recursive: true, force: true });
   }
 } catch (err) {
   fail(`header-drift suite threw: ${err.message}`);
