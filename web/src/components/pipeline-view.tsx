@@ -1481,6 +1481,7 @@ const TrackerRow = memo(function TrackerRow({
             #{r.n}
           </Link>
           {r.date ? ` · ${t("Evaluated on {date}", { date: r.date })}` : ""}
+          {r.postedAt ? ` · ${t("Posted {date}", { date: r.postedAt })}` : ""}
         </span>
       </td>
       <td className="min-w-0 px-4 py-3 text-muted max-sm:hidden min-[1440px]:overflow-hidden">
