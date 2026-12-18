@@ -64,6 +64,7 @@ import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimizer.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 
 // ---------------------------------------------------------------------------
@@ -339,6 +340,7 @@ const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profil
 // ---------------------------------------------------------------------------
 // Build the system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: sharedContext,
   ofertaContent: ofertaPrompt,
@@ -353,6 +355,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdInContext: false,
   noCompress,
   maxTokens: 1_048_576, // gemini-3.6-flash input token limit
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
 });
 
 if (contextOnly) {
@@ -397,7 +402,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
-`;
+${buildCavemanOutputRule(cavemanMode)}`;
 
 // Deterministic seam for context-resolution tests. This reports the computed
 // budget without constructing a client or making a network request.

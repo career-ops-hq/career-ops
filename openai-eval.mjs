@@ -44,6 +44,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode, resolveLlmProxy } from './lib/token-optimizer.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
@@ -164,6 +165,7 @@ let jdText     = '';
 let postingUrl = '';
 let modelName  = process.env.OPENAI_MODEL || '';
 let baseUrl    = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+let explicitUrl = false;
 let apiKey     = process.env.OPENAI_API_KEY || '';
 let saveReport = true;
 let noCompress = false;
@@ -205,7 +207,7 @@ for (let i = 0; i < args.length; i++) {
   }
   const value = arg === flag ? args[++i] : flagValue([arg], flag);
   if (flag === '--model') modelName = value;
-  else if (flag === '--url') baseUrl = value.replace(/\/$/, '');
+  else if (flag === '--url') { baseUrl = value.replace(/\/$/, ''); explicitUrl = true; }
   else if (flag === '--key') apiKey = value;
   else if (flag === '--posting-url') postingUrl = value;
   else {
@@ -247,6 +249,16 @@ if (postingUrl && !isPostingUrl(postingUrl)) {
 
 // Redact the API key from endpoint-derived text before printing it.
 const redactKey = (text) => redactKeyWith(text, apiKey);
+
+// Optional local Headroom proxy routing (skipped when --url is passed explicitly).
+const proxyRoute = await resolveLlmProxy({
+  protocol: 'openai',
+  baseUrl,
+  explicitUrl,
+  workflow: 'evaluate',
+  dataRoot: DATA_ROOT,
+});
+baseUrl = proxyRoute.baseUrl;
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.
@@ -359,6 +371,7 @@ if (!(maxTokens > 0)) {
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: sharedContext,
   ofertaContent: ofertaLogic,
@@ -371,6 +384,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   noCompress,
   modelName,
   outputTokens: modelName === 'MiniMax-M4' ? maxTokens : undefined,
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
 });
 
 // Log token budget info
@@ -411,7 +427,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
-`;
+${buildCavemanOutputRule(cavemanMode)}`;
 
 // ---------------------------------------------------------------------------
 // Prompt caching (#1709) — engine 2 of the four from #1709, same shape as the
@@ -477,6 +493,7 @@ if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 // OpenCode Go asks for a session id and an own user agent (observed: HTTP 400 MissingSessionID without it):
 // https://opencode.ai/v2/docs/console/go/#where-can-i-use-it
 Object.assign(headers, endpointHeaders(endpointHost, SESSION_ID, careerOpsVersion));
+Object.assign(headers, proxyRoute.headers);
 
 let evaluationText;
 let evaluationUsage = null;

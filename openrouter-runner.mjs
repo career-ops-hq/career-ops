@@ -48,6 +48,12 @@ import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
 import { classifyLiveness, isUnreadableVerdict, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  resolveCavemanMode,
+  resolveLlmProxy,
+} from './lib/token-optimizer.mjs';
 import { HYDRATING_CODES, extractApplyControls, postingIdentity } from './liveness-browser.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
@@ -477,16 +483,26 @@ async function callOpenRouter(systemPrompt, userMessage) {
     const timeoutMs = getModelTimeoutMs();
     const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
+      const proxyRoute = await resolveLlmProxy({
+        protocol: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        workflow: 'openrouter',
+        dataRoot: DATA_ROOT,
+      });
+      const targetEndpoint = proxyRoute.via === 'direct'
+        ? OPENROUTER_API_URL
+        : `${proxyRoute.baseUrl.replace(/\/$/, '')}/chat/completions`;
       // Privacy gate: the complete serialized request is inspected after prompt
       // construction and before the network call. Throws (nothing sent) on a hit.
-      assertLlmRequestAllowed(OPENROUTER_API_URL, body);
-      const resp = await fetch(OPENROUTER_API_URL, {
+      assertLlmRequestAllowed(targetEndpoint, body);
+      const resp = await fetch(targetEndpoint, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${key}`,
           'Content-Type': 'application/json',
           'HTTP-Referer': 'https://github.com/career-ops-hq/career-ops',
           'X-Title': 'career-ops',
+          ...proxyRoute.headers,
         },
         body,
         signal: ctrl.signal,
@@ -547,15 +563,25 @@ async function callOpenRouter(systemPrompt, userMessage) {
       const timerId = setTimeout(() => controller.abort(), timeoutMs);
       let data;
       try {
+        const proxyRoute = await resolveLlmProxy({
+          protocol: 'openrouter',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          workflow: 'openrouter',
+          dataRoot: DATA_ROOT,
+        });
+        const targetEndpoint = proxyRoute.via === 'direct'
+          ? OPENROUTER_API_URL
+          : `${proxyRoute.baseUrl.replace(/\/$/, '')}/chat/completions`;
         // Privacy gate (rotation path). Same rule as the pinned-model path above.
-        assertLlmRequestAllowed(OPENROUTER_API_URL, body);
-        const resp = await fetch(OPENROUTER_API_URL, {
+        assertLlmRequestAllowed(targetEndpoint, body);
+        const resp = await fetch(targetEndpoint, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${key}`,
             'Content-Type': 'application/json',
             'HTTP-Referer': 'https://github.com/career-ops-hq/career-ops',
             'X-Title': 'career-ops',
+            ...proxyRoute.headers,
           },
           body,
           signal: controller.signal,
@@ -749,12 +775,20 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     '═══════════════════════════════════════════════════════',
   ].join('\n');
 
+  const cavemanMode = resolveCavemanMode();
+  let sharedText = stripToolInstructions(ctx.shared);
+  let modeText = stripToolInstructions(modeContent);
+  if (cavemanMode !== 'off') {
+    sharedText = cavemanCompressMarkdown(sharedText, { mode: cavemanMode, stripArticles: false }).text;
+    modeText = cavemanCompressMarkdown(modeText, { mode: cavemanMode, stripArticles: false }).text;
+  }
+
   return [
     noToolsNote(evaluate),
     executionBoundary,
-    stripToolInstructions(ctx.shared),
+    sharedText,
     ctx.profileMode,
-    stripToolInstructions(modeContent),
+    modeText,
     '---',
     'CANDIDATE PROFILE (YAML):',
     ctx.profile,
@@ -762,6 +796,7 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     'CANDIDATE CV:',
     ctx.cv,
     languageInstruction,
+    buildCavemanOutputRule(cavemanMode),
   ].filter(Boolean).join('\n\n');
 }
 

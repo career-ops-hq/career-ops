@@ -31,6 +31,7 @@ import { guardPosting } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
+import { cavemanCompressMarkdown, resolveCavemanMode, resolveLlmProxy } from './lib/token-optimizer.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer.
@@ -103,6 +104,7 @@ let jdPath     = '';
 let reportPath = '';
 let modelName  = process.env.OPENAI_MODEL || 'gpt-4o'; // Tailoring needs a smarter model default than eval
 let baseUrl    = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+let explicitUrl = false;
 let apiKey     = process.env.OPENAI_API_KEY || '';
 
 // Value flags, in either spelling. The loop below matched each one only as its
@@ -133,6 +135,7 @@ for (let i = 0; i < argv.length; i++) {
     modelName = argv[++i];
   } else if (argv[i] === '--url' && argv[i + 1]) {
     baseUrl = argv[++i].replace(/\/$/, '');
+    explicitUrl = true;
   } else if (argv[i] === '--key' && argv[i + 1]) {
     apiKey = argv[++i];
   }
@@ -162,6 +165,16 @@ const reportFilename = basename(reportPath);
 
 // Redact the API key from endpoint-derived text before printing it.
 const redactKey = (text) => redactKeyWith(text, apiKey);
+
+// Optional local Headroom proxy routing (skipped when --url is passed explicitly).
+const proxyRoute = await resolveLlmProxy({
+  protocol: 'openai',
+  baseUrl,
+  explicitUrl,
+  workflow: 'tailor',
+  dataRoot: getCareerOpsRoot(),
+});
+baseUrl = proxyRoute.baseUrl;
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.
@@ -222,12 +235,14 @@ function readFile(path, label, required = false) {
 // ---------------------------------------------------------------------------
 console.log('\\n📂  Loading context files...');
 
-const sharedContext  = readFile(PATHS.shared, 'modes/_shared.md', false);
+const cavemanMode = resolveCavemanMode();
+const compactInstr = (text) => (cavemanMode === 'off' ? text : cavemanCompressMarkdown(text, { mode: cavemanMode }).text);
+const sharedContext  = compactInstr(readFile(PATHS.shared, 'modes/_shared.md', false));
 // Writing guardrails (Voice DNA / Writing Style / Professional Writing) live in
 // _writing.md since #1710 — a CV-tailoring script needs them, unlike the eval
 // engines that read the eval-core _shared.md alone.
-const writingContext = readFile(PATHS.writing, 'modes/_writing.md', false);
-const pdfModeLogic   = readFile(PATHS.pdfMode, 'modes/pdf.md', false);
+const writingContext = compactInstr(readFile(PATHS.writing, 'modes/_writing.md', false));
+const pdfModeLogic   = compactInstr(readFile(PATHS.pdfMode, 'modes/pdf.md', false));
 // Opt-in privacy filter (privacy.redact_contact_info in config/profile.yml):
 // keep name/contact details out of the prompt sent to the model.
 const profileYmlRaw  = readFile(PATHS.profile, 'config/profile.yml', true);
@@ -364,6 +379,7 @@ let careerOpsVersion;
 // VERSION may carry a release-please marker ("1.38.0 # x-release-please-version").
 try { careerOpsVersion = readFileSync(join(ROOT, 'VERSION'), 'utf-8').trim().split(/\s+/)[0] || undefined; } catch { /* default User-Agent version */ }
 Object.assign(headers, endpointHeaders(endpointHost, randomUUID(), careerOpsVersion));
+Object.assign(headers, proxyRoute.headers);
 
 let tailoredHtml;
 try {
