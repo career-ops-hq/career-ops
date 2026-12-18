@@ -9,6 +9,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { machineSummaryFence, machineSummaryStart } from './lib/machine-summary-section.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { acquireTrackerLock, trackerLockDirFor, renameSyncWithRetry } from './tracker-utils.mjs';
+import { resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import * as identity from './listing-fingerprint.mjs';
@@ -98,6 +99,16 @@ function contextFor({ fingerprint, liveness, now }) {
   if (!key) return { failure: miss('partial-identity') };
   if (!livenessValid(identity, fingerprint, liveness, now)) return { failure: miss('liveness-unverified') };
   return { identity, key };
+}
+
+// The tracker that owns these reports: <root>/data/applications.md, or the
+// CAREER_OPS_TRACKER override. Only its path is used, as the lock key.
+function trackerFileFor(reportsDir) {
+  try {
+    return resolveTrackerPath(getCareerOpsRoot());
+  } catch {
+    return join(realpathSync(reportsDir), 'applications.md');
+  }
 }
 
 function reportFiles(reportsDir) {
@@ -196,7 +207,9 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
   }
   const files = reportFiles(reportsDir);
   if (!files.length) return miss('no-cached-facts');
-  const lock = await acquireTrackerLock(trackerLockDirFor(join(realpathSync(reportsDir), '.job-facts-cache')), { timeoutMs: 5000 });
+  // The same lock debrief-sync takes: both replace the whole report, so they
+  // have to compare and replace one at a time rather than under separate locks.
+  const lock = await acquireTrackerLock(trackerLockDirFor(trackerFileFor(reportsDir)), { timeoutMs: 5000 });
   try {
     const records = reportFiles(reportsDir).map(path => reportRecord(path, identity, key)).filter(Boolean);
     if (!records.length) return miss('no-cached-facts');

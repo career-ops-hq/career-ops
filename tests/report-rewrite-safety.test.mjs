@@ -191,3 +191,48 @@ test('a report removed mid-sweep is partial progress with a reason', async (t) =
   assert.deepEqual(result.stamped, [a]);
   assert.ok(result.skipped.some((entry) => entry.path === b && /removed while the invalidation ran/.test(entry.reason)));
 });
+
+// The debrief and the invalidation have to take the same lock: if they do not,
+// one replaces the report from a copy taken before the other's change. The
+// invalidation is shown waiting on the tracker lock the debrief holds.
+test('the invalidation waits for the tracker lock the debrief holds', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'report-rewrite-safety-lock-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'reports'));
+  writeFileSync(join(root, 'data/applications.md'), '| # |\n|---|\n');
+  const fingerprint = identity.computeListingFingerprint({
+    url: POSTING_URL,
+    strong: { ats_provider: 'greenhouse', board_slug: 'example', posting_id: '12345' },
+  });
+  const metadata = { schema_version: 1, listing_fingerprint: fingerprint, captured_at: iso(NOW - HOUR), invalidated_at: null };
+  const reportPath = join(root, 'reports/007-northwind.md');
+  writeFileSync(reportPath, summary({ ...FACTS, job_facts_cache: metadata }));
+
+  const previousRoot = process.env.CAREER_OPS_ROOT;
+  process.env.CAREER_OPS_ROOT = root;
+  t.after(() => {
+    if (previousRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+    else process.env.CAREER_OPS_ROOT = previousRoot;
+  });
+
+  const { acquireTrackerLock, trackerLockDirFor } = await import('../tracker-utils.mjs');
+  const { resolveTrackerPath } = await import('../path-resolver.mjs');
+  const held = await acquireTrackerLock(trackerLockDirFor(resolveTrackerPath(root)), { timeoutMs: 5000 });
+  let finished = false;
+  const running = invalidateJobFacts({
+    reportsDir: join(root, 'reports'),
+    fingerprint,
+    liveness: { url: POSTING_URL, result: 'expired', code: 'expired_body', checked_at: iso(NOW), listing_fingerprint: fingerprint },
+    now: NOW,
+  }).then((value) => {
+    finished = true;
+    return value;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(finished, false, 'the invalidation must wait for the lock the debrief holds');
+  held.release();
+  const result = await running;
+  assert.equal(result.status, 'invalidated');
+  assert.match(readFileSync(reportPath, "utf8"), /"invalidated_at":"2026-09-30T10:00:00.000Z"/);
+});

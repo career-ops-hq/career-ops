@@ -268,6 +268,9 @@ export async function applyDebriefSync(plan) {
     }
     if (normalized.dealbreaker) {
       const reportPath = reportPathFor(row, resolveWorkspaceRoot(appsFile));
+      // The replacement is built from the report as it is now, under the same
+      // lock the job-facts invalidation takes: a copy read before the lock could
+      // be stale, and writing it would drop a change made in between.
       const original = readFileSync(reportPath, 'utf8');
       const next = applyReport(original, normalized.dealbreaker);
       checkDealbreakerNote(normalized.appNum, identity, normalized.dealbreaker, root);
@@ -275,12 +278,6 @@ export async function applyDebriefSync(plan) {
         // The report may be owner-only: the replacement inode has to keep its
         // mode, or the write widens access to candidate-fit content.
         const mode = statSync(reportPath).mode & 0o777;
-        // Job-facts invalidation writes the same report under its own lock. If
-        // it recorded a closure marker since this read, writing the copy taken
-        // before it would erase that marker while this run reports success.
-        if (summaryState(readFileSync(reportPath, 'utf8')) !== summaryState(original)) {
-          planError('BAD_PLAN', 'another writer changed this report (a dealbreaker or a closure marker) while this ran; run it again');
-        }
         writeFileAtomic(reportPath, next, { mode });
         wrote = true;
       }
