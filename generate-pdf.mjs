@@ -418,7 +418,7 @@ function normalizeTextForATS(html) {
 
 
 function normalizeSectionTitle(text) {
-  return text
+  let title = text
     .replace(/<[^>]+>/g, ' ')
     .replace(/\{\{[^}]+\}\}/g, ' ')
     .replace(/&amp;/g, '&')
@@ -426,6 +426,9 @@ function normalizeSectionTitle(text) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+  // `## Summary:` and `## 技能：` title the same section as `## Summary`.
+  while (title.endsWith(':') || title.endsWith('\uFF1A')) title = title.slice(0, -1).trimEnd();
+  return title;
 }
 
 function sectionKey(text) {

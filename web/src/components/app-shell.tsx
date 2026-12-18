@@ -112,7 +112,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <PanelLeftOpen className="size-4" />
           </button>
         )}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-hidden focus:outline-none">{children}</main>
+        {/* With no sidebar beside it (below md, or hidden), the version pill and Ask float
+            over the main column: leave room under the page so its last rows scroll clear
+            of them (#9377). Phones already get it from PageFrame's max-sm:pb-24. */}
+        <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed ? "sm:pb-12 md-tall:pb-32" : "sm:max-md:pb-12")}>{children}</main>
         <div className="print:hidden">
           <AssistantConsole />
           <BackToTop />
