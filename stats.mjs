@@ -24,7 +24,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, parseScore } from './tracker-parse.mjs';
 import { normalizeStatus, analyzeFromContent, loadFollowupsEnabled, parseFollowups } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -87,8 +87,10 @@ export function computeTrackerStats(content) {
     const status = canonicalStatus(row.status);
     byStatus[status] = (byStatus[status] || 0) + 1;
     if (ACTIVE_STATUSES.has(status)) activeApps++;
-    const score = parseFloat(String(row.score || '').replace(/\*/g, ''));
-    if (!Number.isNaN(score) && score > 0) {
+    // The shared reader: a decimal comma, fullwidth digits and bold are the
+    // same score. 0 is its "no number" result, so the row stays unscored (#9272).
+    const score = parseScore(row.score);
+    if (score > 0) {
       scoreSum += score;
       scoreCount++;
       if (score > topScore) topScore = score;

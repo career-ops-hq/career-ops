@@ -837,8 +837,15 @@ export function buildLocationFilter(locationFilter) {
   if (usExpansion) {
     alwaysAllow.push(...US_STATE_ALWAYS_ALLOW_MATCHERS);
   }
-  const allowKeywords = normalizeKeywordList(locationFilter.allow).map(foldLocationWhitespace);
-  const allow = compileLocationKeywordList(locationFilter.allow, { stateNameSkipsDc: true });
+  // Workday boards label remote roles "Work from Home, United States", which
+  // a bare "Remote" token never matches. Admit the label with the same
+  // home-country check the Remote token gets.
+  const allowList = normalizeKeywordList(locationFilter.allow).includes('remote')
+    && !normalizeKeywordList(locationFilter.allow).includes('work from home')
+    ? [...[locationFilter.allow].flat(), 'Work from Home']
+    : locationFilter.allow;
+  const allowKeywords = normalizeKeywordList(allowList).map(foldLocationWhitespace);
+  const allow = compileLocationKeywordList(allowList, { stateNameSkipsDc: true });
   // Do not widen city-only or mixed city/country targeting. Reuse the shared
   // country vocabulary rather than introducing a second country-name list.
   const countryOnlyAllow = allowKeywords.length > 0

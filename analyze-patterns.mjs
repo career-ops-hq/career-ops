@@ -20,7 +20,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
-import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, trackerLinkDirsFor, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -1709,8 +1709,10 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
       }
     }
     const outcome = classifyOutcome(e.status);
-    const trackerScore = parseFloat(e.score);
-    const score = Number.isFinite(trackerScore)
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(e.score);
+    const score = trackerScore > 0
       ? trackerScore
       : (Number.isFinite(reportData?.scores?.global) ? reportData.scores.global : 0);
 

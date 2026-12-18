@@ -163,6 +163,15 @@ test('keywordToQuery maps title_filter syntax to whole words and prefixes', () =
   assert.equal(keywordToQuery(42), null);
 });
 
+test('keywordToQuery adds * only after two or more characters since the last punctuation', () => {
+  // The server rejects `FP&A*`: only `A` comes after the `&`.
+  assert.equal(keywordToQuery('Director FP&A'), 'Director* FP&A');
+  assert.equal(keywordToQuery('FP&A Director'), 'FP&A Director*');
+  assert.equal(keywordToQuery('R&D-X'), 'R&D-X');
+  assert.equal(keywordToQuery('E-Commerce'), 'E-Commerce*');
+  assert.equal(keywordToQuery('Node.js'), 'Node.js*');
+});
+
 test('parseSearchResponse reads structuredContent and tolerates new fields', () => {
   const json = answer([card(1, { brand_new_field: { x: 1 } })], { extra: { summary: { by: {} }, left_out: { workplace: 3 }, something_new: true } });
   json.result.extra_result_field = 'ok';

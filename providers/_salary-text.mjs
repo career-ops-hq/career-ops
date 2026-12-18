@@ -54,6 +54,22 @@ function canonicalizeSeparators(numStr) {
   return numStr.replace(grouped, '$1').replace(sep, '.');
 }
 
+/**
+ * The text with every hyphen look-alike a posting may carry between two bounds
+ * written as an ASCII hyphen: the Unicode hyphen (U+2010), the non-breaking
+ * hyphen (U+2011) that word processors insert, the figure dash (U+2012), the
+ * minus sign (U+2212) and the small and full-width hyphen-minus. The range
+ * patterns accept only "-", the en dash and the em dash, so "80k" + U+2011 +
+ * "90k" read as nothing. Each character maps to one, so every offset into the
+ * text stays valid.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function unifyRangeDashes(raw) {
+  return String(raw ?? '').replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-');
+}
+
 const ISO_4217_CODES = new Set(Intl.supportedValuesOf('currency'));
 
 /**
@@ -173,7 +189,7 @@ function parseChineseAmount(raw) {
  * @returns {{min: number, max: number, mid: number} | null}
  */
 export function parseAmount(raw) {
-  let s = String(raw ?? '').trim();
+  let s = unifyRangeDashes(raw).trim();
   if (!s || s === '?' || s === '-' || /^(n\/?a|null)$/i.test(s)) return null;
   if (ZH_HINT_RE.test(s)) return parseChineseAmount(s);
   // Decided on the whole string, before any label, bullet suffix or note is
@@ -210,9 +226,12 @@ export function parseAmount(raw) {
   // order. Other periods remain unparseable because callers must annualize them
   // from the JD's own inputs before treating them as annual gross.
   // "a year" ("$100,000 - $120,000 a year") and "p.a." close an annual
-  // figure the same way "per year" does.
+  // figure the same way "per year" does. A gross word may stand in front of
+  // any of them ("gross/year", "brutto jährlich", "brut par an", "lordo
+  // annuo"). On its own it states no period, and "4.000 € brutto" is often a
+  // monthly figure, so a bare gross word is not stripped.
   const stripAnnual = (value) => value.replace(
-    /\s*(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|(?:(?:gross|brutto)\s+)?(?:per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno)|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
     '',
   ).trim();
   s = stripAnnual(s);
