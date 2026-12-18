@@ -1,0 +1,59 @@
+// tests/comp-report.test.mjs — comp-report.mjs rolls data/features.json up by
+// segment and lists high-fit roles whose best-case pay misses the floor. No
+// network, no model call.
+//
+// Run:  node --test tests/comp-report.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = join(dirname(dirname(fileURLToPath(import.meta.url))), 'comp-report.mjs');
+
+const ROWS = [
+  { report_num: 1, company: 'Northwind Labs', role: 'Staff Engineer', archetype: 'Platform', company_type: 'startup', ic_vs_mgmt: 'ic', preferred_employer: true, comp_mid: 200000, comp_high: 220000, existing_score: 4.2, final_decision: 'Apply' },
+  { report_num: 2, company: 'Contoso', role: 'Engineer', archetype: 'Platform', company_type: 'enterprise', ic_vs_mgmt: 'ic', preferred_employer: false, comp_mid: 100000, comp_high: 110000, existing_score: 4.5, final_decision: 'Apply' },
+  { report_num: 3, company: 'Fabrikam', role: 'Analyst', archetype: 'Data', company_type: 'enterprise', ic_vs_mgmt: 'ic', preferred_employer: false, comp_mid: null, comp_high: null, existing_score: 2.0, final_decision: 'Skip' },
+];
+
+function run(rows, floor, extra = []) {
+  const root = mkdtempSync(join(tmpdir(), 'comp-report-'));
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'data', 'features.json'), JSON.stringify(rows));
+  writeFileSync(join(root, 'config', 'profile.yml'), `compensation:\n  minimum: "$${floor.toLocaleString('en-US')}"\n`);
+  const r = spawnSync(process.execPath, [SCRIPT, ...extra], { env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+  const docs = join(root, 'documents');
+  return { ...r, written: existsSync(docs) ? readdirSync(docs) : [] };
+}
+
+test('--json aggregates posted pay only and flags the fit-yes / comp-no role', () => {
+  const r = run(ROWS, 150000, ['--json']);
+  assert.equal(r.status, 0, r.stderr);
+  const a = JSON.parse(r.stdout);
+  assert.equal(a.total, 3);
+  assert.equal(a.withCompCount, 2);
+  assert.equal(a.floor, 150000);
+  assert.equal(a.overallMedian, 150000);
+  assert.deepEqual(a.fitYesCompNo.map((x) => x.report_num), [2]);
+});
+
+test('--json writes no file', () => {
+  assert.deepEqual(run(ROWS, 150000, ['--json']).written, []);
+});
+
+test('without --json it writes one dated report', () => {
+  const r = run(ROWS, 150000);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.written.length, 1);
+  assert.match(r.written[0], /^comp-market-analysis-\d{4}-\d{2}-\d{2}\.md$/);
+});
+
+test('a role with no posted pay is never listed as under the floor', () => {
+  const r = run([ROWS[2]], 150000, ['--json']);
+  assert.deepEqual(JSON.parse(r.stdout).fitYesCompNo, []);
+});

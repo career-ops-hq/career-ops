@@ -1,0 +1,75 @@
+// tests/backfill-comp.test.mjs — backfill-comp.mjs adds comp_* keys to reports
+// from the posted pay text, and writes only on --apply.
+//
+// Run:  node --test tests/backfill-comp.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { applyAtsComp, backfillReports } from '../backfill-comp.mjs';
+
+function report(summary) {
+  return ['# Evaluation: Fixture', '', '## Machine Summary', '', '```yaml', ...summary, '```', ''].join('\n');
+}
+
+const POSTED = report([
+  'company: Northwind Labs',
+  'role: Platform Engineer',
+  'advertised_comp: "$180,000 - $220,000 per year"',
+]);
+const UNPOSTED = report(['company: Contoso Staffing', 'role: Analyst', 'advertised_comp: "Not stated"']);
+
+function withDir(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'backfill-comp-'));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('dry run reports the change and leaves every report untouched', () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, '001-northwind.md'), POSTED);
+    const { counts } = backfillReports(dir);
+    assert.equal(counts.parsed, 1);
+    assert.equal(counts.would_change, 1);
+    assert.equal(counts.written, 0);
+    assert.equal(readFileSync(join(dir, '001-northwind.md'), 'utf8'), POSTED);
+  });
+});
+
+test('--apply writes the posted range as a jd_stated record', () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, '001-northwind.md'), POSTED);
+    const { counts } = backfillReports(dir, { apply: true });
+    assert.equal(counts.written, 1);
+    const out = readFileSync(join(dir, '001-northwind.md'), 'utf8');
+    assert.match(out, /comp_min: 180000/);
+    assert.match(out, /comp_max: 220000/);
+    assert.match(out, /comp_source: "?jd_stated"?/);
+  });
+});
+
+test('an ambiguous report is rejected: counted and never written', () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, '002-contoso.md'), UNPOSTED);
+    const { counts } = backfillReports(dir, { apply: true });
+    assert.equal(counts.ambiguous, 1);
+    assert.equal(counts.written, 0);
+    assert.equal(readFileSync(join(dir, '002-contoso.md'), 'utf8'), UNPOSTED);
+  });
+});
+
+test('an ATS figure is kept out when the report already has a posted range', () => {
+  withDir((dir) => {
+    const path = join(dir, '001-northwind.md');
+    writeFileSync(path, POSTED);
+    backfillReports(dir, { apply: true });
+    const r = applyAtsComp(path, '90000-100000 USD', { apply: true });
+    assert.equal(r.status, 'kept');
+    assert.match(readFileSync(path, 'utf8'), /comp_min: 180000/);
+  });
+});
