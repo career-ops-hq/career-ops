@@ -1324,7 +1324,12 @@ export default {
       // Some tenants' CXS responses never include postedOn at all (e.g.
       // adventhealth, on every page). Early-stop can't apply then — there's
       // no dated posting to recognize as "past the window".
-      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number');
+      // A "Posted 30+ Days Ago" row under a --since window that reaches past
+      // the bucket is dated later from its detail document, so a page of only
+      // those rows is not a board with no dates.
+      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number')
+        || (sinceMs !== null && jobs.some((j) => j.postedAt === undefined && j.minAgeDays !== undefined
+          && sinceMs < Date.now() - j.minAgeDays * 86_400_000 && !isMultiLocationPlaceholder(j.location)));
 
       // Zero dated postings on page 0, --include-undated off, --since-bounded
       // scan: further pagination is pure waste — every posting from this
