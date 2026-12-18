@@ -87,18 +87,25 @@ const CV_PATH = join(DATA_ROOT, 'cv.md');
 // would talk about a recurring work task, not calendar days).
 const FREQUENCY_MAP = {
   daily: 260, weekly: 52, biweekly: 26, 'bi-weekly': 26,
-  monthly: 12, quarterly: 4, annually: 1, yearly: 1,
+  semimonthly: 24, monthly: 12, quarterly: 4, semiannually: 2, annually: 1, yearly: 1,
 };
 
 // Ordered so the first match wins; longer/more-specific phrases first so
 // "every other week" isn't swallowed by a looser "week" pattern.
+// A cadence word with a count in front ("semi-monthly", "twice weekly",
+// "bi-monthly", "half-yearly") is not the bare cadence: read as one, it
+// annualizes at the wrong rate. The two unambiguous ones have their own rows.
+// The rest match nothing here ("bi-monthly" is every two months or twice a
+// month), so the frequency comes from --frequency/--occurrences or not at all.
 const FREQUENCY_TEXT_PATTERNS = [
   { re: /\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/i, key: 'biweekly' },
-  { re: /\bdaily\b|\bevery\s+day\b|\beach\s+day\b/i, key: 'daily' },
-  { re: /\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/i, key: 'weekly' },
-  { re: /\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/i, key: 'monthly' },
-  { re: /\bquarterly\b|\bevery\s+quarter\b/i, key: 'quarterly' },
-  { re: /\bannually\b|\byearly\b|\bevery\s+year\b|\bonce\s+a\s+year\b/i, key: 'annually' },
+  { re: /\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/i, key: 'semimonthly' },
+  { re: /\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/i, key: 'semiannually' },
+  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bdaily\b|\bevery\s+day\b|\beach\s+day\b/i, key: 'daily' },
+  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/i, key: 'weekly' },
+  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/i, key: 'monthly' },
+  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bquarterly\b|\bevery\s+quarter\b/i, key: 'quarterly' },
+  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\b(?:annually|yearly)\b|\bevery\s+year\b|\bonce\s+a\s+year\b/i, key: 'annually' },
 ];
 
 const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
@@ -285,7 +292,7 @@ export function computeCalculation(claim, storyText, opts) {
 
   const freqResolved = resolveFrequency(storyText, opts);
   if (!freqResolved) {
-    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|monthly|quarterly|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
+    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
   }
 
   const annualValue = hoursSaved * wageResolved.hourlyWage * freqResolved.occurrencesPerYear;
@@ -756,7 +763,7 @@ const USAGE = `Usage:
 
   --summary             human-readable output instead of JSON
   --wage <n>            wage used for the annualized estimate
-  --frequency <unit>    daily|weekly|biweekly|monthly|quarterly|annually|yearly
+  --frequency <unit>    daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually|yearly
   --occurrences <n>     occurrences per year, instead of --frequency
   --self-test           run the built-in checks
   --help, -h   print this and exit`;
