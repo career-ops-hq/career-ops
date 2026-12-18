@@ -260,7 +260,12 @@ try {
   // - the location field comes before the city field and the slug;
   // - multilocation is used when it is the only field;
   // - several locations separated by <br> are joined;
-  // - a country field is appended to a city from the slug or the city field.
+  // - a country field is appended to a city from the slug or the city field;
+  // - an upper-case country code becomes the country name, so location_filter
+  //   does not read ", IN" or ", DE" as a US state. A tenant's own "City, XX"
+  //   place stays (403, 408, 410, 413): XX is India in "Pune, IN", Michigan in
+  //   "Holland, MI" and the canton Thurgau in "Tägerwilen, TG". A mixed-case
+  //   short form ("Ir" for Ireland) and the placeholder "NA" stay (417, 418).
   {
     const tile = (id, slug, fields) => `
       <li class="job-tile job-id-${id}" data-url="/job/${slug}/${id}/">
@@ -279,16 +284,40 @@ try {
       tile('404', 'Noida-Site-Manager-INDI', { country: 'IN' }),
       tile('405', 'Weiz-Site-Manager-8160', { city: 'Weiz', country: 'AT' }),
       tile('406', 'Site-Manager', { city: 'Mumbai<br/>Pune', country: 'IN' }),
+      tile('407', 'Site-Manager', { location: 'München, BY, DE, 80802' }),
+      tile('408', 'Site-Manager', { location: 'München, DE, 80802' }),
+      tile('409', 'Site-Manager', { location: 'Halle, DE, 06112 • Berlin, BE, DE, 10119' }),
+      tile('410', 'Site-Manager', { location: 'Tägerwilen, TG' }),
+      tile('411', 'Site-Manager', { multilocation: 'Lillehammer, 34, NO, 2618' }),
+      tile('412', 'Site-Manager', { location: 'Finland, FI • Germany, DE' }),
+      tile('413', 'Site-Manager', { location: 'Holland, MI' }),
+      tile('414', 'Site-Manager', { city: 'Singapore', country: 'SG' }),
+      tile('415', 'Site-Manager', { city: 'Bengaluru', country: 'India' }),
+      tile('416', 'Site-Manager', { city: 'Somewhere', country: 'XQ' }),
+      tile('417', 'Site-Manager', { location: 'Bologna, IT, NA' }),
+      tile('418', 'Site-Manager', { city: 'Dublin', country: 'Ir' }),
     ].join('');
     const rows = parseTiles(frag, jobBase);
     const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
     const want = {
-      401: 'Charlotte, NC, US, 28262',
-      402: 'Alpena, MI, US, 49707',
+      401: 'Charlotte, NC, United States, 28262',
+      402: 'Alpena, MI, United States, 49707',
       403: 'Mumbai, IN / Pune, IN',
-      404: 'Noida, IN',
-      405: 'Weiz, AT',
-      406: 'Mumbai, IN / Pune, IN',
+      404: 'Noida, India',
+      405: 'Weiz, Austria',
+      406: 'Mumbai, India / Pune, India',
+      407: 'München, BY, Germany, 80802',
+      408: 'München, DE, 80802',
+      409: 'Halle, DE, 06112 • Berlin, BE, Germany, 10119',
+      410: 'Tägerwilen, TG',
+      411: 'Lillehammer, 34, Norway, 2618',
+      412: 'Finland • Germany',
+      413: 'Holland, MI',
+      414: 'Singapore',
+      415: 'Bengaluru, India',
+      416: 'Somewhere, XQ',
+      417: 'Bologna, IT, NA',
+      418: 'Dublin, Ir',
     };
     const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
     if (bad.length === 0) pass('parseTiles reads the location, multilocation and country fields');
@@ -297,9 +326,9 @@ try {
     // Job.locations: the places one per entry, before the " / " join.
     const gotPlaces = Object.fromEntries(rows.map((j) => [j.id, j.locations]));
     const wantPlaces = {
-      401: ['Charlotte, NC, US, 28262'],
+      401: ['Charlotte, NC, United States, 28262'],
       403: ['Mumbai, IN', 'Pune, IN'],
-      406: ['Mumbai, IN', 'Pune, IN'],
+      406: ['Mumbai, India', 'Pune, India'],
     };
     const badPlaces = Object.entries(wantPlaces)
       .filter(([id, places]) => JSON.stringify(gotPlaces[id]) !== JSON.stringify(places))
@@ -447,6 +476,8 @@ try {
   // - a placeholder is dropped from the values, and a field with no other
   //   value is skipped (503, 510);
   // - a value that is not a string is skipped (511);
+  // - a country code becomes the country name, and a name the place already
+  //   holds is not added again (512, 513);
   // - the location stays empty if no field name says where the job is.
   {
     const rec = (id, extra) => ({ response: { id, unifiedStandardTitle: `Role ${id}`, unifiedUrlTitle: 'Role', ...extra } });
@@ -463,6 +494,8 @@ try {
         rec('509', { custCityType: ['Hybrid'], city: ['Bengaluru'], custCountryType: ['Domestic'], country: ['India'] }),
         rec('510', { city: ['Others', 'N/A'], custLocation: ['Gauting'], country: ['Germany'] }),
         rec('511', { city: [null, { id: 7 }], custLocation: ['Pune', 'Others'] }),
+        rec('512', { city: 'Pune', country: ['IN'] }),
+        rec('513', { custprimecity: 'Singapore', custCountryRegion: ['SG'] }),
       ],
     }, csbCfg, 'en_US');
     const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
@@ -478,6 +511,8 @@ try {
       509: 'Bengaluru, India',
       510: 'Gauting, Germany',
       511: 'Pune',
+      512: 'Pune, India',
+      513: 'Singapore',
     };
     const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
     if (bad.length === 0) pass('parseCsbJobs falls back to the tenant\'s city/country fields when jobLocationShort is missing');

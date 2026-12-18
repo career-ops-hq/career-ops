@@ -2,6 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
 import { isClassicCareerUrl } from './successfactors-classic.mjs';
+import { countryNameFromIso, hasWholeWord } from './_country.mjs';
 import { boardTruncation, markTruncated } from '../lib/board-truncation.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
 
@@ -220,6 +221,41 @@ function sectionValue(block, name) {
   return m ? m[1] : '';
 }
 
+// location_filter reads a country code after a comma as a US state: ", DE" is
+// Delaware and ", IN" is Indiana unless that country is the user's home. So a
+// country code becomes the English country name ("Germany"). Only an
+// upper-case code is read as ISO: tenants also write their own short forms in
+// mixed case ("Ir" for Ireland, "Ge" for Germany). "NA" means "not available".
+//   - A country field holds only a country, so a code there becomes a name
+//     (countryFieldName).
+//   - A place the tenant renders has its country last, before a postal code:
+//     "München, BY, DE, 80802". The code becomes a name only if a part (the
+//     state) stands between it and the city. In "City, XX", XX can also be a
+//     state or a canton: "Holland, MI" is Michigan, "Tägerwilen, TG" is
+//     Thurgau, while "Pune, IN" is India. So that shape stays as the tenant
+//     wrote it (renderedPlaceCountry).
+// A code for a country that the rest of the place already names is dropped
+// ("Germany, DE" becomes "Germany").
+/** @param {string} code */
+const isoName = (code) => (/^[A-Z]{2,3}$/.test(code) && !CSB_PLACEHOLDER_RE.test(code) ? countryNameFromIso(code) : '');
+
+/** @param {string} value */
+function countryFieldName(value) {
+  return isoName(value) || value;
+}
+
+/** @param {string} place */
+function renderedPlaceCountry(place) {
+  const parts = place.split(',').map((p) => p.trim());
+  let last = parts.length - 1;
+  while (last > 0 && (/\d/.test(parts[last]) || CSB_PLACEHOLDER_RE.test(parts[last]))) last--;
+  const name = last > 0 ? isoName(parts[last]) : '';
+  if (!name) return place;
+  const rest = parts.filter((_, i) => i !== last);
+  if (rest.some((p) => hasWholeWord(p, name))) return rest.join(', ');
+  return last >= 2 ? parts.with(last, name).join(', ') : place;
+}
+
 // Each tenant chooses which fields its tiles render. The location comes from
 // the first field that is present:
 //   location       "Charlotte, NC, US, 28262"
@@ -228,8 +264,9 @@ function sectionValue(block, name) {
 //   the URL slug   cityFromSlug, when the tile renders none of these fields
 // A city from the city field or from the slug has no country. If the tile also
 // renders a country field ("IN"), the country is appended to each city. A field
-// can hold several places separated by <br>. The function returns the places
-// one per entry (Job.locations); the location joins them with " / ", as on CSB.
+// can hold several places separated by <br>, and a tenant's own field can also
+// separate them with " • ". The function returns the <br> places one per entry
+// (Job.locations); the location joins them with " / ", as on CSB.
 /** @param {string} block @param {string} path @param {string} title @returns {string[]} */
 function tilePlaces(block, path, title) {
   /** @param {string} name */
@@ -244,14 +281,14 @@ function tilePlaces(block, path, title) {
   };
   for (const name of ['location', 'multilocation']) {
     const full = field(name);
-    if (full.length) return full;
+    if (full.length) return full.map((p) => p.split(/\s+•\s+/).map(renderedPlaceCountry).join(' • '));
   }
   const fromField = field('city');
   const slugCity = fromField.length ? '' : cityFromSlug(path, title);
   const cities = fromField.length ? fromField : slugCity ? [slugCity] : [];
-  const country = field('country').join(' / ');
+  const country = field('country').map(countryFieldName).join(' / ');
   if (!country) return cities;
-  return cities.length ? cities.map((city) => `${city}, ${country}`) : [country];
+  return cities.length ? cities.map((city) => (hasWholeWord(city, country) ? city : `${city}, ${country}`)) : [country];
 }
 
 // Parse one page fragment into raw {id, title, url, location, locations?} records.
@@ -398,7 +435,8 @@ export function cleanCsbLocation(raw) {
 //            custLocation). jobLocationShort/Long/Country/State and the
 //            coordinates are not a place on their own.
 //   state    the first field whose name contains "state" or "province"
-//   country  the first field whose name contains "country"
+//   country  the first field whose name contains "country"; a code there
+//            becomes the country name, as on RMK (countryFieldName)
 // A field whose name contains "type" holds a work mode ("Hybrid"), so no part
 // comes from it. A field value is a string or an array of strings; any other
 // value is skipped. A placeholder ("Others", "N/A", "-") is not a place, so it
@@ -409,20 +447,21 @@ const CSB_PLACEHOLDER_RE = /^(?:others?|n\/?a|none|-+)$/i;
 
 /** @param {Record<string, unknown>} r */
 export function csbFieldLocation(r) {
-  /** @param {RegExp} re @param {RegExp} [not] */
-  const pick = (re, not) => {
+  /** @param {RegExp} re @param {RegExp} [not] @param {(s: string) => string} [map] */
+  const pick = (re, not, map = (s) => s) => {
     for (const [key, value] of Object.entries(r)) {
       if (!re.test(key) || /type/i.test(key) || not?.test(key)) continue;
       const values = (Array.isArray(value) ? value : [value])
         .filter((v) => typeof v === 'string')
         .map((v) => cleanCsbLocation(v))
-        .filter((s) => s && !CSB_PLACEHOLDER_RE.test(s));
+        .filter((s) => s && !CSB_PLACEHOLDER_RE.test(s))
+        .map(map);
       if (values.length) return cleanCsbLocation(values);
     }
     return '';
   };
   const place = pick(/city/i) || pick(/location/i, /short|long|coordinates|state|province|country/i);
-  const parts = [place, pick(/state|province/i), pick(/country/i)].filter(Boolean);
+  const parts = [place, pick(/state|province/i), pick(/country/i, undefined, countryFieldName)].filter(Boolean);
   return [...new Set(parts)].join(', ');
 }
 
