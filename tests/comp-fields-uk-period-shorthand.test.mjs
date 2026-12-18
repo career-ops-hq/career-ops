@@ -1,0 +1,42 @@
+// parseCompText reads the two-letter period UK postings write after a figure:
+// "£30,000pa", "£500 pd", "£12.50ph", also "p/a", "p/d", "p.a." and "p.d.".
+// Run: node --test tests/comp-fields-uk-period-shorthand.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+
+const read = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.period, p.periodInferred];
+};
+
+test('"pa" joined to the figure is annual pay, and a later "paid monthly" does not multiply it', () => {
+  assert.deepEqual(read('£30,000pa'), [30000, 30000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£30,000p.a.'), [30000, 30000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£30,000PA'), [30000, 30000, 'GBP', 'year', false]);
+  assert.deepEqual(read('Salary: £30,000pa plus benefits'), [30000, 30000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£28,000 - £32,000pa'), [28000, 32000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£28k-£32kpa'), [28000, 32000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£30,000pa - £35,000pa'), [30000, 35000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£30,000 pa, paid monthly'), [30000, 30000, 'GBP', 'year', false]);
+});
+
+test('"pd" is a day rate and "ph" an hourly rate', () => {
+  assert.deepEqual(read('£500pd'), [130000, 130000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£500 p/d'), [130000, 130000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£500PD'), [130000, 130000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£400pd outside IR35'), [104000, 104000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£400 - £500 pd'), [104000, 130000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£400 - 500pd'), [104000, 130000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£12.50ph'), [12.5, 12.5, 'GBP', 'hour', false]);
+  assert.deepEqual(read('£11.44 - £13.00ph'), [11.44, 13, 'GBP', 'hour', false]);
+});
+
+test('the letters name a period only after a money figure', () => {
+  assert.deepEqual(read('PhD required, £40,000'), [40000, 40000, 'GBP', 'year', false]);
+  assert.deepEqual(read('PA to the CEO, £35,000'), [35000, 35000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£30,000, 5 PD days'), [30000, 30000, 'GBP', 'year', false]);
+  assert.deepEqual(read('£28,000 - £32,000 per annum, 5 PD days'), [28000, 32000, 'GBP', 'year', false]);
+});
