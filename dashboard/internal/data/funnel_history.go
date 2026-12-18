@@ -122,10 +122,15 @@ func parseStatusLedger(content string) StatusLedger {
 		tr := transitions[num]
 		if c[3] == "-" {
 			if len(tr) > 0 {
-				if retracted[num] == nil {
-					retracted[num] = make(map[string]bool)
+				// A same-stage rewrite proves the stage either way, so
+				// undoing it retracts nothing.
+				dropped := tr[len(tr)-1]
+				if !strings.EqualFold(dropped.from, dropped.to) {
+					if retracted[num] == nil {
+						retracted[num] = make(map[string]bool)
+					}
+					retracted[num][strings.ToUpper(dropped.to)] = true
 				}
-				retracted[num][strings.ToUpper(tr[len(tr)-1].to)] = true
 				tr = tr[:len(tr)-1]
 			}
 		} else {
@@ -138,6 +143,10 @@ func parseStatusLedger(content string) StatusLedger {
 			if source == "correction" {
 				for i := len(tr) - 1; i >= 0; i-- {
 					if tr[i].to == step.to {
+						// A correction restates the date, not the history:
+						// it carries `-` as its from, so keep the replaced
+						// line's.
+						step.from = tr[i].from
 						tr[i] = step
 						corrected = true
 						break

@@ -176,6 +176,23 @@ func TestParseStatusLedgerReached(t *testing.T) {
 			want: map[int]int{1: 4},
 		},
 		{
+			name: "undoing a same-stage rewrite keeps the stage",
+			ledger: []string{
+				"1\t2026-08-20\tApplied\tApplied\tset-status\t",
+				"1\t2026-08-21\tApplied\t-\tset-status\tundo",
+				"1\t2026-08-22\tApplied\tDiscarded\tset-status\t",
+			},
+			want: map[int]int{1: 1},
+		},
+		{
+			name: "a correction keeps the replaced line's from",
+			ledger: []string{
+				"1\t2026-08-20\tInterview\tRejected\tset-status\t",
+				"1\t2026-08-21\t-\tRejected\tcorrection\t",
+			},
+			want: map[int]int{1: 4},
+		},
+		{
 			name: "a retraction discounts only its own row's next line",
 			ledger: []string{
 				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
