@@ -212,7 +212,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       // an older duplicate produce a hit. The closure is then incomplete, and
       // the result says so rather than reporting a clean sweep.
       if (!record.stampable) {
-        skipped.push(record.path);
+        skipped.push({ path: record.path, reason: 'the cache block cannot be replaced whole, so the copy keeps the closure marker it has' });
         continue;
       }
       const meta = { schema_version: 1, listing_fingerprint: record.meta.listing_fingerprint,
@@ -239,18 +239,28 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       // Test seam: lets a test play the other writer at the moment the stamp is
       // about to land. Production callers never pass it.
       if (beforeStamp) await beforeStamp(record.path);
-      const currentMarkdown = readFileSync(record.path, 'utf8');
+      let currentMarkdown;
+      try {
+        currentMarkdown = readFileSync(record.path, 'utf8');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        // The report was removed while the sweep ran. That is partial progress,
+        // not a failure: the copies already stamped stay stamped.
+        skipped.push({ path: record.path, reason: 'the report was removed while the invalidation ran' });
+        continue;
+      }
       const current = machineSummary(currentMarkdown);
       if (!current || summaryState(current.summary) !== summaryState(record.parsed.summary)) {
         // Some copies are already stamped and this one is not: say which is
         // which, so a caller can tell a clean sweep from a partial one instead
         // of reading a generic failure.
-        const remaining = records.map(r => r.path).filter(path => path !== record.path && !stamped.includes(path) && !skipped.includes(path));
+        const skippedPaths = skipped.map(entry => entry.path);
+        const remaining = records.map(r => r.path).filter(path => path !== record.path && !stamped.includes(path) && !skippedPaths.includes(path));
         return {
           status: 'invalidated-partial',
           invalidated_at: invalidatedAt,
           stamped,
-          not_stamped: [record.path, ...remaining, ...skipped],
+          not_stamped: [record.path, ...remaining, ...skippedPaths],
           reason: 'another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again',
         };
       }
@@ -266,7 +276,15 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         stamped.push(record.path);
       } finally { rmSync(temp, { force: true }); }
     }
-    if (skipped.length) return { status: 'invalidated-partial', invalidated_at: invalidatedAt, skipped };
+    if (skipped.length) {
+      return {
+        status: 'invalidated-partial',
+        invalidated_at: invalidatedAt,
+        stamped,
+        skipped,
+        reason: 'some copies could not be stamped, so the closure is only complete for the copies named in stamped',
+      };
+    }
     return { status: 'invalidated', invalidated_at: invalidatedAt };
   } finally { lock.release(); }
 }

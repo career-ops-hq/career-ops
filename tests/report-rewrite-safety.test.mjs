@@ -1,0 +1,193 @@
+/**
+ * tests/report-rewrite-safety.test.mjs: what has to hold when a report file is
+ * rewritten, and when two writers touch the same report.
+ *
+ * Two commands rewrite a report: debrief-sync (a confirmed dealbreaker) and the
+ * job-facts cache invalidation (a closure marker). Each of them replaces the
+ * whole file, so each has to keep the report's mode, refuse a write that would
+ * drop the other's change, and say what it did when it could not finish.
+ *
+ * Run: node test-all.mjs --only report-rewrite-safety
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { dump as yamlDump } from 'js-yaml';
+import { invalidateJobFacts, lookupJobFacts } from '../evaluation-cache.mjs';
+import * as identity from '../listing-fingerprint.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const NOW = Date.parse('2026-09-30T10:00:00.000Z');
+const HOUR = 60 * 60 * 1000;
+const POSTING_URL = 'https://boards.greenhouse.io/example/jobs/12345';
+const FACTS = { company: 'Example', role: 'Engineer', advertised_comp: 'EUR 80\u201390k', reports_to: 'VP of Engineering' };
+const iso = (ms) => new Date(ms).toISOString();
+const summary = (fields) => `# Evaluation\n\n## Machine Summary\n\n\`\`\`yaml\n${yamlDump(fields, { lineWidth: -1 })}\`\`\`\n\n## Private fit\nKeep this report text exactly.\n`;
+
+// --- debrief-sync fixtures -------------------------------------------------
+const SCRIPT = fileURLToPath(new URL('../debrief-sync.mjs', import.meta.url));
+const SENTENCE = 'On-site relocation is not possible';
+const DEBRIEF_SUMMARY = '## Machine Summary\n\n```yaml\ncompany: "Northwind"\nrole: "Platform Engineer"\nscore: 4.2\nfinal_decision: "Apply"\nhard_stops: []\n```\n';
+
+function debriefFixture(report) {
+  const root = mkdtempSync(join(tmpdir(), 'report-rewrite-safety-'));
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'reports'));
+  const tracker = join(root, 'data/applications.md');
+  const reportPath = join(root, 'reports/007-northwind.md');
+  writeFileSync(tracker, [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 7 | 2026-01-05 | Northwind | Platform Engineer | 4.2/5 | Interview | \u2014 | [7](reports/007-northwind.md) | screen done |',
+    '',
+  ].join('\n'));
+  writeFileSync(reportPath, report);
+  return { root, tracker, reportPath };
+}
+
+function runDebrief(root) {
+  return spawnSync(process.execPath, [SCRIPT, '--app', '7', '--dealbreaker', SENTENCE], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      CAREER_OPS_ROOT: root,
+      CAREER_OPS_DATA_DIR: '',
+      CAREER_OPS_TRACKER: '',
+      CAREER_OPS_FOLLOWUPS: '',
+      CAREER_OPS_PROFILE: '',
+    },
+  });
+}
+
+// --- job-facts cache fixtures ----------------------------------------------
+function cacheFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'report-rewrite-safety-cache-'));
+  const reportsDir = join(root, 'reports');
+  mkdirSync(reportsDir);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fingerprint = identity.computeListingFingerprint({
+    url: POSTING_URL,
+    strong: { ats_provider: 'greenhouse', board_slug: 'example', posting_id: '12345' },
+  });
+  const liveness = { url: POSTING_URL, result: 'active', checked_at: iso(NOW), listing_fingerprint: fingerprint };
+  const args = { reportsDir, fingerprint, liveness, now: NOW };
+  function write(name, overrides = {}, facts = FACTS) {
+    const metadata = { schema_version: 1, listing_fingerprint: fingerprint, captured_at: iso(NOW - HOUR), invalidated_at: null, ...overrides };
+    const path = join(reportsDir, name);
+    writeFileSync(path, summary({ ...facts, job_facts_cache: metadata }));
+    return path;
+  }
+  return { root, reportsDir, fingerprint, liveness, args, write };
+}
+
+function assertMiss(result) {
+  assert.equal(result.status, 'miss');
+  assert.equal(typeof result.reason, 'string');
+}
+
+// The replacement inode has to keep the report's mode, or an owner-only report
+// becomes readable by other local users.
+test('the rewritten report keeps its owner-only mode', { skip: process.platform === 'win32' ? 'POSIX mode bits are not meaningful on Windows' : false }, () => {
+  const f = debriefFixture('# Evaluation: Northwind\n\n' + DEBRIEF_SUMMARY);
+  try {
+    chmodSync(f.reportPath, 0o600);
+    const result = runDebrief(f.root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(statSync(f.reportPath).mode & 0o777, 0o600, 'the report must stay owner-only');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+// The refusal names the conflict between the two writers, not any edit.
+test('the writer conflict is a dealbreaker or closure change, not any edit', async () => {
+  const { summaryState } = await import('../debrief-sync.mjs');
+  const base = '# R\n\n## Machine Summary\n\n```yaml\nfinal_decision: "Apply"\nhard_stops: []\n```\n';
+  const prose = base + '\nA paragraph a person added.\n';
+  const dealbreaker = base.replace('hard_stops: []', 'hard_stops:\n  - "On-site relocation is not possible"');
+  assert.equal(summaryState(prose), summaryState(base), 'an unrelated edit is not a conflict');
+  assert.notEqual(summaryState(dealbreaker), summaryState(base), 'a recorded dealbreaker is a conflict');
+});
+
+// A yaml-fenced summary that holds a JSON object is rewritten as JSON, and the
+// body keeps the \r its last line ended with.
+test('a JSON body keeps its trailing CR before the closing fence', () => {
+  const crlf = '# Evaluation: Northwind\r\n\r\n## Machine Summary\r\n\r\n```yaml\r\n{"company":"Northwind","role":"Platform Engineer","score":4.2,"final_decision":"Apply","hard_stops":[]}\r\n```\r\n';
+  const f = debriefFixture(crlf);
+  try {
+    const result = runDebrief(f.root);
+    assert.equal(result.status, 0, result.stderr);
+    const actual = readFileSync(f.reportPath, 'utf8');
+    assert.ok(actual.includes('}\r\n```'), 'the closing fence follows a CRLF, not a bare LF');
+    assert.ok(!/(^|[^\r])\n/.test(actual), 'no bare LF anywhere in a CRLF report');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+// A cache block the writer cannot replace whole is never reused, and the sweep
+// does not abort on it: the record keeps the tombstone it already has.
+test('a record the writer cannot stamp is not reused and is left alone', async (t) => {
+  const f = cacheFixture(t);
+  const withComment = `# Evaluation\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: Example\nrole: Engineer\njob_facts_cache:\n  schema_version: 1\n  listing_fingerprint: ${JSON.stringify(f.fingerprint)}\n# a comment at column zero\n  captured_at: ${iso(NOW - HOUR)}\n  invalidated_at: null\n\`\`\`\n`;
+  const path = join(f.reportsDir, 'comment.md');
+  writeFileSync(path, withComment);
+  assertMiss(await lookupJobFacts(f.args));
+  const result = await invalidateJobFacts({ ...f.args, liveness: { ...f.liveness, result: 'expired', code: 'expired_body' } });
+  assert.equal(result.status, 'invalidated-partial', 'the closure is reported as incomplete');
+  assert.deepEqual(result.skipped.map((entry) => entry.path), [path], 'the unstampable copy is named');
+  assert.match(result.skipped[0].reason, /cannot be replaced whole/);
+  assert.match(result.reason, /only complete for the copies named in stamped/);
+  assert.equal(readFileSync(path, 'utf8'), withComment, 'an unstampable record is left exactly as it was');
+});
+
+// The two writers refuse a conflicting change by name; another field is not one.
+test('a dealbreaker or closure written by the other writer is a conflict, another field is not', async () => {
+  const { summaryState } = await import('../evaluation-cache.mjs');
+  const base = { final_decision: 'Apply', hard_stops: [], job_facts_cache: { invalidated_at: null } };
+  assert.notEqual(summaryState({ ...base, hard_stops: ['On-site relocation is not possible'] }), summaryState(base), 'a dealbreaker is a conflict');
+  assert.notEqual(summaryState({ ...base, job_facts_cache: { invalidated_at: iso(NOW) } }), summaryState(base), 'a closure marker is a conflict');
+  assert.equal(summaryState({ ...base, company: 'Other' }), summaryState(base), 'another field is not a conflict');
+});
+
+// A concurrent debrief that lands between two stamps leaves the sweep half done:
+// the result has to say which copies were stamped and which were not, not fail
+// with a generic error.
+test('a concurrent debrief mid-sweep names the stamped and the unstamped copies', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const b = f.write('b.md');
+  const withDealbreaker = (path) => {
+    const text = readFileSync(path, 'utf8').replace('job_facts_cache:', 'hard_stops:\n  - "On-site relocation is not possible"\njob_facts_cache:');
+    writeFileSync(path, text);
+  };
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async (path) => { if (path === b) withDealbreaker(b); },
+  });
+  assert.equal(result.status, 'invalidated-partial');
+  assert.deepEqual(result.stamped, [a], 'the copy stamped before the debrief is named');
+  assert.ok(result.not_stamped.includes(b), 'the copy the debrief changed is named');
+  assert.match(result.reason, /another writer changed this report/);
+});
+
+// A report removed while the sweep runs is partial progress, not a failure: the
+// copies already stamped stay stamped, and the result says which copy went.
+test('a report removed mid-sweep is partial progress with a reason', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const b = f.write('b.md');
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async (path) => { if (path === b) rmSync(b, { force: true }); },
+  });
+  assert.equal(result.status, 'invalidated-partial');
+  assert.deepEqual(result.stamped, [a]);
+  assert.ok(result.skipped.some((entry) => entry.path === b && /removed while the invalidation ran/.test(entry.reason)));
+});

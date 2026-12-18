@@ -99,42 +99,5 @@ test('dealbreaker rewrites a CRLF summary and keeps CRLF', () => {
   }
 });
 
-// The replacement inode has to keep the report's mode, or an owner-only report
-// becomes readable by other local users.
-test('the rewritten report keeps its owner-only mode', { skip: process.platform === 'win32' ? 'POSIX mode bits are not meaningful on Windows' : false }, () => {
-  const f = fixture('# Evaluation: Northwind\n\n' + SUMMARY);
-  try {
-    chmodSync(f.reportPath, 0o600);
-    const result = run(f.root);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(statSync(f.reportPath).mode & 0o777, 0o600, 'the report must stay owner-only');
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
 
-// The refusal names the conflict between the two writers, not any edit.
-test('the writer conflict is a dealbreaker or closure change, not any edit', async () => {
-  const { summaryState } = await import('../debrief-sync.mjs');
-  const base = '# R\n\n## Machine Summary\n\n```yaml\nfinal_decision: "Apply"\nhard_stops: []\n```\n';
-  const prose = base + '\nA paragraph a person added.\n';
-  const dealbreaker = base.replace('hard_stops: []', 'hard_stops:\n  - "On-site relocation is not possible"');
-  assert.equal(summaryState(prose), summaryState(base), 'an unrelated edit is not a conflict');
-  assert.notEqual(summaryState(dealbreaker), summaryState(base), 'a recorded dealbreaker is a conflict');
-});
 
-// A yaml-fenced summary that holds a JSON object is rewritten as JSON, and the
-// body keeps the \r its last line ended with.
-test('a JSON body keeps its trailing CR before the closing fence', () => {
-  const crlf = '# Evaluation: Northwind\r\n\r\n## Machine Summary\r\n\r\n```yaml\r\n{"company":"Northwind","role":"Platform Engineer","score":4.2,"final_decision":"Apply","hard_stops":[]}\r\n```\r\n';
-  const f = fixture(crlf);
-  try {
-    const result = run(f.root);
-    assert.equal(result.status, 0, result.stderr);
-    const actual = readFileSync(f.reportPath, 'utf8');
-    assert.ok(actual.includes('}\r\n```'), 'the closing fence follows a CRLF, not a bare LF');
-    assert.ok(!/(^|[^\r])\n/.test(actual), 'no bare LF anywhere in a CRLF report');
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
