@@ -82,7 +82,11 @@ export async function POST(req: Request) {
   const profilePath = getProfilePath(careerOpsRoot());
   let profile: unknown = null;
   try {
-    profile = loadYaml(fs.readFileSync(profilePath, "utf8"));
+    const text = fs.readFileSync(profilePath, "utf8");
+    profile = loadYaml(text);
+    // loadYaml skips a comment-only file without parsing it, so a bad character
+    // there (a NUL byte) would pass. Let js-yaml read it behind a null document.
+    if (profile === null && text) loadYaml(`${text}\nnull\n`);
   } catch (err) {
     // A missing profile keeps the generous default; any other failure is reported.
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
