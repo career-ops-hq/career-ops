@@ -172,6 +172,17 @@ test('an enabled gate whose verdict is missing or empty says the verdict is unav
   assert.equal(promptLivenessLine('false', null), 'not run (--liveness-gate is off)');
 });
 
+test('an enabled gate whose verdict file cannot be read says the verdict is unavailable and does not end the run', () => {
+  inTempDir((dir) => {
+    const unreadable = join(dir, 'job.liveness');
+    mkdirSync(unreadable);
+    const script = ['set -euo pipefail', runnerFunction('liveness_prompt_line'), 'line=$(liveness_prompt_line "$1" "$2")', 'printf %s "$line"'].join('\n');
+    const r = spawnSync(getBash(), ['-c', script, 'x', 'true', unreadable], { encoding: 'utf8' });
+    assert.equal(r.status, 0, describeSpawn(r, 'an unreadable verdict must not end the run'));
+    assert.equal(r.stdout, 'could not check (verdict unavailable)');
+  });
+});
+
 test('the worker prompt states the measured liveness and has no unverified (batch mode) wording', () => {
   const full = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
   assert.doesNotMatch(full, /unverified \(batch mode\)/);

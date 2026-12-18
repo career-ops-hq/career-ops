@@ -935,8 +935,12 @@ liveness_record_verdict() {
 # verdict file. An enabled gate with no readable verdict (the write failed, for
 # example on a full disk) could not check; only a disabled gate did not run.
 liveness_prompt_line() {
+  local verdict=""
   if [[ -n "$2" && -s "$2" ]]; then
-    head -c 240 "$2" | tr -c '[:print:]' ' '
+    verdict=$(head -c 240 "$2" 2>/dev/null | tr -c '[:print:]' ' ') || verdict=""
+  fi
+  if [[ -n "${verdict//[[:space:]]/}" ]]; then
+    printf '%s' "$verdict"
   elif [[ "$1" == "true" ]]; then
     printf '%s' "could not check (verdict unavailable)"
   else
