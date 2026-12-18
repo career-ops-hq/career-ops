@@ -3,7 +3,7 @@
 /**
  * jobs-bridge.mjs - career-ops to Job Fit Engine bridge
  *
- * 1. Reads portals.yml (companies + title filter)
+ * 1. Reads config/jfe-portals.yml (companies + title filter; set JFE_PORTALS to use another file)
  * 2. Pulls every job list from the Greenhouse, Ashby and Lever APIs
  * 3. Keeps jobs whose title passes the filter
  * 4. Skips jobs already exported on an earlier run (data/bridge-seen.json)
@@ -24,7 +24,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { dirname } from 'path';
 import yaml from 'js-yaml';
 
-const PORTALS_PATH = 'portals.yml';
+const PORTALS_PATH = process.env.JFE_PORTALS || 'config/jfe-portals.yml';
 const SEEN_PATH = 'data/bridge-seen.json';
 const CONCURRENCY = 8;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -217,7 +217,7 @@ async function main() {
   const date = new Date().toISOString().slice(0, 10);
   const outPath = flag('--out') || `import/jfe-import-${date}.json`;
 
-  if (!existsSync(PORTALS_PATH)) { console.error('portals.yml not found.'); process.exit(1); }
+  if (!existsSync(PORTALS_PATH)) { console.error(`${PORTALS_PATH} not found.`); process.exit(1); }
   const config = yaml.load(readFileSync(PORTALS_PATH, 'utf-8'));
   const passes = buildTitleFilter(config.title_filter);
   const seen = existsSync(SEEN_PATH) ? JSON.parse(readFileSync(SEEN_PATH, 'utf-8')) : {};

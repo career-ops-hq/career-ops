@@ -1,4 +1,4 @@
-# portals.yml for the Job Fit Engine bridge (jobs-bridge.mjs).
+# config/jfe-portals.yml: company list and title filter for the Job Fit Engine bridge (jobs-bridge.mjs).
 # Built from three AI-enablement searches (Gemini, Claude, Grok), 2026-12-18.
 # Every board below returned data from its live API on 2026-12-18.
 # Dropped because their board failed: EvenUp, Abnormal AI, Automattic.
