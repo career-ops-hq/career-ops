@@ -14,7 +14,7 @@ import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
-import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { getProfilePath, profileRef, profileNote } from "@/lib/core/profile-path.mjs";
 import { exploreFilterFromProfile, exploreLocationClause } from "@/lib/explore-location-filter.mjs";
 
@@ -82,9 +82,7 @@ export async function POST(req: Request) {
   const profilePath = getProfilePath(careerOpsRoot());
   let profile: unknown = null;
   try {
-    const profileText = fs.readFileSync(profilePath, "utf8");
-    // js-yaml 5 throws on a document with no content; loadAll returns [] for an empty or comment-only profile and still rejects malformed input.
-    if (yaml.loadAll(profileText).length) profile = yaml.load(profileText);
+    profile = loadYaml(fs.readFileSync(profilePath, "utf8"));
   } catch (err) {
     // A missing profile keeps the generous default; any other failure is reported.
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {

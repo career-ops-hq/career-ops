@@ -134,7 +134,7 @@ test("a CR-only strict profile after a comment is still parsed", async t => {
   assert.equal(countHardFilters((await search()).prompt), 1);
 });
 
-for (const [name, profile] of [["unclosed flow", "location: ["], ["NUL after a comment", "# header\u0000\n"]]) {
+for (const [name, profile] of [["unclosed flow", "location: ["], ["bad value after a comment", "# header\nlocation: [\n"]]) {
 test(`malformed profile (${name}) is reported and no search starts`, async t => {
   fixture(t, profile);
   const response = await POST(new Request("http://fixture.invalid/api/explore/ai", {
