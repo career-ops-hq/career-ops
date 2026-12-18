@@ -374,3 +374,23 @@ test('cache CLI rejects incomplete flags and malformed JSON without leaking inpu
   assert.ok(!result.all.includes(PRIVATE));
   assert.doesNotMatch(result.all, /\n\s+at /);
 });
+
+// A cache block the writer cannot replace whole is not admitted, so the sweep
+// cannot abort on it and lookup cannot reuse the record.
+test('a cache block the writer cannot replace whole is not admitted', async (t) => {
+  const f = fixture(t);
+  const withComment = `# Evaluation\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: Example\nrole: Engineer\njob_facts_cache:\n  schema_version: 1\n  listing_fingerprint: ${JSON.stringify(f.fingerprint)}\n# a comment at column zero\n  captured_at: ${iso(NOW - HOUR)}\n  invalidated_at: null\n\`\`\`\n`;
+  writeFileSync(join(f.reportsDir, 'comment.md'), withComment);
+  assertMiss(await lookupJobFacts(f.args));
+  const result = await invalidateJobFacts({ ...f.args, liveness: { ...f.liveness, result: 'expired', code: 'expired_body' } });
+  assert.equal(result.status, 'miss', 'an unadmitted record leaves nothing to invalidate');
+});
+
+// The two writers refuse a conflicting change by name; another field is not one.
+test('a dealbreaker or closure written by the other writer is a conflict, another field is not', async () => {
+  const { summaryState } = await import('../evaluation-cache.mjs');
+  const base = { final_decision: 'Apply', hard_stops: [], job_facts_cache: { invalidated_at: null } };
+  assert.notEqual(summaryState({ ...base, hard_stops: ['On-site relocation is not possible'] }), summaryState(base), 'a dealbreaker is a conflict');
+  assert.notEqual(summaryState({ ...base, job_facts_cache: { invalidated_at: iso(NOW) } }), summaryState(base), 'a closure marker is a conflict');
+  assert.equal(summaryState({ ...base, company: 'Other' }), summaryState(base), 'another field is not a conflict');
+});

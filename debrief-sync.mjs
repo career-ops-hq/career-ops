@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendContact, VALID_TYPES } from './contact-extract.mjs';
@@ -125,6 +125,26 @@ function hardStops(summary) {
   return Array.isArray(summary?.hard_stops) ? summary.hard_stops.map((item) => String(item)) : [];
 }
 
+// The summary fields two writers can each change: a confirmed dealbreaker here,
+// a closure marker from the job-facts cache. A write that would drop the other's
+// change is refused rather than applied.
+export function summaryState(markdown) {
+  const fence = machineSummaryFence(markdown);
+  if (!fence) return null;
+  let summary = null;
+  try {
+    summary = loadYaml(fence.body);
+  } catch {
+    return null;
+  }
+  const cache = summary && typeof summary.job_facts_cache === 'object' && summary.job_facts_cache !== null ? summary.job_facts_cache : {};
+  return JSON.stringify({
+    final_decision: summary?.final_decision ?? null,
+    hard_stops: Array.isArray(summary?.hard_stops) ? summary.hard_stops : [],
+    invalidated_at: cache.invalidated_at ?? null,
+  });
+}
+
 function rewriteSummary(yamlBody, summary, sentence) {
   let next = yamlBody;
   if (String(summary.final_decision ?? '').trim() !== 'Skip') {
@@ -152,6 +172,21 @@ function applyReport(report, sentence) {
   const summary = parseSummary(fence.body);
   if (summary == null || typeof summary !== 'object' || Array.isArray(summary)) {
     planError('BAD_PLAN', 'the Machine Summary YAML is not a mapping');
+  }
+  // A summary written as JSON is rewritten as JSON: line surgery on a JSON
+  // object produces a document that does not parse (#8921).
+  if (fence.body.trim().startsWith('{')) {
+    const next = { ...summary };
+    if (String(summary.final_decision ?? '').trim() !== 'Skip') next.final_decision = 'Skip';
+    const stops = hardStops(summary);
+    if (!stops.includes(sentence)) next.hard_stops = [...stops, sentence];
+    const eol = /\r\n$/.test(report.slice(0, fence.start)) ? '\r\n' : '\n';
+    const jsonBody = JSON.stringify(next, null, 2).split('\n').join(eol);
+    const written = parseSummary(jsonBody);
+    if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {
+      planError('BAD_PLAN', 'the Machine Summary could not be rewritten safely; edit final_decision and hard_stops by hand');
+    }
+    return report.slice(0, fence.start) + jsonBody + report.slice(fence.end);
   }
   const nextYaml = rewriteSummary(fence.body, summary, sentence);
   const written = parseSummary(nextYaml);
@@ -234,7 +269,16 @@ export async function applyDebriefSync(plan) {
       const next = applyReport(original, normalized.dealbreaker);
       checkDealbreakerNote(normalized.appNum, identity, normalized.dealbreaker, root);
       if (next !== original) {
-        writeFileAtomic(reportPath, next);
+        // The report may be owner-only: the replacement inode has to keep its
+        // mode, or the write widens access to candidate-fit content.
+        const mode = statSync(reportPath).mode & 0o777;
+        // Job-facts invalidation writes the same report under its own lock. If
+        // it recorded a closure marker since this read, writing the copy taken
+        // before it would erase that marker while this run reports success.
+        if (summaryState(readFileSync(reportPath, 'utf8')) !== summaryState(original)) {
+          planError('BAD_PLAN', 'another writer changed this report (a dealbreaker or a closure marker) while this ran; run it again');
+        }
+        writeFileAtomic(reportPath, next, { mode });
         wrote = true;
       }
     }
