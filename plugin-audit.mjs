@@ -80,14 +80,27 @@ const isDot = (t) => isP(t, '.') || isP(t, '?.');
 /**
  * The property read right after tokens[i]: `.name`, `?.name` or `['name']`.
  * `name` is null for an index the scan cannot read, undefined result for no
- * property access at all.
+ * property access at all; `end` is the closing token index of that access.
  */
-function memberAfter(T, i) {
+function memberSpanAfter(T, i) {
   let j = i + 1;
   if (isP(T[j], '?.') && isP(T[j + 1], '[')) j++;
-  if (isDot(T[j])) return T[j + 1]?.t === 'ident' ? { name: T[j + 1].v } : { name: null };
-  if (isP(T[j], '[')) return isStr(T[j + 1]) && isP(T[j + 2], ']') ? { name: T[j + 1].v } : { name: null };
+  if (isDot(T[j])) return T[j + 1]?.t === 'ident' ? { name: T[j + 1].v, end: j + 1 } : { name: null, end: j + 1 };
+  if (isP(T[j], '[')) return isStr(T[j + 1]) && isP(T[j + 2], ']') ? { name: T[j + 1].v, end: j + 2 } : { name: null, end: j };
   return undefined;
+}
+
+function memberAfter(T, i) {
+  const span = memberSpanAfter(T, i);
+  return span ? { name: span.name } : undefined;
+}
+
+/** Resolve property access after an identifier, unwrapping balanced parentheses like `(globalThis).fetch`. */
+function memberSpanAfterExpr(T, i) {
+  let left = i - 1;
+  let right = i;
+  while (isP(T[left], '(') && isP(T[right + 1], ')')) { left--; right++; }
+  return memberSpanAfter(T, right);
 }
 
 /** The module specifier of `import <clause> from 'x'`, or undefined. T[i] is `import`. */
@@ -127,7 +140,7 @@ function exportFromSpec(T, i) {
 // false finding and never a hidden call.
 const NOT_A_METHOD = new Set(['if', 'for', 'while', 'switch', 'with', 'catch', 'function', 'do', 'else', 'try', 'finally', 'return', 'typeof', 'new', 'await', 'yield']);
 const BEFORE_A_METHOD = new Set(['{', '}', ',', ';', '*']);
-function localFetchIndex(T, lineOf) {
+function localBindingIndex(T, lineOf, targetName) {
   const n = T.length;
   const match = new Int32Array(n).fill(-1);
   const open = { '(': [], '{': [], '[': [] };
@@ -198,7 +211,7 @@ function localFetchIndex(T, lineOf) {
     }
     return out;
   };
-  const binds = (idx) => idx.some((k) => T[k].v === 'fetch');
+  const binds = (idx) => idx.some((k) => T[k].v === targetName);
   // The end of an arrow's body, which starts at k.
   const arrowEnd = (k) => (isP(T[k], '{') ? end(match[k]) : skipExpr(k, true) - 1);
 
@@ -229,7 +242,7 @@ function localFetchIndex(T, lineOf) {
     }
     if (t.t !== 'ident') continue;
     if (isDot(prev) || isP(prev, '#')) continue;
-    if (t.v === 'fetch' && isP(T[k + 1], '=>')) { shadow(k, arrowEnd(k + 2)); continue; }
+    if (t.v === targetName && isP(T[k + 1], '=>')) { shadow(k, arrowEnd(k + 2)); continue; }
     if (t.v === 'const' || t.v === 'let' || t.v === 'var') {
       const names = [];
       for (let j = k + 1; j < n;) {
@@ -252,7 +265,7 @@ function localFetchIndex(T, lineOf) {
       let b = k - 1;
       if (isId(T[b], 'async')) b--;
       const declaration = b < 0 || isP(T[b], ';') || isP(T[b], '{') || isP(T[b], '}') || isId(T[b], 'export') || isId(T[b], 'default');
-      if (declaration && isId(T[j], 'fetch')) {
+      if (declaration && isId(T[j], targetName)) {
         if (braces.length) shadow(braces[braces.length - 1], end(match[braces[braces.length - 1]]));
         else shadow(0, n - 1);
       }
@@ -272,6 +285,43 @@ function localFetchIndex(T, lineOf) {
   return (i) => cover[i] === 0 && !isMethodName(i);
 }
 
+const localFetchIndex = (T, lineOf) => localBindingIndex(T, lineOf, 'fetch');
+
+const PROCESS_SENSITIVE = new Set(['binding', 'dlopen', 'mainModule', 'getBuiltinModule']);
+const GLOBAL_CONTAINERS = new Set(['globalThis', 'global', 'window', 'self']);
+const GLOBAL_MEMBER_FLAGS = new Map([
+  ['fetch', 'fetch'],
+  ['XMLHttpRequest', 'xhr'],
+  ['WebSocket', 'xhr'],
+  ['eval', 'eval'],
+  ['Function', 'eval'],
+  ['getBuiltinModule', 'getBuiltinModule'],
+]);
+
+/** Collect destructured top-level property keys from `{ a, b: alias, 'c': d, ['e']: f } = container`. */
+function scanDestructuredGlobalKeys(T, eqIdx) {
+  if (!isP(T[eqIdx], '=') || !isP(T[eqIdx - 1], '}')) return null;
+  const keys = [];
+  let hasComputed = false;
+  let depth = 1;
+  for (let j = eqIdx - 2; j >= 0 && depth > 0; j--) {
+    if (isP(T[j], '}')) depth++;
+    else if (isP(T[j], '{')) { depth--; if (depth === 0) break; }
+    else if (depth === 1) {
+      const beforeKey = T[j - 1];
+      const afterKey = T[j + 1];
+      if (T[j].t === 'ident' && (isP(beforeKey, '{') || isP(beforeKey, ',')) && (isP(afterKey, ':') || isP(afterKey, ',') || isP(afterKey, '}') || isP(afterKey, '='))) {
+        keys.push(T[j].v);
+      } else if (isStr(T[j]) && ((isP(beforeKey, '{') || isP(beforeKey, ',')) && isP(afterKey, ':') || (isP(beforeKey, '[') && isP(afterKey, ']') && isP(T[j + 2], ':')))) {
+        keys.push(T[j].v);
+      } else if (isP(T[j], ']') && isP(afterKey, ':')) {
+        if (!(isStr(beforeKey) && isP(T[j - 2], '['))) hasComputed = true;
+      }
+    }
+  }
+  return depth === 0 ? { keys, hasComputed } : null;
+}
+
 /**
  * Everything a source file loads, read from tokens: the module specifiers it
  * names (already decoded to the value Node loads), the loads whose target the
@@ -286,8 +336,31 @@ function scanLoads(T, lineOf) {
   // Is T[i] called, `x(` or `x?.(`? Returns the index of the `(`, or -1.
   const callAt = (i) => (isP(T[i + 1], '(') ? i + 1 : isP(T[i + 1], '?.') && isP(T[i + 2], '(') ? i + 2 : -1);
   let fetchIsGlobal = null;
+  let selfIsGlobal = null;
   const indexes = (x) => x !== undefined && (x.t === 'ident' || x.t === 'string' || x.t === 'tpl' || x.t === 'num' || isP(x, ')') || isP(x, ']'));
   const literalArg = (open) => isStr(T[open + 1]) && (isP(T[open + 2], ',') || isP(T[open + 2], ')'));
+  const recordProcessMember = (m, pos) => {
+    if (!m) return;
+    if (m.name === 'binding' || m.name === 'dlopen') flags.add('binding');
+    else if (m.name === 'mainModule') hooks.add('process.mainModule');
+    else if (m.name === 'getBuiltinModule') flags.add('getBuiltinModule');
+    else if (m.name === null) dynamic.push({ pos, what: 'process[...]' });
+  };
+  const recordGlobalMember = (name, pos, spanEnd, containerName) => {
+    if (GLOBAL_MEMBER_FLAGS.has(name)) flags.add(GLOBAL_MEMBER_FLAGS.get(name));
+    else if (name === 'require') {
+      computed.push({ pos, what: 'through an alias of require' });
+      if (spanEnd !== undefined && T[spanEnd]?.t !== 'ident') {
+        const open = callAt(spanEnd);
+        if (open >= 0 && literalArg(open)) specs.push(T[open + 1]);
+      }
+    } else if (name === 'process') {
+      if (spanEnd !== undefined) recordProcessMember(memberSpanAfter(T, spanEnd), pos);
+      else dynamic.push({ pos, what: `${containerName}.process destructure` });
+    } else if (name === null) {
+      dynamic.push({ pos, what: `${containerName}[...]` });
+    }
+  };
   for (let i = 0; i < T.length; i++) {
     const t = T[i];
     const prev = T[i - 1];
@@ -295,8 +368,10 @@ function scanLoads(T, lineOf) {
     if (t.t === 'string') {
       if (t.v === 'getBuiltinModule') flags.add('getBuiltinModule');
       if (t.v === '_load' && isP(prev, '[')) hooks.add('Module._load');
+      if (t.v === 'mainModule' && isP(prev, '[') && indexes(T[i - 2])) hooks.add('process.mainModule');
       // x['constructor'], where the bracket indexes a value and does not open an array or a computed key.
       if (t.v === 'constructor' && isP(prev, '[') && indexes(T[i - 2]) && !isId(T[i - 2], 'module')) dynamic.push({ pos: t.pos, what: "['constructor']" });
+      if ((t.v === 'eval' || t.v === 'Function') && isP(prev, '[') && indexes(T[i - 2])) dynamic.push({ pos: t.pos, what: `['${t.v}']` });
       continue;
     }
     if (t.t !== 'ident') continue;
@@ -319,7 +394,7 @@ function scanLoads(T, lineOf) {
         const open = callAt(i);
         if (open >= 0) { if (literalArg(open)) specs.push(T[open + 1]); else computed.push({ pos: t.pos, what: 'specifier' }); }
         else if (member) { if (member.name === null || member.name === 'call' || member.name === 'apply' || member.name === 'bind') computed.push({ pos: t.pos, what: 'through an alias of require' }); }
-        else if (isDot(prev)) { if (isId(T[i - 2], 'module')) computed.push({ pos: t.pos, what: 'through an alias of require' }); }
+        else if (isDot(prev)) { if (isId(T[i - 2], 'module') || isId(T[i - 2], 'mainModule') || GLOBAL_CONTAINERS.has(T[i - 2]?.v)) computed.push({ pos: t.pos, what: 'through an alias of require' }); }
         else if (isP(next, ':') && (isP(prev, '{') || isP(prev, ','))) break; // an object key
         else computed.push({ pos: t.pos, what: 'through an alias of require' });
         break;
@@ -328,7 +403,40 @@ function scanLoads(T, lineOf) {
       case 'arguments': if (isP(next, '[')) computed.push({ pos: t.pos, what: 'through arguments[]' }); break;
       case 'module': { const m = memberAfter(T, i); if (m && m.name === 'constructor') hooks.add('module.constructor'); break; }
       case '_load': if (isDot(prev)) hooks.add('Module._load'); break;
-      case 'process': { const m = memberAfter(T, i); if (m && (m.name === 'binding' || m.name === 'dlopen')) flags.add('binding'); break; }
+      case 'process': {
+        if (isDot(prev) && !GLOBAL_CONTAINERS.has(T[i - 2]?.v)) {
+          // A non-global receiver is not the process object, unless the member is one only it has.
+          const member = memberAfter(T, i);
+          if (!member || !PROCESS_SENSITIVE.has(member.name)) break;
+        }
+        if (isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
+        recordProcessMember(memberSpanAfterExpr(T, i), t.pos);
+        break;
+      }
+      case 'globalThis':
+      case 'global':
+      case 'window':
+      case 'self': {
+        if (isDot(prev) || isP(prev, '#') || (isP(next, ':') && (isP(prev, '{') || isP(prev, ',')))) break;
+        if (t.v === 'self') {
+          selfIsGlobal ??= localBindingIndex(T, lineOf, 'self');
+          if (!selfIsGlobal(i)) break;
+        }
+        let span = memberSpanAfterExpr(T, i);
+        while (span && GLOBAL_CONTAINERS.has(span.name)) span = memberSpanAfter(T, span.end);
+        if (span) {
+          recordGlobalMember(span.name, t.pos, span.end, t.v);
+        } else if (!isId(prev, 'typeof') && !isId(prev, 'instanceof')) {
+          const destr = scanDestructuredGlobalKeys(T, i - 1);
+          if (destr) {
+            if (destr.hasComputed) dynamic.push({ pos: t.pos, what: `computed destructuring of ${t.v}` });
+            for (const k of destr.keys) recordGlobalMember(k, t.pos, undefined, t.v);
+          } else {
+            dynamic.push({ pos: t.pos, what: `${t.v} reference` });
+          }
+        }
+        break;
+      }
       case 'getBuiltinModule': flags.add('getBuiltinModule'); break;
       case 'fetch':
         if (callAt(i) >= 0 && !isDot(prev) && !isP(prev, '#')) {
@@ -372,7 +480,7 @@ function relativeReach(fromRel, spec) {
   const base = 'file:///plugin/' + (dir === '.' ? '' : dir.split('/').map(encodeURIComponent).join('/') + '/');
   let url;
   try { url = new URL(spec, base); } catch { return 'outside'; }
-  if (!url.pathname.startsWith('/plugin/')) return 'outside';
+  if (url.protocol !== 'file:' || !url.pathname.startsWith('/plugin/')) return 'outside';
   const decode = (seg) => { try { return decodeURIComponent(seg).toLowerCase(); } catch { return seg.toLowerCase(); } };
   return url.pathname.slice('/plugin/'.length).split('/').some((seg) => SKIPPED_BY_LOCK.has(decode(seg))) ? 'unpinned' : null;
 }
@@ -382,7 +490,7 @@ function relativeReach(fromRel, spec) {
 function packageJsonTargets(pkg) {
   const out = [];
   const walk = (value, key, isPath) => {
-    if (typeof value === 'string') { if (isPath || /^\.{0,2}\//.test(value)) out.push({ key, value }); }
+    if (typeof value === 'string') { if (isPath || /^\.{0,2}[/\\]/.test(value) || /^[a-zA-Z]:/.test(value)) out.push({ key, value }); }
     else if (Array.isArray(value)) value.forEach((v) => walk(v, key, isPath));
     else if (value && typeof value === 'object') Object.values(value).forEach((v) => walk(v, key, isPath));
   };
@@ -450,11 +558,15 @@ function auditTokens(rel, tokens, lineOf, warnings, warned, nativeFor) {
   const { specs, computed, dynamic, flags, hooks } = scanLoads(tokens, lineOf);
   for (const spec of specs) {
     const isRelative = spec.startsWith('./') || spec.startsWith('../');
-    const ext = path.extname(spec);
+    const cleanSpec = spec.split(/[?#]/)[0];
+    // require() reads "?" and "#" as file name characters and import reads them as
+    // URL syntax, so judge both spellings: the raw one and the one with the
+    // query or fragment stripped.
+    const exts = [...new Set([path.extname(spec), path.extname(cleanSpec)])].filter(Boolean);
     // Judged on the raw name, never lower-cased: whether an import is safe is
     // what Node does with that exact spelling.
-    if (isRelative && ext && ext !== ext.toLowerCase()) findings.push({ file: rel, issue: `relative import "${spec}" uses a non-canonical extension` });
-    else if (isRelative && ext && ext !== '.json' && !CODE_EXTS.has(ext)) findings.push({ file: rel, issue: `relative import "${spec}" loads a file type the audit does not read` });
+    if (isRelative && exts.some((ext) => ext !== ext.toLowerCase())) findings.push({ file: rel, issue: `relative import "${spec}" uses a non-canonical extension` });
+    else if (isRelative && exts.some((ext) => ext !== '.json' && !CODE_EXTS.has(ext))) findings.push({ file: rel, issue: `relative import "${spec}" loads a file type the audit does not read` });
     if (isRelative && nativeFor(spec)) findings.push({ file: rel, issue: `relative import "${spec}" ${NATIVE_TARGET_ISSUE}` });
     const reach = isRelative ? relativeReach(rel, spec) : null;
     if (reach === 'outside') findings.push({ file: rel, issue: `relative import "${spec}" leaves the plugin directory — it reaches code the integrity lock does not pin` });
@@ -500,9 +612,20 @@ export function auditPlugin(dir) {
       continue;
     }
     for (const { key, value } of packageJsonTargets(pkg)) {
-      const ext = path.extname(value);
-      if (ext && ext !== '.json' && !CODE_EXTS.has(ext)) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", a file type the audit does not read` });
-      else if (resolvesToNative(path.resolve(path.dirname(abs), value))) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which ${NATIVE_TARGET_ISSUE}` });
+      const reach = relativeReach(rel, value);
+      if (reach === 'outside') findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which leaves the plugin directory — it reaches code the integrity lock does not pin` });
+      else if (reach === 'unpinned') findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which goes through node_modules or .git — the integrity lock does not hash them, so a file that appears there after install would run unnoticed` });
+      const cleanValue = value.split(/[?#]/)[0];
+      const exts = [...new Set([path.extname(value), path.extname(cleanValue)])].filter(Boolean);
+      if (exts.some((ext) => ext !== '.json' && !CODE_EXTS.has(ext))) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", a file type the audit does not read` });
+      else if (!reach) {
+        const native = [value, cleanValue].some((candidate) => {
+          let decoded = candidate;
+          try { decoded = decodeURIComponent(candidate); } catch { /* keep the raw spelling */ }
+          return resolvesToNative(path.resolve(path.dirname(abs), decoded));
+        });
+        if (native) findings.push({ file: rel, issue: `package.json "${key}" points at "${value}", which ${NATIVE_TARGET_ISSUE}` });
+      }
     }
   }
   for (const { abs, rel } of files) {
@@ -519,10 +642,12 @@ export function auditPlugin(dir) {
     const warned = new Set();
     // Node decodes percent-escapes in a module specifier, and a path that leaves the plugin is a finding of its own.
     const nativeFor = (spec) => {
-      let decoded = spec;
-      try { decoded = decodeURIComponent(spec); } catch { /* keep the raw spelling */ }
-      const target = path.resolve(dir, path.dirname(rel), decoded);
-      return target.startsWith(dir + path.sep) && resolvesToNative(target);
+      return [spec, spec.split(/[?#]/)[0]].some((candidate) => {
+        let decoded = candidate;
+        try { decoded = decodeURIComponent(candidate); } catch { /* keep the raw spelling */ }
+        const target = path.resolve(dir, path.dirname(rel), decoded);
+        return target.startsWith(dir + path.sep) && resolvesToNative(target);
+      });
     };
     (complete.length ? complete : runs).forEach((run, index) => {
       // Every run is a reading of the same file, so report what any of them

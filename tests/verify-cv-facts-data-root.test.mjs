@@ -140,14 +140,15 @@ test('library calls resolve a relative source path against the data root, the CL
   const { verifyFacts } = await import('../verify-cv-facts.mjs');
   const prevRoot = process.env.CAREER_OPS_ROOT;
   const prevCwd = process.cwd();
+  const missingConfigPath = join(f.dataRoot, 'config', 'cv-facts.json');
   try {
     process.env.CAREER_OPS_ROOT = f.dataRoot;
     process.chdir(f.decoyCwd);
-    const lib = verifyFacts(GENERATED, { sourcePaths: ['cv.md'], configPath: '/nonexistent' });
+    const lib = verifyFacts(GENERATED, { sourcePaths: ['cv.md'], configPath: missingConfigPath });
     assert.equal(lib.verdict, 'pass', `a relative source was looked up in the working directory:\n${JSON.stringify(lib).slice(0, 400)}`);
 
     writeFileSync(join(f.decoyCwd, 'cv.md'), CV);
-    const r = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), join(f.dataRoot, 'generated.md'), '--source', 'cv.md', '--config', '/nonexistent'], {
+    const r = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), join(f.dataRoot, 'generated.md'), '--source', 'cv.md', '--config', missingConfigPath], {
       cwd: f.decoyCwd, encoding: 'utf-8', timeout: 60_000,
       env: { ...process.env, CAREER_OPS_ROOT: f.dataRoot, CAREER_OPS_DATA_DIR: '' },
     });

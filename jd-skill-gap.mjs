@@ -29,6 +29,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { canonicalize, extractSkills, SKILL_PATTERN } from './skill-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
@@ -447,6 +448,9 @@ const STOPWORDS = new Set([
 function isVocabMatch(match) {
   if (/\s/.test(match)) return /^[A-Z]/.test(match);
   if (match.startsWith('.') || match.includes('/')) return true;
+  // A hyphenated name ('Six-Sigma', 'PMI-ACP', 'Hugging-Face'): SKILL_TOKEN_RE
+  // stops at the hyphen and reads two fragments the vocabulary does not know.
+  if (/^[A-Z][A-Za-z]*-[A-Za-z]/.test(match)) return true;
   return /^[a-z]/.test(match) && /[A-Z0-9+.#]/.test(match);
 }
 
@@ -1607,15 +1611,12 @@ const USAGE = `Usage:
   --summary    human-readable output instead of JSON
   --self-test  run the built-in checks
   --help, -h   print this and exit`;
+const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work: rejects unknown flags, then handles --help/-h. No
+  // value-taking flags here, so no valueFlags/requireOperand options apply.
+  validateFlags(args, KNOWN_FLAGS, USAGE);
 if (selfTestMode) {
   runSelfTest();
 } else {

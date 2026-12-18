@@ -1,6 +1,6 @@
 {
   "name": "career-ops",
-  "version": "1.41.0",
+  "version": "2.0.0",
   "description": "Open-source AI job search that runs locally in your AI coding CLI: scan job portals, evaluate listings into a structured A-H report with a 1-5 score, tailor your CV, track applications",
   "private": true,
   "engines": {
@@ -127,7 +127,7 @@
     "dotenv": "^18.0.4",
     "js-yaml": "^5.3.0",
     "pdfjs-dist": "6.5.438",
-    "playwright": "1.65.1",
+    "playwright": "1.65.2",
     "undici": "^8.13.1"
   }
 }

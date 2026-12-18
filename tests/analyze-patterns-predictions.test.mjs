@@ -218,7 +218,7 @@ try {
     assert.match(run('--summary'), /No prediction data recorded yet/);
   });
   writeFileSync(join(work, 'reports', '001-fixture-2026-01-01.md'), [
-    '# Evaluation: Fixture', '', '## Machine Summary', '', '```json',
+    '# Evaluation: Fixture', '', '## Machine Summary', '', '```yaml',
     '{"discard_reasons":[]}', '```', '',
   ].join('\n'));
   check('explicit empty forecasts show known-none separately from missing prediction data', () => {

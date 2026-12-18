@@ -116,6 +116,22 @@ function isFresh(entry, store) {
   return age >= 0 && age < store.ttlMs;
 }
 
+// Response headers a caller may have branched on (a Cloudflare challenge
+// marker, a vendor truncation header) belong with the stored body; a live
+// fetch passes them through onResponse, so a cache hit must replay them or a
+// consumer reads "no header" on the second fetch. Credentials are not part of
+// a board answer and are never written to a cache file.
+const UNSAFE_HEADER = /^(?:set-cookie2?|cookie|authorization|proxy-authorization)$/i;
+
+function storableHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  for (const [name, value] of new Headers(headers).entries()) {
+    if (!UNSAFE_HEADER.test(name)) out[name] = value;
+  }
+  return out;
+}
+
 function parseEntry(raw) {
   let parsed;
   try {
@@ -125,7 +141,8 @@ function parseEntry(raw) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.body !== 'string' || !Number.isFinite(parsed.storedAt) || parsed.storedAt < 0) return null;
   const etag = typeof parsed.etag === 'string' && parsed.etag ? parsed.etag : null;
-  return { storedAt: parsed.storedAt, body: parsed.body, etag };
+  const status = Number.isInteger(parsed.status) && parsed.status >= 100 && parsed.status <= 599 ? parsed.status : 200;
+  return { storedAt: parsed.storedAt, body: parsed.body, etag, status, headers: storableHeaders(parsed.headers) };
 }
 
 async function readEntry(store, key) {
@@ -159,6 +176,8 @@ async function writeEntry(store, key, entry) {
       storedAt: entry.storedAt,
       body: entry.body,
       etag: entry.etag,
+      status: entry.status ?? 200,
+      headers: storableHeaders(entry.headers),
     }), { encoding: 'utf8', flag: 'wx' });
     await rename(tmp, target);
   } catch {
@@ -166,8 +185,12 @@ async function writeEntry(store, key, entry) {
   }
 }
 
-function savedResponse() {
-  return { status: 200, headers: { get() { return null; } } };
+function savedResponse(entry) {
+  return {
+    status: Number.isInteger(entry?.status) ? entry.status : 200,
+    headers: new Headers(entry?.headers ?? {}),
+    fromCache: true,
+  };
 }
 
 async function plain(url, opts, load) {
@@ -184,8 +207,8 @@ async function fulfill(store, key, url, opts, load, method) {
   const entry = await readEntry(store, key);
   if (isFresh(entry, store)) {
     store.stats.hits++;
-    opts.onResponse?.(savedResponse());
-    return entry.body;
+    opts.onResponse?.(savedResponse(entry));
+    return { text: entry.body, entry };
   }
   const conditional = method === 'GET' && entry?.etag
     ? { ifNoneMatch: entry.etag }
@@ -201,23 +224,29 @@ async function fulfill(store, key, url, opts, load, method) {
     store.memory.set(key, entry);
     store.stats.revalidated++;
     await writeEntry(store, key, entry);
-    return entry.body;
+    return { text: entry.body, entry };
   }
   const saved = {
     storedAt: store.now(),
     body: loaded.body,
     etag: typeof loaded.etag === 'string' && loaded.etag ? loaded.etag : null,
+    status: Number.isInteger(loaded.status) ? loaded.status : 200,
+    headers: storableHeaders(loaded.headers),
   };
   store.stats.misses++;
-  if (loaded.noStore) return saved.body;
+  // A noStore response is not written anywhere, but its caller (and any
+  // request that coalesced onto this one) still needs the real status and
+  // headers, so the transient entry travels back with the body.
+  if (loaded.noStore) return { text: saved.body, entry: saved };
   store.memory.set(key, saved);
   await writeEntry(store, key, saved);
-  return saved.body;
+  return { text: saved.body, entry: saved };
 }
 
-// `load` returns `{ body, etag, noStore }` or `{ notModified: true }`.
+// `load` returns `{ body, etag, status, headers, noStore }` or `{ notModified: true }`.
 // The shared promise is registered before the first await so two overlapping
-// calls collapse onto one request.
+// calls collapse onto one request. It resolves to `{ text, entry }`: the entry
+// carries the status and headers a coalesced caller replays through onResponse.
 export function cachedText(url, opts, load) {
   const store = storage.getStore();
   if (!store) return plain(url, opts, load);
@@ -227,14 +256,14 @@ export function cachedText(url, opts, load) {
   const key = cacheKey(method, url, opts, body);
   const pending = store.inflight.get(key);
   if (pending) {
-    return pending.then((text) => {
-      opts.onResponse?.(savedResponse());
+    return pending.then(({ text, entry }) => {
+      opts.onResponse?.(savedResponse(entry));
       return text;
     });
   }
   const work = fulfill(store, key, url, opts, load, method);
   store.inflight.set(key, work);
-  return work.finally(() => {
+  return work.then(({ text }) => text).finally(() => {
     if (store.inflight.get(key) === work) store.inflight.delete(key);
   });
 }

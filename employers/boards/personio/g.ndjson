@@ -27,7 +27,8 @@
 {"ats":"personio","board":"geissler-it","careers_url":"https://geissler-it.jobs.personio.de","name":"Geissler-IT","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"gel-express-logistik","careers_url":"https://gel-express-logistik.jobs.personio.de","name":"GEL Express Logistik GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"gemeinnuetziges-siedlungswerk-gmbh","careers_url":"https://gemeinnuetziges-siedlungswerk-gmbh.jobs.personio.de","name":"Gemeinnütziges Siedlungswerk GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
-{"ats":"personio","region":"com","board":"gemesys","careers_url":"https://gemesys.jobs.personio.com","name":"GEMESYS","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20"}
+{"ats":"personio","board":"gemesys","careers_url":"https://gemesys.jobs.personio.de","name":"GEMESYS","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
+{"ats":"personio","region":"com","board":"gemesys","careers_url":"https://gemesys.jobs.personio.com","name":"GEMESYS","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"genericde","careers_url":"https://genericde.jobs.personio.de","name":"generic.de software technologies AG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"geno-kom","careers_url":"https://geno-kom.jobs.personio.de","name":"geno kom Werbeagentur GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"genow","careers_url":"https://genow.jobs.personio.de","name":"Genow GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
@@ -57,7 +58,7 @@
 {"ats":"personio","board":"gfnw-connect","careers_url":"https://gfnw-connect.jobs.personio.de","name":"Glasfaser NordWest Connect","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"gform","careers_url":"https://gform.jobs.personio.de","name":"Greemann Germany","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"gfos","careers_url":"https://gfos.jobs.personio.de","name":"GFOS","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
-{"ats":"personio","region":"com","board":"gfos","careers_url":"https://gfos.jobs.personio.com","name":"GFOS","source":"web-index:wikidata@2026-11-21","contribution":"2026-11-21-santifer.6","added":"2026-11-21"}
+{"ats":"personio","region":"com","board":"gfos","careers_url":"https://gfos.jobs.personio.com","name":"GFOS","source":"web-index:wikidata@2026-11-21","contribution":"2026-11-21-santifer.6","added":"2026-11-21","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"gfs","careers_url":"https://gfs.jobs.personio.de","name":"GFS","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"giata","careers_url":"https://giata.jobs.personio.de","name":"GIATA","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"gicom-ag","careers_url":"https://gicom-ag.jobs.personio.de","name":"gicom AG","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
@@ -89,6 +90,7 @@
 {"ats":"personio","board":"gmk-markenberatung","careers_url":"https://gmk-markenberatung.jobs.personio.de","name":"gmk Markenberatung","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"gnosis","careers_url":"https://gnosis.jobs.personio.de","name":"Gnosis","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"go-clara","careers_url":"https://go-clara.jobs.personio.de","name":"Go.Clara GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
+{"ats":"personio","board":"go-express-logistics-netherlands-bv","careers_url":"https://go-express-logistics-netherlands-bv.jobs.personio.de","name":"GO! Express & Logistics Netherlands B.V.","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-12-11-santifer.29","added":"2026-12-11"}
 {"ats":"personio","board":"goalhanger","careers_url":"https://goalhanger.jobs.personio.de","name":"Goalhanger","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"goerg-partnerschaft-von-rechtsanwaelten","careers_url":"https://goerg-partnerschaft-von-rechtsanwaelten.jobs.personio.de","name":"GÖRG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"goetel-gmbh","careers_url":"https://goetel-gmbh.jobs.personio.de","name":"goetel GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
@@ -101,6 +103,7 @@
 {"ats":"personio","board":"gopacom","careers_url":"https://gopacom.jobs.personio.de","name":"GOPACom.","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"gopagroup","careers_url":"https://gopagroup.jobs.personio.de","name":"GOPA Consulting Group","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"goreha","careers_url":"https://goreha.jobs.personio.de","name":"Caspar Health","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
+{"ats":"personio","board":"got-bag-gmbh","careers_url":"https://got-bag-gmbh.jobs.personio.de","name":"GOT BAG GmbH","source":"ats-directory","contribution":"2026-12-14-santifer.85","added":"2026-12-14"}
 {"ats":"personio","board":"goya","careers_url":"https://goya.jobs.personio.de","name":"Goya","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"gpe","careers_url":"https://gpe.jobs.personio.de","name":"Green Planet Energy eG","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"gpi","careers_url":"https://gpi.jobs.personio.de","name":"Global Pricing Innovations","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}

@@ -79,6 +79,8 @@ import adpMyjobs from '../providers/adp-myjobs.mjs';
 import successfactorsClassic from '../providers/successfactors-classic.mjs';
 import oraclecloud from '../providers/oraclecloud.mjs';
 import csod from '../providers/csod.mjs';
+import paylocity from '../providers/paylocity.mjs';
+import pageup from '../providers/pageup.mjs';
 import phenom from '../providers/phenom.mjs';
 import successfactors from '../providers/successfactors.mjs';
 import peoplesoft from '../providers/peoplesoft.mjs';
@@ -86,7 +88,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
   recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
-  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday,
+  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday,
 };
 
 const VALIDATOR = join(ROOT, 'seeds', 'employers-validate.mjs');
@@ -195,8 +197,8 @@ test('every admitted ATS has the provider that reads it, and that provider reads
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [...BOARD_ATS].sort());
   for (const ats of BOARD_ATS) {
     assert.equal(PROVIDERS[ats].id, ats);
-    // A ClearCompany board is its career site's GUID, not a slug.
-    const board = ats === 'workday' ? 'acme/wd5/External' : ats === 'clearcompany' ? '0f8fad5b-d9cb-469f-a165-70867728950e' : ats === 'successfactors-classic' ? 'career5/eu/ACME001' : ats === 'oraclecloud' ? 'acme.fa.us2.oraclecloud.com/CX_1001' : ats === 'csod' ? 'acme/4/acme' : ats === 'peoplesoft' ? 'recruit.acme.example/acme1' : OWN_DOMAIN_ATS.includes(ats) ? 'careers.acme.example' : 'acme';
+    // ClearCompany and Paylocity boards use GUIDs.
+    const board = ats === 'workday' ? 'acme/wd5/External' : ['clearcompany', 'paylocity'].includes(ats) ? '0f8fad5b-d9cb-469f-a165-70867728950e' : ats === 'successfactors-classic' ? 'career5/eu/ACME001' : ats === 'oraclecloud' ? 'acme.fa.us2.oraclecloud.com/CX_1001' : ats === 'csod' ? 'acme/4/acme' : ats === 'pageup' ? '1045/cw/en-us' : ats === 'peoplesoft' ? 'recruit.acme.example/acme1' : OWN_DOMAIN_ATS.includes(ats) ? 'careers.acme.example' : 'acme';
     const regions = Object.hasOwn(REGIONAL_BOARD_URL_BUILDERS, ats) ? regionsOf(ats) : [undefined, ...regionsOf(ats)];
     for (const region of regions) {
       const url = buildBoardUrl({ ats, region, board, workday_host: ats === 'workday' ? 'jobs' : undefined });
@@ -583,6 +585,45 @@ function addRows(dir, rows) {
     insertRow(dir, { ...r, careers_url: r.careers_url ?? buildBoardUrl(r), name: 'Fixture Co', source: 'community', contribution: NEW_MANIFEST.id, added: NEW_DAY });
   }
 }
+
+test('Paylocity registry rows require a lowercase GUID and its canonical URL', () => {
+  const ats = 'paylocity';
+  const board = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const careers_url = 'https://recruiting.paylocity.com/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950e';
+  const valid = pr((head) => addRows(head, [{ ats, board, careers_url }]));
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const mismatch = pr((head) => addRows(head, [{ ats, board, careers_url: `${careers_url}/` }]));
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.ok(mismatch.stderr.includes(`is not the canonical URL for this board; expected "${careers_url}"`), mismatch.stderr);
+
+  const uppercase = pr((head) => addRows(head, [{ ats, board: board.toUpperCase(), careers_url }]));
+  assert.equal(uppercase.status, 1, uppercase.stdout);
+  assert.match(uppercase.stderr, /paylocity boards are the tenant's id, a lowercase GUID/);
+});
+
+test('PageUp registry rows require a production site, lowercase id and canonical listing URL', () => {
+  const ats = 'pageup';
+  const board = '1045/cw/en-us';
+  const careers_url = 'https://careers.pageuppeople.com/1045/cw/en-us/listing/';
+  const valid = pr((head) => addRows(head, [{ ats, board, careers_url }]));
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const mismatch = pr((head) => addRows(head, [{ ats, board, careers_url: `${careers_url}?page=1` }]));
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.ok(mismatch.stderr.includes(`is not the canonical URL for this board; expected "${careers_url}"`), mismatch.stderr);
+
+  for (const [invalid, reason] of [
+    [board.toUpperCase(), /must be tenant\/site\/lang/],
+    ['01045/cw/en-us', /without leading zeros/],
+    ['1045/demo/en-us', /is a test site/],
+    ['1045/cwuat/en-us', /is a test site/],
+  ]) {
+    const result = pr((head) => addRows(head, [{ ats, board: invalid, careers_url }]));
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, reason);
+  }
+});
 
 test('--base: rows of the new subdomain ATS pass, and one Zoho Recruit tenant on two data-centre domains is two boards', () => {
   const zoho = 'fixture-co';
