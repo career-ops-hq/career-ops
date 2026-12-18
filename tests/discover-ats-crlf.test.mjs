@@ -45,7 +45,7 @@ test('employers-pick --write keeps a CRLF portals.yml CRLF', (t) => {
   writeFileSync(file, TEMPLATE.replace(/\n/g, '\r\n'));
   const r = spawnSync(process.execPath, [join(ROOT, 'employers-pick.mjs'), '--name', 'telefonica', '--write'], {
     cwd: dataRoot, encoding: 'utf8', timeout: 60_000, windowsHide: true,
-    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: file },
   });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   const after = readFileSync(file, 'utf8');
