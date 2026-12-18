@@ -225,13 +225,13 @@ test('machine-readable verdicts and the liveness log keep their shape', async (t
   const logPath = join(fx.root, 'data', 'liveness-checks.tsv');
   assert.ok(existsSync(logPath), out);
   const log = readFileSync(logPath, 'utf-8').trim().split('\n');
-  assert.equal(log[0], 'url\tchecked_at\tresult');
+  assert.equal(log[0], 'url\tchecked_at\tresult\treason');
   const rows = log.slice(1).map((l) => l.split('\t'));
-  for (const row of rows) assert.equal(row.length, 3, row.join(' | '));
+  for (const row of rows) assert.ok(row.length >= 3 && row.length <= 4, row.join(' | '));
   assert.deepEqual(
-    rows.map(([url, , result]) => [url, result]).sort(),
+    rows.filter(([, , result]) => result !== 'uncertain').map(([url, , result]) => [url, result]).sort(),
     [[URL.appliedOpen, 'active'], [URL.expired, 'expired'], [URL.rejectedOpen, 'active']].sort(),
-    'uncertain is not recorded',
+    'a conclusive verdict is recorded as before',
   );
 });
 
@@ -306,7 +306,7 @@ test('the web reads the same evidence, and only for rows with no recorded applic
   const state = (url) => awaitingAge(postingFactsForUrl(index, url), today).open.state;
   assert.equal(state(URL.rejectedOpen), 'open');
   assert.equal(state(URL.expired), 'closed');
-  assert.equal(state(URL.uncertain), 'unchecked');
+  assert.equal(state(URL.uncertain), 'uncertain');
   assert.equal(state(URL.noCandidacy), 'unchecked', 'a --no-record run leaves no trace');
   assert.match(ageLabels(awaitingAge(postingFactsForUrl(index, URL.rejectedOpen), today)).open, /^Open, checked /);
 
