@@ -18,6 +18,7 @@ import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { companyTypeOf, readScoringRules } from './lib/scoring-profile.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { writeFileAtomic } from './tracker-utils.mjs';
 import {
   COMP_FIELDS, compFromAts, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
@@ -216,7 +217,8 @@ function main() {
   for (const f of skipped) console.warn(`skipped (no Machine Summary): ${f}`);
 
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
-  fs.writeFileSync(OUT_PATH, JSON.stringify(rows, null, 2) + '\n');
+  // Atomic: a failed write keeps the previous cache that rescore and shortlist read.
+  writeFileAtomic(OUT_PATH, JSON.stringify(rows, null, 2) + '\n');
   console.log(`Wrote ${rows.length} feature rows to ${OUT_PATH} (${skipped.length} skipped).`);
 }
 
