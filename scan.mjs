@@ -4349,7 +4349,7 @@ function sameJobWriteKey(url) {
 
 // The posting url a cached JD file recorded in its frontmatter when it was
 // saved. Null when the file is missing, unreadable or carries no safe url.
-function localJdPostingUrl(ref, root = DATA_ROOT) {
+export function localJdPostingUrl(ref, root = DATA_ROOT) {
   if (typeof ref !== 'string' || !LOCAL_JD_REF.test(ref)) return null;
   try {
     const text = readFileSync(path.join(root, ref.slice('local:'.length)), 'utf-8');

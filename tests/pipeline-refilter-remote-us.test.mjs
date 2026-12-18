@@ -38,6 +38,14 @@ test('the refilter still drops a bare US row with no remote evidence', () => {
   assert.equal(refilter(row(3)), 'location_filter');
 });
 
+test('the refilter reads the work mode of a cached-JD row through its posting url', () => {
+  const workModes = new Map([['https://jobs.example.test/4', 'remote']]);
+  const resolveLocalRef = (ref) => (ref === 'local:jds/example-4.md' ? 'https://jobs.example.test/4' : null);
+  const refilter = buildPendingRefilter(CONFIG, new Map(), { workModes, resolveLocalRef });
+  assert.equal(refilter({ ...row(4), url: 'local:jds/example-4.md' }), null);
+  assert.equal(refilter({ ...row(4), url: 'local:jds/missing.md' }), 'location_filter');
+});
+
 test('loadWorkModes reads work_mode back from a scan-history file', async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
