@@ -122,6 +122,12 @@ function replaceEntry(yamlBody, key, written) {
 }
 
 function hardStops(summary) {
+  // A hard_stops value that is present but is not a list cannot be read as one:
+  // appending to it would replace the stored text with a one-item list and report
+  // success, so it is refused and left for a person to correct.
+  if (summary?.hard_stops != null && !Array.isArray(summary.hard_stops)) {
+    planError('BAD_PLAN', 'hard_stops is not a list, so it cannot be appended to; fix it in the report by hand');
+  }
   return Array.isArray(summary?.hard_stops) ? summary.hard_stops.map((item) => String(item)) : [];
 }
 
