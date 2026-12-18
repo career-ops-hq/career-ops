@@ -483,6 +483,12 @@ export function trackerRowIdentity(row) {
 //   `Req ID: JR25919` reads 25919, the same as a bare `JR25919`.
 export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:(?:id|number)(?=[\s:#])|no(?:\.|(?=\s*[:#])))(?![\s:#_-]*(?:req|jr|job|posting|ref|r_))|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
 
+// Every match in turn, so a date or a count behind one label does not hide a
+// real id behind a later one (`Posting 3 days old, req JR-10423`).
+const REQ_NUMBER_RE_ALL = new RegExp(REQ_NUMBER_RE.source, 'gi');
+const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const COUNT_NOUN_RE = /^\s+(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?|of)\b/i;
+
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
  *
@@ -500,8 +506,23 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
  */
 export function extractReqNumber(notes) {
   if (!notes) return null;
-  const m = String(notes).match(REQ_NUMBER_RE);
-  return m ? m[1].toUpperCase() : null;
+  const text = String(notes);
+  for (const m of text.matchAll(REQ_NUMBER_RE_ALL)) {
+    if (!isDateOrCount(m[1], text.slice(m.index + m[0].length))) return m[1].toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Whether what REQ_NUMBER_RE read as an id is a date (`Posting 2026-11-30`) or
+ * a count (`Posting 3 days old`, `job 2 of 3`). Two notes written on two days
+ * would otherwise carry two "ids" and keep one opening's rows apart.
+ * @param {string} id - the captured id.
+ * @param {string} after - the text that follows it.
+ */
+function isDateOrCount(id, after) {
+  if (CALENDAR_DATE_RE.test(id)) return true;
+  return /^\d+$/.test(id) && COUNT_NOUN_RE.test(after);
 }
 
 /**
