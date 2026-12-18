@@ -65,3 +65,22 @@ try {
 } finally {
   rmSync(dataRoot, { recursive: true, force: true });
 }
+
+// #8921: a summary value that is a collection is not a scalar. A mapping used to
+// throw on String() and end the collection; an array used to read as text.
+{
+  const { reportToObservation } = await import('../salary-gap.mjs');
+  const md = (summary) => `# R\n\n## Machine Summary\n\n\`\`\`yaml\n${summary}\n\`\`\`\n\n`;
+  let mapped = null;
+  let threw = null;
+  try {
+    mapped = reportToObservation(md('company:\n  toString: null\nrole: "Engineer"\n'), '1', '2026-12-18');
+  } catch (err) {
+    threw = err;
+  }
+  assert(threw === null, 'a mapping where a scalar belongs does not end the collection');
+  assert(mapped !== null && mapped.company === null && mapped.role === 'Engineer',
+    'a mapping where a scalar belongs reads as no value, and the rest of the summary still counts');
+  const array = reportToObservation(md('company: "Acme"\nrole: "Engineer"\nadvertised_comp: ["100k USD"]\n'), '1', '2026-12-18');
+  assert(array !== null && array.observation === null, 'an array is not accepted as an advertised salary');
+}

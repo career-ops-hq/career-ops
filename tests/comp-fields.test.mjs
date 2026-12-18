@@ -313,3 +313,24 @@ try {
   else process.env.CAREER_OPS_TRACKER_DB = priorDbEnv;
   rmSync(work, { recursive: true, force: true });
 }
+
+// #8921: a JSON summary is written as JSON, and an empty fence body keeps the
+// closing fence on its own line.
+{
+  const json = '# R\n\n## Machine Summary\n\n```json\n{"company":"Acme","advertised_comp":null}\n```\n\n';
+  const out = writeCompFields(json, { comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high' });
+  let parsed = null;
+  try {
+    parsed = JSON.parse(out.slice(out.indexOf('```json') + 7, out.lastIndexOf('```')).trim());
+  } catch {
+    parsed = null;
+  }
+  check(parsed !== null, 'writeCompFields keeps a JSON summary valid JSON');
+  check(parsed && parsed.company === 'Acme' && parsed.comp_min === 150000,
+    'writeCompFields adds comp_* keys to a JSON summary without losing the existing ones');
+
+  const empty = '# R\n\n## Machine Summary\n\n```yaml\n```\n\n';
+  const filled = writeCompFields(empty, { comp_min: 1, comp_source: 'jd_stated' });
+  check(/```yaml\ncomp_min: 1\n/.test(filled), 'writeCompFields puts a block into an empty fence on its own lines');
+  check(filled.includes('\n```\n'), 'writeCompFields keeps the closing fence on its own line for an empty body');
+}

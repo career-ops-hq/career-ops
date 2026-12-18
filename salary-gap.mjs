@@ -233,6 +233,10 @@ export function getStatedObservations(observations, num) {
 const yamlStr = (summary, key) => {
   const value = summary[key];
   if (value === null || value === undefined) return null;
+  // A collection is not a scalar. An array would read as text (`advertised_comp:
+  // ["100k USD"]` becoming an accepted salary) and a mapping can throw on
+  // conversion, which ends the report collection (#8921).
+  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null;
   const text = typeof value === 'string' ? value.trim() : String(value);
   return text === '' ? null : text;
 };
