@@ -420,7 +420,7 @@ const GOOGLE_SEARCH_HOSTS = new Set([
   'google.se', 'google.dk', 'google.no', 'google.fi', 'google.cz', 'google.gr', 'google.ro',
   'google.hu', 'google.co.in', 'google.co.jp', 'google.co.kr', 'google.co.nz', 'google.co.za',
   'google.co.il', 'google.com.au', 'google.com.br', 'google.com.mx', 'google.com.ar',
-  'google.com.sg', 'google.com.hk', 'google.com.tr', 'google.com.ph', 'google.com.my',
+  'google.com.sg', 'google.com.hk', 'google.co.id', 'google.com.tr', 'google.com.ph', 'google.com.my',
 ]);
 
 /**
