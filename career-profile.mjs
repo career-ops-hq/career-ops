@@ -202,9 +202,14 @@ function parseCv(text, source) {
       // `**Category:** a, b` lists skills under a label. Each skill is its own
       // fact, so the label is dropped rather than glued to the first one, and a
       // separator inside brackets belongs to its skill: `Measurement (a, b)`.
-      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
-      // Bold markers come off the chosen payload, labelled or not, before it is split.
-      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
+      // A plain `Category: a, b` label is a label too: a label holds no
+      // separator or bracket, and a colon with no space after it (`C++:20`,
+      // a URL) is not one.
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/)
+        ?? unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
+      // Bold markers come off the chosen payload, labelled or not, before it is
+      // split, and so does a period that ends the line (`AWS, GCP.`).
+      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
       const levelled = labelled ? levelLabelledSkill(labelled[1], payload) : null;
       if (levelled) addFact(section, levelled, lineNo);
       else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
