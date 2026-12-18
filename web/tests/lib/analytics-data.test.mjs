@@ -110,11 +110,18 @@ test("role text does not leak into a city and state parsed from notes", () => {
 });
 
 test("a location without a work-mode signal stays unclassified", () => {
-  const enriched = enrichAnalyticsApplication(application("Berlin; Salary USD 140K"));
+  const enriched = enrichAnalyticsApplication(application("Berlin; Salary USD 140K (posted)"));
 
   assert.equal(enriched.location, "Berlin");
   assert.equal(enriched.workMode, "");
   assert.equal(enriched.payMax, 140_000);
+});
+
+test("an unlabelled or estimated note figure is no pay value", () => {
+  assert.equal(enrichAnalyticsApplication(application("Berlin; Salary USD 140K")).payMax, 0);
+  const est = enrichAnalyticsApplication(application("Remote; est. $150-190K market"));
+  assert.equal(est.payMax, 0);
+  assert.equal(est.paySource, "");
 });
 
 test("a dollar amount explicitly qualified as CAD is not treated as USD", () => {
@@ -127,7 +134,8 @@ test("a dollar amount explicitly qualified as CAD is not treated as USD", () => 
 
 test("trailing USD qualifies compensation without accepting other currencies", () => {
   for (const [notes, expected] of [
-    ["Salary: 140K USD", 140_000],
+    ["Salary: 140K USD (posted)", 140_000],
+    ["Salary: 140K USD", 0],
     ["Salary: 140-180K USD (POSTED)", 180_000],
     ["Salary: 140K CAD", 0],
     ["Salary: CAD $140K", 0],
