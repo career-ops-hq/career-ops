@@ -56,6 +56,21 @@ test('a multiplier written with the multiplication sign is masked whole', () => 
   assert.match(out, /\[unconfirmed figure\] faster/);
 });
 
+test('a number after the kana long-vowel mark is masked', () => {
+  const out = masked('ユーザー3000人、サーバー20台。');
+  for (const figure of ['3000', '20']) {
+    assert.ok(!out.includes(figure), `"${figure}" survived the mask:\n${out}`);
+  }
+});
+
+test('punctuation after a figure stays with the sentence', () => {
+  const out = masked('Shipped in 2024. 作業を3，作業時間を2．');
+  assert.match(out, /\[unconfirmed figure\]\. /, `the full stop after 2024 was taken:\n${out}`);
+  assert.match(out, /\[unconfirmed figure\]，作業/, `the comma after 3 was taken:\n${out}`);
+  assert.match(out, /\[unconfirmed figure\]．/, `the full stop after 2 was taken:\n${out}`);
+  assert.doesNotMatch(masked('１２，０００ users'), /[０-９]/u);
+});
+
 test('a digit inside a Latin word still stays', () => {
   const out = masked('Grew B2B revenue in Q3 by 40%.');
   assert.match(out, /B2B revenue in Q3/);
