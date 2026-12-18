@@ -453,11 +453,16 @@ const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], [
   .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
   .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: word(name) })));
-const CITY_PLACES = PLACE_ALIASES.map(([code, name]) => ({ code, match: word(name) }));
+// The city counts only right before its code ("Pune, IN", "pune in"): in "Pune or
+// Indianapolis, IN" the IN belongs to Indianapolis.
+const CITY_PLACES = PLACE_ALIASES.map(([code, name]) => ({
+  code,
+  match: new RegExp(`(?<![\\p{L}\\p{N}])${escape(name)}(?:\\s*,\\s*|\\s+)${code.toLowerCase()}(?![\\p{L}\\p{N}])`, 'u'),
+}));
 
 /**
  * Whether a two-letter code in one place is the country of a well-known city
- * the same place names. "Pune, IN" names Pune, so IN there is India, not
+ * named right before it. "Pune, IN" names Pune, so IN there is India, not
  * Indiana; "Toronto, CA" is Canada and "München, DE, 80802" is Germany. Only
  * the curated city list counts, which leaves out names US towns share:
  * "Ontario, CA" and "Malta, MT" keep their state. "Holland, MI" and "Paris, TX"

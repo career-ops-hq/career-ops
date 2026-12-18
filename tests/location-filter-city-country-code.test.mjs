@@ -31,6 +31,15 @@ test('codeIsCityCountry: only a curated city and its own country code', () => {
   assert.equal(codeIsCityCountry('Ottawa, IL', 'IL'), false);
 });
 
+test('codeIsCityCountry: the city counts only right before its code', () => {
+  assert.equal(codeIsCityCountry('pune in', 'IN'), true);
+  // Here IN follows Indianapolis, so it stays Indiana.
+  assert.equal(codeIsCityCountry('Pune or Indianapolis, IN', 'IN'), false);
+  assert.equal(namesPlaceOutsideHome('Pune or Indianapolis, IN', homeCountryCodes(['United States'])), false);
+  const filter = buildLocationFilter({ always_allow: ['United States'], block: ['India', 'Pune'] });
+  assert.equal(filter('Pune or Indianapolis, IN', undefined, 'Senior Data Engineer'), true);
+});
+
 test('namesPlaceOutsideHome: a known foreign city with its own code is outside a US home', () => {
   const home = homeCountryCodes(['United States']);
   for (const place of FOREIGN) assert.equal(namesPlaceOutsideHome(place, home), true, place);
