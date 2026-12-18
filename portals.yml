@@ -1,0 +1,330 @@
+# portals.yml for the Job Fit Engine bridge (jobs-bridge.mjs).
+# Built from three AI-enablement searches (Gemini, Claude, Grok), 2026-12-18.
+# Every board below returned data from its live API on 2026-12-18.
+# Dropped because their board failed: EvenUp, Abnormal AI, Automattic.
+# Board moved and fixed: Hightouch, Thumbtack, Apollo.io (now Ashby), Togetherwork (new Greenhouse name).
+# Boards that answer but list 0 jobs today: Dataiku, Webflow, Spotify. Kept, will fill when they post.
+
+title_filter:
+  positive:
+    - "AI Enablement"
+    - "AI Adoption"
+    - "AI Transformation"
+    - "AI Value Realization"
+    - "Value Realization"
+    - "AI Operating Model"
+    - "AI Operations"
+    - "AI PMO"
+    - "AI Program"
+    - "AI Outcomes"
+    - "AI Readiness"
+    - "AI Workforce Readiness"
+    - "Workforce Readiness"
+    - "AI Capability"
+    - "AI Fluency"
+    - "AI Literacy"
+    - "AI Reskilling"
+    - "Reskilling"
+    - "Upskilling"
+    - "Work Redesign"
+    - "Workflow Redesign"
+    - "AI Governance"
+    - "Data & AI Governance"
+    - "Responsible AI Program"
+    - "Chief of Staff"
+    - "AI Chief of Staff"
+    - "GTM AI"
+    - "Revenue AI"
+    - "Sales AI"
+    - "AI for Sales"
+    - "AI Agent Operations"
+    - "Agent Operations"
+    - "Head of AI Adoption"
+    - "Change Enablement"
+    - "AI Strategy & Transformation"
+    - "Business Transformation"
+  negative:
+    - "Machine Learning Engineer"
+    - "ML Engineer"
+    - "AI Engineer"
+    - "Software Engineer"
+    - "Solutions Engineer"
+    - "Data Scientist"
+    - "Research Scientist"
+    - "Platform Engineer"
+    - "Infrastructure Engineer"
+    - "Forward Deployed Engineer"
+    - "GTM Engineer"
+    - "Solutions Architect"
+    - "Applied AI Architect"
+    - "AI Trainer"
+    - "Data Annotation"
+    - "Annotator"
+    - "Help Desk"
+    - "Support Specialist"
+    - "Platform Administrator"
+    - "Administrator"
+    - "Specialist"
+    - "Associate"
+    - "Intern"
+    - "Contract"
+    - "Contractor"
+    - "Freelance"
+    - "Sales Development"
+    - "Account Executive"
+
+tracked_companies:
+  - name: "Natera"
+    careers_url: https://job-boards.greenhouse.io/natera
+    api: https://boards-api.greenhouse.io/v1/boards/natera/jobs
+    enabled: true
+  - name: "Renaissance Learning"
+    careers_url: https://job-boards.greenhouse.io/renaissancelearning-nam
+    api: https://boards-api.greenhouse.io/v1/boards/renaissancelearning-nam/jobs
+    enabled: true
+  - name: "Kapitus"
+    careers_url: https://job-boards.greenhouse.io/kapitus
+    api: https://boards-api.greenhouse.io/v1/boards/kapitus/jobs
+    enabled: true
+  - name: "National Life Group"
+    careers_url: https://job-boards.greenhouse.io/nationallifeinsurancecompany
+    api: https://boards-api.greenhouse.io/v1/boards/nationallifeinsurancecompany/jobs
+    enabled: true
+  - name: "Definitive Healthcare"
+    careers_url: https://job-boards.greenhouse.io/definitivehc
+    api: https://boards-api.greenhouse.io/v1/boards/definitivehc/jobs
+    enabled: true
+  - name: "Reddit"
+    careers_url: https://job-boards.greenhouse.io/reddit
+    api: https://boards-api.greenhouse.io/v1/boards/reddit/jobs
+    enabled: true
+  - name: "Life360"
+    careers_url: https://job-boards.greenhouse.io/life360
+    api: https://boards-api.greenhouse.io/v1/boards/life360/jobs
+    enabled: true
+  - name: "OKX"
+    careers_url: https://job-boards.greenhouse.io/okx
+    api: https://boards-api.greenhouse.io/v1/boards/okx/jobs
+    enabled: true
+  - name: "Brunswick Group"
+    careers_url: https://job-boards.greenhouse.io/brunswickgroup
+    api: https://boards-api.greenhouse.io/v1/boards/brunswickgroup/jobs
+    enabled: true
+  - name: "Anthropic"
+    careers_url: https://job-boards.greenhouse.io/anthropic
+    api: https://boards-api.greenhouse.io/v1/boards/anthropic/jobs
+    enabled: true
+  - name: "Scale AI"
+    careers_url: https://job-boards.greenhouse.io/scaleai
+    api: https://boards-api.greenhouse.io/v1/boards/scaleai/jobs
+    enabled: true
+  - name: "Glean"
+    careers_url: https://job-boards.greenhouse.io/gleanwork
+    api: https://boards-api.greenhouse.io/v1/boards/gleanwork/jobs
+    enabled: true
+  - name: "Gong"
+    careers_url: https://job-boards.greenhouse.io/gongio
+    api: https://boards-api.greenhouse.io/v1/boards/gongio/jobs
+    enabled: true
+  - name: "Figma"
+    careers_url: https://job-boards.greenhouse.io/figma
+    api: https://boards-api.greenhouse.io/v1/boards/figma/jobs
+    enabled: true
+  - name: "GitLab"
+    careers_url: https://job-boards.greenhouse.io/gitlab
+    api: https://boards-api.greenhouse.io/v1/boards/gitlab/jobs
+    enabled: true
+  - name: "Twilio"
+    careers_url: https://job-boards.greenhouse.io/twilio
+    api: https://boards-api.greenhouse.io/v1/boards/twilio/jobs
+    enabled: true
+  - name: "Airbnb"
+    careers_url: https://job-boards.greenhouse.io/airbnb
+    api: https://boards-api.greenhouse.io/v1/boards/airbnb/jobs
+    enabled: true
+  - name: "Morgan & Morgan"
+    careers_url: https://job-boards.greenhouse.io/morganmorganlaattorney
+    api: https://boards-api.greenhouse.io/v1/boards/morganmorganlaattorney/jobs
+    enabled: true
+  - name: "DRW"
+    careers_url: https://job-boards.greenhouse.io/drweng
+    api: https://boards-api.greenhouse.io/v1/boards/drweng/jobs
+    enabled: true
+  - name: "Hightouch"
+    careers_url: https://jobs.ashbyhq.com/hightouch
+    enabled: true
+  - name: "Thumbtack"
+    careers_url: https://jobs.ashbyhq.com/thumbtack
+    enabled: true
+  - name: "Human Agency"
+    careers_url: https://job-boards.greenhouse.io/humanagency
+    api: https://boards-api.greenhouse.io/v1/boards/humanagency/jobs
+    enabled: true
+  - name: "IANS Research"
+    careers_url: https://job-boards.greenhouse.io/ians
+    api: https://boards-api.greenhouse.io/v1/boards/ians/jobs
+    enabled: true
+  - name: "Accordion"
+    careers_url: https://job-boards.greenhouse.io/accordion
+    api: https://boards-api.greenhouse.io/v1/boards/accordion/jobs
+    enabled: true
+  - name: "Togetherwork"
+    careers_url: https://job-boards.greenhouse.io/togetherwork
+    api: https://boards-api.greenhouse.io/v1/boards/togetherwork/jobs
+    enabled: true
+  - name: "AnswerRocket"
+    careers_url: https://job-boards.greenhouse.io/answerrocket
+    api: https://boards-api.greenhouse.io/v1/boards/answerrocket/jobs
+    enabled: true
+  - name: "Webflow"
+    careers_url: https://job-boards.greenhouse.io/webflow
+    api: https://boards-api.greenhouse.io/v1/boards/webflow/jobs
+    enabled: true
+  - name: "Apollo.io"
+    careers_url: https://jobs.ashbyhq.com/apollo
+    enabled: true
+  - name: "Cresta"
+    careers_url: https://job-boards.greenhouse.io/cresta
+    api: https://boards-api.greenhouse.io/v1/boards/cresta/jobs
+    enabled: true
+  - name: "Databricks"
+    careers_url: https://job-boards.greenhouse.io/databricks
+    api: https://boards-api.greenhouse.io/v1/boards/databricks/jobs
+    enabled: true
+  - name: "Intercom"
+    careers_url: https://job-boards.greenhouse.io/intercom
+    api: https://boards-api.greenhouse.io/v1/boards/intercom/jobs
+    enabled: true
+  - name: "Contentful"
+    careers_url: https://job-boards.greenhouse.io/contentful
+    api: https://boards-api.greenhouse.io/v1/boards/contentful/jobs
+    enabled: true
+  - name: "Greenhouse Software"
+    careers_url: https://job-boards.greenhouse.io/greenhouse
+    api: https://boards-api.greenhouse.io/v1/boards/greenhouse/jobs
+    enabled: true
+  - name: "Dataiku"
+    careers_url: https://job-boards.greenhouse.io/dataikujobs
+    api: https://boards-api.greenhouse.io/v1/boards/dataikujobs/jobs
+    enabled: true
+  - name: "Workhelix"
+    careers_url: https://job-boards.greenhouse.io/workhelix
+    api: https://boards-api.greenhouse.io/v1/boards/workhelix/jobs
+    enabled: true
+  - name: "Backblaze"
+    careers_url: https://job-boards.greenhouse.io/backblaze
+    api: https://boards-api.greenhouse.io/v1/boards/backblaze/jobs
+    enabled: true
+  - name: "Accela"
+    careers_url: https://job-boards.greenhouse.io/accela
+    api: https://boards-api.greenhouse.io/v1/boards/accela/jobs
+    enabled: true
+  - name: "Intradiem"
+    careers_url: https://job-boards.greenhouse.io/intradiem
+    api: https://boards-api.greenhouse.io/v1/boards/intradiem/jobs
+    enabled: true
+  - name: "AffirmedRx"
+    careers_url: https://job-boards.greenhouse.io/affirmedrxpbc
+    api: https://boards-api.greenhouse.io/v1/boards/affirmedrxpbc/jobs
+    enabled: true
+  - name: "Code for America"
+    careers_url: https://job-boards.greenhouse.io/codeforamerica
+    api: https://boards-api.greenhouse.io/v1/boards/codeforamerica/jobs
+    enabled: true
+  - name: "Axios"
+    careers_url: https://job-boards.greenhouse.io/axios
+    api: https://boards-api.greenhouse.io/v1/boards/axios/jobs
+    enabled: true
+  - name: "Anaplan"
+    careers_url: https://job-boards.greenhouse.io/anaplan
+    api: https://boards-api.greenhouse.io/v1/boards/anaplan/jobs
+    enabled: true
+  - name: "Bloomreach"
+    careers_url: https://job-boards.greenhouse.io/bloomreach
+    api: https://boards-api.greenhouse.io/v1/boards/bloomreach/jobs
+    enabled: true
+  - name: "Ridgeline"
+    careers_url: https://job-boards.greenhouse.io/ridgeline
+    api: https://boards-api.greenhouse.io/v1/boards/ridgeline/jobs
+    enabled: true
+  - name: "Zscaler"
+    careers_url: https://job-boards.greenhouse.io/zscaler
+    api: https://boards-api.greenhouse.io/v1/boards/zscaler/jobs
+    enabled: true
+  - name: "Tanium"
+    careers_url: https://job-boards.greenhouse.io/tanium
+    api: https://boards-api.greenhouse.io/v1/boards/tanium/jobs
+    enabled: true
+  - name: "Nimble Gravity"
+    careers_url: https://job-boards.greenhouse.io/nimblegravity
+    api: https://boards-api.greenhouse.io/v1/boards/nimblegravity/jobs
+    enabled: true
+  - name: "1Password"
+    careers_url: https://jobs.ashbyhq.com/1password
+    enabled: true
+  - name: "Writer"
+    careers_url: https://jobs.ashbyhq.com/writer
+    enabled: true
+  - name: "Patreon"
+    careers_url: https://jobs.ashbyhq.com/patreon
+    enabled: true
+  - name: "OpenAI"
+    careers_url: https://jobs.ashbyhq.com/openai
+    enabled: true
+  - name: "Perplexity"
+    careers_url: https://jobs.ashbyhq.com/perplexity
+    enabled: true
+  - name: "Notion"
+    careers_url: https://jobs.ashbyhq.com/notion
+    enabled: true
+  - name: "Ramp"
+    careers_url: https://jobs.ashbyhq.com/ramp
+    enabled: true
+  - name: "Spring Health"
+    careers_url: https://jobs.ashbyhq.com/deaa6ad2-d184-436b-b69e-17f761da1d94
+    enabled: true
+  - name: "Bidgely"
+    careers_url: https://jobs.ashbyhq.com/bidgely-inc
+    enabled: true
+  - name: "Raspberry AI"
+    careers_url: https://jobs.ashbyhq.com/raspberry
+    enabled: true
+  - name: "Pencil"
+    careers_url: https://jobs.ashbyhq.com/pencil
+    enabled: true
+  - name: "Multiverse"
+    careers_url: https://jobs.ashbyhq.com/multiverse
+    enabled: true
+  - name: "Juniper Square"
+    careers_url: https://jobs.ashbyhq.com/junipersquare
+    enabled: true
+  - name: "Palantir"
+    careers_url: https://jobs.lever.co/palantir
+    enabled: true
+  - name: "Spotify"
+    careers_url: https://jobs.lever.co/spotify
+    enabled: true
+  - name: "Zoox"
+    careers_url: https://jobs.lever.co/zoox
+    enabled: true
+  - name: "AHEAD"
+    careers_url: https://jobs.lever.co/thinkahead
+    enabled: true
+  - name: "Provectus"
+    careers_url: https://jobs.lever.co/provectus
+    enabled: true
+  - name: "Mendix"
+    careers_url: https://jobs.lever.co/mendix
+    enabled: true
+  - name: "Aledade"
+    careers_url: https://jobs.lever.co/aledade
+    enabled: true
+  - name: "Epoch AI"
+    careers_url: https://jobs.lever.co/epoch-ai
+    enabled: true
+  - name: "Dun & Bradstreet"
+    careers_url: https://jobs.lever.co/dnb
+    enabled: true
+  - name: "Outreach"
+    careers_url: https://jobs.lever.co/outreach
+    enabled: true
