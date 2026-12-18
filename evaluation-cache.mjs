@@ -110,29 +110,6 @@ function reportFiles(reportsDir) {
   }
 }
 
-// The one spelling the invalidation writer can replace: an unquoted top-level
-// key. A flow-style summary parses to the same object but cannot be stamped, so
-// a record that carries its cache metadata that way is not admitted (#8921).
-const CACHE_BLOCK_RE = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*/m;
-
-// stampCacheBlock replaces the cache block of a summary body and checks that the
-// result parses back to exactly the summary with the new metadata. Admission
-// runs it as a dry run, so a record is admitted only when the invalidation
-// writer can really replace its block: a column-zero comment between the
-// indented members makes the regex stop early, and the leftover members then
-// fail the reparse (#8921).
-function stampCacheBlock(raw, summary, meta) {
-  const matching = raw.match(CACHE_BLOCK_RE);
-  if (!matching) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
-  const replacement = `job_facts_cache: ${JSON.stringify(meta)}\n`;
-  const updated = raw.replace(CACHE_BLOCK_RE, () => replacement);
-  // Reject YAML aliases or unusual layout instead of risking a broader rewrite.
-  const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
-  const expected = { ...summary, job_facts_cache: meta };
-  if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
-  return updated;
-}
-
 function reportRecord(path, identity, key) {
   try {
     if (!lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) return null;
@@ -140,14 +117,6 @@ function reportRecord(path, identity, key) {
     const parsed = machineSummary(markdown);
     const meta = parsed?.summary.job_facts_cache;
     if (!isObject(meta) || meta.schema_version !== 1 || Object.keys(meta).some(k => !CACHE_FIELDS.includes(k))) return null;
-    // Admission has to match what the invalidation writer can update, or a
-    // record admitted here stops the invalidation of its duplicates there. The
-    // writer's own replacement is run as a dry run.
-    try {
-      stampCacheBlock(parsed.raw, parsed.summary, meta);
-    } catch {
-      return null;
-    }
     if (identity.listingKey(meta.listing_fingerprint) !== key) return null;
     const captured = timestamp(meta.captured_at);
     // An invalid invalidation marker must fail closed, never become 'not invalidated'.
@@ -200,15 +169,17 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         captured_at: record.meta.captured_at, invalidated_at: invalidatedAt };
       // Replace only this top-level cache block. The rest of the YAML and the
       // report stay byte-identical, including private comments and formatting.
+      const block = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*/m;
       const raw = record.parsed.raw;
-      const updated = stampCacheBlock(raw, record.parsed.summary, meta);
+      const matching = raw.match(block);
+      if (!matching) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
+      const replacement = `job_facts_cache: ${JSON.stringify(meta)}\n`;
+      const updated = raw.replace(block, () => replacement);
+      // Reject YAML aliases or unusual layout instead of risking a broader rewrite.
+      const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
+      const expected = { ...record.parsed.summary, job_facts_cache: meta };
+      if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
       const start = record.parsed.rawStart;
-      // Another writer (debrief-sync) may have replaced the report since this
-      // one read it. Writing from the stale copy would erase its change, so the
-      // source has to be unchanged at the moment of the write.
-      if (readFileSync(record.path, 'utf8') !== record.markdown) {
-        throw new Error('the report changed while this ran; run the invalidation again');
-      }
       const temp = `${record.path}.${randomUUID()}.tmp`;
       try {
         const mode = lstatSync(record.path).mode & 0o777;

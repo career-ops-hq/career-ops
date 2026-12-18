@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendContact, VALID_TYPES } from './contact-extract.mjs';
@@ -159,10 +159,7 @@ function applyReport(report, sentence) {
     if (String(summary.final_decision ?? '').trim() !== 'Skip') next.final_decision = 'Skip';
     const stops = hardStops(summary);
     if (!stops.includes(sentence)) next.hard_stops = [...stops, sentence];
-    // The report's own line ending: a CRLF report must not come back with bare
-    // LF separators inside the body (#8921).
-    const eol = /\r\n/.test(report) ? '\r\n' : '\n';
-    const jsonBody = JSON.stringify(next, null, 2).split('\n').join(eol);
+    const jsonBody = JSON.stringify(next, null, 2);
     const written = parseSummary(jsonBody);
     if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {
       planError('BAD_PLAN', 'the Machine Summary could not be rewritten safely; edit final_decision and hard_stops by hand');
@@ -250,16 +247,7 @@ export async function applyDebriefSync(plan) {
       const next = applyReport(original, normalized.dealbreaker);
       checkDealbreakerNote(normalized.appNum, identity, normalized.dealbreaker, root);
       if (next !== original) {
-        // The report may be owner-only: the replacement inode has to keep its
-        // mode, or the write widens access to candidate-fit content (#8921).
-        const mode = statSync(reportPath).mode & 0o777;
-        // Another writer (job-facts invalidation) may have replaced the report
-        // since this one read it, and writing from the stale copy would erase
-        // that change. The source has to be unchanged at the write.
-        if (readFileSync(reportPath, 'utf8') !== original) {
-          planError('BAD_PLAN', 'the report changed while this ran; run it again');
-        }
-        writeFileAtomic(reportPath, next, { mode });
+        writeFileAtomic(reportPath, next);
         wrote = true;
       }
     }
