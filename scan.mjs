@@ -677,16 +677,19 @@ function compileUsStateAbbrev(abbr) {
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
 // "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
+// Some providers (SuccessFactors) join places with " / ", which separates
+// places too; "Dallas/Fort Worth, TX" has no spaces and stays one place.
 // The country slot can also hold a country name ("Perth, WA, Australia") and
 // can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
-// skipped only when the part before it is a country code or name, so the FL in
-// "Coconut Creek, FL 33073" stays a state.
+// skipped only when the part before it is a country name, "US", or a code that
+// is not also a USPS code: in "Cambridge, Middlesex County, MA, 02139" MA is
+// the state, and the FL in "Coconut Creek, FL 33073" stays a state too.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]/).flatMap((place) => {
+  return lower.split(/[;·]|\s\/\s/).flatMap((place) => {
     let parts = place.split(',');
-    const country = (part) => /^\p{L}{2}$/u.test(part) || Boolean(canonicalCountryName(part));
+    const country = (part) => (/^\p{L}{2}$/u.test(part) ? part === 'us' || !USPS_CODES.has(part) : Boolean(canonicalCountryName(part)));
     const beforePostal = parts.slice();
     while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
     if (beforePostal.length < parts.length && country(beforePostal.at(-1).trim())) parts = beforePostal;
