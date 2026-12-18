@@ -755,7 +755,16 @@ export async function fillSession(
         const answer = value.trim();
         const remembered = s.written?.get(fid);
         if (answer && (!current || current === remembered)) {
-          if (current !== answer) await loc.fill(answer);
+          if (current !== answer) {
+            await loc.fill(answer);
+            // Workable keeps address suggestions over the next control until blur.
+            // Leave the typed address intact without selecting a suggestion or pressing Enter.
+            const isAddress = meta.type === "text" && [meta.nativeName, meta.nativeId, meta.label]
+              .some((key) => /^address\s*\*?$/i.test(key ?? ""));
+            if (isAddress && /(^|\.)workable\.com$/i.test(new URL(s.frame.url()).hostname)) {
+              await loc.blur();
+            }
+          }
           (s.written ??= new Map()).set(fid, answer);
         }
       }
