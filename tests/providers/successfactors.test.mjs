@@ -296,6 +296,7 @@ try {
       tile('416', 'Site-Manager', { city: 'Somewhere', country: 'XQ' }),
       tile('417', 'Site-Manager', { location: 'Bologna, IT, NA' }),
       tile('418', 'Site-Manager', { city: 'Dublin', country: 'Ir' }),
+      tile('419', 'Site-Manager', { city: 'Mumbai • Pune', country: 'IN' }),
     ].join('');
     const rows = parseTiles(frag, jobBase);
     const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
@@ -331,6 +332,7 @@ try {
       406: ['Mumbai, India', 'Pune, India'],
       409: ['Halle, DE, 06112', 'Berlin, BE, Germany, 10119'],
       412: ['Finland', 'Germany'],
+      419: ['Mumbai, India', 'Pune, India'],
     };
     const badPlaces = Object.entries(wantPlaces)
       .filter(([id, places]) => JSON.stringify(gotPlaces[id]) !== JSON.stringify(places))

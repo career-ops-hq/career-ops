@@ -691,15 +691,16 @@ function compileUsStateAbbrev(abbr) {
 // "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
 // The country slot can also hold a country name ("Perth, WA, Australia") and
 // can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
-// skipped only when the part before it is a country code or name, so the FL in
-// "Coconut Creek, FL 33073" stays a state.
+// skipped only when the part before it is a country name, "US", or a code that
+// is not also a USPS code: in "Cambridge, Middlesex County, MA, 02139" MA is
+// the state, and the FL in "Coconut Creek, FL 33073" stays a state too.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     let parts = place.split(',');
-    const country = (part) => /^\p{L}{2}$/u.test(part) || Boolean(canonicalCountryName(part));
+    const country = (part) => (/^\p{L}{2}$/u.test(part) ? part === 'us' || !USPS_CODES.has(part) : Boolean(canonicalCountryName(part)));
     const beforePostal = parts.slice();
     while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
     if (beforePostal.length < parts.length && country(beforePostal.at(-1).trim())) parts = beforePostal;

@@ -283,7 +283,7 @@ function tilePlaces(block, path, title) {
     const full = field(name);
     if (full.length) return [...new Set(full.flatMap((p) => p.split(/\s+•\s+/)).map(renderedPlaceCountry))];
   }
-  const fromField = field('city');
+  const fromField = [...new Set(field('city').flatMap((p) => p.split(/\s+•\s+/)))];
   const slugCity = fromField.length ? '' : cityFromSlug(path, title);
   const cities = fromField.length ? fromField : slugCity ? [slugCity] : [];
   const country = field('country').map(countryFieldName).join(' / ');
