@@ -23,6 +23,14 @@ test('a bare US label stays rejected for hybrid, onsite, and unknown work mode',
   }
 });
 
+test('a bare US label stays rejected when workplaceType is hybrid or onsite, even with isRemote', () => {
+  const accepts = buildLocationFilter(chicagoOrRemoteUs);
+  for (const workplaceType of ['hybrid', 'onsite']) {
+    assert.equal(accepts('United States', '', 'Analyst', { workplaceType, isRemote: true }), false, workplaceType);
+  }
+  assert.equal(accepts('United States', '', 'Analyst', { workplaceType: 'remote', isRemote: false }), true);
+});
+
 test('a remote non-US label stays rejected, and a non-US home list does not admit a bare US', () => {
   const accepts = buildLocationFilter(chicagoOrRemoteUs);
   assert.equal(accepts('Germany', '', 'Analyst', { workplaceType: 'remote' }), false);
