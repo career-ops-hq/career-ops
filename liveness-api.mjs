@@ -42,6 +42,7 @@ import { parseWwrFeed } from './providers/weworkremotely.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { ZOHO_HOST_RE, isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
 import { HOST_RE as ULTIPRO_HOST_RE, extractCandidateOpportunityDetail } from './providers/ultipro.mjs';
+import { BOARD_URL as ATLASSIAN_BOARD_URL, parseListings as parseAtlassianListings } from './providers/atlassian.mjs';
 import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
 import { PATH_BREAKING_CHAR, PATH_BREAKING_CHAR_ENCODED_ONCE } from './providers/arbeitsagentur.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
@@ -438,6 +439,40 @@ const ATS_PROVIDERS = [
       let html;
       try { html = await res.text(); } catch { return null; }
       return classifyUltiproDetailPage(html, id);
+    },
+  },
+  {
+    id: 'atlassian',
+    // www.atlassian.com/company/careers/details/{id}, the URL providers/atlassian.mjs
+    // writes. The details page answers 200 with the full posting and its Apply
+    // button even after the posting has left the jobs list, so neither the
+    // status nor the browser can tell. The jobs list page is the source of
+    // truth: `api` is that fixed page, and `interpret` checks whether {id} is
+    // in it. {id} never reaches the request URL.
+    match(u) {
+      if (u.hostname !== 'www.atlassian.com') return null;
+      const m = u.pathname.match(/^\/company\/careers\/details\/(\d+)\/?$/);
+      return m ? { id: m[1] } : null;
+    },
+    api: () => ATLASSIAN_BOARD_URL,
+    accept: 'text/html',
+    // The list page is about 2 MB.
+    timeoutMs: 20_000,
+    // No status of the list page says anything about this posting, and the
+    // browser fallback would read the details page as live. A failing list
+    // page is therefore uncertain: 404/410 and 403 here, 429 and 5xx through
+    // `apiUnavailableUncertain`, a failed request (network, timeout, redirect)
+    // through `transportErrorUncertain`.
+    interpretStatuses: [200, 403, 404, 410],
+    apiUnavailableUncertain: true,
+    transportErrorUncertain: true,
+    async interpret(res, { id }) {
+      if (res.status !== 200) {
+        return { result: 'uncertain', code: 'atlassian_api_unavailable', reason: `Atlassian jobs list page answered ${res.status} — inconclusive, retry later` };
+      }
+      let html;
+      try { html = await res.text(); } catch { html = undefined; }
+      return classifyAtlassianBoard(html, id);
     },
   },
   {
@@ -1113,6 +1148,49 @@ export function classifyUltiproDetailPage(html, id) {
 }
 
 /**
+ * Decide liveness for one Atlassian posting from the jobs list page.
+ * Pure + deterministic (no I/O), mirroring classifyAshbyBoard.
+ *
+ * The list page embeds every open posting (see providers/atlassian.mjs). If
+ * {id} is in the list, the posting is live. If the list parsed, every row has
+ * an id and none is {id}, the posting is closed. A page that does not parse
+ * (a markup change, an error page), an empty list, or a list with a row
+ * whose id cannot be read is uncertain, not null: the browser rung would read
+ * the details page, which shows an Apply button for a closed posting too. An
+ * empty list more likely means a broken page than a closed board, and a row
+ * without an id could be this posting.
+ *
+ * @param {any} html - the jobs list page's body
+ * @param {string} id - the numeric posting id from the details URL
+ * @returns {{ result: 'active' | 'expired' | 'uncertain', code: string, reason: string }}
+ */
+export function classifyAtlassianBoard(html, id) {
+  const unreadable = { result: 'uncertain', code: 'atlassian_board_unreadable', reason: 'Atlassian jobs list page has no readable list of postings' };
+  let items;
+  try {
+    items = parseAtlassianListings(html);
+  } catch {
+    return unreadable;
+  }
+  const ids = new Set();
+  let missingIds = 0;
+  for (const item of items) {
+    const raw = item && typeof item === 'object' ? /** @type {any} */ (item).fields?.id : undefined;
+    const value = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+    if (value) ids.add(value);
+    else missingIds += 1;
+  }
+  if (ids.size === 0) return unreadable;
+  if (ids.has(String(id))) {
+    return { result: 'active', code: 'atlassian_board_listed', reason: 'Atlassian jobs list includes the posting (live)' };
+  }
+  if (missingIds > 0) {
+    return { result: 'uncertain', code: 'atlassian_board_partial', reason: `Atlassian jobs list has ${missingIds} posting(s) without a readable id, one of them could be this posting` };
+  }
+  return { result: 'expired', code: 'atlassian_board_unlisted', reason: 'Atlassian jobs list no longer includes the posting' };
+}
+
+/**
  * Decide liveness for one Workday posting from the body of a 403 on its per-job
  * CXS endpoint. Pure + deterministic (no I/O), mirroring classifyAshbyBoard.
  *
@@ -1136,7 +1214,7 @@ export function classifyWorkday403(json) {
  * Map a posting URL to its ATS API URL, or null if it isn't a known ATS posting
  * (or any extracted segment fails the strict charset). Pure + deterministic.
  * @param {string} rawUrl
- * @returns {{ ats: string, apiUrl: string, method: string, body?: string, parts: Record<string, string>, timeoutMs?: number, throttleMs?: number, accept?: string, interpret?: (res: Response, parts: Record<string, string>, signal: AbortSignal) => Promise<{ result: 'active' | 'expired' | 'uncertain', code: string, reason: string } | null>, interpretStatuses?: number[], api404Authoritative: boolean } | null}
+ * @returns {{ ats: string, apiUrl: string, method: string, body?: string, parts: Record<string, string>, timeoutMs?: number, throttleMs?: number, accept?: string, interpret?: (res: Response, parts: Record<string, string>, signal: AbortSignal) => Promise<{ result: 'active' | 'expired' | 'uncertain', code: string, reason: string } | null>, interpretStatuses?: number[], api404Authoritative: boolean, apiUnavailableUncertain: boolean, transportErrorUncertain: boolean } | null}
  */
 export function resolveAtsApi(rawUrl) {
   let u;
@@ -1173,6 +1251,7 @@ export function resolveAtsApi(rawUrl) {
       api404Authoritative: provider.api404Authoritative !== false,
       interpretBoard: provider.interpretBoard,
       apiUnavailableUncertain: provider.apiUnavailableUncertain === true,
+      transportErrorUncertain: provider.transportErrorUncertain === true,
     };
   }
   return null;
@@ -1252,7 +1331,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   }
   const resolved = resolveAtsApi(url);
   if (!resolved) return null;
-  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain } = resolved;
+  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain, transportErrorUncertain } = resolved;
   const cacheBoard = Boolean(boardCache && interpretBoard);
   // Checked before the throttle: a board already in hand costs no request.
   if (cacheBoard && boardCache.has(apiUrl)) return interpretBoard(boardCache.get(apiUrl), parts);
@@ -1286,6 +1365,11 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
         });
       }
     } catch {
+      // A provider whose browser fallback cannot decide (Atlassian's details
+      // page always shows Apply) reports uncertain so a later scan retries.
+      if (transportErrorUncertain) {
+        return { result: 'uncertain', code: `${ats}_api_unreachable`, reason: 'ATS API request failed (network, timeout or redirect) — inconclusive, retry later' };
+      }
       return null; // network / timeout / redirect → inconclusive, let Playwright decide
     }
 
@@ -1313,9 +1397,10 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
     if (res.status === 200) {
       return { result: 'active', code: `${ats}_api_ok`, reason: 'ATS API returns the posting (live)' };
     }
-    // Workday only: a throttled or failing CXS API says nothing about the
-    // posting, and its browser fallback reads the unrendered SPA as expired.
-    // Report uncertain so a later scan retries.
+    // Providers whose browser fallback cannot decide (Workday reads the
+    // unrendered SPA as expired, Atlassian's details page always shows Apply):
+    // a throttled or failing API says nothing about the posting. Report
+    // uncertain so a later scan retries.
     if (apiUnavailableUncertain && (res.status === 429 || res.status >= 500)) {
       return { result: 'uncertain', code: `${ats}_api_unavailable`, reason: `ATS API answered ${res.status} — inconclusive, retry later` };
     }
