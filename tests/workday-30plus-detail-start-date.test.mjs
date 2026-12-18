@@ -121,3 +121,52 @@ test('inverse: a --since window inside the "30+" bucket spends no date-only requ
   await workday.fetch(entry, ctx);
   assert.deepEqual(calls.filter((u) => u !== `${BASE}/jobs`), [], 'minAgeDays already places these outside the window');
 });
+
+// A full first page of "30+ Days Ago" rows has no dated posting, which used to
+// stop pagination as a no-date board. Under a wide --since those rows can be
+// dated from their detail, so the later pages must still be read.
+function pagedCtx(pages, details) {
+  const offsets = [];
+  return {
+    offsets,
+    ctx: {
+      sleep: async () => {},
+      fetchJson: async (url, opts) => {
+        if (url === `${BASE}/jobs`) {
+          const offset = JSON.parse(opts.body).offset;
+          offsets.push(offset);
+          return pages[offset / 20] ?? { total: 40, jobPostings: [] };
+        }
+        const path = url.slice(BASE.length);
+        if (details[path]) return details[path];
+        const err = new Error('HTTP 404');
+        err.status = 404;
+        throw err;
+      },
+    },
+  };
+}
+const oldRow = (n) => ({ ...OLD, title: `Lab Coordinator ${n}`, externalPath: `/job/Austin-TX/Lab-Coordinator_JR${n}` });
+const fullPage = (from) => Array.from({ length: 20 }, (_, i) => oldRow(from + i));
+
+test('a first page of only "30+ Days Ago" rows still paginates under a wide --since', async () => {
+  const pages = [
+    { total: 40, jobPostings: fullPage(100) },
+    { total: 40, jobPostings: fullPage(200) },
+  ];
+  const { ctx, offsets } = pagedCtx(pages, {});
+  ctx.sinceMs = WIDE();
+  await workday.fetch(entry, ctx);
+  assert.deepEqual(offsets, [0, 20]);
+});
+
+test('inverse: a first page of only "30+ Days Ago" rows stops after page 0 when the --since window sits inside the bucket', async () => {
+  const pages = [
+    { total: 40, jobPostings: fullPage(100) },
+    { total: 40, jobPostings: fullPage(200) },
+  ];
+  const { ctx, offsets } = pagedCtx(pages, {});
+  ctx.sinceMs = Date.now() - 10 * DAY;
+  await workday.fetch(entry, ctx);
+  assert.deepEqual(offsets, [0]);
+});
