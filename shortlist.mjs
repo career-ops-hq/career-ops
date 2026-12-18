@@ -23,6 +23,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { readScoringWeights } from './lib/scoring-profile.mjs';
 import { classifyComp, loadFeatures, rescoreAll } from './rescore.mjs';
+import { recentlyAppliedLabel } from './lib/recently-applied.mjs';
 import { isPosted } from './lib/comp-fields.mjs';
 
 const USAGE = `Usage: node shortlist.mjs [options]
@@ -125,6 +126,7 @@ function buildShortlist({ minFit, topN, includeSkipped = false }) {
         comp_status: comp.status, // 'meets' | 'below' | 'unknown'
         fit_yes_comp_no: fitYesCompNo,
         why_apply: whyApply(r, comp),
+        recently_applied: feat.recently_applied ?? null,
         reasons: r.reasons,
       };
     });
@@ -155,6 +157,7 @@ function printSummary({ rows, minFit, topN, skippedByReport = 0 }) {
     console.log(`${rank}${r.fit_score.toFixed(1)}  #${r.report_num}  ${r.company} — ${r.role}${warn}`);
     console.log(`     ${r.flags}  |  ${compLabel}`);
     console.log(`     why: ${r.why_apply}`);
+    if (r.recently_applied) console.log(`     [!] recently applied: ${recentlyAppliedLabel(r.recently_applied)}`);
   });
   console.log('');
 }

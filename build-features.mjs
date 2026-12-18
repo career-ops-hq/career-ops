@@ -18,6 +18,7 @@ import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { companyTypeOf, readScoringRules } from './lib/scoring-profile.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { loadAppliedRows, recentlyApplied } from './lib/recently-applied.mjs';
 import {
   COMP_FIELDS, compFromAts, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
@@ -72,7 +73,7 @@ function icVsMgmt(role = '', hardStops = [], softGaps = [], riskSummary = {}) {
  * One neutral feature row for a report, or { skipped: true } when it has no
  * Machine Summary. `profile` is readProfileTarget(); `rules` is readScoringRules().
  */
-export function buildRow(file, md, { profile, rules }) {
+export function buildRow(file, md, { profile, rules, applied = [] }) {
   const ms = loadMachineSummary(md);
   if (!ms) return { skipped: true, file };
 
@@ -134,6 +135,8 @@ export function buildRow(file, md, { profile, rules }) {
     company_type: companyTypeOf(company, rules),
     preferred_employer: rules.preferred_employer.test(company || ''),
     ic_vs_mgmt: icVsMgmt(role || '', ms.hard_stops, ms.soft_gaps, ms.risk_summary),
+    // Advisory only: applied to this company in the last 90 days. Never skips or re-scores.
+    recently_applied: recentlyApplied(company, applied),
   };
 }
 
@@ -207,7 +210,7 @@ function main() {
     console.error(`Unknown argument: ${unknown[0]}\n\n${USAGE}`);
     process.exit(1);
   }
-  const { rows, skipped } = loadRows({ profile: readProfileTarget(), rules: readScoringRules() });
+  const { rows, skipped } = loadRows({ profile: readProfileTarget(), rules: readScoringRules(), applied: loadAppliedRows(DATA_ROOT) });
 
   if (args.includes('--summary')) {
     printSummary(rows);
