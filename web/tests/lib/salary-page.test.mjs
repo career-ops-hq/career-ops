@@ -4,9 +4,10 @@ import { test } from "node:test";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
-test("the sidebar lists Salary right after Analytics", () => {
+test("the sidebar has no Salary item; Analytics is the way in", () => {
   const nav = read("../../src/lib/nav-items.ts");
-  assert.match(nav, /href: "\/analytics"[^\n]*\n\s*\{ href: "\/salary", label: "Salary", icon: Banknote \}/);
+  assert.doesNotMatch(nav, /\/salary/);
+  assert.match(nav, /href: "\/analytics"/);
 });
 
 test("the Salary page reads the tracker's pay rows and the profile target", () => {
