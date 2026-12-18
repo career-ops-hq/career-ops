@@ -63,7 +63,8 @@ export async function GET(req: NextRequest) {
   }
   const slash = file.indexOf("/");
   const prefix = (slash < 0 ? "" : file.slice(0, slash)) as keyof ReturnType<typeof roots>;
-  const base = r[prefix];
+  // Own keys only: an inherited name (constructor, __proto__) is not a folder.
+  const base = Object.hasOwn(r, prefix) ? r[prefix] : undefined;
   if (!base) return new Response("forbidden", { status: 403 });
   const type = TYPES[path.extname(file).toLowerCase()];
   if (!type) return new Response("unsupported", { status: 415 });

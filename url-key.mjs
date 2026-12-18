@@ -41,7 +41,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkedInCanonicalKey, linkedInPathJobId } from './lib/linkedin-url.mjs';
-import { resolveHimalayasPosting } from './himalayas-posting.mjs';
+import { resolveHimalayasPosting } from './lib/himalayas-url.mjs';
 
 // Query params that identify a click/campaign, never the posting itself. Keep
 // this list literal and board-specific; see the RFC note above on why generic
@@ -164,6 +164,8 @@ const AGGREGATOR_SUPPLEMENT = [
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
+  'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
+  'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
   // Job boards and search sites that list many employers' jobs under their own URLs.
   // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
@@ -186,7 +188,6 @@ const AGGREGATOR_SUPPLEMENT = [
   'simplyhired.ie',       // board (regional SimplyHired)
   'resumegeni.com',       // board
   'findroles.com',        // board
-  'app.welcometothejungle.com', // board
   'aijobs.net',           // board
   'aijobs.app',           // board
   'voiceaispace.com',     // board
@@ -342,7 +343,7 @@ const AGGREGATOR_POSTING_ID = {
     return jk && /^[\w-]+$/.test(jk) ? jk : null;
   },
   // himalayas.app/companies/{companySlug}/jobs/{jobSlug}, parsed by the resolver
-  // the liveness check already uses (himalayas-posting.mjs). A job slug is unique
+  // the liveness check already uses (lib/himalayas-url.mjs, re-exported by himalayas-posting.mjs). A job slug is unique
   // within its company: a second posting with the same title gets a numeric suffix
   // (`senior-security-engineer-6458775437`), so the pair is the posting identity.
   // Anything that resolver refuses (another host label, a non-tracking query
@@ -447,8 +448,8 @@ export function aggregatorPostingId(raw) {
 }
 
 // A hash-routed board names its posting in the fragment: `#/job/{id}`,
-// `#/jobs/{id}`, with an optional trailing slash, `#!` prefix and query.
-const FRAGMENT_POSTING_ROUTE = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+// `#/jobs/{id}`, `#detail/job/{id}` (RippleHire), with an optional trailing slash, `#!` prefix and query.
+const FRAGMENT_POSTING_ROUTE = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
 
 /**
  * The posting id a recognized `#/job/{id}` or `#/jobs/{id}` fragment route
@@ -620,7 +621,7 @@ export const LANGUAGE_PARAMS = ['language', 'lang', 'locale'];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: '', script: '' };
   const frag = new URLSearchParams(match[3]);
   let language = '';

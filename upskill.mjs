@@ -102,7 +102,9 @@ function readTextIfExists(path) {
 // a v1 gap list and a v2 one are not comparable — a gap "appearing" in v2 may
 // simply be a word the v1 vocabulary could not see, and a gap "closing" may be
 // an employer name that v1 mistook for a skill.
-export const SCHEMA_VERSION = 2;
+// v3 (2026-12-11): a cv.md link counts by its text, not its URL, so a skill
+// named only in a link target is a gap in v3 where v2 counted it as known.
+export const SCHEMA_VERSION = 3;
 
 // Reports below this global score count as "low fit" — the population whose
 // gaps matter most. Matches the apply threshold in Ethical Use (CLAUDE.md).
@@ -112,6 +114,7 @@ const LOW_FIT_SCORE = 4.0;
 // upskill, jd-skill-gap, and analyze-patterns share ONE source of truth. Re-
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
@@ -210,6 +213,10 @@ export function stripMarkdownComments(raw) {
  * aggregate and targeted paths cannot drift — the drift class #1896 exists to
  * prevent.
  *
+ * A markdown link in cv.md counts by its text, not its target, as in
+ * jd-skill-gap and keyword-match: a repo slug like `kafka-terraform-operator`
+ * in a URL is not a skill the CV shows a reader.
+ *
  * @param {string} cvRaw       raw cv.md (or cv-example.md)
  * @param {string} profileRaw  raw config/profile.yml
  * @param {(err: Error) => void} [onProfileParseFailure]  forwarded to yamlValueText
@@ -217,7 +224,7 @@ export function stripMarkdownComments(raw) {
  */
 export function knownSkillsText(cvRaw, profileRaw, onProfileParseFailure) {
   return [
-    stripMarkdownComments(cvRaw),
+    collapseMarkdownLinks(stripMarkdownComments(cvRaw)),
     yamlValueText(profileRaw, onProfileParseFailure),
   ].join('\n');
 }

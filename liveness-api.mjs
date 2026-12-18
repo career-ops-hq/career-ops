@@ -45,6 +45,7 @@ import { HOST_RE as ULTIPRO_HOST_RE, extractCandidateOpportunityDetail } from '.
 import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
 import { PATH_BREAKING_CHAR, PATH_BREAKING_CHAR_ENCODED_ONCE } from './providers/arbeitsagentur.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
+import { cxsTenantFromHost } from './providers/workday.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
 import { linkedInJobId, linkedInGuestUrl } from './lib/linkedin-url.mjs';
 
@@ -250,8 +251,9 @@ const ATS_PROVIDERS = [
     timeoutMs: 20_000,
     // The API is board-level, so a 404 means the board API is off for this org
     // (embed-only boards such as Whatnot, providers/ashby.mjs `ashby.embed`) or
-    // the slug is wrong. Neither says THIS posting is gone: removal shows as a
-    // 200 board that no longer lists the id (`ashby_api_unlisted`).
+    // the slug is wrong. Neither says THIS posting is gone. A 200 board that
+    // does not list the id says nothing conclusive either: an unlisted posting
+    // is live behind its direct link (`ashby_api_unlisted`, uncertain).
     api404Authoritative: false,
     // One board answers for every posting under the org, so a caller checking
     // several postings can pass checkLivenessViaApi a `boardCache` and fetch it
@@ -301,8 +303,10 @@ const ATS_PROVIDERS = [
     },
     api: ({ hostKind, tenant, shard, site, jobPath }) => hostKind === 'site'
       ? `https://${shard}.myworkdaysite.com/wday/cxs/${tenant}/${site}/job/${jobPath}`
-      : `https://${tenant}.${shard}.myworkdayjobs.com/wday/cxs/${tenant}/${site}/job/${jobPath}`,
+      // A hyphenated host serves an underscored tenant id (see cxsTenantFromHost).
+      : `https://${tenant}.${shard}.myworkdayjobs.com/wday/cxs/${cxsTenantFromHost(tenant)}/${site}/job/${jobPath}`,
     interpretStatuses: [403],
+    apiUnavailableUncertain: true,
     async interpret(res) {
       let json;
       try {
@@ -759,15 +763,17 @@ export async function throttleProviderRequest(providerId, intervalMs) {
  * Decide liveness for one Ashby posting from its org's job-board API payload.
  * Pure + deterministic (no I/O), mirroring classifyLiveness in liveness-core.mjs.
  *
- * The public board lists only currently-published postings, so a posting that is
- * absent (or explicitly `isListed: false`) has been removed/unlisted → expired.
- * A present, listed posting → active. An unexpected shape → null (inconclusive),
- * so a future API change degrades to a Playwright fallback rather than a false
+ * A present, listed posting → active. A posting the board does not list, absent
+ * or explicitly `isListed: false`, → uncertain: Ashby keeps an unlisted posting
+ * live behind its direct link, so absence from the public board is not proof it
+ * closed, and an `expired` here let `check-liveness --discard-expired --apply`
+ * discard a live tracker row. An unexpected shape → null (inconclusive), so a
+ * future API change degrades to a Playwright fallback rather than a false
  * "expired".
  *
  * @param {any} json - parsed job-board response, expected shape `{ jobs: [...] }`
  * @param {string} jobId - the {jobId} from jobs.ashbyhq.com/{org}/{jobId}
- * @returns {{ result: 'active' | 'expired', code: string, reason: string } | null}
+ * @returns {{ result: 'active' | 'uncertain', code: string, reason: string } | null}
  */
 export function classifyAshbyBoard(json, jobId) {
   if (!json || !Array.isArray(json.jobs)) return null; // unexpected shape → fall back
@@ -776,7 +782,7 @@ export function classifyAshbyBoard(json, jobId) {
   if (job && job.isListed !== false) {
     return { result: 'active', code: 'ashby_api_ok', reason: 'Ashby posting is listed on the board (live)' };
   }
-  return { result: 'expired', code: 'ashby_api_unlisted', reason: 'Ashby posting not listed on the board — removed/unlisted' };
+  return { result: 'uncertain', code: 'ashby_api_unlisted', reason: 'Ashby posting not listed on the public board (removed, or unlisted but live)' };
 }
 
 /**
@@ -1146,6 +1152,7 @@ export function resolveAtsApi(rawUrl) {
       interpretStatuses: provider.interpretStatuses,
       api404Authoritative: provider.api404Authoritative !== false,
       interpretBoard: provider.interpretBoard,
+      apiUnavailableUncertain: provider.apiUnavailableUncertain === true,
     };
   }
   return null;
@@ -1225,7 +1232,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   }
   const resolved = resolveAtsApi(url);
   if (!resolved) return null;
-  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard } = resolved;
+  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain } = resolved;
   const cacheBoard = Boolean(boardCache && interpretBoard);
   // Checked before the throttle: a board already in hand costs no request.
   if (cacheBoard && boardCache.has(apiUrl)) return interpretBoard(boardCache.get(apiUrl), parts);
@@ -1286,7 +1293,13 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
     if (res.status === 200) {
       return { result: 'active', code: `${ats}_api_ok`, reason: 'ATS API returns the posting (live)' };
     }
-    return null; // 429/5xx/other → inconclusive, fall back to the browser check
+    // Workday only: a throttled or failing CXS API says nothing about the
+    // posting, and its browser fallback reads the unrendered SPA as expired.
+    // Report uncertain so a later scan retries.
+    if (apiUnavailableUncertain && (res.status === 429 || res.status >= 500)) {
+      return { result: 'uncertain', code: `${ats}_api_unavailable`, reason: `ATS API answered ${res.status} — inconclusive, retry later` };
+    }
+    return null; // other statuses → inconclusive, fall back to the browser check
   } catch {
     return null; // interpret abort / unexpected error → inconclusive
   } finally {
