@@ -206,6 +206,12 @@ const CALL_SITES = [
     args: [],
     probe: 'none',
   },
+  {
+    source: 'web/src/lib/comp-server.ts',
+    script: 'tracker.mjs',
+    args: ['query', '--json'],
+    probe: 'run',
+  },
 ];
 
 /**
