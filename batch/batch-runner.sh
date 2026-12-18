@@ -889,7 +889,11 @@ log_discard() {
 liveness_gate_check() {
   local url="$1"
   local script="${LIVENESS_CHECK_SCRIPT:-$PROJECT_DIR/check-liveness.mjs}"
-  [[ -f "$script" ]] || return 0
+  local vfile="${LIVENESS_VERDICT_FILE:-}"
+  if [[ ! -f "$script" ]]; then
+    liveness_record_verdict "$vfile" "could not check (check-liveness.mjs is missing)"
+    return 0
+  fi
   local out rc=0
   if command -v timeout >/dev/null 2>&1; then
     out=$(timeout 120 node "$script" --no-record --no-fallback "$url" 2>/dev/null) || rc=$?
@@ -899,14 +903,31 @@ liveness_gate_check() {
   # An expired result exits 1 after printing the Results: summary, which comes
   # only after cleanup. Any other status (timeout 124, a signal, a fatal error
   # before the summary) is an unfinished check, so the worker runs.
-  [[ "$rc" -eq 1 ]] || return 0
-  printf '%s\n' "$out" | grep -q '^Results: ' || return 0
-  local reason
-  reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
-  if printf '%s\n' "$out" | grep -q '^❌ expired'; then
-    printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160
+  if [[ "$rc" -eq 1 ]] && printf '%s\n' "$out" | grep -q '^Results: ' && printf '%s\n' "$out" | grep -q '^❌ expired'; then
+    local reason
+    reason=$(printf '%s\n' "$out" | awk '/^❌ expired/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')
+    reason=$(printf '%s' "$reason" | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "closed (${reason:-expired})"
+    printf '%s' "$reason"
     return 3
   fi
+  # The worker is told what was measured: live, or why the check could not say.
+  if printf '%s\n' "$out" | grep -q '^✅ active'; then
+    liveness_record_verdict "$vfile" "live"
+  elif printf '%s\n' "$out" | grep -q '^⚠️ uncertain'; then
+    local why
+    why=$(printf '%s\n' "$out" | awk '/^⚠️ uncertain/ { getline; sub(/^[[:space:]]+/, ""); print; exit }' | tr -d '\n' | tr -c '[:print:]' ' ' | head -c 160)
+    liveness_record_verdict "$vfile" "could not check (${why:-no reason given})"
+  else
+    liveness_record_verdict "$vfile" "could not check (the check did not finish)"
+  fi
+  return 0
+}
+
+# Writes the liveness verdict the worker is shown to $1 (a file, because the
+# gate runs in a command substitution). No file named: nothing to record.
+liveness_record_verdict() {
+  if [[ -n "$1" ]]; then printf '%s' "$2" > "$1" 2>/dev/null || true; fi
   return 0
 }
 
@@ -1708,6 +1729,7 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
+  local liveness_verdict_file=""
   if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
     local early_stale_out early_stale_rc=0 early_stale_now
     early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
@@ -1724,7 +1746,9 @@ process_offer() {
   fi
   if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
     local _lv_reason _lv_rc=0
-    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
+    liveness_verdict_file="${jd_file}.liveness"
+    track_offer_file "$liveness_verdict_file"
+    _lv_reason=$(LIVENESS_VERDICT_FILE="$liveness_verdict_file" liveness_gate_check "$url") || _lv_rc=$?
     if [[ "$_lv_rc" -eq 3 ]]; then
       jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
     fi
@@ -1916,6 +1940,11 @@ process_offer() {
   prompt="$prompt URL: $url"
   prompt="$prompt JD file: $jd_file"
   [[ -n "$jd_guard_verdict" ]] && prompt="$prompt Posting guard verdict: $jd_guard_verdict"
+  local liveness_line="not run (--liveness-gate is off)"
+  if [[ -n "$liveness_verdict_file" && -s "$liveness_verdict_file" ]]; then
+    liveness_line=$(head -c 240 "$liveness_verdict_file" | tr -c '[:print:]' ' ')
+  fi
+  prompt="$prompt Posting liveness check: $liveness_line"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"

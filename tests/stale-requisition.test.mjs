@@ -123,6 +123,45 @@ test('the runner no longer passes a Posting liveness line to the worker', () => 
   assert.doesNotMatch(SRC, /liveness_verified/);
 });
 
+function runVerdict(mode, extraEnv = {}) {
+  return inTempDir((dir) => {
+    const stub = join(dir, 'check-liveness.mjs');
+    writeFileSync(stub, [
+      "const m = process.env.STUB_MODE;",
+      "if (m === 'expired') { console.log('❌ expired    (api) u'); console.log('           ATS reports the posting closed'); console.log('\\nResults: 0 active  1 expired  0 uncertain  (1 via API, no browser)'); process.exitCode = 1; }",
+      "else if (m === 'uncertain') { console.log('⚠️ uncertain     u'); console.log('           blocked host'); process.exitCode = 1; }",
+      "else if (m === 'active') { console.log('✅ active     (api) u'); }",
+      "else if (m === 'crash') { console.error('Fatal: boom'); process.exitCode = 2; }",
+      '',
+    ].join('\n'));
+    const vfile = join(dir, 'verdict');
+    const script = [runnerFunction('liveness_record_verdict'), runnerFunction('liveness_gate_check'), 'liveness_gate_check "https://example.com/job/1" >/dev/null; true'].join('\n');
+    const env = { ...process.env, PROJECT_DIR: ROOT, LIVENESS_CHECK_SCRIPT: extraEnv.script ?? stub, LIVENESS_VERDICT_FILE: vfile, STUB_MODE: mode };
+    spawnSync(getBash(), ['-c', script], { encoding: 'utf8', env });
+    try { return readFileSync(vfile, 'utf8'); } catch { return null; }
+  });
+}
+
+test('the liveness gate records the verdict it measured for the worker', () => {
+  assert.equal(runVerdict('active'), 'live');
+  assert.equal(runVerdict('expired'), 'closed (ATS reports the posting closed)');
+  assert.equal(runVerdict('uncertain'), 'could not check (blocked host)');
+  assert.equal(runVerdict('crash'), 'could not check (the check did not finish)');
+  assert.equal(runVerdict('active', { script: '/no/such/check-liveness.mjs' }), 'could not check (check-liveness.mjs is missing)');
+});
+
+test('the worker job message carries the measured liveness check', () => {
+  assert.match(SRC, /prompt="\$prompt Posting liveness check: \$liveness_line"/);
+  assert.match(SRC, /not run \(--liveness-gate is off\)/);
+});
+
+test('the worker prompt states the measured liveness and has no unverified (batch mode) wording', () => {
+  const full = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
+  assert.doesNotMatch(full, /unverified \(batch mode\)/);
+  assert.match(full, /Posting liveness check:/);
+  assert.match(full, /`live`, `closed \(reason\)`, `could not check \(reason\)`/);
+});
+
 test('the worker prompts never ask the reader to confirm a posting is open', () => {
   for (const file of ['batch/batch-prompt.md', 'batch/batch-prompt-match.md']) {
     const text = readFileSync(join(ROOT, file), 'utf8');
