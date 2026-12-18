@@ -585,3 +585,16 @@ test('foldBoardResult: a posting rejected by every board stays skipped, and two 
   assert.strictEqual(acc.newOffers.length, 1);
   assert.strictEqual(acc.dupeSkipped.length, 1);
 });
+
+test('foldBoardResult: a later board skipping a posting an earlier board admitted records no skip', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/3';
+  const other = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/4';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  for (const kind of ['titleSkipped', 'locationSkipped', 'contentSkipped', 'countryEligibilitySkipped', 'visaSkipped']) {
+    const acc = { seen: new Set(), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] };
+    foldBoardResult({ ...empty(), found: [{ url, title: 'Platform Lead' }] }, 'Board A', acc);
+    foldBoardResult({ ...empty(), [kind]: [{ url, title: 'Platform Lead' }, { url: other, title: 'Office Clerk' }] }, 'Board B', acc);
+    assert.strictEqual(acc.newOffers.length, 1, `${kind}: the first board's offer stays admitted`);
+    assert.deepStrictEqual(acc[kind].map((s) => s.url), [other], `${kind}: only the posting no board admitted is recorded as skipped`);
+  }
+});

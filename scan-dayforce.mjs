@@ -699,8 +699,8 @@ export async function scanBoardWithRetry(boardCfg, filters, {
  * Fold one board's result into the run's lists. Only an admitted offer enters
  * `seen`: a board's own filters may reject a posting that another board's
  * filters accept, so a skip never blocks a later board's offer for that URL.
- * A posting skipped by one board and admitted by another is not also recorded
- * as skipped.
+ * A posting skipped by one board and admitted by another, in either order, is
+ * not also recorded as skipped.
  * @param {any} result
  * @param {string} company
  * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[] }} acc
@@ -713,8 +713,12 @@ export function foldBoardResult(result, company, acc) {
     [result.countryEligibilitySkipped, acc.countryEligibilitySkipped],
     [result.visaSkipped, acc.visaSkipped],
   ];
+  // A posting an earlier board admitted in this run is not also recorded as
+  // skipped when a later board's own filters reject it.
+  const admitted = new Set(acc.newOffers.map((offer) => seenJobKey(offer.url)));
   for (const [skips, into] of pairs) {
     for (const skip of skips) {
+      if (admitted.has(seenJobKey(skip.url))) continue;
       into.push({ ...skip, source: 'dayforce', company });
     }
   }
