@@ -84,6 +84,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         inboxAges={inboxAges}
         inbox={fitted ? fitted.jobs : null}
         inboxCount={pending.length}
+        skippedCount={health.scoring.counts.skipped}
         inboxFitError={fitted?.error ?? null}
         trackerShape={trackerShape}
         cvRows={cvRows}
