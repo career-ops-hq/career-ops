@@ -17,6 +17,7 @@ test('the Notion export reads a dated status cell as its state', () => {
   assert.equal(canonicalStatus('Interview 2026-09-05'), 'Interview');
   assert.equal(canonicalStatus('Rejected (2026-10-01)'), 'Rejected');
   assert.equal(canonicalStatus('2026-10-01 Rejected'), 'Rejected');
+  assert.equal(canonicalStatus('(2026-10-01) Rejected'), 'Rejected');
   assert.equal(canonicalStatus('**Applied** - 2026-08-03'), 'Applied');
 });
 
@@ -35,6 +36,7 @@ const ROWS = [
   ['8', 'Applied 2026-08-03 via referral', 'trailing'],
   ['9', 'Rejected, 2026-09-01', 'comma'],
   ['10', '2026-10-01 Rejected', 'leading'],
+  ['12', '(2026-10-01) Rejected', 'leading in parentheses'],
   ['11', 'Maybe 2026-08-03', 'unknown'],
 ];
 
@@ -80,7 +82,7 @@ function indexedRows(t) {
 test('tracker sync indexes every dated shape as the state it names', (t) => {
   const { sync, byId } = indexedRows(t);
   for (const id of ['1', '3', '5', '6', '7', '8']) assert.equal(byId.get(id).status, 'Applied', `row ${id}`);
-  for (const id of ['9', '10']) assert.equal(byId.get(id).status, 'Rejected', `row ${id}`);
+  for (const id of ['9', '10', '12']) assert.equal(byId.get(id).status, 'Rejected', `row ${id}`);
   assert.match(sync.stderr, /1 non-canonical status/);
 });
 
