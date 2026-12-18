@@ -461,9 +461,11 @@ const ATS_PROVIDERS = [
     // No status of the list page says anything about this posting, and the
     // browser fallback would read the details page as live. A failing list
     // page is therefore uncertain: 404/410 and 403 here, 429 and 5xx through
-    // `apiUnavailableUncertain`.
+    // `apiUnavailableUncertain`, a failed request (network, timeout, redirect)
+    // through `transportErrorUncertain`.
     interpretStatuses: [200, 403, 404, 410],
     apiUnavailableUncertain: true,
+    transportErrorUncertain: true,
     async interpret(res, { id }) {
       if (res.status !== 200) {
         return { result: 'uncertain', code: 'atlassian_api_unavailable', reason: `Atlassian jobs list page answered ${res.status} — inconclusive, retry later` };
@@ -1212,7 +1214,7 @@ export function classifyWorkday403(json) {
  * Map a posting URL to its ATS API URL, or null if it isn't a known ATS posting
  * (or any extracted segment fails the strict charset). Pure + deterministic.
  * @param {string} rawUrl
- * @returns {{ ats: string, apiUrl: string, method: string, body?: string, parts: Record<string, string>, timeoutMs?: number, throttleMs?: number, accept?: string, interpret?: (res: Response, parts: Record<string, string>, signal: AbortSignal) => Promise<{ result: 'active' | 'expired' | 'uncertain', code: string, reason: string } | null>, interpretStatuses?: number[], api404Authoritative: boolean } | null}
+ * @returns {{ ats: string, apiUrl: string, method: string, body?: string, parts: Record<string, string>, timeoutMs?: number, throttleMs?: number, accept?: string, interpret?: (res: Response, parts: Record<string, string>, signal: AbortSignal) => Promise<{ result: 'active' | 'expired' | 'uncertain', code: string, reason: string } | null>, interpretStatuses?: number[], api404Authoritative: boolean, apiUnavailableUncertain: boolean, transportErrorUncertain: boolean } | null}
  */
 export function resolveAtsApi(rawUrl) {
   let u;
@@ -1249,6 +1251,7 @@ export function resolveAtsApi(rawUrl) {
       api404Authoritative: provider.api404Authoritative !== false,
       interpretBoard: provider.interpretBoard,
       apiUnavailableUncertain: provider.apiUnavailableUncertain === true,
+      transportErrorUncertain: provider.transportErrorUncertain === true,
     };
   }
   return null;
@@ -1328,7 +1331,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   }
   const resolved = resolveAtsApi(url);
   if (!resolved) return null;
-  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain } = resolved;
+  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain, transportErrorUncertain } = resolved;
   const cacheBoard = Boolean(boardCache && interpretBoard);
   // Checked before the throttle: a board already in hand costs no request.
   if (cacheBoard && boardCache.has(apiUrl)) return interpretBoard(boardCache.get(apiUrl), parts);
@@ -1362,6 +1365,11 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
         });
       }
     } catch {
+      // A provider whose browser fallback cannot decide (Atlassian's details
+      // page always shows Apply) reports uncertain so a later scan retries.
+      if (transportErrorUncertain) {
+        return { result: 'uncertain', code: `${ats}_api_unreachable`, reason: 'ATS API request failed (network, timeout or redirect) — inconclusive, retry later' };
+      }
       return null; // network / timeout / redirect → inconclusive, let Playwright decide
     }
 
