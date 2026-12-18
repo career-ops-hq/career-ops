@@ -61,7 +61,7 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   assert.ok(res.savedTokens > 15);
   assert.ok(res.text.includes('## Scoring System'));
   assert.ok(res.text.includes('"Proceed with Caution"'));
-  assert.ok(res.text.includes('https://openrouter.ai/api/v1/models'));
+  assert.equal(res.text.match(/https?:\/\/\S+/)?.[0], 'https://openrouter.ai/api/v1/models');
   assert.ok(res.text.includes('`node reserve-report-num.mjs --release 001`'));
   assert.ok(res.text.includes('# Comment inside fenced block must survive byte-for-byte'));
   assert.ok(res.text.includes('node verify-cv-facts.mjs   --strict "the exact spacing"'));
