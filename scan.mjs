@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -677,12 +677,23 @@ function compileUsStateAbbrev(abbr) {
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
 // "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
+// The country slot can also hold a country name ("Perth, WA, Australia") and
+// can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
+// skipped only when the part before it is a country code or name, so the FL in
+// "Coconut Creek, FL 33073" stays a state.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap((place) => {
-    const parts = place.split(',');
+    let parts = place.split(',');
+    const country = (part) => /^\p{L}{2}$/u.test(part) || Boolean(canonicalCountryName(part));
+    const beforePostal = parts.slice();
+    while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
+    if (beforePostal.length < parts.length && country(beforePostal.at(-1).trim())) parts = beforePostal;
     const code = parts.at(-1).trim();
+    if (parts.length >= 2 && !/^\p{L}{2}$/u.test(code) && canonicalCountryName(code)) {
+      return canonicalCountryName(code) === 'United States' ? [parts.slice(0, -1).join(',')] : [];
+    }
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
     if (parts.length === 2) {
       const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
