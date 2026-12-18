@@ -110,6 +110,35 @@ function reportFiles(reportsDir) {
   }
 }
 
+// The summary fields two writers can each change: debrief-sync records a
+// confirmed dealbreaker here, and this module records a closure marker. A write
+// that would drop the other's change is refused rather than applied.
+export function summaryState(summary) {
+  const cache = isObject(summary?.job_facts_cache) ? summary.job_facts_cache : {};
+  return JSON.stringify({
+    final_decision: summary?.final_decision ?? null,
+    hard_stops: Array.isArray(summary?.hard_stops) ? summary.hard_stops : [],
+    invalidated_at: cache.invalidated_at ?? null,
+  });
+}
+
+// The one spelling the invalidation writer can replace: an unquoted top-level
+// key. stampCacheBlock performs that replacement and checks the result parses
+// back to the summary with the new metadata. Admission runs it as a dry run, so
+// a record is admitted only when the writer can really replace its block (#8921).
+const CACHE_BLOCK_RE = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*/m;
+
+function stampCacheBlock(raw, summary, meta) {
+  if (!raw.match(CACHE_BLOCK_RE)) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
+  const replacement = `job_facts_cache: ${JSON.stringify(meta)}\n`;
+  const updated = raw.replace(CACHE_BLOCK_RE, () => replacement);
+  // Reject YAML aliases or unusual layout instead of risking a broader rewrite.
+  const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
+  const expected = { ...summary, job_facts_cache: meta };
+  if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
+  return updated;
+}
+
 function reportRecord(path, identity, key) {
   try {
     if (!lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) return null;
@@ -117,6 +146,13 @@ function reportRecord(path, identity, key) {
     const parsed = machineSummary(markdown);
     const meta = parsed?.summary.job_facts_cache;
     if (!isObject(meta) || meta.schema_version !== 1 || Object.keys(meta).some(k => !CACHE_FIELDS.includes(k))) return null;
+    // Admission has to match what the invalidation writer can update, or a
+    // record admitted here stops the invalidation of its duplicates there.
+    try {
+      stampCacheBlock(parsed.raw, parsed.summary, meta);
+    } catch {
+      return null;
+    }
     if (identity.listingKey(meta.listing_fingerprint) !== key) return null;
     const captured = timestamp(meta.captured_at);
     // An invalid invalidation marker must fail closed, never become 'not invalidated'.
@@ -169,17 +205,17 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         captured_at: record.meta.captured_at, invalidated_at: invalidatedAt };
       // Replace only this top-level cache block. The rest of the YAML and the
       // report stay byte-identical, including private comments and formatting.
-      const block = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*/m;
       const raw = record.parsed.raw;
-      const matching = raw.match(block);
-      if (!matching) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');
-      const replacement = `job_facts_cache: ${JSON.stringify(meta)}\n`;
-      const updated = raw.replace(block, () => replacement);
-      // Reject YAML aliases or unusual layout instead of risking a broader rewrite.
-      const reparsed = loadYaml(updated, { schema: JSON_SCHEMA });
-      const expected = { ...record.parsed.summary, job_facts_cache: meta };
-      if (JSON.stringify(reparsed) !== JSON.stringify(expected)) throw new Error('cache metadata cannot be updated safely');
+      const updated = stampCacheBlock(raw, record.parsed.summary, meta);
       const start = record.parsed.rawStart;
+      // debrief-sync writes the same report under a different lock. If it
+      // recorded a dealbreaker since this read, writing the copy taken before it
+      // would erase the confirmed dealbreaker while leaving its tracker note in
+      // place, so the write is refused and the conflict named.
+      const current = machineSummary(readFileSync(record.path, 'utf8'));
+      if (!current || summaryState(current.summary) !== summaryState(record.parsed.summary)) {
+        throw new Error('another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again');
+      }
       const temp = `${record.path}.${randomUUID()}.tmp`;
       try {
         const mode = lstatSync(record.path).mode & 0o777;
