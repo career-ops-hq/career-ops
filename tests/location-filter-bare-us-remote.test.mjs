@@ -10,7 +10,7 @@ const chicagoOrRemoteUs = {
 
 test('a bare US label passes when the posting is remote', () => {
   const accepts = buildLocationFilter(chicagoOrRemoteUs);
-  for (const loc of ['United States', 'USA', 'US', 'U.S.', 'United States of America']) {
+  for (const loc of ['United States', 'USA', 'US', 'U.S.', 'U.S.A.', 'United States of America']) {
     assert.equal(accepts(loc, '', 'Analyst', { workplaceType: 'remote' }), true, loc);
     assert.equal(accepts(loc, '', 'Analyst', { isRemote: true }), true, `${loc} isRemote`);
   }
