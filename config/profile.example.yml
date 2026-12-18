@@ -546,7 +546,7 @@ cover_letter:
 # scoring:
 #   base_start: 2.5          # neutral midpoint before any evidence
 #   apply_bar: 4.0           # score at or above which a role is PURSUE
-#   preferred_employer: 0.3  # bonus when rules.preferred_employer matches
+#   preferred_employer: 0.3  # bonus when rules.preferred_employer or a portals.yml tracked company matches
 #   docked_role: -0.3        # dock when rules.docked_role matches the title
 #   archetype: { strong: 1.0, qualified: 0.3, excluded: -1.0, none: -0.5 }
 #   seniority: { senior_or_lead: 0.3, below_floor_grind: -0.5, unknown: 0.0 }
