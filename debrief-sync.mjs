@@ -173,12 +173,6 @@ function applyReport(report, sentence) {
   if (summary == null || typeof summary !== 'object' || Array.isArray(summary)) {
     planError('BAD_PLAN', 'the Machine Summary YAML is not a mapping');
   }
-  // A hard_stops value that is not a list cannot be read as one: rewriting it
-  // would replace the stored text with a one-item list and report success. The
-  // value is left for a person to correct instead.
-  if (summary.hard_stops != null && !Array.isArray(summary.hard_stops)) {
-    planError('BAD_PLAN', 'hard_stops is not a list, so it cannot be appended to; fix it in the report by hand');
-  }
   // A summary written as JSON is rewritten as JSON: line surgery on a JSON
   // object produces a document that does not parse (#8921).
   if (fence.body.trim().startsWith('{')) {
