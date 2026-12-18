@@ -4852,10 +4852,11 @@ export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
   mkdirSync(path.dirname(filePath), { recursive: true });
   if (!existsSync(filePath)) writeFileSync(filePath, SCAN_RUNS_HEADER, 'utf-8');
   // The header is written only on first creation, so a release that appends or inserts a counter
-  // leaves existing files with a header that no longer describes the rows below it. Nothing
-  // migrates it and nothing notices: stats.mjs reads by column NAME, so it silently returns a
-  // neighbouring counter. Surface the mismatch here rather than papering over it — rewriting the
-  // header in place would misalign every historical row instead.
+  // leaves existing files with a header that no longer describes the rows below it, and stats.mjs
+  // excludes every row wider than that header (#3280). Surface the mismatch here rather than
+  // papering over it — rewriting the header in place would misalign every historical row. The fix
+  // that keeps the history is migrate-scan-runs.mjs (#4423), which remaps each row by column name,
+  // so the warning names it first and leaves "move the file aside" for rows still excluded after it.
   if (!existsSync(filePath)) {
     atomicWriteFile(filePath, SCAN_RUNS_HEADER);
   } else {
@@ -4864,7 +4865,8 @@ export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
       console.error(
         `Warning: ${filePath} header has ${onDisk.trim().split('\t').length} columns but this build writes `
         + `${SCAN_RUNS_HEADER.trim().split('\t').length}. Rows below the header are positionally offset and `
-        + `stats.mjs will exclude them. Move ${filePath} aside to start a fresh file — deleting only the header does NOT recover it, because the file still exists and the next run would read the first data row as the header.`,
+        + `stats.mjs will exclude them. To keep them, run \`node "${path.join(CODE_ROOT, 'migrate-scan-runs.mjs')}"\` (a dry run; add --file with this path if the file is not the data root's) `
+        + `and then the same with --apply, which saves a .bak first. If rows are still excluded after that, move ${filePath} aside to start a fresh file — deleting only the header does NOT recover it, because the file still exists and the next run would read the first data row as the header.`,
       );
     }
   }
