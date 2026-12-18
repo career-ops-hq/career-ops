@@ -375,7 +375,7 @@ export function readStaleAfterDays(root = careerOpsRoot()): number {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return DEFAULT_STALE_AFTER_DAYS;
     throw err;
   }
-  const doc = yaml.load(text) as { max_posting_age_days?: unknown } | null;
+  const doc = loadYaml(text) as { max_posting_age_days?: unknown } | null;
   const n = Number(doc?.max_posting_age_days);
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_STALE_AFTER_DAYS;
 }

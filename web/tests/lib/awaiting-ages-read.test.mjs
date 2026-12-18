@@ -154,3 +154,14 @@ test("a malformed portals.yml is reported, not replaced by the default", async (
     fixture.restore();
   }
 });
+
+test("inverse: a comment-only portals.yml is an empty config: the 60-day default, not an error", async () => {
+  const fixture = useRoot();
+  try {
+    writeFileSync(join(process.env.CAREER_OPS_ROOT, "portals.yml"), "# nothing set yet\n");
+    const ages = await readAwaitingAges([{ n: "1", url: POSTING }], TODAY);
+    assert.equal(ages["1"].staleAfter, 60);
+  } finally {
+    fixture.restore();
+  }
+});
