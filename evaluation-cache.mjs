@@ -148,18 +148,20 @@ function reportRecord(path, identity, key) {
     const parsed = machineSummary(markdown);
     const meta = parsed?.summary.job_facts_cache;
     if (!isObject(meta) || meta.schema_version !== 1 || Object.keys(meta).some(k => !CACHE_FIELDS.includes(k))) return null;
-    // Admission has to match what the invalidation writer can update, or a
-    // record admitted here stops the invalidation of its duplicates there.
+    // A record the invalidation writer cannot stamp must not be reused, but its
+    // closure marker still counts: dropping it entirely would let an older
+    // duplicate produce a hit after this one recorded the listing as closed.
+    let stampable = true;
     try {
       stampCacheBlock(parsed.raw, parsed.summary, meta);
     } catch {
-      return null;
+      stampable = false;
     }
     if (identity.listingKey(meta.listing_fingerprint) !== key) return null;
     const captured = timestamp(meta.captured_at);
     // An invalid invalidation marker must fail closed, never become 'not invalidated'.
     const invalidated = meta.invalidated_at == null ? null : timestamp(meta.invalidated_at);
-    return { path, markdown, parsed, meta, captured, invalidated, facts: publicFacts(parsed.summary) };
+    return { path, markdown, parsed, meta, captured, invalidated, stampable, facts: stampable ? publicFacts(parsed.summary) : null };
   } catch (error) {
     if (error.code && error.code !== 'ENOENT') throw error;
     return null;
@@ -203,6 +205,10 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
     // Stamp every duplicate so deleting/archiving one report cannot remove
     // the only closure marker and revive another still-fresh copy.
     for (const record of records) {
+      // A record whose block cannot be replaced keeps the tombstone it already
+      // has; rewriting it would fail the whole sweep, and dropping it would let
+      // an older duplicate produce a hit.
+      if (!record.stampable) continue;
       const meta = { schema_version: 1, listing_fingerprint: record.meta.listing_fingerprint,
         captured_at: record.meta.captured_at, invalidated_at: invalidatedAt };
       // Replace only this top-level cache block. The rest of the YAML and the
@@ -222,14 +228,19 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       // recorded a dealbreaker since this read, writing the copy taken before it
       // would erase the confirmed dealbreaker while leaving its tracker note in
       // place, so the write is refused and the conflict named.
-      const current = machineSummary(readFileSync(record.path, 'utf8'));
+      // The file is read again here, and the report is written from that copy:
+      // a prose or private-note edit saved since the lookup read must survive.
+      const currentMarkdown = readFileSync(record.path, 'utf8');
+      const current = machineSummary(currentMarkdown);
       if (!current || summaryState(current.summary) !== summaryState(record.parsed.summary)) {
         throw new Error('another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again');
       }
+      const currentUpdated = stampCacheBlock(current.raw, current.summary, meta);
+      const currentStart = current.rawStart;
       const temp = `${record.path}.${randomUUID()}.tmp`;
       try {
         const mode = lstatSync(record.path).mode & 0o777;
-        writeFileSync(temp, record.markdown.slice(0, start) + updated + record.markdown.slice(start + raw.length), { flag: 'wx', mode: 0o600 });
+        writeFileSync(temp, currentMarkdown.slice(0, currentStart) + currentUpdated + currentMarkdown.slice(currentStart + current.raw.length), { flag: 'wx', mode: 0o600 });
         // Reports contain private fit: an atomic rewrite must not widen access.
         chmodSync(temp, mode);
         renameSyncWithRetry(temp, record.path);

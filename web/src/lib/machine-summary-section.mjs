@@ -33,7 +33,7 @@
 const SUMMARY_HEADING = /^##[ \t]*Machine Summary[ \t]*\r?$/i;
 const JD_HEADING = /^##[ \t]+Job Description\b/i;
 const FENCE_MARK = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const YAML_OPEN = /^ {0,3}(`{3,})[ \t]*(?:(?:ya?ml|json)[ \t]*)?\r?$/i;
+const YAML_OPEN = /^ {0,3}(`{3,})[ \t]*(?:ya?ml[ \t]*)?\r?$/i;
 const CLOSE = /^ {0,3}(`{3,})[ \t]*\r?$/;
 
 /**
@@ -83,8 +83,8 @@ export function machineSummarySection(markdown) {
 /**
  * The YAML fence of the report's own Machine Summary: its body and the body's
  * offsets in markdown, or null when the report has none. Only blank lines may
- * sit between the heading and the fence, and the fence is ```yaml, ```yml,
- * ```json or untagged; any other tag is not the block. The body runs up to the
+ * sit between the heading and the fence, and the fence is ```yaml, ```yml or
+ * untagged; any other tag (```json) is not the block. The body runs up to the
  * line before the closing fence, so a CRLF body keeps its trailing \r.
  * @param {string} markdown
  * @returns {{ body: string, start: number, end: number } | null}

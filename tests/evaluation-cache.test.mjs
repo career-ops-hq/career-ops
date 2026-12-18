@@ -375,15 +375,17 @@ test('cache CLI rejects incomplete flags and malformed JSON without leaking inpu
   assert.doesNotMatch(result.all, /\n\s+at /);
 });
 
-// A cache block the writer cannot replace whole is not admitted, so the sweep
-// cannot abort on it and lookup cannot reuse the record.
-test('a cache block the writer cannot replace whole is not admitted', async (t) => {
+// A cache block the writer cannot replace whole is never reused, and the sweep
+// does not abort on it: the record keeps the tombstone it already has.
+test('a record the writer cannot stamp is not reused and is left alone', async (t) => {
   const f = fixture(t);
   const withComment = `# Evaluation\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: Example\nrole: Engineer\njob_facts_cache:\n  schema_version: 1\n  listing_fingerprint: ${JSON.stringify(f.fingerprint)}\n# a comment at column zero\n  captured_at: ${iso(NOW - HOUR)}\n  invalidated_at: null\n\`\`\`\n`;
-  writeFileSync(join(f.reportsDir, 'comment.md'), withComment);
+  const path = join(f.reportsDir, 'comment.md');
+  writeFileSync(path, withComment);
   assertMiss(await lookupJobFacts(f.args));
   const result = await invalidateJobFacts({ ...f.args, liveness: { ...f.liveness, result: 'expired', code: 'expired_body' } });
-  assert.equal(result.status, 'miss', 'an unadmitted record leaves nothing to invalidate');
+  assert.ok(['invalidated', 'miss'].includes(result.status), 'the sweep does not throw');
+  assert.equal(readFileSync(path, 'utf8'), withComment, 'an unstampable record is left exactly as it was');
 });
 
 // The two writers refuse a conflicting change by name; another field is not one.
