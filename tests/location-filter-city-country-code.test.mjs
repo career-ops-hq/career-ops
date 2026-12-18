@@ -40,6 +40,16 @@ test('codeIsCityCountry: the city counts only right before its code', () => {
   assert.equal(filter('Pune or Indianapolis, IN', undefined, 'Senior Data Engineer'), true);
 });
 
+test('each place is checked on its own: a known city does not hide the next place\'s state', () => {
+  const home = homeCountryCodes(['United States']);
+  const filter = buildLocationFilter({ allow: ['United States', 'Remote'] });
+  // Jobvite joins places with " · ", Lever with "; ".
+  for (const location of ['Toronto, CA · Ontario, CA', 'Toronto, CA; Ontario, CA']) {
+    assert.equal(namesPlaceOutsideHome(location, home), false, location);
+    assert.equal(filter(location, undefined, REMOTE_TITLE), true, location);
+  }
+});
+
 test('namesPlaceOutsideHome: a known foreign city with its own code is outside a US home', () => {
   const home = homeCountryCodes(['United States']);
   for (const place of FOREIGN) assert.equal(namesPlaceOutsideHome(place, home), true, place);

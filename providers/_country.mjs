@@ -522,8 +522,10 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     const part = segment.replace(US_STATE_NAMES_WITH_COUNTRY_WORD, ' ');
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
-    const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code)) && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(part)
-      && !codeIsCityCountry(part, code));
+    // Each place is checked on its own, so in "Toronto, CA · Ontario, CA" the
+    // city guard for Toronto does not also hide Ontario's California.
+    const usStateCode = splitPlaces(part).some(place => [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
+      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(place) && !codeIsCityCountry(place, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);
     else named.push(...AMBIGUOUS_CITIES.filter(p => p.match.test(part)).map(p => p.codes));
