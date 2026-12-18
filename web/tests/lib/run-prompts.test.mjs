@@ -862,3 +862,17 @@ test("buildPrompt: a prefetched posting carries no unreadable-posting message", 
   const prompt = buildPrompt({ kind: "evaluate", input: "https://acme.wd1.myworkdayjobs.com/c/job/R/A_JR1", memory: "", today: "2026-08-04", prefetchedJd: "A real posting text. ".repeat(40) });
   assert.doesNotMatch(prompt, /#7182/);
 });
+
+test("the linkedin-review prompt is advisory, anchored on cv.md, and ends with a verdict line", () => {
+  const prompt = buildPrompt({ kind: "linkedin-review", ...ARGS });
+  assert.match(prompt, /modes\/linkedin-review\.md/);
+  assert.match(prompt, /cv\.md/);
+  assert.match(prompt, /do not edit any file/);
+  assert.match(prompt, /VERDICT: \{0-5 LinkedIn\/CV alignment\}\/5/);
+  assert.equal(grantsWriteCapability(toolScopeFor("linkedin-review")), false);
+});
+
+test("the linkedin-review prompt never grants a write tool, unlike the evaluate scope", () => {
+  assert.equal(grantsWriteCapability(toolScopeFor("linkedin-review")), false);
+  assert.notEqual(buildPrompt({ kind: "linkedin-review", ...ARGS }), buildPrompt({ kind: "cv-review", ...ARGS }));
+});

@@ -46,6 +46,7 @@ table in `AGENTS.md` (mirrored in `CLAUDE.md`).
 | `outcome.md` | `outcome` | Record application outcome & archive artifacts |
 | `tracker.md` | `tracker` | Applications tracker overview |
 | `patterns.md` | `patterns` | Rejection pattern detector |
+| `linkedin-review.md` | (web UI) | LinkedIn profile vs CV review (read-only) |
 | `calibrate.md` | `calibrate` | Advisory report: do your evaluation scores predict your real outcomes? Reads `/outcome` data; never changes scoring |
 | `titles.md` | `titles` | Adjacent job-title suggestions |
 | `upskill.md` | `upskill` | Skill-gap analysis across the evaluated pipeline |

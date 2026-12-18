@@ -489,6 +489,19 @@ const ACTIONS: Record<string, ActionDef> = {
     }),
   },
 
+  // Review the LinkedIn profile against the CV (modes/linkedin-review.md). Spends.
+  linkedinReview: {
+    sideEffect: "spend",
+    run: (_raw, ctx) => ({
+      status: "confirm",
+      summary: "Review your LinkedIn profile against your CV? (runs on your own AI — spends tokens)",
+      run: (): DoneInfo => {
+        const id = ctx.startJob({ title: "LinkedIn review", subtitle: "profile vs CV", kind: "linkedin-review", input: "linkedin", page: "/cv" });
+        return { jobIds: id ? [id] : [] };
+      },
+    }),
+  },
+
 };
 
 export function actionExists(id: string): boolean {

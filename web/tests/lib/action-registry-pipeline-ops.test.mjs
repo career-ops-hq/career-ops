@@ -63,3 +63,21 @@ test("cvReview is gated and runs the ATS scan before the review pass", () => {
   result.run();
   assert.deepEqual(started.map((s) => s.kind), ["cv-ats", "cv-review"]);
 });
+
+test("linkedinReview is gated and starts no worker until confirmed", () => {
+  const { ctx, started } = context();
+  const result = dispatch("linkedinReview", {}, ctx);
+
+  assert.equal(result.status, "confirm");
+  assert.equal(started.length, 0, "no paid worker starts before confirmation");
+  result.run();
+  assert.deepEqual(started.map((s) => s.kind), ["linkedin-review"]);
+});
+
+test("inverse: a misspelled LinkedIn action id is rejected and starts no worker", () => {
+  const { ctx, started } = context();
+  const result = dispatch("linkedInReview", {}, ctx);
+
+  assert.equal(result.status, "ignored");
+  assert.equal(started.length, 0);
+});

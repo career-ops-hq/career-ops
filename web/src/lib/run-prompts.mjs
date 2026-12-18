@@ -384,6 +384,17 @@ Ground every claim in what the files actually say. NEVER invent a skill, metric,
 
 End with EXACTLY one final line: VERDICT: {0-5 CV readiness}/5 — {the single highest-payoff fix, ≤12 words}`;
   }
+  if (kind === "linkedin-review") {
+    // Read-only. modes/linkedin-review.md is the rubric; the LinkedIn text the
+    // user captured (documents/linkedin-*.md) is the subject, cv.md the anchor.
+    return `You are reviewing the user's LinkedIn profile against their CV, HEADLESS, on their own machine. Read ${fromCheckout("modes/linkedin-review.md", codeRoot)} and follow it. Anchor on cv.md and ${profile} as the source of truth, and read any captured LinkedIn text under documents/ (e.g. documents/linkedin-about-*.md, documents/LINKEDIN-*.md). Compare the two surfaces and report:
+1. Consistency — headline, About, and experience claims that disagree with cv.md (titles, dates, scope, numbers). Flag anything on LinkedIn that the CV does not support.
+2. Gaps — CV strengths and proof points missing from the LinkedIn profile, and keyword coverage for the target archetypes in modes/_profile.md.
+3. Concrete rewrites — a headline and an About opening line grounded ONLY in what cv.md/profile support. NEVER invent a role, metric, or skill not present in the source files.
+This is advisory only: do not edit any file, do not post or message anyone, submit nothing.${mem}
+
+End with EXACTLY one final line: VERDICT: {0-5 LinkedIn/CV alignment}/5 — {the top fix, ≤12 words}`;
+  }
   // evaluate (default) — run the REAL oferta mode; the backend persists.
   //
   // The agent used to reserve a number, write reports/, and append a tracker
