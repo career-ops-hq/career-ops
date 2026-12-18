@@ -151,6 +151,21 @@ function applyReport(report, sentence) {
   if (summary == null || typeof summary !== 'object' || Array.isArray(summary)) {
     planError('BAD_PLAN', 'the Machine Summary YAML is not a mapping');
   }
+  // Web persistence admits a summary written as JSON, and a JSON object cannot
+  // be rewritten by line surgery: the result would not parse. It is rewritten as
+  // JSON instead (#8921).
+  if (block.body.trim().startsWith('{')) {
+    const next = { ...summary };
+    if (String(summary.final_decision ?? '').trim() !== 'Skip') next.final_decision = 'Skip';
+    const stops = hardStops(summary);
+    if (!stops.includes(sentence)) next.hard_stops = [...stops, sentence];
+    const jsonBody = JSON.stringify(next, null, 2);
+    const written = parseSummary(jsonBody);
+    if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {
+      planError('BAD_PLAN', 'the Machine Summary could not be rewritten safely; edit final_decision and hard_stops by hand');
+    }
+    return report.slice(0, block.start) + jsonBody + report.slice(block.end);
+  }
   const nextYaml = rewriteSummary(block.body, summary, sentence);
   const written = parseSummary(nextYaml);
   if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {

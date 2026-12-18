@@ -82,3 +82,26 @@ for (const outer of ['````', '~~~']) {
     });
   }
 }
+
+// #8921: web persistence admits a JSON-object summary. The rewrite has to keep
+// it JSON, or the report it writes cannot be read back.
+test('dealbreaker updates a summary written as JSON', () => {
+  const jsonSummary = '## Machine Summary\n\n```json\n{"company":"Northwind","role":"Platform Engineer","score":4.2,"final_decision":"Apply","hard_stops":[]}\n```\n';
+  const f = fixture('# Evaluation: Northwind\n\n' + jsonSummary);
+  try {
+    const result = run(f.root);
+    assert.equal(result.status, 0, result.stderr);
+    const actual = readFileSync(f.reportPath, 'utf8');
+    const body = actual.match(/```json\n([\s\S]*?)\n```/)[1];
+    const summary = JSON.parse(body);
+    assert.equal(summary.final_decision, 'Skip');
+    assert.deepEqual(summary.hard_stops, [SENTENCE]);
+    assert.equal(summary.company, 'Northwind');
+    assert.equal(summary.score, 4.2);
+    assert.match(readFileSync(f.tracker, 'utf8'), /Dealbreaker: On-site relocation is not possible/);
+    assert.equal(run(f.root).status, 0);
+    assert.equal(readFileSync(f.reportPath, 'utf8'), actual, 'repeat must be idempotent');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
