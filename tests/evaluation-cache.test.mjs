@@ -397,3 +397,25 @@ test('a dealbreaker or closure written by the other writer is a conflict, anothe
   assert.notEqual(summaryState({ ...base, job_facts_cache: { invalidated_at: iso(NOW) } }), summaryState(base), 'a closure marker is a conflict');
   assert.equal(summaryState({ ...base, company: 'Other' }), summaryState(base), 'another field is not a conflict');
 });
+
+// A concurrent debrief that lands between two stamps leaves the sweep half done:
+// the result has to say which copies were stamped and which were not, not fail
+// with a generic error.
+test('a concurrent debrief mid-sweep names the stamped and the unstamped copies', async (t) => {
+  const f = fixture(t);
+  const a = f.write('a.md');
+  const b = f.write('b.md');
+  const withDealbreaker = (path) => {
+    const text = readFileSync(path, 'utf8').replace('job_facts_cache:', 'hard_stops:\n  - "On-site relocation is not possible"\njob_facts_cache:');
+    writeFileSync(path, text);
+  };
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async (path) => { if (path === b) withDealbreaker(b); },
+  });
+  assert.equal(result.status, 'invalidated-partial');
+  assert.deepEqual(result.stamped, [a], 'the copy stamped before the debrief is named');
+  assert.ok(result.not_stamped.includes(b), 'the copy the debrief changed is named');
+  assert.match(result.reason, /another writer changed this report/);
+});

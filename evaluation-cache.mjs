@@ -188,7 +188,7 @@ export async function lookupJobFacts({ reportsDir = join(getCareerOpsRoot(), 're
 }
 
 /** Persist tombstones in all matching reports; no separate cache store. */
-export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(), 'reports'), fingerprint, liveness, now = Date.now() } = {}) {
+export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(), 'reports'), fingerprint, liveness, now = Date.now(), beforeStamp = null } = {}) {
   const { identity, key, failure } = contextFor({ fingerprint, liveness, now });
   if (failure) return failure;
   if (liveness.result !== 'expired' || !EXPLICIT_CLOSURE_CODES.has(liveness.code)) {
@@ -205,6 +205,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
     // Stamp every duplicate so deleting/archiving one report cannot remove
     // the only closure marker and revive another still-fresh copy.
     let skipped = [];
+    const stamped = [];
     for (const record of records) {
       // A record whose block cannot be replaced keeps the tombstone it already
       // has; rewriting it would fail the whole sweep, and dropping it would let
@@ -235,10 +236,23 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       // place, so the write is refused and the conflict named.
       // The file is read again here, and the report is written from that copy:
       // a prose or private-note edit saved since the lookup read must survive.
+      // Test seam: lets a test play the other writer at the moment the stamp is
+      // about to land. Production callers never pass it.
+      if (beforeStamp) await beforeStamp(record.path);
       const currentMarkdown = readFileSync(record.path, 'utf8');
       const current = machineSummary(currentMarkdown);
       if (!current || summaryState(current.summary) !== summaryState(record.parsed.summary)) {
-        throw new Error('another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again');
+        // Some copies are already stamped and this one is not: say which is
+        // which, so a caller can tell a clean sweep from a partial one instead
+        // of reading a generic failure.
+        const remaining = records.map(r => r.path).filter(path => path !== record.path && !stamped.includes(path) && !skipped.includes(path));
+        return {
+          status: 'invalidated-partial',
+          invalidated_at: invalidatedAt,
+          stamped,
+          not_stamped: [record.path, ...remaining, ...skipped],
+          reason: 'another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again',
+        };
       }
       const currentUpdated = stampCacheBlock(current.raw, current.summary, meta);
       const currentStart = current.rawStart;
@@ -249,6 +263,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         // Reports contain private fit: an atomic rewrite must not widen access.
         chmodSync(temp, mode);
         renameSyncWithRetry(temp, record.path);
+        stamped.push(record.path);
       } finally { rmSync(temp, { force: true }); }
     }
     if (skipped.length) return { status: 'invalidated-partial', invalidated_at: invalidatedAt, skipped };
