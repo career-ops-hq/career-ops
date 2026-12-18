@@ -333,3 +333,17 @@ test('a skipped-copy reason carries no parser diagnostics', async (t) => {
   assert.ok(reasons.length > 0, 'the copy is reported as skipped');
   assert.ok(!/line \d+|column \d+|bad indentation|unexpected end/i.test(reasons), 'no parser text in the reason');
 });
+
+// A hard_stops value that is not a list cannot be read as one: the writer must
+// refuse rather than replace the stored text with a one-item list.
+test('a scalar hard_stops is refused, not replaced', () => {
+  const f = debriefFixture('# Evaluation: Northwind\n\n## Machine Summary\n\n```yaml\ncompany: "Northwind"\nrole: "Platform Engineer"\nfinal_decision: "Apply"\nhard_stops: "On-site travel required"\n```\n');
+  try {
+    const result = runDebrief(f.root);
+    assert.notEqual(result.status, 0, 'the run refuses');
+    assert.match(result.stderr, /hard_stops is not a list/);
+    assert.match(readFileSync(f.reportPath, 'utf8'), /hard_stops: "On-site travel required"/, 'the stored value is untouched');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
