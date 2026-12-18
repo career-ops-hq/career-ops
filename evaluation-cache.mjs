@@ -110,6 +110,11 @@ function reportFiles(reportsDir) {
   }
 }
 
+// The one spelling the invalidation writer can replace: an unquoted top-level
+// key. A flow-style summary parses to the same object but cannot be stamped, so
+// a record that carries its cache metadata that way is not admitted (#8921).
+const CACHE_BLOCK_RE = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*/m;
+
 function reportRecord(path, identity, key) {
   try {
     if (!lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) return null;
@@ -117,6 +122,9 @@ function reportRecord(path, identity, key) {
     const parsed = machineSummary(markdown);
     const meta = parsed?.summary.job_facts_cache;
     if (!isObject(meta) || meta.schema_version !== 1 || Object.keys(meta).some(k => !CACHE_FIELDS.includes(k))) return null;
+    // Admission has to match what the invalidation writer can update, or a
+    // record admitted here stops the invalidation of its duplicates there.
+    if (!CACHE_BLOCK_RE.test(parsed.raw)) return null;
     if (identity.listingKey(meta.listing_fingerprint) !== key) return null;
     const captured = timestamp(meta.captured_at);
     // An invalid invalidation marker must fail closed, never become 'not invalidated'.
@@ -169,7 +177,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         captured_at: record.meta.captured_at, invalidated_at: invalidatedAt };
       // Replace only this top-level cache block. The rest of the YAML and the
       // report stay byte-identical, including private comments and formatting.
-      const block = /^job_facts_cache:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*/m;
+      const block = CACHE_BLOCK_RE;
       const raw = record.parsed.raw;
       const matching = raw.match(block);
       if (!matching) throw new Error('cache metadata must use an unquoted top-level job_facts_cache key');

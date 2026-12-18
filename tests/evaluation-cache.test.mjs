@@ -374,3 +374,23 @@ test('cache CLI rejects incomplete flags and malformed JSON without leaking inpu
   assert.ok(!result.all.includes(PRIVATE));
   assert.doesNotMatch(result.all, /\n\s+at /);
 });
+
+// #8921: admission has to match what the invalidation writer can stamp. A
+// flow-style summary parses to the same object but has no unquoted top-level
+// job_facts_cache line, so the writer cannot replace it; such a record must not
+// be admitted in the first place, or it stops the invalidation of its duplicates.
+test('a record whose cache block the writer cannot stamp is not admitted', async (t) => {
+  const f = fixture(t);
+  const metadata = {
+    schema_version: 1,
+    listing_fingerprint: f.fingerprint,
+    captured_at: iso(NOW - HOUR),
+    invalidated_at: null,
+  };
+  const flow = `# Evaluation\n\n## Machine Summary\n\n\`\`\`yaml\n${JSON.stringify({ ...FACTS, job_facts_cache: metadata })}\n\`\`\`\n`;
+  writeFileSync(join(f.reportsDir, 'flow.md'), flow);
+  assertMiss(await lookupJobFacts(f.args));
+  const expired = { ...f.liveness, result: 'expired', code: 'expired_body' };
+  const result = await invalidateJobFacts({ ...f.args, liveness: expired });
+  assert.equal(result.status, 'miss', 'nothing to invalidate when the record is not admitted');
+});
