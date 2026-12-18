@@ -10,7 +10,7 @@ test("the phone row stacks the role and the row number under the company", () =>
 });
 
 test("the phone table drops the role, row number, and resume columns and the keyboard hint", () => {
-  assert.match(source, /\(k === "tracker" \|\| k === "role"\) && "max-sm:hidden"/);
+  assert.match(source, /\(k === "tracker" \|\| k === "role" \|\| k === "pay"\) && "max-sm:hidden"/);
   assert.match(source, /font-medium max-sm:px-1\.5/);
   assert.match(source, /px-4 py-2\.5 font-medium max-sm:hidden">\{t\("resume"\)\}/);
   assert.match(source, /text-xs text-faint max-sm:hidden">\{t\("j and k move\./);
