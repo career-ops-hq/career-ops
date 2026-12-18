@@ -230,6 +230,10 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       }
       const meta = { schema_version: 1, listing_fingerprint: record.meta.listing_fingerprint,
         captured_at: record.meta.captured_at, invalidated_at: invalidatedAt };
+      // The identity and capture metadata are taken from the report as it is now,
+      // not from the snapshot: a private correction that rewrote the cache block
+      // must not have its identity restored, and a correction that nulled the
+      // enrollment must not have it put back.
       // Replace only this top-level cache block. The rest of the YAML and the
       // report stay byte-identical, including private comments and formatting.
       const block = CACHE_BLOCK_RE;
@@ -263,7 +267,16 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         continue;
       }
       const current = machineSummary(currentMarkdown);
-      if (!current || summaryState(current.summary) !== summaryState(record.parsed.summary)) {
+      const currentMeta = current?.summary?.job_facts_cache;
+      if (!current || !isObject(currentMeta) || currentMeta.schema_version !== 1
+          || Object.keys(currentMeta).some(k => !CACHE_FIELDS.includes(k))) {
+        // The cache block was removed or rewritten since the snapshot: this copy
+        // is no longer enrolled, so stamping it would restore an enrollment the
+        // correction removed.
+        skipped.push({ path: record.path, reason: 'the cache block was removed or rewritten while the invalidation ran' });
+        continue;
+      }
+      if (summaryState(current.summary) !== summaryState(record.parsed.summary)) {
         // Some copies are already stamped and this one is not: say which is
         // which, so a caller can tell a clean sweep from a partial one instead
         // of reading a generic failure.
@@ -274,10 +287,14 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
           invalidated_at: invalidatedAt,
           stamped,
           not_stamped: [record.path, ...remaining, ...skippedPaths],
+          skipped,
           reason: 'another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again',
         };
       }
-      const currentUpdated = stampCacheBlock(current.raw, current.summary, meta);
+      const currentUpdated = stampCacheBlock(current.raw, current.summary, {
+        ...currentMeta,
+        invalidated_at: invalidatedAt,
+      });
       const currentStart = current.rawStart;
       const temp = `${record.path}.${randomUUID()}.tmp`;
       try {

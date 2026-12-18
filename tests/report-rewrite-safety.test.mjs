@@ -236,3 +236,43 @@ test('the invalidation waits for the tracker lock the debrief holds', async (t) 
   assert.equal(result.status, 'invalidated');
   assert.match(readFileSync(reportPath, "utf8"), /"invalidated_at":"2026-09-30T10:00:00.000Z"/);
 });
+
+// A private correction that removes the cache block while the sweep runs takes
+// the copy out of the cache; stamping it would put the enrollment back.
+test('a correction that nulls the enrollment is not stamped back in', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async () => {
+      const text = readFileSync(a, 'utf8').replace(/job_facts_cache:.*\n/, '');
+      writeFileSync(a, text);
+    },
+  });
+  assert.equal(result.status, 'invalidated-partial');
+  assert.ok(result.skipped.some((entry) => entry.path === a && /no longer enrolled|cache block was removed/.test(entry.reason)));
+  assert.ok(!readFileSync(a, 'utf8').includes('job_facts_cache'), 'the enrollment stays removed');
+});
+
+// The reason a copy was skipped has to survive a later conflict in the same
+// sweep, or the caller cannot tell what happened to it.
+test('a conflict keeps the reasons of the copies skipped before it', async (t) => {
+  const f = cacheFixture(t);
+  const a = f.write('a.md');
+  const b = f.write('b.md');
+  const result = await invalidateJobFacts({
+    ...f.args,
+    liveness: { ...f.liveness, result: 'expired', code: 'expired_body' },
+    beforeStamp: async (path) => {
+      if (path === a) rmSync(a, { force: true });
+      if (path === b) {
+        const text = readFileSync(b, 'utf8').replace('job_facts_cache:', 'hard_stops:\n  - "On-site relocation is not possible"\njob_facts_cache:');
+        writeFileSync(b, text);
+      }
+    },
+  });
+  assert.equal(result.status, 'invalidated-partial');
+  assert.ok(result.not_stamped.includes(a) && result.not_stamped.includes(b));
+  assert.ok(result.skipped.some((entry) => entry.path === a && /removed while the invalidation ran/.test(entry.reason)));
+});
