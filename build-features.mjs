@@ -16,9 +16,10 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { companyTypeOf, readScoringRules } from './lib/scoring-profile.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
-  COMP_FIELDS, compFromAts, isPosted, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+  COMP_FIELDS, compFromAts, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
 
 // reports/ and data/features.json are USER layer: resolve at the DATA root
@@ -72,7 +73,7 @@ function icVsMgmt(role = '', hardStops = [], softGaps = [], riskSummary = {}) {
  * Machine Summary. `profile` is readProfileTarget(); `rules` is readScoringRules().
  */
 export function buildRow(file, md, { profile, rules }) {
-  const ms = readMachineSummary(md);
+  const ms = loadMachineSummary(md);
   if (!ms) return { skipped: true, file };
 
   const numMatch = path.basename(file).match(/^(\d+)/);
