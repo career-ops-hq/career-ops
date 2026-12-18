@@ -1167,6 +1167,15 @@ export function normalizeWorkdaySearchTerms(values) {
 // cannot turn one board into an unbounded sweep. Entry `keywords` stay uncapped.
 const DERIVED_SEARCH_MAX_TERMS = 60;
 
+// Drop a word: or stem: prefix from one AND component, ignoring case.
+function stripLocalPrefix(part) {
+  const trimmed = part.trim();
+  for (const prefix of [WORD_PREFIX, STEM_PREFIX]) {
+    if (trimmed.slice(0, prefix.length).toLowerCase() === prefix) return trimmed.slice(prefix.length).trim();
+  }
+  return trimmed;
+}
+
 /**
  * Derive CXS `searchText` terms from a title_filter.positive list. A `word:` or
  * `stem:` prefix is dropped (searchText has no boundary anchoring; the title
@@ -1182,10 +1191,9 @@ export function deriveSearchTerms(positive) {
   let omitted = 0;
   for (const entry of Array.isArray(positive) ? positive : []) {
     if (typeof entry !== 'string') continue;
-    let term = entry.trim();
-    if (term.startsWith(WORD_PREFIX)) term = term.slice(WORD_PREFIX.length).trim();
-    else if (term.startsWith(STEM_PREFIX)) term = term.slice(STEM_PREFIX.length).trim();
-    if (AND_SEPARATOR.test(term)) term = term.split(AND_SEPARATOR).map((t) => t.trim()).filter(Boolean).join(' ');
+    // The title gate lowercases an entry and then reads a prefix on each AND
+    // component, so strip it per component and ignore case the same way.
+    const term = entry.trim().split(AND_SEPARATOR).map(stripLocalPrefix).filter(Boolean).join(' ');
     if (!term) continue;
     const key = term.toLowerCase();
     if (seen.has(key)) continue;
