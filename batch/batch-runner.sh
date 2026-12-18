@@ -1354,7 +1354,7 @@ apply_ats_comp() {
     [[ "$f" == *-RESERVED.md ]] && continue
     node --input-type=module -e '
       import { pathToFileURL } from "node:url";
-      import { readFileSync } from "node:fs";
+      import { readFileSync, statSync } from "node:fs";
       const [, project, file, ats] = process.argv;
       const { applyAtsComp } = await import(pathToFileURL(`${project}/lib/comp-fields.mjs`).href);
       const { writeFileAtomic } = await import(pathToFileURL(`${project}/tracker-utils.mjs`).href);
