@@ -104,7 +104,7 @@ export function parseStatusLog(tsv) {
   const retracted = new Map();
   for (const line of String(tsv ?? "").split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const cols = line.split("\t");
+    const cols = line.split("\t").map((c) => c.trim());
     if (!/^\d+$/.test(cols[0] ?? "")) continue;
     const row = {
       num: Number(cols[0]),
@@ -114,7 +114,7 @@ export function parseStatusLog(tsv) {
       source: cols[4] ?? "",
       note: cols[5] ?? "",
     };
-    if (!row.date.trim() || !row.from.trim() || !row.to.trim()) continue;
+    if (!row.date || !row.from || !row.to) continue;
     if (!byNum.has(row.num)) byNum.set(row.num, []);
     const observations = byNum.get(row.num);
     if (row.to === "-") {
