@@ -1502,6 +1502,12 @@ try {
     } else {
       fail(`title_filter search: ${JSON.stringify(titleBodies.map((b) => b.searchText))}`);
     }
+    const prefixedParts = deriveSearchTerms(['Risk + word:Director', 'WORD:Fraud', 'Stem:Invest']);
+    if (JSON.stringify(prefixedParts) === JSON.stringify(['Risk Director', 'Fraud', 'Invest'])) {
+      pass('deriveSearchTerms() strips word:/stem: from each AND component, ignoring case');
+    } else {
+      fail(`deriveSearchTerms() per-component prefixes = ${JSON.stringify(prefixedParts)}`);
+    }
     const manyTerms = Array.from({ length: 61 }, (_, i) => `Term${i}`);
     const cappedJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms }));
     const exactJobs = await workday.fetch(entry, mkWorkdayCtx(async () => ({ total: 0, jobPostings: [] }), { titleFilterPositive: manyTerms.slice(0, 60) }));
