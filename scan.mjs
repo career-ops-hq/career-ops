@@ -4011,6 +4011,13 @@ function postedAtIsoDate(postedAt) {
   if (typeof postedAt !== 'number' || !Number.isFinite(postedAt) || postedAt <= 0) return '';
   return new Date(postedAt).toISOString().slice(0, 10);
 }
+// The offer's own work mode ('' when unknown): workplaceType, or isRemote.
+function offerWorkMode(offer) {
+  const type = normalizeWorkplaceType(offer?.workplaceType);
+  if (type) return type;
+  return offer?.isRemote === true ? 'remote' : '';
+}
+
 export function formatScanHistoryRow(offer, date, status = 'added') {
   const place = normalizeLocation(offer.location);
   const record = {
@@ -4053,7 +4060,9 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // `location` above stays as the provider wrote it, the way `company` does
     // beside `normalized_company`.
     normalized_location: place.location,
-    work_mode: place.workMode,
+    // The location text names no mode for a bare "United States", so fall back
+    // to the offer's own fields; the pending-row refilter reads this back.
+    work_mode: place.workMode || offerWorkMode(offer),
     metro: place.metro,
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
