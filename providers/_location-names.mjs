@@ -111,12 +111,14 @@ const NEW_REMOTE_MARKER = new RegExp(
 // clause: in "Homeoffice - ohne Vorkenntnisse" or "Kundenberater ohne
 // Vorkenntnisse - Homeoffice" the negation is about the experience, and the
 // role is remote. The marker must be a whole word, so "ohne
-// Homeofficepflicht" does not negate a later "Homeoffice".
+// Homeofficepflicht" does not negate a later "Homeoffice". A hyphen inside a
+// word ends no clause: in "Entwickler (Homeoffice) - No-Code" the "No" is part
+// of "No-Code".
 const NEGATION_WORDS = String.raw`(?:nicht|kein|keine|ohne|not|without|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)`;
 const WORD_GAP = String.raw`(?:\s+|[-'’])`;
 const NEGATED_REMOTE_MARKER = new RegExp(
   String.raw`(?<![\p{L}\p{N}])${NEGATION_WORDS}(?:${WORD_GAP}[\p{L}\p{N}%]+){0,3}${WORD_GAP}${MARKER_WORDS}(?![\p{L}\p{N}])`
-  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${POSSIBLE_WORDS})?(?=\s*(?:$|[^\p{L}\p{N}\s]))`,
+  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${POSSIBLE_WORDS})?(?=\s*(?:$|(?![-'’][\p{L}\p{N}])[^\p{L}\p{N}\s]))`,
   'iu',
 );
 const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;

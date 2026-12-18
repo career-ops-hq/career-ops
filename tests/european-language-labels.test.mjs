@@ -157,6 +157,10 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Kundtjänst (distansarbete) - utan erfarenhet',
     'Engineer (telecommuting) - no relocation',
     'Kundenberater ohne Homeofficepflicht - Homeoffice',
+    'Entwickler (Homeoffice) - No-Code',
+    'No-Code Entwickler (Homeoffice)',
+    'Fundraiser (Homeoffice) - Non-Profit',
+    'Berater - Homeoffice - No-Code-Plattformen',
   ]) {
     assert.equal(titleSignalsRemote(t), true, t);
   }
