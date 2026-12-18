@@ -1,8 +1,9 @@
 // tests/workday-30plus-detail-start-date.test.mjs — a single-location Workday
 // posting whose list row says "Posted 30+ Days Ago" has no postedAt, and the
 // detail document's startDate was only read for multi-location placeholders.
-// The provider now spends one detail GET (inside the existing request cap) to
-// date such a posting.
+// The provider spends one detail GET (inside the existing request cap) to date
+// such a posting, but only when a --since window reaches past the bucket's
+// minimum age, so the exact date decides whether the posting is in the window.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import workday, { resetWorkdayRetryBudgets } from '../providers/workday.mjs';
@@ -43,6 +44,10 @@ const OLD = {
   locationsText: 'Austin, TX',
   postedOn: 'Posted 30+ Days Ago',
 };
+const DAY = 86_400_000;
+// A 90-day window reaches past "30+ Days Ago": the exact date decides.
+const WIDE = () => Date.now() - 90 * DAY;
+
 const FRESH = {
   title: 'Research Assistant',
   externalPath: '/job/Austin-TX/Research-Assistant_JR40000',
@@ -50,10 +55,11 @@ const FRESH = {
   postedOn: 'Posted 3 Days Ago',
 };
 
-test('a single-location "30+ Days Ago" posting is dated from its detail startDate', async () => {
+test('a single-location "30+ Days Ago" posting is dated from its detail startDate under a wide --since', async () => {
   const { ctx, calls } = makeCtx(page([OLD]), {
     [OLD.externalPath]: { jobPostingInfo: { startDate: '2026-11-09', location: 'Austin, TX' } },
   });
+  ctx.sinceMs = WIDE();
   const jobs = await workday.fetch(entry, ctx);
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0].postedAt, Date.UTC(2026, 10, 9));
@@ -72,6 +78,7 @@ test('a detail document with no usable startDate leaves the posting undated', as
   const { ctx } = makeCtx(page([OLD]), {
     [OLD.externalPath]: { jobPostingInfo: { startDate: 'soon' } },
   });
+  ctx.sinceMs = WIDE();
   const jobs = await workday.fetch(entry, ctx);
   assert.equal(jobs[0].postedAt, undefined);
   assert.equal(jobs[0].minAgeDays, 30);
@@ -79,6 +86,7 @@ test('a detail document with no usable startDate leaves the posting undated', as
 
 test('a 404 detail document keeps the posting, undated', async () => {
   const { ctx } = makeCtx(page([OLD]), {});
+  ctx.sinceMs = WIDE();
   const jobs = await workday.fetch(entry, ctx);
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0].postedAt, undefined);
@@ -87,6 +95,29 @@ test('a 404 detail document keeps the posting, undated', async () => {
 test('a title the scan drops gets no date request', async () => {
   const { ctx, calls } = makeCtx(page([OLD]), {});
   ctx.titleWanted = () => false;
+  ctx.sinceMs = WIDE();
   await workday.fetch(entry, ctx);
   assert.deepEqual(calls, [`${BASE}/jobs`]);
+});
+
+const many = (n) => Array.from({ length: n }, (_, i) => ({
+  ...OLD,
+  title: `Lab Coordinator ${i}`,
+  externalPath: `/job/Austin-TX/Lab-Coordinator_JR2${String(i).padStart(4, '0')}`,
+}));
+
+test('inverse: a scan with no --since window spends no date-only request', async () => {
+  const { ctx, calls } = makeCtx(page(many(40)), {});
+  const jobs = await workday.fetch(entry, ctx);
+  assert.deepEqual(calls.filter((u) => u !== `${BASE}/jobs`), [], 'only list requests');
+  assert.equal(jobs[0].postedAt, undefined, 'stays undated, with its minimum age');
+  assert.equal(jobs[0].minAgeDays, 30);
+});
+
+test('inverse: a --since window inside the "30+" bucket spends no date-only request', async () => {
+  const { ctx, calls } = makeCtx(page(many(40)), {});
+  ctx.sinceMs = Date.now() - 14 * DAY;
+  ctx.includeUndated = true;
+  await workday.fetch(entry, ctx);
+  assert.deepEqual(calls.filter((u) => u !== `${BASE}/jobs`), [], 'minAgeDays already places these outside the window');
 });
