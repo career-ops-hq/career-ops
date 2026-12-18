@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, ListChecks, FileCheck2, Zap, UserRoundSearch } from "lucide-react";
+import { Archive, BarChart3, ListChecks, FileCheck2, RefreshCw, UserRoundSearch, Zap } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { CostBadge } from "@/components/cost/cost-badge";
@@ -19,7 +19,9 @@ import { dispatch, type ActionCtx } from "@/app/actions/registry";
 type ActionButton = { id: string; label: string; hint: string; icon: React.ComponentType<{ className?: string }> };
 
 const DETERMINISTIC: ActionButton[] = [
+  { id: "refresh", label: "Refresh rankings", hint: "Rebuild the ranked list from scores you already have", icon: RefreshCw },
   { id: "archivePostings", label: "Archive postings", hint: "Save a copy of each posting not scored yet", icon: Archive },
+  { id: "compReport", label: "Pay analysis", hint: "Pay ranges across scored roles, checked against your floor", icon: BarChart3 },
 ];
 
 const GATED: ActionButton[] = [

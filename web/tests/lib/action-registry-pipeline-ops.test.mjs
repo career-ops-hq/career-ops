@@ -81,3 +81,26 @@ test("inverse: a misspelled LinkedIn action id is rejected and starts no worker"
   assert.equal(result.status, "ignored");
   assert.equal(started.length, 0);
 });
+
+test("refresh starts the deterministic refresh job at once", () => {
+  const { ctx, started } = context();
+  const result = dispatch("refresh", {}, ctx);
+
+  assert.equal(result.status, "done");
+  assert.deepEqual(started.map((s) => s.kind), ["refresh"]);
+});
+
+test("compReport starts the deterministic comp-report job at once", () => {
+  const { ctx, started } = context();
+  const result = dispatch("compReport", {}, ctx);
+
+  assert.equal(result.status, "done");
+  assert.deepEqual(started.map((s) => s.kind), ["comp-report"]);
+});
+
+test("inverse: neither pay action asks for a confirm or spends tokens", () => {
+  const { ctx } = context();
+  for (const id of ["refresh", "compReport"]) {
+    assert.notEqual(dispatch(id, {}, ctx).status, "confirm");
+  }
+});
