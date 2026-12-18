@@ -78,6 +78,22 @@ function compareTimestamps(a, b) {
 }
 
 /**
+ * The user's calendar day for a log timestamp. The writers stamp UTC instants
+ * (batch-runner.sh `date -u`, reconcile-pipeline toISOString), so the first ten
+ * characters are the UTC day: east of Greenwich a morning discard read as
+ * yesterday, west of it an evening one as tomorrow. --since is checked against
+ * localToday(), so the day it filters on is the local one too. A bare date or
+ * an unparseable timestamp keeps its leading text.
+ *
+ * @param {string} timestamp
+ * @returns {string} YYYY-MM-DD
+ */
+export function discardDay(timestamp) {
+  const ms = /T\d/.test(timestamp) ? Date.parse(timestamp) : NaN;
+  return Number.isNaN(ms) ? timestamp.slice(0, 10) : localToday(new Date(ms));
+}
+
+/**
  * Aggregate parsed entries into sorted reason/domain/day counts.
  *
  * @param {Array<{timestamp:string, url:string, reason:string}>} entries
@@ -101,7 +117,7 @@ export function aggregateDiscards(entries) {
       const u = new URL(e.url);
       domainCounts[u.hostname] = (domainCounts[u.hostname] || 0) + 1;
     } catch { /* malformed URL */ }
-    const day = e.timestamp.slice(0, 10);
+    const day = discardDay(e.timestamp);
     dayCounts[day] = (dayCounts[day] || 0) + 1;
     const stat = urlStats.get(e.url) || { url: e.url, count: 0, lastReason: '', lastTimestamp: '' };
     stat.count += 1;
@@ -207,7 +223,7 @@ if (isMainModule(import.meta.url)) {
     process.exit(1);
   }
   const sinceArg = argValue('--since');
-  // The filter compares --since with each ISO timestamp as text, so a value that
+  // The filter compares --since with each entry's day as text, so a value that
   // is not a real YYYY-MM-DD date filtered silently wrong: "2026-11-1" dropped
   // November 1-9, "2026/11/01" dropped every entry and "11/01/2026" kept them all.
   if (sinceArg !== null && !parseDate(sinceArg)) {
@@ -244,7 +260,7 @@ if (isMainModule(import.meta.url)) {
   }
 
   let entries = parseDiscardLog(readFileSync(logFile, 'utf-8'));
-  if (sinceDate) entries = entries.filter((e) => e.timestamp >= sinceDate);
+  if (sinceDate) entries = entries.filter((e) => discardDay(e.timestamp) >= sinceDate);
   if (filterReason) entries = entries.filter((e) => e.reason.toLowerCase().includes(filterReason.toLowerCase()));
 
   if (entries.length === 0) {
