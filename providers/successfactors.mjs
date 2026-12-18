@@ -265,7 +265,7 @@ function renderedPlaceCountry(place) {
 // A city from the city field or from the slug has no country. If the tile also
 // renders a country field ("IN"), the country is appended to each city. A field
 // can hold several places separated by <br>, and a tenant's own field can also
-// separate them with " • ". The function returns the <br> places one per entry
+// separate them with " • ". The function returns the places one per entry
 // (Job.locations); the location joins them with " / ", as on CSB.
 /** @param {string} block @param {string} path @param {string} title @returns {string[]} */
 function tilePlaces(block, path, title) {
@@ -281,7 +281,7 @@ function tilePlaces(block, path, title) {
   };
   for (const name of ['location', 'multilocation']) {
     const full = field(name);
-    if (full.length) return full.map((p) => p.split(/\s+•\s+/).map(renderedPlaceCountry).join(' • '));
+    if (full.length) return [...new Set(full.flatMap((p) => p.split(/\s+•\s+/)).map(renderedPlaceCountry))];
   }
   const fromField = field('city');
   const slugCity = fromField.length ? '' : cityFromSlug(path, title);
@@ -429,25 +429,28 @@ export function cleanCsbLocation(raw) {
 // Some tenants omit jobLocationShort and send the place in custom fields that
 // the tenant names, for example custprimecity "Bengaluru" and
 // custCountryRegion ["India"]. For a record without jobLocationShort, the
-// location joins 3 parts, "Place, State, Country":
+// places are built from 3 parts, "Place, State, Country":
 //   place    the first field whose name contains "city"; if there is none, the
 //            first field whose name contains "location" (sfstd_jobLocation_obj,
 //            custLocation). jobLocationShort/Long/Country/State and the
-//            coordinates are not a place on their own.
+//            coordinates are not a place on their own. Each value of the field
+//            is one place.
 //   state    the first field whose name contains "state" or "province"
 //   country  the first field whose name contains "country"; a code there
 //            becomes the country name, as on RMK (countryFieldName)
+// The state and the country are added to each place, unless the place already
+// names them ("Gauting, Germany" with country "DE" stays "Gauting, Germany").
 // A field whose name contains "type" holds a work mode ("Hybrid"), so no part
 // comes from it. A field value is a string or an array of strings; any other
 // value is skipped. A placeholder ("Others", "N/A", "-") is not a place, so it
 // is dropped from the values, and a field with no other value is skipped.
-// If no field name says where the job is (a generic "filter7"), the location
-// stays empty.
+// If no field name says where the job is (a generic "filter7"), there is no
+// place. The function returns the places one per entry (Job.locations).
 const CSB_PLACEHOLDER_RE = /^(?:others?|n\/?a|none|-+)$/i;
 
-/** @param {Record<string, unknown>} r */
-export function csbFieldLocation(r) {
-  /** @param {RegExp} re @param {RegExp} [not] @param {(s: string) => string} [map] */
+/** @param {Record<string, unknown>} r @returns {string[]} */
+export function csbFieldPlaces(r) {
+  /** @param {RegExp} re @param {RegExp} [not] @param {(s: string) => string} [map] @returns {string[]} */
   const pick = (re, not, map = (s) => s) => {
     for (const [key, value] of Object.entries(r)) {
       if (!re.test(key) || /type/i.test(key) || not?.test(key)) continue;
@@ -456,16 +459,29 @@ export function csbFieldLocation(r) {
         .map((v) => cleanCsbLocation(v))
         .filter((s) => s && !CSB_PLACEHOLDER_RE.test(s))
         .map(map);
-      if (values.length) return cleanCsbLocation(values);
+      if (values.length) return [...new Set(values)];
     }
-    return '';
+    return [];
   };
-  const place = pick(/city/i) || pick(/location/i, /short|long|coordinates|state|province|country/i);
-  const parts = [place, pick(/state|province/i), pick(/country/i, undefined, countryFieldName)].filter(Boolean);
-  return [...new Set(parts)].join(', ');
+  const places = pick(/city/i);
+  if (!places.length) places.push(...pick(/location/i, /short|long|coordinates|state|province|country/i));
+  const state = cleanCsbLocation(pick(/state|province/i));
+  const country = cleanCsbLocation(pick(/country/i, undefined, countryFieldName));
+  /** @type {string[]} */
+  const out = [];
+  for (const place of places.length ? places : ['']) {
+    /** @type {string[]} */
+    const parts = place ? [place] : [];
+    for (const extra of [state, country]) {
+      if (extra && !parts.some((p) => hasWholeWord(p, extra))) parts.push(extra);
+    }
+    const s = parts.join(', ');
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out;
 }
 
-// Map one CSB jobs-API response to raw {id, title, url, location, postedAt}.
+// Map one CSB jobs-API response to raw {id, title, url, location, locations?, postedAt}.
 // Records nest the useful fields under `.response`; a record without an id or a
 // title is skipped (can't build a stable dedup key or a meaningful listing).
 /** @param {any} json @param {{origin:string, base?:string}} cfg @param {string} locale */
@@ -493,11 +509,14 @@ export function parseCsbJobs(json, cfg, locale) {
     // /1-en_US and drops the posting route. Same cosmetic fallback as a blank slug.
     const safeSlug = /^(?:\.|%2e){1,2}$/i.test(slug) ? 'job' : slug;
     const url = `${cfg.base || cfg.origin}/job/${safeSlug}/${id}-${locale}`;
+    const short = cleanCsbLocation(r.jobLocationShort);
+    const places = short ? [] : csbFieldPlaces(r);
     out.push({
       id,
       title,
       url,
-      location: cleanCsbLocation(r.jobLocationShort) || csbFieldLocation(r),
+      location: short || places.join(' / '),
+      ...(places.length > 0 ? { locations: places } : {}),
       postedAt: parseCsbDate(r.unifiedStandardStart, locale),
     });
   }
@@ -618,6 +637,7 @@ async function fetchCsb(entry, cfg, ctx, { probe = false, quiet = false } = {}) 
             if (seen.has(row.id)) continue;
             seen.add(row.id);
             const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+            if (row.locations) job.locations = row.locations;
             if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
             jobs.push(job);
             if (jobs.length >= maxJobs) {

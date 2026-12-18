@@ -308,10 +308,10 @@ try {
       406: 'Mumbai, India / Pune, India',
       407: 'München, BY, Germany, 80802',
       408: 'München, DE, 80802',
-      409: 'Halle, DE, 06112 • Berlin, BE, Germany, 10119',
+      409: 'Halle, DE, 06112 / Berlin, BE, Germany, 10119',
       410: 'Tägerwilen, TG',
       411: 'Lillehammer, 34, Norway, 2618',
-      412: 'Finland • Germany',
+      412: 'Finland / Germany',
       413: 'Holland, MI',
       414: 'Singapore',
       415: 'Bengaluru, India',
@@ -329,6 +329,8 @@ try {
       401: ['Charlotte, NC, United States, 28262'],
       403: ['Mumbai, IN', 'Pune, IN'],
       406: ['Mumbai, India', 'Pune, India'],
+      409: ['Halle, DE, 06112', 'Berlin, BE, Germany, 10119'],
+      412: ['Finland', 'Germany'],
     };
     const badPlaces = Object.entries(wantPlaces)
       .filter(([id, places]) => JSON.stringify(gotPlaces[id]) !== JSON.stringify(places))
@@ -477,7 +479,9 @@ try {
   //   value is skipped (503, 510);
   // - a value that is not a string is skipped (511);
   // - a country code becomes the country name, and a name the place already
-  //   holds is not added again (512, 513);
+  //   holds is not added again (512, 513, 514);
+  // - each value of the place field is one place with its own country, and
+  //   the places go into locations (515);
   // - the location stays empty if no field name says where the job is.
   {
     const rec = (id, extra) => ({ response: { id, unifiedStandardTitle: `Role ${id}`, unifiedUrlTitle: 'Role', ...extra } });
@@ -496,6 +500,8 @@ try {
         rec('511', { city: [null, { id: 7 }], custLocation: ['Pune', 'Others'] }),
         rec('512', { city: 'Pune', country: ['IN'] }),
         rec('513', { custprimecity: 'Singapore', custCountryRegion: ['SG'] }),
+        rec('514', { custLocation: ['Gauting, Germany'], country: 'DE' }),
+        rec('515', { city: ['Munich', 'Berlin'], country: 'DE' }),
       ],
     }, csbCfg, 'en_US');
     const got = Object.fromEntries(rows.map((j) => [j.id, j.location]));
@@ -513,10 +519,18 @@ try {
       511: 'Pune',
       512: 'Pune, India',
       513: 'Singapore',
+      514: 'Gauting, Germany',
+      515: 'Munich, Germany / Berlin, Germany',
     };
     const bad = Object.entries(want).filter(([id, loc]) => got[id] !== loc).map(([id, loc]) => `${id}: ${JSON.stringify(got[id])} (wanted ${JSON.stringify(loc)})`);
     if (bad.length === 0) pass('parseCsbJobs falls back to the tenant\'s city/country fields when jobLocationShort is missing');
     else fail(`parseCsbJobs field-location fallback wrong: ${bad.join('; ')}`);
+    const places = Object.fromEntries(rows.map((j) => [j.id, j.locations]));
+    if (JSON.stringify(places['515']) === JSON.stringify(['Munich, Germany', 'Berlin, Germany']) && places['505'] === undefined) {
+      pass('parseCsbJobs sets locations from the field fallback, not from jobLocationShort');
+    } else {
+      fail(`parseCsbJobs fallback locations wrong: ${JSON.stringify({ 505: places['505'], 515: places['515'] })}`);
+    }
   }
 
   // parseCsbJobs (#2010): a brand-scoped cfg.base (from resolveConfig) must

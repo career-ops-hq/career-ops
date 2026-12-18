@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -674,23 +674,48 @@ function compileUsStateAbbrev(abbr) {
     && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
-// A place that ends in a country code other than US has no US state at all
-// (countrySlot in providers/_country.mjs): "Bengaluru, Karnataka, IN" is not
-// Indiana and "Perth WA, AU" is not Washington, so always_allow cannot beat
-// the user's own block entry with them. Providers join several places with
-// "; " (Lever) or " · " (Jobvite), and each place gets its own check, so the TX
-// in "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/"
-// and "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one
-// a code counts only after a comma. Without it the code can be a country or a
-// foreign region: "DE/FR", "Perth WA / Australia". So the TX in "Austin TX /
-// Toronto, Canada" does not count.
+// "City, Region, CC" ends in an ISO country code, and several of those are
+// also USPS codes: "Bengaluru, Karnataka, IN" read as Indiana and "Toronto,
+// ON, CA" as California, so always_allow beat the user's own block entry.
+// A two-letter last part after two or more parts is the country slot. So is
+// the last part of "Austin TX, US" or "Perth WA, AU", where a state code ends
+// the city part. "Santa Fe, NM" and "Dublin, OH" keep their state. "LA, CA"
+// is two state codes, so the last part is the state, not a country. So is
+// a state code written twice, as in "Brooklyn, NY, NY". A place
+// with a country slot other than US has no US state at all, so "Perth WA, AU"
+// does not read as Washington. Providers join several places with "; "
+// (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
+// "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one a code
+// counts only after a comma. Without it the code can be a country or a foreign region:
+// "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
+// The country slot can also hold a country name ("Perth, WA, Australia") and
+// can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
+// skipped only when the part before it is a country code or name, so the FL in
+// "Coconut Creek, FL 33073" stays a state.
+const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
-    const slot = countrySlot(place);
-    if (!slot) return [place];
-    return slot.code === 'us' ? [slot.head] : [];
+    let parts = place.split(',');
+    const country = (part) => /^\p{L}{2}$/u.test(part) || Boolean(canonicalCountryName(part));
+    const beforePostal = parts.slice();
+    while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
+    if (beforePostal.length < parts.length && country(beforePostal.at(-1).trim())) parts = beforePostal;
+    const code = parts.at(-1).trim();
+    if (parts.length >= 2 && !/^\p{L}{2}$/u.test(code) && canonicalCountryName(code)) {
+      return canonicalCountryName(code) === 'United States' ? [parts.slice(0, -1).join(',')] : [];
+    }
+    if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
+    if (parts.length === 2) {
+      const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
+      if (!cityTail || !USPS_CODES.has(cityTail[1])) return [place];
+      if (USPS_CODES.has(code)) return [place];
+    } else if (USPS_CODES.has(code) && parts.at(-2).trim() === code) {
+      return [place];
+    }
+    return code === 'us' ? [parts.slice(0, -1).join(',')] : [];
   });
 }
 
