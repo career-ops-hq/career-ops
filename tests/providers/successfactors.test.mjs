@@ -730,6 +730,14 @@ try {
       if (jobs.length === 30 && tileReads(log, 'de_DE') === 0 && warns.length === 1 && /locales not read: de_DE/.test(warns[0]) && jobs.truncated?.reason === 'job-cap') pass('successfactors RMK names the locales it skipped when the default read reaches max_jobs');
       else fail(`successfactors RMK default at max_jobs wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
 
+      // The marker follows the cap that stopped a read, not the final count: the default read
+      // stops at the 40-page cap, then de_DE (a full page with one new posting, then a short page
+      // with two) ends on its own exactly at max_jobs.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'PageThenEnd', careers_url: 'https://jobs.pagethenend.example', max_jobs: 1003 }, localeCtx({ '': range(1, 1010), de_DE: [...range(1, 24), ...range(2001, 3)] }, ['de_DE'], log));
+      if (jobs.length === 1003 && tileReads(log, '') === 40 && tileReads(log, 'de_DE') === 2 && warns.length === 1 && !/de_DE/.test(warns[0]) && jobs.truncated?.reason === 'page-cap') pass('successfactors RMK marks a page cap even when a later locale ends exactly at max_jobs');
+      else fail(`successfactors RMK page cap then max_jobs wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
       // A bounded probe reads one page and no locale.
       log = [];
       await sf.fetch({ name: 'Probe', careers_url: 'https://jobs.probe.example' }, { ...localeCtx(partitioned, ['de_DE'], log), maxPages: 1 });

@@ -577,9 +577,14 @@ async function fetchRmk(entry, cfg, ctx) {
   // that were not read for another reason (raising the limits does not help).
   const truncated = [];
   const unread = [];
+  // The cap that stopped each read, for the marker: the final job count alone
+  // cannot tell a page cap from a board that ended on its own at max_jobs.
+  const capReasons = new Set();
   // A failed default read fails the board; a failed locale read only marks the
   // result as partial.
-  if (await readRmkPass(entry, cfg, ctx, { locale: null, maxPages, maxJobs, probeLimit, jobs, seen })) {
+  const defaultCap = await readRmkPass(entry, cfg, ctx, { locale: null, maxPages, maxJobs, probeLimit, jobs, seen });
+  if (defaultCap) {
+    capReasons.add(defaultCap);
     truncated.push(`stopped at ${Math.min(jobs.length, maxJobs)} jobs, more were still being returned`);
   }
   if (!probeLimit && jobs.length > 0) {
@@ -594,11 +599,14 @@ async function fetchRmk(entry, cfg, ctx) {
     for (let i = 0; i < locales.length; i++) {
       const locale = locales[i];
       if (jobs.length >= maxJobs) {
+        capReasons.add('job-cap');
         truncated.push(`locales not read: ${locales.slice(i).join(', ')}`);
         break;
       }
       try {
-        if (await readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen })) {
+        const localeCap = await readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen });
+        if (localeCap) {
+          capReasons.add(localeCap);
           truncated.push(`${locale} stopped at a cap, more were still being returned`);
         }
       } catch (err) {
@@ -609,7 +617,9 @@ async function fetchRmk(entry, cfg, ctx) {
   const cappedResult = jobs.slice(0, maxJobs);
   if (truncated.length) {
     warnTruncated(entry, truncated.join('; '), 'rmk', maxPages, maxJobs);
-    markTruncated(cappedResult, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: cappedResult.length });
+    // A page cap wins over a job cap: raising max_jobs alone does not read the
+    // pages a page cap skipped.
+    markTruncated(cappedResult, capReasons.has('page-cap') ? 'page-cap' : 'job-cap', { fetched: cappedResult.length });
   }
   // A read that did not happen outranks a cap in the marker, as on CSB: raising
   // the limits would not bring those postings back.
@@ -622,19 +632,22 @@ async function fetchRmk(entry, cfg, ctx) {
 }
 
 // One paginated read of the tile endpoint, for one locale or (null) the default
-// set. New postings go into the shared `jobs`/`seen`. Returns true when a cap
-// ended the read while the last page was still delivering new rows — i.e. the
-// board very likely has more. The RMK fragment carries no total, so the warning
-// can only say "at least".
+// set. New postings go into the shared `jobs`/`seen`. Returns the cap that ended
+// the read while the last page was still delivering new rows — i.e. the board
+// very likely has more: 'job-cap' when max_jobs was reached, otherwise
+// 'page-cap'. Returns null when the read ended on its own. The RMK fragment
+// carries no total, so the warning can only say "at least".
 /**
  * @param {any} entry @param {any} cfg @param {import('./_types.js').Context} ctx
  * @param {{ locale: string|null, maxPages: number, maxJobs: number, probeLimit: number|null, jobs: any[], seen: Set<string> }} opts
+ * @returns {Promise<'job-cap'|'page-cap'|null>}
  */
 async function readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen }) {
   const seenRaw = new Set();
   const localeParam = locale ? `&locale=${encodeURIComponent(locale)}` : '';
   let startrow = 0;
-  let capped = false;
+  /** @type {'job-cap'|'page-cap'|null} */
+  let capped = null;
   let pageSize = 0;
   for (let page = 0; page < maxPages; page++) {
     const htmlText = await fetchTextWithRetry(ctx, `${cfg.tileApi}?startrow=${startrow}${localeParam}`, {
@@ -673,7 +686,9 @@ async function readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLi
       // Slicing that drops jobs, or a full page, means more may exist. A short page
       // after the first wins over the ceiling: the board ended on its own, even
       // when its last job is exactly the max_jobs-th.
-      capped = !probeLimit && (jobs.length > maxJobs || rawTiles >= pageSize);
+      if (!probeLimit && (jobs.length > maxJobs || rawTiles >= pageSize)) {
+        capped = jobs.length >= maxJobs ? 'job-cap' : 'page-cap';
+      }
       break;
     }
   }
