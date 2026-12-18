@@ -292,23 +292,36 @@ export async function applyDebriefSync(plan) {
     // shared lock, and a cache sweep can hold it, so the append is retried
     // before the run gives up: the dealbreaker is saved either way, and the
     // failure has to say the note is owed rather than look like a clean run.
-    let appended = false;
+    let noteAdded = false;
+    let settled = false;
     let lastError = null;
-    for (let attempt = 0; attempt < 3 && !appended; attempt += 1) {
+    for (let attempt = 0; attempt < 3 && !settled; attempt += 1) {
       try {
-        appended = appendDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root);
+        // A no-op is a success: the note is already on the row, which is what a
+        // retry after an interruption finds.
+        noteAdded = appendDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root);
+        settled = true;
+        lastError = null;
       } catch (error) {
         lastError = error;
         const stderr = String(error.stderr || '');
         if (!/lock|busy|timed out/i.test(stderr)) break;
+        // The row can be reassigned between attempts: the note belongs to this
+        // application, so the row identity is checked again before replaying it.
+        try {
+          checkDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root);
+        } catch (identityError) {
+          lastError = identityError;
+          break;
+        }
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * (attempt + 1));
       }
     }
-    if (lastError && !appended) {
+    if (lastError && !settled) {
       const detail = String(lastError.stderr || lastError.message).replace(/^❌\s*/, '').trim();
       planError('BAD_PLAN', `the dealbreaker was saved to the report, but its tracker note was not added: ${detail}. Run the command again to add the note.`);
     }
-    if (appended) wrote = true;
+    if (noteAdded) wrote = true;
   }
   const contactsPath = join(root, 'data', 'contacts.tsv');
   for (const contact of normalized.contacts) {

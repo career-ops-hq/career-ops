@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { JSON_SCHEMA } from 'js-yaml';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { machineSummaryFence, machineSummaryStart } from './lib/machine-summary-section.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot } from './path-resolver.mjs';
 import { acquireTrackerLock, trackerLockDirFor, renameSyncWithRetry } from './tracker-utils.mjs';
 import { resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -118,13 +118,18 @@ function trackerFileFor(reportsDir) {
   // An override can name a tracker in another workspace. Its lock must not be
   // acquired for reports it does not own, so only a tracker of this workspace is
   // used; otherwise the local one is.
+  let chosen = tracker;
   try {
     const trackerRoot = dirname(dirname(realpathSync(tracker)));
-    if (trackerRoot === root) return tracker;
+    if (trackerRoot !== root) chosen = existsSync(local) ? local : tracker;
   } catch {
     // The override points somewhere that does not exist: use the local tracker.
+    chosen = existsSync(local) ? local : tracker;
   }
-  return existsSync(local) ? local : tracker;
+  // The lock key is the canonical path, the same spelling resolveTrackerPath
+  // gives the main path: a symlinked or relative fallback must not pick a
+  // different lock from the debrief's.
+  return canonicalizeTrackerPath(chosen);
 }
 
 function reportFiles(reportsDir) {
