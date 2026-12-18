@@ -689,7 +689,7 @@ const LATEX_COMMENT_RE = /(?<!\\)%.*$/gm;
 const LATEX_BODY_RE = /\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/;
 
 /** The body of a LaTeX document without its comments; any other text unchanged. */
-function latexBody(text) {
+export function latexBody(text) {
   const raw = String(text);
   if (!LATEX_DOCUMENT_RE.test(raw)) return raw;
   const uncommented = raw.replace(LATEX_COMMENT_RE, '');
