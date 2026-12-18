@@ -12,11 +12,11 @@ import { PassThrough } from 'node:stream';
 
 import provider, {
   INDEX_ARGUMENT_KEYS, INDEX_ENDPOINT, INDEX_ENTRY_MARK, INDEX_MAX_PAGES_PER_SEARCH, INDEX_MAX_REQUESTS, INDEX_PAGE_SIZE,
-  INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexFailureKind, indexStartDelayMs,
-  parseSearchResponse,
+  INDEX_BUSY_RETRY_MS, INDEX_SCHEDULED_SPREAD_MS, INDEX_STATUS_URL, assertIndexUrl, buildIndexRequest, cardToJob, describeIndexFailure, indexFailureKind, indexStartDelayMs,
+  parseSearchResponse, placeHintField,
 } from '../../providers/career-ops-index.mjs';
 import {
-  INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_LINE,
+  INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
   readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
@@ -26,8 +26,10 @@ import {
   INDEX_PER_COMPANY_DEFAULT, chooseIndexStandIns, createIndexCompanyCap, indexStandInCandidates, formatIndexHeld, joinIndexLocations, resolveIndexPerCompany,
   INDEX_HELD_FILE, formatIndexHeldList, loadIndexHeld, mergeIndexHeld, parseIndexHeld, saveIndexHeld, serializeIndexHeld,
   takeIndexHeld, tidyIndexLocation,
+  INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine, isRemoteWithoutCountry,
 } from '../../lib/career-ops-index.mjs';
-import { buildCompanyCanonicalizer, isOfferSeen, markOfferSeen } from '../../scan.mjs';
+import { normalizeCompanyName } from '../../invite-match.mjs';
+import { buildCompanyCanonicalizer, buildLocationFilter, buildRegionMatcher, isOfferSeen, markOfferSeen } from '../../scan.mjs';
 
 const SINCE = '2026-11-24T00:00:00Z';
 const BUILT = '2026-12-01T00:51:18Z';
@@ -208,6 +210,11 @@ test('cardToJob maps a card and drops a malformed one', () => {
   assert.equal(job.workplaceType, 'hybrid');
   assert.equal(job.employmentType, 'full_time');
   assert.equal(job.postedAt, Date.parse('2026-11-28'));
+  assert.equal(job.firstSeenAt, undefined, 'a posting date wins: no first-seen day');
+  const undated = cardToJob(card(10, { first_seen_at: '2026-12-10T08:00:00Z' }));
+  assert.equal(undated.postedAt, undefined, 'the first-seen day is never a posting date');
+  assert.equal(undated.firstSeenAt, Date.parse('2026-12-10T08:00:00Z'));
+  assert.equal(cardToJob(card(11, { first_seen_at: 'soon' })).firstSeenAt, undefined);
   assert.deepEqual(job.salary, { min: 60000, max: 80000, currency: 'EUR', period: 'year', posted: { min: 60000, max: 80000 } });
   assert.deepEqual(job.listingIdentity, { ats_provider: 'career-ops-index', board_slug: 'catalog', posting_id: 'jc_000000000000000000000003' });
   assert.equal(cardToJob(card(4, { salary: { currency: 'EUR', period: 'hour', min: 20 } })).salary, undefined);
@@ -306,20 +313,73 @@ test('server down: a 5xx with no Retry-After ends the read at once, for the call
   assert.deepEqual(sleeps, []);
   const malformed = stubCtx(() => ({ hello: 'world' }));
   await assert.rejects(provider.fetch(entry(), malformed.ctx), /unexpected response/);
-  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan searched only the companies you track.');
-  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan searched only the companies you track.');
-  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan searched only the companies you track.');
+  assert.equal(indexUnavailableLine('timed out'), '⚠️  career-ops Map: not reachable (timed out); this scan used your other sources.');
+  assert.equal(indexUnavailableLine('HTTP 503', 'answered'), '⚠️  career-ops Map: not available right now (HTTP 503); this scan used your other sources.');
+  assert.equal(indexUnavailableLine('paused for now', 'paused'), '⚠️  career-ops Map: paused for now; this scan used your other sources.');
   // "not reachable" only when no reply came back.
-  assert.equal(indexFailureKind(Object.assign(new Error('x'), { status: 429 })), 'answered');
-  assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: The catalog is not available right now.'), { indexRefused: true })), 'answered');
+  assert.equal(indexFailureKind(Object.assign(new Error('x'), { status: 429 })), 'busy');
+  assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: Something else.'), { indexRefused: true })), 'answered');
   assert.equal(indexFailureKind(new Error('career-ops index: server error -32000: busy')), 'answered');
   assert.equal(indexFailureKind(new SyntaxError('Unexpected token')), 'answered');
   assert.equal(indexFailureKind(Object.assign(new Error('career-ops index: paused'), { indexStop: 'paused' })), 'paused');
   assert.equal(indexFailureKind(new TypeError('fetch failed')), 'unreached');
   assert.equal(indexFailureKind(Object.assign(new Error('timed out'), { timedOut: true })), 'unreached');
-  for (const line of [indexUnavailableLine('x'), indexUnavailableLine('x', 'answered'), indexUnavailableLine('x', 'paused')]) {
+  assert.equal(indexPartialLine('HTTP 500', 3), '⚠️  career-ops Map: stopped early (HTTP 500); kept the 3 offer(s) it had read.');
+  for (const line of [indexUnavailableLine('x'), indexUnavailableLine('x', 'busy'), indexUnavailableLine('x', 'answered'), indexUnavailableLine('x', 'paused')]) {
     assert.doesNotMatch(line, /portals|career-ops index/, line);
   }
+});
+
+test('a busy Map says when to try again, in minutes or hours rounded up, and never in seconds', () => {
+  const nothing = (retryAfter) => indexUnavailableLine('rate limited, retry after 600 s', 'busy', { retryAfter });
+  const head = '⚠️  career-ops Map: busy right now; this scan used your other sources. Try again in';
+  for (const [value, wait] of [
+    ['600', 'about 10 minutes'], [600, 'about 10 minutes'], ['601', 'about 11 minutes'], ['45', 'about 1 minute'], ['60', 'about 1 minute'],
+    ['3600', 'about 60 minutes'], ['3601', 'about 2 hours'], ['10800', 'about 3 hours'], ['43200', 'about 12 hours'],
+    [undefined, 'a few minutes'], [null, 'a few minutes'], ['', 'a few minutes'], ['0', 'a few minutes'], ['-5', 'a few minutes'],
+    ['soon', 'a few minutes'], ['Thu, 17 Dec 2026 20:00:00 GMT', 'a few minutes'],
+  ]) assert.equal(nothing(value), `${head} ${wait}.`, String(value));
+
+  const kept = (found, opts) => indexPartialLine('rate limited, retry after 600 s', found, { busy: true, ...opts });
+  assert.equal(kept(3, { continues: true }), '⚠️  career-ops Map: busy right now; kept the 3 offers it had read. The next scan will look for the rest.');
+  assert.equal(kept(1, { continues: true }), '⚠️  career-ops Map: busy right now; kept the 1 offer it had read. The next scan will look for the rest.');
+  assert.equal(kept(3), '⚠️  career-ops Map: busy right now; kept the 3 offers it had read.');
+  assert.equal(kept(0, { retryAfter: '600' }), `${head} about 10 minutes.`, 'nothing read, though the Map answered');
+});
+
+test('with the Map as the only source, the line says so instead of naming others', () => {
+  const only = ' It is your only source, so this scan found nothing new.';
+  const line = (reason, kind, retryAfter) => indexUnavailableLine(reason, kind, { retryAfter, onlySource: true });
+  assert.equal(line('busy right now', 'busy'), `⚠️  career-ops Map: busy right now.${only} Try again in a few minutes.`);
+  assert.equal(line('x', 'busy', '600'), `⚠️  career-ops Map: busy right now.${only} Try again in about 10 minutes.`);
+  assert.equal(line('x', 'busy', '10800'), `⚠️  career-ops Map: busy right now.${only} Try again in about 3 hours.`);
+  assert.equal(line('paused for now', 'paused'), `⚠️  career-ops Map: paused for now.${only}`);
+  assert.equal(line('HTTP 503', 'answered'), `⚠️  career-ops Map: not available right now (HTTP 503).${only}`);
+  assert.equal(line('timed out', 'unreached'), `⚠️  career-ops Map: not reachable (timed out).${only}`);
+  const none = (opts) => indexPartialLine('busy right now', 0, { busy: true, onlySource: true, ...opts });
+  assert.equal(none({}), line('busy right now', 'busy'));
+  // Offers --verify set aside before can still come in on this scan: then it did find something.
+  assert.doesNotMatch(none({ foundNew: true }), /nothing new/);
+  assert.match(indexPartialLine('x', 3, { busy: true, onlySource: true }), /kept the 3 offers it had read\.$/);
+});
+
+test('the next scan continues only when every search kept its place in the stored state', () => {
+  const now = Date.parse('2026-12-02T00:00:00Z');
+  const planned = ['a', 'b', 'c'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  const resumed = [null, null, { cursor: 'c-stored' }];
+  const outcome = [{ done: true, cursor: null }, { done: false, cursor: 'b-2' }, { done: false, cursor: 'c-stored' }];
+  const save = (o) => nextIndexProgress(planned, o, BUILT, null);
+  const continues = (o, stored) => indexReadContinues(planned, resumed, o, BUILT, stored, now);
+  assert.equal(continues(outcome, save(outcome)), true);
+  assert.equal(continues([outcome[0], { done: false, cursor: null }, outcome[2]], save([outcome[0], { done: false, cursor: null }, outcome[2]])), true, 'a search not reached starts at its own bound');
+  assert.equal(continues(outcome, null), false, 'nothing stored');
+  assert.equal(continues(outcome, {}), false);
+  const lost = [outcome[0], outcome[1], { done: false, cursor: null }];
+  assert.equal(continues(lost, save(lost)), false, 'the Map refused the stored cursor and was busy before giving another');
+  const stored = save(outcome);
+  delete stored[indexSearchKey(planned[1])].cursor;
+  assert.equal(continues(outcome, stored), false, 'a cursor that did not survive the file');
+  assert.equal(indexReadContinues(planned, resumed, outcome, BUILT, save(outcome), Date.parse('2026-11-30T00:00:00Z')), false, 'a catalog dated after this clock: the bound is not trusted');
 });
 
 test('a 5xx with a short Retry-After waits that long and retries once; a long one gives up', async () => {
@@ -353,19 +413,65 @@ test('a 5xx after some pages keeps them and says why it stopped', async () => {
 });
 
 test('an isError tool result ends the whole read at once: no retry, no later search, what was read is kept', async () => {
-  // The server's answer when its catalog is busy: HTTP 200, isError, no Retry-After.
-  const refused = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'The catalog is not available right now.', next_step: 'Try again in a minute.' } } };
+  const refused = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'This search is not valid.' } } };
   const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];
   const { ctx, calls, sleeps } = stubCtx(({ n }) => (n === 1 ? answer([card(1)]) : refused));
   const jobs = await provider.fetch(entry(searches), ctx);
   assert.equal(calls.length, 2, 'the second search is refused and nothing follows it');
   assert.equal(jobs.length, 1);
   assert.equal(jobs.indexRead.stop, 'fetch-error');
-  assert.equal(jobs.indexRead.reason, 'The catalog is not available right now.');
+  assert.equal(jobs.indexRead.reason, 'This search is not valid.');
   assert.deepEqual(sleeps, [1100], 'only the pacing gap: no retry wait');
   const first = stubCtx(() => refused);
-  await assert.rejects(provider.fetch(entry(searches), first.ctx), /not available right now/);
+  await assert.rejects(provider.fetch(entry(searches), first.ctx), /not valid/);
   assert.equal(first.calls.length, 1);
+});
+
+// The server's answer when its catalog is busy: HTTP 200, isError, no Retry-After.
+const BUSY = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'The catalog is not available right now.', next_step: 'Try again in a minute.' } } };
+
+test('a busy answer (isError) gets one retry per scan, after a wait, with the same request', async () => {
+  const searches = ['a', 'b'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => (n === 2 ? BUSY : answer([card(n)])));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume: [null, { cursor: 'b-stored', builtAt: BUILT }] }, ctx);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.slice(1).map((c) => c.body.params.arguments.cursor), ['b-stored', 'b-stored'], 'a busy answer does not drop the cursor');
+  assert.deepEqual(sleeps, [1100, INDEX_BUSY_RETRY_MS, 1100]);
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs.indexRead.stop, 'complete');
+});
+
+test('a Map that stays busy ends the read: no search counts as empty, no cursor and no bound moves', async () => {
+  const searches = ['a', 'b', 'c'].map((query) => ({ query, first_seen_since: SINCE, limit: 50 }));
+  const indexResume = [null, { cursor: 'b-stored', builtAt: BUILT }, { cursor: 'c-stored', builtAt: BUILT }];
+  const { ctx, calls } = stubCtx(({ n }) => (n === 1 ? answer(fullPage(0), { next: 'a-2' }) : BUSY));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume }, ctx);
+  assert.equal(calls.length, 3, 'one retry, not two');
+  assert.equal(jobs.length, INDEX_PAGE_SIZE);
+  assert.equal(jobs.indexRead.stop, 'busy');
+  assert.equal(jobs.indexRead.reason, 'busy right now');
+  assert.deepEqual(jobs.indexRead.searches, ['a-2', 'b-stored', 'c-stored'].map((cursor) => ({ done: false, cursor })));
+  const saved = nextIndexProgress(searches, jobs.indexRead.searches, jobs.indexRead.builtAt, null);
+  assert.ok(Object.values(saved).every((s) => s.since === SINCE));
+  // Nothing read at all: the caller gets the failure, and stores nothing.
+  const down = stubCtx(() => BUSY);
+  await assert.rejects(provider.fetch(entry(searches), down.ctx), (err) => indexFailureKind(err) === 'busy' && describeIndexFailure(err) === 'busy right now');
+  assert.equal(down.calls.length, 2);
+  // A probe sees the answer as it came.
+  const probe = stubCtx(() => BUSY);
+  await assert.rejects(provider.fetch(entry(searches), { ...probe.ctx, maxPages: 1 }), /not available right now/);
+  assert.equal(probe.calls.length, 1);
+});
+
+test('the retry of a busy answer stays inside the request ceiling', async () => {
+  const searches = Array.from({ length: INDEX_MAX_REQUESTS }, (_, i) => ({ query: `word${i}`, first_seen_since: SINCE, limit: 50 }));
+  for (const busyAt of [2, INDEX_MAX_REQUESTS]) {
+    const { ctx, calls } = stubCtx(({ n }) => (n === busyAt ? BUSY : answer([card(n)])));
+    const jobs = await provider.fetch(entry(searches), ctx);
+    assert.equal(calls.length, INDEX_MAX_REQUESTS);
+    assert.deepEqual(jobs.indexRead.searches.at(-1), { done: false, cursor: null }, 'the search left out is not called read');
+    assert.equal(jobs.indexRead.stop, busyAt === 2 ? 'request-cap' : 'busy');
+  }
 });
 
 test('a paused Map ends the read in one request and says so, without the shape error', async () => {
@@ -455,7 +561,8 @@ test('decideIndexUse: the config wins over the stored answer; ask asks only with
 test('the three lines are word for word and use the same name as the question', () => {
   assert.equal(INDEX_ON_LINE, 'career-ops Map on. To turn it off, run `node scan.mjs --index-consent no` or set `index: off` in portals.yml.');
   assert.equal(INDEX_OFF_LINE, 'career-ops Map off. To turn it on later, tell your agent "use the career-ops Map" or run `node scan.mjs --index-consent yes`.');
-  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan searched only the companies you track. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(INDEX_UNASKED_LINE, 'career-ops Map: not asked (no terminal), so this scan searched your other sources. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
+  assert.equal(INDEX_UNASKED_ALONE_LINE, 'career-ops Map: not asked (no terminal), so this scan searched only the companies you track. To search it too, run `node scan.mjs --index-consent yes`; `node scan.mjs --index-consent no` stops this line.');
   assert.equal(indexAnswerLine('yes'), INDEX_ON_LINE);
   assert.equal(indexAnswerLine('no'), INDEX_OFF_LINE);
   for (const line of [INDEX_CONSENT_QUESTION, INDEX_ON_LINE, INDEX_OFF_LINE, INDEX_UNASKED_LINE]) {
@@ -730,6 +837,28 @@ test('with as many searches as requests, the ceiling cuts deep pages, never a fi
 
 const CURSOR_REFUSED = { jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'x' }], structuredContent: { error: 'This `cursor` belongs to another search, or the catalog was rebuilt since it was given.', field: 'cursor' } } };
 
+test('a 429 in the middle of a full scan keeps what was read, and the next scan goes on from each cursor', async () => {
+  const searches = Array.from({ length: INDEX_MAX_REQUESTS }, (_, i) => ({ query: `word${i}`, first_seen_since: SINCE, limit: 50 }));
+  const stopAt = INDEX_MAX_REQUESTS / 2;
+  const { ctx, calls, sleeps } = stubCtx(({ n }) => {
+    if (n === stopAt) throw httpError(429, '45');
+    return answer(fullPage(n * 100), { next: `c${n}` });
+  });
+  // The last search came with a cursor from an earlier scan, and this one never reaches it.
+  const indexResume = searches.map((_, i) => (i === searches.length - 1 ? { cursor: 'stored', builtAt: BUILT } : null));
+  const jobs = await provider.fetch({ ...entry(searches), indexResume }, ctx);
+  assert.equal(calls.length, stopAt, 'nothing is sent after the 429');
+  assert.ok(sleeps.every((ms) => ms === 1100), 'a wait of 45 s is not waited');
+  assert.equal(jobs.length, (stopAt - 1) * INDEX_PAGE_SIZE);
+  assert.equal(jobs.indexRead.stop, 'rate-limited');
+  assert.equal(jobs.indexRead.reason, 'rate limited, retry after 45 s');
+  const saved = nextIndexProgress(searches, jobs.indexRead.searches, jobs.indexRead.builtAt, null);
+  const { searches: again, resume } = planIndexResume(searches, saved, Date.parse('2026-12-02T00:00:00Z'));
+  assert.deepEqual(resume.map((r) => r?.cursor ?? null),
+    searches.map((_, i) => (i < stopAt - 1 ? `c${i + 1}` : i === searches.length - 1 ? 'stored' : null)));
+  assert.ok(again.every((s) => s.first_seen_since === SINCE), 'no bound moved: nothing unread is skipped');
+});
+
 test('fetch starts a search from its stored cursor, and says where each search stands', async () => {
   const searches = [{ query: 'a', first_seen_since: SINCE, limit: 50 }, { query: 'b', first_seen_since: SINCE, limit: 50 }];
   const { ctx, calls } = stubCtx(({ body }) => (body.params.arguments.query === 'a' ? answer([card(1)]) : answer(fullPage(200), { next: 'b-next' })));
@@ -854,6 +983,30 @@ test('the privacy receipt counts the searches sent and names only the filters th
   assert.equal(indexSentLine({ searches: 1, filters: ['country'] }), 'Sent to the Map: 1 search by job title, each with the date to search from, plus your country filter. Your CV is never sent to the Map.');
 });
 
+test('the not-searched line: only keywords past the limit, in the file\'s order, with counts that add up', () => {
+  const words = (n) => Array.from({ length: n }, (_, i) => `Role${String(n - i).padStart(2, '0')} Lead`);
+  const config = (positive) => ({ title_filter: { positive } });
+  const line = (positive, othersUseAll = true) => indexUnsearchedLine(config(positive), { othersUseAll });
+  const max = INDEX_MAX_SEARCHES;
+  const six = words(max + 6);
+  assert.equal(line(six), `Not searched on the Map: 6 of your ${max + 6} title keywords, the last ones in your list ("Role06 Lead", "Role05 Lead", "Role04 Lead" and 3 more). The Map takes ${max} per scan, so put the ones that matter most first. Your other sources still use all ${max + 6}.`);
+  assert.equal(line(words(max + 1)), `Not searched on the Map: 1 of your ${max + 1} title keywords, the last one in your list ("Role01 Lead"). The Map takes ${max} per scan, so put the ones that matter most first. Your other sources still use all ${max + 1}.`);
+  assert.match(line(words(max + 3)), /\("Role03 Lead", "Role02 Lead", "Role01 Lead"\)/, 'three are all named');
+  assert.doesNotMatch(line(six, false), /other sources/);
+  assert.equal(line(words(max)), null);
+  assert.equal(line([]), null);
+  assert.equal(indexUnsearchedLine(undefined, { othersUseAll: true }), null);
+
+  // One that cannot be a search and a repeat count in neither number.
+  const invalid = Array.from({ length: 11 }, (_, i) => `w${i}`).join(' ');
+  assert.equal(line([invalid, words(max)[0], ...words(max)]), null);
+  assert.equal(line([invalid, six[0], ...six]), line(six));
+  // What is sent is the start of the list, in the file's order; notSent keeps its shape.
+  const built = buildIndexSearches(config([invalid, ...six]), { firstSeenSince: SINCE });
+  assert.deepEqual(built.searches.map((s) => s.query), six.slice(0, max).map(keywordToQuery));
+  assert.deepEqual(built.notSent, [invalid, ...six.slice(max)]);
+});
+
 test('the value line counts the Map offers and the companies your portals do not list', () => {
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   assert.equal(indexValueLine([], ['Acme'], norm), null);
@@ -871,6 +1024,112 @@ test('the value line counts the Map offers and the companies your portals do not
   assert.equal(locationFilterNamesPlaces({ block: ['Paris'] }), false, 'a block list alone names no place to work');
   assert.equal(locationFilterNamesPlaces({ allow: ['  '] }), false);
   assert.equal(locationFilterNamesPlaces(undefined), false);
+});
+
+test('indexNewCompanies names the companies the value line counts as not tracked, most offers first', () => {
+  const canon = buildCompanyCanonicalizer({ EY: ['Ernst & Young'] });
+  const key = (name) => normalizeCompanyName(canon(name));
+  const offers = ['Zeta', 'Docker', 'GitLab Inc.', 'Ernst & Young', 'Docker', '  ', undefined, 'Alpaca'].map((company) => ({ company }));
+  const list = indexNewCompanies(offers, ['GitLab', 'EY'], key);
+  assert.deepEqual(list, [{ company: 'Docker', offers: 2 }, { company: 'Zeta', offers: 1 }, { company: 'Alpaca', offers: 1 }],
+    'a tracked company under its legal form or an alias is not new, a blank one is not a company, ties keep arrival order');
+  assert.match(indexValueLine(offers, ['GitLab', 'EY'], key), new RegExp(`\\(${list.length} you weren't tracking\\)`), 'the count and the names agree');
+  assert.deepEqual(indexNewCompanies([], ['x'], key), []);
+});
+
+test('formatIndexNewCompanies names the first companies, counts the rest and gives the command', () => {
+  assert.deepEqual(formatIndexNewCompanies([]), []);
+  const list = Array.from({ length: INDEX_NEW_COMPANIES_SHOWN + 2 }, (_, i) => ({ company: `C${i}`, offers: 1 }));
+  const [head, how] = formatIndexNewCompanies(list);
+  assert.ok(head.startsWith('career-ops Map: not in your portals: C0 (1), C1 (1)'), head);
+  assert.ok(head.endsWith(', and 2 more companies.'), head);
+  assert.ok(!head.includes(`C${INDEX_NEW_COMPANIES_SHOWN}`));
+  assert.match(how, /node discover-new-companies\.mjs --added-only --min-rows 1 --summary/);
+  assert.equal(formatIndexNewCompanies([{ company: 'Docker', offers: 1 }])[0], 'career-ops Map: not in your portals: Docker (1).');
+});
+
+test('remote without a country, and the note a kept Map offer carries', () => {
+  for (const loc of ['Remote', 'Remote, Remote', 'Anywhere', 'Remote · Worldwide', 'Fully remote']) assert.ok(isRemoteWithoutCountry({ location: loc }), loc);
+  for (const loc of ['', 'Remote, Spain', 'Madrid', 'Remote - EMEA', 'Bogotá']) assert.ok(!isRemoteWithoutCountry({ location: loc }), loc);
+  assert.ok(!isRemoteWithoutCountry({ location: 'Remote', country: 'ES' }), 'a stated country counts');
+  // Paylocity: "N/A" is a blank, never a country, and never remote on its own.
+  for (const loc of ['Remote Worker - N/A', 'Remote Worker - N/A, Remote', 'Remote, N/A']) assert.ok(isRemoteWithoutCountry({ location: loc }), loc);
+  for (const loc of ['N/A', 'Madrid - N/A', 'Remote Worker - N/A, Spain']) assert.ok(!isRemoteWithoutCountry({ location: loc }), loc);
+  const seen = Date.parse('2026-12-10T08:00:00Z');
+  for (const loc of ['Remote Worker - N/A', 'Remote Worker - N/A, Remote']) {
+    assert.equal(indexOfferNote({ location: loc, postedAt: seen }, { placeFilter: true }), 'remote, no country stated', loc);
+  }
+  assert.equal(indexOfferNote({ location: 'Remote, Spain', postedAt: seen }, { placeFilter: true }), '', 'a named country: no remote mark');
+  assert.equal(indexOfferNote({ location: 'Remote', firstSeenAt: seen }, { placeFilter: true }), 'remote, no country stated; first seen by the Map 2026-12-10');
+  assert.equal(indexOfferNote({ location: 'Remote', firstSeenAt: seen }, { placeFilter: false }), 'first seen by the Map 2026-12-10', 'no place asked, no remote mark');
+  assert.equal(indexOfferNote({ location: 'Remote', postedAt: seen, firstSeenAt: seen }, { placeFilter: false }), '', 'a posting date: no first-seen note');
+  assert.doesNotMatch(indexOfferNote({ firstSeenAt: seen }, { placeFilter: true }), /posted|published/i);
+});
+
+test('a card with no place: its remote regions, never as its location, else a hint from headquarters or the site\'s country', () => {
+  const regions = cardToJob(card(20, { locations: [], remote_regions: ['EMEA', ' ', 'Europe'], hq_country: 'DE' }));
+  assert.equal(regions.location, '');
+  assert.equal(regions.locations, undefined);
+  assert.deepEqual(regions.remoteRegions, ['EMEA', 'Europe']);
+  assert.equal(regions.placeHint, undefined, 'what the posting says wins over a guess');
+  assert.equal(cardToJob(card(25, { locations: ['Madrid'], remote_regions: ['Europe'] })).remoteRegions, undefined, 'a stated place decides alone');
+  const hq = cardToJob(card(21, { locations: [], hq_country: 'de', url: 'https://acme.io/jobs/21' }));
+  assert.equal(hq.location, '');
+  assert.deepEqual([hq.placeHint, hq.placeHintFrom], ['Germany', 'hq']);
+  const site = cardToJob(card(22, { locations: [], url: 'https://careers.nus.edu.sg/job/22' }));
+  assert.deepEqual([site.placeHint, site.placeHintFrom], ['Singapore', 'site']);
+  assert.equal(cardToJob(card(23, { locations: ['Madrid'], url: 'https://careers.nus.edu.sg/job/23' })).placeHint, undefined, 'a stated place needs no hint');
+  for (const url of ['https://acme.io/j', 'https://acme.ai/j', 'https://acme.co/j', 'https://acme.eu/j', 'https://jobs.example.com/j']) assert.deepEqual(placeHintField({}, url), {}, url);
+  assert.deepEqual(placeHintField({}, 'https://jobs.acme.co.uk/1'), { placeHint: 'United Kingdom', placeHintFrom: 'site' });
+  assert.deepEqual(placeHintField({ hq_country: 'not a code' }, 'https://x.test/1'), {});
+});
+
+test('remote regions: confirmed only when one is the user\'s place, and no filter drops the offer on them', () => {
+  const job = (regions) => cardToJob(card(26, { locations: [], remote_regions: regions }));
+  const names = (filter, regions) => buildRegionMatcher(filter)(regions);
+  assert.equal(names({ allow: ['Spain'] }, ['Europe']), false);
+  assert.equal(names({ allow: ['Spain', 'Remote'] }, ['Europe']), false, 'a remote word is not a place');
+  assert.equal(names({ allow: ['Spain'] }, ['Worldwide']), false);
+  assert.equal(names({ always_allow: ['Spain'] }, ['Europe']), false);
+  assert.equal(names({ always_allow: ['Spain'] }, ['Portugal', 'Spain']), true);
+  assert.equal(names({ allow: ['Spain', 'Europe'] }, ['Europe']), true);
+  assert.equal(names({ block: ['Europe'] }, ['Europe']), false, 'no place named');
+  assert.equal(names(undefined, ['Europe']), false);
+  assert.equal(names({ allow: ['Spain'] }, undefined), false);
+
+  const europe = job(['Europe']);
+  for (const f of [{ allow: ['Spain'] }, { block: ['Europe'] }, { block_hard: ['Europe'] }, { allow: ['Spain'], block: ['Europe'] }]) {
+    assert.equal(buildLocationFilter(f)(europe.location, europe.url, europe.title, europe), true, JSON.stringify(f));
+  }
+  assert.equal(indexOfferNote({ ...europe, firstSeenAt: undefined }, { placeFilter: true }), 'place not confirmed: remote, open to Europe');
+  assert.equal(indexOfferNote({ ...europe, firstSeenAt: undefined, regionNamesPlace: true }, { placeFilter: true }), 'remote, open to Europe');
+  assert.equal(indexOfferNote({ ...europe, firstSeenAt: undefined }, { placeFilter: false }), 'remote, open to Europe', 'no place asked, nothing to confirm');
+  assert.match(indexValueLine([{ company: 'A', ...europe }], [], (s) => s, { placeFilter: true }), /The Map has no location for any of them\./);
+
+  // Set aside by --verify, or held past the limit, and read again: still no
+  // location, so the filter has nothing to drop it on.
+  const [row] = nextIndexRecheck([], [europe], '2026-12-17');
+  const [again] = indexRecheckJobs([row], []);
+  assert.equal(buildLocationFilter({ allow: ['Spain'], block: ['Europe'] })(again.location, again.url, again.title, again), true);
+  assert.equal(mergeIndexHeld([], [europe], '2026-12-17')[0].location, '');
+});
+
+test('a board on its vendor\'s domain says nothing about where the employer is', () => {
+  for (const url of ['https://acme.jobs.personio.de/job/1', 'https://acme.breezy.hr/p/1', 'https://recruiting.ultipro.ca/acme/1']) assert.deepEqual(placeHintField({}, url), {}, url);
+  assert.deepEqual(placeHintField({ hq_country: 'ES' }, 'https://acme.jobs.personio.de/job/1'), { placeHint: 'Spain', placeHintFrom: 'hq' });
+});
+
+test('an inferred place marks the offer and never drops it', () => {
+  const job = cardToJob(card(24, { locations: [], url: 'https://careers.nus.edu.sg/job/24' }));
+  for (const filter of [buildLocationFilter({ allow: ['Spain'] }), buildLocationFilter({ block: ['Singapore'] })]) {
+    assert.equal(filter(job.location, job.url, job.title, job), true, 'a guess does not drop');
+  }
+  assert.equal(buildLocationFilter({ allow: ['Spain'] })('Singapore', 'https://x.test/1', 'ML Engineer', { placeHint: 'Spain' }), false, 'a stated place still decides');
+  const seen = Date.parse('2026-12-10T08:00:00Z');
+  assert.equal(indexOfferNote({ ...job, firstSeenAt: seen }, { placeFilter: true }),
+    'place inferred: Singapore, from the career site; first seen by the Map 2026-12-10');
+  assert.equal(indexOfferNote({ location: '', placeHint: 'Germany', placeHintFrom: 'hq' }, { placeFilter: false }), "place inferred: Germany, from the employer's headquarters");
+  assert.equal(indexOfferNote({ ...job, location: 'Bern', firstSeenAt: undefined }, { placeFilter: true }), '', 'a copy brought a place: no guess');
 });
 
 test('the recheck list survives the file, and no rows left means no file', () => {

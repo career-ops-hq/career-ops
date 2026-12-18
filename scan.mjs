@@ -97,12 +97,13 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
   nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
+  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexFailureKind, indexStartDelayMs } from './providers/career-ops-index.mjs';
@@ -932,6 +933,22 @@ export function buildLocationFilter(locationFilter) {
   return Object.assign(filter, {
     workplacePolicyOnly: (location, url, title, offer) => workplacePolicy(location, title, offer).eligible,
   });
+}
+
+/**
+ * Whether a career-ops Map offer's remote regions name one of the user's
+ * places (allow or always_allow), with the location filter's own matching.
+ * It only words and orders the offer: a region never drops one, so `block`
+ * is not read here. "Worldwide" names no place.
+ * @param {any} locationFilter
+ * @returns {(regions: unknown) => boolean}
+ */
+export function buildRegionMatcher(locationFilter) {
+  const alwaysAllow = locationFilter?.always_allow;
+  const allow = [locationFilter?.allow, alwaysAllow].flatMap((v) => (Array.isArray(v) ? v : []));
+  if (allow.length === 0) return () => false;
+  const names = buildLocationFilter({ allow, always_allow: alwaysAllow, strict: true, remote_title_fallback: false });
+  return (regions) => Array.isArray(regions) && regions.some((region) => names(region));
 }
 
 // ── Posting-age filter ──────────────────────────────────────────────
@@ -5581,7 +5598,7 @@ async function main() {
       console.log(`Would add ${take.length} held offer(s) to ${PIPELINE_PATH} (dry run: nothing written).`);
       return;
     }
-    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: `${INDEX_PROVIDER_ID}-api` }));
+    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: INDEX_OFFER_SOURCE }));
     const added = await appendToPipeline(offers);
     await appendToScanHistory(offers, localToday());
     // Re-read under the lock: a scan may have held more offers since the read
@@ -5780,7 +5797,7 @@ async function main() {
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
-    console.error(INDEX_UNASKED_LINE);
+    console.error(targets.length > 0 ? INDEX_UNASKED_LINE : INDEX_UNASKED_ALONE_LINE);
   }
   if (filterCompanyRaw == null && indexDecision.use && providers.has(INDEX_PROVIDER_ID)) {
     indexTarget = {
@@ -6153,7 +6170,7 @@ async function main() {
       // no portal-health row, no retry pass.
       if (company._index) {
         st.error = true;
-        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
+        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), retryAfter: /** @type {any} */ (err)?.retryAfter, sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
         return;
       }
       failedTargets++;
@@ -6530,14 +6547,17 @@ async function main() {
       };
       if (company._index) {
         const read = jobs.indexRead || {};
-        const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error' || read.stop === 'paused';
+        const busy = read.stop === 'rate-limited' || read.stop === 'busy';
+        const partial = busy || read.stop === 'fetch-error' || read.stop === 'paused';
         // Offers that say where they are go first, so they reach the pipeline
         // first and the per-company limit holds back the ones with no place.
         // A stable sort: the order inside each group stays the Map's.
         if (locationFilterNamesPlaces(config.location_filter)) {
+          const regionNamesPlace = buildRegionMatcher(config.location_filter);
+          for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
         try {
           indexRecheck = loadIndexRecheck(DATA_ROOT);
           const again = indexRecheckJobs(indexRecheck, jobs);
@@ -6784,6 +6804,15 @@ async function main() {
   // so this sees the same bytes a re-read would — minus the third full parse.
   const crossListings = findCrossListings(verifiedOffers, dedupSnapshot.fingerprintHistory);
 
+  // The Map's notes, once its offers are final (copies have joined their
+  // places): "remote, no country stated", "first seen by the Map <day>".
+  const indexPlaceFilter = locationFilterNamesPlaces(config.location_filter);
+  for (const offer of verifiedOffers) {
+    if (offer.source !== INDEX_OFFER_SOURCE) continue;
+    const note = indexOfferNote(offer, { placeFilter: indexPlaceFilter });
+    if (note) offer.note = typeof offer.note === 'string' && offer.note ? `${offer.note}; ${note}` : note;
+  }
+
   // 6. Write results
   let pipelined = 0;
   if (!dryRun && verifiedOffers.length > 0) {
@@ -6794,7 +6823,7 @@ async function main() {
   // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
   if (!dryRun && indexRecheck) {
     try {
-      const undecided = droppedOffers.filter((o) => o.source === `${INDEX_PROVIDER_ID}-api`);
+      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
       saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
     } catch (err) {
       indexRecheckFailed = true;
@@ -6806,6 +6835,7 @@ async function main() {
   // and the cursor to go on from, so nothing it did not read is skipped.
   // Only after the postings are written: a failed write keeps the old
   // bounds, so the next scan asks for them again (dedup drops repeats).
+  let indexContinues = false;
   if (!dryRun && indexOutcome?.builtAt && indexRecheckFailed) {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${INDEX_RECHECK_FILE} failed, so the next scan asks for this read again.`);
   } else if (!dryRun && indexOutcome?.builtAt) {
@@ -6814,6 +6844,8 @@ async function main() {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
       });
+      indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
+        indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
@@ -6977,21 +7009,34 @@ async function main() {
       : `Experience filter:     label only, nothing removed (band: JD minimum ≤ ${band})`);
   }
   console.log(`Duplicates:            ${totalDupes} skipped`);
+  const indexOnlySource = targets.every((t) => t._index);
   if (indexOutcome?.state === 'unavailable') {
-    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind));
+    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind, { retryAfter: indexOutcome.retryAfter, onlySource: indexOnlySource }));
   } else if (indexOutcome?.state === 'partial') {
-    console.log(`⚠️  career-ops Map: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
+    console.log(indexPartialLine(indexOutcome.reason, indexOutcome.found, {
+      busy: indexOutcome.busy, retryAfter: indexOutcome.retryAfter, continues: indexContinues, onlySource: indexOnlySource, foundNew: verifiedOffers.length > 0,
+    }));
   } else if (indexOutcome) {
     console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
-  // Searches with more than one scan reads: none of it is skipped.
+  // Searches with more than one scan reads: none of it is skipped. A busy Map
+  // has its own line above, which says whether the next scan goes on.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
-  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable') {
+  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
     console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);
   if (indexSent) console.log(indexSentLine(indexSent));
+  if (indexSent && indexOutcome?.state !== 'unavailable') {
+    // No source cuts the list short, but an entry can do without it: its own
+    // title_filter.positive, or a filter_on that leaves the title out.
+    const others = targets.filter((t) => !t._index);
+    const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
+      && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
+    const unsearched = indexUnsearchedLine(config, { othersUseAll });
+    if (unsearched) console.log(unsearched);
+  }
   if (blacklist.size > 0) {
     if (includeBlacklisted) {
       console.log(`Blacklisted:           ${annotatedBlacklisted} let through annotated (--include-blacklisted)`);
@@ -7086,10 +7131,15 @@ async function main() {
   console.log(`New offers added:      ${addedCount}${unsafeCount > 0 ? ` (${unsafeCount} dropped: no safe http(s) URL)` : ''}`);
   // What the Map added to this scan, only when it was read.
   const indexStat = boardStats.get(INDEX_TARGET_NAME);
+  // One identity for the count and the names below: company_aliases first,
+  // then the legal form ("GitLab Inc." is GitLab).
+  const indexCompanyKey = (name) => normalizeCompanyName(canonicalizeCompany(name));
+  let indexNewCompanyList = [];
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable') {
     const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
     const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
-    const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName, { placeFilter: locationFilterNamesPlaces(config.location_filter) });
+    indexNewCompanyList = indexNewCompanies(fromMap, portalCompanies, indexCompanyKey);
+    const value = indexValueLine(fromMap, portalCompanies, indexCompanyKey, { placeFilter: indexPlaceFilter });
     if (value) console.log(value);
   }
   // Right under the value line, so the two counts read together: what the
@@ -7269,6 +7319,7 @@ async function main() {
     console.log(`ℹ️  ${family} pacing: ${st.requests} request(s) at ${Math.round(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${Math.round(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total`);
   }
 
+  const indexNewCompanyKeys = new Set(indexNewCompanyList.map((r) => indexCompanyKey(r.company)));
   if (verifiedOffers.length > 0) {
     console.log('\nNew offers:');
     for (const o of verifiedOffers) {
@@ -7276,8 +7327,14 @@ async function main() {
         ? ` [Trust: ${o.trustScore}/100${o.trustFlags?.length ? ' — ' + o.trustFlags.join(', ') : ''}]`
         : '';
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
-      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}`);
+      const mapSuffix = o.source !== INDEX_OFFER_SOURCE ? '' : [
+        indexNewCompanyKeys.has(indexCompanyKey(o.company)) ? ' [Map · not in your portals]' : '',
+        o.note ? ` [${o.note}]` : '',
+      ].join('');
+      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}${mapSuffix}`);
     }
+    const newCompanyLines = formatIndexNewCompanies(indexNewCompanyList);
+    if (newCompanyLines.length > 0) console.log(['', ...newCompanyLines].join('\n'));
     if (dryRun) {
       console.log('\n(dry run — run without --dry-run to save results)');
     } else if (pipelined > 0) {
@@ -7346,7 +7403,7 @@ async function main() {
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.
       ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
-      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
+      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), new_companies: indexNewCompanyList, held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }
