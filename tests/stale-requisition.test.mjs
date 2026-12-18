@@ -155,6 +155,23 @@ test('the worker job message carries the measured liveness check', () => {
   assert.match(SRC, /not run \(--liveness-gate is off\)/);
 });
 
+function promptLivenessLine(gate, verdict) {
+  return inTempDir((dir) => {
+    const vfile = join(dir, 'job.liveness');
+    if (verdict !== null) writeFileSync(vfile, verdict);
+    const script = [runnerFunction('liveness_prompt_line'), 'liveness_prompt_line "$1" "$2"'].join('\n');
+    const r = spawnSync(getBash(), ['-c', script, 'x', gate, gate === 'true' ? vfile : ''], { encoding: 'utf8' });
+    return r.stdout;
+  });
+}
+
+test('an enabled gate whose verdict is missing or empty says the verdict is unavailable, not that the gate is off', () => {
+  assert.equal(promptLivenessLine('true', null), 'could not check (verdict unavailable)');
+  assert.equal(promptLivenessLine('true', ''), 'could not check (verdict unavailable)');
+  assert.equal(promptLivenessLine('true', 'live'), 'live');
+  assert.equal(promptLivenessLine('false', null), 'not run (--liveness-gate is off)');
+});
+
 test('the worker prompt states the measured liveness and has no unverified (batch mode) wording', () => {
   const full = readFileSync(join(ROOT, 'batch/batch-prompt.md'), 'utf8');
   assert.doesNotMatch(full, /unverified \(batch mode\)/);

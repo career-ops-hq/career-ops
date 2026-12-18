@@ -931,6 +931,19 @@ liveness_record_verdict() {
   return 0
 }
 
+# Prints the liveness line the worker is shown. $1 is LIVENESS_GATE, $2 the
+# verdict file. An enabled gate with no readable verdict (the write failed, for
+# example on a full disk) could not check; only a disabled gate did not run.
+liveness_prompt_line() {
+  if [[ -n "$2" && -s "$2" ]]; then
+    head -c 240 "$2" | tr -c '[:print:]' ' '
+  elif [[ "$1" == "true" ]]; then
+    printf '%s' "could not check (verdict unavailable)"
+  else
+    printf '%s' "not run (--liveness-gate is off)"
+  fi
+}
+
 # A JD dated long ago is a requisition an aggregator or an ATS kept online, and
 # its page still reads as active. When its labelled posting date (posting-age.mjs)
 # is STALE_REQ_DAYS or more days old, prints "stale requisition (posted <date>,
@@ -1940,10 +1953,8 @@ process_offer() {
   prompt="$prompt URL: $url"
   prompt="$prompt JD file: $jd_file"
   [[ -n "$jd_guard_verdict" ]] && prompt="$prompt Posting guard verdict: $jd_guard_verdict"
-  local liveness_line="not run (--liveness-gate is off)"
-  if [[ -n "$liveness_verdict_file" && -s "$liveness_verdict_file" ]]; then
-    liveness_line=$(head -c 240 "$liveness_verdict_file" | tr -c '[:print:]' ' ')
-  fi
+  local liveness_line
+  liveness_line=$(liveness_prompt_line "$LIVENESS_GATE" "$liveness_verdict_file")
   prompt="$prompt Posting liveness check: $liveness_line"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
