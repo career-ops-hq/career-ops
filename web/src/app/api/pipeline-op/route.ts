@@ -27,8 +27,16 @@ type Step = { script: string; args: string[]; label: string };
 // bundler does not trace it as an import). Args are literals only.
 function stepsForOp(op: string): Step[] | null {
   switch (op) {
+    case "refresh":
+      return [
+        { script: "build-features", args: [], label: "Building features…" },
+        { script: "rescore", args: ["--summary"], label: "Rescoring…" },
+        { script: "shortlist", args: ["--summary"], label: "Building shortlist…" },
+      ];
     case "archive":
       return [{ script: "archive-posting", args: ["--pipeline"], label: "Archiving pending postings…" }];
+    case "comp-report":
+      return [{ script: "comp-report", args: [], label: "Analyzing compensation market…" }];
     case "cv-ats": {
       // Deterministic ATS structural scan of the MOST RECENT generated CV HTML.
       // The target is resolved server-side (never from the client), so no user

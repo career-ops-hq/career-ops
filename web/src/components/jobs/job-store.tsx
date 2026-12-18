@@ -63,7 +63,7 @@ const JOBS_KEY = "career-ops:jobs";
 // tokens, no CLI). Every other kind drives the LLM CLI via /api/run. Keeping the
 // set here — not in the registry — lets the streaming reader below stay identical
 // for both; only the endpoint, the request body, and the CLI requirement differ.
-const PIPELINE_OP_KINDS = new Set(["archive", "cv-ats"]);
+const PIPELINE_OP_KINDS = new Set(["refresh", "archive", "comp-report", "cv-ats"]);
 
 function maxParallelRuns(): number {
   try {
@@ -256,7 +256,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               // Tell server-snapshot surfaces (Today, pipeline) to refetch — the
               // worker just wrote a real tracker row / report
               // they don't yet see. Deterministic ops that mutate data belong here too.
-              const mutatesData = new Set(["evaluate", "pdf", "archive"]);
+              const mutatesData = new Set(["evaluate", "pdf", "refresh", "archive", "comp-report"]);
               if (status === "done" && typeof window !== "undefined" && mutatesData.has(opts.kind ?? "")) {
                 window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: opts.kind, input: opts.input } }));
               }

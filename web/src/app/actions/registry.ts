@@ -434,11 +434,29 @@ const ACTIONS: Record<string, ActionDef> = {
   // their kind to that endpoint (PIPELINE_OP_KINDS). Gated ops (sideEffect
   // "spend") drive the LLM CLI and pass through the confirm gate first.
 
+  // Rebuild features → rescore → shortlist (the `npm run refresh` chain).
+  refresh: {
+    sideEffect: "none",
+    run: (_raw, ctx) => {
+      const id = ctx.startJob({ title: "Refresh pipeline", subtitle: "features · rescore · shortlist", kind: "refresh", input: "", page: "/" });
+      return { status: "done", jobIds: id ? [id] : [] };
+    },
+  },
+
   // Archive every pending posting in data/pipeline.md (archive-posting --pipeline).
   archivePostings: {
     sideEffect: "none",
     run: (_raw, ctx) => {
       const id = ctx.startJob({ title: "Archive postings", subtitle: "pending pipeline URLs", kind: "archive", input: "", page: "/" });
+      return { status: "done", jobIds: id ? [id] : [] };
+    },
+  },
+
+  // Compensation-market roll-up → documents/comp-market-analysis-<date>.md.
+  compReport: {
+    sideEffect: "none",
+    run: (_raw, ctx) => {
+      const id = ctx.startJob({ title: "Comp analysis", subtitle: "market roll-up + floor check", kind: "comp-report", input: "", page: "/" });
       return { status: "done", jobIds: id ? [id] : [] };
     },
   },
