@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
 
@@ -33,10 +33,12 @@ test('CAREER_OPS_BATCH_STATE names the state file the runner writes', () => {
     const env = { ...process.env, PATH: bin + delimiter + process.env.PATH, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root };
     spawnSync(getBash(), [join(runner, 'batch-runner.sh'), '--model', 'test-model'], { encoding: 'utf8', timeout: 60000, env });
     assert.ok(existsSync(envDump), 'the allocator was never reached');
-    const named = readFileSync(envDump, 'utf8');
-    assert.equal(named, join(runner, 'batch-state.tsv'));
+    // Git Bash on Windows exports C:/... with forward slashes; join() gives
+    // backslashes. win32.normalize folds both spellings on every platform.
+    const named = win32.normalize(readFileSync(envDump, 'utf8'));
+    assert.equal(named, win32.normalize(join(runner, 'batch-state.tsv')));
     // Inverse case: the checkout's batch path, which the runner never writes, is rejected.
-    assert.notEqual(named, join(root, 'batch', 'batch-state.tsv'));
+    assert.notEqual(named, win32.normalize(join(root, 'batch', 'batch-state.tsv')));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
