@@ -53,6 +53,7 @@ const BROAD_PORTALS = [
   "search_queries:",
   "  - name: Remote platform roles",
   "    query: platform engineer remote",
+  "    enabled: true",
   "",
 ].join("\n");
 
