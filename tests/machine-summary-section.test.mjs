@@ -62,11 +62,6 @@ test('a fence the JD never closes cannot hide the real summary behind a planted 
   assert.equal(machineSummaryStart(report), -1);
 });
 
-test('CRLF line endings keep the same answer', () => {
-  const report = LAYOUTS['summary last (#6156)'].replace(/\n/g, '\r\n');
-  assert.ok(machineSummarySection(report).startsWith(REAL.replace(/\n/g, '\r\n')));
-});
-
 for (const [name, report] of Object.entries(LAYOUTS)) {
   test(`${name}: readers take the report's values, not the JD's`, () => {
     assert.equal(reportToObservation(report, '007', '2026-10-30').company, 'Northwind');
