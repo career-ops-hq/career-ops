@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { latexBody } from '../verify-cv-facts.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'verify-cv-facts.mjs');
@@ -64,6 +65,6 @@ test('a figure in a comment after \\\\ in a source .tex is not evidence', () => 
     'source.tex': tex('\\item Cut p99 latency by 30\\% on the payments API.\\\\% goal: 45\\% on the payments API'),
     'gen.md': '# Jane Doe\n\n- Cut p99 latency by 45% on the payments API.\n',
   }, ['gen.md', '--source', 'source.tex']);
-  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.ok(exitedNonZero(result), describeSpawn(result, 'verify-cv-facts on a .tex with a draft after a line break'));
   assert.match(result.stdout + result.stderr, /45%/);
 });
