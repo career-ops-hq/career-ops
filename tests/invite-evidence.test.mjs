@@ -85,6 +85,31 @@ test('proposed times in EN, DE and RU formats', () => {
   assert.equal(when('20 Nov 2026 at 10:00; 21.11.2026 at 11:00'), '2026-11-20T10:00', 'the first date in text order, whatever its format');
 });
 
+for (const [text, expected] of [
+  ['November 20, 2026 at 1:30 p.m.', '13:30'],
+  ['November 20, 2026 at 1:30 P.M.', '13:30'],
+  ['November 20, 2026 at 1:30 p.m', '13:30'],
+  ['November 20, 2026 at 12:30 a.m.', '00:30'],
+  ['November 20, 2026 at 12:30 A.M.', '00:30'],
+  ['November 20, 2026 at 2 p.m.', '14:00'],
+  ['November 20, 2026 at 1:00 - 1:30 p.m.', '13:00'],
+  ['November 20, 2026 at 1:00 - 1:30 P.M', '13:00'],
+  ['November 20, 2026 at 11:30 - 12:00 p.m.', '11:30'],
+  ['November 20, 2026 at 11:30 - 12:00 a.m.', '23:30'],
+  ['November 20, 2026 at 1 p.m. - 2 p.m.', '13:00'],
+]) {
+  test(`dotted meridiem: ${text}`, () => {
+    assert.equal(when(text), `2026-11-20T${expected}`);
+  });
+}
+
+test('dotted meridiems preserve bare invite times and sentence boundaries', () => {
+  assert.equal(inviteEvidence({ subject: 'Invitation to an interview',
+    text: 'November 20, 2026 at 2 p.m.', date: REF }).when, '2026-11-20T14:00');
+  assert.equal(inviteEvidence({ subject: 'Your application',
+    text: 'Our office closes on November 20, 2026 at 2 p.m. We will invite you to an interview if there is a match.', date: REF }).when, '');
+});
+
 test('booking links are matched on the host, not on text in the URL', () => {
   const base = { from: 'Maria Lopez <maria.lopez@acme.example>', subject: 'Your application to Acme', text: 'Thank you for applying. We received your application.', date: REF };
   assert.equal(inviteEvidence({ ...base, links: ['https://local.com/privacy'] }).bookingLink, '');
