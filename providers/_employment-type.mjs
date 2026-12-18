@@ -41,7 +41,8 @@ export const EMPLOYMENT_TYPES = Object.freeze(['internship', 'temporary', 'contr
 // ("nicht befristet", "sans stage", "senza stage", "geen stagiair", "bez
 // stazu", "ikke midlertidig"), each optionally followed by a small article or
 // "de" ("pas de stage", "ohne ein Praktikum", "inte ett tillfälligt jobb").
-const NOT_NEGATED = String.raw`(?<!\b(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|ikke|utan|bez|nie|nao|sem)(?: (?:an?|de|d|ein|eine|einen|un|una|um|uma|een|en|ett|et))? )`;
+// Swedish "icke" is the formal "inte": "icke tidsbegränsad anställning".
+const NOT_NEGATED = String.raw`(?<!\b(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|icke|ikke|utan|bez|nie|nao|sem)(?: (?:an?|de|d|ein|eine|einen|un|una|um|uma|een|en|ett|et))? )`;
 
 /**
  * @param {string} terms - the alternation of whole-word terms for one type.

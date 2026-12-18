@@ -46,6 +46,7 @@ test('employment type: an inflected temporary adjective still reads as temporary
   for (const v of [
     'Unbefristete Stelle', 'Unbefristeter Vertrag', 'nicht befristete Stelle',
     'Ikke midlertidige stillinger', 'ikke en midlertidig stilling', 'inte ett tillfälligt jobb', 'inte en tidsbegränsad tjänst',
+    'icke tidsbegränsade anställningar', 'Icke tidsbegränsad anställning', 'icke tillfälliga jobb',
   ]) {
     assert.equal(normalizeEmploymentType(v), undefined, v);
   }
