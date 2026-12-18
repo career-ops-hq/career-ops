@@ -1505,7 +1505,8 @@ search_queries:
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
 #   goldman         higher.gs.com         (Goldman Sachs careers; optional goldman: { experiences: [...] }, see below)
 #   tiktok          lifeattiktok.com, careers.tiktok.com  (TikTok careers; the whole board, see below)
-#   successfactors  *.successfactors.(eu|com) / *.jobs2web.com  (SAP SF Recruiting Marketing / RMK boards;
+#   successfactors  *.successfactors.(eu|com) / *.jobs2web.com / <tenant>.jobs.hr.cloud.sap
+#                   (SAP SF Recruiting Marketing / RMK boards;
 #                   branded hosts like jobs.<company>.com need provider: successfactors + api: <board origin>)
 #   successfactors-classic  career<N>.successfactors.(eu|com)/career?company=<ID>  (SAP's own hosted
 #                   job board, no RMK tiles or CSB API; the same host family as above, told apart by
@@ -2493,7 +2494,7 @@ search_queries:
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: Example Jobindex                # Danish general board, many employers
-#   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters
+#   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters; q matches any word: quote a phrase
 #   max_pages: 25                         # optional page cap (20 jobs/page, default 25, max 250)
 #   enabled: true                         # 250ms pacing between pages
 #

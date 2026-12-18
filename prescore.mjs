@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1347,8 +1347,18 @@ function nonAnnualFigureLookup(text, matches) {
   return (match) => excluded.has(match);
 }
 
+// "$100k+" leaves the top open; "$80k + equity" adds a component to a figure
+// that is still the whole stated salary. A "+" read as open turned a band below
+// the floor into one with "no top to compare". Only an add-on noun right after
+// the "+" closes it, so "$100k+ DOE" stays open.
+function opensUpperBound(after) {
+  const plus = /^\s*\+\s*(?:an?\s+)?(?:annual\s+)?([\p{L}]+)/u.exec(after);
+  if (plus && ADD_ON_NOUNS.has(plus[1].toLowerCase())) return false;
+  return /^\s*\+/.test(after);
+}
+
 function isOpenLowerBound(before, after, hi) {
-  return /^\s*\+/.test(after)
+  return opensUpperBound(after)
     || (!hi && /\b(?:from|starting\s+at|starts?\s+at|at\s+least)\s*$/i.test(before.trimEnd()));
 }
 
@@ -1384,6 +1394,8 @@ const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|un
 const PREPOSITION_OPENER = /^(?:after|before)$/i;
 const PAY_MODIFIERS = new Set(['annual', 'yearly', 'quarterly', 'monthly', 'performance', 'midyear', 'mid-year', 'year-end', 'first', 'second', 'final', 'formal', 'salary', 'compensation', 'pay', 'probation', 'six-month', 'three-month']);
 const PAY_NOUNS = new Set(['tax', 'taxes', 'deduction', 'deductions', 'bonus', 'bonuses', 'commission', 'commissions', 'relocation', 'probation', 'review', 'reviews', 'appraisal', 'appraisals', 'incentive', 'incentives', 'benefits', 'allowances', 'allowance', 'pf', 'epf', 'esop', 'esops', 'equity', 'stock', 'rsu', 'rsus', 'overtime', 'onboarding', 'joining', 'training', 'confirmation']);
+// Pay components a posting adds after a "+" (see opensUpperBound).
+const ADD_ON_NOUNS = new Set([...PAY_NOUNS, 'super', 'superannuation', 'pension', 'options', 'shares', 'perks']);
 const PAY_DETERMINERS = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'his', 'her', 'this', 'each', 'every']);
 // A pay noun phrase: optional qualifiers, then a pay noun ("annual review",
 // "tax", "performance appraisal"). Anything else is the start of a clause.
@@ -1630,7 +1642,7 @@ function parseWithWan(text) {
  */
 export function extractJdComp(jdText) {
   const original = String(jdText ?? '');
-  const text = joinBetweenBounds(original);
+  const text = joinBetweenBounds(unifyRangeDashes(original));
   // Matches are read on the joined text; the figure shows the words as written.
   const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
@@ -1713,7 +1725,7 @@ export function extractJdComp(jdText) {
       max: parsed.max,
       open,
       currency: currency || null,
-      raw: rawOf(match) + (/^\s*\+/.test(after) ? '+' : ''),
+      raw: rawOf(match) + (opensUpperBound(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, match.index, match[0].length),
     });
   };
@@ -1751,7 +1763,7 @@ export function extractJdComp(jdText) {
       max: Math.max(lo, hi),
       open: isOpenLowerBound(before, after, m.hi),
       currency: 'INR',
-      raw: rawOf(m) + (/^\s*\+/.test(after) ? '+' : ''),
+      raw: rawOf(m) + (opensUpperBound(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
     });
   }
