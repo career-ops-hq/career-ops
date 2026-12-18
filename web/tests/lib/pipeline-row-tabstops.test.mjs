@@ -22,7 +22,9 @@ const src = readFileSync(
 test("pipeline-view skips # and role report links in the tab order", () => {
   const withNum = [...src.matchAll(/<Link\b[^>]*>\s*#\{r\.n\}/g)].map((m) => m[0]);
   const withRole = [...src.matchAll(/<Link\b[^>]*>\{r\.role\}/g)].map((m) => m[0]);
-  assert.equal(withNum.length, 1, `expected one # link, got ${withNum.length}: ${JSON.stringify(withNum)}`);
+  // The tracker column link, and the one under the company name on a phone.
+  assert.equal(withNum.length, 2, `expected two # links, got ${withNum.length}: ${JSON.stringify(withNum)}`);
+  assert.match(withNum[1], /tabIndex=\{-1\}/, `phone # link must set tabIndex={-1}: ${withNum[1]}`);
   assert.equal(withRole.length, 1, `expected one role link, got ${withRole.length}: ${JSON.stringify(withRole)}`);
   assert.match(withNum[0], /tabIndex=\{-1\}/, `# link must set tabIndex={-1}: ${withNum[0]}`);
   assert.match(withRole[0], /tabIndex=\{-1\}/, `role link must set tabIndex={-1}: ${withRole[0]}`);
