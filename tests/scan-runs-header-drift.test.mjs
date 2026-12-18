@@ -128,6 +128,10 @@ try {
     const line = out.split('\n').find((l) => l.includes('row(s) excluded')) || '';
     if (line.includes('migrate-scan-runs.mjs')) pass('stats.mjs points drifted rows to migrate-scan-runs.mjs');
     else fail(`stats.mjs drift line: ${JSON.stringify(line)} (exit ${r.status}, ${r.error?.message ?? 'no spawn error'})`);
+    // A row wider than the CURRENT header is one the migration passes through untouched (it reports
+    // "Already on the current schema"), so the line must still offer the way out.
+    if (line.includes('aside')) pass('stats.mjs keeps moving the file aside as the fallback for rows the migration leaves');
+    else fail(`stats.mjs drift line: ${JSON.stringify(line)} (exit ${r.status}, ${r.error?.message ?? 'no spawn error'})`);
     rmSync(dataRoot, { recursive: true, force: true });
   }
 } catch (err) {
