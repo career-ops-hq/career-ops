@@ -266,7 +266,7 @@ tracked_companies: []
       const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
       check(suffixed.runs === 1, '--company with a legal suffix still selects the query named without it', suffixed);
       for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
-        check([...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
+        check(![...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is dropped: a job is scored only from an employer or ATS URL`, on.pipeline);
       }
     }
   }
