@@ -109,6 +109,7 @@ export function PipelineView({
   applications,
   inbox,
   inboxCount,
+  skippedCount = 0,
   inboxFitError = null,
   trackerShape = "rows",
   cvRows = [],
@@ -123,6 +124,8 @@ export function PipelineView({
   applications: Application[];
   inbox: InboxJob[] | null;
   inboxCount: number;
+  /** Inbox postings the batch runner skipped; each row shows its reason. */
+  skippedCount?: number;
   inboxFitError?: string | null;
   trackerShape?: "missing" | "empty" | "malformed" | "rows";
   /** Tracker row numbers that have a tailored CV PDF on disk. */
@@ -826,8 +829,9 @@ export function PipelineView({
         <div>
           <h1 className="font-display text-2xl tracking-tight text-landing">{t("Pipeline")}</h1>
           <p className="mt-1 text-sm text-muted">
-            {rich(t("{inbox} in inbox · {tracked} tracked"), {
+            {rich(skippedCount > 0 ? t("{inbox} in inbox · {skipped} skipped (reason on each row) · {tracked} tracked") : t("{inbox} in inbox · {tracked} tracked"), {
               inbox: <span className="tabular-nums">{inboxCount}</span>,
+              skipped: <span className="tabular-nums">{skippedCount}</span>,
               tracked: <span className="tabular-nums">{visibleApplications.length}</span>,
             })}
           </p>
