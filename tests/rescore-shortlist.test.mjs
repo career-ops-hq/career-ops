@@ -338,13 +338,13 @@ test('scoreRow: returns the company flags it scored with, not the stored ones', 
   assert.equal(plain.preferred_employer, false);
 });
 
-test('build-features keeps the previous features.json when the new write fails', { skip: process.platform === 'win32' && 'ulimit -f is POSIX only' }, () => {
+test('build-features keeps the previous features.json when the new write fails', { skip: process.platform !== 'linux' && 'prlimit is Linux only' }, () => {
   withDataRoot((dataRoot) => {
     const out = join(dataRoot, 'data', 'features.json');
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, '[]\n');
-    // A 1-block file-size limit fails the write of the larger new cache (EFBIG).
-    const r = spawnSync('bash', ['-c', 'ulimit -f 1; exec "$0" "$1"', process.execPath, join(ROOT, 'build-features.mjs')], {
+    // A 1 KiB file-size limit fails the write of the larger new cache (EFBIG).
+    const r = spawnSync('prlimit', ['--fsize=1024', process.execPath, join(ROOT, 'build-features.mjs')], {
       cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
       env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
     });
