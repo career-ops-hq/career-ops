@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+
+/**
+ * jobs-bridge.mjs - career-ops to Job Fit Engine bridge
+ *
+ * 1. Reads config/jfe-portals.yml (companies + title filter; set JFE_PORTALS to use another file)
+ * 2. Pulls every job list from the Greenhouse, Ashby and Lever APIs
+ * 3. Keeps jobs whose title passes the filter
+ * 4. Skips jobs already exported on an earlier run (data/bridge-seen.json)
+ * 5. Fetches the full posting text for each remaining job
+ * 6. Writes ONE import file for Job Fit Engine (Batch mode > Import jobs)
+ *
+ * No AI calls, no cost: plain HTTP + JSON.
+ *
+ * Usage:
+ *   node jobs-bridge.mjs                    # scan, write import/jfe-import-DATE.json
+ *   node jobs-bridge.mjs --dry-run          # show matches, write nothing, remember nothing
+ *   node jobs-bridge.mjs --include-seen     # ignore the seen list (re-export everything)
+ *   node jobs-bridge.mjs --company Reddit   # one company only
+ *   node jobs-bridge.mjs --out file.json    # custom output path
+ */
+
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { dirname } from 'path';
+import yaml from 'js-yaml';
+
+const PORTALS_PATH = process.env.JFE_PORTALS || 'config/jfe-portals.yml';
+const SEEN_PATH = 'data/bridge-seen.json';
+const CONCURRENCY = 8;
+const FETCH_TIMEOUT_MS = 20_000;
+
+// ── API detection ───────────────────────────────────────────────────
+
+export function detectApi(company) {
+  const url = company.careers_url || '';
+  const gh = (company.api || '').match(/greenhouse\.io\/v1\/boards\/([^/?#]+)/) ||
+    url.match(/greenhouse\.io\/([^/?#]+)/);
+  if (gh) return { type: 'greenhouse', slug: gh[1] };
+  const ashby = url.match(/jobs\.ashbyhq\.com\/([^/?#]+)/);
+  if (ashby) return { type: 'ashby', slug: ashby[1] };
+  const lever = url.match(/jobs\.lever\.co\/([^/?#]+)/);
+  if (lever) return { type: 'lever', slug: lever[1] };
+  return null;
+}
+
+// ── Title filter ────────────────────────────────────────────────────
+// Whole-word matching, ignoring case and punctuation, so "Intern" does not
+// hit "Internal" and "AI-Enablement" still matches "AI Enablement".
+
+export function normalize(s) {
+  return ' ' + String(s).toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+}
+
+export function buildTitleFilter(tf) {
+  const pos = (tf?.positive || []).map(normalize);
+  const neg = (tf?.negative || []).map(normalize);
+  return (title) => {
+    const t = normalize(title);
+    return (pos.length === 0 || pos.some((k) => t.includes(k))) && !neg.some((k) => t.includes(k));
+  };
+}
+
+// ── Text helpers ────────────────────────────────────────────────────
+
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '-', mdash: '-', rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', hellip: '...', bull: '-' };
+
+export function decodeEntities(s) {
+  return s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&([a-z]+);/gi, (m, n) => ENTITIES[n.toLowerCase()] ?? m);
+}
+
+export function htmlToText(html) {
+  if (!html) return '';
+  // Greenhouse returns HTML that is itself entity-escaped. Decode once, then strip.
+  let s = /&lt;\w/.test(html) ? decodeEntities(html) : html;
+  s = s
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<\/(p|div|h[1-6]|ul|ol|tr)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '');
+  s = decodeEntities(s);
+  return s
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .split('\n').map((l) => l.trim()).join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+const PAY_RE = /\$\s?\d{2,3}(?:,\d{3}|\.\d+)?(?:[kK](?![A-Za-z]))?\s*(?:-|\u2013|\u2014|to)\s*\$?\s?\d{2,3}(?:,\d{3}|\.\d+)?(?:[kK](?![A-Za-z]))?/;
+
+export function findPayInText(text) {
+  const m = text.match(PAY_RE);
+  return m ? m[0].replace(/\s+/g, ' ').trim() : '';
+}
+
+function withRemote(loc, isRemote) {
+  return isRemote && !/remote/i.test(loc) ? `${loc} (Remote)` : loc;
+}
+
+function cleanPay(p) {
+  return String(p || '').split(' \u2022 ')[0].replace(/\s+/g, ' ').trim();
+}
+
+function money(n, cur) {
+  const sym = !cur || cur === 'USD' ? '$' : cur + ' ';
+  return sym + Math.round(n).toLocaleString('en-US');
+}
+
+// ── Per-board adapters ──────────────────────────────────────────────
+// list(): cheap list call. Returns { title, url, location, postedAt, ...hints }.
+// detail(job): full posting text + pay. Only called for jobs that pass the filter.
+
+// Retries twice on network errors and 5xx/429, since job board APIs hiccup now and then.
+async function fetchJson(url) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 1000 * attempt));
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (res.ok) return await res.json();
+      lastErr = new Error(`HTTP ${res.status}`);
+      if (res.status < 500 && res.status !== 429) throw lastErr;
+    } catch (e) {
+      lastErr = e;
+      if (/^HTTP 4/.test(e.message) && !/^HTTP 429/.test(e.message)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
+const ADAPTERS = {
+  greenhouse: {
+    async list(slug) {
+      const j = await fetchJson(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`);
+      return (j.jobs || []).map((x) => ({
+        id: x.id, slug,
+        title: x.title || '', url: x.absolute_url || '',
+        location: x.location?.name || '', postedAt: (x.updated_at || '').slice(0, 10),
+      }));
+    },
+    async detail(job) {
+      const j = await fetchJson(`https://boards-api.greenhouse.io/v1/boards/${job.slug}/jobs/${job.id}?pay_transparency=true`);
+      const text = htmlToText(j.content);
+      const r = (j.pay_input_ranges || [])[0];
+      const pay = r ? `${money(r.min_cents / 100, r.currency_type)} - ${money(r.max_cents / 100, r.currency_type)}` : '';
+      return { text, pay };
+    },
+  },
+  ashby: {
+    async list(slug) {
+      const j = await fetchJson(`https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`);
+      return (j.jobs || []).filter((x) => x.isListed !== false).map((x) => ({
+        title: x.title || '', url: x.jobUrl || '',
+        location: withRemote([x.location, ...(x.secondaryLocations || []).map((l) => l.location)].filter(Boolean).join('; '), x.isRemote),
+        postedAt: (x.publishedAt || '').slice(0, 10),
+        _text: x.descriptionPlain || htmlToText(x.descriptionHtml),
+        _pay: cleanPay(x.compensation?.compensationTierSummary || x.compensation?.scrapeableCompensationSalarySummary),
+      }));
+    },
+    async detail(job) { return { text: job._text, pay: job._pay }; },
+  },
+  lever: {
+    async list(slug) {
+      const j = await fetchJson(`https://api.lever.co/v0/postings/${slug}?mode=json`);
+      if (!Array.isArray(j)) return [];
+      return j.map((x) => {
+        const lists = (x.lists || []).map((l) => `${l.text}\n${htmlToText(l.content)}`).join('\n\n');
+        const text = [x.descriptionPlain || htmlToText(x.description), lists, x.additionalPlain || htmlToText(x.additional)].filter(Boolean).join('\n\n');
+        const s = x.salaryRange;
+        return {
+          title: x.text || '', url: x.hostedUrl || '',
+          location: withRemote((x.categories?.allLocations || [x.categories?.location]).filter(Boolean).join('; '), x.workplaceType === 'remote'),
+          postedAt: x.createdAt ? new Date(x.createdAt).toISOString().slice(0, 10) : '',
+          _text: text,
+          _pay: s?.min ? `${money(s.min, s.currency)} - ${money(s.max, s.currency)}${s.interval ? ' ' + s.interval.replace(/^per-/, 'per ').replace(/-salary$/, '') : ''}` : '',
+        };
+      });
+    },
+    async detail(job) { return { text: job._text, pay: job._pay }; },
+  },
+};
+
+// Same company, same title, same posting text, posted once per city: keep one row,
+// list every location, keep the other links in otherUrls.
+export function collapseDuplicates(list) {
+  const byKey = new Map();
+  for (const j of list) {
+    const key = `${j.company}|${j.title.trim().toLowerCase()}|${j.text}`;
+    const first = byKey.get(key);
+    if (!first) { byKey.set(key, { ...j, otherUrls: [] }); continue; }
+    if (j.location && !first.location.split('; ').includes(j.location)) first.location = [first.location, j.location].filter(Boolean).join('; ');
+    first.otherUrls.push(j.url);
+  }
+  return [...byKey.values()].map((j) => (j.otherUrls.length ? j : (delete j.otherUrls, j)));
+}
+
+// ── Concurrency helper ──────────────────────────────────────────────
+
+async function pool(items, limit, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const item = items[i++]; await fn(item); }
+  }));
+}
+
+// ── Main ────────────────────────────────────────────────────────────
+
+async function main() {
+  const args = process.argv.slice(2);
+  const dryRun = args.includes('--dry-run');
+  const includeSeen = args.includes('--include-seen');
+  const flag = (n) => { const k = args.indexOf(n); return k === -1 ? null : args[k + 1]; };
+  const onlyCompany = flag('--company')?.toLowerCase();
+  const date = new Date().toISOString().slice(0, 10);
+  const outPath = flag('--out') || `import/jfe-import-${date}.json`;
+
+  if (!existsSync(PORTALS_PATH)) { console.error(`${PORTALS_PATH} not found.`); process.exit(1); }
+  const config = yaml.load(readFileSync(PORTALS_PATH, 'utf-8'));
+  const passes = buildTitleFilter(config.title_filter);
+  const seen = existsSync(SEEN_PATH) ? JSON.parse(readFileSync(SEEN_PATH, 'utf-8')) : {};
+
+  const targets = (config.tracked_companies || [])
+    .filter((c) => c.enabled !== false)
+    .filter((c) => !onlyCompany || c.name.toLowerCase().includes(onlyCompany))
+    .map((c) => ({ ...c, _api: detectApi(c) }));
+  const usable = targets.filter((c) => c._api);
+  const noApi = targets.filter((c) => !c._api).map((c) => c.name);
+
+  let totalJobs = 0, filteredOut = 0, alreadySeen = 0;
+  const matches = [];
+  const errors = [];
+
+  await pool(usable, CONCURRENCY, async (c) => {
+    try {
+      const jobs = await ADAPTERS[c._api.type].list(c._api.slug);
+      totalJobs += jobs.length;
+      for (const j of jobs) {
+        if (!j.url || !passes(j.title)) { filteredOut++; continue; }
+        if (!includeSeen && seen[j.url]) { alreadySeen++; continue; }
+        matches.push({ ...j, company: c.name, source: c._api.type });
+      }
+    } catch (e) { errors.push(`${c.name}: ${e.message}`); }
+  });
+
+  // Full posting text for the survivors.
+  const out = [];
+  await pool(matches, CONCURRENCY, async (j) => {
+    try {
+      const d = await ADAPTERS[j.source].detail(j);
+      const text = d.text || '';
+      out.push({
+        title: j.title, company: j.company, location: j.location,
+        pay: d.pay || findPayInText(text),
+        url: j.url, postedAt: j.postedAt || '', source: j.source, text,
+      });
+    } catch (e) { errors.push(`${j.company} / ${j.title}: ${e.message}`); }
+  });
+  const jobs = collapseDuplicates(out);
+  jobs.sort((a, b) => a.company.localeCompare(b.company) || a.title.localeCompare(b.title));
+
+  console.log(`Companies scanned:   ${usable.length}${noApi.length ? ` (${noApi.length} skipped, no job board API: ${noApi.join(', ')})` : ''}`);
+  console.log(`Jobs on those boards: ${totalJobs}`);
+  console.log(`Dropped by title:    ${filteredOut}`);
+  console.log(`Already seen:        ${alreadySeen}`);
+  console.log(`New matches:         ${jobs.length}${jobs.length !== out.length ? ` (${out.length} postings, same job in several cities merged)` : ''}`);
+  for (const o of jobs) console.log(`  + ${o.company} | ${o.title} | ${o.location || 'location not listed'} | ${o.pay || 'pay not posted'}`);
+  if (errors.length) { console.log(`\nProblems (${errors.length}):`); errors.forEach((e) => console.log('  x ' + e)); }
+
+  if (dryRun) { console.log('\n(dry run: nothing written, nothing remembered)'); return; }
+  if (jobs.length === 0) { console.log('\nNothing new, no file written.'); return; }
+
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, JSON.stringify({ format: 'jfe-import', version: 1, generatedAt: new Date().toISOString(), jobs }, null, 2));
+  mkdirSync('data', { recursive: true });
+  for (const o of out) seen[o.url] = { firstSeen: date, company: o.company, title: o.title };
+  writeFileSync(SEEN_PATH, JSON.stringify(seen, null, 1));
+  console.log(`\nWrote ${outPath} (${jobs.length} jobs). Seen list updated: ${SEEN_PATH}`);
+}
+
+import { fileURLToPath } from 'url';
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch((e) => { console.error('Fatal:', e.message); process.exit(1); });
+}
