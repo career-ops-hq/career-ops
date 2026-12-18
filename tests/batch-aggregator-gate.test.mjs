@@ -36,6 +36,7 @@ test('aggregator hosts a search query or a state job bank surfaces are on the li
     'https://www.google.co.uk/search?q=lab+jobs&udm=8',
     'https://www.google.de/search?q=lab+jobs&udm=8',
     'https://www.google.com.au/search?q=lab+jobs&udm=8',
+    'https://www.google.co.id/search?q=lab+jobs&udm=8',
   ]) assert.equal(isAggregatorUrl(url), true, url);
 });
 
