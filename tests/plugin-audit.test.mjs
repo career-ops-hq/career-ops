@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditPlugin } from '../plugin-audit.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { AUDIT_LIMIT_MS, withinLinearBudget } from './helpers/linear-budget.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(ROOT, 'plugin-audit.mjs');
@@ -917,7 +918,6 @@ test('a decrement and a comparison are not HTML-like comments', () => {
 // Time must grow with the size of the file. A regex literal that never closes
 // on its line used to be rescanned to the end of the line for every `/` after
 // it, and a `\u{` with no `}` searched the rest of the file each time.
-const AUDIT_LIMIT_MS = 60000;
 function auditCli(files, limitMs = AUDIT_LIMIT_MS) {
   const dir = pluginWith({ 'index.mjs': 'export default {};\n', ...files });
   try {
@@ -930,36 +930,6 @@ function auditCli(files, limitMs = AUDIT_LIMIT_MS) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-// A fixed wall-clock budget fails on a loaded runner (CI once took 4881ms for a
-// 120ms local run). Linear work stays within a small multiple of the same input
-// at a quarter of the size on the same machine; quadratic work grows 16x.
-const LINEAR_RATIO = 10;
-const ABSOLUTE_OK_MS = 4000;
-const BASELINE_FLOOR_MS = 150;
-function withinLinearBudget(smallMs, bigMs, overheadMs = 0) {
-  const small = Math.max(smallMs - overheadMs, 0);
-  const big = Math.max(bigMs - overheadMs, 0);
-  return big < ABSOLUTE_OK_MS || big < LINEAR_RATIO * Math.max(small, BASELINE_FLOOR_MS);
-}
-
-test('the linear-time budget tolerates a uniformly slow runner and rejects quadratic growth', () => {
-  assert.equal(withinLinearBudget(80, 300), true);
-  assert.equal(withinLinearBudget(1300, 4881), true);
-  assert.equal(withinLinearBudget(3000, 9000), true);
-  assert.equal(withinLinearBudget(300, 30000), false);
-  assert.equal(withinLinearBudget(100, 5000), false);
-});
-
-test('fixed subprocess startup cost does not hide quadratic growth', () => {
-  assert.equal(withinLinearBudget(550, 4300, 300), false);
-  assert.equal(withinLinearBudget(550, 4300), true);
-  assert.equal(withinLinearBudget(3300, 9300, 300), true);
-});
-
-test('the audit time limit lets a slow runner reach the ratio check', () => {
-  assert.ok(AUDIT_LIMIT_MS > 9000, `limit ${AUDIT_LIMIT_MS}ms`);
-});
 
 function assertLinear(label, make, units) {
   const overhead = auditCli({}).ms;
