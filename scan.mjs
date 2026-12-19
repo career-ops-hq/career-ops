@@ -682,11 +682,14 @@ function compileUsStateAbbrev(abbr) {
 // with a country slot other than US has no US state at all, so "Perth WA, AU"
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
-// "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
+// "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but a bare code
+// before one is not a place: the DE in "DE/FR" is Germany.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || !/^\s*\p{L}{2}\s*$/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]/).flatMap((place) => {
+  return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     const parts = place.split(',');
     const code = parts.at(-1).trim();
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
