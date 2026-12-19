@@ -12,6 +12,8 @@ import { FollowUpCard, type FollowUp } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { ActionsPanel } from "@/components/actions-panel";
+import { scoreLegend } from "@/lib/score-claims.mjs";
 import { LinkedInPaste } from "@/components/linkedin-paste";
 import { FollowupsDueSectionSkeleton } from "@/components/page-loading-skeletons";
 import { scoreNum } from "@/lib/format";
@@ -330,6 +332,18 @@ export function TodayDashboard({
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
+          <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
+            <span className="font-medium text-foreground">Score</span> is the fit out of 5 from the evaluation report:{" "}
+            {scoreLegend().map((band, index) => (
+              <span key={band.id}>
+                {index > 0 && " · "}
+                <span className="whitespace-nowrap">
+                  <span className="tabular-nums">{band.range}</span> = {band.label.toLowerCase()}
+                </span>
+              </span>
+            ))}
+            . Skip here marks the role Discarded. Applied records that you sent it.
+          </p>
           {applyTarget && (
             <ApplyNext
               n={applyTarget.n}
@@ -388,6 +402,8 @@ export function TodayDashboard({
           </p>
         </div>
       )}
+
+      <ActionsPanel />
 
       <LinkedInPaste />
 

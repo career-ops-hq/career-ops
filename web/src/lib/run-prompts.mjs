@@ -371,6 +371,30 @@ End with EXACTLY one final line: VERDICT: {5 if now live, else 1}/5 — {what yo
   // stays so the route keeps passing the scanner date it already resolved.
   void postedAt;
 
+  if (kind === "cv-review") {
+    // Read-only review pass: no write tools (see claude-invocation.mjs). The
+    // deterministic ATS structural score is produced by verify-ats.mjs on the
+    // platform side (a separate zero-token job), so this pass focuses on content,
+    // targeting and reviewer-facing quality rather than re-deriving the parser check.
+    return `You are giving the user a candid, HEADLESS review of their CV, on their own machine. Read cv.md, ${profile} and modes/_profile.md (their targeting), and ${fromCheckout("modes/ats.md", codeRoot)} (the ATS-friendliness rubric). If a tailored CV exists under output/ (e.g. output/cv-*.html), read the most recent one too. Then review, in this order:
+1. ATS-friendliness — structure, headings, contact block, parseability risks a tracker would trip on. (A deterministic verify-ats.mjs score is produced separately; do not re-run it — comment on what it cannot see.)
+2. Content and targeting — does the CV lead with the archetypes and proof points in modes/_profile.md? Weak or generic bullets, missing quantification, ordering.
+3. The reviewer's-eye read — what a hiring manager skims in 10 seconds, and the one change with the highest payoff.
+Ground every claim in what the files actually say. NEVER invent a skill, metric, or accomplishment the source files do not contain — reformulate, never fabricate. This is advisory only: do not edit any file, submit anything, or contact anyone.${mem}
+
+End with EXACTLY one final line: VERDICT: {0-5 CV readiness}/5 — {the single highest-payoff fix, ≤12 words}`;
+  }
+  if (kind === "linkedin-review") {
+    // Read-only. modes/linkedin-review.md is the rubric; the LinkedIn text the
+    // user captured (documents/linkedin-*.md) is the subject, cv.md the anchor.
+    return `You are reviewing the user's LinkedIn profile against their CV, HEADLESS, on their own machine. Read ${fromCheckout("modes/linkedin-review.md", codeRoot)} and follow it. Anchor on cv.md and ${profile} as the source of truth, and read any captured LinkedIn text under documents/ (e.g. documents/linkedin-about-*.md, documents/LINKEDIN-*.md). Compare the two surfaces and report:
+1. Consistency — headline, About, and experience claims that disagree with cv.md (titles, dates, scope, numbers). Flag anything on LinkedIn that the CV does not support.
+2. Gaps — CV strengths and proof points missing from the LinkedIn profile, and keyword coverage for the target archetypes in modes/_profile.md.
+3. Concrete rewrites — a headline and an About opening line grounded ONLY in what cv.md/profile support. NEVER invent a role, metric, or skill not present in the source files.
+This is advisory only: do not edit any file, do not post or message anyone, submit nothing.${mem}
+
+End with EXACTLY one final line: VERDICT: {0-5 LinkedIn/CV alignment}/5 — {the top fix, ≤12 words}`;
+  }
   // evaluate (default) — run the REAL oferta mode; the backend persists.
   //
   // The agent used to reserve a number, write reports/, and append a tracker

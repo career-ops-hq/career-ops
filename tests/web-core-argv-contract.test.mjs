@@ -206,6 +206,21 @@ const CALL_SITES = [
     args: [],
     probe: 'none',
   },
+  {
+    source: 'web/src/lib/comp-server.ts',
+    script: 'tracker.mjs',
+    args: ['query', '--json'],
+    probe: 'run',
+  },
+  {
+    // Spawns several scripts in sequence (rescore/shortlist --summary,
+    // archive-posting --pipeline, build-features, comp-report, verify-ats), so
+    // one argv cannot be probed as a whole; listed for the flag enumeration.
+    source: 'web/src/app/api/pipeline-op/route.ts',
+    script: null,
+    args: ['--summary', '--pipeline'],
+    probe: 'none',
+  },
 ];
 
 /**
