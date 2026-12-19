@@ -86,8 +86,10 @@ export const ROBOTS_PRODUCT_TOKEN = (/compatible;\s*([A-Za-z_-]+)\//.exec(DEFAUL
 /** RFC 9309 section 2.5: a parser must read at least 500 KiB. Larger is refused, not truncated. */
 export const ROBOTS_MAX_BYTES = 500 * 1024;
 export const ROBOTS_TIMEOUT_MS = 10_000;
+const MAX_TIMER_MS = 2_147_483_647;
 /** RFC 9309 section 2.3.1.2: follow at least five consecutive redirects. */
 export const ROBOTS_MAX_REDIRECTS = 5;
+const MAX_REDIRECTS_CAP = 50;
 
 const DIRECTIVES = new Set(['user-agent', 'allow', 'disallow', 'sitemap', 'crawl-delay', 'host']);
 const RULE_FIELDS = new Set(['user-agent', 'allow', 'disallow']);
@@ -380,24 +382,41 @@ async function providerTransport(url, { headers, timeoutMs, maxBytes }) {
 }
 
 /** Is this hostname safe to dial? Returns null, or a deny verdict. */
-async function guardHost(hostname, resolver) {
-  const host = hostname.replace(/^\[|\]$/g, '');
+async function guardHost(hostname, resolver, timeoutMs = ROBOTS_TIMEOUT_MS) {
+  const lookupHost = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
+  let host = lookupHost;
+  const pct = host.indexOf('%');
+  if (pct !== -1 && isIP(host.slice(0, pct)) === 6) {
+    host = host.slice(0, pct);
+  }
+  host = host.replace(/\.+$/, '');
+  const lower = host.toLowerCase();
+  if (!lower || !lookupHost) return deny('robots_invalid_url', 'was not checked: no host in the URL');
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local') || lower.endsWith('.internal') || lower === 'metadata.google.internal') {
+    return deny('robots_blocked_address', `host ${host} is not a public address`);
+  }
   if (isIP(host)) {
     return isBlockedAddress(host) ? deny('robots_blocked_address', `host ${host} is not a public address`) : null;
   }
+  const safeMs = normalizeTimeoutMs(timeoutMs);
   let addresses;
   try {
-    addresses = await resolver(host);
+    const pending = Promise.resolve(resolver(lookupHost));
+    pending.catch(() => {});
+    addresses = await withTimeout(() => pending, safeMs);
   } catch (err) {
+    if (err?.timedOut) {
+      return deny('robots_timeout', `DNS lookup timed out after ${safeMs}ms`);
+    }
     const code = err?.code ?? err?.cause?.code;
-    if (RESOLVE_FAILURE_CODES.has(code)) return deny('robots_unresolvable', `host ${host} did not resolve (${code})`);
-    return deny('robots_unresolvable', `host ${host} could not be resolved (${String(err?.message ?? err).split('\n')[0]})`);
+    if (RESOLVE_FAILURE_CODES.has(code)) return deny('robots_unresolvable', `host ${lookupHost} did not resolve (${code})`);
+    return deny('robots_unresolvable', `host ${lookupHost} could not be resolved (${String(err?.message ?? err).split('\n')[0]})`);
   }
   if (!Array.isArray(addresses) || addresses.length === 0) {
-    return deny('robots_unresolvable', `host ${host} resolved to no addresses`);
+    return deny('robots_unresolvable', `host ${lookupHost} resolved to no addresses`);
   }
   const blocked = addresses.find((address) => isBlockedAddress(address));
-  if (blocked) return deny('robots_blocked_address', `host ${host} resolves to non-public address ${blocked}`);
+  if (blocked) return deny('robots_blocked_address', `host ${lookupHost} resolves to non-public address ${blocked}`);
   return null;
 }
 
@@ -412,19 +431,78 @@ function classifyFetchError(err, timeoutMs) {
   return deny('robots_fetch_error', `fetch failed (${String(err?.message ?? err).split('\n')[0]})`);
 }
 
+function normalizeTimeoutMs(timeoutMs) {
+  return Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : ROBOTS_TIMEOUT_MS;
+}
+
+/** Read at most `maxBytes` UTF-8 text from a Response without buffering an unbounded body. */
+async function readCappedResponseText(res, maxBytes) {
+  const cl = res?.headers?.get?.('content-length');
+  if (cl != null && String(cl).trim() !== '') {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res?.body?.cancel?.().catch(() => {});
+      const err = new Error(`body exceeds ${maxBytes} bytes`);
+      err.code = 'response_too_large';
+      throw err;
+    }
+  }
+  if (!res?.body?.getReader) {
+    return typeof res?.text === 'function' ? await res.text() : '';
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let total = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value?.byteLength ?? 0;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        const err = new Error(`body exceeds ${maxBytes} bytes`);
+        err.code = 'response_too_large';
+        throw err;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    try { reader.releaseLock?.(); } catch { /* ignore */ }
+  }
+}
+
 /** Race a promise against the timeout, so a transport that ignores its signal still ends. */
 function withTimeout(run, timeoutMs) {
+  const safeMs = normalizeTimeoutMs(timeoutMs);
   const controller = new AbortController();
   let timer;
   const expired = new Promise((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      const err = new Error(`timed out after ${timeoutMs}ms`);
+      const err = new Error(`timed out after ${safeMs}ms`);
       err.timedOut = true;
       reject(err);
-    }, timeoutMs);
+    }, safeMs);
   });
   return Promise.race([run(controller.signal), expired]).finally(() => clearTimeout(timer));
+}
+
+async function validateRobotsTarget(parsed, resolver, timeoutMs, prevProtocol = null) {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return deny('robots_redirect_refused', `redirected to unsupported protocol ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    return deny('robots_redirect_refused', 'redirect target must not include embedded credentials');
+  }
+  const guarded = await guardHost(parsed.hostname, resolver, timeoutMs);
+  if (guarded) return guarded;
+  if (prevProtocol === 'https:' && parsed.protocol === 'http:') {
+    return deny('robots_redirect_refused', 'redirected from HTTPS to HTTP');
+  }
+  return null;
 }
 
 /**
@@ -432,15 +510,16 @@ function withTimeout(run, timeoutMs) {
  * match paths against, or a verdict that holds for every path on the origin.
  */
 async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, maxRedirects }) {
+  const safeTimeoutMs = normalizeTimeoutMs(timeoutMs);
+  const safeMaxRedirects = Number.isInteger(maxRedirects) && maxRedirects >= 0
+    ? Math.min(maxRedirects, MAX_REDIRECTS_CAP)
+    : ROBOTS_MAX_REDIRECTS;
   let target = `${origin}/robots.txt`;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    const parsed = new URL(target);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return deny('robots_redirect_refused', `redirected to unsupported protocol ${parsed.protocol}`);
-    }
-    const guarded = await guardHost(parsed.hostname, resolver);
-    if (guarded) return guarded;
+  let currentParsed = new URL(target);
+  const initialDenied = await validateRobotsTarget(currentParsed, resolver, safeTimeoutMs);
+  if (initialDenied) return initialDenied;
 
+  for (let hop = 0; ; hop++) {
     let status;
     let location;
     let body;
@@ -450,26 +529,39 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
           headers: { 'user-agent': userAgent, accept: 'text/plain,*/*' },
           redirect: 'manual',
           signal,
-          timeoutMs,
+          timeoutMs: safeTimeoutMs,
           maxBytes: ROBOTS_MAX_BYTES,
         });
         const s = Number(res?.status ?? 0);
         const loc = typeof res?.headers?.get === 'function' ? res.headers.get('location') : null;
-        // Only a 2xx body is read; it is the only one that decides anything.
-        const text = s >= 200 && s < 300 && typeof res?.text === 'function' ? await res.text() : '';
-        return { status: s, location: loc, body: text };
-      }, timeoutMs));
+        // Only a 2xx body is read; cancel other bodies so redirect/error sockets never linger.
+        if (s >= 200 && s < 300) {
+          const text = await readCappedResponseText(res, ROBOTS_MAX_BYTES);
+          return { status: s, location: loc, body: text };
+        }
+        await res?.body?.cancel?.().catch(() => {});
+        return { status: s, location: loc, body: '' };
+      }, safeTimeoutMs));
     } catch (err) {
-      return classifyFetchError(err, timeoutMs);
+      return classifyFetchError(err, safeTimeoutMs);
     }
 
     if (status >= 300 && status < 400) {
       if (!location) return deny('robots_http_error', `answered HTTP ${status} with no Location`);
+      let next;
       try {
-        target = new URL(location, target).href;
+        next = new URL(location, target);
       } catch {
         return deny('robots_redirect_refused', `redirected to an invalid URL`);
       }
+      // Validate hop safety (host blocklist, then HTTPS->HTTP downgrade) before enforcing redirect budget.
+      const nextDenied = await validateRobotsTarget(next, resolver, safeTimeoutMs, currentParsed.protocol);
+      if (nextDenied) return nextDenied;
+      if (hop >= safeMaxRedirects) {
+        return deny('robots_too_many_redirects', `redirected more than ${safeMaxRedirects} times`);
+      }
+      currentParsed = next;
+      target = next.href;
       continue;
     }
     if (status === 404 || status === 410) return verdict(true, 'robots_absent', `is not published (HTTP ${status})`);
@@ -485,7 +577,7 @@ async function loadPolicy(origin, { fetchImpl, resolver, timeoutMs, userAgent, m
     if (hasUndecodableRule(body)) return deny('robots_undecodable', 'has a User-agent/Allow/Disallow line that is not valid UTF-8');
     return { body };
   }
-  return deny('robots_too_many_redirects', `redirected more than ${maxRedirects} times`);
+  return deny('robots_too_many_redirects', `redirected more than ${safeMaxRedirects} times`);
 }
 
 const defaultCache = new Map();
