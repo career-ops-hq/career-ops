@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.21.0](https://github.com/career-ops-hq/career-ops/compare/web-v0.20.0...web-v0.21.0) (2026-12-19)
+
+
+### Features
+
+* **web:** show the effective config files read-only on the Config page ([#8543](https://github.com/career-ops-hq/career-ops/issues/8543)) ([f360b02](https://github.com/career-ops-hq/career-ops/commit/f360b022be43fdfd5d70ef035dc051a0620187d4))
+
+
+### Bug Fixes
+
+* **cv-studio:** keep a grouped company's heading with its roles when an earlier entry is hidden ([#9392](https://github.com/career-ops-hq/career-ops/issues/9392)) ([2b5e67d](https://github.com/career-ops-hq/career-ops/commit/2b5e67d83abd087d4cc04746ab93e7a8d3d7fbbd))
+* **node:** raise the Node floor to 22.19 for undici 8 and run shard 1 on it in CI ([#9134](https://github.com/career-ops-hq/career-ops/issues/9134)) ([bdf0e97](https://github.com/career-ops-hq/career-ops/commit/bdf0e97c32da1f0592a53b876e1e91f79eb803e7))
+* **web/logo:** allowlist outbound domains for favicon proxy ([#9180](https://github.com/career-ops-hq/career-ops/issues/9180)) ([444ff71](https://github.com/career-ops-hq/career-ops/commit/444ff719722d00438386994690a3197dec771f56))
+* **web:** create a first tracker from the Workspace at data/applications.md ([#9484](https://github.com/career-ops-hq/career-ops/issues/9484)) ([f29bfe0](https://github.com/career-ops-hq/career-ops/commit/f29bfe0c5ad720df2dea8d88fe76ea5e35ddebbd))
+* **web:** do not record the scan's first_seen day as a posting date on an evaluate run ([#9439](https://github.com/career-ops-hq/career-ops/issues/9439)) ([0d1faa2](https://github.com/career-ops-hq/career-ops/commit/0d1faa2720f8b69538d5b99eacc48837275870bc))
+* **web:** exit 0 when a scheduled sweep stops and the next run resumes it ([#9373](https://github.com/career-ops-hq/career-ops/issues/9373)) ([36508f9](https://github.com/career-ops-hq/career-ops/commit/36508f923281ae52b7174579e9b0dbc99d127c48))
+* **web:** fence OpenCode CLI workers with per-run permissions ([#9511](https://github.com/career-ops-hq/career-ops/issues/9511)) ([69f8e99](https://github.com/career-ops-hq/career-ops/commit/69f8e996dd417db9da629d4759a5197306297f99))
+* **web:** fold status-log retractions in the pipeline Sankey ([#9466](https://github.com/career-ops-hq/career-ops/issues/9466)) ([c28f46f](https://github.com/career-ops-hq/career-ops/commit/c28f46fa10910fa0ae30e47dce2a45fc086277d2))
+* **web:** join soft-wrapped bullets in CV Studio base CV ([#9111](https://github.com/career-ops-hq/career-ops/issues/9111)) ([#9405](https://github.com/career-ops-hq/career-ops/issues/9405)) ([2a7b330](https://github.com/career-ops-hq/career-ops/commit/2a7b33092186dcaac5aff02e1ad9ff6de3d1ef9d))
+* **web:** label the first-seen day as Found, not as a posting age ([#9367](https://github.com/career-ops-hq/career-ops/issues/9367)) ([02a4ba7](https://github.com/career-ops-hq/career-ops/commit/02a4ba780e64c7c11399b1972d591398a14dd898))
+* **web:** leave room under the page for the version pill and Ask when the sidebar is hidden ([#9385](https://github.com/career-ops-hq/career-ops/issues/9385)) ([3d58829](https://github.com/career-ops-hq/career-ops/commit/3d58829111203515edc92b936393060d7a4ceb0b)), closes [#9377](https://github.com/career-ops-hq/career-ops/issues/9377)
+* **web:** match report posting URLs when clearing the inbox ([#9267](https://github.com/career-ops-hq/career-ops/issues/9267)) ([341345a](https://github.com/career-ops-hq/career-ops/commit/341345a9b50a64e6bf195c0ed5096aeb13509c39))
+* **web:** say once when an inbox posting was found ([#9529](https://github.com/career-ops-hq/career-ops/issues/9529)) ([b5877cf](https://github.com/career-ops-hq/career-ops/commit/b5877cf6bcebc860580860fa7381ae2233b7a224))
+* **web:** show CLI install links before the first CLI is installed ([#9355](https://github.com/career-ops-hq/career-ops/issues/9355)) ([282f96f](https://github.com/career-ops-hq/career-ops/commit/282f96f30fc9522b64bf02e790bad6734f49c3db)), closes [#9296](https://github.com/career-ops-hq/career-ops/issues/9296)
+
 ## [0.20.0](https://github.com/career-ops-hq/career-ops/compare/web-v0.19.0...web-v0.20.0) (2026-12-16)
 
 
