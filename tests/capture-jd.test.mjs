@@ -179,6 +179,15 @@ test('a localized Pending heading is used as-is', async () => {
   assert.match(text, /## Pendientes\n\n- \[ \] https:\/\/a\.test\/10 \| A \| B\n\n## Procesadas/);
 });
 
+test('urlAlreadyPresent keeps a ~~ inside the URL of an expired row', () => {
+  const piped = '- [x] ~~https://example.com/jobs/a~~b | Acme | Engineer~~ — posting expired (liveness sweep)\n';
+  assert.equal(urlAlreadyPresent(piped, 'https://example.com/jobs/a~~b'), true);
+  assert.equal(urlAlreadyPresent(piped, 'https://example.com/jobs/a'), false);
+  const urlOnly = '- [x] ~~https://example.com/jobs/a~~b~~ — posting expired (liveness sweep)\n';
+  assert.equal(urlAlreadyPresent(urlOnly, 'https://example.com/jobs/a~~b'), true);
+  assert.equal(urlAlreadyPresent(urlOnly, 'https://example.com/jobs/a'), false);
+});
+
 test('urlAlreadyPresent ignores Processed rows mismatch and matches exact cells', () => {
   const text = '- [x] https://a.test/1 | A\n- [ ] https://a.test/2 | B\n';
   assert.equal(urlAlreadyPresent(text, 'https://a.test/1'), true);
@@ -245,6 +254,8 @@ test('URL-only then text duplicate creates no jds directory', async () => {
 for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
+  '- [x] ~~https://acme.test/jobs/processed~~ — posting expired (liveness sweep)',
+  '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer | note: referral~~ — posting expired (liveness sweep)',
 ]) {
   test(`documented Processed row is a genuine no-op: ${row}`, async () => {
     const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });

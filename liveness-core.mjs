@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, trackerRowIdentity } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -819,31 +819,40 @@ const isWebUrl = (url) => /^https?:\/\//i.test(url);
 const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
   : reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, isWebUrl));
 
+// Read rows as set-status.mjs does, so an --expect-row hash planned here matches
+// the row it re-reads under the lock.
+const TRACKER_PARSE = { allowTabs: true, allowIndentation: true };
+
 /**
  * Which tracker rows a liveness sweep checks, and at which posting URL: the
  * row's own URL cell, else the **URL:** of its report.
  *
  * @param {string} trackerText applications.md contents
  * @param {{statuses?: string[], reportsRoot?: string}} options
- * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[]}}
+ * Each URL is checked once, through its first row. `rowsByUrl` keeps every
+ * selected row per URL, so a caller can report a verdict on all of them: an
+ * Evaluated row and an Applied row that share a posting both hear it closed.
+ *
+ * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[], rowsByUrl: Map<string, {num: number, company: string, role: string, status: string}[]>}}
  */
 export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const lines = String(trackerText ?? '').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, TRACKER_PARSE);
   const targets = [];
   const noUrl = [];
-  const seen = new Set();
+  const rowsByUrl = new Map();
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, TRACKER_PARSE);
     if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
-    if (seen.has(url)) continue;
-    seen.add(url);
-    targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    const entry = { num: row.num, company: row.company, role: row.role, status: row.status };
+    if (rowsByUrl.has(url)) { rowsByUrl.get(url).push(entry); continue; }
+    rowsByUrl.set(url, [entry]);
+    targets.push({ ...entry, url });
   }
-  return { targets, noUrl };
+  return { targets, noUrl, rowsByUrl };
 }
 
 /**
@@ -898,21 +907,25 @@ export function postingClosedNote(day) {
  * @param {string} trackerText
  * @param {Iterable<string>} expiredUrls
  * @param {{statuses?: string[], reportsRoot?: string}} [options]
- * @returns {{num: number, company: string, role: string, status: string, url: string}[]}
+ * `rowIdentity` is trackerRowIdentity() of the row as read here, the hash
+ * `set-status.mjs --expect-row` takes, so a later write can refuse a row that
+ * changed after this plan was shown.
+ *
+ * @returns {{num: number, company: string, role: string, status: string, url: string, rowIdentity: string}[]}
  */
 export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAULT_DISCARD_STATUSES, reportsRoot } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const expired = new Set([...expiredUrls].filter(Boolean));
   if (expired.size === 0 || wanted.size === 0) return [];
   const lines = String(trackerText ?? '').split(/\r?\n/);
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, TRACKER_PARSE);
   const rows = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, TRACKER_PARSE);
     if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
-    rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url, rowIdentity: trackerRowIdentity(row) });
   }
   return rows;
 }
