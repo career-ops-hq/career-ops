@@ -1244,12 +1244,14 @@ node scan.mjs --include-blacklisted   # audit: let blacklisted companies through
 
 **Host pacing and rate-limited boards:** a board whose request meets a 429 or a Cloudflare challenge (`cf-mitigated: challenge`) is not dropped: it is re-queued and retried after the sweep in up to `rate_limit_retry.rounds` rounds (default 3), each waiting Retry-After or an exponential backoff measured from when the board failed (`base_delay_s` 60, doubling, capped at `max_delay_s` 300), with `concurrency` boards (default 2) in flight. A round that reads none of its boards ends the retries, since the refusal is evidently not wearing off with time. A board still refused is listed in the summary's ❌ block of boards NOT read this run (a failed board is never reported like an empty one) and counted in `scan-runs.tsv` `boards_failed`; boards rescued by any retry are counted in `boards_recovered`, and the `--json` receipt carries `failed_boards` and `recovered_boards`.
 
-`host_pacing` (opt-in) gives a whole host family ONE request budget (`providers/_host-pacing.mjs`): for Workday, every `*.myworkdayjobs.com` / `*.myworkdaysite.com` tenant shares it, because they share one edge and per-hostname limits never see the sum. Request starts are spaced to `requests_per_minute`; a 429 or challenge anywhere in the family doubles the spacing (up to 8x) and holds the family for Retry-After or 30 s; 20 successes in a row halve it back. It is off by default because on 2026-11-20 pacing Workday to 60/min did not reduce its challenges (83 of 90 boards either way): those challenges were not rate-triggered. Pacing only ever waits; it never solves a challenge or changes headers. `CAREER_OPS_HOST_PACING=0` turns it off for one run.
+`host_pacing` gives a whole host family ONE request budget (`providers/_host-pacing.mjs`): for Workday, every `*.myworkdayjobs.com` / `*.myworkdaysite.com` tenant shares it, because they share one edge and per-hostname limits never see the sum; for Greenhouse, every board read from `boards-api.greenhouse.io`. Request starts are spaced to `requests_per_minute`; a 429 or challenge anywhere in the family (for Greenhouse also a 403) doubles the spacing (up to 8x) and holds the family for Retry-After or 30 s; 20 successes in a row halve it back. Greenhouse is paced at 360/min unless you set another rate: its API limits each client by request rate, and about 10 requests/s gets a 429. Workday is opt-in because on 2026-11-20 pacing Workday to 60/min did not reduce its challenges (83 of 90 boards either way): those challenges were not rate-triggered. Pacing only ever waits; it never solves a challenge or changes headers. `scan:full` reads only the `greenhouse` entry of this block. `CAREER_OPS_HOST_PACING=0` turns it off for one run.
 
 ```yaml
-host_pacing:          # opt-in
-  workday:
+host_pacing:
+  workday:            # opt-in
     requests_per_minute: 60
+  greenhouse:         # default shown
+    requests_per_minute: 360
 rate_limit_retry:     # defaults shown
   rounds: 3
   base_delay_s: 60
@@ -1398,6 +1400,14 @@ source.
 `--resume-if-compatible` continues the same way when the checkpoint matches.
 When it does not, the command warns and starts a fresh sweep. A scheduled full
 scan passes this flag so a leftover checkpoint cannot exit 1 on every later run.
+
+The sweep reads Greenhouse boards at 360 requests per minute across all
+workers: the `greenhouse` family of `host_pacing` (see [`scan`](#scan)). After a
+429 or a rate-limit 403, every Greenhouse request waits until the limit has
+ended, so a board does not use all its retries inside the limit. To change the
+rate, set `host_pacing.greenhouse.requests_per_minute` in `portals.yml`. The
+summary line `Host pacing:` shows the requests, the rate-limited answers and the
+time spent waiting.
 
 ### DNS pacing
 
