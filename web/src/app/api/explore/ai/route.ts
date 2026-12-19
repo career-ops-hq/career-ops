@@ -14,6 +14,9 @@ import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { hasYamlContent, loadYaml } from "@/lib/core/yaml-document.mjs";
+import { getProfilePath, profileRef, profileNote } from "@/lib/core/profile-path.mjs";
+import { exploreFilterFromProfile, exploreLocationClause } from "@/lib/explore-location-filter.mjs";
 
 // Deny list DERIVED, never hand-written: every one of the six advisor argvs
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
@@ -76,7 +79,24 @@ export async function POST(req: Request) {
   const memory = readMemory();
   const memoryLine = memory.trim() ? `\n\nWHAT YOU KNOW ABOUT THE USER (persistent memory):\n${memory.trim()}` : "";
   const knownBlock = lines.length ? `\n\n--- ALREADY KNOWN (dedup — do NOT propose these) ---\n${lines.join("\n")}` : "";
-  const prompt = `${mode}${OUTPUT_CONTRACT}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
+  const profilePath = getProfilePath(careerOpsRoot());
+  let profile: unknown = null;
+  try {
+    const text = fs.readFileSync(profilePath, "utf8");
+    profile = loadYaml(text);
+    // loadYaml skips a comment-only file without parsing it, so a bad character
+    // there (a NUL byte) would pass. Let js-yaml read it behind a null document.
+    // A file with content was parsed already; a valid null document is not reread.
+    if (text && !hasYamlContent(text)) loadYaml(`${text}\nnull\n`);
+  } catch (err) {
+    // A missing profile keeps the generous default; any other failure is reported.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      const reason = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      return Response.json({ code: "PROFILE_INVALID", error: `Cannot read ${profilePath}: ${reason}` }, { status: 400 });
+    }
+  }
+  const locationClause = exploreLocationClause(exploreFilterFromProfile(profile), profilePath);
+  const prompt = `${profileNote(profileRef(careerOpsRoot()))}${mode}${OUTPUT_CONTRACT}${locationClause}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
 
   const isClaude = cliId === "claude";
   const isCodex = cliId === "codex";
