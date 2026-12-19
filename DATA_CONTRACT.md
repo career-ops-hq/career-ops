@@ -252,7 +252,7 @@ That is what `update-system.mjs apply` does with every system file this install 
 
 ## Custom Data Directory
 
-**Git ignore boundary:** the checkout’s `.gitignore` covers its own paths only. If an external data root is in another Git repository, add `/data/` to that repository’s `.gitignore` before storing references or other third-party data there (including `data/contacts.tsv`, `data/Connections.csv` and `data/offers/*`). Ignore rules do not untrack files already committed: check that sensitive paths are untracked before staging. Gitignore does not prevent an AI provider receiving files an assistant reads, or an employer retaining values entered into its form.
+**Git ignore boundary:** the checkout’s `.gitignore` covers its own paths only. If an external data root is in another Git repository, add `/data/` to the configured data root’s own `.gitignore` (or use the full repository-relative path, such as `/private/career/data/`, in the repository-root `.gitignore`) before storing references or other third-party data there (including `data/contacts.tsv`, `data/Connections.csv` and `data/offers/*`). Ignore rules do not untrack files already committed: verify each sensitive path with `git check-ignore -v` from the data root before storing details, and check that it is untracked before staging. Gitignore does not prevent an AI provider receiving files an assistant reads, or an employer retaining values entered into its form.
 
 By default, a checkout keeps all User Layer files inside the project repository root. A Claude Code plugin install keeps them in `~/career-ops-data` instead (see the Plugin Install Default below). Either way, you can configure a separate, external directory for your personal data.
 

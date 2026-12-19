@@ -123,7 +123,7 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // Files that hold other people's contact details (DATA_CONTRACT.md: third-party
 // PII). Any other .vcf file is left out too. All of it stays out unless the
 // caller opts in with --include-contacts.
-const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'output/contacts.vcf'];
+const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'data/references.md', 'output/contacts.vcf'];
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
