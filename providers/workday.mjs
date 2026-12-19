@@ -14,6 +14,7 @@
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
+import { WORD_PREFIX, STEM_PREFIX, AND_SEPARATOR } from '../title-keywords.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -1162,15 +1163,69 @@ export function normalizeWorkdaySearchTerms(values) {
   return terms;
 }
 
+// Cap on the terms derived from a scan's title_filter, so a very long list
+// cannot turn one board into an unbounded sweep. Entry `keywords` stay uncapped.
+const DERIVED_SEARCH_MAX_TERMS = 60;
+
+// Drop a word: or stem: prefix from one AND component, ignoring case.
+function stripLocalPrefix(part) {
+  const trimmed = part.trim();
+  for (const prefix of [WORD_PREFIX, STEM_PREFIX]) {
+    if (trimmed.slice(0, prefix.length).toLowerCase() === prefix) return trimmed.slice(prefix.length).trim();
+  }
+  return trimmed;
+}
+
 /**
- * Resolve the search terms an entry opts into. Empty means the whole-board
- * blind pagination path.
+ * Derive CXS `searchText` terms from a title_filter.positive list. A `word:` or
+ * `stem:` prefix is dropped (searchText has no boundary anchoring; the title
+ * filter re-applies it on the results). An AND group stays one space-joined
+ * phrase, so a bare "Director" is never searched on its own.
  *
- * @param {{ keywords?: unknown }} entry
+ * @param {unknown} positive
  * @returns {string[]}
  */
-export function resolveWorkdaySearchTerms(entry) {
-  return normalizeWorkdaySearchTerms(entry?.keywords);
+export function deriveSearchTerms(positive) {
+  const terms = [];
+  const seen = new Set();
+  let omitted = 0;
+  for (const entry of Array.isArray(positive) ? positive : []) {
+    if (typeof entry !== 'string') continue;
+    // The title gate lowercases an entry and then reads a prefix on each AND
+    // component, so strip it per component and ignore case the same way.
+    const term = entry.trim().split(AND_SEPARATOR).map(stripLocalPrefix).filter(Boolean).join(' ');
+    if (!term) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (terms.length >= DERIVED_SEARCH_MAX_TERMS) {
+      omitted += 1;
+      continue;
+    }
+    terms.push(term);
+  }
+  // Distinct terms past the cap, so the caller can mark the board partial.
+  /** @type {any} */ (terms).omitted = omitted;
+  return terms;
+}
+
+/**
+ * Resolve the search terms for an entry. The entry's own `keywords` win. Absent
+ * those, `workday_search: false` keeps the whole-board blind walk; otherwise the
+ * entry's `workday_search_terms`, the scan's `workdaySearchTerms`, or its
+ * `title_filter.positive` (ctx.titleFilterPositive) supply them. Empty means the
+ * blind walk, so a caller that sets none of these is unchanged.
+ *
+ * @param {{ keywords?: unknown, workday_search?: boolean, workday_search_terms?: unknown }} entry
+ * @param {{ workdaySearchTerms?: unknown, titleFilterPositive?: unknown }} [ctx]
+ * @returns {string[]}
+ */
+export function resolveWorkdaySearchTerms(entry, ctx) {
+  const own = normalizeWorkdaySearchTerms(entry?.keywords);
+  if (own.length > 0 || entry?.workday_search === false) return own;
+  if (Array.isArray(entry?.workday_search_terms)) return deriveSearchTerms(entry.workday_search_terms);
+  if (Array.isArray(ctx?.workdaySearchTerms)) return deriveSearchTerms(ctx.workdaySearchTerms);
+  return deriveSearchTerms(ctx?.titleFilterPositive);
 }
 
 /** @type {Provider} */
@@ -1195,8 +1250,8 @@ export default {
    * origin/referer clears it without needing per-tenant config (same fix
    * as providers/glints.mjs's firewall).
    *
-   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number, keywords?: string[] }} entry
-   * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sinceMs?: number, maxPages?: number, syntheticEntries?: boolean }} ctx
+   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number, keywords?: string[], workday_search?: boolean, workday_search_terms?: string[] }} entry
+   * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sinceMs?: number, maxPages?: number, syntheticEntries?: boolean, titleFilterPositive?: string[], workdaySearchTerms?: string[] }} ctx
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
   async fetch(entry, ctx) {
@@ -1233,7 +1288,7 @@ export default {
 
     // A probe asks only whether the board answers; never fan it out across
     // keywords. An entry with no `keywords` keeps the whole-board blind walk.
-    const terms = ctxCap === Infinity ? resolveWorkdaySearchTerms(entry) : [];
+    const terms = ctxCap === Infinity ? resolveWorkdaySearchTerms(entry, ctx) : [];
     const searchText = terms.length === 1 ? terms[0] : '';
     const useSplitPath = terms.length <= 1;
     const syntheticEntries = ctx?.syntheticEntries === true;
@@ -1411,8 +1466,12 @@ export default {
       // posting URL. They share pageBudget and pagesSpent with the whole
       // fetch, so N keywords cannot multiply the tenant's request budget.
       const seen = new Map();
-      for (const term of terms) {
+      for (const [termIndex, term] of terms.entries()) {
         if (budgetExhausted) break;
+        // Pace the queries like pages: a term whose first page is short never
+        // reaches the pagination delay, so back-to-back terms would burst. The
+        // budget is read after the wait, which can itself cross the deadline.
+        if (termIndex > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
         if (pagesSpent >= pageBudget || overTimeBudget()) {
           budgetExhausted = true;
           break;
@@ -1835,6 +1894,9 @@ export default {
       if (budgetExhausted) {
         markTruncated(jobs, 'page-budget', { fetched: jobs.length });
       }
+    }
+    if (!useSplitPath && /** @type {any} */ (terms).omitted > 0 && !/** @type {any} */ (jobs).truncated) {
+      markTruncated(jobs, 'search-terms-capped', { fetched: jobs.length });
     }
     // The whole-board/split path signals a page- or time-budget stop through
     // workdayTruncated (which lib/board-truncation.mjs already reads); the
