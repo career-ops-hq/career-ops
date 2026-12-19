@@ -1,0 +1,20 @@
+{
+  "name": "career-ops-plugin-ntfy",
+  "id": "ntfy",
+  "repo": "https://github.com/SalvadorCorreia/career-ops-plugin-ntfy",
+  "author": "SalvadorCorreia",
+  "hooks": [
+    "notify"
+  ],
+  "description": "Send career-ops notifications to your phone through ntfy (ntfy.sh): a free push, no account, the topic name kept in your .env.",
+  "requiredEnv": [
+    "NTFY_TOPIC"
+  ],
+  "allowedHosts": [
+    "ntfy.sh"
+  ],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "sha": "7590ddfcbd2fd1008750853b505be50708e2f50c"
+}
