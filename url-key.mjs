@@ -170,6 +170,7 @@ const AGGREGATOR_SUPPLEMENT = [
   'himalayas.app',      // multi-employer remote board, board-controlled URLs; providers/himalayas.mjs
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
+  'jobspresso.co',      // multi-employer remote board, board-controlled URLs; providers/jobspresso.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
   'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
   'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)

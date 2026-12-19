@@ -58,6 +58,14 @@ test('an aggregator on either side is never proof — skipped, not flagged', () 
   assert.equal(r.reason, 'aggregator');
 });
 
+test('a Jobspresso listing beside the employer posting is skipped, not flagged', () => {
+  // A row moved to the employer's posting while its report keeps the Jobspresso
+  // link it was evaluated from is one posting seen on two sites.
+  const r = classifyPair('https://careers.acme-analytics.example/jobs?gh_jid=4400123001', 'https://jobspresso.co/job/customer-success-manager-acme-analytics/');
+  assert.equal(r.verdict, 'skip');
+  assert.equal(r.reason, 'aggregator');
+});
+
 test('a one-sided language param is not proof of two postings — skipped', () => {
   const r = classifyPair('https://ats.example.com/jobs/111', 'https://ats.example.com/jobs/111?language=en');
   assert.equal(r.verdict, 'skip');

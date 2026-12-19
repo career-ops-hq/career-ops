@@ -331,6 +331,12 @@ ok('Jobicy: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/senior-ai-engineer'), null);
   assert.equal(aggregatorPostingId('https://jobicy.com/jobs/161691'), null);
 });
+ok('Jobspresso is an aggregator: providers/jobspresso.mjs emits jobspresso.co URLs', () => {
+  // A row the scanner found on Jobspresso carries the board's URL, not the
+  // employer's, so it says nothing about which posting the employer runs.
+  assert.equal(isAggregatorUrl('https://jobspresso.co/job/customer-success-manager-acme-analytics/'), true);
+  assert.equal(isAggregatorUrl('https://www.jobspresso.co/job/senior-support-engineer-example-labs-2/'), true);
+});
 ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', () => {
   // providers/builtin.mjs reads the same trailing number as the job id.
   for (const host of ['builtinnyc.com', 'builtinchicago.org', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']) {
