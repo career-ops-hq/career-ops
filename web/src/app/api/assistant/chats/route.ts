@@ -1,6 +1,7 @@
 import { careerOpsRoot } from "@/lib/career-ops";
 import { ChatError, listChats, readChat, saveChat, deleteChat } from "@/lib/assistant-chat-store.mjs";
 import { MAX_CHAT_BYTES } from "@/lib/assistant-history.mjs";
+import { readBytesUpTo } from "@/lib/json-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,8 +18,11 @@ export async function GET(req: Request) {
 }
 export async function PUT(req: Request) {
   try {
-    const raw = await req.text();
-    if (Buffer.byteLength(raw) > MAX_CHAT_BYTES + 1000) throw new ChatError("Conversation is too large to save", 413);
+    // Counted as the body arrives: a conversation over the cap is dropped
+    // mid-stream, never buffered in full first.
+    const bytes = await readBytesUpTo(req, MAX_CHAT_BYTES + 1000);
+    if (bytes === null) throw new ChatError("Conversation is too large to save", 413);
+    const raw = new TextDecoder().decode(bytes);
     let body;
     try { body = JSON.parse(raw); } catch { throw new ChatError("Invalid JSON"); }
     return Response.json(saveChat(careerOpsRoot(), body?.id, body));

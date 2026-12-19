@@ -23,6 +23,7 @@ import { MAX_OFFER_LIMIT } from "@/lib/whats-new.mjs";
 import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
+import { addInBatches, batchOffersForAdd, readAddOutcome } from "@/lib/explore-add-batches.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
 import { intlLocale, type T, type Vars } from "@/lib/i18n";
 
@@ -445,39 +446,56 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     const fresh = list.filter((o) => !added.has(o.url));
     if (fresh.length === 0) return 0;
     setAdding((s) => new Set([...s, ...fresh.map((o) => o.url)]));
+    // One request per bounded batch: a scan accumulates as many rows as it finds,
+    // and the add route caps its body, so the whole list in one request would be
+    // refused and add nothing. addInBatches never throws, so the finalisation
+    // below runs whatever happened, including a fetch that rejects part way.
+    let total = 0;
+    let failure: Awaited<ReturnType<typeof addInBatches>>["failure"] = null;
     try {
-      const r = await fetch("/api/explore/add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ offers: fresh }),
+      const run = await addInBatches({
+        batches: batchOffersForAdd(fresh),
+        post: async (batch) => {
+          const r = await fetch("/api/explore/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ offers: batch }),
+          });
+          // A successful response has to carry a JSON body: see readAddOutcome.
+          return readAddOutcome(r);
+        },
+        onAdded: (batch) => setAdded((s) => new Set([...s, ...batch.map((o) => o.url)])),
       });
-      const d = (await r.json()) as { added?: number; error?: string };
-      if (d.error || !r.ok) {
-        setError(d.error ? rawMsg(d.error) : msg("Couldn't add roles to Inbox ({status}).", { status: r.status }));
-        return 0;
-      }
-      setError(null);
-      if (d.added && d.added > 0) {
-        setAdded((s) => new Set([...s, ...fresh.map((o) => o.url)]));
+      total = run.added;
+      failure = run.failure;
+    } finally {
+      if (total > 0) {
         // The new inbox rows were written server-side. Invalidate the Next router
         // cache so the (server-rendered) Pipeline view shows them instead of a stale
         // snapshot, and ping live listeners (today's dashboard, pipeline provider) —
         // otherwise the user adds a job, opens Pipeline, and sees it empty (disc#5).
+        // Once, after the last batch, not per batch.
         router.refresh();
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-add" } }));
         }
       }
-      return d.added ?? 0;
-    } catch {
-      return 0;
-    } finally {
+      // A batch that failed does not undo the ones before it, so say how far it got.
+      if (failure) {
+        const why = failure.kind === "connection"
+          ? msg("Couldn't add roles to Inbox; the connection dropped.")
+          : failure.error ? rawMsg(failure.error) : msg("Couldn't add roles to Inbox ({status}).", { status: failure.status ?? 0 });
+        setError(total > 0 ? msg("Added {done} of {total}; the rest did not go through.", { done: total, total: fresh.length }) : why);
+      } else {
+        setError(null);
+      }
       setAdding((s) => {
         const next = new Set(s);
         for (const o of fresh) next.delete(o.url);
         return next;
       });
     }
+    return total;
   }, [added, router]);
 
   const applyPatch = useCallback((raw: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => {
