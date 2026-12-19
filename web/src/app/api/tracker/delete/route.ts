@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
-import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
+import { parseAmbiguousMatches, parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -119,11 +119,13 @@ export async function POST(req: Request) {
     });
 
     if (result.code !== 0) {
+      const error = result.err.trim().split("\n")[0] || "delete failed";
+      // The number is on several rows: the script removed nothing (#49). Pass
+      // the count on so the dialog can say how many rows carry it.
+      const ambiguous = parseAmbiguousMatches(result.err);
+      if (ambiguous !== null) return Response.json({ error, ...ambiguous }, { status: 409 });
       const notFound = /No application numbered/i.test(result.err);
-      return Response.json(
-        { error: result.err.trim().split("\n")[0] || "delete failed" },
-        { status: notFound ? 404 : 400 },
-      );
+      return Response.json({ error }, { status: notFound ? 404 : 400 });
     }
     return Response.json({ ok: true, dryRun, orphanReport: parseOrphanReport(result.err) });
   } finally {

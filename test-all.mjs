@@ -6226,7 +6226,7 @@ try {
   const r2 = removeRowByNum(md, 2);
   const miss = removeRowByNum(md, 99);
   const ok =
-    r2.removed && r2.removedCount === 1 &&
+    r2.removed && r2.matches.length === 1 &&
     r2.report === '[r2](reports/2.md)' &&            // report column (index 7) surfaced for orphan note
     !r2.newContent.includes('| 2 |') &&              // the target row is gone
     r2.newContent.includes('| 1 |') && r2.newContent.includes('| 3 |') && // other rows kept
