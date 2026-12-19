@@ -33,6 +33,35 @@ test('employment type: internship, temporary and contract', () => {
   }
 });
 
+test('employment type: an inflected temporary adjective still reads as temporary', () => {
+  for (const v of [
+    'Befristeter Vertrag', 'Befristete Stelle', 'befristetes Arbeitsverhältnis', 'Zeitlich begrenzte Stelle',
+    'Contratos temporales', 'Missions temporaires', 'Saisonnière', 'Posizione temporanea', 'Contratti temporanei',
+    'Temporária', 'Contratos temporários', 'Tijdelijke baan', 'Tillfälligt jobb', 'Midlertidige stillinger', 'Praca tymczasowe',
+    'Tidsbegränsat arbete', 'Tidsbegränsade anställningar', 'Tidsbegrænset stilling', 'Tidsbegrenset stilling',
+    'midlertidigt arbejde', 'pracy tymczasowej', 'umowa na prace sezonowa',
+  ]) {
+    assert.equal(normalizeEmploymentType(v), 'temporary', v);
+  }
+  for (const v of [
+    'Unbefristete Stelle', 'Unbefristeter Vertrag', 'nicht befristete Stelle',
+    'Ikke midlertidige stillinger', 'ikke en midlertidig stilling', 'inte ett tillfälligt jobb', 'inte en tidsbegränsad tjänst',
+    'icke tidsbegränsade anställningar', 'Icke tidsbegränsad anställning', 'icke tillfälliga jobb',
+    'ej tidsbegränsade anställningar', 'Ej tidsbegränsad anställning', 'ej en tidsbegränsad tjänst',
+    'anställningar som inte är tidsbegränsade', 'contratos que no son temporales', 'contratto che non è temporaneo',
+    'stillinger som ikke er midlertidige', 'praca, która nie jest tymczasowa',
+  ]) {
+    assert.equal(normalizeEmploymentType(v), undefined, v);
+  }
+});
+
+test('employment type: a negation in one label does not reach the next', () => {
+  assert.equal(normalizeEmploymentType(['ej', 'full_time']), 'full_time');
+  assert.equal(normalizeEmploymentType(['inte', 'Tidsbegränsad']), 'temporary');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'nicht befristet']), 'full_time');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'befristet']), 'temporary');
+});
+
 test('employment type: priority and mixed labels follow the English rule', () => {
   assert.equal(normalizeEmploymentType('Vollzeit, befristet'), 'temporary');
   assert.equal(normalizeEmploymentType('Vollzeit oder Teilzeit'), 'part_time');
