@@ -296,10 +296,13 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   try {
-    // Ensure applications.md exists
-    const currentApps = fs.existsSync(appsPath) ? fs.readFileSync(appsPath, "utf8") : "";
-    if (!currentApps.trim()) {
-      fs.mkdirSync(path.dirname(appsPath), { recursive: true });
+    // A tracker that exists but is blank gets its header here. A missing one is
+    // left to merge-tracker, which creates it where every CLI writer does
+    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
+    // read path falls back to the legacy root applications.md when no tracker
+    // exists, so creating it here put a first tracker, and the status-log.tsv
+    // set-status writes beside it, at the data root.
+    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
       fs.writeFileSync(appsPath, defaultHeader, "utf8");
     }
 
