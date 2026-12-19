@@ -98,13 +98,15 @@ test('a fence marker is indented at most 3 columns in its container', () => {
     ['1. item', '   - nested', '     ```sh', '     ## x', '     ```'],
     ['- ```sh', '  ## x', '  ```'],
     ['- 🔴 skip', '    ```sh', '    ## x', '    ```'],
+    ['-\titem', '    ```sh', '    ## x', '    ```'],
+    ['-', '  ```sh', '  ## x', '    ```'],
   ];
   for (const block of inside) {
     const found = gaps(['## Acme', ...block, '- 🔴 after', '## Globex', '- 🔴 out'], ['Acme']).Acme;
     assert.equal(found?.at(-1), '🔴 after', JSON.stringify(block));
   }
   // Not a fence, or a fence that ended with its list item: the next heading counts.
-  for (const block of [['    ~~~'], ['\t```'], ['- item', '  ```sh', '  code']]) {
+  for (const block of [['    ~~~'], ['\t```'], ['* * *', '    ~~~'], ['-', '  ```sh', '    ```'], ['- item', '  ```sh', '  code']]) {
     assert.deepEqual(gaps(['## Acme', ...block, '## Globex', '- 🔴 out'], ['Acme']), {}, JSON.stringify(block));
   }
 });

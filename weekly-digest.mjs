@@ -184,15 +184,11 @@ function wholeNamePattern(name) {
   return new RegExp(`(?<!${word})${before}${escaped}${after}(?!${word})`, 'v');
 }
 
-/** Column where a line's text starts. A tab goes to the next multiple of 4. */
-function indentColumn(rawLine) {
-  let column = 0;
-  for (const ch of rawLine) {
-    if (ch === '\t') column += 4 - (column % 4);
-    else if (ch === ' ') column += 1;
-    else break;
-  }
-  return column;
+/** Replace tabs with spaces. A tab goes to the next multiple of 4 columns. */
+function expandTabs(line) {
+  let out = '';
+  for (const ch of line) out += ch === '\t' ? ' '.repeat(4 - (out.length % 4)) : ch;
+  return out;
 }
 
 /**
@@ -206,26 +202,28 @@ function fenceTracker() {
   const items = [];
   let fence = null;
   return (rawLine) => {
-    let text = rawLine.trim();
-    if (!text) return fence !== null;
-    let column = indentColumn(rawLine);
+    const line = expandTabs(rawLine).trimEnd();
+    if (!line) return fence !== null;
+    let column = line.search(/\S/);
     // A line left of the list item that holds the fence ends both.
     if (fence && column < fence.base) fence = null;
     if (fence) {
-      const closes = /^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3;
-      if (closes) fence = null;
+      const text = line.slice(column);
+      if (/^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3) fence = null;
       return true;
     }
     while (items.length && items[items.length - 1] > column) items.pop();
     const base = () => items[items.length - 1] ?? 0;
-    for (let item; column - base() <= 3 && (item = text.match(/^(?:[-*+]|\d{1,9}[.)])( +)(?=\S)/)); ) {
-      // Five or more spaces after the bullet: the text is indented code.
-      const width = item[1].length > 4 ? item[0].length - item[1].length + 1 : item[0].length;
-      items.push(column + width);
+    // "* * *" is a horizontal rule, not three list items.
+    const isRule = /^ *([-*])(?: *\1){2,}$/.test(line);
+    for (let item; !isRule && column - base() <= 3 && (item = line.slice(column).match(/^([-*+]|\d{1,9}[.)])( +|$)/)); ) {
+      // The text starts one column after the marker if the item has none on
+      // this line, or if it is indented code (five or more spaces).
+      const spaces = item[2].length;
+      items.push(column + item[1].length + (spaces >= 1 && spaces <= 4 ? spaces : 1));
       column += item[0].length;
-      text = text.slice(item[0].length);
     }
-    const marker = text.match(/^(`{3,}(?!.*`)|~{3,})/);
+    const marker = line.slice(column).match(/^(`{3,}(?!.*`)|~{3,})/);
     if (!marker || column - base() > 3) return false;
     fence = { marker: marker[1], base: base() };
     return true;
