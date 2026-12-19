@@ -114,6 +114,10 @@ Versioned history, works across machines, and you already have Git.
 ```bash
 cd ~/career-data
 git init -b main
+# Keep referee details out of Git, including private remote history.
+printf '\n/data/references.md\n' >> .gitignore
+git check-ignore -q -- data/references.md || exit 1
+git ls-files --error-unmatch -- data/references.md >/dev/null 2>&1 && exit 1
 git add -A
 # Check what you staged for API keys and tokens. No output means nothing was found.
 git grep --cached -nE 'sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|PRIVATE KEY-----'
@@ -173,12 +177,14 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --progress
+rclone sync ~/career-data gdrive:career-data --exclude '/data/references.md' --progress
 ```
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
 same direction every time, and use `rclone copy` if you would rather never delete on the
 remote. To restore, swap the arguments: `rclone copy gdrive:career-data ~/career-data`.
+
+The example excludes the reference list and consent records. Remove that exclusion only after explicitly choosing to copy third-party details to that destination; encryption alone is not an inclusion decision. An exclusion does not remove copies already uploaded: manage those separately through the provider. Apply the same exclusion to any scheduled sync.
 
 There is no history: a file you damage today is synced over tomorrow's copy. Turn on your
 provider's version history, or combine this with Pattern 3.
@@ -208,6 +214,7 @@ the backup cannot be read.
 
 ## What to check, whichever pattern you use
 
+- **Reconfirm restored reference consent.** Treat every restored reference row as `ask-first` until the candidate reconfirms current consent; a historical `yes` never overrides a later withdrawal. Keep the list excluded from Git and sync by default, and back it up separately only by explicit choice.
 - **Restore once before you rely on it.** Restore into a scratch folder, point
   `CAREER_OPS_ROOT` at it, and run `node doctor.mjs`.
 - **Nothing personal in the checkout.** After Step 0, `git status` in `~/career-ops`
