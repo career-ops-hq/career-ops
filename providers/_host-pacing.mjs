@@ -96,16 +96,28 @@ const MAX_BACKOFF_FACTOR = 8;
 // Consecutive successes before the interval halves back toward base.
 const RECOVER_AFTER = 20;
 
-function defaultSleep(ms, signal) {
+// The longest delay setTimeout supports. A longer one fires after 1 ms, so
+// defaultSleep waits in steps of at most this length.
+export const MAX_TIMER_MS = 2_147_483_647;
+
+export function defaultSleep(ms, signal, setTimer = setTimeout) {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
-    const timer = setTimeout(done, ms);
+    let left = ms;
+    let timer;
+    const step = () => {
+      if (left <= 0) return done();
+      const chunk = Math.min(left, MAX_TIMER_MS);
+      left -= chunk;
+      timer = setTimer(step, chunk);
+    };
     function done() {
       clearTimeout(timer);
       signal?.removeEventListener?.('abort', done);
       resolve();
     }
     signal?.addEventListener?.('abort', done, { once: true });
+    step();
   });
 }
 
@@ -230,10 +242,8 @@ export function resolveRequestsPerMinute(raw, warn = () => {}, family = '', fall
   return fallback;
 }
 
-// The lowest rate accepted: one request every 100 minutes. A slower rate gives
-// waits that a queue of requests can push past the longest delay setTimeout
-// supports (about 24.8 days); Node then fires after 1 ms and the request would
-// go out unpaced.
+// The lowest rate accepted: one request every 100 minutes. Any slower rate is
+// a configuration mistake, not a pacing need.
 export const MIN_REQUESTS_PER_MINUTE = 0.01;
 
 /**

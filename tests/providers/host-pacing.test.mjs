@@ -217,6 +217,18 @@ test('Workday pacing is opt-in; a bad Workday rate warns and leaves it unpaced',
   resetHostPacing();
 });
 
+test('defaultSleep waits past the setTimeout range in steps instead of firing after 1 ms', async () => {
+  const { defaultSleep, MAX_TIMER_MS } = await import('../../providers/_host-pacing.mjs');
+  const delays = [];
+  const fakeTimer = (fn, ms) => { delays.push(ms); return setImmediate(fn); };
+  await defaultSleep(MAX_TIMER_MS * 2 + 5, null, fakeTimer);
+  assert.deepEqual(delays, [MAX_TIMER_MS, MAX_TIMER_MS, 5]);
+  const ac = new AbortController();
+  const pending = defaultSleep(MAX_TIMER_MS * 3, ac.signal, (fn, ms) => setTimeout(fn, 10_000));
+  ac.abort();
+  await pending; // resolves on abort
+});
+
 test('a rate below the minimum warns and is not used', () => {
   const warnings = [];
   try {
