@@ -506,7 +506,7 @@ export function withoutCityCountryCode(location, code) {
 // postcode if there is one, and the country after it, up to the next separator. A "/"
 // needs spaces around it, as in TRAILING_ALPHA3, so both read the same places. No two
 // parts of the pattern match the same spaces, so a long run of them stays cheap.
-const REGION_BEFORE_COUNTRY = /,\s*(\p{L}{2})(?:\s+\d[\d-]{3,8})?(\s*,\s*(\p{L}[^,;·|/()]*))(?=[;·|()]|(?<=\s)\/\s|$)/gu;
+const REGION_BEFORE_COUNTRY = /,\s*(\p{L}{2})(?:\s+\d[\d-]{3,8})?(\s*,\s*(\p{L}(?:[^,;·|/()\s]|\s(?![–—-]\s))*))(?=[;·|()]|\s[–—-]\s|(?<=\s)\/\s|$)/gu;
 // Region codes of other countries that are also USPS state codes (ISO 3166-2, plus
 // India's older CT, OR and UT). Any other pair, such as "Boston, MA, Germany", is a
 // list of two places and keeps its state.
@@ -535,7 +535,7 @@ const REGIONS_BY_COUNTRY_NAME = new Map([
  */
 export function withoutForeignRegionCode(location, mark = '') {
   return location.replace(REGION_BEFORE_COUNTRY, (all, region, rest, country) => (
-    REGIONS_BY_COUNTRY_NAME.get(fold(country.split(/\s[–—-]\s/)[0]))?.has(region.toLowerCase()) ? mark + rest : all));
+    REGIONS_BY_COUNTRY_NAME.get(fold(country))?.has(region.toLowerCase()) ? mark + rest : all));
 }
 
 // The text without the cities that stand before a foreign region: "Victoria Park, WA,

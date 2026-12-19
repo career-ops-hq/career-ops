@@ -687,9 +687,11 @@ function compileUsStateAbbrev(abbr) {
 // the comma the code can be a country or a foreign region: "DE/FR", "Perth WA / Australia".
 // So the TX in "Austin TX / Toronto, ON, Canada" does not count.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
+// A ZIP code or a short note may follow the state: "Austin, TX 78701 / ...", "Austin, TX (Hybrid) / ...".
+const PLACE_SEPARATOR = /[;·]|(?<=,\s{0,3}\p{L}{2}(?:\s{1,3}\d{5}(?:-\d{4})?)?(?:\s{0,3}\([^()|/]{1,30}\))?\s{0,3})[|/]/u;
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]|(?<=,\s{0,3}\p{L}{2}\s{0,3})[|/]/u).flatMap((place) => {
+  return lower.split(PLACE_SEPARATOR).flatMap((place) => {
     const parts = place.split(',');
     const code = parts.at(-1).trim();
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { buildLocationFilter } from '../scan.mjs';
 import { homeCountryCodes, namesPlaceOutsideHome, withoutForeignRegionCode } from '../providers/_country.mjs';
 
-const FOREIGN = ['Perth, WA, Australia', 'MILANO, MI, ITA', 'Milano, MI, Italy', 'Chennai, TN, India', 'Midleton Co, CO, IRL', 'Perth, WA 6000, Australia', 'Sydney, NSW, Australia, Perth, WA, Australia', 'Remote (Milano, MI, Italy)'];
+const FOREIGN = ['Perth, WA, Australia', 'MILANO, MI, ITA', 'Milano, MI, Italy', 'Chennai, TN, India', 'Midleton Co, CO, IRL', 'Perth, WA 6000, Australia', 'Sydney, NSW, Australia, Perth, WA, Australia', 'Remote (Milano, MI, Italy)', 'Perth, WA, Australia - Sydney, NSW, Australia', 'Milano, MI, Italy – Perth, WA, Australia'];
 const US = ['Austin, TX, USA', 'Austin, TX, United States', 'Detroit, MI', 'Atlanta, GA, Georgia', 'Perth, WA, Australia; Seattle, WA', 'Milano, MI, Italy / Detroit, MI, USA'];
 
 test('withoutForeignRegionCode: only a region that another country follows', () => {
@@ -68,7 +68,7 @@ test('a long run of spaces does not slow the region check down', () => {
 
 test('"/" and "|" separate places for the US state check', () => {
   const filter = buildLocationFilter({ always_allow: ['United States', 'USA'], allow: ['United States', 'USA'] });
-  for (const place of ['San Francisco, CA | Seattle, WA', 'Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA/Bellevue, WA', 'San Francisco, CA / Toronto, ON, CA', 'Perth, WA, Australia | Austin TX', 'CA/NY/TX']) {
+  for (const place of ['San Francisco, CA | Seattle, WA', 'Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA/Bellevue, WA', 'San Francisco, CA / Toronto, ON, CA', 'Austin, TX 78701 / Toronto, ON, CA', 'Austin, TX (Hybrid) / Toronto, ON, CA', 'Perth, WA, Australia | Austin TX', 'CA/NY/TX']) {
     assert.equal(filter(place, undefined, 'Engineer'), true, place);
   }
   for (const place of ['DE/FR', 'DE / FR', 'Remote (DE/FR)', 'Germany (DE) / France (FR)', 'Perth WA / Australia', 'Perth, WA, Australia / Milano, MI, Italy', 'Toronto, ON, CA | Paris, France']) {
