@@ -111,7 +111,10 @@ Then:
 3. Run `node update-system.mjs apply --confirm --channel "$UPDATE_CHANNEL" --expect-sha "$PREVIEW_SHA"`, capturing its exit code without stopping on failure yet — the restore in step 4 must run either way. The `--confirm` flag is required so scheduled checks can never install files silently. (From a linked worktree, `update-system.mjs apply` automatically redirects execution to `TARGET_DIR`).
 4. **Restore local CLAUDE.md additions if apply removed them**, whether step 3 succeeded or failed. Re-read CLAUDE.md in `TARGET_DIR`. If the content saved in step 2 is still in it, which is the default because `apply` kept your version, leave the file as it is: appending the content again would duplicate it, and every later update would add another copy. Only if the saved content is missing, append it after the two-line header.
 5. Now check the exit code captured in step 3:
-   - Exit code `4` (only with `--include-web`) is not a failed update: the core update was applied and committed, and only `web/` was not completed. Relay the updater's `web/` lines verbatim (the files that made it wait, the failure it undid, or the restart command), continue with steps 6 to 8, and repeat those lines in the final status.
+   - Exit code `4` (only with `--include-web`) is not a failed update: the core update was applied, and only the `web/` part did not complete. Read the output for which:
+     - The core was committed, unless the output says `Update applied but NOT committed`: then it is only staged (a non-default branch without `--commit-on-branch`), and step 8 relays that block in full instead of the success line.
+     - `web/ was not updated` or `web/ update failed and was undone`: `web/` is as it was. `web/ updated:` followed by a dashboard service that could not be started again: `web/` *was* updated, and only the restart failed; say that, not that `web/` was not updated.
+     Relay the updater's `web/` lines verbatim (the files that made it wait, the failure it undid, or the restart command), continue with steps 6 to 8, and repeat those lines in the final status.
    - If any other non-zero, treat apply as failed. Show the captured output and offer:
      > "⚠️ Update apply failed. Want me to show the full error, or try `/career-ops update rollback`?"
    - Stop the flow here if apply failed — do not run doctor, verify-pipeline, or reconciliation on a partially-applied update.
@@ -151,16 +154,22 @@ If no:
 
 ## Web UI update
 
-When the user explicitly asks to update the web UI (`web/`), or says yes to one of the questions above, run `node update-system.mjs apply --include-web --confirm` (it also brings the core to the latest release; from a linked worktree it redirects to `TARGET_DIR`). Exit code `0`: tell the user the versions it printed. Exit code `4`: the core is updated and `web/` is not; relay the updater's `web/` lines verbatim. Whatever the exit code, if the output says `The updater that started this run predates --include-web`, the run updated the core and installed an updater that knows the flag: tell the user, and run the same command once more (their yes covers this second run). Never run it, or add `--include-web` to any command, without that explicit yes in this conversation.
+When the user explicitly asks to update the web UI (`web/`), or says yes to one of the questions above:
 
-If any updater command says an interrupted `web/` update was found, show that line and ask whether to restore the previous `web/` with `node update-system.mjs recover-web`. Run it only on an explicit yes, then offer to run the update again.
+1. Preview and pin the target as Step 2 does, on the same `UPDATE_CHANNEL`: fetch `{target_ref}` in `TARGET_DIR`, record `PREVIEW_SHA`, and show what changes under `web/` (`git -C "$TARGET_DIR" diff --stat HEAD..FETCH_HEAD -- web/`). If the fetch fails, stop and say so.
+2. Run `node update-system.mjs apply --include-web --confirm --channel "$UPDATE_CHANNEL" --expect-sha "$PREVIEW_SHA"`. The channel is the one the check used, so a `main` check takes `web/` from `main`, not from the release; the pin makes `apply` refuse, before changing anything, if the target moved after the preview. It also brings the core to that target; from a linked worktree it redirects to `TARGET_DIR`.
+
+Exit code `0`: tell the user the versions it printed. Exit code `4`: read it as Step 4.5 says (`web/` deferred or undone, or updated with only the dashboard restart failing) and relay the updater's `web/` lines verbatim. Whatever the exit code, if the output says `The updater that started this run predates --include-web`, the run updated the core and installed an updater that knows the flag: tell the user, and run the same command once more (their yes covers this second run). Never run it, or add `--include-web` to any command, without that explicit yes in this conversation.
+
+If any updater command says an interrupted `web/` update was found, show that line and explain what recovery does before asking: `node update-system.mjs recover-web` either puts back the `web/` you had before the interrupted run, or, when that run had already installed and built the new `web/` (the journal's `prepared` or `done` phase), keeps the new one and only finishes cleaning up. Either way it starts the dashboard service again if that run stopped it. Run it only on an explicit yes, then offer to run the update again.
 
 ## Step 5 — Rollback (if requested)
 
 If the user says "rollback" or runs `/career-ops update rollback`:
-1. Run `node update-system.mjs rollback`
-2. If it refuses because system files it would overwrite have uncommitted changes, show the files it names and ask the user whether to commit or stash them first, or to roll back anyway. Only on an explicit "roll back anyway", run `node update-system.mjs rollback --force`, and tell the user the directory it printed, where it saved a copy of each of those files.
-3. Show what was restored. If it printed that `web/` was left as it is, relay that line, and only if the user explicitly asks to restore `web/` too, run `node update-system.mjs rollback --include-web --confirm`.
+1. Ask first whether to restore the web UI (`web/`) too, before anything is rolled back. The rollback restores `update-system.mjs` itself from the backup, and an updater restored from before `--include-web` cannot restore `web/` in a second command, so the choice is made once, up front. Ask only when the backup's `web/` differs from the current one (`git -C "$TARGET_DIR" diff --quiet HEAD {backup} -- web/` exits non-zero, where `{backup}` is the newest `backup-pre-update-*` branch).
+2. Run `node update-system.mjs rollback --include-web --confirm` on an explicit yes to that question, otherwise `node update-system.mjs rollback`. Run it once.
+3. If it refuses because system files it would overwrite have uncommitted changes, show the files it names and ask the user whether to commit or stash them first, or to roll back anyway. Only on an explicit "roll back anyway", run the same command with `--force` added, and tell the user the directory it printed, where it saved a copy of each of those files.
+4. Show what was restored, and relay any `web/` lines verbatim. Exit code `4` means the core was rolled back and `web/` was not restored (the output says why).
 
 ## Rules
 

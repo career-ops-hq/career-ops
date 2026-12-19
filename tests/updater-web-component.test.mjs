@@ -92,16 +92,26 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
 {
   const recorded = [];
   const svcHome = join(base, 'svc-home');
-  mkdirSync(join(svcHome, 'Library', 'LaunchAgents'), { recursive: true });
-  writeFileSync(join(svcHome, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'), '');
-  mkdirSync(join(svcHome, '.config', 'systemd', 'user'), { recursive: true });
-  writeFileSync(join(svcHome, '.config', 'systemd', 'user', 'career-ops-web.service'), '');
+  // The checkout the definitions run in: this one's web/, as web-service.mjs writes it.
+  const svcRoot = join(base, 'svc-checkout');
+  const svcWeb = join(svcRoot, 'web');
+  mkdirSync(svcWeb, { recursive: true });
+  const plistFile = join(svcHome, 'Library', 'LaunchAgents', 'io.career-ops.web.plist');
+  const unitFile = join(svcHome, '.config', 'systemd', 'user', 'career-ops-web.service');
+  const writeDefinitions = (workDir) => {
+    mkdirSync(dirname(plistFile), { recursive: true });
+    writeFileSync(plistFile, `<dict>\n  <key>WorkingDirectory</key>\n  <string>${workDir.replace(/&/g, '&amp;')}</string>\n</dict>\n`);
+    mkdirSync(dirname(unitFile), { recursive: true });
+    writeFileSync(unitFile, `[Service]\nWorkingDirectory=${workDir.replace(/%/g, '%%')}\nExecStart="node" "scripts/start.mjs"\n`);
+  };
+  writeDefinitions(svcWeb);
+  let taskWorkDir = svcWeb;
   const ctxFor = (platform) => ({
-    platform, uid: 501, home: svcHome, env: {}, sleep: () => {},
+    platform, uid: 501, home: svcHome, env: {}, root: svcRoot, caseInsensitive: false, sleep: () => {},
     run: (command, args) => {
       recorded.push([command, ...args].join(' '));
       if (command === 'systemctl' && args[1] === 'is-active') return { status: 0, stdout: 'active\n', stderr: '' };
-      if (command === 'powershell.exe') return { status: 0, stdout: '4\r\n', stderr: '' };
+      if (command === 'powershell.exe') return { status: 0, stdout: `4\r\n${taskWorkDir}\r\n`, stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
     },
   });
@@ -119,8 +129,11 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     darwin: ['launchctl print gui/501/io.career-ops.web', 'launchctl bootout gui/501/io.career-ops.web', `launchctl bootstrap gui/501 ${plist}`],
     linux: ['systemctl --user is-active career-ops-web.service', 'systemctl --user stop career-ops-web.service', 'systemctl --user start career-ops-web.service'],
     win32: [
-      "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $t = Get-ScheduledTask -TaskName 'career-ops web' -ErrorAction SilentlyContinue; if ($null -eq $t) { 'none' } else { [int]$t.State }",
-      'schtasks /End /TN career-ops web', 'schtasks /Run /TN career-ops web',
+      "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $t = Get-ScheduledTask -TaskName 'career-ops web' -ErrorAction SilentlyContinue; if ($null -eq $t) { 'none' } else { [int]$t.State; $t.Actions[0].WorkingDirectory }",
+      'schtasks /End /TN career-ops web',
+      // Before the start: the task must still run this checkout's web/.
+      "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $t = Get-ScheduledTask -TaskName 'career-ops web' -ErrorAction SilentlyContinue; if ($null -eq $t) { 'none' } else { [int]$t.State; $t.Actions[0].WorkingDirectory }",
+      'schtasks /Run /TN career-ops web',
     ],
   };
   for (const platform of Object.keys(expected)) {
@@ -133,14 +146,56 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const bareLinux = webLib.dashboardServiceState({ ...ctxFor('linux'), home: join(base, 'no-such-home') });
   if (!bare.installed && !bareLinux.installed && recorded.length === 0) pass('no service definition: reported not installed without asking the manager');
   else fail(`missing definition: ${JSON.stringify({ bare, bareLinux, recorded })}`);
+
+  // Another checkout's dashboard (one service name per user): seen, left alone,
+  // never started from here; a definition that names no folder cannot be judged.
+  const otherWeb = join(base, 'other-checkout', 'web');
+  writeDefinitions(otherWeb);
+  taskWorkDir = otherWeb;
+  recorded.length = 0;
+  const others = ['darwin', 'linux', 'win32'].map((platform) => webLib.dashboardServiceState(ctxFor(platform)));
+  const startRefused = ['darwin', 'linux', 'win32'].map((platform) => {
+    try { webLib.startDashboardService(ctxFor(platform)); return 'started'; } catch (err) { return err.message; }
+  });
+  const askedManager = recorded.filter((call) => !call.startsWith('powershell.exe')).length;
+  if (others.every((o) => o.installed && !o.running && o.detail.includes(otherWeb)) && askedManager === 0
+    && startRefused.every((m) => /was not started: .* runs .*other-checkout/.test(m))) {
+    pass('a dashboard running another checkout\'s web/: reported installed and not this one\'s, never stopped or started from here');
+  } else fail(`other checkout's dashboard: ${JSON.stringify({ others, startRefused, recorded })}`);
+  writeFileSync(plistFile, '<dict></dict>\n');
+  const unnamed = (() => { try { webLib.dashboardServiceState(ctxFor('darwin')); return 'read'; } catch (err) { return err.message; } })();
+  if (/does not say which web\/ it runs/.test(unnamed)) pass('a definition that names no folder: its owner cannot be told, so it throws (the update defers)');
+  else fail(`unnamed definition: ${unnamed}`);
+  writeDefinitions(svcWeb);
+  taskWorkDir = svcWeb;
+
+  // Only a recognised "stopped" counts as stopped: a manager that cannot be asked is not an answer.
+  const answer = (platform, status, stdout, stderr = '') => {
+    try {
+      return webLib.dashboardServiceState({ ...ctxFor(platform), run: () => ({ status, stdout, stderr }) }).running ? 'running' : 'stopped';
+    } catch (err) { return `throws: ${err.message}`; }
+  };
+  const states = {
+    launchdMissing: answer('darwin', 113, '', 'Could not find service "io.career-ops.web" in domain for user gui: 501'),
+    launchdBroken: answer('darwin', 5, '', 'Bootstrap failed: 5: Input/output error'),
+    systemdInactive: answer('linux', 3, 'inactive\n'),
+    systemdNoBus: answer('linux', 1, '', 'Failed to connect to bus: No medium found'),
+    systemdOdd: answer('linux', 3, 'maintenance\n'),
+  };
+  if (states.launchdMissing === 'stopped' && states.systemdInactive === 'stopped' && /^throws: launchctl print failed/.test(states.launchdBroken)
+    && /^throws: systemctl --user is-active gave no state/.test(states.systemdNoBus) && states.systemdOdd.startsWith('throws:')) {
+    pass('launchd 113 and systemd inactive read as stopped; any other failure or state throws instead of counting as stopped');
+  } else fail(`service state answers: ${JSON.stringify(states)}`);
 }
 
   {
     // Windows: the task's state is read as TaskState's number, the same in
     // every language; one that cannot be read is an error, never "stopped".
-    const answering = (stdout, status = 0, stderr = '') => ({ platform: 'win32', home: join(base, 'win-home'), env: {}, run: () => ({ status, stdout, stderr }) });
-    const running = webLib.dashboardServiceState(answering('4\r\n'));
-    const ready = webLib.dashboardServiceState(answering('3\r\n'));
+    const winRoot = join(base, 'win-checkout');
+    const winWeb = join(winRoot, 'web');
+    const answering = (stdout, status = 0, stderr = '') => ({ platform: 'win32', home: join(base, 'win-home'), env: {}, root: winRoot, run: () => ({ status, stdout, stderr }) });
+    const running = webLib.dashboardServiceState(answering(`4\r\n${winWeb}\r\n`));
+    const ready = webLib.dashboardServiceState(answering(`3\r\n${winWeb}\r\n`));
     const none = webLib.dashboardServiceState(answering('none\r\n'));
     const unreadable = [answering('', 1, 'powershell.exe not found'), answering('En cours d\'exécution\r\n')].map((ctx) => {
       try { webLib.dashboardServiceState(ctx); return 'read'; } catch (err) { return err.message; }
@@ -148,11 +203,11 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (running.running && running.installed && !ready.running && ready.installed && !none.installed
       && unreadable.every((m) => /could not read the state of the task "career-ops web"/.test(m))) {
       pass('win32: the task state is read as a number (4 running, 3 ready, none absent); an unreadable state throws');
-    const queued = webLib.dashboardServiceState(answering('2\r\n'));
+    const queued = webLib.dashboardServiceState(answering(`2\r\n${winWeb}\r\n`));
     const unitHome = join(base, 'unit-home');
     mkdirSync(join(unitHome, '.config', 'systemd', 'user'), { recursive: true });
-    writeFileSync(join(unitHome, '.config', 'systemd', 'user', 'career-ops-web.service'), '');
-    const linuxIn = (stdout, status) => webLib.dashboardServiceState({ platform: 'linux', home: unitHome, env: {}, run: () => ({ status, stdout, stderr: '' }) });
+    writeFileSync(join(unitHome, '.config', 'systemd', 'user', 'career-ops-web.service'), `[Service]\nWorkingDirectory=${winWeb}\n`);
+    const linuxIn = (stdout, status) => webLib.dashboardServiceState({ platform: 'linux', home: unitHome, env: {}, root: winRoot, run: () => ({ status, stdout, stderr: '' }) });
     if (queued.running && linuxIn('activating\n', 3).running && !linuxIn('inactive\n', 3).running && !linuxIn('failed\n', 3).running) {
       pass('a dashboard about to run (systemd activating between restarts, a queued Windows task) counts as running, so it is stopped and started again');
     } else fail(`about-to-run states: ${JSON.stringify({ queued, activating: linuxIn('activating\n', 3) })}`);
@@ -261,9 +316,16 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const point = ${JSON.stringify(point)};
     let renames = 0;
     const realRename = fs.renameSync;
+    const realWrite = fs.writeFileSync;
+    // Where the kill landed, written just before it, so a test checks that it
+    // stopped at the step it names and not at a neighbouring one.
+    const reached = (what) => realWrite(${JSON.stringify(join(base, 'crash-reached.json'))}, JSON.stringify(what));
     fs.renameSync = function (from, to) {
       renames++;
-      if (point.rename === renames) process.kill(process.pid, 'SIGKILL');
+      if (point.rename === renames) {
+        reached({ rename: renames, from: String(from), to: String(to) });
+        process.kill(process.pid, 'SIGKILL');
+      }
       return realRename.apply(this, arguments);
     };
     syncBuiltinESMExports();
@@ -274,7 +336,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
           ctx[key] = (...all) => {
             const out = real(...all);
             const args = key === 'gitEnv' ? all.slice(1) : all;
-            if (args[0] === point.afterGit) process.kill(process.pid, 'SIGKILL');
+            if (args[0] === point.afterGit) {
+              reached({ git: args[0] });
+              process.kill(process.pid, 'SIGKILL');
+            }
             return out;
           };
         }
@@ -288,15 +353,25 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   // carried entries, web/ to previous, staged to web/. Found by counting, not
   // assumed, so a new journal write does not silently move the crash point.
   const journalRenamesBefore = (phase) => ['staging', 'carrying', 'swapping', 'swapped', 'committing', 'committed', 'preparing', 'prepared', 'done'].indexOf(phase) + 1;
+  const reachedFile = join(base, 'crash-reached.json');
+  const sep = '[\\\\/]';
   const points = [
-    { label: 'while carrying local files into the new tree', point: { rename: journalRenamesBefore('carrying') + 2 } },
-    { label: 'between the two renames of the swap', point: { rename: journalRenamesBefore('swapping') + 2 + 2 } },
-    { label: 'right after HEAD moved to the web/ commit, before it was recorded', point: { afterGit: 'update-ref' } },
+    // The second carried entry, moving into the staged tree.
+    { label: 'while carrying local files into the new tree', point: { rename: journalRenamesBefore('carrying') + 2 },
+      at: (r) => new RegExp(`${sep}stage${sep}`).test(r.to) },
+    // The second swap rename: web/ is already in previous/, the staged tree not yet in place.
+    { label: 'between the two renames of the swap', point: { rename: journalRenamesBefore('swapping') + 2 + 2 },
+      at: (r) => new RegExp(`${sep}stage${sep}web$`).test(r.from) && new RegExp(`${sep}web$`).test(r.to) },
+    { label: 'right after HEAD moved to the web/ commit, before it was recorded', point: { afterGit: 'update-ref' },
+      at: (r) => r.git === 'update-ref' },
   ];
-  for (const { label, point } of points) {
+  for (const { label, point, at } of points) {
     seed();
+    rmSync(reachedFile, { force: true });
     const child = spawnSync(process.execPath, ['-e', crashScript(point)], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
-    const killed = child.status !== 0 && webLib.readWebJournal(ctx) !== null;
+    let landed = null;
+    try { landed = JSON.parse(read(reachedFile)); } catch { /* not reached */ }
+    const killed = child.status !== 0 && webLib.readWebJournal(ctx) !== null && landed !== null && at(landed);
     let result;
     try {
       result = webLib.recoverWebUpdate(ctx);
@@ -311,7 +386,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       && webLib.readWebJournal(ctx) === null && git(repo, 'status', '--porcelain', '--untracked-files=no') === '') {
       pass(`killed ${label}: recovery restores the previous web/, its local files, HEAD and the index`);
     } else {
-      fail(`killed ${label}: killed=${killed} ${JSON.stringify(result)} head=${git(repo, 'rev-parse', 'HEAD') === v1Sha} disk=${JSON.stringify(disk)} untracked=${JSON.stringify(untracked)} ${child.stderr.slice(-300)}`);
+      fail(`killed ${label}: killed=${killed} landed=${JSON.stringify(landed)} ${JSON.stringify(result)} head=${git(repo, 'rev-parse', 'HEAD') === v1Sha} disk=${JSON.stringify(disk)} untracked=${JSON.stringify(untracked)} ${child.stderr.slice(-300)}`);
     }
   }
   // A journal that cannot be parsed is reported, never guessed at.
@@ -331,7 +406,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const targetWeb = git(repo, 'rev-parse', `${target}:web`);
   const withPlist = join(base, 'tx-home-service');
   mkdirSync(join(withPlist, 'Library', 'LaunchAgents'), { recursive: true });
-  writeFileSync(join(withPlist, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'), '');
+  writeFileSync(join(withPlist, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'),
+    `<dict><key>WorkingDirectory</key><string>${join(repo, 'web')}</string></dict>\n`);
   const withoutPlist = join(base, 'tx-home-empty');
   mkdirSync(withoutPlist, { recursive: true });
   const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null } = {}) => {
@@ -1049,6 +1125,74 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (r.result?.status === 'none' && r.result.leftovers?.includes(runDir) && read(join(runDir, 'previous', 'only-copy.md')) === 'mine\n') {
       pass('run folders with no journal: listed by recover-web, nothing deleted');
     } else fail(`leftover run folder: ${JSON.stringify(r)}`);
+  }
+  {
+    // A change only in the index: the disk already matches the target, but
+    // replacing web/ would reset the staged entry, so the update defers.
+    seed();
+    write('web/src/a.ts', 'staged edit\n');
+    git(repo, 'add', 'web/src/a.ts');
+    write('web/src/a.ts', git(repo, 'show', `${target}:web/src/a.ts`) + '\n');
+    const { result } = await txn();
+    const staged = git(repo, 'show', ':web/src/a.ts');
+    if (result.status === 'deferred' && result.plan?.localChanges?.includes('web/src/a.ts') && staged === 'staged edit' && repoHead() === v1Sha) {
+      pass('a change staged under web/ that the disk no longer shows: the update defers and the index keeps it');
+    } else fail(`staged-only change: ${JSON.stringify({ result, staged })}`);
+    git(repo, 'reset', '-q', '--', 'web/src/a.ts');
+  }
+  {
+    // A rollback to a backup with no web/: reported, never treated as "nothing to do".
+    seed();
+    const emptyTree = git(repo, 'hash-object', '-t', 'tree', '-w', '--stdin');
+    const noWeb = git(repo, 'commit-tree', emptyTree, '-m', 'backup without web/');
+    const rollbackPlan = webLib.planWebUpdate(ctx, noWeb, { rollback: true });
+    const updatePlan = webLib.planWebUpdate(ctx, noWeb);
+    if (rollbackPlan.action === 'blocked' && /the backup has no web\//.test(rollbackPlan.reason) && updatePlan.action === 'none') {
+      pass('rollback to a backup without web/: blocked with the reason (an update to such a target still leaves web/ alone)');
+    } else fail(`backup without web/: ${JSON.stringify({ rollbackPlan, updatePlan })}`);
+  }
+  {
+    // An earlier run stopped the dashboard and was killed after its journal
+    // went, before the start: recover-web starts it, and only that.
+    seed();
+    const record = join(webLib.webUpdateDir(ctx), 'restart-pending.json');
+    mkdirSync(webLib.webUpdateDir(ctx), { recursive: true });
+    writeFileSync(record, JSON.stringify({ version: 1, run: 'run-x', manager: 'launchd' }));
+    const r = recoverWith({ service: 'stopped' });
+    if (r.result?.status === 'restarted' && r.result.restarted && r.state() === 'running' && !existsSync(record) && repoHead() === v1Sha) {
+      pass('recover-web with no journal but a start still owed: starts the dashboard and clears the record');
+    } else fail(`owed restart via recover-web: ${JSON.stringify({ ...r, record: existsSync(record) })}`);
+
+    // The same record, found by the next --include-web run instead.
+    seed();
+    mkdirSync(webLib.webUpdateDir(ctx), { recursive: true });
+    writeFileSync(record, JSON.stringify({ version: 1, run: 'run-x', manager: 'launchd' }));
+    const next = await txn({ service: 'stopped' });
+    if (updatedTo(next.result) && next.state() === 'running' && !existsSync(record)) {
+      pass('the next --include-web run starts a dashboard an interrupted run still owed, and clears the record');
+    } else fail(`owed restart via the next run: ${JSON.stringify({ result: next.result, state: next.state(), record: existsSync(record) })}`);
+
+    // Unreadable record: a restart is owed all the same.
+    seed();
+    mkdirSync(webLib.webUpdateDir(ctx), { recursive: true });
+    writeFileSync(record, '{ trunc');
+    const garbled = recoverWith({ service: 'stopped' });
+    if (garbled.result?.status === 'restarted' && garbled.state() === 'running' && !existsSync(record)) {
+      pass('an unreadable restart record still gets the dashboard started');
+    } else fail(`garbled restart record: ${JSON.stringify(garbled)}`);
+  }
+  {
+    // Another checkout's dashboard is installed: this update leaves it alone.
+    seed();
+    const plist = join(withPlist, 'Library', 'LaunchAgents', 'io.career-ops.web.plist');
+    const mine = read(plist);
+    writeFileSync(plist, `<dict><key>WorkingDirectory</key><string>${join(base, 'elsewhere', 'web')}</string></dict>\n`);
+    const logged = [];
+    const { result, events, state } = await txn({ service: 'running' });
+    writeFileSync(plist, mine);
+    if (updatedTo(result) && !events.some((e) => /bootout|bootstrap/.test(e)) && state() === 'running') {
+      pass('a dashboard service that runs another checkout\'s web/: neither stopped nor started by this update');
+    } else fail(`other checkout's service in a run: ${JSON.stringify({ result, events, logged })}`);
   }
 }
 

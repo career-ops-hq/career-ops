@@ -141,14 +141,18 @@ export function claimUpdateLock(root) {
   return reclaimStaleUpdateLock(root, content);
 }
 
-/** Is a process with this id running? EPERM: it exists, under another user. */
+/**
+ * Is a process with this id running? Only ESRCH says it is not: EPERM is a
+ * process under another user, and any other error (an id out of range) proves
+ * nothing, so it counts as running, which never removes a lock.
+ */
 function processRunning(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return /** @type {NodeJS.ErrnoException} */ (err).code === 'EPERM';
+    return /** @type {NodeJS.ErrnoException} */ (err).code !== 'ESRCH';
   }
 }
 
@@ -176,6 +180,11 @@ export function updateLockState(root) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return { state: 'free' };
     return { state: 'unknown' };
   }
+  return lockStateOf(text);
+}
+
+/** updateLockState() for lock content already read. */
+function lockStateOf(text) {
   const [first = '', second = ''] = text.split(/\r?\n/);
   const started = first.trim();
   let owner;
@@ -190,36 +199,99 @@ export function updateLockState(root) {
   return { state: pids.some(processRunning) ? 'live' : 'stale', started, pids, host: owner.host };
 }
 
-/** A reclaim takes milliseconds; a guard older than this was left by a killed reclaimer. */
+/**
+ * A guard that names no owner (its reclaimer was killed between creating it and
+ * writing the owner, a matter of microseconds) is taken as abandoned after
+ * this long. A guard that names its owner is abandoned only once that process
+ * is gone, however long it has been held.
+ */
 const UPDATE_LOCK_RECLAIM_GUARD_STALE_MS = 60_000;
+
+/** The guard's owner record: this process, plus a token no other holder shares. */
+function guardOwnerFile(guard) {
+  return join(guard, 'owner');
+}
+
+/** Who holds the reclaim guard: 'live', 'dead' (owner gone, or nameless and old), or 'fresh' (nameless, young). */
+function guardHolder(guard) {
+  let owner;
+  try {
+    owner = JSON.parse(readFileSync(guardOwnerFile(guard), 'utf8'));
+  } catch {
+    try {
+      return Date.now() - statSync(guard).mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS ? { state: 'dead', token: '' } : { state: 'fresh' };
+    } catch {
+      return { state: 'fresh' };
+    }
+  }
+  if (owner?.host !== hostname() || !Number.isInteger(owner?.pid)) return { state: 'live' };
+  return processRunning(owner.pid) ? { state: 'live' } : { state: 'dead', token: String(owner.token || '') };
+}
+
+/** The token the guard's owner record holds, or '' when it has none. */
+function guardToken(dir) {
+  try {
+    return String(JSON.parse(readFileSync(guardOwnerFile(dir), 'utf8')).token || '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Remove a guard whose owner is gone. It is renamed aside first, an atomic step
+ * only one remover wins, and deleted only if what was moved is still the dead
+ * owner's: a guard a live reclaimer took meanwhile is put back.
+ */
+function removeDeadGuard(guard, token) {
+  const aside = `${guard}.dead-${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    renameSync(guard, aside);
+  } catch {
+    return false;
+  }
+  if (guardToken(aside) !== token) {
+    try {
+      renameSync(aside, guard);
+    } catch { /* another guard is in place: the moved one's owner finds it missing and steps back */ }
+    return false;
+  }
+  rmSync(aside, { recursive: true, force: true });
+  return true;
+}
 
 /**
  * Replace a stale `.update-lock` with this process's claim. Reclaimers take a
  * guard directory first, so two of them cannot both judge the same stale lock
  * and one delete the claim the other has just written; the state is read again
- * inside the guard. A plain claim never deletes anything, so it needs no guard.
+ * inside the guard. The guard names its owner: it is taken from a reclaimer
+ * only once that process is gone, never for having been held long, and the
+ * owner removes it only while it is still its own. A plain claim never deletes
+ * anything, so it needs no guard.
  */
 function reclaimStaleUpdateLock(root, content) {
   const path = join(root, '.update-lock');
   if (updateLockState(root).state !== 'stale') return false;
   const guard = `${path}.reclaim`;
-  try {
+  const token = randomBytes(8).toString('hex');
+  const takeGuard = () => {
     mkdirSync(guard);
+    writeFileSync(guardOwnerFile(guard), JSON.stringify({ pid: process.pid, host: hostname(), token }), { flag: 'wx' });
+  };
+  try {
+    takeGuard();
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') return false;
+    const holder = guardHolder(guard);
+    if (holder.state !== 'dead' || !removeDeadGuard(guard, holder.token)) return false;
     try {
-      if (Date.now() - statSync(guard).mtimeMs <= UPDATE_LOCK_RECLAIM_GUARD_STALE_MS) return false;
-      // rmdir, not rm -rf: of two reclaimers that find it, one removal succeeds
-      // and the other fails (ENOENT), so only one goes on to take the guard.
-      rmdirSync(guard);
-      mkdirSync(guard);
+      takeGuard();
     } catch {
       return false;
     }
   }
   try {
     const stale = updateLockState(root);
-    if (stale.state !== 'stale') return false;
+    if (stale.state !== 'stale' || guardToken(guard) !== token) return false;
     unlinkSync(path);
     writeFileSync(path, content, { flag: 'wx' });
     console.error(`Removed a stale .update-lock: the update that held it (process ${stale.pids.join(', ')}, started ${stale.started || 'at an unknown time'}) is no longer running.`);
@@ -228,8 +300,8 @@ function reclaimStaleUpdateLock(root, content) {
     return false;
   } finally {
     try {
-      rmSync(guard, { recursive: true, force: true });
-    } catch { /* ages out */ }
+      if (guardToken(guard) === token) rmSync(guard, { recursive: true, force: true });
+    } catch { /* its owner (this process) is gone once this exits, so the next reclaimer removes it */ }
   }
 }
 
@@ -247,28 +319,38 @@ function reclaimStaleUpdateLock(root, content) {
  */
 export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS_UPDATE_LOCK_PID) || process.ppid } = {}) {
   const path = join(root, '.update-lock');
-  let text;
+  if (parentPid === 1) return false;
+  // One open file for the read, the check and the write, so the claim checked
+  // is the claim written to ('r+': never recreates a lock released meanwhile).
+  let fd;
   try {
-    text = readFileSync(path, 'utf8');
+    fd = openSync(path, 'r+');
   } catch {
     return false;
   }
-  if (!processRunning(parentPid) || parentPid === 1) return false;
-  const [first = ''] = text.split(/\r?\n/);
-  const lock = updateLockState(root);
-  if (lock.pids && (lock.host !== hostname() || !lock.pids.includes(parentPid))) return false;
-  const all = [...new Set([...(lock.pids || []), parentPid, process.pid])];
-  // Written in place ('r+': never recreates a lock released meanwhile). The
-  // record only gains ids, so it only grows and leaves no stale tail; a reader
-  // that catches it half-written reads "unknown", which removes nothing.
   try {
-    writeFileSync(path, `${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`, { flag: 'r+' });
+    const text = readFileSync(fd, 'utf8');
+    if (!processRunning(parentPid)) return false;
+    const [first = ''] = text.split(/\r?\n/);
+    const lock = lockStateOf(text);
+    if (lock.pids && (lock.host !== hostname() || !lock.pids.includes(parentPid))) return false;
+    const all = [...new Set([...(lock.pids || []), parentPid, process.pid])];
+    // The record only gains ids, so it only grows and leaves no stale tail; a
+    // reader that catches it half-written reads "unknown", which removes nothing.
+    writeSync(fd, `${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`, 0);
+    // Reclaimed while this ran (the parent died between the read and the
+    // write): the write went to the file that was removed, and the lock at the
+    // path now is another update's. Not this run's, so it stops.
+    const written = fstatSync(fd);
+    const now = statSync(path);
+    return written.ino === now.ino && written.dev === now.dev;
   } catch {
     // Not recorded: if the parent died now, the lock would look stale while
     // this child still works. Stop instead.
     return false;
+  } finally {
+    closeSync(fd);
   }
-  return true;
 }
 
 /**
@@ -5996,6 +6078,16 @@ export function webRollbackNotice(backupBranch, root = ROOT) {
     // One side has no web/ tree: nothing a notice can point at.
     return '';
   }
+  // The updater this rollback just restored is the one a second command runs:
+  // one from before --include-web cannot restore web/, so it is not offered.
+  let restoredKnowsFlag = true;
+  try {
+    restoredKnowsFlag = readFileSync(join(root, 'update-system.mjs'), 'utf8').includes(INCLUDE_WEB_FLAG);
+  } catch { /* unreadable: the command is still the one to name */ }
+  if (!restoredKnowsFlag) {
+    return `web/ was left as it is, and the updater restored from ${backupBranch} predates ${INCLUDE_WEB_FLAG}, so it cannot restore web/. `
+      + `web/ stays at its newer version until an update with ${INCLUDE_WEB_FLAG} brings it in step.`;
+  }
   return `web/ was left as it is. To restore it from ${backupBranch} too: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`;
 }
 
@@ -6029,10 +6121,10 @@ async function resolvedDataRoot() {
  * Run the web/ transaction and report it. Never throws: it runs after a
  * committed core update (or rollback), which an exception must not unwind.
  *
- * @param {{source: string, coreVersion: string, dataRoot: string, label: string, rollbackFrom?: string}} options
+ * @param {{source: string, coreVersion: string, dataRoot: string, label: string, rollbackFrom?: string, rollback?: boolean}} options
  * @returns {Promise<boolean>} true when web/ ended where it was asked to be.
  */
-async function runWebUpdate({ source, coreVersion, dataRoot, label, rollbackFrom = '' }) {
+async function runWebUpdate({ source, coreVersion, dataRoot, label, rollbackFrom = '', rollback = false }) {
   console.log('');
   console.log(rollbackFrom ? `Restoring web/ from ${rollbackFrom}...` : 'Updating web/ as one unit...');
   let result;
@@ -6041,6 +6133,7 @@ async function runWebUpdate({ source, coreVersion, dataRoot, label, rollbackFrom
     result = await mod.updateWebComponent(ctx, {
       source,
       label,
+      rollback,
       message: (plan) => mod.webCommitMessage({ coreVersion, from: plan.from, to: plan.to, rollbackFrom }),
     });
   } catch (err) {
@@ -6077,6 +6170,11 @@ export function reportWebResult(result) {
   switch (result.status) {
     case 'current':
       console.log(result.reason ? `web/ left as it is: ${result.reason}.` : `web/ is already what the target ships (${version(result.to)}).`);
+      if (result.serviceError) {
+        console.error(`An earlier web/ update stopped the dashboard service, and it could not be started again: ${result.serviceError}`);
+        console.error('Start it with: node web/scripts/web-service.mjs restart (or run node update-system.mjs recover-web to try again).');
+        return false;
+      }
       return true;
     case 'updated':
       console.log(`web/ updated: ${version(result.from)} → ${version(result.to)}.`);
@@ -6132,8 +6230,18 @@ async function recoverWeb() {
   try {
     const { mod, ctx } = await webUpdateContext(await resolvedDataRoot());
     const result = mod.recoverWebUpdate(ctx);
-    if (result.status === 'none') {
-      console.log('No interrupted web/ update was found. Nothing to recover.');
+    if (result.status === 'restarted') {
+      console.log(result.serviceError
+        ? 'No interrupted web/ update was found, but an earlier one had stopped the dashboard service and was interrupted before starting it again.'
+        : `No interrupted web/ update was found. An earlier one had stopped the dashboard service and was interrupted before starting it again: ${result.restarted ? 'started it' : 'it is running again'}.`);
+      if (result.serviceError) {
+        console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+        console.error('Start it with: node web/scripts/web-service.mjs restart');
+        process.exitCode = 1;
+      }
+    }
+    if (result.status === 'none' || result.status === 'restarted') {
+      if (result.status === 'none') console.log('No interrupted web/ update was found. Nothing to recover.');
       if (result.leftovers?.length) {
         // No journal names them, so nothing here deletes them: one may hold
         // the only copy of a file of the user's.
@@ -6965,7 +7073,10 @@ async function apply() {
 
   try {
     // An interrupted web/ update is put back before anything else changes.
-    assertNoPendingWebUpdate('`node update-system.mjs apply --confirm`');
+    // The retry repeats what was asked: --include-web too, when it was given.
+    assertNoPendingWebUpdate(includeWeb
+      ? `\`node update-system.mjs apply ${INCLUDE_WEB_FLAG} --confirm\``
+      : '`node update-system.mjs apply --confirm`');
 
     // 1. Backup: create branch + stash uncommitted work (#915 bug 3).
     // The branch only captures committed state; any uncommitted edits are
@@ -8517,23 +8628,27 @@ async function rollback() {
       + `Re-run with \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\`. Nothing was changed.`);
     process.exit(1);
   }
-  // The web/ transaction runs under the update lock, like apply's.
-  if (includeWeb) {
-    if (!claimUpdateLock(ROOT)) {
-      console.error(updateLockBusyMessage(ROOT));
-      process.exit(1);
-    }
-    // rollback() leaves through process.exit, which skips finally blocks.
-    process.once('exit', () => releaseUpdateLock(ROOT));
+  // Every rollback runs under the update lock, taken before anything is read,
+  // like apply: a rollback must not restore and commit core files while an
+  // apply, recover-web or another rollback is changing the same checkout.
+  // Only --include-web lets it replace web/.
+  if (!claimUpdateLock(ROOT)) {
+    console.error(updateLockBusyMessage(ROOT));
+    process.exit(1);
   }
+  // rollback() leaves through process.exit, which skips finally blocks.
+  process.once('exit', () => releaseUpdateLock(ROOT));
   try {
-    assertNoPendingWebUpdate('the rollback');
+    assertNoPendingWebUpdate(includeWeb ? `\`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\`` : 'the rollback');
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
       console.error('No backup branches found. Nothing to rollback.');
       process.exit(1);
     }
+    // The backup as a commit, read once: the web/ transaction records it, and
+    // recover-web acts only on a commit id, never on a branch that can move.
+    const latestCommit = git('rev-parse', '--verify', `${latest}^{commit}`);
 
     console.log(`Rolling back to: ${latest}`);
     const userPaths = effectiveUserPaths();
@@ -8705,6 +8820,26 @@ async function rollback() {
       console.log(`Saved ${saved.length} file(s) with uncommitted changes to ${dir} before overwriting them.`);
     }
 
+    // web/ first, before any core file is written. Restoring the core can put
+    // back an updater from before --include-web and remove lib/update-web.mjs,
+    // and with them recover-web: the web/ transaction runs while this updater,
+    // which can finish or recover it, is still the one installed.
+    let webOk = true;
+    if (includeWeb) {
+      webOk = await runWebUpdate({
+        source: latestCommit,
+        coreVersion: localVersion(),
+        dataRoot: await resolvedDataRoot(),
+        label: `rollback ${latest}`,
+        rollbackFrom: latest,
+        rollback: true,
+      });
+      if (pendingWebUpdateJournal()) {
+        throw new Error('the web/ restore was interrupted and could not be undone, so the core files were left as they are. '
+          + `Run \`node update-system.mjs recover-web\`, then \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\` again`);
+      }
+    }
+
     const restored = [];
     const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
@@ -8867,18 +9002,9 @@ async function rollback() {
     console.log('Your data (CV, profile, tracker, reports) was not affected.');
 
     if (includeWeb) {
-      if (process.exitCode) {
-        console.error('web/ was not restored: the core rollback is incomplete (see above). Run the same command again once it completes.');
-      } else {
-        const webOk = await runWebUpdate({
-          source: latest,
-          coreVersion: localVersion(),
-          dataRoot: await resolvedDataRoot(),
-          label: `rollback ${latest}`,
-          rollbackFrom: latest,
-        });
-        if (!webOk) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
-      }
+      // The core's own failure (exit 1) outranks web/'s (exit 4).
+      if (!webOk && !process.exitCode) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+      if (!webOk) console.error('web/ was not restored (see the web/ lines above); the core rollback went ahead.');
     } else {
       const notice = webRollbackNotice(latest);
       if (notice) console.log(notice);

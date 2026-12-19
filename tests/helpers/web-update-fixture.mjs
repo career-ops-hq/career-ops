@@ -81,10 +81,15 @@ export function createUpstreamFixture(fb) {
   const { base, home, gitEnv, git, sha256, read, diskVsTree, CANON } = fb;
   const inst = join(base, 'inst');
   mkdirSync(inst);
-  // This tree's files (committed or not, so the change under test is what runs),
-  // without web/: the fixture's web/ is small and its own.
-  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, maxBuffer: 64 << 20 })
+  // This tree's files, without web/ (the fixture's web/ is small and its own):
+  // the tracked ones as they are on disk, so an uncommitted edit under test is
+  // what runs, and untracked sources only where the updater can load them
+  // (.mjs/.cjs/.js/.json). Listed with the hermetic git environment, so a
+  // GIT_DIR or GIT_INDEX_FILE in the caller's shell does not change the list,
+  // and stray files (notes, logs, local configs) stay out of the copy.
+  const listed = (...flags) => execFileSync('git', ['ls-files', '-z', ...flags], { cwd: ROOT, env: gitEnv, maxBuffer: 64 << 20 })
     .toString().split('\0').filter((f) => f && !f.startsWith('web/'));
+  const files = [...new Set([...listed('--cached'), ...listed('--others', '--exclude-standard').filter((f) => /\.(mjs|cjs|js|json)$/.test(f))])];
   for (const f of files) {
     const src = join(ROOT, f);
     if (!existsSync(src)) continue;
@@ -191,6 +196,16 @@ export function createUpstreamFixture(fb) {
     // This user's real crontab (a scan job installed on this machine) must not
     // reach the fixture: it has none unless the test sets one.
     if (command === 'crontab') return env.CO_TEST_CRONTAB ? result(0, env.CO_TEST_CRONTAB) : result(1, '', 'no crontab for fixture');
+    // Task Scheduler queries go through PowerShell: the dashboard task answers
+    // from the state file (its state, then the web/ it runs in), and no
+    // scheduled-scan task is installed. A real task on this machine never answers.
+    if (command === 'powershell.exe') {
+      const script = String(args[args.length - 1] || '');
+      if (script.includes("'career-ops web'")) {
+        return state() ? result(0, (state() === 'running' ? '4' : '3') + '\\r\\n' + env.CO_TEST_WEB_DIR + '\\r\\n') : result(0, 'none\\r\\n');
+      }
+      return result(0, 'none\\r\\n');
+    }
     if (!npm && !managers.includes(command)) return realSpawnSync.apply(this, arguments);
     const argv = cli ? args.slice(1) : args;
     log({ k: npm ? 'npm' : command, args: argv, cwd: opts.cwd || '' });
@@ -226,6 +241,7 @@ export function createUpstreamFixture(fb) {
     CO_TEST_TAG_FILE: tagFile,
     CO_TEST_BARE: bare,
     CO_TEST_SVC_STATE: svcState,
+    CO_TEST_WEB_DIR: join(inst, 'web'),
     CAREER_OPS_WEB_LOCK_WAIT_MS: '300',
     NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${JSON.stringify(preload.replace(/\\/g, '/'))}`.trim(),
     GIT_CONFIG_COUNT: '2',
@@ -262,11 +278,15 @@ export function createUpstreamFixture(fb) {
     if (process.platform === 'linux') return join(home, '.config', 'systemd', 'user', 'career-ops-web.service');
     return '';
   };
-  const installService = (running) => {
+  // workDir: the web/ the definition runs in, this checkout's unless a test
+  // installs another checkout's dashboard.
+  const installService = (running, workDir = join(inst, 'web')) => {
     const def = serviceDefinition();
     if (def) {
       mkdirSync(dirname(def), { recursive: true });
-      writeFileSync(def, 'fixture service definition\n');
+      writeFileSync(def, process.platform === 'darwin'
+        ? `<plist><dict><key>Label</key><string>io.career-ops.web</string><key>WorkingDirectory</key><string>${workDir}</string></dict></plist>\n`
+        : `[Service]\nWorkingDirectory=${workDir}\nExecStart=node scripts/start.mjs\n`);
     }
     writeFileSync(svcState, running ? 'running' : 'stopped');
   };
