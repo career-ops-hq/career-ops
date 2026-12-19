@@ -506,6 +506,30 @@ function isRateLimitedBoardError(err) {
   return err?.status === 429 || err?.rateLimited === true;
 }
 
+/** Rate-limit answers the host pacer has counted so far, across all families. */
+function hostRateLimitSignals() {
+  let total = 0;
+  for (const st of Object.values(hostPacingStats())) total += st.rateLimited;
+  return total;
+}
+
+/**
+ * Whether a board that hit the board watchdog was held back by host pacing.
+ * The pacer's wait counts against COMPANY_TIMEOUT_MS. Under a sustained
+ * throttle, each request that follows a hold meets a new 429 and starts the
+ * next hold, so the family lets about one request through per hold and a
+ * queued board can time out before its retries finish. Such a timeout is the
+ * throttle, not a dead board: it must extend the 429 streak that parks the
+ * source, not end it.
+ *
+ * @param {unknown} err
+ * @param {number} signalsAtStart - hostRateLimitSignals() when the board started
+ * @param {number} signalsNow - hostRateLimitSignals() when it failed
+ */
+export function isThrottledBoardTimeout(err, signalsAtStart, signalsNow) {
+  return /** @type {any} */ (err)?.code === 'board_timeout' && signalsNow > signalsAtStart;
+}
+
 /**
  * Finish one source. An outage bumped the scan total by the whole list, so
  * the unattempted tail comes off before the phase is folded. A stop during
@@ -1895,7 +1919,7 @@ export function withTimeout(promise, ms, label, onTimeout = null) {
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       onTimeout?.();
-      reject(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`));
+      reject(Object.assign(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`), { code: 'board_timeout' }));
     }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
@@ -2738,6 +2762,7 @@ async function main() {
       const undoDeadBoard = () => {
         if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
       };
+      const rateLimitSignalsAtStart = hostRateLimitSignals();
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2821,6 +2846,10 @@ async function main() {
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
         count('errors');
+        if (isThrottledBoardTimeout(err, rateLimitSignalsAtStart, hostRateLimitSignals())
+          && err !== null && typeof err === 'object') {
+          /** @type {any} */ (err).rateLimited = true;
+        }
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           count('rateLimited');
