@@ -64,7 +64,7 @@ type Kit = {
   id: string; company: string; role: string; createdAt: string; appliedAt: string | null;
   jobDescription?: string; formQuestions?: string;
   fitSummary: string; matchScore: number | null; gaps: string[]; answers: Answer[];
-  coverLetter: string; coverLetterUsed?: string; tailoredCvMarkdown: string; cvFile: string; cvFileUsed?: string;
+  coverLetter: string; coverLetterUsed?: string; tailoredCvMarkdown: string; cvFile: string; cvFileUsed?: string; cvPdf?: string;
   outreach?: Outreach;
   starStories?: StarStory[];
   roleSummary?: RoleSummary;
@@ -137,6 +137,15 @@ export function ApplicationWorkspace() {
   const updateActiveKit = useCallback((updated: Kit) => {
     setKit(updated);
     setDrafts(prev => ({ ...prev, [updated.id]: updated }));
+  }, []);
+
+  // A kit PDF finishes after its request started, maybe once the user has
+  // edited the kit or opened another one. Merge only cvPdf into that kit,
+  // wherever it is held, and never switch the active view.
+  const recordKitPdf = useCallback((kitId: string, cvPdf: string) => {
+    setKits(old => old.map(k => k.id === kitId ? { ...k, cvPdf } : k));
+    setDrafts(prev => prev[kitId] ? { ...prev, [kitId]: { ...prev[kitId], cvPdf } } : prev);
+    setKit(current => current && current.id === kitId ? { ...current, cvPdf } : current);
   }, []);
 
   if (!mounted) {
@@ -368,6 +377,7 @@ export function ApplicationWorkspace() {
           <KitView
             kit={kit}
             updateActiveKit={updateActiveKit}
+            recordKitPdf={recordKitPdf}
             updateAnswer={updateAnswer}
             markApplied={markApplied}
             markingApplied={markingApplied}
@@ -469,6 +479,7 @@ function slugify(text: string) {
 function KitView({
   kit,
   updateActiveKit,
+  recordKitPdf,
   updateAnswer,
   markApplied,
   markingApplied,
@@ -476,6 +487,7 @@ function KitView({
 }: {
   kit: Kit;
   updateActiveKit: (k: Kit) => void;
+  recordKitPdf: (kitId: string, cvPdf: string) => void;
   updateAnswer: (i: number, v: string) => void;
   markApplied: () => void;
   markingApplied: boolean;
@@ -741,6 +753,7 @@ function KitView({
         <div className="flex items-center justify-between text-xs text-muted">
           <span><FileText className="mr-1 inline size-4" />{kit.cvFileUsed || kit.cvFile}</span>
           <div className="flex items-center gap-2">
+            <KitPdfButton key={kit.id} kitId={kit.id} pdf={kit.cvPdf} onGenerated={(pdf) => recordKitPdf(kit.id, pdf)} announce={announce} />
             <a
               href="/api/cv-pdf?type=cv"
               target="_blank"
@@ -1010,5 +1023,64 @@ function DownloadButton({ text, filename, label = "Download" }: { text: string; 
       <Download className="size-3" />
       {label}
     </button>
+  );
+}
+
+// Render this kit's tailored CV to PDF the way the Pipeline PDF is rendered:
+// the user's template, the CV fact gate, locked sections and the page budget
+// (#8918). An over-budget CV is refused, not trimmed.
+// The kit's cvPdf is the only record of its PDF: the button reads it as a
+// prop and reports a new one through onGenerated. Local state would go stale
+// when the user switches kits while a render is running and comes back.
+function KitPdfButton({ kitId, pdf, onGenerated, announce }: { kitId: string; pdf?: string; onGenerated: (pdf: string) => void; announce: (msg: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  async function generate() {
+    setBusy(true);
+    setError(null);
+    setWarnings([]);
+    announce("Generating the tailored CV PDF…");
+    try {
+      const res = await fetch("/api/application-kit/cv-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: kitId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "PDF generation failed.");
+      onGenerated(data.pdf);
+      setWarnings(Array.isArray(data.warnings) ? data.warnings : []);
+      announce(`Tailored CV PDF ready: ${data.pdf}`);
+    } catch (e: any) {
+      const message = e?.message || "PDF generation failed.";
+      setError(message);
+      announce(`Error: ${message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <span className="inline-flex items-center gap-2">
+        <button
+          type="button"
+          onClick={generate}
+          disabled={busy}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text hover:bg-brand/20 transition-colors disabled:opacity-60"
+          title="Render this tailored CV to PDF (fact check, locked sections and page budget apply)"
+        >
+          {busy ? <Loader2 className="size-3 motion-safe:animate-spin" /> : <FileText className="size-3" />}
+          {busy ? "Generating PDF…" : pdf ? "Regenerate PDF" : "Generate PDF"}
+        </button>
+        {pdf && !busy && (
+          <a href={`/api/application-kit/cv-pdf?id=${encodeURIComponent(kitId)}`} target="_blank" rel="noreferrer" className="text-xs font-medium text-brand-text underline">
+            Open PDF
+          </a>
+        )}
+      </span>
+      {error && <span className="max-w-md whitespace-pre-line text-right text-[11px] text-red-400">{error}</span>}
+      {warnings.length > 0 && <span className="max-w-md whitespace-pre-line text-right text-[11px] text-amber-400">{warnings.join("\n")}</span>}
+    </span>
   );
 }

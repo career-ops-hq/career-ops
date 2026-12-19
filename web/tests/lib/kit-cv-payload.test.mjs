@@ -1,0 +1,295 @@
+// kit-cv-payload.mjs reads an application kit's tailored CV (Markdown in
+// cv.md's shape) into the build-cv-html.mjs payload (#8918). It copies text
+// as written, and refuses (with the reason) Markdown it cannot read whole.
+//
+// Run:  node --test tests/lib/kit-cv-payload.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { kitMarkdownToPayload } from "../../src/lib/kit-cv-payload.mjs";
+import * as cvMarkdown from "../../../lib/cv-markdown.mjs";
+import { aliasSectionKey } from "../../../lib/cv-section-aliases.mjs";
+
+const read = (md) => kitMarkdownToPayload(md, cvMarkdown, aliasSectionKey);
+function payloadOf(md) {
+  const r = read(md);
+  assert.equal(r.ok, true, r.reason);
+  return r.payload;
+}
+function reasonOf(md) {
+  const r = read(md);
+  assert.equal(r.ok, false, "expected the read to fail");
+  return r.reason;
+}
+
+// The shape of examples/cv-example.md: `### Company -- Location`, then the
+// role in bold and the dates on their own lines.
+const EXAMPLE_SHAPE = `# CV -- Jane Doe
+
+**Location:** Example City, EX
+**Email:** jane@example.com
+**LinkedIn:** linkedin.com/in/janedoe
+**GitHub:** github.com/janedoe
+
+## Professional Summary
+
+Analyst with six years shipping weekly reports.
+Second line of the same paragraph.
+
+## Work Experience
+
+### Globex -- Remote
+
+**Senior Analyst**
+2020 - 2024
+
+- Shipped the **weekly** report to [the board](https://example.com/board)
+- Cut report time
+  from two days to four hours
+
+### Initech -- Example City, EX
+
+**Analyst**
+2016 - 2019
+
+- Filed the numbers
+
+## Projects
+
+- **Report Kit** (Open Source) -- A small reporting library
+
+## Education
+
+- MS Statistics, Example University (2016)
+
+## Skills
+
+- **Languages:** Python, SQL
+- **Tools:** dbt, Airflow
+`;
+
+// The other shape cv.md uses: one `###` line with role, company, location
+// and dates separated by pipes, and project entries with their own headings.
+const PIPE_SHAPE = `# Jane Doe, PhD
+
+Example City, EX | +1 555 010 0100 | jane@example.com | [LinkedIn](https://linkedin.com/in/janedoe) | [GitHub](https://github.com/janedoe)
+
+<!-- A note to the author, over
+     two lines, that is not CV text. -->
+
+## Summary
+
+Data scientist who ships models.
+
+## Selected Skills
+
+- **Machine Learning:** XGBoost, PyTorch
+
+## Work Experience
+
+### Data Scientist | Globex | Remote, USA | Aug 2023 - Present
+
+- Built the forecasting model
+
+## Entrepreneurial Experience
+
+### Founder, Example App | Example City, EX | 2025 - 2026 | [example.app](https://example.app)
+
+- Built the app
+- Ran the beta
+
+## Education
+
+PhD, Statistics | Graduate Certificate in Data Analytics | Example University, Example City, EX
+`;
+
+test("reads the examples/cv-example.md shape into the payload, text unchanged", () => {
+  const p = payloadOf(EXAMPLE_SHAPE);
+  assert.equal(p.candidate.name, "Jane Doe");
+  assert.equal(p.candidate.email, "jane@example.com");
+  assert.equal(p.candidate.location, "Example City, EX");
+  assert.deepEqual(p.candidate.linkedin, { url: "https://linkedin.com/in/janedoe", display: "linkedin.com/in/janedoe" });
+  assert.equal(p.candidate.github.url, "https://github.com/janedoe");
+  assert.equal(p.summary, "Analyst with six years shipping weekly reports. Second line of the same paragraph.");
+  assert.deepEqual(p.experience, [
+    {
+      company: "Globex",
+      role: "Senior Analyst",
+      location: "Remote",
+      dates: "2020 - 2024",
+      bullets: ["Shipped the **weekly** report to the board", "Cut report time from two days to four hours"],
+    },
+    { company: "Initech", role: "Analyst", location: "Example City, EX", dates: "2016 - 2019", bullets: ["Filed the numbers"] },
+  ]);
+  assert.deepEqual(p.projects, [{ name: "Report Kit", badge: "Open Source", description: "A small reporting library" }]);
+  assert.deepEqual(p.education, [{ title: "MS Statistics", org: "Example University", year: "2016" }]);
+  assert.deepEqual(p.skills, [
+    { category: "Languages", items: "Python, SQL" },
+    { category: "Tools", items: "dbt, Airflow" },
+  ]);
+  // Section titles are the CV's own headings, so a translated CV keeps them.
+  assert.deepEqual(p.sections, {
+    experience: "Work Experience",
+    summary: "Professional Summary",
+    projects: "Projects",
+    education: "Education",
+    skills: "Skills",
+  });
+});
+
+test("reads the `### Role | Company | Location | Dates` shape and drops HTML comments", () => {
+  const p = payloadOf(PIPE_SHAPE);
+  assert.equal(p.candidate.name, "Jane Doe, PhD");
+  assert.equal(p.candidate.location, "Example City, EX");
+  assert.equal(p.candidate.phone, "+1 555 010 0100");
+  assert.equal(p.candidate.email, "jane@example.com");
+  assert.deepEqual(p.candidate.linkedin, { url: "https://linkedin.com/in/janedoe", display: "LinkedIn" });
+  assert.deepEqual(p.experience, [
+    { company: "Globex", role: "Data Scientist", location: "Remote, USA", dates: "Aug 2023 - Present", bullets: ["Built the forecasting model"] },
+  ]);
+  assert.deepEqual(p.projects, [
+    { name: "Founder, Example App (2025 - 2026)", url: "https://example.app", bullets: ["Built the app", "Ran the beta"] },
+  ]);
+  assert.equal(p.sections.projects, "Entrepreneurial Experience");
+  assert.deepEqual(p.education, [
+    { title: "PhD, Statistics", org: "Example University", location: "Example City, EX" },
+    { title: "Graduate Certificate in Data Analytics", org: "Example University", location: "Example City, EX" },
+  ]);
+  assert.deepEqual(p.skills, [{ category: "Machine Learning", items: "XGBoost, PyTorch" }]);
+  assert.ok(!JSON.stringify(p).includes("note to the author"));
+});
+
+test("reads translated section titles through the core's aliases", () => {
+  const p = payloadOf(`# Juana Pérez
+
+## Resumen profesional
+
+Analista de datos.
+
+## Experiencia laboral
+
+### Globex -- Remoto
+
+**Analista**
+2020 - 2024
+
+- Publicó el informe semanal
+
+## Educación
+
+- MS Estadística, Universidad Ejemplo (2016)
+
+## Habilidades
+
+- **Lenguajes:** Python, SQL
+`);
+  assert.equal(p.summary, "Analista de datos.");
+  assert.deepEqual(p.education, [{ title: "MS Estadística", org: "Universidad Ejemplo", year: "2016" }]);
+  assert.deepEqual(p.skills, [{ category: "Lenguajes", items: "Python, SQL" }]);
+  assert.deepEqual(p.sections, { experience: "Experiencia laboral", summary: "Resumen profesional", education: "Educación", skills: "Habilidades" });
+});
+
+test("keeps content in the other layouts a CV uses instead of dropping it", () => {
+  const p = payloadOf(`# Jane Doe
+
+## Summary
+
+- Analyst who ships reports
+
+## Experience
+
+### Globex -- Remote
+
+**Analyst**
+2020 - 2024
+
+- Shipped the weekly report
+
+## Projects
+
+### Report Kit
+
+A small reporting library.
+
+- Used by three teams
+
+## Education
+
+### MS Statistics
+
+Example University, Example City
+2016
+
+## Certifications
+
+- Example Cloud Practitioner | Example Cloud | 2023
+`);
+  assert.equal(p.summary, "Analyst who ships reports");
+  // The builder renders a project's description OR its bullets, so the
+  // paragraph goes in as the first bullet.
+  assert.deepEqual(p.projects, [{ name: "Report Kit", bullets: ["A small reporting library.", "Used by three teams"] }]);
+  assert.deepEqual(p.education, [{ title: "MS Statistics", org: "Example University", location: "Example City", year: "2016" }]);
+  assert.deepEqual(p.certifications, [{ title: "Example Cloud Practitioner", org: "Example Cloud", year: "2023" }]);
+});
+
+test("refuses Markdown it cannot read whole, and says why", () => {
+  assert.match(reasonOf(EXAMPLE_SHAPE.replace("# CV -- Jane Doe\n", "")), /no `# Name` heading/);
+  assert.match(reasonOf("# Jane Doe\n\n## Summary\n\nAnalyst.\n"), /no Experience section/);
+  assert.match(reasonOf("# Jane Doe\n\n## Experience\n\n- Did things\n"), /text before its first `###` entry/);
+  assert.match(reasonOf("# Jane Doe\n\n## Experience\n\n"), /no `###` entries/);
+  assert.match(reasonOf("# Jane Doe\n\n## Experience\n\n### Globex -- Remote\n\n2020 - 2024\n\n- Did things\n"), /no company or no role/);
+  // A section the template has no place for is refused, not silently dropped.
+  assert.match(
+    reasonOf(EXAMPLE_SHAPE.replace("## Skills", "## Volunteering\n\n- Ran the food bank\n\n## Skills")),
+    /"Volunteering" has no place in the CV template/,
+  );
+  // An empty one is fine.
+  assert.equal(read(EXAMPLE_SHAPE.replace("## Skills", "## Volunteering\n\n## Skills")).ok, true);
+  assert.equal(read("").ok, false);
+  assert.equal(read(undefined).ok, false);
+});
+
+const BASE = `# Jane Doe
+
+## Experience
+
+### Globex -- Remote
+
+**Analyst**
+2020 - 2024
+
+- Shipped the weekly report
+`;
+
+test("keeps an Education date range whole", () => {
+  const p = payloadOf(`${BASE}
+## Education
+
+### PhD, Statistics
+
+Example University
+2023 - Present
+`);
+  assert.deepEqual(p.education, [{ title: "PhD, Statistics", org: "Example University", year: "2023 - Present" }]);
+  assert.equal(payloadOf(`${BASE}\n## Education\n\n### MS Statistics\n\nExample University\n2016\n`).education[0].year, "2016");
+});
+
+test("refuses a certification or award with text the template cannot show", () => {
+  assert.match(
+    reasonOf(`${BASE}\n## Certifications\n\n### Cloud Practitioner\n\nExample Cloud\n2023\nSpecialty: security\n`),
+    /"Cloud Practitioner" in "Certifications" has text beyond a title, an issuer and a year/,
+  );
+  assert.match(reasonOf(`${BASE}\n## Awards\n\n### Best Paper\n\nExample Society, Example City\n2021\n`), /"Best Paper" in "Awards"/);
+  assert.deepEqual(payloadOf(`${BASE}\n## Awards\n\n### Best Paper\n\nExample Society\n2021\n`).awards, [{ title: "Best Paper", org: "Example Society", year: "2021" }]);
+});
+
+test("keeps a heading-only skill as a skill line", () => {
+  const p = payloadOf(`${BASE}\n## Skills\n\n### Python\n\n### Data\n\n- SQL\n- dbt\n`);
+  assert.deepEqual(p.skills, [{ items: "Python" }, { category: "Data", items: "SQL, dbt" }]);
+});
+
+test("strips nested HTML comment markers until none are left", () => {
+  const p = payloadOf(`${BASE}\n## Skills\n\n- **Tools:** dbt<!<!---->-- hidden -->\n`);
+  assert.deepEqual(p.skills, [{ category: "Tools", items: "dbt" }]);
+  assert.ok(!JSON.stringify(p).includes("<!--"));
+});
