@@ -13,6 +13,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setHostResolver } from '../liveness-browser.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -69,6 +70,9 @@ test('a pipeline file that appears mid-run does not take the completion: the row
   const realFetch = globalThis.fetch;
   const realKey = process.env.OPENROUTER_API_KEY;
   const realPipeline = process.env.CAREER_OPS_PIPELINE;
+  // The job-page fetch dials the host before requesting it, so the lookups are
+  // stubbed alongside fetch: jobs.test does not resolve.
+  const restoreDns = setHostResolver(async () => ['93.184.216.34']);
 
   try {
     process.env.CAREER_OPS_ROOT = dataRoot;
@@ -161,6 +165,7 @@ test('a pipeline file that appears mid-run does not take the completion: the row
     assert.match(dataAfter, /- \[ \] https:\/\/jobs\.test\/job-1/, 'the file that appeared mid-run is not touched');
   } finally {
     globalThis.fetch = realFetch;
+    restoreDns();
     if (realKey === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = realKey;
     if (realPipeline === undefined) delete process.env.CAREER_OPS_PIPELINE;
