@@ -7,6 +7,10 @@ on:
   # same required checks to report on it; without this trigger every queued
   # PR would wait forever on `test (...)`.
   merge_group:
+  # A commit that reached main without the queue (tests-on-main.yml). There
+  # github.event_name is 'push': it runs every job a pull request runs, plus
+  # the macOS and Windows shards.
+  workflow_call:
 
 # merge_group runs carry the base repo's GITHUB_TOKEN (write-capable by
 # default, unlike a fork pull_request) while executing code that came from a
@@ -16,9 +20,11 @@ permissions:
   contents: read
 
 # A force-push supersedes the running matrix; cancel it instead of letting
-# stale legs occupy runners (3 jobs per push at this repo's PR volume).
+# stale legs occupy runners (3 jobs per push at this repo's PR volume). A push
+# to main (tests-on-main.yml) gets a group of its own commit: the next push
+# tests only its own change, so it must not cancel this one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -49,14 +55,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # pull_request: the target branch name. merge_group: base_ref is empty,
-          # so pin the commit the group was built on.
-          ref: ${{ github.base_ref || github.event.merge_group.base_sha }}
+          # so pin the commit the group was built on. push (tests-on-main.yml):
+          # main as it was before the push.
+          ref: ${{ github.base_ref || github.event.merge_group.base_sha || github.event.before }}
           path: base
           persist-credentials: false
       - id: classify
         run: node base/.github/scripts/docs-only-change.mjs
         env:
-          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
 
   suite-ubuntu:
     name: suite (ubuntu-latest, ${{ matrix.shard }}/2)
@@ -107,10 +114,10 @@ jobs:
       # Dependabot bumps the `uses:` refs here, never `node-version:`, so nothing
       # moves the floor but a person;
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
-      - name: Set up the Node floor (22.13) for syntax compatibility
+      - name: Set up the Node floor (22.19) for syntax compatibility
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.13'
+          node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -188,14 +195,39 @@ jobs:
             exit 1
           fi
 
+  suite-node-floor:
+    name: suite (ubuntu-latest, Node floor, 1/2)
+    # The other legs lint on the Node floor but run the suite on Node 24, so a
+    # dependency or API the floor lacks passed CI unnoticed (undici 8 needs
+    # 22.19 while engines still said 22.13). This runs shard 1 on the floor
+    # itself. Not a required check, so it skips the merge queue and docs-only
+    # changes for cv-visual's reasons below. No Go: the Go tests do not depend
+    # on the Node version.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Exact for the reason given on the lint step above;
+      # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
+      - name: Set up the Node floor (22.19) for the test suite
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.19'
+      - run: npm install --ignore-scripts
+      - run: node test-all.mjs --quick --shard 1/2
+
   suite-macos:
     name: suite (macos-latest, ${{ matrix.shard }}/2)
-    # macOS in the merge queue, split 2 ways (test-all.mjs --shard,
+    # macOS in the merge queue and on a push that skipped it (tests-on-main.yml), split 2 ways (test-all.mjs --shard,
     # tests/shard.mjs). Not on a pull request, and not for a
     # docs-only change: the job is skipped whole, so no macOS runner is
     # taken. A failed classifier runs it.
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       # One shard failing must not cancel the others' evidence.
       fail-fast: false
@@ -234,10 +266,10 @@ jobs:
       # purpose: a bare '22' resolves to the newest 22.x and tests nothing.
       # Renovate is told to leave node-version in this file alone (renovate.json);
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
-      - name: Set up the Node floor (22.13) for syntax compatibility
+      - name: Set up the Node floor (22.19) for syntax compatibility
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.13'
+          node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -291,12 +323,12 @@ jobs:
 
   suite-windows:
     name: suite (windows-latest, ${{ matrix.shard }}/3)
-    # Windows in the merge queue, split 3 ways (test-all.mjs --shard,
+    # Windows in the merge queue and on a push that skipped it (tests-on-main.yml), split 3 ways (test-all.mjs --shard,
     # tests/shard.mjs). Three, not two: the same suites take about twice as long as on Ubuntu (tests/helpers.mjs, NODE_TEST_BUDGET_FACTOR). Not on a pull request, and not for a
     # docs-only change: the job is skipped whole, so no Windows runner is
     # taken. A failed classifier runs it.
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       # One shard failing must not cancel the others' evidence.
       fail-fast: false
@@ -335,10 +367,10 @@ jobs:
       # purpose: a bare '22' resolves to the newest 22.x and tests nothing.
       # Renovate is told to leave node-version in this file alone (renovate.json);
       # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
-      - name: Set up the Node floor (22.13) for syntax compatibility
+      - name: Set up the Node floor (22.19) for syntax compatibility
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.13'
+          node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

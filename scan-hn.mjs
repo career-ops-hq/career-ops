@@ -22,6 +22,7 @@ import { buildTitleFilter } from './title-keywords.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting } from './posting-guard.mjs';
 import { installPiiInterceptor, PrivacyGuardError } from './lib/pii-interceptor.mjs';
 
 // The Google SDK issues its own global fetch; this ambient install covers it.
@@ -109,7 +110,8 @@ function yamlText(value) {
 
 // ── AI Extraction Layer ─────────────────────────────────────────
 export async function extractWithAI(rawText, model) {
-  const prompt = `--- BEGIN UNTRUSTED DATA ---\n${rawText.substring(0, 2000)}\n--- END UNTRUSTED DATA ---`;
+  // Posting integrity gate (#46): Gemini reads the guard's cleaned text, never the raw post.
+  const prompt = `--- BEGIN UNTRUSTED DATA ---\n${guardPosting(rawText).clean.substring(0, 2000)}\n--- END UNTRUSTED DATA ---`;
   // Privacy gate. Built from the same prompt handed to the SDK below, so the
   // inspected payload and the transmitted one cannot drift. HN postings are
   // public-third-party text, but they can carry a poster's contact details, and

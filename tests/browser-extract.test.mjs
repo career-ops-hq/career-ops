@@ -437,6 +437,27 @@ try {
     fail(`normalizeSmartRecruitersJob => ${JSON.stringify(sr)}`);
   }
 
+  // The street address lives only in the structured location object (the page
+  // renders it from there), so the Location line must carry it for a commute check.
+  const srAddr = normalizeSmartRecruitersJob(
+    JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'smartrecruiters-posting-address.json'), 'utf8')),
+    'https://jobs.smartrecruiters.com/ExampleHealth/744000160919709-medical-laboratory-scientist-blood-bank-full-time-days',
+  );
+  if (srAddr?.text.split('\n')[0] === 'Location: 251 E. Huron, Chicago, IL, United States') pass('normalizeSmartRecruitersJob puts the street address in front of fullLocation in the Location line');
+  else fail(`normalizeSmartRecruitersJob address => ${JSON.stringify(srAddr?.text.split('\n').slice(0, 2))}`);
+  const srAddrNoRegion = normalizeSmartRecruitersJob({ name: 'X', location: { address: '1 Main St', city: 'Bengaluru', country: 'in', fullLocation: 'Bengaluru, KA, India' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrNoRegion?.text.split('\n')[0] === 'Location: 1 Main St, Bengaluru, KA, India') pass('normalizeSmartRecruitersJob keeps a region that only fullLocation carries');
+  else fail(`normalizeSmartRecruitersJob address without region => ${JSON.stringify(srAddrNoRegion?.text.split('\n')[0])}`);
+  const srAddrNoFull = normalizeSmartRecruitersJob({ name: 'X', location: { address: '1 Main St', city: 'Bengaluru', country: 'in' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrNoFull?.text.split('\n')[0] === 'Location: 1 Main St, Bengaluru, in') pass('normalizeSmartRecruitersJob builds the line from fields when fullLocation is missing');
+  else fail(`normalizeSmartRecruitersJob address without fullLocation => ${JSON.stringify(srAddrNoFull?.text.split('\n')[0])}`);
+  const srAddrMulti = normalizeSmartRecruitersJob({ name: 'X', location: { address: '251 E. Huron\n  Suite 100', city: 'Chicago', fullLocation: 'Chicago, IL, United States' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrMulti?.text.split('\n')[0] === 'Location: 251 E. Huron Suite 100, Chicago, IL, United States') pass('normalizeSmartRecruitersJob folds a multi-line address onto one Location line');
+  else fail(`normalizeSmartRecruitersJob multi-line address => ${JSON.stringify(srAddrMulti?.text.split('\n').slice(0, 2))}`);
+  const srNoLoc = normalizeSmartRecruitersJob({ name: 'X', location: { remote: false, hybrid: false }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srNoLoc && !/Location:/.test(srNoLoc.text) && !/Chicago/.test(srNoLoc.text)) pass('normalizeSmartRecruitersJob writes no Location line and invents no city when the posting has none');
+  else fail(`normalizeSmartRecruitersJob no-location => ${JSON.stringify(srNoLoc)}`);
+
   const srNulls = [
     normalizeSmartRecruitersJob(null, 'https://x/1'),
     normalizeSmartRecruitersJob({ name: 'X' }, 'https://x/1'),
@@ -547,6 +568,39 @@ try {
     pass('normalizeLeverJob falls back to the description HTML when descriptionPlain is empty');
   } else {
     fail(`normalizeLeverJob html intro => ${JSON.stringify(leverHtmlIntro)}`);
+  }
+
+  // The pay section sits between the lists and the closing copy on the
+  // rendered page. Some boards put the whole requirements block in it, so it
+  // has to come before the closing copy that compactText cuts first.
+  const leverPay = normalizeLeverJob(
+    {
+      text: 'Test Automation Engineer',
+      descriptionPlain: 'For our client we are looking for a tester.',
+      lists: [{ text: 'Tasks', content: '<li>Write tests</li>' }],
+      salaryDescriptionPlain: 'Your Profile\nStrong Selenium WebDriver experience',
+      additionalPlain: 'Why join us?',
+    },
+    'https://jobs.lever.co/acme/2',
+  );
+  const payAt = (needle) => (leverPay ? leverPay.text.indexOf(needle) : -1);
+  if (leverPay && payAt('Strong Selenium WebDriver experience') >= 0
+      && payAt('Write tests') >= 0 && payAt('Why join us?') >= 0
+      && payAt('Write tests') < payAt('Strong Selenium WebDriver experience')
+      && payAt('Strong Selenium WebDriver experience') < payAt('Why join us?')) {
+    pass('normalizeLeverJob puts the pay section between the lists and the additional text');
+  } else {
+    fail(`normalizeLeverJob pay section => ${JSON.stringify(leverPay)}`);
+  }
+
+  const leverPayHtml = normalizeLeverJob(
+    { text: 'X', descriptionPlain: 'Intro.', salaryDescriptionPlain: '', salaryDescription: '<div><b>Your Profile</b></div><ul><li>Java</li></ul>' },
+    'https://jobs.lever.co/acme/3',
+  );
+  if (leverPayHtml && leverPayHtml.text.includes('Your Profile') && leverPayHtml.text.includes('Java')) {
+    pass('normalizeLeverJob falls back to the salaryDescription HTML when salaryDescriptionPlain is empty');
+  } else {
+    fail(`normalizeLeverJob pay html => ${JSON.stringify(leverPayHtml)}`);
   }
 
   const leverNulls = [

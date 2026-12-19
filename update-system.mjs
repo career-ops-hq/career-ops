@@ -32,7 +32,12 @@
  *                                     # the default branch (#3846). Without it
  *                                     # the update is applied and staged there,
  *                                     # and the commit is left to you.
- *   node update-system.mjs rollback   # Rollback last update
+ *   node update-system.mjs rollback   # Rollback last update; refuses over
+ *                                     # uncommitted edits to the files it
+ *                                     # restores
+ *   node update-system.mjs rollback --force
+ *                                     # …and overwrite them, saving a copy in
+ *                                     # .git/career-ops/rollback/<run>/
  *   node update-system.mjs dismiss [--version X.Y.Z]
  *                                     # Don't ask again about this release;
  *                                     # a newer one asks again
@@ -7842,6 +7847,133 @@ function nonDirectoryAncestor(path, root = ROOT) {
   return null;
 }
 
+/** Whether anything, a dangling symlink included, exists at `path`. */
+function lexists(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
+/**
+ * Why rollback must leave `file` alone, or '' when it may write or remove it.
+ * Through a symlinked parent a checkout or rm could reach outside the repo;
+ * below a regular file there is nothing to reach; a directory where a file
+ * was would take its children with it.
+ *
+ * @param {string} file - Repo-relative path.
+ * @param {string} [root=ROOT]
+ * @returns {string}
+ */
+function rollbackSkipReason(file, root = ROOT) {
+  const symlink = symlinkedAncestor(file, root);
+  if (symlink) return `has symlinked parent ${symlink}; leaving it untouched`;
+  const nonDirectory = nonDirectoryAncestor(file, root);
+  if (nonDirectory) return `has non-directory parent ${nonDirectory}; leaving it untouched`;
+  const absolute = join(root, file);
+  if (existsSync(absolute) && lstatSync(absolute).isDirectory()) {
+    return 'is now a directory; leaving it and its children untouched';
+  }
+  return '';
+}
+
+/**
+ * Files with uncommitted changes that rollback would overwrite or delete.
+ * Rollback checks `restoreFiles` out of the backup branch, which replaces any
+ * edit and any untracked or ignored file at those paths, and `git rm`s tracked
+ * target-only files. An untracked target-only file is left alone, so it is not
+ * at risk. A rename's origin is gone from disk and holds nothing to lose.
+ *
+ * @param {{code: string, path: string, renameOrigin?: boolean}[]} statusEntries - gitStatusEntries(),
+ *   plus a `!!` entry for each ignored file on disk at a restore path.
+ * @param {string[]} restoreFiles - Paths rollback checks out of the backup.
+ * @param {string[]} removableFiles - Target-only paths rollback may remove.
+ * @param {Set<string>} [updateOwned] - stagedUpdateOwnedFiles(): uncommitted
+ *   changes that are a withheld update's own, which rollback exists to undo.
+ * @returns {string[]} Sorted repo-relative paths.
+ */
+export function rollbackDirtyFiles(statusEntries, restoreFiles, removableFiles, updateOwned = new Set()) {
+  const restore = new Set(restoreFiles);
+  const removable = new Set(removableFiles);
+  const dirty = new Set();
+  for (const { code, path, renameOrigin } of statusEntries) {
+    if (renameOrigin) continue;
+    if (updateOwned.has(path) && code !== '??' && code !== '!!') continue;
+    if (restore.has(path) || (removable.has(path) && code !== '??')) dirty.add(path);
+  }
+  return [...dirty].sort();
+}
+
+/**
+ * Files a withheld update (apply off the default branch, #3846) staged and
+ * nobody has changed since: the snapshot at STAGED_UPDATE_REF delivered them,
+ * and the index and the worktree both still match it. Their uncommitted
+ * change is the update itself, so rollback may undo it without --force. A
+ * path apply preserved as a local edit is never the update's own. Any read
+ * that fails returns an empty set, so every change still blocks.
+ *
+ * Unlike stagedUpdateBaseline(), this answers per file and needs both sides
+ * to match: an index match alone would let an edit made on top through.
+ *
+ * @param {{git?: Function, gitRaw?: Function}} [ctx] - test seams.
+ * @returns {Set<string>}
+ */
+export function stagedUpdateOwnedFiles(ctx = {}) {
+  const runGit = ctx.git || gitQuiet;
+  const runRaw = ctx.gitRaw || gitRaw;
+  try {
+    const ref = runGit('rev-parse', '--verify', '--quiet', `${STAGED_UPDATE_REF}^{commit}`).trim();
+    if (!ref) return new Set();
+    const marker = runGit('log', '-1', '--format=%B', ref)
+      .split('\n').find((line) => line.startsWith('Career-Ops-Preserved: '));
+    const preserved = new Set(marker ? JSON.parse(marker.slice('Career-Ops-Preserved: '.length)) : []);
+    const names = (...args) => runRaw(...args).split('\0').filter(Boolean);
+    const changedSince = new Set([
+      ...names('diff-index', '--cached', '--name-only', '-z', ref, '--'),
+      ...names('diff', '--name-only', '-z', ref, '--'),
+    ]);
+    return new Set(names('diff-tree', '--no-commit-id', '--name-only', '-r', '-z', ref)
+      .filter((file) => !preserved.has(file) && !changedSince.has(file)));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Copy the files `rollback --force` is about to overwrite into a new
+ * directory of their own, at their repo-relative paths. Each run gets its own
+ * directory, so a later rollback never replaces an earlier run's copies. The
+ * directory sits inside the git directory, which holds no user-layer file.
+ * A symlink is saved as a symlink. A deleted file has nothing to copy and is
+ * skipped.
+ *
+ * @param {string[]} files - rollbackDirtyFiles().
+ * @param {{root?: string, now?: Date}} [ctx] - test seams.
+ * @returns {{dir: string, saved: string[]}}
+ */
+export function saveRollbackBackups(files, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const parent = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'rollback');
+  mkdirSync(parent, { recursive: true });
+  const stamp = (ctx.now || new Date()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const dir = mkdtempSync(join(parent, `${stamp}-`));
+  const saved = [];
+  for (const file of files) {
+    const source = join(root, ...file.split('/'));
+    if (!lexists(source)) continue;
+    const dest = join(dir, ...file.split('/'));
+    mkdirSync(dirname(dest), { recursive: true });
+    // A link is saved as the link, so a retargeted or dangling one survives.
+    if (lstatSync(source).isSymbolicLink()) symlinkSync(readlinkSync(source), dest);
+    else copyFileSync(source, dest, fsConstants.COPYFILE_EXCL);
+    saved.push(file);
+  }
+  return { dir, saved };
+}
+
 function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
@@ -7962,41 +8094,6 @@ function rollback() {
       ...targetFiles.filter((file) => backupTreeFileSet.has(file) && !backupFileSet.has(file)),
     ];
 
-    const restored = [];
-    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
-    const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
-    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
-      const batch = [];
-      for (const file of candidates) {
-        try {
-          const symlink = symlinkedAncestor(file);
-          if (symlink) {
-            console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-            continue;
-          }
-          const nonDirectory = nonDirectoryAncestor(file);
-          if (nonDirectory) {
-            console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-            continue;
-          }
-          if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
-            console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
-            continue;
-          }
-          batch.push(file);
-        } catch (err) {
-          throw new Error(`could not restore ${file}: ${err.message}`);
-        }
-      }
-      if (batch.length === 0) continue;
-      try {
-        git(...checkoutArgs, ...batch);
-      } catch (err) {
-        throw new Error(`could not restore checkout batch: ${err.message}`);
-      }
-      restored.push(...batch);
-    }
-
     const removalCandidates = [];
     if (targetPairAvailable) {
       for (const file of targetFiles) {
@@ -8012,28 +8109,85 @@ function rollback() {
     // wrote it. The update's checkout stages what it writes, so an untracked
     // file there may be the user's own, kept by apply or never reached by it.
     // Rollback cannot tell, and removing it could lose bytes no backup holds.
-    const trackedFileSet = removalCandidates.length > 0
-      ? new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean))
-      : new Set();
+    // Restoring never changes which removal candidates are tracked: those
+    // paths are absent from the backup tree the checkout reads.
+    const trackedFileSet = new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean));
+
+    // Why rollback leaves a path untouched, read before anything is written,
+    // so the dirty check below counts only files rollback will change.
+    const skipReasons = new Map();
+    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
+      try {
+        const reason = rollbackSkipReason(file);
+        if (reason) skipReasons.set(file, reason);
+      } catch (err) {
+        throw new Error(`could not inspect ${file}: ${err.message}`);
+      }
+    }
+    const willTouch = (file) => !skipReasons.has(file);
+
+    // Checkout and `git rm` replace uncommitted edits without a word, so stop
+    // before the first write unless the user said to go ahead.
+    // Status omits ignored files, and checkout replaces one at a restore path
+    // as readily as any other untracked file, so read the disk for those. On a
+    // case-insensitive disk a path can resolve to a tracked file spelled
+    // differently; status already reports that file's changes.
+    const restoreTargets = restoreFiles.filter(willTouch);
+    const trackedFolded = new Set([...trackedFileSet].map(foldedPath));
+    const untrackedOnDisk = restoreTargets
+      .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
+      .map((path) => ({ code: '!!', path }));
+    // An update apply left staged is uncommitted too, and undoing it is what
+    // rollback is for: only changes made on top of it block.
+    const dirty = rollbackDirtyFiles(
+      [...gitStatusEntries(), ...untrackedOnDisk],
+      restoreTargets,
+      removalCandidates.filter(willTouch),
+      stagedUpdateOwnedFiles(),
+    );
+    if (dirty.length > 0) {
+      if (!process.argv.includes('--force')) {
+        throw new Error(
+          `uncommitted changes to ${dirty.length} system file(s) rollback would overwrite: ${dirty.join(', ')}. `
+          + 'Nothing was changed. Commit or stash them, or re-run with --force to save a copy of each and roll back anyway.',
+        );
+      }
+      const { dir, saved } = saveRollbackBackups(dirty);
+      console.log(`Saved ${saved.length} file(s) with uncommitted changes to ${dir} before overwriting them.`);
+    }
+
+    const restored = [];
+    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
+    const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
+    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
+      const batch = [];
+      for (const file of candidates) {
+        const skip = skipReasons.get(file);
+        if (skip) {
+          console.error(`Rollback warning: ${file} ${skip}.`);
+          continue;
+        }
+        batch.push(file);
+      }
+      if (batch.length === 0) continue;
+      try {
+        git(...checkoutArgs, ...batch);
+      } catch (err) {
+        throw new Error(`could not restore checkout batch: ${err.message}`);
+      }
+      restored.push(...batch);
+    }
+
     const removed = [];
     for (const file of removalCandidates) {
       const absolute = join(ROOT, file);
       try {
-        const symlink = symlinkedAncestor(file);
-        if (symlink) {
-          console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
-        }
         // Same guard as the restore loop. With a regular file where a parent
         // directory used to be, there is nothing to remove at this path, and
         // recording it as removed would misreport what rollback did.
-        const nonDirectory = nonDirectoryAncestor(file);
-        if (nonDirectory) {
-          console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
-        }
-        if (existsSync(absolute) && lstatSync(absolute).isDirectory()) {
-          console.error(`Rollback warning: ${file} became a directory; leaving it and its children untouched.`);
+        const skip = skipReasons.get(file);
+        if (skip) {
+          console.error(`Rollback warning: ${file} ${skip}.`);
           continue;
         }
         if (!trackedFileSet.has(file)) {
@@ -8270,7 +8424,7 @@ if (isCli) {
       case 'rollback': rollback(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

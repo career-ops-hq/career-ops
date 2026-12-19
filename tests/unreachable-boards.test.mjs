@@ -236,15 +236,24 @@ provider.fetch = async (entry) => {
   }
 });
 
+// The watchdog re-reads the clock when its timer fires and waits again if the
+// deadline has not passed, so firing it early means moving the clock too.
+const EXPIRE = `const expire = (fn, ms) => {
+  const now = Date.now;
+  Date.now = () => now() + ms;
+  try { fn(); } finally { Date.now = now; }
+};`;
+
 test('a fetch that returns after the board timed out leaves its row', () => {
   // The first board's watchdog fires at once and its fetch then returns; the
   // second board keeps the sweep running past that late return.
   const sweep = stubbedSweep('lever', ['late-a', 'tail-b'], `
 let release;
 let watchdogs = 0;
+${EXPIRE}
 globalThis.setTimeout = (fn, ms, ...args) => {
   if (ms === 300000 && watchdogs++ === 0) {
-    return realSetTimeout(() => { fn(); setImmediate(() => release([])); }, 20);
+    return realSetTimeout(() => { expire(fn, ms); setImmediate(() => release([])); }, 20);
   }
   return realSetTimeout(fn, ms, ...args);
 };
@@ -268,9 +277,10 @@ test('a board still truncated after its retry is counted once, with a cause and 
 let release;
 let watchdogs = 0;
 let lateCalls = 0;
+${EXPIRE}
 globalThis.setTimeout = (fn, ms, ...args) => {
   if (ms === 300000 && ++watchdogs === 3) {
-    return realSetTimeout(() => { fn(); setImmediate(() => release(truncated())); }, 20);
+    return realSetTimeout(() => { expire(fn, ms); setImmediate(() => release(truncated())); }, 20);
   }
   return realSetTimeout(fn, ms, ...args);
 };

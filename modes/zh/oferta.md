@@ -18,7 +18,7 @@
    - **仍在招聘的证据：** 标题/职位 + 真正的 JD，或一条可用的申请/投递路径
    - **已关闭的证据：** 过期/已关闭/"no longer accepting applications"，在下文 iframe 检查之后 JD 仍然缺失且只剩导航/页脚，硬跳转到通用的招聘搜索页，或 404/410
 3. 当页面包含 iframe 时，空 `main` 或只有导航/页脚的快照是**不确定的**。公司招聘页经常用 iframe 嵌入 Ashby 看板（`jobs.ashbyhq.com`）或其他 ATS，这个 iframe 会在外层加载之后才出现。稍等片刻再取一次新的快照；如果浏览器工具暴露了 iframe 内容，直接查看它。如果 iframe 仍然读不出来，不要仅凭外层空页面推断职位已关闭。改用 `auto-pipeline` Step 0 列出的回退来源，或向候选人索取 JD。
-4. 如果上一步之后有已确认的关闭证据，**只有当存活判定带有明确的关闭码**（`http_gone`、`expired_url`、`expired_body` 或 `listing_page`）时，才按下方说明让强身份的 job-facts 缓存失效；`insufficient_content` 和较弱的 `expired_body_soft` 信号仍视为不确定。然后**在 Block A 之前停下**：单独一行输出 `---DEAD_POSTING---`，告诉候选人该链接已失效；如果这条记录来自 `data/pipeline.md`，把它标为 `- [x] ~~Company | Role~~ — oferta nieaktywna`。不生成评估、报告或简历。
+4. 如果上一步之后有已确认的关闭证据，**只有当存活判定带有明确的关闭码**（`http_gone`、`expired_url`、`expired_body` 或 `listing_page`）时，才按下方说明让强身份的 job-facts 缓存失效；`insufficient_content` 和较弱的 `expired_body_soft` 信号仍视为不确定。然后**在 Block A 之前停下**：单独一行输出 `---DEAD_POSTING---`，告诉候选人该链接已失效；如果这条记录来自 `data/pipeline.md`，把它标为 `- [x] ~~Company | Role~~ — 职位已失效` When `language.output` differs from this file's language, write the marker text in the output language.。不生成评估、报告或简历。
    - 批量评估会把 `---DEAD_POSTING---` 当作需要核验 URL 的请求，绝不作为关闭的证明。只有一次独立的、带关闭证据的确定性存活检查返回 `expired`，才能把这条记录判为已完成；`insufficient_content` 本身仍然不确定，即使检查器把它标为 expired。活跃、不确定或失败的检查会把它留给后续评估/重试；只有 URL 的条目保留其来源 URL。
 5. 如果候选人粘贴的是 JD 文本（没有 URL），无法做存活核验 —— 如实写明并继续；没有链接可查。
 
