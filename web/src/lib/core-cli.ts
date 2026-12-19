@@ -29,7 +29,7 @@ function boundedLockWait(): Record<string, string> {
 
 export type CliResult = { code: number; stdout: string; stderr: string; spawnFailed: boolean; timedOut: boolean };
 
-export function runCoreCli(script: string, args: string[], opts?: { signal?: AbortSignal; input?: string; maxBuffer?: number }): Promise<CliResult> {
+export function runCoreCli(script: string, args: string[], opts?: { signal?: AbortSignal; input?: string; maxBuffer?: number; env?: Record<string, string | undefined> }): Promise<CliResult> {
   return new Promise((resolve) => {
     const child = execFile(
       process.execPath,
@@ -39,7 +39,7 @@ export function runCoreCli(script: string, args: string[], opts?: { signal?: Abo
         timeout: CORE_CLI_TIMEOUT_MS,
         signal: opts?.signal,
         ...(opts?.maxBuffer === undefined ? {} : { maxBuffer: opts.maxBuffer }),
-        env: { ...coreProfileEnv(careerOpsRoot()), ...boundedLockWait() },
+        env: { ...coreProfileEnv(careerOpsRoot()), ...boundedLockWait(), ...opts?.env },
         // windowsHide: see api/doctor/route.ts — a stale inherited console
         // kills every child with 0xC0000142 on Windows; never inherit one.
         windowsHide: true,
