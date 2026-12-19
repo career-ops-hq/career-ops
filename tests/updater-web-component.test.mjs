@@ -1003,6 +1003,42 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`missing web/ at cleanup: ${JSON.stringify(r)} previous=${existsSync(join(runDir, 'previous'))}`);
   }
   {
+    // Windows reads no process list: recovery goes ahead (Windows itself
+    // refuses to rename a folder in use), and no lock or service is left held.
+    interrupted();
+    const r = recoverWith({ processDirs: () => ({ unchecked: 'Windows keeps a directory in use from being renamed' }) });
+    if (restoredWell(r)) pass('recover-web where no process list is read (Windows): restores, relying on the rename refusal');
+    else fail(`recover with an unchecked process list: ${JSON.stringify(r)}`);
+  }
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    // The restore's first rename is refused (on Windows: a program working in
+    // web/). HEAD must not have moved: files go back first, the commit last.
+    const { before, snapshot, runDir } = interrupted();
+    chmodSync(runDir, 0o555);
+    const r = recoverWith();
+    chmodSync(runDir, 0o755);
+    const unchanged = snapshot() === before;
+    const after = recoverWith();
+    if (r.error && unchanged && restoredWell(after)) {
+      pass('a restore stopped by a refused rename: HEAD, web/ and the journal left together as they were; the next run restores');
+    } else fail(`refused rename: ${JSON.stringify({ error: r.error, unchanged, after: after.result?.status })}`);
+  }
+  {
+    // No web/ before the update and the build fails: the failed new tree is
+    // not mistaken for the only copy of web/.
+    seed();
+    git(repo, 'rm', '-r', '-q', 'web');
+    git(repo, 'commit', '-q', '-m', 'no web');
+    rmSync(join(repo, 'web'), { recursive: true, force: true });
+    const noWeb = repoHead();
+    const { result, warnings } = await txn({ npmFail: 'ci' });
+    if (result.status === 'rolled-back' && repoHead() === noWeb && !existsSync(join(repo, 'web')) && !warnings.some((w) => /web\/ is missing/.test(w))
+      && webLib.leftoverRunDirs(ctx).length === 0) {
+      pass('no web/ before, build failed: undone, and the failed new tree removed rather than kept as "the only copy"');
+    } else fail(`no web/ and a failed build: ${JSON.stringify({ result, warnings, left: webLib.leftoverRunDirs(ctx) })}`);
+  }
+  git(repo, 'reset', '-q', '--hard', v1Sha);
+  {
     // Run folders with no journal (it was lost or removed by hand): recover-web
     // lists them and deletes nothing.
     seed();

@@ -263,7 +263,11 @@ export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS
   // that catches it half-written reads "unknown", which removes nothing.
   try {
     writeFileSync(path, `${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`, { flag: 'r+' });
-  } catch { /* the parent's claim still stands */ }
+  } catch {
+    // Not recorded: if the parent died now, the lock would look stale while
+    // this child still works. Stop instead.
+    return false;
+  }
   return true;
 }
 
@@ -6135,7 +6139,7 @@ async function recoverWeb() {
         // the only copy of a file of the user's.
         console.log(`${result.leftovers.length} folder(s) from an earlier web/ update are left, with no journal to say what they hold:`);
         for (const dir of result.leftovers) console.log(`  ${dir}`);
-        console.log('previous/ in each is a web/ as it was before that update. Move anything you want into web/, then delete them.');
+        console.log('A previous/ folder in one is web/ as it was before that update; failed/ and stage/ hold the new web/ it tried. Move anything you want into web/, then delete them.');
       }
       return;
     }
