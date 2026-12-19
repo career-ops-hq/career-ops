@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { parseCompText, compFromAts, compFromReport } from '../lib/comp-fields.mjs';
+import { compensationPeriod } from '../providers/_salary-text.mjs';
 
 const range = (text) => {
   const p = parseCompText(text);
@@ -185,7 +186,20 @@ test('a UK "pcm" or "per calendar month" figure is monthly pay', () => {
   assert.deepEqual(range('Band 3 AND PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
   assert.deepEqual(range('£2,000 - 2,500 PCM'), [24000, 30000, 'GBP', 'year']);
   assert.deepEqual(range('GBP 2,500 pcm'), [30000, 30000, 'GBP', 'year']);
+  // A code after a signed figure may be lower case; each bound may repeat the marker.
+  assert.deepEqual(range('£2,500 gbp pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 pcm - £2,500 pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 p.c.m. - £2,500 p.c.m.'), [24000, 30000, 'GBP', 'year']);
   assert.deepEqual(range('£30,000 per annum, paid monthly'), [30000, 30000, 'GBP', 'year']);
+});
+
+test('the provider classifier reads "pcm" across any dash, and a payroll note does not override "p.a."', () => {
+  assert.equal(compensationPeriod('Salary: £2,000 - 2,500 pcm'), 'monthly');
+  assert.equal(compensationPeriod('Salary: £2,000 \u2013 2,500 pcm'), 'monthly');
+  assert.equal(compensationPeriod('Salary: £2,000 \u2014 2,500 pcm'), 'monthly');
+  assert.equal(compensationPeriod('£3,000 per calendar month'), 'monthly');
+  assert.equal(compensationPeriod('£45,000 p.a. (paid per calendar month)'), 'annual');
+  assert.equal(compensationPeriod('Band 3 \u2014 4 PCM Engineer £45,000'), null);
 });
 
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {

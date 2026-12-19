@@ -10,6 +10,7 @@ test('a "pcm" or "per calendar month" figure is not annual pay', () => {
   for (const [text, raw] of [
     ['Salary: £2,500 pcm', '£2,500'],
     ['£2,000 - £2,500 PCM', '£2,000 - £2,500'],
+    ['£2,000 \u2014 2,500 pcm', '£2,000 \u2014 2,500'],
     ['£3,000 p.c.m.', '£3,000'],
     ['£3,000 per calendar month', '£3,000'],
     ['GBP 2,500 pcm', 'GBP 2,500'],
