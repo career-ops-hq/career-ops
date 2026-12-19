@@ -10,15 +10,17 @@
 
 ## Type of change
 
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Documentation / translation
-- [ ] Refactor (no behavior change)
+<!-- Keep the one that applies and delete the rest -->
+- Bug fix
+- New feature
+- Documentation / translation
+- Refactor (no behavior change)
+- Chore (CI, tooling, dependencies, tests)
 
 ## Checklist
 
 - [ ] I have read [CONTRIBUTING.md](https://github.com/career-ops-hq/career-ops/blob/main/CONTRIBUTING.md)
-- [ ] If this is a new feature, an architecture change, or a change to an [owner-reviewed path](https://github.com/career-ops-hq/career-ops/blob/main/CONTRIBUTING.md#owner-reviewed-paths), I opened an issue first (typo fixes on any path, other bug fixes, providers, docs & translations are exempt: send those straight in)
+- [ ] I opened an issue first for a new feature, an architecture change, or a change to an [owner-reviewed path](https://github.com/career-ops-hq/career-ops/blob/main/CONTRIBUTING.md#owner-reviewed-paths), or this PR is exempt (a typo fix on any path, or a bug fix, provider, doc, or translation outside those paths)
 - [ ] My PR does not include personal data (CV, email, real names, scan results, or pipeline data)
 - [ ] I ran `node test-all.mjs` and all tests pass
 - [ ] My changes respect the [Data Contract](https://github.com/career-ops-hq/career-ops/blob/main/DATA_CONTRACT.md) (no modifications to user-layer files)
