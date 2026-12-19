@@ -1022,7 +1022,8 @@ function isOpenRow(entry) {
 }
 
 function readPipeline(pipelinePath = resolvePipelinePath(DATA_ROOT)) {
-  const content = fs.existsSync(pipelinePath) ? fs.readFileSync(pipelinePath, 'utf-8') : '';
+  let content = '';
+  try { content = fs.readFileSync(pipelinePath, 'utf-8'); } catch { content = ''; }
   return pipelineEntries(content).filter(isOpenRow).map(({ cells }) => ({
     url: cells[0],
     company: cells[1] || 'Unknown',

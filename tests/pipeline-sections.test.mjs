@@ -101,7 +101,8 @@ test('scan appends to Pending when a tab separates the next heading from its ##'
 function runTool(script, root, args, env = {}) {
   return spawnSync(process.execPath, [join(ROOT, script), ...args], {
     cwd: root,
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root, CAREER_OPS_TRACKER: '', CAREER_OPS_PIPELINE: '', ...env },
+    // A blank aggregator override falls back to the shipped domain list, not the developer's.
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: root, CAREER_OPS_TRACKER: '', CAREER_OPS_PIPELINE: '', CAREER_OPS_AGGREGATOR_DOMAINS: '', ...env },
     encoding: 'utf8',
   });
 }
@@ -126,7 +127,7 @@ test('reconcile and sync-batch-input read a CAREER_OPS_PIPELINE lane outside the
   writeFileSync(state, 'id\turl\tstatus\n');
   const reconciled = runTool('reconcile-pipeline.mjs', root, ['--state', state, '--dry-run'], { CAREER_OPS_PIPELINE: pipeline });
   assert.equal(reconciled.status, 0, describeSpawn(reconciled));
-  const synced = runTool('sync-batch-input.mjs', root, ['--dry-run'], { CAREER_OPS_PIPELINE: pipeline });
+  const synced = runTool('sync-batch-input.mjs', root, ['--dry-run', '--input', join(root, 'batch', 'batch-input.tsv'), '--state', state], { CAREER_OPS_PIPELINE: pipeline });
   assert.equal(synced.status, 0, describeSpawn(synced));
   assert.match(synced.stdout, /jobs\.example\.com\/open/);
 });

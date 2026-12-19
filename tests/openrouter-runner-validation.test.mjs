@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setHostResolver } from '../liveness-browser.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -498,6 +499,111 @@ test('cmdPipeline with { one: true } processes exactly one job without running s
     else process.env.OPENROUTER_API_KEY = realKey;
     delete process.env.CAREER_OPS_ROOT;
     delete process.env.CAREER_OPS_NO_PLAYWRIGHT;
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+// ── 7b. Pipeline Path Resolved Once (#9202) ───────────────────────────────
+
+// Runs cmdPipeline over one pending row against a fresh data root. onEvaluate
+// runs during the model call, between readPipeline and markPipelineDone, to
+// change the files the way another process could mid-run. Returns the console
+// lines the run logged and warned.
+async function runPipelineWithMidRunChange({ tag, setup, onEvaluate }) {
+  const dataRoot = mkdtempSync(join(tmpdir(), `cops-pipeline-path-${tag}-`));
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  const realWarn = console.warn;
+  // The job-page fetch dials the host first, and jobs.test does not resolve.
+  const restoreDns = setHostResolver(async () => ['93.184.216.34']);
+  const saved = Object.fromEntries(
+    ['CAREER_OPS_ROOT', 'OPENROUTER_API_KEY', 'CAREER_OPS_NO_PLAYWRIGHT', 'CAREER_OPS_PIPELINE']
+      .map((k) => [k, process.env[k]]),
+  );
+  const lines = [];
+  try {
+    process.env.CAREER_OPS_ROOT = dataRoot;
+    process.env.OPENROUTER_API_KEY = 'test-key';
+    process.env.CAREER_OPS_NO_PLAYWRIGHT = '1';
+    delete process.env.CAREER_OPS_PIPELINE;
+    mkdirSync(join(dataRoot, 'reports'), { recursive: true });
+    mkdirSync(join(dataRoot, 'batch', 'tracker-additions'), { recursive: true });
+    setup(dataRoot);
+
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/models')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ id: 'google/test-model:free', pricing: { prompt: '0', completion: '0' } }] }),
+        };
+      }
+      if (u.includes('jobs.test/')) {
+        return new Response([
+          '# Backend Engineer at Acme Corp',
+          'We are seeking an experienced Senior Backend Engineer to design, build, and scale our core infrastructure services.',
+          '- Architect high-throughput distributed backend services using Node.js, Go, and PostgreSQL.',
+          '- Collaborate with cross-functional product and engineering teams to deliver mission-critical APIs.',
+          '- 5+ years of production experience in backend development and distributed cloud architectures.',
+          'Location: Remote. Competitive salary range: $140,000 - $180,000 USD plus equity.',
+          'Apply Now: Submit your application to join our engineering team.',
+        ].join('\n'), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      if (u.endsWith('/chat/completions')) {
+        onEvaluate(dataRoot);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: VALID_EVALUATION } }],
+            usage: { prompt_tokens: 100, completion_tokens: 200, total_tokens: 300 },
+          }),
+        };
+      }
+      throw new Error(`Unexpected URL in mock fetch: ${u}`);
+    };
+
+    const runner = await import(`${pathToFileURL(join(ROOT, 'openrouter-runner.mjs')).href}?test=pipeline-path-${tag}`);
+    console.log = (...a) => { lines.push(a.join(' ')); };
+    console.warn = (...a) => { lines.push(a.join(' ')); };
+    await runner.cmdPipeline({
+      shared: 'Shared context',
+      profileMode: 'Profile context',
+      evaluation: 'Oferta context',
+      cv: 'CV context',
+      profile: 'Candidate: Test',
+    }, { one: true });
+    return { dataRoot, lines };
+  } finally {
+    console.log = realLog;
+    console.warn = realWarn;
+    globalThis.fetch = realFetch;
+    restoreDns();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+const LEGACY_ROW = '- [ ] https://jobs.test/legacy | Acme | Senior Backend Engineer';
+const NEW_INBOX = ['# Pipeline', '', '- [ ] https://jobs.test/new | Beta | Platform Engineer', ''].join('\n');
+
+test('cmdPipeline ticks the legacy row it read when data/pipeline.md appears mid-run', async () => {
+  const { dataRoot, lines } = await runPipelineWithMidRunChange({
+    tag: 'legacy',
+    setup: (root) => writeFileSync(join(root, 'pipeline.md'), `# Pipeline\n\n${LEGACY_ROW}\n`, 'utf-8'),
+    onEvaluate: (root) => {
+      mkdirSync(join(root, 'data'), { recursive: true });
+      writeFileSync(join(root, 'data', 'pipeline.md'), NEW_INBOX, 'utf-8');
+    },
+  });
+  try {
+    assert.match(readFileSync(join(dataRoot, 'pipeline.md'), 'utf-8'), /- \[x\] https:\/\/jobs\.test\/legacy/);
+    assert.equal(readFileSync(join(dataRoot, 'data', 'pipeline.md'), 'utf-8'), NEW_INBOX);
+    assert.ok(lines.some((l) => l.includes('Marked complete in pipeline: Acme')), lines.join('\n'));
+  } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
