@@ -272,6 +272,7 @@ async function main() {
         const result = assertFacts(latexPayloadFactHtml(payload, template), {
           sourcePaths: [join(root, 'cv.md'), join(root, 'article-digest.md')],
           configPath: join(root, 'config', 'cv-facts.json'), label: basename(absOutput),
+          targetIsHtml: true,
         });
         factCheck = { verdict: result.verdict, configMissing: result.configMissing };
         if (result.configMissing) console.error('Warning: no config/cv-facts.json — forbidden/advisory phrase checks did not run.');
