@@ -1523,13 +1523,17 @@ export function claimSweepOffer(job, provider, seenUrls, { identityPromotableUrl
  * too. That requisition key is kept, or the other site of the same posting
  * comes back as new. The provider's listing identity counts as well, so a
  * posting already saved under another URL is not saved again, and a seen URL
- * promotes that identity as claimSweepOffer does.
+ * promotes that identity as claimSweepOffer does. Each kept offer is marked
+ * before the next is checked, so two checkpoint offers for one posting under
+ * different URLs resume once; under --liveness (`claimIdentity` false) the
+ * identity waits for retainVerifiedListingIdentities instead.
  *
  * @param {object[] | null | undefined} offers
  * @param {Set<string>} seenUrls
  * @param {Map<string, Set<string|null>> | null} [identityPromotableUrls]
+ * @param {{ claimIdentity?: boolean }} [options]
  */
-export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls = null) {
+export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls = null, { claimIdentity = true } = {}) {
   const fresh = [];
   for (const offer of offers || []) {
     const token = dedupTokenFor(offer, providerForSource(offer.source));
@@ -1539,6 +1543,7 @@ export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls 
       continue;
     }
     if (seenUrls.has(token)) continue;
+    markOfferSeen(offer, seenUrls, { includeIdentity: claimIdentity });
     fresh.push(offer);
   }
   return fresh;
@@ -2301,7 +2306,7 @@ async function main() {
     }
   }
 
-  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls);
+  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: !opts.liveness });
   // Checkpointed matches were already deduped once — without re-seeding, a
   // resumed run re-scanning the in-flight overlap would duplicate them.
   // Reseed with the SAME token a fresh dedup check would produce (provider

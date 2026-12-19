@@ -168,4 +168,17 @@ for (const [first, second] of [['scan-ats-full.mjs', 'scan.mjs'], ['scan.mjs', '
   if (fresh.length === 1 && fresh[0] === other && other.listingKey === computeListingFingerprint({ strong: other.listingIdentity }).listing_key) {
     pass('a checkpoint offer whose listing identity is already seen is not resumed');
   } else fail(`checkpoint identity ignored: ${JSON.stringify(fresh.map((o) => [o.url, o.listingKey]))}`);
+
+  // Two checkpoint offers for one posting under different URLs (a --liveness
+  // sweep leaves identities unclaimed) resume once; under --liveness both stay
+  // for verification, which keeps one.
+  const aliasPair = () => [
+    { ...original, source: 'workday-full', listingIdentity: identity },
+    { ...original, url: 'https://wd5.myworkdaysite.com/recruiting/acme/External/job/Remote/Staff-Engineer_JR00123', source: 'workday-full', listingIdentity: identity },
+  ];
+  const resumed = unseenCheckpointOffers(aliasPair(), new Set());
+  const verifying = unseenCheckpointOffers(aliasPair(), new Set(), null, { claimIdentity: false });
+  if (resumed.length === 1 && resumed[0].url === original.url && verifying.length === 2) {
+    pass('two checkpoint offers for one posting resume once; under --liveness both wait for verification');
+  } else fail(`checkpoint aliases: resumed ${JSON.stringify(resumed.map((o) => o.url))}, verifying ${verifying.length}`);
 }
