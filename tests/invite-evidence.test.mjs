@@ -123,6 +123,9 @@ test('a dotted meridiem before a lowercase word stays in its sentence', () => {
     'Join us on November 20, 2026 at 2 P.M. with our team for an interview',
     'Time: November 20, 2026 at 2 p.m. for your interview.',
     'Time: November 20, 2026 at 2 p.m. (for your interview).',
+    'Time: November 20, 2026 at 2 p.m. - 3 p.m. for your interview.',
+    'Time: November 20, 2026 at 2 p.m. ET for your interview.',
+    'Time: November 20, 2026 at 2 p.m. CET for your interview.',
   ]) assert.match(invite(text).reasons.join('\n'), /proposed time 2026-11-20 14:00/, text);
   // A capital letter after the meridiem still starts a new sentence.
   const split = invite('We would like to invite you to an interview on November 20, 2026 at 2 p.m. If there is a match, we will be in touch.');
