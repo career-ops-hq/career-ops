@@ -124,3 +124,13 @@ test('problem 4: a near-miss duration still splits', () => {
   const profile = importAll('## Skills\n\n- **Go**: advanced, 3D modeling\n- **Rust**: advanced, Years of Service\n- **Zig**: advanced, Year Planner\n');
   assert.deepEqual(texts(profile.skills), ['advanced', '3D modeling', 'Years of Service', 'Year Planner']);
 });
+
+test('a plain Category: label is dropped like a bold one', () => {
+  const profile = importAll('## Skills\n\n- Languages: Python, SQL\n- Cloud: AWS\n- Rust: advanced, 3 years\n- Docs at https://example.com/a:b\n');
+  assert.deepEqual(texts(profile.skills), ['Python', 'SQL', 'AWS', 'Rust (advanced, 3 years)', 'Docs at https://example.com/a:b']);
+});
+
+test('a period that ends a skills line is not part of the last skill', () => {
+  const profile = importAll('## Skills\n\n- **Cloud:** AWS, GCP.\n- Python, Node.js.\n- Go, Rust...\n');
+  assert.deepEqual(texts(profile.skills), ['AWS', 'GCP', 'Python', 'Node.js', 'Go', 'Rust...']);
+});
