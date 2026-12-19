@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyAt, unifyRangeDashes } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyAt, pcmAfterMoneyIndex, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1032,9 +1032,8 @@ const COMP_TRAIL_RE = new RegExp(
 // these is not an annual band and is treated as no evidence, never compared
 // against an annual floor.
 const NON_ANNUAL_BASE_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|day)|per\s+(?:hr|mo|wk)|hourly|per\s+day|daily|per\s+diem|per\s+week|weekly|per\s+month|monthly|(?:al|por)\s+(?:hora|día|dia|semana|mes)|mensual(?:es)?|semanal(?:es)?|diari[oa]|par\s+(?:heure|jour|semaine|mois)|mensuel(?:le)?|hebdomadaire|journalier|(?:pro|je)\s+(?:Stunde|Tag|Woche|Monat)|stündlich|täglich|wöchentlich|monatlich)|\/\s*(?:hr|hour|d|day|wk|week|mo|month|hora|día|dia|semana|mes|heure|jour|semaine|mois|Stunde|Tag|Woche|Monat))\b|月薪)/i;
-// The UK "pcm" and "per calendar month", the same cadences in Portuguese,
-// Italian, Dutch, Swedish and Polish, and the German, Spanish and French forms
-// the list above lacks. Mirrors the period
+// The same cadences in Portuguese, Italian, Dutch, Swedish and Polish, and the
+// German, Spanish and French forms the list above lacks. Mirrors the period
 // vocabulary of compensationPeriod() in providers/_salary-text.mjs, so a
 // figure the provider reader calls monthly is not called annual here. A word
 // ends at a letter or digit, not at \b: "mês" and "månad" end in a non-ASCII
@@ -1043,14 +1042,13 @@ const END = String.raw`(?![\p{L}\p{N}])`;
 // "pcm" and "per calendar month" are a cadence only right after a money figure,
 // as in compensationPeriod(): "PCM Audio Engineer £45,000" and "Band 3 PCM
 // Engineer" name no period, and in "£45,000 p.a., paid per calendar month" the
-// words describe the payroll. This pattern is case-blind, so a marker it finds
-// is checked again with pcmAfterMoneyAt(): the code of an unsigned figure has
-// to be upper case there ("2,500 GBP pcm", not "2,500 gbp pcm").
-const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
-const PCM_CODE = `(?<![A-Za-z])(?:${ISO_CODES.join('|')})`;
+// words describe the payroll. Only the words are matched here. Each one found
+// goes to pcmAfterMoneyAt(), the provider's own test of the figure in front, so
+// both readers accept the same currency codes in the same case ("£2,500 GIP
+// pcm", "2,500 GBP pcm", not "2,500 gbp pcm").
 const PCM_WORD_RE = /^(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)$/i;
-const PCM_AFTER_MONEY = String.raw`(?=[pP])(?<=(?:[$€£₹¥]\s?${PCM_FIGURE}|\d[\d,.]*\s?[kK]|${PCM_CODE}\s?${PCM_FIGURE}|${PCM_FIGURE}\s*${PCM_CODE})(?:\s*(?:-|–|—|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)${END}`;
-const NON_ANNUAL_EU = String.raw`(?:${PCM_AFTER_MONEY}|(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
+const PCM_MARKER = String.raw`(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)${END}`;
+const NON_ANNUAL_EU = String.raw`(?:(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
 const NON_ANNUAL_RE = new RegExp(`${NON_ANNUAL_BASE_RE.source}|${NON_ANNUAL_EU}`, 'iu');
 
 const CONTEXT_CHARS = 40;
@@ -1073,7 +1071,7 @@ function figureContext(text, index, length) {
 const ANNUAL_BASE_RE = /\b(?:annual(?:ly)?|yearly|per\s+(?:year|annum)|a\s+year|al\s+año|por\s+año|par\s+an|pro\s+Jahr|jährlich)\b|\/\s*(?:yr|year)\b/i;
 const ANNUAL_EU = String.raw`(?<![\p{L}\p{N}])(?:im\s+Jahr|jahresgehalt|jahreslohn|ao\s+ano|por\s+ano|anual(?:mente)?|anuais|all['’]anno|per\s+anno|annuo|annuale|annualmente|per\s+jaar|jaarlijks|jaarsalaris|per\s+[åa]r|[åa]rligen|[åa]rsl[öo]n|rocznie|annuel(?:le|lement)?|salario\s+anual)${END}`;
 const ANNUAL_RE = new RegExp(`${ANNUAL_BASE_RE.source}|${ANNUAL_EU}`, 'iu');
-const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + ANNUAL_RE.source + ')', 'giu');
+const CADENCE_RE = new RegExp('(?:' + NON_ANNUAL_RE.source + ')|(?:' + PCM_MARKER + ')|(?:' + ANNUAL_RE.source + ')', 'giu');
 const EXPLICIT_RATE_RE = /^(?:\/|(?:per|al|por|par|pro|je|ao|im|na|za|au|alla|all['’])\b|an\s+hour\b|a\s+(?:year|month|week|day)\b)/i;
 // Words that only qualify the pay: "$5,000, monthly, before tax" is still a rate.
 const PAY_QUALIFIER_ONLY_RE = /^(?:[,;\s]*(?:(?:before|after)\s+(?:tax(?:es)?|deductions)|(?:pre|post)-?tax|gross|net|taxable|in\s+total|in\s+(?:arrears|advance|full)|on\s+average|paid|approx\.?|approximately)\b)+[\s.,;!?]*$/i;
@@ -1156,7 +1154,7 @@ function nonAnnualFigureLookup(text, matches) {
   const events = [...groups];
   for (const marker of text.matchAll(CADENCE_RE)) {
     if (/[\r\n]/.test(marker[0])) continue;
-    // A matched "pcm" already had its money figure; alone it has none to test against.
+    // "pcm" counts only after a money figure, which the marker alone does not show.
     const pcm = PCM_WORD_RE.test(marker[0]);
     if (pcm && !pcmAfterMoneyAt(text, marker.index)) continue;
     const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
@@ -1824,7 +1822,7 @@ export function profileFloor(profile) {
   // annum by definition, and a figure that says it is annual keeps its value
   // however its payroll is described ("6 lakh per annum (paid monthly)").
   const indianUnit = /(?<![A-Za-z])(?:lakhs?|lacs?|crores?|crs?)\b/i.test(rawText);
-  if (indianUnit && compensationPeriod(rawText) !== 'annual' && NON_ANNUAL_RE.test(rawText)) {
+  if (indianUnit && compensationPeriod(rawText) !== 'annual' && (NON_ANNUAL_RE.test(rawText) || pcmAfterMoneyIndex(rawText) >= 0)) {
     return { value: null, currency: declared ?? 'INR', raw: rawText };
   }
 

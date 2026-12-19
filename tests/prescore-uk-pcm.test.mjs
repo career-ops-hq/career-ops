@@ -77,3 +77,12 @@ test('the code of an unsigned figure counts in upper case only, as in compensati
     assert.equal(extractJdComp(text).nonAnnual, null, text);
   }
 });
+
+test('a code outside prescore\'s own list still marks the figure for "pcm", as in compensationPeriod()', () => {
+  for (const text of ['£2,500 GIP pcm', '£2,500 gip pcm']) {
+    assert.equal(compensationPeriod(text), 'monthly', text);
+    const comp = extractJdComp(text);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(comp.nonAnnual?.raw, '£2,500', text);
+  }
+});

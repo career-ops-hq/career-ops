@@ -241,6 +241,13 @@ test('"pcm" written first is the pay period, as "per month" is', () => {
   assert.deepEqual(range('£45,000 p.a. (paid per calendar month)'), [45000, 45000, 'GBP', 'year']);
 });
 
+test('a "PCM" in a title stays in the text, so the number before it is not joined to the range', () => {
+  assert.deepEqual(range('Grade 7 PCM - £40,000 - £50,000'), [40000, 50000, 'GBP', 'year']);
+  assert.deepEqual(range('Role 2024 PCM - £40,000 - £50,000'), [40000, 50000, 'GBP', 'year']);
+  // The marker after the money is still cut, and still sets the period.
+  assert.deepEqual(range('Role 2024 PCM - £2,000 - £2,500 pcm'), [24000, 30000, 'GBP', 'year']);
+});
+
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
   const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
   const r = compFromReport(md);
