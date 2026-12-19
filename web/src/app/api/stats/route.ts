@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { followupsPath, scanHistoryPath } from "@/lib/core/lane-paths.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { filesToken } from "@/lib/stat-file-cache.mjs";
 import { createRunCache, localModulesToken } from "@/lib/stats-cache.mjs";
@@ -37,8 +38,8 @@ function statsToken(script: string, root: string): string {
     filesToken([
       tracker,
       path.join(path.dirname(tracker), "status-log.tsv"),
-      path.join(data, "scan-history.tsv"),
-      path.join(data, "follow-ups.md"),
+      scanHistoryPath(root),
+      followupsPath(root),
       path.join(data, "scan-runs.tsv"),
       path.join(data, "portal-health.tsv"),
       path.join(root, "portals.yml"),

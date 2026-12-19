@@ -88,7 +88,7 @@ import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { roleFuzzyMatch } from './role-matcher.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, scanHistoryPath } from './path-resolver.mjs';
 import { normalizeCompanyName, extractCjkLegalForms, stripCjkEdgeForms, hasConflictingCjkLegalForm } from './invite-match.mjs';
 import { flagValue, validateFlags, safeIntFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -105,7 +105,7 @@ const CAREER_OPS = getCareerOpsRoot();
 // DELETE rows from the default lane while leaving the selected one untouched.
 // docs/SCRIPTS.md gives a lane its own CAREER_OPS_SCAN_HISTORY for exactly this
 // reason, since the file is the dedup source.
-const SCAN_HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || join(CAREER_OPS, 'data/scan-history.tsv');
+const SCAN_HISTORY_PATH = scanHistoryPath(CAREER_OPS);
 // Same resolution scan.mjs uses, so a sandboxed run overrides both together.
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(CAREER_OPS, 'portals.yml');
 const DEFAULT_WINDOW_DAYS = 90;

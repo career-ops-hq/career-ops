@@ -3,13 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { pipelinePath } from "@/lib/core/lane-paths.mjs";
 import { setInboxSkip } from "@/lib/inbox-skip.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Inbox Skip/undo: flip `- [ ]` ↔ `- [x]` on the matching data/pipeline.md row.
+// Inbox Skip/undo: flip `- [ ]` ↔ `- [x]` on the matching pipeline inbox row
+// (data/pipeline.md, or the CAREER_OPS_PIPELINE lane).
 // This is NOT /api/status — Home DecisionCard Skip writes a tracker Discarded
 // status; the inbox is the pipeline checklist.
 
@@ -37,8 +39,7 @@ export async function POST(req: Request) {
   }
   const done = body.done !== false;
 
-  const root = careerOpsRoot();
-  const file = path.join(root, "data", "pipeline.md");
+  const file = pipelinePath(careerOpsRoot());
   const lockModule = path.join(resolveCodeRoot(process.cwd(), process.env), "pipeline-lock.mjs");
   if (!fs.existsSync(lockModule)) {
     return NextResponse.json(

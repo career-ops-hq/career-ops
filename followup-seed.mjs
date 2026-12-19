@@ -85,7 +85,7 @@ import {
   resolveRedirect,
 } from './followup-cadence.mjs';
 import { flagValue } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot, canonicalizeTrackerPath, resolveTrackerPath as sharedResolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, canonicalizeTrackerPath, followupsPath as sharedFollowupsPath, resolveTrackerPath as sharedResolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -218,9 +218,7 @@ function resolveTrackerPath(override) {
 }
 
 function resolveFollowupsPath(override) {
-  if (override) return override;
-  if (process.env.CAREER_OPS_FOLLOWUPS) return process.env.CAREER_OPS_FOLLOWUPS;
-  return join(CAREER_OPS, 'data/follow-ups.md');
+  return override || sharedFollowupsPath(CAREER_OPS);
 }
 
 function envInt(name, fallback) {

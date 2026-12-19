@@ -1,9 +1,8 @@
 import fs from "node:fs";
-import path from "node:path";
 import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { followupsPath } from "@/lib/core/lane-paths.mjs";
 import { withFollowupsLock, FollowupsBusyError } from "@/lib/core/followups-lock";
 import { followupsEnabledFromProfile } from "@/lib/followups-setting.mjs";
 
@@ -13,12 +12,7 @@ export { FollowupsBusyError };
 
 /** Follow-up log and next-date pins (user layer). */
 export function followupsLogPath(): string {
-  const override = process.env.CAREER_OPS_FOLLOWUPS;
-  if (override) {
-    // Cadence runs from the code root, so its relative override starts there.
-    return path.resolve(resolveCodeRoot(process.cwd(), process.env), override);
-  }
-  return path.join(careerOpsRoot(), "data", "follow-ups.md");
+  return followupsPath(careerOpsRoot());
 }
 
 // In-process serialization of follow-up mutations: POST log derives the next

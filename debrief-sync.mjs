@@ -11,7 +11,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { machineSummaryFence } from './lib/machine-summary-section.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { contactsPath as resolveContactsPath, getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseMarkdownLinks, parseTrackerRow, resolveColumns, trackerRowIdentity } from './tracker-parse.mjs';
 import { acquireTrackerLock, resolveWorkspaceRoot, trackerLockDirFor, writeFileAtomic } from './tracker-utils.mjs';
 
@@ -329,7 +329,7 @@ export async function applyDebriefSync(plan) {
     }
     if (noteAdded) wrote = true;
   }
-  const contactsPath = join(root, 'data', 'contacts.tsv');
+  const contactsPath = resolveContactsPath(root);
   for (const contact of normalized.contacts) {
     const before = existsSync(contactsPath) ? readFileSync(contactsPath, 'utf8') : null;
     const payload = {

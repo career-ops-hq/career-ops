@@ -75,7 +75,7 @@ import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
   companiesMatchIgnoringCorporateForm, stripStatusDecoration, statusDateInCell, statusTextAfterDate, prependNote,
 } from './tracker-utils.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { followupsPath as resolveFollowupsPath, getCareerOpsRoot, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import {
   parseFollowups, parseNextOverrides, resolveNextOverride, parseClearedDirectives, isRetired,
@@ -372,7 +372,7 @@ function loadContext({ dataRoot, trackerPath, today, days, states }) {
   const interviewsPath = existsSync(join(dataRoot, 'data/active-interviews.md'))
     ? join(dataRoot, 'data/active-interviews.md')
     : join(dataRoot, 'active-interviews.md');
-  const followupsPath = process.env.CAREER_OPS_FOLLOWUPS || join(dataRoot, 'data/follow-ups.md');
+  const followupsPath = resolveFollowupsPath(dataRoot);
   const followupsMd = readIfExists(followupsPath);
   return {
     today,
@@ -461,6 +461,15 @@ if (isMainModule(import.meta.url)) {
   const tag = noteTag(today, days);
 
   const warnings = [];
+  // A follow-up log an older layout left unread may hold the pins that protect
+  // a row (#9088), so a write waits until the user merges or relocates it.
+  const strayLog = strayLedgers(dataRoot).find((l) => l.name === 'follow-ups.md');
+  if (strayLog) {
+    const why = `${strayLog.stray} is no longer read, so its follow-up pins do not protect any row; this tracker's log is ${strayLog.resolved}. `
+      + 'Merge its rows there and delete it if they belong to this tracker, or set CAREER_OPS_FOLLOWUPS if it is another tracker\'s log.';
+    if (confirm) fail(`--confirm refused: ${why}`, 2);
+    warnings.push(why);
+  }
   let report;
   if (!existsSync(trackerPath)) {
     warnings.push(`No tracker found at ${trackerPath}; nothing to close.`);

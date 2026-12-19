@@ -33,7 +33,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
-import { getCareerOpsRoot, resolvePipelinePath, resolveUserPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveUserPath, scanHistoryPath } from './path-resolver.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { boardIdentity, inboxLineProblems, loadAggregatorDomains } from './seeds/employers-validate.mjs';
 
@@ -210,7 +210,7 @@ export function collectInstanceUrls({ root, portalsPath, includeApplied = false 
   const add = (/** @type {string} */ source, /** @type {string|null} */ text) => { if (text) for (const url of urlsIn(text)) out.push({ source, url }); };
   add('portals.yml', read(portalsPath ?? join(root, 'portals.yml')));
   add('pipeline.md', read(resolvePipelinePath(root)));
-  const history = read(join(root, 'data/scan-history.tsv'));
+  const history = read(scanHistoryPath(root));
   if (history) for (const line of history.split('\n')) { const u = line.split('\t')[0]; if (/^https?:\/\//.test(u)) out.push({ source: 'scan-history', url: u }); }
   if (includeApplied) {
     add('applications.md', read(join(root, 'data/applications.md')));

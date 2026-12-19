@@ -65,7 +65,8 @@ test('the command the mode runs resolves a lane set only in the data root .env',
     delete env.CAREER_OPS_PIPELINE;
     delete env.CAREER_OPS_ROOT;
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, env, encoding: 'utf-8' });
-    assert.equal(out.trim(), 'data/pipeline.bridge.md');
+    // resolvePipelinePath returns the lane absolute, resolved against the working directory.
+    assert.equal(out.trim(), join(ROOT, 'data', 'pipeline.bridge.md'));
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

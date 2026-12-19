@@ -6,12 +6,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
-  entryLocalRef, entryPosting, entryUrl, parsePipelineEntry, pipelineEntries, pipelineUrls,
+  entryLabels, entryLocalRef, entryPosting, entryUrl, formatPipelineRow, parsePipelineEntry, pipelineEntries,
+  pipelineSection, pipelineUrls, setEntryChecked,
 } from '../lib/pipeline-md.mjs';
-import { resolvePipelinePath } from '../path-resolver.mjs';
+import { defaultPipelinePath, resolvePipelinePath } from '../path-resolver.mjs';
 import { extractPipelineCompanies } from '../sponsor-check.mjs';
 import { ROOT } from './helpers.mjs';
 
@@ -44,6 +46,8 @@ test('the URL is found wherever the shape puts it', () => {
   assert.equal(entryUrl(parsePipelineEntry(SHAPES.capitalX)), U(9));
   assert.equal(entryUrl(parsePipelineEntry(SHAPES.tildeUrl)), 'https://example.com/~team/jobs/(emea)/10');
   assert.equal(entryUrl(parsePipelineEntry(SHAPES.localJd)), null);
+  assert.equal(entryUrl(parsePipelineEntry(`- [ ] [posting](${U(11)}) | Acme | Engineer`)), U(11), 'a Markdown link drops its closing )');
+  assert.equal(entryUrl(parsePipelineEntry('- [ ] [posting](https://example.com/jobs/(emea)) | Acme | Engineer')), 'https://example.com/jobs/(emea)');
   assert.equal(entryLocalRef(parsePipelineEntry(SHAPES.localJd)), 'local:jds/acme-engineer.md');
 });
 
@@ -120,6 +124,60 @@ test('sections follow heading depth, in any language pipeline-sections knows', (
   assert.equal(byUrl.get(U(1)).index, 4);
 });
 
+test('pipelineSection is the first section of a kind, up to the next ## or # heading', () => {
+  const lines = FILE.split('\n');
+  assert.deepEqual(pipelineSection(lines, 'pending'), { heading: 2, start: 3, end: 11 });
+  assert.deepEqual(pipelineSection(lines, 'processed'), { heading: 11, start: 12, end: 16 });
+  assert.equal(pipelineSection(['- [ ] a', '### Pending', '- [ ] b'], 'pending'), null, 'only a ## heading opens one');
+  assert.deepEqual(
+    pipelineSection(['## Pending', '- [ ] a', '## Pending', '- [ ] b'], 'pending'),
+    { heading: 0, start: 1, end: 2 },
+    'a second Pending heading is not the section',
+  );
+});
+
+test('failed rows are entries only when asked for', () => {
+  const failed = `- [!] ${U(30)} | Acme | Engineer`;
+  assert.deepEqual(pipelineEntries(failed), []);
+  const [entry] = pipelineEntries(failed, { failed: true });
+  assert.equal(entry.failed, true);
+  assert.equal(entry.checked, false);
+  assert.equal(entryUrl(entry), U(30));
+});
+
+test('setEntryChecked flips only the checkbox and leaves other lines alone', () => {
+  assert.equal(setEntryChecked(`  - [ ] ${U(1)} | Acme\r`, true), `  - [x] ${U(1)} | Acme\r`);
+  assert.equal(setEntryChecked(`- [X] ${U(1)}`, false), `- [ ] ${U(1)}`);
+  assert.equal(setEntryChecked(`- [x] ${U(1)}`, true), `- [x] ${U(1)}`);
+  assert.equal(setEntryChecked(`- [!] ${U(1)}`, true), `- [!] ${U(1)}`, 'a failed row keeps its marker');
+  assert.equal(setEntryChecked('## Pending', true), '## Pending');
+});
+
+test('formatPipelineRow writes a row the parser reads back', () => {
+  const row = formatPipelineRow([U(1), 'Acme', 'Engineer'], { checked: true });
+  assert.equal(row, `- [x] ${U(1)} | Acme | Engineer`);
+  assert.deepEqual(parsePipelineEntry(row).cells, [U(1), 'Acme', 'Engineer']);
+  assert.equal(formatPipelineRow([U(2)]), `- [ ] ${U(2)}`);
+});
+
+test('an upper-case scheme is a URL, kept as written', () => {
+  const url = 'HTTPS://Jobs.Example.com/acme/1';
+  assert.equal(entryUrl(parsePipelineEntry(`- [ ] ${url} | Acme | Engineer`)), url);
+});
+
+test('a non-ASCII capture name is a local JD reference; a path is not', () => {
+  const ref = 'local:jds/2026-12-08-株式会社アクメ-engineer-pasted-1a2b3c4d.md';
+  assert.equal(entryLocalRef(parsePipelineEntry(`- [ ] ${ref} | 株式会社アクメ | Engineer`)), ref);
+  assert.equal(entryLocalRef(parsePipelineEntry('- [ ] local:jds/../secrets.md | Acme')), null);
+  assert.equal(entryLocalRef(parsePipelineEntry('- [ ] local:jds/a b.md | Acme')), null);
+});
+
+test('entryLabels reads labeled cells after the first, with or without a space', () => {
+  const entry = parsePipelineEntry(`- [ ] ${U(1)} | Acme | Engineer | Yrs:3-5 | note: keep | rank: 4.0/5 — fit`);
+  assert.deepEqual(entryLabels(entry), { yrs: '3-5', note: 'keep', rank: '4.0/5 — fit' });
+  assert.deepEqual(entryLabels(parsePipelineEntry(`- [ ] note: a | ${U(1)}`)), {}, 'the first cell is never a label');
+});
+
 test('pipelineUrls lists every entry URL once, in file order', () => {
   assert.deepEqual(pipelineUrls(FILE), [U(1), U(9), U(6), U(20), U(21), U(3), U(22)]);
 });
@@ -132,41 +190,67 @@ test('the readers built on the module agree on the same file', () => {
   assert.deepEqual(acme.rows.map((r) => r.url), [U(1), U(9), 'local:jds/acme-engineer.md', U(3)]);
 });
 
-test('resolvePipelinePath honours CAREER_OPS_PIPELINE, trimmed, else data/pipeline.md', () => {
+test('resolvePipelinePath honours CAREER_OPS_PIPELINE, trimmed, else data/pipeline.md', (t) => {
+  // An empty root, so a pipeline.md on the host cannot select the legacy fallback.
+  const root = mkdtempSync(join(tmpdir(), 'pipeline-md-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const prev = process.env.CAREER_OPS_PIPELINE;
   try {
     delete process.env.CAREER_OPS_PIPELINE;
-    assert.equal(resolvePipelinePath('/data'), join('/data', 'data', 'pipeline.md'));
+    assert.equal(resolvePipelinePath(root), join(root, 'data', 'pipeline.md'));
     process.env.CAREER_OPS_PIPELINE = '  ';
-    assert.equal(resolvePipelinePath('/data'), join('/data', 'data', 'pipeline.md'));
+    assert.equal(resolvePipelinePath(root), join(root, 'data', 'pipeline.md'));
     process.env.CAREER_OPS_PIPELINE = ' /lanes/b.md ';
-    assert.equal(resolvePipelinePath('/data'), '/lanes/b.md');
+    assert.equal(resolvePipelinePath(root), resolve('/lanes/b.md'));
+    process.env.CAREER_OPS_PIPELINE = 'lanes/b.md';
+    assert.equal(resolvePipelinePath(root), resolve('lanes/b.md'), 'a relative override is absolute, from the working directory');
   } finally {
     if (prev === undefined) delete process.env.CAREER_OPS_PIPELINE;
     else process.env.CAREER_OPS_PIPELINE = prev;
   }
 });
 
-// Readers that moved onto the module keep no checkbox regex and no path of
-// their own. Writers join this list as they move.
-const READERS = [
+test('defaultPipelinePath falls back to a legacy root pipeline.md only when data/ has none', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pipeline-md-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(defaultPipelinePath(root), join(root, 'data', 'pipeline.md'), 'neither exists');
+  writeFileSync(join(root, 'pipeline.md'), '');
+  assert.equal(defaultPipelinePath(root), join(root, 'pipeline.md'), 'only the legacy file exists');
+  mkdirSync(join(root, 'data'));
+  writeFileSync(join(root, 'data', 'pipeline.md'), '');
+  assert.equal(defaultPipelinePath(root), join(root, 'data', 'pipeline.md'), 'both exist');
+});
+
+// Readers and writers that moved onto the module keep no checkbox regex,
+// section search or path of their own.
+const MIGRATED = [
+  'archive-posting.mjs',
+  'batch-evaluate-gemini.mjs',
+  'capture-jd.mjs',
   'coverage-check.mjs',
   'doctor.mjs',
   'employers-gap.mjs',
   'learn.mjs',
   'lib/linkedin-mail-drop.mjs',
   'linkedin-import.mjs',
+  'liveness-core.mjs',
+  'openrouter-runner.mjs',
   'plugins.mjs',
   'plugins/gmail/index.mjs',
+  'rank-pipeline.mjs',
+  'reconcile-pipeline.mjs',
   'scan.mjs',
   'sponsor-check.mjs',
+  'sync-batch-input.mjs',
 ];
 
-test('migrated readers carry no private pipeline.md parser or path', () => {
-  for (const file of READERS) {
+test('migrated readers and writers carry no private pipeline.md parser or path', () => {
+  for (const file of MIGRATED) {
     const src = readFileSync(join(ROOT, file), 'utf8');
-    // `\[[ xX]\]`, `\[([ xX])\]`, `\[[^\]]*\]` after a dash, `-\s*\[`.
-    assert.doesNotMatch(src, /\\\[\(?\[[ ^]|-\\s\*\\\[/, `${file} has its own checkbox regex`);
+    // `\[[ xX]\]`, `\[([ xX])\]`, `\[[^\]]*\]` after a dash, `-\s*\[`, `\[ \]`, `\[\s*\]`.
+    assert.doesNotMatch(src, /\\\[\(?\[[ ^]|-\\s\*\\\[|\\\[ \\\]|\\\[\\s\*\\\]/, `${file} has its own checkbox regex`);
+    assert.doesNotMatch(src, /startsWith\(['"]\s*- \[|replace\(['"]- \[/, `${file} matches a checkbox by string`);
+    assert.doesNotMatch(src, /\bsectionKind\(/, `${file} finds a section itself`);
     assert.doesNotMatch(src, /['"]data\/pipeline\.md['"]\s*[),]|'data', 'pipeline\.md'/, `${file} resolves pipeline.md itself`);
     assert.doesNotMatch(src, /process\.env\.CAREER_OPS_PIPELINE\s*(\?\.trim\(\))?\s*\|\|/, `${file} reads CAREER_OPS_PIPELINE itself`);
   }
