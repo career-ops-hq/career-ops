@@ -40,9 +40,9 @@ function sandbox() {
 import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'workday.mjs')).href)};
 provider.fetchListing = undefined;
 provider.fetch = async () => {
-  const posting = JSON.parse(process.env.STUB_POSTING);
-  return [{ ...posting, company: 'acme', location: 'Remote', postedAt: Date.now(), description: '',
-    listingIdentity: ${JSON.stringify(identity)} }];
+  const postings = [].concat(JSON.parse(process.env.STUB_POSTING));
+  return postings.map((posting) => ({ ...posting, company: 'acme', location: 'Remote', postedAt: Date.now(), description: '',
+    listingIdentity: ${JSON.stringify(identity)} }));
 };
 globalThis.fetch = async (url) => { throw new Error('Unexpected network request ' + url); };
 `, 'utf-8');
@@ -61,7 +61,7 @@ function run(dir, script, posting) {
 }
 
 const pending = (dir) => readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8')
-  .split('\n').filter((line) => /^- \[ \] https:\/\/acme\.wd5\.myworkdayjobs\.com\//.test(line));
+  .split('\n').filter((line) => /^- \[ \] https:\/\/[^/ ]*\.myworkday(jobs|site)\.com\//.test(line));
 const historyRows = (dir) => {
   const path = join(dir, 'data', 'scan-history.tsv');
   if (!existsSync(path)) return [];
@@ -115,6 +115,46 @@ for (const [first, second] of [['scan-ats-full.mjs', 'scan.mjs'], ['scan.mjs', '
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// A legacy history row (no listing_key) pins the posting's URL. When the
+// sweep matches that URL, it claims the listing identity as scan.mjs does,
+// so the same posting at its myworkdaysite.com URL (another requisition key)
+// stays a duplicate.
+{
+  const dir = sandbox();
+  try {
+    const row = { url: original.url, first_seen: new Date().toISOString().slice(0, 10), portal: 'workday-full',
+      title: original.title, company: 'acme', status: 'added', location: 'Remote' };
+    writeFileSync(join(dir, 'data', 'scan-history.tsv'),
+      `${SCAN_HISTORY_COLUMNS.join('\t')}\n${SCAN_HISTORY_COLUMNS.map((name) => row[name] ?? '').join('\t')}\n`, 'utf-8');
+    const alias = { title: original.title, url: 'https://wd5.myworkdaysite.com/recruiting/acme/External/job/Remote/Staff-Engineer_JR00123' };
+    run(dir, 'scan-ats-full.mjs', [original, alias]);
+    const lines = pending(dir);
+    if (lines.length === 0) {
+      pass('a URL matched on a legacy history row claims the listing identity, so its alias is not saved');
+    } else fail(`a legacy row's alias was saved again: ${describe(dir)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --liveness: a match claims its identity only after verification, so a dead
+// alias found first does not reserve it and the live one is still saved.
+// (The Playwright check itself is not run here; filterLive's output is given.)
+{
+  const { claimSweepOffer } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+  const { retainVerifiedListingIdentities } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const seen = new Set();
+  const dead = { ...original, listingIdentity: identity };
+  const live = { ...edited, listingIdentity: identity };
+  const bothKept = claimSweepOffer(dead, null, seen, { claimIdentity: false })
+    && claimSweepOffer(live, null, seen, { claimIdentity: false });
+  const unclaimed = !seen.has(`listing:${listingKey}`);
+  const verified = retainVerifiedListingIdentities([live], seen, new Map([[dead, 'expired'], [live, 'active']]));
+  if (bothKept && unclaimed && verified.length === 1 && verified[0] === live && seen.has(`listing:${listingKey}`)) {
+    pass('under --liveness a dead alias does not reserve the identity; the verified one claims it');
+  } else fail(`liveness identity claim: ${JSON.stringify({ bothKept, unclaimed, verified: verified.map((o) => o.url) })}`);
 }
 
 // A resumed sweep: a checkpoint match whose identity this data root already

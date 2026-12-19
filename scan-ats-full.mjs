@@ -85,7 +85,7 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -1496,26 +1496,49 @@ export function dedupTokenFor(job, provider) {
 }
 
 /**
+ * The sweep's dedup check for one match, under the rule scan.mjs applies
+ * (isOfferSeen / markOfferSeen). A seen URL, provider key or listing identity
+ * is a duplicate; a seen URL whose history row may hold this listing (no
+ * listing_key, or the same one; never a skipped_expired row) also claims the
+ * listing identity, so a later alias stays a duplicate. With `claimIdentity`
+ * false (--liveness) a new match claims its identity only after verification,
+ * through retainVerifiedListingIdentities, so a dead alias cannot reserve it.
+ *
+ * @returns {boolean} true when the match is new and was marked seen
+ */
+export function claimSweepOffer(job, provider, seenUrls, { identityPromotableUrls = null, claimIdentity = true } = {}) {
+  const dedupToken = dedupTokenFor(job, provider);
+  refreshListingKey(job);
+  // isOfferSeen first: it promotes the identity even when the provider key
+  // would also have matched.
+  if (isOfferSeen(job, seenUrls, identityPromotableUrls) || seenUrls.has(dedupToken)) return false;
+  seenUrls.add(dedupToken);
+  markOfferSeen(job, seenUrls, { includeIdentity: claimIdentity });
+  return true;
+}
+
+/**
  * Checkpoint offers the pipeline does not already hold. A Workday requisition
  * key misses a URL that scan-history never recorded, so the URL key counts
  * too. That requisition key is kept, or the other site of the same posting
  * comes back as new. The provider's listing identity counts as well, so a
- * posting already saved under another URL is not saved again.
+ * posting already saved under another URL is not saved again, and a seen URL
+ * promotes that identity as claimSweepOffer does.
  *
  * @param {object[] | null | undefined} offers
  * @param {Set<string>} seenUrls
+ * @param {Map<string, Set<string|null>> | null} [identityPromotableUrls]
  */
-export function unseenCheckpointOffers(offers, seenUrls) {
+export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls = null) {
   const fresh = [];
   for (const offer of offers || []) {
     const token = dedupTokenFor(offer, providerForSource(offer.source));
-    const identityToken = refreshListingKey(offer);
-    if (seenUrls.has(token) || (identityToken && seenUrls.has(identityToken))) continue;
-    const urlKey = seenJobKey(offer.url);
-    if (urlKey && seenUrls.has(urlKey)) {
+    refreshListingKey(offer);
+    if (isOfferSeen(offer, seenUrls, identityPromotableUrls)) {
       seenUrls.add(token);
       continue;
     }
+    if (seenUrls.has(token)) continue;
     fresh.push(offer);
   }
   return fresh;
@@ -1731,11 +1754,9 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       // none currently define dedupKey, so this is the same seenJobKey
       // behavior as before; kept via the shared helper so the two dedup sites
       // in this file can't quietly drift apart (#3439).
-      const dedupToken = dedupTokenFor(job, provider);
-      const identityToken = refreshListingKey(job);
-      if (seenUrls.has(dedupToken) || (identityToken && seenUrls.has(identityToken))) continue;
-      seenUrls.add(dedupToken);
-      if (identityToken) seenUrls.add(identityToken);
+      if (!claimSweepOffer(job, provider, seenUrls, {
+        identityPromotableUrls: opts.identityPromotableUrls, claimIdentity: !opts.liveness,
+      })) continue;
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
   }, () => { if (progress) progress.companiesScanned++; });
@@ -1970,7 +1991,7 @@ export async function parallelEach(items, limit, fn, onItemDone = null, shouldSt
 
 // ── Liveness verification (reuses liveness-browser.mjs) ────────────
 
-async function filterLive(offers) {
+async function filterLive(offers, statusByOffer = new Map()) {
   let chromium, checkUrlLiveness, newLivenessPage;
   try {
     ({ chromium } = await import('./lib/hardened-chromium.mjs'));
@@ -1992,6 +2013,7 @@ async function filterLive(offers) {
     // Sequential — project rule: never Playwright in parallel
     for (const offer of offers) {
       const { result, reason } = await checkUrlLiveness(page, offer.url);
+      statusByOffer.set(offer, result);
       const icon = result === 'active' ? '✅' : result === 'expired' ? '❌' : '⚠️';
       console.error(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}${result === 'expired' ? ` (${reason})` : ''}`);
       if (result !== 'expired') live.push(offer); // keep 'uncertain' — transient errors retry next scan
@@ -2191,9 +2213,10 @@ async function main() {
   // scan.mjs matches a posting on when its URL changed; scan.mjs and this
   // sweep share the history, so each needs the other's identities.
   // scanHistoryPolicy: the recheck window scan.mjs applies to the same history.
-  const { seen: seenUrls } = loadSeenUrls(scanHistoryPolicy(config), {
+  const { seen: seenUrls, identityPromotableUrls } = loadSeenUrls(scanHistoryPolicy(config), {
     extraTokensFor: (url, portal, listingKey) => [providerForSource(portal)?.dedupKey?.({ url }), listingKey ? `listing:${listingKey}` : null],
   });
+  opts.identityPromotableUrls = identityPromotableUrls;
   const blacklist = loadBlacklist();
   opts.blacklist = blacklist;
   // sinceMs and includeUndated let providers (currently only workday.mjs)
@@ -2278,7 +2301,7 @@ async function main() {
     }
   }
 
-  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls);
+  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls);
   // Checkpointed matches were already deduped once — without re-seeding, a
   // resumed run re-scanning the in-flight overlap would duplicate them.
   // Reseed with the SAME token a fresh dedup check would produce (provider
@@ -2290,11 +2313,11 @@ async function main() {
   // sweep and "{seedId}-seed" for seed offers; SOURCES has no seed entries,
   // so a seed offer's lookup misses and falls back to URL — its unchanged,
   // pre-#3439 behavior. The listing identity is reseeded too, as the sweep's
-  // own dedup check adds it.
+  // own dedup check adds it; under --liveness these matches are still
+  // unverified, so their identity waits for retainVerifiedListingIdentities.
   for (const o of newOffers) {
     seenUrls.add(dedupTokenFor(o, providerForSource(o.source)));
-    const identityToken = refreshListingKey(o);
-    if (identityToken) seenUrls.add(identityToken);
+    markOfferSeen(o, seenUrls, { includeIdentity: !opts.liveness });
   }
   const completedSources = new Set(checkpoint?.completedSources || []);
   const cc = checkpoint?.counters || {};
@@ -2564,11 +2587,9 @@ async function main() {
         if (!normalizeEmploymentType(job.employmentType)) count('droppedEmploymentTypeUnknown');
         continue;
       }
-      const dedupToken = dedupTokenFor(job, provider);
-      const identityToken = refreshListingKey(job);
-      if (seenUrls.has(dedupToken) || (identityToken && seenUrls.has(identityToken))) continue;
-      seenUrls.add(dedupToken); // intra-scan dedup
-      if (identityToken) seenUrls.add(identityToken);
+      if (!claimSweepOffer(job, provider, seenUrls, { // intra-scan dedup too
+        identityPromotableUrls, claimIdentity: !opts.liveness,
+      })) continue;
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
   };
@@ -3123,7 +3144,12 @@ async function main() {
 
   const blacklistResult = filterBlacklistedOffers(newOffers, blacklist, { includeBlacklisted: opts.includeBlacklisted });
   let offers = blacklistResult.offers;
-  if (offers.length && opts.liveness) offers = await filterLive(offers);
+  if (offers.length && opts.liveness) {
+    // Only verified matches claim a listing identity, and one per identity is
+    // kept (an active one over an uncertain alias), as scan.mjs does.
+    const statusByOffer = new Map();
+    offers = retainVerifiedListingIdentities(await filterLive(offers, statusByOffer), seenUrls, statusByOffer);
+  }
   offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
