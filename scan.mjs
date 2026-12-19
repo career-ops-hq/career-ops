@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -678,12 +678,39 @@ function compileUsStateAbbrev(abbr) {
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
 // "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
+// Some providers (SuccessFactors) join places with " / ", which separates
+// places too; "Dallas/Fort Worth, TX" has no spaces and stays one place.
+// The country slot can also hold a country name ("Perth, WA, Australia") and
+// can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
+// skipped only when the part before it is a country name, "US", a code that is
+// not also a USPS code, or a USPS code before a postal code that is not a US
+// ZIP code: in "Cambridge, Middlesex County, MA, 02139" MA is the state, and in
+// "Sydney, Nova Scotia, CA, B1P 7B4" CA is Canada. The FL in "Coconut Creek,
+// FL 33073" stays a state too. A state name after its own code is the state,
+// not a country: "Atlanta, GA, Georgia, 30303".
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
+const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]/).flatMap((place) => {
-    const parts = place.split(',');
+  return lower.split(/[;·]|\s\/\s/).flatMap((place) => {
+    let parts = place.split(',');
+    const stateNameAfterCode = (ps) => {
+      const abbr = USPS_STATES.find(([name]) => name === ps.at(-1).trim())?.[1];
+      return Boolean(abbr) && ps.at(-2)?.trim() === abbr;
+    };
+    const beforePostal = parts.slice();
+    while (beforePostal.length > 2 && /\d/.test(beforePostal.at(-1))) beforePostal.pop();
+    const usZip = US_ZIP_RE.test(parts[beforePostal.length]?.trim() ?? '');
+    const last = beforePostal.at(-1).trim();
+    const country = /^\p{L}{2}$/u.test(last)
+      ? last === 'us' || !USPS_CODES.has(last) || !usZip
+      : Boolean(canonicalCountryName(last)) && !stateNameAfterCode(beforePostal);
+    if (beforePostal.length < parts.length && country) parts = beforePostal;
+    if (stateNameAfterCode(parts)) return [place];
     const code = parts.at(-1).trim();
+    if (parts.length >= 2 && !/^\p{L}{2}$/u.test(code) && canonicalCountryName(code)) {
+      return canonicalCountryName(code) === 'United States' ? [parts.slice(0, -1).join(',')] : [];
+    }
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
     if (parts.length === 2) {
       const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
