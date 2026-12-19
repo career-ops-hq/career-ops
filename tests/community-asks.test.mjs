@@ -275,3 +275,47 @@ test('the markers are user data that updates never ship or replace', () => {
     && !p.endsWith('.gitkeep')), false);
   assert.match(readFileSync(join(ROOT, 'DATA_CONTRACT.md'), 'utf8'), /`data\/\.community-asks\/`/);
 });
+
+// A --root or --now with no operand used to fall back to the default root or the
+// real clock, so `off --root` wrote the opt-out marker somewhere the caller never
+// named. Commands someone asked for by name now refuse; `next` stays silent.
+function runRaw(root, args) {
+  const r = spawnSync(NODE, [SCRIPT, ...args], { cwd: root, env: childEnv({ CAREER_OPS_ROOT: root }), encoding: 'utf8' });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+for (const args of [['off', '--root'], ['status', '--root'], ['off', '--root', '--now', at(0)], ['off', '--root=']]) {
+  test(`${args.join(' ')} is refused and writes nothing`, () => {
+    const root = workspace(1);
+    const r = runRaw(root, args);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /--root requires a value/);
+    assert.equal(r.out, '');
+    assert.equal(existsSync(join(root, 'data', '.community-asks')), false);
+  });
+}
+
+for (const args of [['status', '--now'], ['status', '--now=garbage'], ['off', '--now', 'garbage']]) {
+  test(`${args.join(' ')} is refused`, () => {
+    const root = workspace(1);
+    const r = runRaw(root, [...args, '--root', root]);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /--now (requires a value|is not a date)/);
+    assert.equal(existsSync(join(root, 'data', '.community-asks')), false);
+  });
+}
+
+test('next stays silent and exits 0 with a bad --root or --now', () => {
+  const root = workspace(1);
+  for (const args of [['next', '--root'], ['next', '--now'], ['next', '--now', 'garbage', '--root', root]]) {
+    const r = runRaw(root, args);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.err, '');
+  }
+});
+
+test('--root=<dir> and --root <dir> both still name the root', () => {
+  const root = workspace(1);
+  assert.equal(JSON.parse(runRaw(root, ['status', `--root=${root}`]).out).root, root);
+  assert.equal(JSON.parse(runRaw(root, ['status', '--root', root]).out).root, root);
+});

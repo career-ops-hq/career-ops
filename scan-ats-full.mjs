@@ -729,6 +729,11 @@ export const SOURCES = {
     // job-board-aggregator has no join file; join.com publishes its own
     // company directory, listed under `Sitemap:` in its robots.txt.
     dataset: 'https://join.com/companies/sitemap.xml',
+    // The CDN in front of join.com serves this sitemap from its cache for
+    // days, so companies that opened jobs since then are missing. The `page`
+    // parameter is part of the cache key, and the sitemap ignores its value,
+    // so a number not requested before always gets the current sitemap.
+    requestUrl: (url) => `${url}?page=${Date.now()}`,
     parseDataset: parseCompanySitemap,
     toEntry: (slug) => SLUG_RE.test(String(slug))
       ? entryOnHost(String(slug), `https://join.com/companies/${slug}`, h => h === 'join.com')
@@ -970,7 +975,11 @@ export function parseArgs(argv) {
 // A source with `parseDataset(text) → array` publishes its directory in some
 // other format (join: a sitemap). The text is parsed before it is cached, so
 // the cache file always holds the array, like every other source's.
-export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACHE_DIR, fetchJsonFn = fetchJson, fetchTextFn = fetchText } = {}) {
+//
+// A source with `requestUrl(url) → url` changes the address of the download
+// only (join: a parameter that gets past the CDN cache). The cache file name
+// and the messages use `name` and `url` as given.
+export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACHE_DIR, fetchJsonFn = fetchJson, fetchTextFn = fetchText, requestUrl = (u) => u } = {}) {
   if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\/\\]/.test(name)) {
     throw new Error(`invalid company cache source name: ${JSON.stringify(name)}`);
   }
@@ -983,9 +992,10 @@ export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACH
     }
   }
   try {
+    const fetchUrl = requestUrl(url);
     const data = typeof parseDataset === 'function'
-      ? parseDataset(await fetchTextFn(url, { timeoutMs: 30_000 }))
-      : await fetchJsonFn(url, { timeoutMs: 30_000 });
+      ? parseDataset(await fetchTextFn(fetchUrl, { timeoutMs: 30_000 }))
+      : await fetchJsonFn(fetchUrl, { timeoutMs: 30_000 });
     if (Array.isArray(data)) {
       try {
         assertNotSymlink(cacheDir);
@@ -1012,7 +1022,7 @@ export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACH
 // loadDataset reads as 'empty', reported once, like a directory that could not
 // be downloaded and has no cache.
 export async function loadSourceList(name, source, datasetOpts, { loadCompanyListFn = loadCompanyList } = {}) {
-  if (typeof source?.loadDataset !== 'function') return loadCompanyListFn(name, source.dataset, source.parseDataset);
+  if (typeof source?.loadDataset !== 'function') return loadCompanyListFn(name, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
   try {
     const loaded = await source.loadDataset(datasetOpts);
     // A loader answers its list, or { list, status } when it can say more
@@ -2175,10 +2185,16 @@ async function main() {
   // scheduled resume has to drop the checkpoint before its offers and counters
   // are copied, or a changed list exits 1 on every later run. --resume stays
   // strict.
+  // The list compared here is the list the sweep uses for that source. A
+  // second download could differ: when the first one could not be written to
+  // the cache, the join sitemap is asked for again with a new page number.
+  /** @type {{ name: string, loaded: { list: any[], status: string } } | null} */
+  let comparedList = null;
   if (checkpointComparesCompanyList(checkpoint, SOURCES)) {
     const sourceName = checkpoint.current.name;
     const source = SOURCES[sourceName];
-    const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset);
+    const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
+    comparedList = { name: sourceName, loaded };
     // A failed download with no cache is an empty list. That is not a new
     // dataset. Comparing it discards the checkpoint, and the empty sweep
     // then deletes the file and its unsaved offers.
@@ -2524,7 +2540,9 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
-    const { list, status } = await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
+    const { list, status } = comparedList?.name === name
+      ? comparedList.loaded
+      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
