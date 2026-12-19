@@ -562,6 +562,57 @@ export async function clearNextPin(appNum, options = {}) {
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
+/**
+ * Take back the pin seedFollowup wrote for a move into Applied that was undone.
+ *
+ * Removes only pins the seeder could have written for that move: no note (the
+ * seeder never writes one) and set on or after the day of the move. A pin with
+ * a note, or one set before the move, belongs to the user or to an earlier
+ * application, and logged follow-ups are never touched. Without this, a later
+ * move into Applied finds the old pin, reports `already-seeded`, and keeps its
+ * date.
+ *
+ * @param {number} appNum
+ * @param {object} options
+ * @param {string} options.since - YYYY-MM-DD the undone move into Applied was logged.
+ * @param {string} [options.followupsPath]
+ * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
+ * @param {number} [options.lockTimeoutMs]
+ * @param {string} [options.lockDir]
+ * @returns {Promise<{retracted: boolean, pins: string[]}>}
+ */
+export async function retractSeededPin(appNum, options = {}) {
+  if (!Number.isInteger(appNum) || appNum <= 0) {
+    throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);
+  }
+  if (!isRealCalendarDate(options.since)) {
+    throw new SeedError('INVALID_DATE', `since must be a real calendar date in YYYY-MM-DD form: ${options.since}`);
+  }
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  const plan = (content) => {
+    const pins = [];
+    const kept = content.split('\n').filter((line) => {
+      const text = line.replace(/\r$/, '');
+      const match = text.match(PIN_LINE);
+      const seeded = match && Number(match[1]) === appNum && !match[4] && (match[3] || match[2]) >= options.since;
+      if (seeded) pins.push(text);
+      return !seeded;
+    });
+    return { pins, next: kept.join('\n') };
+  };
+  if (options.dryRun) {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const { pins } = plan(readFileSync(followupsPath, 'utf8'));
+    return { retracted: pins.length > 0, pins };
+  }
+  return withFollowupsLock(followupsPath, () => {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
+    if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    return { retracted: pins.length > 0, pins };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
 export async function seedFollowup(appNum, options = {}) {
   if (!Number.isInteger(appNum) || appNum <= 0) {
     throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);

@@ -41,7 +41,7 @@ test('every follow-up write passes the existing file mode through', () => {
   // follow-ups.md to 0644 under umask 022. Each writeFileAtomic call site must
   // read the existing mode and hand it to the helper.
   const calls = source.split('\n').filter((l) => l.includes('writeFileAtomic(followupsPath,'));
-  assert.equal(calls.length, 5, JSON.stringify(calls, null, 2));
+  assert.equal(calls.length, 6, JSON.stringify(calls, null, 2));
   for (const line of calls) assert.match(line, /\{\s*mode:\s*existingMode\(followupsPath\)\s*\}/, line);
 });
 
