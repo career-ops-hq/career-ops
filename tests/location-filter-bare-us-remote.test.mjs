@@ -34,12 +34,12 @@ test('a bare US label stays rejected when workplaceType is hybrid or onsite, eve
 test('a US label that says remote passes a list that names only the US', () => {
   // The list modes/_onboarding.md gives for "remote or hybrid in the US".
   const accepts = buildLocationFilter({ always_allow: ['United States', 'USA'], allow: ['United States', 'USA'] });
-  for (const loc of ['Remote - US', 'Remote (US)', 'Remote, US', 'US; Remote', 'US Remote', 'US - Remote', 'Remote - U.S.', 'Fully Remote - US', 'Remote/US']) {
+  for (const loc of ['Remote - US', 'Remote (US)', 'Remote, US', 'US; Remote', 'US Remote', 'US - Remote', 'Remote - U.S.', 'Fully Remote - US', 'Remote/US', 'Remote-US', 'US-Remote', 'Remote-U.S.', 'Fully-Remote-US']) {
     assert.equal(accepts(loc, '', 'Analyst'), true, loc);
     assert.equal(accepts(loc, '', 'Analyst', { workplaceType: 'remote' }), true, loc);
     assert.equal(accepts(loc, '', 'Analyst', { workplaceType: 'hybrid' }), false, `${loc} hybrid`);
   }
-  for (const loc of ['US', 'Remote', 'Remote (Non-US)', 'Remote - US or Canada', 'Remote - EMEA', 'Remote - Canada', 'Remote - AUS', 'Contact us']) {
+  for (const loc of ['US', 'Remote', 'Remote (Non-US)', 'Remote-Non-US', 'US - Non-Remote', 'US Remote-First', 'Remote-AUS', 'Remote - US or Canada', 'Remote - EMEA', 'Remote - Canada', 'Remote - AUS', 'Contact us']) {
     assert.equal(accepts(loc, '', 'Analyst'), false, loc);
   }
   const canada = buildLocationFilter({ allow: ['Canada'] });
