@@ -171,11 +171,12 @@ if (!existsSync(appsFile)) {
 
 const content = readFileSync(appsFile, 'utf-8');
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+const parseOptions = { allowTabs: true, allowIndentation: true };
+const colmap = resolveColumns(lines, parseOptions);
 const rows = [];
 
 for (let i = 0; i < lines.length; i++) {
-  const r = parseTrackerRow(lines[i], colmap);
+  const r = parseTrackerRow(lines[i], colmap, parseOptions);
   if (r) rows.push(r);
 }
 
@@ -655,9 +656,9 @@ try {
   // one waits for the journal lock. Accept that append on the same application,
   // then guard the complete refreshed row under set-status's own tracker lock.
   const currentLines = readFileSync(appsFile, 'utf-8').split('\n');
-  const currentColumns = resolveColumns(currentLines);
+  const currentColumns = resolveColumns(currentLines, parseOptions);
   let currentMatches = currentLines
-    .map(line => parseTrackerRow(line, currentColumns))
+    .map(line => parseTrackerRow(line, currentColumns, parseOptions))
     .filter(row => row?.num === matchedRow.num);
   if (currentMatches.length > 1 && flags.role) {
     currentMatches = currentMatches.filter(row => roleFuzzyMatch(row.role, flags.role));
