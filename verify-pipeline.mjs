@@ -913,10 +913,25 @@ for (const m of urlMatchResult.mismatches) {
     + ` (row: ${m.rowUrl} | report: ${m.reportUrl})`,
   'open both and correct the row URL cell or the report header; node verify-tracker-url-match.mjs --summary lists every mismatch');
 }
+if (urlMatchResult.skipped['report-unreadable']) {
+  // A report that exists but cannot be read: the row was not compared, and the
+  // run still finishes with its health summary instead of aborting in the check.
+  warn(`${urlMatchResult.skipped['report-unreadable']} linked report(s) could not be read — their row URLs were not compared`,
+    'check read permission on the report file; node verify-tracker-url-match.mjs --summary lists what was skipped');
+}
 if (urlMatchResult.mismatches.length === 0) {
-  ok(urlMatchResult.checked === 0
-    ? 'No tracker row with a report URL to compare against its report URL'
-    : `All ${urlMatchResult.checked} tracker row(s) with a report URL agree with their report`);
+  // `checked` counts candidate rows, including ones every link skipped (a report
+  // with no URL header, an aggregator pair). Only `matched` is a confirmed
+  // agreement, so the success line never calls a skipped row a match.
+  const skips = Object.values(urlMatchResult.skipped).reduce((sum, n) => sum + n, 0);
+  if (urlMatchResult.matched === 0) {
+    ok(skips === 0
+      ? 'No tracker row with a report URL to compare against its report URL'
+      : `No tracker row URL could be compared with its report (${skips} comparison(s) skipped — node verify-tracker-url-match.mjs --summary shows why)`);
+  } else {
+    ok(`All ${urlMatchResult.matched} tracker row URL(s) agree with their report`
+      + (skips ? ` (${skips} comparison(s) skipped)` : ''));
+  }
 }
 
 // --- Summary ---

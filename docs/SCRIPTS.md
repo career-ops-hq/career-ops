@@ -147,7 +147,7 @@ npm run verify
 
 Does each tracker row's URL cell name the same posting as the report the row links? `verify-pipeline` Check 3 only proves the report FILE exists and Check 9 compares URLs between reports; neither compares a row's own URL cell with its report's `**URL:**` header, so a row pointing at posting A while its report documents posting B passed both. `verify-pipeline.mjs` now runs this as Check 19.
 
-A pair is flagged only when both URLs are employer-controlled and `postingUrlRelation` says `distinct` (AGENTS.md's URL identity rule): an aggregator URL (LinkedIn, Indeed, ...) on either side is skipped, as is a one-sided language parameter. A row with two reports (a re-evaluation, #5780) is flagged only when it agrees with none of them. Read-only.
+A pair is flagged only when both URLs are employer-controlled and `postingUrlRelation` says `distinct` (AGENTS.md's URL identity rule): an aggregator URL (LinkedIn, Indeed, ...) on either side is skipped, as is a one-sided language parameter. A row with two reports (a re-evaluation, #5780) is flagged only when it agrees with none of them. A Report-cell link is only read when it resolves to a file inside the workspace (symlinks resolved), the containment rule `tracker.mjs`'s report reader applies, and an unreadable report is one skipped row, not an aborted run. Indented and tab-separated rows are compared like plain-pipe rows. Read-only.
 
 ```bash
 node verify-tracker-url-match.mjs            # JSON

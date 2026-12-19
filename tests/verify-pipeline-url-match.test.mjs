@@ -9,7 +9,7 @@
 // runs verify-tracker-url-match's own runCheck() with the same severity as the
 // script (a mismatch is an error — the script exits 1 on any).
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pass, fail, ROOT, NODE, rmSync } from './helpers.mjs';
@@ -18,18 +18,31 @@ console.log('\nverify-pipeline — Check 19 runs verify-tracker-url-match.mjs');
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n';
 
-function fixture(rowUrl, reportUrl) {
+/** A row in one of the layouts the pipeline's own tracker read accepts (#9269). */
+function row(layout, reportCell, url) {
+  const cells = ['1', '2026-12-01', 'Acme', 'Backend Engineer', '4.2/5', 'Evaluated', '❌', reportCell, '', url];
+  if (layout === 'tab') return `| ${cells.join('\t')} |` + '\n';
+  const line = `| ${cells.join(' | ')} |\n`;
+  return layout === 'indented' ? '  ' + line : line;
+}
+
+const reportBody = (url) => `# Evaluation: Acme — Backend Engineer\n\n**Date:** 2026-12-01\n**URL:** ${url}\n**Archetype:** Backend\n**Score:** 4.2/5\n**Legitimacy:** High Confidence\n**PDF:** pending\n\n## A) Role Summary\nx\n`;
+
+function fixture(rowUrl, reportUrl, { layout = 'plain', link, outsideFile, reportMode } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'co-vp-url-'));
   const reports = join(tmp, 'reports');
   mkdirSync(join(tmp, 'data'), { recursive: true });
   mkdirSync(reports, { recursive: true });
   mkdirSync(join(tmp, 'jds'), { recursive: true });
   const tracker = join(tmp, 'data', 'applications.md');
-  writeFileSync(tracker, '# Applications Tracker\n\n' + HEADER
-    + `| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Evaluated | ❌ | [001](reports/001-acme-2026-12-01.md) | | ${rowUrl} |\n`, 'utf-8');
-  writeFileSync(join(reports, '001-acme-2026-12-01.md'),
-    `# Evaluation: Acme — Backend Engineer\n\n**Date:** 2026-12-01\n**URL:** ${reportUrl}\n**Archetype:** Backend\n**Score:** 4.2/5\n**Legitimacy:** High Confidence\n**PDF:** pending\n\n## A) Role Summary\nx\n`, 'utf-8');
-  return { tmp, reports, tracker, jds: join(tmp, 'jds') };
+  const outside = outsideFile ? join(tmp, '..', outsideFile) : null;
+  if (outside) writeFileSync(outside, reportBody(reportUrl), 'utf-8');
+  const reportCell = link ?? '[001](reports/001-acme-2026-12-01.md)';
+  writeFileSync(tracker, '# Applications Tracker\n\n' + HEADER + row(layout, reportCell, rowUrl), 'utf-8');
+  const report = join(reports, '001-acme-2026-12-01.md');
+  writeFileSync(report, reportBody(reportUrl), 'utf-8');
+  if (reportMode !== undefined) chmodSync(report, reportMode);
+  return { tmp, reports, tracker, jds: join(tmp, 'jds'), report, outside };
 }
 
 function runVp({ tmp, tracker, reports, jds }) {
@@ -39,6 +52,8 @@ function runVp({ tmp, tracker, reports, jds }) {
     CAREER_OPS_TRACKER: tracker,
     CAREER_OPS_REPORTS: reports,
     CAREER_OPS_JDS: jds,
+    // The developer's own portals file must not decide whether the fixture passes.
+    CAREER_OPS_PORTALS: join(tmp, 'portals.yml'),
   };
   try {
     const out = execFileSync(NODE, [join(ROOT, 'verify-pipeline.mjs')], { cwd: ROOT, env, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000 });
@@ -48,12 +63,15 @@ function runVp({ tmp, tracker, reports, jds }) {
   }
 }
 
+const ROW_URL = 'https://job-boards.greenhouse.io/acme/jobs/1111111';
+const OTHER_URL = 'https://job-boards.greenhouse.io/acme/jobs/2222222';
+const FINDING = /#1 Acme — Backend Engineer: tracker URL and report 001-acme-2026-12-01\.md name different postings/;
+
 try {
   {
-    const f = fixture('https://job-boards.greenhouse.io/acme/jobs/1111111', 'https://job-boards.greenhouse.io/acme/jobs/2222222');
+    const f = fixture(ROW_URL, OTHER_URL);
     const { out, status } = runVp(f);
-    if (/#1 Acme — Backend Engineer: tracker URL and report 001-acme-2026-12-01\.md name different postings/.test(out)
-      && /jobs\/1111111/.test(out) && /jobs\/2222222/.test(out)) {
+    if (FINDING.test(out) && /jobs\/1111111/.test(out) && /jobs\/2222222/.test(out)) {
       pass('a row URL naming another posting than its report is reported by Check 19');
     } else {
       fail(`expected the Check 19 finding, got:\n${out.split('\n').filter(l => /url|posting|#1/i.test(l)).join('\n')}`);
@@ -63,15 +81,56 @@ try {
     rmSync(f.tmp, { recursive: true, force: true });
   }
 
-  {
-    const url = 'https://job-boards.greenhouse.io/acme/jobs/1111111';
-    const f = fixture(url, url);
+  for (const layout of ['indented', 'tab']) {
+    const f = fixture(ROW_URL, OTHER_URL, { layout });
     const { out, status } = runVp(f);
-    if (/All 1 tracker row\(s\) with a report URL agree with their report/.test(out) && !/different postings/.test(out) && status === 0) {
+    if (FINDING.test(out) && status === 1) {
+      pass(`a row in the ${layout} layout is compared like a plain-pipe row (mismatch reported, exit 1)`);
+    } else {
+      fail(`the ${layout} row's mismatch was missed (status ${status}):\n${out.split('\n').filter(l => /url|posting|#1/i.test(l)).join('\n')}`);
+    }
+    rmSync(f.tmp, { recursive: true, force: true });
+  }
+
+  {
+    const f = fixture(ROW_URL, ROW_URL);
+    const { out, status } = runVp(f);
+    if (/All 1 tracker row URL\(s\) agree with their report/.test(out) && !/different postings/.test(out) && status === 0) {
       pass('a row URL that matches its report passes Check 19 silently');
     } else {
       fail(`expected a clean pass, got status ${status}:\n${out.split('\n').filter(l => /url|agree|posting/i.test(l)).join('\n')}`);
     }
+    rmSync(f.tmp, { recursive: true, force: true });
+  }
+
+  {
+    // A Report cell link that resolves outside the workspace is never read, so
+    // its header cannot surface and the row is a skipped comparison, not a match.
+    const outsideFile = `co-vp-url-outside-${process.pid}-${Date.now()}.md`;
+    const f = fixture(ROW_URL, OTHER_URL, { link: `[001](../../${outsideFile})`, outsideFile });
+    const { out, status } = runVp(f);
+    if (!/different postings/.test(out) && /1 comparison\(s\) skipped/.test(out) && status === 0) {
+      pass('a report link outside the workspace is not read and counts as a skipped comparison');
+    } else {
+      fail(`expected a skipped comparison, got status ${status}:\n${out.split('\n').filter(l => /url|skipped|posting/i.test(l)).join('\n')}`);
+    }
+    rmSync(f.outside, { force: true });
+    rmSync(f.tmp, { recursive: true, force: true });
+  }
+
+  if (process.platform !== 'win32') {
+    // POSIX only: an unreadable report is a warning and a skipped row, and the
+    // run still reaches its health summary.
+    const f = fixture(ROW_URL, OTHER_URL, { reportMode: 0o000 });
+    const { out, status } = runVp(f);
+    const expected = /could not be read/.test(out) && /report-unreadable/.test(out) === false
+      && /Pipeline Health:/.test(out) && /1 comparison\(s\) skipped/.test(out) && status === 0;
+    if (expected) {
+      pass('an unreadable report warns and is skipped — the summary is still printed');
+    } else {
+      fail(`expected a warning and a skipped row, got status ${status}:\n${out.split('\n').filter(l => /read|skipped|Health/i.test(l)).join('\n')}`);
+    }
+    chmodSync(f.report, 0o644);
     rmSync(f.tmp, { recursive: true, force: true });
   }
 

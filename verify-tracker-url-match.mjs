@@ -36,7 +36,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { resolveTrackerPath, trackerLinkDirsFor, reportUrlToken } from './tracker-utils.mjs';
+import { resolveTrackerPath, trackerLinkDirsFor, reportUrlToken, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { detectColumns, isHeaderRow, isSeparatorRow, parseTrackerRow, parseMarkdownLinks, LEGACY_COLMAP } from './tracker-parse.mjs';
 import { normalizeUrl, isAggregatorUrl, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -62,14 +62,22 @@ skipped, following AGENTS.md's URL identity rule. Exit 1 on any mismatch.`;
  * of "the tracker's own directory" come from trackerLinkDirsFor, so a symlinked
  * tracker resolves the way an editor would (#5374). A directory is not a report.
  *
+ * The Report cell is user-editable, so a link is only read when it lands
+ * inside the workspace (lexically and after symlinks), the containment rule
+ * tracker.mjs's report reader applies. A `reports/../../secret.md` spelling —
+ * or a directory link pointing out of the tree — resolves to nothing here.
+ *
  * @param {string} target - Link target from the row's Report cell.
  * @param {string[]} trackerDirs - From trackerLinkDirsFor(root).
  * @param {string} dataRoot - getCareerOpsRoot().
- * @returns {string|null} Absolute path to the report file, or null when absent.
+ * @param {string[]} roots - Workspace roots a resolved path must stay inside.
+ * @returns {string|null} Absolute path to the report file, or null when absent
+ *   or outside every root.
  */
-function resolveReportPath(target, trackerDirs, dataRoot) {
+function resolveReportPath(target, trackerDirs, dataRoot, roots) {
   const candidates = [...new Set([...trackerDirs.map((dir) => join(dir, target)), join(dataRoot, target)])];
   for (const path of candidates) {
+    if (!roots.some((root) => pathIsInsideCanonical(path, root))) continue;
     try {
       if (statSync(path).isFile()) return path;
     } catch { /* absent or not inspectable: try the next base */ }
@@ -113,6 +121,9 @@ export function runCheck() {
   // Both spellings of the tracker's own directory, so a symlinked tracker's
   // links resolve exactly as verify-pipeline's Check 3 resolves them (#5374).
   const trackerDirs = trackerLinkDirsFor(root);
+  // A report link may resolve inside the tracker's own workspace (an external
+  // CAREER_OPS_TRACKER) or inside this one; nothing outside either is read.
+  const roots = [...new Set([resolveWorkspaceRoot(trackerPath), root])];
 
   const result = {
     tracker: trackerPath,
@@ -130,11 +141,15 @@ export function runCheck() {
   }
 
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
-  const colmap = detectColumns(lines) ?? LEGACY_COLMAP;
+  // Indented and tab-separated rows are live rows to set-status and
+  // merge-tracker, so they must be compared here too (#9269).
+  const PARSE_OPTIONS = { allowTabs: true, allowIndentation: true };
+  const colmap = detectColumns(lines, PARSE_OPTIONS) ?? LEGACY_COLMAP;
 
   for (const line of lines) {
-    if (!line.startsWith('|') || isSeparatorRow(line) || isHeaderRow(line)) continue;
-    const row = parseTrackerRow(line, colmap);
+    const trimmed = line.trimStart();
+    if (!trimmed.startsWith('|') || isSeparatorRow(trimmed) || isHeaderRow(trimmed)) continue;
+    const row = parseTrackerRow(line, colmap, PARSE_OPTIONS);
     if (!row) continue;
 
     // Every report link in the cell: a re-evaluation keeps two on record
@@ -147,12 +162,20 @@ export function runCheck() {
     let agrees = false;
     const candidates = [];
     for (const target of targets) {
-      const reportPath = resolveReportPath(target, trackerDirs, root);
+      const reportPath = resolveReportPath(target, trackerDirs, root, roots);
       if (!reportPath) { skip('report-file-missing'); continue; }
       // Shared reader (tracker-utils.mjs): parses the same `**URL:**` header and
       // unwraps the token (markdown autolinks, trailing punctuation) before any
       // comparison, so a report written ".../jobs/111." still matches .../jobs/111.
-      const token = reportUrlToken(reportPath);
+      // A file that exists but cannot be read is one skipped row, not an end to
+      // the whole check: the remaining reports are still compared.
+      let token;
+      try {
+        token = reportUrlToken(reportPath);
+      } catch {
+        skip('report-unreadable');
+        continue;
+      }
       const { verdict, reason } = classifyPair(row.url, token);
       if (verdict === 'match') { agrees = true; continue; }
       if (verdict === 'mismatch') {
