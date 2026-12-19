@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { ROOT, getBash, rmSync } from './helpers.mjs';
+import { ROOT, getBash, rmSync, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 // #8735: batch workers evaluated companies on the candidate's own
@@ -32,6 +32,7 @@ function runnerFixture({ blacklist, notes = 'first' }) {
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+  installHeadlessLaunch(join(batch, '..'));
   // The gate imports the real matchers from the project root.
   const shim = (path) => `export * from ${JSON.stringify(pathToFileURL(join(ROOT, path)).href)};\n`;
   writeFileSync(join(root, 'scan.mjs'), shim('scan.mjs'));

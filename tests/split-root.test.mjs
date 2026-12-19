@@ -43,7 +43,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { getBash, rmSync, ROOT, toBashPath } from './helpers.mjs';
+import { getBash, rmSync, ROOT, toBashPath, installHeadlessLaunch } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const TRACKER_HEADER = [
@@ -271,6 +271,7 @@ function makeCheckout(base, { realTools }) {
   for (const d of [join(dir, 'batch'), join(dir, 'config'), join(dir, 'modes'), binDir, captureDir]) mkdirSync(d, { recursive: true });
 
   writeFileSync(join(dir, 'batch', 'batch-runner.sh'), RUNNER_SRC);
+  installHeadlessLaunch(dir);
   chmodSync(join(dir, 'batch', 'batch-runner.sh'), 0o755);
   writeFileSync(join(dir, 'batch', 'batch-prompt.md'), 'Fixture worker prompt.\n\nReport: reports/{{REPORT_NUM}}-{company-slug}-{{DATE}}.md\nTracker: batch/tracker-additions/{{ID}}.tsv\n');
   writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
