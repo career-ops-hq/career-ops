@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot, rootScript, findReportFile, readMemory } from "@/lib/career-ops";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
 import { runPlanner, type PlannerField } from "@/lib/apply/planner";
@@ -257,6 +257,9 @@ export async function POST(req: Request) {
     prompt: buildAnswerPrompt({ title, fields, memory: readMemory().trim() }),
     fieldCount: fields.length,
     cwd: careerOpsRoot(),
+    // The code root on a split-root install, as every data-root worker gets it;
+    // runPlanner grants it only beside an absolute .env deny for it (#8433).
+    addDir: codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()),
     t0,
     log,
   });

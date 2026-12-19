@@ -9,17 +9,27 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
+import { pathToFileURL } from "node:url";
+import "../helpers/web-ts-alias-loader.mjs";
 import {
   TOOL_SCOPES,
   WRITE_CAPABLE_TOOLS,
   toolScopeFor,
   grantsWriteCapability,
   claudeCliArgs,
+  addDirArgs,
   argValue,
   toolNames,
 } from "../../src/lib/claude-invocation.mjs";
+import { codeRootAddDir } from "../../src/lib/core/code-root.mjs";
+import { SECRET_READ_DENY, plannerSecretDeny } from "../../src/lib/apply/planner-secret-deny.mjs";
+import { fenceArgs } from "../../src/lib/cli-fencing.mjs";
 // KNOWN_KINDS lives with the policy both CLIs read, not on Claude's path (#2507).
-import { KNOWN_KINDS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
+import { CAPS, KNOWN_KINDS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
 
 test("toolScopeFor: pdf gets no write-capable tool at all", () => {
   // Given the pdf kind, whose agent only tailors content and emits it inline
@@ -295,4 +305,327 @@ test("claudeCliArgs: --add-dir names the code root only when one is given", () =
   const single = claudeCliArgs({ kind: "pdf", prompt: "p" });
   assert.ok(!single.includes("--add-dir"));
   assert.deepEqual(single, split.slice(0, single.length));
+});
+
+// ── --add-dir on every worker that runs in the data root (#8433) ──
+//
+// #8100 granted the code root to /api/run. The assistant, cv ingest, explore/ai
+// and the apply planner (behind /api/apply/prefill and /api/answers) start a
+// Claude worker in the same data root and build their own argv, so each is
+// driven here through its real request handler. Only the CLI lookup and the
+// spawn are stubbed (as in assistant-route-kimi.test.mjs), and the stub records
+// the argv that would have shipped. The apply session and the tailored-CV
+// lookup are stubbed too: prefill needs a live browser session for either.
+
+test("codeRootAddDir: the code root only when it is not the data root", () => {
+  // Given a split-root install
+  // Then the code root itself is returned, not a resolved or parent form of it
+  assert.equal(codeRootAddDir("/srv/career ops/code", "/srv/career ops/data"), "/srv/career ops/code");
+
+  // And a single-root install, however its two paths are spelled, gets none
+  assert.equal(codeRootAddDir("/srv/co", "/srv/co"), undefined);
+  assert.equal(codeRootAddDir("/srv/co/", "/srv/co"), undefined);
+  assert.equal(codeRootAddDir("/srv/co/web/..", "/srv/co"), undefined);
+  assert.equal(codeRootAddDir("", "/srv/co"), undefined);
+});
+
+test("addDirArgs: one --add-dir pair, or nothing", () => {
+  // A path with spaces is ONE argv element: no shell parses this array, so it
+  // needs no quoting, and quoting it would make the quotes part of the path
+  assert.deepEqual(addDirArgs("/srv/career ops/code"), ["--add-dir", "/srv/career ops/code"]);
+  assert.deepEqual(addDirArgs(undefined), []);
+  assert.deepEqual(addDirArgs(""), []);
+  // claudeCliArgs (/api/run, #8100) now spells its tail through the same helper
+  const run = claudeCliArgs({ kind: "pdf", prompt: "p", codeRoot: "/srv/career ops/code" });
+  assert.deepEqual(run.slice(-2), ["--add-dir", "/srv/career ops/code"]);
+});
+
+const clisUrl = pathToFileURL(path.join(import.meta.dirname, "../../src/lib/clis.ts")).href;
+const routeStubs = {
+  "@/lib/clis": `import { KNOWN } from ${JSON.stringify(clisUrl)};
+const found = (id) => {
+  const spec = KNOWN.find((cli) => cli.id === id);
+  return spec ? { spec, binPath: "/fixture/never-run", substitutedFrom: null } : null;
+};
+export const resolveCliOrFallback = found;
+export const resolveCli = found;
+export const cliSubstitutionNotice = () => null;
+export const cliUnavailableError = (id) => ({ error: "Fixture CLI unavailable: " + id });`,
+  // Records the argv, cwd and fencing record, then closes at once with no output.
+  "@/lib/spawn-cli.mjs": `import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+export function spawnHeadlessCli(binPath, args, options, fencing) {
+  globalThis.__addDirLaunches.push({ args, cwd: options.cwd, fencing });
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = null;
+  child.pid = 0;
+  child.kill = () => true;
+  setTimeout(() => {
+    child.stdout.end();
+    child.stderr.end();
+    setTimeout(() => child.emit("close", 0, null), 5);
+  }, 5);
+  return child;
+}`,
+  "@/lib/apply/session": `export const getSession = (id) => id === "fixture-session"
+  ? { title: "Fixture form", fields: [{ id: "f1", type: "text", label: "Preferred name", required: false }] }
+  : undefined;`,
+  "@/lib/apply/cv": `export const resolveSessionCv = async () => null;`,
+};
+register(`data:text/javascript,${encodeURIComponent(`
+  export function resolve(specifier, context, nextResolve) {
+    const stubs = ${JSON.stringify(routeStubs)};
+    if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
+    return nextResolve(specifier, context);
+  }
+`)}`, import.meta.url);
+
+const routes = {
+  assistant: (await import("../../src/app/api/assistant/route.ts")).POST,
+  ingest: (await import("../../src/app/api/cv/ingest/route.ts")).POST,
+  explore: (await import("../../src/app/api/explore/ai/route.ts")).POST,
+  prefill: (await import("../../src/app/api/apply/prefill/route.ts")).POST,
+  answers: (await import("../../src/app/api/answers/route.ts")).POST,
+};
+const { runPlanner } = await import("../../src/lib/apply/planner.ts");
+
+const post = (route, url, body) => route(new Request(`http://fixture.invalid${url}`, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+}));
+
+/**
+ * Each entry point, driven to its spawn. `capabilities` is the record the route
+ * declares, so the captured argv can be put back through the real fencing check.
+ */
+const ENTRY_POINTS = [
+  {
+    name: "/api/assistant",
+    capabilities: CAPS.networkReadOnly,
+    call: (cliId) => post(routes.assistant, "/api/assistant", { message: "What should I apply to?", cliId, history: [] }),
+  },
+  {
+    name: "/api/cv/ingest",
+    capabilities: CAPS.localReadOnly,
+    call: (cliId) => post(routes.ingest, "/api/cv/ingest", { text: "# CV -- Fictional Candidate\\nBuilt reliable software.", cliId }),
+  },
+  {
+    name: "/api/explore/ai",
+    capabilities: CAPS.webSearchOnly,
+    call: (cliId) => post(routes.explore, "/api/explore/ai", { query: "platform engineering roles", cliId }),
+  },
+  {
+    name: "/api/apply/prefill (runPlanner)",
+    capabilities: CAPS.localReadOnly,
+    planner: true,
+    call: (cliId) => post(routes.prefill, "/api/apply/prefill", { sessionId: "fixture-session", cliId }),
+  },
+  {
+    name: "/api/answers (runPlanner)",
+    capabilities: CAPS.localReadOnly,
+    planner: true,
+    call: (cliId) => post(routes.answers, "/api/answers", { n: "1", questions: [{ question: "Why this team?", answer: "" }], draft: true, cliId }),
+  },
+];
+
+/**
+ * Point the routes at fixture roots for one test. Both directory names hold a
+ * space, so every case below also covers a path with spaces. `split: false` is a
+ * single-root install: one directory is both the code root and the data root.
+ */
+function useRoots(t, { split }) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "co-add-dir-"));
+  const code = path.join(base, split ? "code root" : "single root");
+  const data = split ? path.join(base, "data root") : code;
+  for (const dir of new Set([code, data])) fs.mkdirSync(dir, { recursive: true });
+  // The mode files the routes read from the code root, as fixtures
+  fs.mkdirSync(path.join(code, "modes"), { recursive: true });
+  fs.writeFileSync(path.join(code, "modes", "discover.md"), "# Discover (fixture)\\n");
+  fs.writeFileSync(path.join(code, "modes", "cv-ingest.md"), "# CV ingest (fixture)\\n");
+  // A report for /api/answers to draft against, in the data root
+  fs.mkdirSync(path.join(data, "reports"), { recursive: true });
+  fs.writeFileSync(path.join(data, "reports", "001-fixture-co-2026-01-01.md"), "# Fixture Co -- Engineer\\n\\n**Score:** 4.2/5\\n");
+  const keys = ["CAREER_OPS_ROOT", "CAREER_OPS_CODE_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_PROFILE", "CAREER_OPS_TRACKER"];
+  const previous = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  process.env.CAREER_OPS_ROOT = data;
+  process.env.CAREER_OPS_CODE_ROOT = code;
+  globalThis.__addDirLaunches = [];
+  let done = false;
+  const cleanup = () => {
+    if (done) return;
+    done = true;
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    delete globalThis.__addDirLaunches;
+    fs.rmSync(base, { recursive: true, force: true });
+  };
+  t.after(cleanup);
+  return { code, data, cleanup };
+}
+
+/** Drive one entry point to its spawn and return the one launch it made. */
+async function launch(entry, cliId) {
+  const response = await entry.call(cliId);
+  await response.text(); // a streaming route reaches its spawn inside the stream
+  const launches = globalThis.__addDirLaunches;
+  assert.equal(launches.length, 1, `${entry.name} should start exactly one worker (status ${response.status})`);
+  return launches[0];
+}
+
+const addDirCount = (args) => args.filter((a) => a === "--add-dir").length;
+
+for (const entry of ENTRY_POINTS) {
+  test(`${entry.name}: a split-root install grants Claude the code root, last and once`, async (t) => {
+    // Given a data root and a separate code root, both with spaces in their paths
+    const { code, data } = useRoots(t, { split: true });
+
+    // When the entry point starts its Claude worker
+    const { args, cwd, fencing } = await launch(entry, "claude");
+
+    // Then the worker still runs in the data root...
+    assert.equal(cwd, data);
+    // ...and is granted exactly the code root, as one argv element, after its
+    // tool flags, with no second --add-dir anywhere
+    assert.equal(addDirCount(args), 1);
+    assert.deepEqual(args.slice(-2), ["--add-dir", code]);
+    assert.ok(args.indexOf("--add-dir") > args.indexOf("--disallowedTools"));
+
+    // And the grant changed no permission: the same read-only scope, every
+    // write tool still denied by name (so --add-dir adds reads, not edits under
+    // acceptEdits), MCP still locked, and the real fencing check still certifies it
+    assert.equal(grantsWriteCapability({ allowed: argValue(args, "--allowedTools"), disallowed: "" }), false);
+    const denied = toolNames(argValue(args, "--disallowedTools"));
+    for (const tool of WRITE_CAPABLE_TOOLS) assert.ok(denied.includes(tool), `${entry.name} must still deny ${tool}`);
+    assert.ok(args.includes("--strict-mcp-config"));
+    assert.equal(fencing.capabilities, entry.capabilities);
+    assert.deepEqual(fenceArgs({ cliId: "claude", args, capabilities: entry.capabilities }).args, args);
+  });
+
+  test(`${entry.name}: a single-root install keeps the argv it had before #8433`, async (t) => {
+    // Given one directory that is both the code root and the data root
+    // (first the same request on a split root, to compare against)
+    const splitRoots = useRoots(t, { split: true });
+    const split = (await launch(entry, "claude")).args;
+    splitRoots.cleanup();
+    useRoots(t, { split: false });
+
+    // When the same request starts its Claude worker
+    const { args } = await launch(entry, "claude");
+
+    // Then no directory is added...
+    assert.equal(addDirCount(args), 0);
+    // ...and apart from the --add-dir tail, the argv is the split one, flag for
+    // flag: the grant is the only difference between the two installs. The
+    // planner's deny list also names the code root's secrets on a split root,
+    // so that one value is compared separately below.
+    const same = (a) => a.map((v, i) => (a[i - 1] === "--disallowedTools" || a[i - 1] === "-p" ? "<value>" : v));
+    assert.deepEqual(same(args), same(split.slice(0, -2)));
+    const deny = argValue(args, "--disallowedTools");
+    if (entry.planner) {
+      assert.ok(deny.endsWith(`,${SECRET_READ_DENY}`), "a single-root planner keeps the cwd-relative secret deny alone");
+      assert.ok(!deny.includes("Read(//"), "and names no absolute path");
+    } else {
+      assert.equal(deny, argValue(split, "--disallowedTools"));
+    }
+  });
+
+  test(`${entry.name}: another CLI gets no --add-dir on a split root`, async (t) => {
+    // Given a split-root install and a runtime whose argv comes from its spec
+    useRoots(t, { split: true });
+
+    // When the entry point starts it
+    const { args } = await launch(entry, "gemini");
+
+    // Then nothing here adds a directory to its command line: Claude-only
+    assert.equal(addDirCount(args), 0);
+    assert.equal(args[0], "-p");
+  });
+}
+
+test("runPlanner: the planner's .env deny covers the directory it is granted", async (t) => {
+  // Given a split-root planner run. SECRET_READ_DENY is relative to the cwd, and
+  // Claude Code documents such a rule as covering the cwd only, so the code root
+  // the planner is now granted needs the same patterns as absolute rules.
+  // The code root is a POSIX path because this case forces platform "linux": a
+  // native Windows fixture path (C:\...) would be refused under path.posix and
+  // fail the case there. The spawn is stubbed, so the directory need not exist;
+  // the route tests above cover native fixture paths on every OS.
+  const { data } = useRoots(t, { split: true });
+  const code = "/srv/career ops/code";
+  const run = await runPlanner({
+    cliId: "claude",
+    spec: { id: "claude", name: "Claude Code", args: (p) => ["-p", p] },
+    binPath: "/fixture/never-run",
+    prompt: "PROMPT",
+    fieldCount: 1,
+    cwd: data,
+    addDir: code,
+    t0: Date.now(),
+    log: () => {},
+    platform: "linux",
+  });
+  assert.equal(run.refused, undefined);
+  const { args } = globalThis.__addDirLaunches[0];
+  const deny = argValue(args, "--disallowedTools");
+  // Then the cwd rules stay, and the code root's .env files are denied by absolute path
+  assert.ok(deny.includes(SECRET_READ_DENY));
+  for (const glob of ["**/.env", "**/.env.*", "**/*.env"]) {
+    assert.ok(deny.includes(`Read(/${code}/${glob})`), `deny must name ${glob} under the code root: ${deny}`);
+  }
+  assert.deepEqual(args.slice(-2), ["--add-dir", code]);
+});
+
+test("plannerSecretDeny: absolute rules for a granted dir; none when there is none", () => {
+  assert.deepEqual(plannerSecretDeny(undefined, "linux"), { deny: SECRET_READ_DENY });
+  // A path with spaces is written as spelled (Claude's own docs show a spaced path in a rule)
+  assert.deepEqual(plannerSecretDeny("/srv/career ops/code/", "linux"), {
+    deny: `${SECRET_READ_DENY},Read(//srv/career ops/code/**/.env),Read(//srv/career ops/code/**/.env.*),Read(//srv/career ops/code/**/*.env)`,
+    addDir: "/srv/career ops/code/",
+  });
+  // Windows: Claude matches against the POSIX form it normalizes C:\ to
+  assert.equal(
+    plannerSecretDeny("C:\\career ops\\code", "win32").deny.split(",").at(-3),
+    "Read(//c/career ops/code/**/.env)",
+  );
+});
+
+test("plannerSecretDeny: a dir its deny cannot name literally is not granted", () => {
+  // A comma splits the comma-joined deny list; glob characters and ! change what
+  // the pattern matches; a UNC path has no drive form. Each is refused rather
+  // than granted with a deny that does not cover it.
+  for (const [dir, platform] of [
+    ["/srv/co,old/code", "linux"],
+    ["/srv/co*/code", "linux"],
+    ["/srv/co[1]/code", "linux"],
+    ["/srv/{co}/code", "linux"],
+    ["/srv/!co/code", "linux"],
+    ["\\\\\\\\server\\\\share\\\\career-ops", "win32"],
+  ]) {
+    assert.deepEqual(plannerSecretDeny(dir, platform), { deny: SECRET_READ_DENY }, dir);
+  }
+});
+
+test("runPlanner: an ungrantable code root leaves the single-root argv and says why", async (t) => {
+  const { data } = useRoots(t, { split: true });
+  const lines = [];
+  await runPlanner({
+    cliId: "claude",
+    spec: { id: "claude", name: "Claude Code", args: (p) => ["-p", p] },
+    binPath: "/fixture/never-run",
+    prompt: "PROMPT",
+    fieldCount: 1,
+    cwd: data,
+    addDir: "/srv/co,old/code",
+    t0: Date.now(),
+    log: (m) => lines.push(m),
+    platform: "linux",
+  });
+  const { args } = globalThis.__addDirLaunches[0];
+  assert.equal(addDirCount(args), 0);
+  assert.ok(argValue(args, "--disallowedTools").endsWith(`,${SECRET_READ_DENY}`));
+  assert.ok(lines.some((m) => m.includes("Code root not granted to the planner")), lines.join("\\n"));
 });
