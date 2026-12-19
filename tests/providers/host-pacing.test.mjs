@@ -229,12 +229,41 @@ test('defaultSleep waits past the setTimeout range in steps instead of firing af
   await pending; // resolves on abort
 });
 
-test('a very low positive rate is accepted', () => {
+test('a very low positive rate is accepted; one whose interval is not finite warns', () => {
+  const warnings = [];
   try {
     assert.deepEqual(configureHostPacing({ workday: { requests_per_minute: 0.001 } }).workday, 0.001);
+    const rates = configureHostPacing({ greenhouse: { requests_per_minute: 1e-305 } }, { warn: (m) => warnings.push(m) });
+    assert.equal(rates.greenhouse, 360);
+    assert.equal(warnings.length, 1);
   } finally {
     resetHostPacing();
   }
+});
+
+test('a request already waiting when a later Retry-After extends the hold waits until the new end', async () => {
+  let t = 1_000_000;
+  const timers = [];
+  // Each sleep stays pending until the test releases it, advancing the clock to its end.
+  const sleep = (ms) => new Promise((resolve) => timers.push({ until: t + ms, resolve }));
+  const release = () => { const timer = timers.shift(); t = Math.max(t, timer.until); timer.resolve(); };
+  const pacer = createPacer({ requestsPerMinute: 600, now: () => t, sleep }); // 100 ms
+  pacer.onRateLimited(null); // 30 s hold
+  const interval = pacer.intervalMs;
+  let waited = null;
+  pacer.acquire().then((w) => { waited = w; });
+  await Promise.resolve();
+  assert.equal(timers.length, 1, 'the request sleeps toward the first hold end');
+  t += 1_000;
+  pacer.onRateLimited(60_000); // the hold now ends at 61 s
+  assert.equal(pacer.intervalMs, interval, 'no second slow-down');
+  release(); // the first sleep ends at 30 s
+  await new Promise((r) => setImmediate(r));
+  assert.equal(waited, null, 'still waiting after the first hold end');
+  assert.equal(timers.length, 1, 'and sleeping again toward the new end');
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(waited, 61_000, 'admitted at the extended deadline');
 });
 
 test('a later Retry-After that lands during a hold moves the end of the hold out, without slowing the family again', async () => {

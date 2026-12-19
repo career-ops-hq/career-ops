@@ -248,7 +248,8 @@ export function resolveRequestsPerMinute(raw, warn = () => {}, family = '', fall
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
   if (typeof raw !== 'boolean') {
     const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) return n;
+    // A tiny positive rate can still give an infinite interval (60_000 / 1e-305).
+    if (Number.isFinite(n) && n > 0 && Number.isFinite(60_000 / n)) return n;
   }
   const outcome = fallback === null ? `${family} is NOT paced this run` : `${family} uses its default of ${fallback}/min this run`;
   warn(`host_pacing.${family}.requests_per_minute must be a positive number, got ${JSON.stringify(raw)}; ${outcome}`);
