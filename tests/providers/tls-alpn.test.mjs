@@ -5,6 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import http2 from 'node:http2';
 import net from 'node:net';
+import tls from 'node:tls';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,7 @@ import { withConnectionScope, withAbortScope, currentConnectionScope } from '../
 import { fetchJson, makeHttpCtx } from '../../providers/_http.mjs';
 import { ROOT } from '../helpers.mjs';
 import { describeSpawn } from '../helpers/describe-spawn.mjs';
+import { listenOnSafePort } from '../helpers/listen-safe-port.mjs';
 
 function derLen(n) {
   if (n < 128) return Buffer.from([n]);
@@ -479,4 +481,88 @@ test('unscoped native fetchJson uses the direct connector while preserving globa
     env: { ...process.env, CAREER_OPS_TRUST_PROXY_EGRESS: '0' },
   });
   assert.equal(nativeResult.status, 0, describeSpawn(nativeResult));
+});
+
+test('through a trusted proxy, a Workday host still gets the browser-like ClientHello inside the tunnel (#9414)', async () => {
+  const { BROWSER_LIKE_TLS } = await import('../../providers/_tls-connect.mjs');
+
+  // The target: records the server name and ALPN list of each ClientHello it
+  // receives. Its certificate is self-signed, so every request fails after the
+  // hello, which is all this test needs.
+  const { cert, key } = createTestCert();
+  const hellos = [];
+  const target = tls.createServer({
+    cert,
+    key,
+    ALPNCallback({ servername, protocols }) {
+      hellos.push({ servername, protocols });
+      return protocols[0];
+    },
+  }, (socket) => socket.destroy());
+  target.on('tlsClientError', () => {});
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+
+  // A plain CONNECT proxy that tunnels every destination to the target.
+  const destinations = [];
+  const proxy = http.createServer();
+  proxy.on('connect', (req, client, head) => {
+    destinations.push(req.url);
+    const upstream = net.connect(target.address().port, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on('error', () => client.destroy());
+    client.on('error', () => upstream.destroy());
+  });
+  await listenOnSafePort(proxy);
+
+  // The options of each TLS connection made inside a tunnel (it carries the
+  // tunnel as `socket`); the call still goes to the real tls.connect.
+  const originalConnect = tls.connect;
+  const tunneled = [];
+  tls.connect = function recordTunneled(opts, ...rest) {
+    if (opts && typeof opts === 'object' && opts.socket) tunneled.push(opts);
+    return originalConnect.call(this, opts, ...rest);
+  };
+
+  const keys = ['CAREER_OPS_TRUST_PROXY_EGRESS', 'http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY'];
+  const prior = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    process.env.CAREER_OPS_TRUST_PROXY_EGRESS = '1';
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.address().port}`;
+    process.env.NO_PROXY = '';
+
+    await assert.rejects(fetchJson('https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/site/jobs', { timeoutMs: 5000 }));
+    await assert.rejects(fetchJson('https://jobs.example.com/api/jobs', { timeoutMs: 5000 }));
+  } finally {
+    tls.connect = originalConnect;
+    for (const k of keys) {
+      if (prior[k] === undefined) delete process.env[k];
+      else process.env[k] = prior[k];
+    }
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => target.close(r));
+  }
+
+  assert.ok(destinations.includes('acme.wd3.myworkdayjobs.com:443'), 'the Workday request went through the proxy');
+  assert.ok(destinations.includes('jobs.example.com:443'), 'the other request went through the proxy');
+
+  // On the wire: the Workday hello offers h2 first, as BROWSER_LIKE_TLS does.
+  const workdayHello = hellos.find((h) => h.servername === 'acme.wd3.myworkdayjobs.com');
+  assert.ok(workdayHello, 'the target saw the Workday ClientHello');
+  assert.deepEqual(workdayHello.protocols, ['h2', 'http/1.1']);
+
+  // The tunneled TLS options: the browser-like profile for Workday only.
+  const workday = tunneled.find((o) => o.servername === 'acme.wd3.myworkdayjobs.com');
+  const other = tunneled.find((o) => o.servername === 'jobs.example.com');
+  assert.ok(workday && other, 'both requests opened a TLS session inside the tunnel');
+  assert.equal(workday.ciphers, BROWSER_LIKE_TLS.ciphers);
+  assert.equal(workday.sigalgs, BROWSER_LIKE_TLS.sigalgs);
+  assert.equal(workday.requestOCSP, true);
+  assert.equal(workday.secureOptions, BROWSER_LIKE_TLS.secureOptions);
+  assert.equal('ciphers' in other, false, 'another host keeps Node default ciphers');
+  assert.equal('sigalgs' in other, false);
 });
