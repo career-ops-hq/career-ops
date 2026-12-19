@@ -48,9 +48,18 @@ test('employment type: an inflected temporary adjective still reads as temporary
     'Ikke midlertidige stillinger', 'ikke en midlertidig stilling', 'inte ett tillfälligt jobb', 'inte en tidsbegränsad tjänst',
     'icke tidsbegränsade anställningar', 'Icke tidsbegränsad anställning', 'icke tillfälliga jobb',
     'ej tidsbegränsade anställningar', 'Ej tidsbegränsad anställning', 'ej en tidsbegränsad tjänst',
+    'anställningar som inte är tidsbegränsade', 'contratos que no son temporales', 'contratto che non è temporaneo',
+    'stillinger som ikke er midlertidige', 'praca, która nie jest tymczasowa',
   ]) {
     assert.equal(normalizeEmploymentType(v), undefined, v);
   }
+});
+
+test('employment type: a negation in one label does not reach the next', () => {
+  assert.equal(normalizeEmploymentType(['ej', 'full_time']), 'full_time');
+  assert.equal(normalizeEmploymentType(['inte', 'Tidsbegränsad']), 'temporary');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'nicht befristet']), 'full_time');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'befristet']), 'temporary');
 });
 
 test('employment type: priority and mixed labels follow the English rule', () => {

@@ -42,8 +42,13 @@ export const EMPLOYMENT_TYPES = Object.freeze(['internship', 'temporary', 'contr
 // stazu", "ikke midlertidig"), each optionally followed by a small article or
 // "de" ("pas de stage", "ohne ein Praktikum", "inte ett tillfälligt jobb").
 // Swedish "icke" and "ej" are the formal "inte": "icke tidsbegränsad
-// anställning", "ej tidsbegränsade anställningar".
-const NOT_NEGATED = String.raw`(?<!\b(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|icke|ej|ikke|utan|bez|nie|nao|sem)(?: (?:an?|de|d|ein|eine|einen|un|una|um|uma|een|en|ett|et))? )`;
+// anställning", "ej tidsbegränsade anställningar". A form of "to be" may
+// sit between the negation and the term: "som inte är tidsbegränsade", "que
+// no son temporales", "che non è temporaneo", "nie jest tymczasowa".
+const NEGATION = '(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|icke|ej|ikke|utan|bez|nie|nao|sem)';
+const COPULA = '(?:is|are|ist|sind|es|son|est|sont|e|sono|sao|ar|er|zijn|jest|sa)';
+const ARTICLE = '(?:an?|de|d|ein|eine|einen|un|una|um|uma|een|en|ett|et)';
+const NOT_NEGATED = String.raw`(?<!\b${NEGATION}(?: ${COPULA})?(?: ${ARTICLE})? )`;
 
 /**
  * @param {string} terms - the alternation of whole-word terms for one type.
@@ -177,13 +182,14 @@ function foldEmploymentText(raw) {
  */
 export function normalizeEmploymentType(raw) {
   const labels = Array.isArray(raw) ? raw : [raw];
-  const text = labels
+  // Each label is read on its own, so a negation in one ("ej") never reaches
+  // the next ("full_time"); the type order still decides between them.
+  const texts = labels
     .filter((v) => typeof v === 'string' && v.trim() !== '')
     .map((v) => foldEmploymentText(/** @type {string} */ (v)))
-    .join(' ');
-  if (!text) return undefined;
+    .filter(Boolean);
   for (const [type, pattern] of PATTERNS) {
-    if (pattern.test(text)) return type;
+    if (texts.some((text) => pattern.test(text))) return type;
   }
   return undefined;
 }
