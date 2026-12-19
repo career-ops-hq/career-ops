@@ -385,17 +385,28 @@ export async function renderAndMarkPdf({ spawnFn, execPath, coreRoot, pdfPaths, 
   if (render.delivered) keepTailoredHtml(pdfPaths, warnings);
   const atsTarget = ats?.html && ats.finalPdf && ats.finalPdf !== pdfPaths.finalPdf ? ats.finalPdf : null;
   if (render.delivered && atsTarget) {
+    const previousAts = pdfFingerprint(atsTarget);
     const atsRender = await spawnAtsPdf({ spawnFn, execPath, coreRoot, html: ats.html, finalPdf: atsTarget, format, dataRoot });
     if (!atsRender.delivered) {
+      // Whatever is at the ATS path goes: an earlier ATS PDF was built from the
+      // CV the styled render just replaced. A refused render's stderr says that
+      // file was left unchanged, true when generate-pdf exited, so the warning
+      // names the removal that came after, and which file it was.
+      const leftBehind = pdfFingerprint(atsTarget);
+      let removed = "";
       try {
-        fs.rmSync(atsTarget, { force: true });
+        fs.rmSync(atsTarget);
+        const name = path.basename(atsTarget);
+        removed = leftBehind === previousAts
+          ? ` The previous ATS PDF ${name} was then removed because it was built from the earlier CV.`
+          : ` The ATS PDF this render wrote to ${name} was then removed.`;
       } catch (err) {
-        warnings.push(`Could not remove the previous ATS PDF ${path.basename(atsTarget)}: ${err.message}`);
+        if (err.code !== "ENOENT") warnings.push(`Could not remove the previous ATS PDF ${path.basename(atsTarget)}: ${err.message}`);
       }
       const why = atsRender.ok
         ? undeliveredRenderError(atsRender, atsTarget)
         : (atsRender.stderr || "render failed");
-      warnings.push(`ATS PDF was not created: ${why}. Apply will use the styled PDF.`);
+      warnings.push(`ATS PDF was not created: ${why.replace(/\.\s*$/, "")}.${removed} Apply will use the styled PDF.`);
     }
   }
   cleanupPdfScratch(path.dirname(pdfPaths.html), `cv-web-${reportNum}.`);
