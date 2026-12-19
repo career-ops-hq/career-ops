@@ -78,23 +78,23 @@ const stemPattern = (body) => new RegExp(`(?<!${WORD_CHAR})${body}`, 'u');
 // does not split a word either.
 function compilePrefixedKeyword(kw) {
   if (kw.startsWith(WORD_PREFIX)) {
-    const bare = kw.slice(WORD_PREFIX.length).trim();
+    const bare = stripGenderMarkers(kw.slice(WORD_PREFIX.length)).trim();
     // A bare `word:` is a config typo. Matching NOTHING is the safe reading: as
     // a positive it simply contributes no match, while the alternative — an
     // empty pattern matching everything — would veto an entire scan from one
     // stray colon. Same trade as the "C++" note on scan.mjs's AND_SEPARATOR:
     // prefer a silent drop of one entry over a silent flood.
     if (!bare) return () => false;
-    const re = anchoredPattern(escapeForRegExp(bare));
-    return (lower) => re.test(lower);
+    const re = anchoredPattern(genderedBody(bare, { lastWord: true }));
+    return (lower) => re.test(stripGenderMarkers(lower));
   }
   if (kw.startsWith(STEM_PREFIX)) {
-    const bare = kw.slice(STEM_PREFIX.length).trim();
+    const bare = stripGenderMarkers(kw.slice(STEM_PREFIX.length)).trim();
     // Same reading as a bare `word:`: a stray prefix with nothing after it is a
     // typo, and matching nothing is the safe half of that trade.
     if (!bare) return () => false;
-    const re = stemPattern(escapeForRegExp(bare));
-    return (lower) => re.test(lower);
+    const re = stemPattern(genderedBody(bare, { lastWord: true }));
+    return (lower) => re.test(stripGenderMarkers(lower));
   }
   return null;
 }
@@ -130,20 +130,91 @@ export function foldAccents(s) {
 // positive "product manager" missed and the negative "sales engineer" let
 // the posting through.
 export function foldTitle(s) {
-  return foldAccents(String(s ?? '').toLowerCase()).replace(/\s+/g, ' ');
+  return foldAccents(String(s ?? '').normalize('NFC').toLowerCase()).replace(/\s+/g, ' ');
+}
+
+/**
+ * Strip gender-inclusive markers that survive the accent fold: the interpunct
+ * form "Chargé·e" and the parenthesized form "Chargé(e)". Applied to both the
+ * keyword and the title so both sides agree.
+ * @param {string} s
+ */
+export function stripGenderMarkers(s) {
+  // Both singular and plural inclusive markers: "Chargé·e" / "Chargé·es" and
+  // "Chargé(e)" / "Chargé(e)s" collapse to the plain stem. The gender letter is
+  // required after the interpunct so unrelated separators are left intact, and
+  // the marker must sit at a real word boundary — not before a hyphen, so
+  // "·e-commerce" is preserved and still matches a negative "word:e-commerce".
+  return s.replace(/\u00b7es?\b(?!-)/g, '').replace(/\(e\)s?/g, '');
+}
+
+/**
+ * Build the escaped, gender-suffixed pattern body for a folded keyword. A word
+ * that ends in a single "e" (folded from an accented -é stem) may take an
+ * optional feminine suffix "e"/"es"; words ending in "ee" (like "musee" from
+ * "musée") stay exact so a negative "musée" never matches the "muse" inside
+ * "amusement". When `lastWord` is true the final word gets the suffix too —
+ * needed for the boundary-anchored `word:`/`stem:` prefixed matchers, which
+ * otherwise reject "Chargée de projets" because of the trailing "s".
+ *
+ * @param {string} foldedKw
+ * @param {{lastWord?: boolean}} [opts]
+ * @returns {string}
+ */
+function genderedBody(foldedKw, { lastWord = false } = {}) {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = foldedKw.split(' ');
+  return parts.map((word, i) => {
+    const escWord = esc(word);
+    const isLast = i === parts.length - 1;
+    if (i < parts.length - 1) {
+      if (word.endsWith('e') && !word.endsWith('ee')) return `${escWord}(?:e|es)?`;
+      return escWord;
+    }
+    // Final word: allow the feminine suffix when the stem ends in a single "e"
+    // (folded from -é). No plural "s" is added — the whole-word default
+    // intentionally drops noun plurals (domain-filter contract), and marker
+    // normalization is all the prefixed path needs (#7433 finding 3).
+    if (isLast && lastWord) {
+      if (word.endsWith('e') && !word.endsWith('ee')) return `${escWord}(?:e|es)?`;
+      return escWord;
+    }
+    return escWord;
+  }).join(' ');
+}
+
+/**
+ * Build a substring matcher for a folded keyword that also accepts French
+ * feminine gender forms of words ending in -é. E.g. the keyword "chargé de
+ * projet" (folded "charge de projet") also matches "chargée/chargées de
+ * projets". Ordinary words like "musée" (folded "musee") are left exact.
+ *
+ * @param {string} foldedKw
+ * @returns {RegExp}
+ */
+function genderedSubstringPattern(foldedKw) {
+  return new RegExp(genderedBody(foldedKw));
 }
 
 export function compileKeyword(kw) {
-  const prefixed = compilePrefixedKeyword(kw);
-  if (prefixed) return prefixed;
-  if (/^[a-z]{2,3}$/.test(kw)) {
+  const markerless = stripGenderMarkers(kw);
+  // A keyword that collapses to empty or whitespace (e.g. "(e)") must not
+  // become an empty pattern that matches everything — return a matcher that
+  // rejects all titles.
+  if (!markerless.trim()) return () => false;
+  const prefixed = compilePrefixedKeyword(markerless);
+  if (prefixed) {
+    return (lower) => prefixed(stripGenderMarkers(lower));
+  }
+  if (/^[a-z]{2,3}$/.test(markerless)) {
     // The same boundary as above, not \b: \b is ASCII-only, so "vp" matched
     // inside an accented word while `word:vp` did not. Two spellings of one
     // rule in one file is the drift this module was extracted to end.
-    const re = anchoredPattern(kw);
-    return (lower) => re.test(lower);
+    const re = anchoredPattern(markerless);
+    return (lower) => re.test(stripGenderMarkers(lower));
   }
-  return (lower) => lower.includes(kw);
+  const re = genderedSubstringPattern(markerless);
+  return (lower) => re.test(stripGenderMarkers(lower));
 }
 
 /**
@@ -168,7 +239,17 @@ export function compileKeyword(kw) {
  * @returns {(lower: string) => boolean}
  */
 export function compileContentKeyword(kw) {
-  return compilePrefixedKeyword(kw) ?? ((lower) => lower.includes(kw));
+  // Content keywords arrive lowercased but not accent-folded (scan.mjs's
+  // normalizeKeywordList; content matching is lowercase substring with no
+  // accent folding by design). Strip gender markers so "word:charge(e)"
+  // matches the stripped description "charge".
+  const markerless = stripGenderMarkers(kw);
+  // A keyword that collapses to empty or whitespace (e.g. "(e)") must not
+  // become an empty pattern that matches everything.
+  if (!markerless.trim()) return () => false;
+  const prefixed = compilePrefixedKeyword(markerless);
+  if (prefixed) return prefixed;
+  return (lower) => stripGenderMarkers(lower).includes(markerless);
 }
 
 // content_filter trait matching (#6020): see the "Trait matching" header in
