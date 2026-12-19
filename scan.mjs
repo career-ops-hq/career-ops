@@ -695,15 +695,40 @@ function compileUsStateAbbrev(abbr) {
 // not also a USPS code, or a USPS code before a postal code that is not a US
 // ZIP code: in "Cambridge, Middlesex County, MA, 02139" MA is the state, and in
 // "Sydney, Nova Scotia, CA, B1P 7B4" CA is Canada. A state code with its ZIP
-// code ("Chicago, USA, IL 60606") is not a postal part. The FL in "Coconut Creek,
-// FL 33073" stays a state too. A state name after its own code is the state,
-// not a country: "Atlanta, GA, Georgia, 30303".
+// code after the US ("Chicago, USA, IL 60606") is not a postal part. The FL in
+// "Coconut Creek, FL 33073" stays a state too. A state name after its own code
+// is the state, not a country: "Atlanta, GA, Georgia, 30303". A list joined by
+// commas that names the US before a foreign country keeps its US places:
+// "Austin, TX, USA, Waterloo, ON, Canada".
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 const US_STATE_ZIP_RE = /^\p{L}{2}\s+\d{5}(?:-\d{4})?$/u;
+const US_IN_PLACE_RE = /,\s*(?:usa|us|united states)\s*,/;
 
+// canonicalCountryName walks the whole country list, and every state code
+// checks the same parts again, so each part is looked up once.
+const countryNameCache = new Map();
+function countryNameOf(part) {
+  if (!countryNameCache.has(part)) {
+    if (countryNameCache.size > 10000) countryNameCache.clear();
+    countryNameCache.set(part, canonicalCountryName(part));
+  }
+  return countryNameCache.get(part);
+}
+
+// Every US state code calls this with the same text, so the last result is kept.
+let lastPlacesInput;
+let lastPlacesOutput;
 function placesWithoutCountryCode(lower) {
+  if (lower !== lastPlacesInput) {
+    lastPlacesOutput = splitPlacesWithoutCountryCode(lower);
+    lastPlacesInput = lower;
+  }
+  return lastPlacesOutput;
+}
+
+function splitPlacesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     let parts = place.split(',');
     const stateNameAfterCode = (ps) => {
@@ -716,13 +741,16 @@ function placesWithoutCountryCode(lower) {
     const last = beforePostal.at(-1).trim();
     const country = /^\p{L}{2}$/u.test(last)
       ? last === 'us' || !USPS_CODES.has(last) || !usZip
-      : Boolean(canonicalCountryName(last)) && !stateNameAfterCode(beforePostal);
-    const stateZip = US_STATE_ZIP_RE.test(parts[beforePostal.length]?.trim() ?? '');
+      : Boolean(countryNameOf(last)) && !stateNameAfterCode(beforePostal);
+    const usCountry = last === 'us' || countryNameOf(last) === 'United States';
+    const stateZip = usCountry && US_STATE_ZIP_RE.test(parts[beforePostal.length]?.trim() ?? '');
     if (beforePostal.length < parts.length && country && !stateZip) parts = beforePostal;
     if (stateNameAfterCode(parts)) return [place];
     const code = parts.at(-1).trim();
-    if (parts.length >= 2 && !/^\p{L}{2}$/u.test(code) && canonicalCountryName(code)) {
-      return canonicalCountryName(code) === 'United States' ? [parts.slice(0, -1).join(',')] : [];
+    const name = parts.length >= 2 && !/^\p{L}{2}$/u.test(code) ? countryNameOf(code) : '';
+    if (name) {
+      if (name === 'United States') return [parts.slice(0, -1).join(',')];
+      return US_IN_PLACE_RE.test(place) ? [place] : [];
     }
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
     if (parts.length === 2) {
