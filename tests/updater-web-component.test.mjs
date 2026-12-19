@@ -18,7 +18,7 @@
 import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync, chmodSync } from 'fs';
 import { join, dirname } from 'path';
 import { pathToFileURL } from 'url';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { pass, fail } from './helpers.mjs';
 import { ROOT, fixtureBase } from './helpers/web-update-fixture.mjs';
 
@@ -796,13 +796,18 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       ['a carried path that climbs out of web/', { phase: 'swapped', carried: ['../outside'] }],
       ['an absolute carried path', { phase: 'swapped', carried: [join(base, 'outside')] }],
       ['a headBefore that is not a commit id', { phase: 'committed', headBefore: 'main~3' }],
+      // Cut short or written by hand: each missing field decides what is moved or deleted.
+      ['no hadWeb', { phase: 'swapped', hadWeb: undefined }],
+      ['no source', { phase: 'swapped', source: undefined }],
+      ['no carried list', { phase: 'swapped', carried: undefined }],
+      ['no service state', { phase: 'swapped', service: undefined }],
     ];
     for (const [label, fields] of tampered) {
       seed();
       putJournal(fields);
       let message = '';
       try { webLib.recoverWebUpdate(ctx); } catch (err) { message = err.message; }
-      if (/cannot be read \(its /.test(message) && existsSync(journalPath()) && existsSync(webLib.webUpdateDir(ctx)) && repoDiskIs(v1Web) && repoHead() === v1Sha) {
+      if (/cannot be read \(its? /.test(message) && existsSync(journalPath()) && existsSync(webLib.webUpdateDir(ctx)) && repoDiskIs(v1Web) && repoHead() === v1Sha) {
         pass(`journal with ${label}: refused, nothing renamed, deleted or reset`);
       } else fail(`journal with ${label}: ${JSON.stringify(message)}`);
     }
@@ -829,7 +834,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   }
   {
     // Names that are ordinary files on POSIX but a drive or a separator on Windows.
-    const journal = { version: 1, run: runName, phase: 'swapped', headBefore: v1Sha, carried: ['a:b.txt', 'x\\y'], ignoredCollisions: [] };
+    const journal = { version: 1, run: runName, phase: 'swapped', source: target, headBefore: v1Sha, hadWeb: true, carried: ['a:b.txt', 'x\\y'], ignoredCollisions: [], service: { running: false } };
     if (webLib.journalProblem(journal, 'linux') === '' && webLib.journalProblem(journal, 'darwin') === '' && webLib.journalProblem(journal, 'win32') !== '') {
       pass('journal paths: `a:b.txt` and `x\\y` are accepted on POSIX and refused on Windows');
     } else fail(`platform paths: ${webLib.journalProblem(journal, 'linux')} / ${webLib.journalProblem(journal, 'win32')}`);
@@ -848,6 +853,166 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       && !existsSync(runDir) && webLib.readWebJournal(ctx) === null) {
       pass('interrupted after a successful build: recovery keeps the new web/ and only cleans up');
     } else fail(`prepared: ${JSON.stringify({ result, recovered })}`);
+  }
+
+  // ── 5. recovery while web/ may be in use, and run folders no journal names ──
+  console.log('\n🧪 recover-web: services, scans and processes using web/; leftover run folders');
+  // A real interrupted update: killed right after HEAD moved to the web/ commit.
+  const interrupted = () => {
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'update-ref' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const journal = webLib.readWebJournal(ctx);
+    if (crash.status === 0 || !journal) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
+    const runDir = join(webLib.webUpdateDir(ctx), journal.run);
+    const snapshot = () => JSON.stringify([repoHead(), read(journalPath()), existsSync(runDir) && readdirSync(runDir).sort(), read(join(repo, 'web', 'package.json'))]);
+    return { journal, runDir, before: snapshot(), snapshot };
+  };
+  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null } = {}) => {
+    const warnings = [];
+    const events = [];
+    let state = service;
+    const c = webLib.createWebUpdateContext({
+      root: repo, dataRoot: repo, env: gitEnv, locallyModified: () => [], lockWaitMs: 100, log: () => {}, warn: (line) => warnings.push(line),
+    });
+    Object.assign(c, { platform, uid: 501, home: service ? withPlist : withoutPlist, sleep: () => {} });
+    c.run = run || ((command, args) => {
+      events.push(`${command} ${args[0]}`);
+      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
+      if (args[0] === 'bootout') { state = 'stopped'; return { status: 0, stdout: '', stderr: '' }; }
+      if (args[0] === 'bootstrap') { state = 'running'; return { status: 0, stdout: '', stderr: '' }; }
+      return { status: 0, stdout: '', stderr: '' };
+    });
+    if (processDirs) c.processDirs = processDirs;
+    let result;
+    let error = '';
+    try {
+      result = webLib.recoverWebUpdate(c);
+    } catch (err) {
+      error = err.message;
+    }
+    return { result, error, events, warnings, state: () => state };
+  };
+  const restoredWell = (r) => r.result?.status === 'restored' && repoHead() === v1Sha && repoDiskIs(v1Web)
+    && read(join(repo, 'web', '.env.local')) === 'SECRET=1\n' && webLib.readWebJournal(ctx) === null;
+  {
+    // The service came back on its own (KeepAlive, a reboot) on the half-updated
+    // web/: recovery stops it before moving anything and starts it afterwards.
+    const { before, snapshot } = interrupted();
+    const r = recoverWith({ service: 'running' });
+    const stopAt = r.events.indexOf('launchctl bootout');
+    if (before !== '' && restoredWell(r) && stopAt >= 0 && r.events.lastIndexOf('launchctl bootstrap') > stopAt && r.state() === 'running') {
+      pass('recover-web with the dashboard service running: stopped before the restore, started again after it');
+    } else fail(`recover with a running service: ${JSON.stringify({ ...r, now: snapshot() })}`);
+  }
+  {
+    // win32: the dashboard task's state cannot be read.
+    const { before, snapshot } = interrupted();
+    const r = recoverWith({
+      platform: 'win32',
+      run: (command, args) => (command === 'powershell.exe' && args.at(-1).includes('recurring scan')
+        ? { status: 0, stdout: 'none\r\n', stderr: '' }
+        : { status: 1, stdout: '', stderr: 'Get-ScheduledTask : Access is denied.' }),
+    });
+    if (/dashboard service is running cannot be told/.test(r.error) && /Nothing was changed/.test(r.error) && snapshot() === before) {
+      pass('recover-web when the dashboard service\'s state cannot be read: refused before anything moved, journal kept');
+    } else fail(`recover with an unreadable service: ${JSON.stringify({ ...r, same: snapshot() === before })}`);
+  }
+  {
+    // The service is running and will not stop.
+    const { before, snapshot } = interrupted();
+    const r = recoverWith({
+      service: 'running',
+      run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: '', stderr: '' } : { status: 5, stdout: '', stderr: 'Boot-out failed: 5' }),
+    });
+    if (/could not stop the dashboard service/.test(r.error) && snapshot() === before) {
+      pass('recover-web when the running dashboard service will not stop: refused before anything moved');
+    } else fail(`recover with a service that will not stop: ${JSON.stringify({ ...r, same: snapshot() === before })}`);
+  }
+  {
+    // A scheduled scan holds the runner lock.
+    const { before, snapshot } = interrupted();
+    const lockDir = webLib.scheduledRunnerLockDir({ dataRoot: repo, env: {} });
+    mkdirSync(dirname(lockDir), { recursive: true });
+    const { tryAcquireDirLockSync, releaseOrWarn } = await import(pathToFileURL(join(ROOT, 'lib', 'dir-lock.mjs')).href);
+    const lock = tryAcquireDirLockSync(lockDir, { owner: { holder: 'test scan' } });
+    const r = recoverWith();
+    const unchanged = snapshot() === before;
+    releaseOrWarn(lock);
+    const after = recoverWith();
+    if (lock && /A scheduled scan is running/.test(r.error) && unchanged && restoredWell(after) && !existsSync(lockDir)) {
+      pass('recover-web while a scheduled scan runs: refused before anything moved; recovers once the scan has ended, lock released');
+    } else fail(`recover during a scan: ${JSON.stringify({ lock: !!lock, error: r.error, unchanged, after: after.result?.status, lockLeft: existsSync(lockDir) })}`);
+    rmSync(join(repo, 'data'), { recursive: true, force: true });
+  }
+  {
+    // Processes cannot be listed: refused, with the way to restore by hand.
+    const { before, snapshot, runDir } = interrupted();
+    const r = recoverWith({ processDirs: () => ({ unknown: 'lsof could not list processes (spawnSync lsof ENOENT)' }) });
+    if (/cannot be told: lsof could not list/.test(r.error) && r.error.includes(join(runDir, 'previous')) && snapshot() === before) {
+      pass('recover-web when running processes cannot be listed: refused before anything moved, naming the previous web/');
+    } else fail(`recover with unknown processes: ${JSON.stringify({ ...r, same: snapshot() === before })}`);
+  }
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    // A real process working in web/ (an orphaned npm build, or a dashboard run
+    // by hand): recovery refuses while it runs, and goes ahead once it ends.
+    const { before, snapshot } = interrupted();
+    const busy = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: join(repo, 'web'), stdio: 'ignore' });
+    const listCtx = webLib.createWebUpdateContext({ root: repo, dataRoot: repo, env: gitEnv, locallyModified: () => [], log: () => {}, warn: () => {} });
+    let seen = false;
+    for (let i = 0; i < 50 && !seen; i++) {
+      await new Promise((done) => setTimeout(done, 100));
+      const found = webLib.processesUsing(listCtx, [join(repo, 'web')]);
+      seen = 'pids' in found && found.pids.includes(busy.pid);
+    }
+    const r = recoverWith({ processDirs: listCtx.processDirs });
+    const unchanged = snapshot() === before;
+    busy.kill('SIGKILL');
+    await new Promise((done) => busy.once('exit', done));
+    const after = recoverWith({ processDirs: listCtx.processDirs });
+    if (seen && r.error.includes(`${busy.pid}`) && /working in web\//.test(r.error) && unchanged && restoredWell(after)) {
+      pass(`recover-web with a process working in web/ (${process.platform === 'linux' ? '/proc' : 'lsof'}): refused while it runs, restored once it ended`);
+    } else fail(`recover with a process in web/: ${JSON.stringify({ seen, error: r.error, unchanged, after: after.result?.status })}`);
+  } else {
+    pass('recover-web with a real process in web/: not run on this platform (Windows refuses to rename a directory in use)');
+  }
+  {
+    // Cleaning up after a finished update leaves web/ alone, so a running
+    // dashboard on the new web/ is not stopped for it.
+    seed();
+    await txn();
+    const updatedHead = repoHead();
+    const runDir = join(webLib.webUpdateDir(ctx), runName);
+    mkdirSync(join(runDir, 'previous'), { recursive: true });
+    putJournal({ phase: 'done', newCommit: updatedHead });
+    const r = recoverWith({ service: 'running' });
+    if (r.result?.status === 'finished' && !r.events.some((e) => /bootout|bootstrap/.test(e)) && !existsSync(runDir) && repoWeb() === targetWeb) {
+      pass('recover-web after a finished update: cleans up without stopping the dashboard running on the new web/');
+    } else fail(`finish forward with a running service: ${JSON.stringify(r)}`);
+  }
+  {
+    // A finished update whose web/ has gone missing: the previous tree may be
+    // the only copy left, so it is kept rather than deleted.
+    seed();
+    const runDir = join(webLib.webUpdateDir(ctx), runName);
+    mkdirSync(runDir, { recursive: true });
+    renameSync(join(repo, 'web'), join(runDir, 'previous'));
+    putJournal({ phase: 'done' });
+    const r = recoverWith();
+    if (r.result?.status === 'finished' && existsSync(join(runDir, 'previous', 'notes.md')) && r.warnings.some((w) => /web\/ is missing/.test(w))) {
+      pass('web/ missing when the run folder is cleaned up: its copy of web/ is kept, and said so');
+    } else fail(`missing web/ at cleanup: ${JSON.stringify(r)} previous=${existsSync(join(runDir, 'previous'))}`);
+  }
+  {
+    // Run folders with no journal (it was lost or removed by hand): recover-web
+    // lists them and deletes nothing.
+    seed();
+    const runDir = join(webLib.webUpdateDir(ctx), runName);
+    mkdirSync(join(runDir, 'previous'), { recursive: true });
+    writeFileSync(join(runDir, 'previous', 'only-copy.md'), 'mine\n');
+    const r = recoverWith();
+    if (r.result?.status === 'none' && r.result.leftovers?.includes(runDir) && read(join(runDir, 'previous', 'only-copy.md')) === 'mine\n') {
+      pass('run folders with no journal: listed by recover-web, nothing deleted');
+    } else fail(`leftover run folder: ${JSON.stringify(r)}`);
   }
 }
 

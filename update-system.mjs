@@ -6115,7 +6115,9 @@ export function reportWebResult(result) {
 /**
  * `update-system.mjs recover-web`: restore the web/ an interrupted update left,
  * and start the dashboard service again if that update stopped it. Changes
- * nothing else, and needs no network.
+ * nothing else, and needs no network. Refuses before changing anything while a
+ * scheduled scan, the dashboard service (whose state must be readable) or any
+ * process working in web/ may be using it (lib/update-web.mjs recoverWebUpdate).
  */
 async function recoverWeb() {
   assertOwnGitToplevel();
@@ -6128,6 +6130,13 @@ async function recoverWeb() {
     const result = mod.recoverWebUpdate(ctx);
     if (result.status === 'none') {
       console.log('No interrupted web/ update was found. Nothing to recover.');
+      if (result.leftovers?.length) {
+        // No journal names them, so nothing here deletes them: one may hold
+        // the only copy of a file of the user's.
+        console.log(`${result.leftovers.length} folder(s) from an earlier web/ update are left, with no journal to say what they hold:`);
+        for (const dir of result.leftovers) console.log(`  ${dir}`);
+        console.log('previous/ in each is a web/ as it was before that update. Move anything you want into web/, then delete them.');
+      }
       return;
     }
     const { journal } = result;
