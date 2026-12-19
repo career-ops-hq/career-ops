@@ -85,7 +85,7 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
@@ -1499,7 +1499,8 @@ export function dedupTokenFor(job, provider) {
  * Checkpoint offers the pipeline does not already hold. A Workday requisition
  * key misses a URL that scan-history never recorded, so the URL key counts
  * too. That requisition key is kept, or the other site of the same posting
- * comes back as new.
+ * comes back as new. The provider's listing identity counts as well, so a
+ * posting already saved under another URL is not saved again.
  *
  * @param {object[] | null | undefined} offers
  * @param {Set<string>} seenUrls
@@ -1508,7 +1509,8 @@ export function unseenCheckpointOffers(offers, seenUrls) {
   const fresh = [];
   for (const offer of offers || []) {
     const token = dedupTokenFor(offer, providerForSource(offer.source));
-    if (seenUrls.has(token)) continue;
+    const identityToken = refreshListingKey(offer);
+    if (seenUrls.has(token) || (identityToken && seenUrls.has(identityToken))) continue;
     const urlKey = seenJobKey(offer.url);
     if (urlKey && seenUrls.has(urlKey)) {
       seenUrls.add(token);
@@ -1730,8 +1732,10 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       // behavior as before; kept via the shared helper so the two dedup sites
       // in this file can't quietly drift apart (#3439).
       const dedupToken = dedupTokenFor(job, provider);
-      if (seenUrls.has(dedupToken)) continue;
+      const identityToken = refreshListingKey(job);
+      if (seenUrls.has(dedupToken) || (identityToken && seenUrls.has(identityToken))) continue;
       seenUrls.add(dedupToken);
+      if (identityToken) seenUrls.add(identityToken);
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
   }, () => { if (progress) progress.companiesScanned++; });
@@ -2183,10 +2187,12 @@ async function main() {
   // sites, and only fresh-run offers were reseeded with the provider key
   // (#3439). `portal` here is scan-history.tsv's recorded `offer.source`, so
   // providerForSource resolves it the same way the checkpoint reseed above
-  // does.
+  // does. `listingKey` is the row's provider listing identity, the token
+  // scan.mjs matches a posting on when its URL changed; scan.mjs and this
+  // sweep share the history, so each needs the other's identities.
   // scanHistoryPolicy: the recheck window scan.mjs applies to the same history.
   const { seen: seenUrls } = loadSeenUrls(scanHistoryPolicy(config), {
-    extraTokensFor: (url, portal) => providerForSource(portal)?.dedupKey?.({ url }),
+    extraTokensFor: (url, portal, listingKey) => [providerForSource(portal)?.dedupKey?.({ url }), listingKey ? `listing:${listingKey}` : null],
   });
   const blacklist = loadBlacklist();
   opts.blacklist = blacklist;
@@ -2283,9 +2289,12 @@ async function main() {
   // collapsed them (#3439). o.source is "{sourcesKey}-full" for the main
   // sweep and "{seedId}-seed" for seed offers; SOURCES has no seed entries,
   // so a seed offer's lookup misses and falls back to URL — its unchanged,
-  // pre-#3439 behavior.
+  // pre-#3439 behavior. The listing identity is reseeded too, as the sweep's
+  // own dedup check adds it.
   for (const o of newOffers) {
     seenUrls.add(dedupTokenFor(o, providerForSource(o.source)));
+    const identityToken = refreshListingKey(o);
+    if (identityToken) seenUrls.add(identityToken);
   }
   const completedSources = new Set(checkpoint?.completedSources || []);
   const cc = checkpoint?.counters || {};
@@ -2556,8 +2565,10 @@ async function main() {
         continue;
       }
       const dedupToken = dedupTokenFor(job, provider);
-      if (seenUrls.has(dedupToken)) continue;
+      const identityToken = refreshListingKey(job);
+      if (seenUrls.has(dedupToken) || (identityToken && seenUrls.has(identityToken))) continue;
       seenUrls.add(dedupToken); // intra-scan dedup
+      if (identityToken) seenUrls.add(identityToken);
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
   };
