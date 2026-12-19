@@ -5,6 +5,12 @@
 # Board moved and fixed: Hightouch, Thumbtack, Apollo.io (now Ashby), Togetherwork (new Greenhouse name).
 # Boards that answer but list 0 jobs today: Dataiku, Webflow, Spotify. Kept, will fill when they post.
 
+# Hide jobs that are clearly outside the US, on-site outside Chicago, or whose posted top pay is under the floor.
+# Unclear locations and jobs with no posted pay are kept. Set pay_floor to 0 to turn the pay rule off.
+filters:
+  hybrid_cities: ["Chicago"]
+  pay_floor: 150000
+
 title_filter:
   positive:
     - "AI Enablement"

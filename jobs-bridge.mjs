@@ -109,6 +109,59 @@ function money(n, cur) {
   return sym + Math.round(n).toLocaleString('en-US');
 }
 
+
+// ── Location and pay filter ─────────────────────────────────────────
+// Keep: remote and open to the US, or any place in a listed hybrid city (Chicago).
+// Hide: clearly outside the US, or an on-site US job in another city.
+// When a location is unclear (bare "Remote", "United States", an office code), keep it.
+
+const NON_US = /\b(canada|toronto|montreal|vancouver|ontario|quebec|united kingdom|uk|london|ireland|dublin|germany|berlin|munich|france|paris|spain|madrid|barcelona|netherlands|amsterdam|sweden|stockholm|poland|warsaw|portugal|lisbon|italy|milan|switzerland|zurich|israel|tel aviv|india|bangalore|bengaluru|mumbai|hyderabad|pune|singapore|hong kong|japan|tokyo|korea|seoul|china|beijing|shanghai|australia|sydney|melbourne|new zealand|brazil|sao paulo|mexico|argentina|colombia|dubai|uae|emea|apac|latam|europe)\b/i;
+const US_WORD = /\b(united states|usa|u\.s\.a?|us)\b/i;
+const US_PLACE = /,\s?[A-Z]{2}\b|\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|san francisco|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas|houston|philadelphia|san diego|san jose|palo alto|portland|minneapolis|detroit|nyc)\b/i;
+
+export function locationVerdict(location, cfg = {}) {
+  const loc = String(location || '').trim();
+  if (!loc) return { keep: true };
+  const hybrid = (cfg.hybrid_cities || ['Chicago']).map((c) => c.toLowerCase());
+  const places = loc.split(/\s*(?:;|\|)\s*/).filter(Boolean);
+  let reason = '';
+  for (const place of places) {
+    const lower = place.toLowerCase();
+    if (hybrid.some((c) => lower.includes(c))) return { keep: true };
+    const remote = lower.includes('remote');
+    const usWord = US_WORD.test(place);
+    const usPlace = US_PLACE.test(place);
+    if (NON_US.test(place) && !usWord && !usPlace) { reason = reason || `outside the US (${place})`; continue; }
+    if (remote) return { keep: true };
+    if (usPlace) { reason = reason || `on-site elsewhere (${place})`; continue; }
+    return { keep: true }; // unclear (bare "United States", office code): keep
+  }
+  return { keep: false, reason: reason || 'not remote US or Chicago' };
+}
+
+function moneyValues(pay) {
+  const text = String(pay || '');
+  const out = [];
+  const re = /\$\s?(\d[\d,]*(?:\.\d+)?)\s?([kK])?/g;
+  let m;
+  while ((m = re.exec(text))) {
+    let n = parseFloat(m[1].replace(/,/g, ''));
+    if (m[2]) n *= 1000;
+    out.push(n);
+  }
+  return out;
+}
+
+// Hide only when the posted top of the range is below the floor. Hourly figures and missing pay are kept.
+export function payVerdict(pay, floor) {
+  if (!floor) return { keep: true };
+  const vals = moneyValues(pay).filter((n) => n >= 20000);
+  if (!vals.length) return { keep: true };
+  const max = Math.max(...vals);
+  if (max >= floor) return { keep: true };
+  return { keep: false, reason: `pay tops out at $${Math.round(max).toLocaleString('en-US')}, below the $${floor.toLocaleString('en-US')} floor` };
+}
+
 // ── Per-board adapters ──────────────────────────────────────────────
 // list(): cheap list call. Returns { title, url, location, postedAt, ...hints }.
 // detail(job): full posting text + pay. Only called for jobs that pass the filter.
@@ -229,6 +282,9 @@ async function main() {
   const usable = targets.filter((c) => c._api);
   const noApi = targets.filter((c) => !c._api).map((c) => c.name);
 
+  const filters = config.filters || {};
+  const payFloor = filters.pay_floor ?? 150000;
+  const hidden = [];
   let totalJobs = 0, filteredOut = 0, alreadySeen = 0;
   const matches = [];
   const errors = [];
@@ -240,6 +296,8 @@ async function main() {
       for (const j of jobs) {
         if (!j.url || !passes(j.title)) { filteredOut++; continue; }
         if (!includeSeen && seen[j.url]) { alreadySeen++; continue; }
+        const lv = locationVerdict(j.location, filters);
+        if (!lv.keep) { hidden.push(`${c.name} | ${j.title} | ${lv.reason}`); continue; }
         matches.push({ ...j, company: c.name, source: c._api.type });
       }
     } catch (e) { errors.push(`${c.name}: ${e.message}`); }
@@ -251,9 +309,12 @@ async function main() {
     try {
       const d = await ADAPTERS[j.source].detail(j);
       const text = d.text || '';
+      const pay = d.pay || findPayInText(text);
+      const pv = payVerdict(pay, payFloor);
+      if (!pv.keep) { hidden.push(`${j.company} | ${j.title} | ${pv.reason}`); return; }
       out.push({
         title: j.title, company: j.company, location: j.location,
-        pay: d.pay || findPayInText(text),
+        pay,
         url: j.url, postedAt: j.postedAt || '', source: j.source, text,
       });
     } catch (e) { errors.push(`${j.company} / ${j.title}: ${e.message}`); }
@@ -264,9 +325,11 @@ async function main() {
   console.log(`Companies scanned:   ${usable.length}${noApi.length ? ` (${noApi.length} skipped, no job board API: ${noApi.join(', ')})` : ''}`);
   console.log(`Jobs on those boards: ${totalJobs}`);
   console.log(`Dropped by title:    ${filteredOut}`);
+  console.log(`Hidden (location/pay): ${hidden.length}`);
   console.log(`Already seen:        ${alreadySeen}`);
   console.log(`New matches:         ${jobs.length}${jobs.length !== out.length ? ` (${out.length} postings, same job in several cities merged)` : ''}`);
   for (const o of jobs) console.log(`  + ${o.company} | ${o.title} | ${o.location || 'location not listed'} | ${o.pay || 'pay not posted'}`);
+  if (hidden.length) { console.log('\nHidden:'); hidden.forEach((h) => console.log('  - ' + h)); }
   if (errors.length) { console.log(`\nProblems (${errors.length}):`); errors.forEach((e) => console.log('  x ' + e)); }
 
   if (dryRun) { console.log('\n(dry run: nothing written, nothing remembered)'); return; }
