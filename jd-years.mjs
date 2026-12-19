@@ -52,6 +52,7 @@ import {
   fetchJdViaKnownApi,
   resolveJdApi,
   normalizeAshbyJob,
+  withApiTextClosure,
   normalizeGreenhouseJob,
   normalizeLeverJob,
   normalizeSmartRecruitersJob,
@@ -845,7 +846,7 @@ export function resolveExperienceFilter(block, profileYears) {
 // JD_TEXT_API_ATS entries (an embed hop, an HTML page) use
 // fetchJdViaKnownApi as-is. Normalizers are browser-extract.mjs's own, so
 // fetch-jd.mjs, `browser-extract.mjs jd` and this read the same text.
-const JSON_JD = /** @type {Record<string, (json: any, resolved: any, url: string, cap: number) => {text: string}|null>} */ ({
+const JSON_JD = /** @type {Record<string, (json: any, resolved: any, url: string, cap: number) => {text: string, closed?: boolean, evidence?: string}|null>} */ ({
   greenhouse: (json, _r, url, cap) => normalizeGreenhouseJob(json, url, cap),
   lever: (json, _r, url, cap) => normalizeLeverJob(json, url, cap),
   ashby: (json, r, url, cap) => normalizeAshbyJob(json, r.parts.jobId, url, cap),
@@ -875,7 +876,7 @@ export async function fetchJdText(url, { boardCache, ctx = makeHttpCtx() } = {})
   if (!normalize) {
     const result = await fetchJdViaKnownApi(url, JD_TEXT_CAP, JD_TIMEOUT_MS);
     if (!result) throw new Error(`${resolved.ats} JD fetch returned nothing`);
-    return result.text;
+    return jdTextOrThrow(result, resolved.ats);
   }
   const apiUrl = resolved.ats === 'greenhouse' ? `${resolved.apiUrl}?content=true` : resolved.apiUrl;
   const get = async () => {
@@ -894,8 +895,14 @@ export async function fetchJdText(url, { boardCache, ctx = makeHttpCtx() } = {})
   } else {
     json = await get();
   }
-  const result = normalize(json, resolved, url, JD_TEXT_CAP);
-  if (!result?.text) throw new Error(`${resolved.ats} answered without a JD for this posting`);
+  return jdTextOrThrow(withApiTextClosure(normalize(json, resolved, url, JD_TEXT_CAP), url, resolved.ats), resolved.ats);
+}
+
+// Both read paths above end here, so a closed posting (closedPosting() in
+// browser-extract.mjs) reads as closed, not as a JD or a fetch that failed.
+function jdTextOrThrow(result, ats) {
+  if (result?.closed) throw new Error(`${ats} says the posting is closed (${result.evidence})`);
+  if (!result?.text) throw new Error(`${ats} answered without a JD for this posting`);
   return result.text;
 }
 
