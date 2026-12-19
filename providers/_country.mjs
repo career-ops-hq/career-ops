@@ -503,8 +503,10 @@ export function withoutCityCountryCode(location, code) {
   return rest === text ? location : rest;
 }
 // "MI, Italy" or "WA 6000, Australia" at the end of a place: a two-letter region, its
-// postcode if there is one, and the country after it.
-const REGION_BEFORE_COUNTRY = /,\s*(\p{L}{2})(?:\s+\d[\d-]{3,8})?(\s*,\s*([^,;·|/()]+?))(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/gu;
+// postcode if there is one, and the country after it, up to the next separator. A "/"
+// needs spaces around it, as in TRAILING_ALPHA3, so both read the same places. No two
+// parts of the pattern match the same spaces, so a long run of them stays cheap.
+const REGION_BEFORE_COUNTRY = /,\s*(\p{L}{2})(?:\s+\d[\d-]{3,8})?(\s*,\s*(\p{L}[^,;·|/()]*))(?=[;·|()]|(?<=\s)\/\s|$)/gu;
 // Region codes of other countries that are also USPS state codes (ISO 3166-2, plus
 // India's older CT, OR and UT). Any other pair, such as "Boston, MA, Germany", is a
 // list of two places and keeps its state.
@@ -515,6 +517,11 @@ const REGIONS_LIKE_US_STATES = new Map(Object.entries({
   IN: 'ar ct ga la mn or tn ut',
   IT: 'al ar ca co ct me mi mn mo ms mt or pa ri tn va vt',
 }).map(([country, regions]) => [country, new Set(regions.split(' '))]));
+// The same by name, alias and three-letter code, so a lookup does not scan every country.
+const REGIONS_BY_COUNTRY_NAME = new Map([
+  ...[...COUNTRY_NAMES, ...COUNTRY_ALIASES].filter(c => c.name.length > 2).map(c => [c.name, c.code]),
+  ...Object.entries(ALPHA3_TO_ALPHA2).map(([alpha3, code]) => [alpha3.toLowerCase(), code]),
+].filter(([, code]) => REGIONS_LIKE_US_STATES.has(code)).map(([name, code]) => [name, REGIONS_LIKE_US_STATES.get(code)]));
 
 /**
  * The location without a region code that its own country follows: in
@@ -528,7 +535,7 @@ const REGIONS_LIKE_US_STATES = new Map(Object.entries({
  */
 export function withoutForeignRegionCode(location, mark = '') {
   return location.replace(REGION_BEFORE_COUNTRY, (all, region, rest, country) => (
-    [...countryKeywordCodes([country])].some(code => REGIONS_LIKE_US_STATES.get(code)?.has(region.toLowerCase())) ? mark + rest : all));
+    REGIONS_BY_COUNTRY_NAME.get(fold(country.split(/\s[–—-]\s/)[0]))?.has(region.toLowerCase()) ? mark + rest : all));
 }
 
 // The text without the cities that stand before a foreign region: "Victoria Park, WA,

@@ -55,12 +55,23 @@ test('a country list and a city of two countries read as before', () => {
   }
 });
 
+test('a long run of spaces does not slow the region check down', () => {
+  const start = performance.now();
+  for (const tail of ['!,', 'x', '/']) withoutForeignRegionCode(`, wa, ${' '.repeat(20000)}${tail}`);
+  assert.ok(performance.now() - start < 2000);
+  assert.equal(withoutForeignRegionCode('Perth, WA, Australia - Remote'), 'Perth, Australia - Remote');
+  assert.equal(withoutForeignRegionCode('Perth, WA, Australia / Austin, TX'), 'Perth, Australia / Austin, TX');
+  // Without spaces the country is not read, so the region stays, as before.
+  const germany = buildLocationFilter({ allow: ['Germany', 'Remote'] });
+  assert.equal(germany('Perth, WA, AUS/Austin TX', undefined, 'Engineer (Remote)'), false);
+});
+
 test('"/" and "|" separate places for the US state check', () => {
   const filter = buildLocationFilter({ always_allow: ['United States', 'USA'], allow: ['United States', 'USA'] });
-  for (const place of ['San Francisco, CA | Seattle, WA', 'Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA/Bellevue, WA', 'Austin TX / Perth, WA, Australia', 'Perth, WA, Australia | Austin TX', 'CA/NY/TX']) {
+  for (const place of ['San Francisco, CA | Seattle, WA', 'Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA/Bellevue, WA', 'San Francisco, CA / Toronto, ON, CA', 'Perth, WA, Australia | Austin TX', 'CA/NY/TX']) {
     assert.equal(filter(place, undefined, 'Engineer'), true, place);
   }
-  for (const place of ['DE/FR', 'DE / FR', 'Remote (DE/FR)', 'Germany (DE) / France (FR)', 'Perth, WA, Australia / Milano, MI, Italy', 'Toronto, ON, CA | Paris, France']) {
+  for (const place of ['DE/FR', 'DE / FR', 'Remote (DE/FR)', 'Germany (DE) / France (FR)', 'Perth WA / Australia', 'Perth, WA, Australia / Milano, MI, Italy', 'Toronto, ON, CA | Paris, France']) {
     assert.equal(filter(place, undefined, 'Engineer'), false, place);
   }
 });
