@@ -26,6 +26,9 @@ backfill sentinel `N/A` / `—`, or a literal `0`) — cannot be changed from th
 TUI: nothing identifies it but its position in the table. Give that row a
 number first.
 
+The `C` column picker's choices are saved to `data/dashboard-prefs.json` under
+the data root, so the next session opens with the same columns.
+
 ### Inbox tab
 
 The INBOX tab, left of ALL, lists the unchecked rows of the Pending section of
