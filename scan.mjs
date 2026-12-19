@@ -802,6 +802,10 @@ const WORLDWIDE_LOCATION_LABELS = new Set([
   'remote (worldwide)',
 ]);
 
+// A location that is only the home country says nothing about where in it the
+// role sits, so it admits a role only when the provider marks it remote.
+const BARE_US_LABELS = new Set(['united states', 'united states of america', 'usa', 'us', 'u.s.', 'u.s', 'u.s.a.', 'u.s.a']);
+
 const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
@@ -875,6 +879,7 @@ export function buildLocationFilter(locationFilter) {
   });
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
+  const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
@@ -920,6 +925,7 @@ export function buildLocationFilter(locationFilter) {
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
     if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
+    if (usHome && BARE_US_LABELS.has(lower) && offerWorkMode(offer) === 'remote') return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
@@ -4029,6 +4035,13 @@ function postedAtIsoDate(postedAt) {
   if (typeof postedAt !== 'number' || !Number.isFinite(postedAt) || postedAt <= 0) return '';
   return new Date(postedAt).toISOString().slice(0, 10);
 }
+// The offer's own work mode ('' when unknown): workplaceType, or isRemote.
+function offerWorkMode(offer) {
+  const type = normalizeWorkplaceType(offer?.workplaceType);
+  if (type) return type;
+  return offer?.isRemote === true ? 'remote' : '';
+}
+
 export function formatScanHistoryRow(offer, date, status = 'added') {
   const place = normalizeLocation(offer.location);
   const record = {
@@ -4071,7 +4084,9 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // `location` above stays as the provider wrote it, the way `company` does
     // beside `normalized_company`.
     normalized_location: place.location,
-    work_mode: place.workMode,
+    // The location text names no mode for a bare "United States", so fall back
+    // to the offer's own fields; the pending-row refilter reads this back.
+    work_mode: place.workMode || offerWorkMode(offer),
     metro: place.metro,
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
@@ -4358,7 +4373,7 @@ function sameJobWriteKey(url) {
 
 // The posting url a cached JD file recorded in its frontmatter when it was
 // saved. Null when the file is missing, unreadable or carries no safe url.
-function localJdPostingUrl(ref, root = DATA_ROOT) {
+export function localJdPostingUrl(ref, root = DATA_ROOT) {
   if (typeof ref !== 'string' || !LOCAL_JD_REF.test(ref)) return null;
   try {
     const text = readFileSync(path.join(root, ref.slice('local:'.length)), 'utf-8');
