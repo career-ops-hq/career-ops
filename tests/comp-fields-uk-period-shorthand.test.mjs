@@ -18,6 +18,7 @@ test('"pa" joined to the figure is annual pay, and a later "paid monthly" does n
   assert.deepEqual(read('£30,000PA'), [30000, 30000, 'GBP', 'year', false]);
   assert.deepEqual(read('GBP 30,000pa'), [30000, 30000, 'GBP', 'year', false]);
   assert.deepEqual(read('GBP 28,000 - 32,000pa'), [28000, 32000, 'GBP', 'year', false]);
+  assert.deepEqual(read('GBP 30000pa - GBP 35000pa'), [30000, 35000, 'GBP', 'year', false]);
   assert.deepEqual(read('Salary: £30,000pa plus benefits'), [30000, 30000, 'GBP', 'year', false]);
   assert.deepEqual(read('£28,000 - £32,000pa'), [28000, 32000, 'GBP', 'year', false]);
   assert.deepEqual(read('£28k-£32kpa'), [28000, 32000, 'GBP', 'year', false]);
@@ -29,6 +30,7 @@ test('"pd" is a day rate and "ph" an hourly rate', () => {
   assert.deepEqual(read('£500pd'), [130000, 130000, 'GBP', 'year', false]);
   assert.deepEqual(read('£500 p/d'), [130000, 130000, 'GBP', 'year', false]);
   assert.deepEqual(read('£500PD'), [130000, 130000, 'GBP', 'year', false]);
+  assert.deepEqual(read('GBP 500pd'), [130000, 130000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400pd outside IR35'), [104000, 104000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400 - £500 pd'), [104000, 130000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400 - 500pd'), [104000, 130000, 'GBP', 'year', false]);
@@ -36,6 +38,9 @@ test('"pd" is a day rate and "ph" an hourly rate', () => {
     assert.deepEqual(read(text), [104000, 130000, 'GBP', 'year', false], text);
   }
   assert.deepEqual(read('£12.50ph'), [12.5, 12.5, 'GBP', 'hour', false]);
+  // "p/h" ends a figure as it did before, so a code after it still marks the money.
+  assert.deepEqual(read('25p/h GBP'), [25, 25, 'GBP', 'hour', false]);
+  assert.deepEqual(read('GBP 25p/h'), [25, 25, 'GBP', 'hour', false]);
   assert.deepEqual(read('£11.44 - £13.00ph'), [11.44, 13, 'GBP', 'hour', false]);
 });
 
