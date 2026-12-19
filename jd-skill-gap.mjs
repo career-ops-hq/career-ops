@@ -32,7 +32,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
+import { isExperienceHeading, normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
 import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 
@@ -900,11 +900,27 @@ function isSkillsHeading(line, underSkillsSection = false) {
 }
 
 /**
+ * Whether a heading below a skills heading leaves it: a job entry
+ * (`### Company — Location`), or another CV section by name ("###### Experience"
+ * under "##### Skills"). "Languages" or "Infrastructure" is a group of skills.
+ * @param {string} line
+ */
+function startsOtherSection(line) {
+  const heading = normalizePandocLine(line);
+  if (parseCompanyHeading(heading)) return true;
+  const title = toPlainText(heading.replace(/^#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, ''));
+  return isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title));
+}
+
+/**
  * Split cv.md into its named skills sections (if any) and the remaining
  * prose, without relying on a Python-style end-of-string regex anchor. Every
- * skills heading contributes its section, up to the next heading of any
- * level, so a CV with both "## Core Skills" and "## Technical Platforms &
- * Tools" counts both.
+ * skills heading contributes its section, up to the next heading that is not a
+ * sub-heading of it, so a CV with both "## Core Skills" and "## Technical
+ * Platforms & Tools" counts both, and "### Languages" under "## Skills" stays
+ * inside. A sub-heading that starts something else still ends the section
+ * (startsOtherSection()), and a level-1 heading has no sub-headings: it is
+ * usually the candidate's name and title, and every later section sits below it.
  * @param {string} cvText
  * @returns {{namedSkillsText: string, proseText: string}}
  */
@@ -912,12 +928,21 @@ function splitSkillsSection(cvText) {
   const named = [];
   const prose = [];
   let inSkills = false;
+  let skillsLevel = 0; // level of the heading that opened the current section
   let underSkillsSection = false;
   for (const line of cvText.split('\n')) {
     const skillsHeading = isSkillsHeading(line, underSkillsSection);
     if (TOP_HEADING_RE.test(line)) underSkillsSection = skillsHeading;
     if (skillsHeading || ANY_HEADING_RE.test(line)) {
+      const level = line.match(/^#+/)[0].length;
+      const isSubHeading = inSkills && skillsLevel >= 2 && level > skillsLevel;
+      if (isSubHeading && !skillsHeading && !startsOtherSection(line)) {
+        // "### Python" can name a skill itself.
+        named.push(line);
+        continue;
+      }
       inSkills = skillsHeading;
+      if (skillsHeading && !isSubHeading) skillsLevel = level;
       // A skills heading itself belongs to neither side.
       if (!skillsHeading) prose.push(line);
       continue;
