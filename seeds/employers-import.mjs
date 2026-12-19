@@ -78,6 +78,7 @@ const SUBDOMAIN_HOSTS = Object.freeze({
   'bamboohr.com': 'bamboohr',
   'pinpointhq.com': 'pinpoint',
   'applicantpro.com': 'applicantpro',
+  'easycruit.com': 'easycruit',
   'careers.hibob.com': 'hibob',
   'hirehive.com': 'hirehive',
   'homerun.co': 'homerun',

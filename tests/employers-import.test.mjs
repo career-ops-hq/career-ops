@@ -88,6 +88,7 @@ test('every ATS, region and Workday host form round-trips through its builder', 
     { ats: 'bamboohr', board: 'acme' },
     { ats: 'pinpoint', board: 'acme' },
     { ats: 'applicantpro', board: 'acme' },
+    { ats: 'easycruit', board: 'acme' },
     { ats: 'hibob', board: 'acme-641e1b39232b' },
     { ats: 'hirehive', board: 'acme' },
     { ats: 'homerun', board: 'acme' },
@@ -167,6 +168,8 @@ const VARIANTS = [
   ['https://acme.applicantpro.com/jobs/3456789', { ats: 'applicantpro', board: 'acme' }],
   ['https://www.applicantpro.com/openings/acme/jobs/3456789', { ats: 'applicantpro', board: 'acme' }],
   ['https://www.applicantpro.com/OPENINGS/Acme/jobs/3456789', { ats: 'applicantpro', board: 'acme' }],
+  ['https://acme.easycruit.com/vacancy/3456789/12345?iso=gb', { ats: 'easycruit', board: 'acme' }],
+  ['https://Acme.EasyCruit.com/', { ats: 'easycruit', board: 'acme' }],
   ['https://acme-641e1b39232b.careers.hibob.com/jobs/2f9c1d1e-0000-4000-8000-000000000000/apply', { ats: 'hibob', board: 'acme-641e1b39232b' }],
   ['https://acme.hirehive.com/backend-engineer-x1y2z3', { ats: 'hirehive', board: 'acme' }],
   ['https://acme.homerun.co/backend-engineer', { ats: 'homerun', board: 'acme' }],
@@ -244,6 +247,7 @@ const REJECTS = [
   ['https://acme.eu.jobs.personio.de/', /the board is <company>\.jobs\.personio\.de/],
   ['https://jobs.personio.de/', /not a board host/],
   ['https://feeds.applicantpro.com/', /"feeds" is one of applicantpro's own subdomains/],
+  ['https://www.easycruit.com/', /"www" is a placeholder or a URL path word/],
   ['https://accounts.hirehive.com/login', /"accounts" is one of hirehive's own subdomains/],
   ['https://feed.homerun.co/', /feed\.homerun\.co\/<company>/],
   ['https://static.homerun.co/app.js', /"static" is one of homerun's own subdomains/],
@@ -381,7 +385,7 @@ test('importList: canonical inbox lines, every default written out; duplicates a
     [3, 'the same board as line 2'],
     [5, 'name contains an email address'],
     [6, 'website "not a domain" is not a domain name'],
-    [8, 'indeed.com is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday)'],
+    [8, 'indeed.com is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, easycruit, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday)'],
   ]);
   assert.equal(r.derivedNames, 1);
   assert.equal(r.rewritten, 2);
@@ -487,7 +491,7 @@ test('CLI: the committed boards and new ones become an inbox the validator accep
     assert.equal(written.reduce((sum, n) => sum + n, 0), known.length + 2);
     assert.equal(readFileSync(`${list}.rejected.csv`, 'utf8'), 'line,input,reason\n'
       + `${known.length + 4},https://nope.example/jobs,`
-      + '"nope.example is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday)"\n');
+      + '"nope.example is not a board host of a supported ATS (greenhouse, ashby, lever, workable, smartrecruiters, rippling, join, recruitee, breezy, bamboohr, pinpoint, applicantpro, easycruit, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, zoho-recruit, avature, clearcompany, jobvite, eightfold, adp-myjobs, successfactors-classic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday)"\n');
 
     const ownFiles = writeOwnDomainInbox(dir, ownDomain, '2026-11-10');
     const fileCount = parts + ownFiles.length + Number(ownFiles.length > 0); // includes the manifest
