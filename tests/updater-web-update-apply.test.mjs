@@ -13,7 +13,7 @@
  * service managers; real git and a real filesystem throughout.
  */
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, chmodSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync, spawnSync } from 'child_process';
 import { pass, fail, warn } from './helpers.mjs';
@@ -236,11 +236,9 @@ try {
     } else fail(`owner-bit edit during the web/ restore ${JSON.stringify(saved)} ${tail(r)}`);
   }
 
-  // The backup's updater has no recover-web and the web/ restore failed: the
-  // core is not rolled back to it, so the same command can be run again.
-  {
-    reset();
-    const applied = cli(['apply', '--include-web', '--confirm']);
+  // The backup apply just took, swapped for one from before recover-web (its
+  // tree without lib/update-web.mjs).
+  const backupWithoutRecoverWeb = () => {
     const backup = git(inst, 'branch', '--list', 'backup-pre-update-*', '--format=%(refname:short)').split('\n').filter(Boolean)[0];
     const tree = git(inst, 'rev-parse', `${backup}^{tree}`);
     // The fixture's git environment (no inherited GIT_DIR and the like), with
@@ -256,12 +254,42 @@ try {
     rmSync(join(inst, '.git', 'tmp-index'), { force: true });
     const oldBackup = git(inst, 'commit-tree', oldTree, '-p', backup, '-m', 'backup from before recover-web');
     git(inst, 'update-ref', `refs/heads/${backup}`, oldBackup);
+  };
+
+  // The backup's updater has no recover-web and the web/ restore failed: the
+  // core is not rolled back to it, so the same command can be run again.
+  {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    backupWithoutRecoverWeb();
     const versionBefore = read(join(inst, 'VERSION'));
     const r = cli(['rollback', '--include-web', '--confirm'], { CO_TEST_NPM_FAIL: 'ci' });
     if (applied.status === 0 && r.status === 4 && /core files were left as they are/.test(r.stderr) && read(join(inst, 'VERSION')) === versionBefore
       && existsSync(join(inst, 'lib', 'update-web.mjs'))) {
       pass('rollback --include-web to a backup without recover-web, web/ restore failed: the core is kept, so it can be retried');
     } else fail(`old backup, failed web/ restore ${tail(r)}`);
+  }
+
+  // A plain rollback to a backup without recover-web while a dashboard start
+  // is still owed: the manual steps check whose dashboard the service runs
+  // before starting it or removing the record (another checkout may hold the
+  // per-user service name by now).
+  {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    backupWithoutRecoverWeb();
+    const record = join(inst, '.git', 'career-ops', 'web-update', 'restart-pending.json');
+    mkdirSync(dirname(record), { recursive: true });
+    writeFileSync(record, `${JSON.stringify({ version: 1, run: 'run-earlier', at: new Date().toISOString() })}\n`);
+    const r = cli(['rollback']);
+    const warning = r.stderr.split('\n').find((line) => line.includes('still owes a dashboard start')) || '';
+    const check = warning.indexOf('must print');
+    const start = warning.search(/start the dashboard with|web-service\.mjs restart/);
+    if (applied.status === 0 && r.status === 0 && check >= 0 && start > check && /WorkingDirectory/.test(warning)
+      && warning.includes(join('web')) && /another folder, or nothing, .*do not start or restart it/.test(warning)
+      && /check above still prints this checkout's web\/, remove /.test(warning)) {
+      pass('core-only rollback owing a dashboard start: the manual steps check the service runs this checkout\'s web/ before starting it or removing the record');
+    } else fail(`owed start, core-only rollback: ${JSON.stringify(warning)} ${tail(r)}`);
   }
 
   // Locally modified tracked file, uncommitted: deferred, nothing under web/ changes.

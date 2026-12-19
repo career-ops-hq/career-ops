@@ -9216,13 +9216,25 @@ async function rollback() {
       // checkout's own (its git directory, not always .git/), and is removed
       // by hand only once the dashboard runs, or a later recover-web would
       // start it again.
+      // The service name is per user, not per checkout: another checkout may
+      // have installed its own dashboard under it since. Its working folder
+      // says whose it is, so that is checked before the start and before the
+      // record goes; a manager's "running" alone says nothing about this debt.
       const record = pendingDashboardRestart();
+      const ownerCheck = {
+        darwin: '`plutil -extract WorkingDirectory raw ~/Library/LaunchAgents/io.career-ops.web.plist`',
+        linux: '`systemctl --user show -p WorkingDirectory career-ops-web.service`',
+        win32: '`powershell -NoProfile -Command "(Get-ScheduledTask -TaskName \'career-ops web\').Actions[0].WorkingDirectory"`',
+      }[process.platform] || 'the dashboard service definition\'s working folder';
       console.error('Rollback warning: an earlier web/ update still owes a dashboard start, and the restored updater has no recover-web. '
+        + `Once the rollback is done, first check that the dashboard service still runs this checkout's web/: ${ownerCheck} must print ${join(ROOT, 'web')}. `
+        + 'If it prints another folder, or nothing, the service is not this checkout\'s any more: do not start or restart it, and remove '
+        + `${record}, since the start it records was for this checkout's dashboard. If it prints this checkout's web/, `
         + (process.platform === 'darwin'
-          ? 'Once the rollback is done, start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` '
+          ? 'start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` '
             + '(or `node web/scripts/web-service.mjs restart` if `launchctl print gui/$(id -u)/io.career-ops.web` shows it is still loaded).'
-          : 'Start the dashboard with `node web/scripts/web-service.mjs restart` once the rollback is done.')
-        + ` Once \`node web/scripts/web-service.mjs status\` shows it running, remove ${record}, so a later recover-web does not start it again.`);
+          : 'start the dashboard with `node web/scripts/web-service.mjs restart`.')
+        + ` Once \`node web/scripts/web-service.mjs status\` shows it running, and the check above still prints this checkout's web/, remove ${record}, so a later recover-web does not start it again.`);
     }
 
     const restored = [];

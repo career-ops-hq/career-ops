@@ -440,7 +440,14 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
         reached({ rename: renames, from: String(from), to: String(to) });
         process.kill(process.pid, 'SIGKILL');
       }
-      return realRename.apply(this, arguments);
+      const out = realRename.apply(this, arguments);
+      // Killed just after a rename onto a file of this name (the new index
+      // taking index.lock's place, say).
+      if (point.afterRenameTo && require('path').basename(String(to)) === point.afterRenameTo) {
+        reached({ renamedTo: point.afterRenameTo, from: String(from) });
+        process.kill(process.pid, 'SIGKILL');
+      }
+      return out;
     };
     syncBuiltinESMExports();
     import(${JSON.stringify(pathToFileURL(join(base, 'crash-ctx.mjs')).href)}).then(async ({ ctx, webLib }) => {
@@ -524,7 +531,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     `<dict><key>WorkingDirectory</key><string>${xmlEscape(join(repo, 'web'))}</string></dict>\n`);
   const withoutPlist = join(base, 'tx-home-empty');
   mkdirSync(withoutPlist, { recursive: true });
-  const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null } = {}) => {
+  const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null, prepare = null } = {}) => {
     const warnings = [];
     const c = webLib.createWebUpdateContext({
       root: repo, dataRoot: repo, env, locallyModified: () => [],
@@ -560,6 +567,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       writeFileSync(join(dir, args[0] === 'ci' ? '.installed' : 'BUILD_ID'), '2.0.0');
       return { status: 0 };
     };
+    if (prepare) prepare(c);
     const result = await webLib.updateWebComponent(c, { source: target, label: 'test', message: () => 'chore: auto-update system files to v0: web/ 1.0.0 -> 2.0.0' });
     rmSync(scanPlistPath, { force: true });
     if (scanPlist !== null && readdirSync(join(home, 'Library', 'LaunchAgents')).length === 0) rmSync(join(home, 'Library'), { recursive: true, force: true });
@@ -815,7 +823,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // Killed after the web/ commit was made but before it was recorded, and the
     // user committed on top before recover-web: the commit is named, not undone.
     seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
     const journal = webLib.readWebJournal(ctx);
     const webCommit = repoHead();
     if (crash.status !== 0 && journal && !journal.newCommit && webCommit !== v1Sha) {
@@ -835,12 +843,12 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const crashAfterReset = () => {
     seed();
     rmSync(reachedFile, { force: true });
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
     let landed = null;
     try { landed = JSON.parse(read(reachedFile)); } catch { /* not reached */ }
     const webCommit = repoHead();
     const journal = webLib.readWebJournal(ctx);
-    const ok = crash.status !== 0 && landed?.git === 'reset' && journal !== null && !journal.newCommit && webCommit !== v1Sha
+    const ok = crash.status !== 0 && landed?.renamedTo === 'index' && /index\.lock$/.test(landed.from) && journal !== null && !journal.newCommit && webCommit !== v1Sha
       && indexWebVs(webCommit) === '';
     return { ok, webCommit, detail: `status=${crash.status} landed=${JSON.stringify(landed)} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}` };
   };
@@ -958,6 +966,74 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('a file staged under web/ while the update runs: no commit, the update undone, and the staged entry kept as it was');
     } else fail(`staged during the update: ${JSON.stringify({ result: during.result, head: repoHead() === v1Sha, entries: git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt })}`);
     git(repo, 'rm', '-q', '--cached', '--ignore-unmatch', 'web/staged-meanwhile.ts');
+  }
+  {
+    // A git add made between the handoff check and the index write (here, as
+    // HEAD moves to the web/ commit, inside that stretch): git finds the index
+    // locked and refuses, so nothing the user staged can be reset away.
+    seed();
+    write('web/late.ts', 'mine\n');
+    let add = null;
+    const late = await txn({
+      service: 'running',
+      prepare: (c) => {
+        const real = c.git;
+        c.git = (...args) => {
+          const out = real(...args);
+          if (args[0] === 'update-ref' && args.includes('HEAD') && add === null) {
+            add = spawnSync('git', ['add', 'web/late.ts'], { cwd: repo, env: gitEnv, encoding: 'utf-8' });
+          }
+          return out;
+        };
+      },
+    });
+    if (late.result.status === 'updated' && add && add.status !== 0 && /index\.lock/.test(add.stderr)
+      && indexWebVs(repoHead()) === '' && !git(repo, 'ls-files', '--', 'web/late.ts')
+      && !existsSync(join(repo, '.git', 'index.lock')) && read(join(repo, 'web', 'late.ts')) === 'mine\n') {
+      pass('a git add between the handoff check and the index write is refused (index.lock held), and the index is the web/ commit\'s');
+    } else fail(`git add in the handoff: ${JSON.stringify({ result: late.result, add: add && { status: add.status, stderr: add.stderr.slice(0, 200) } })}`);
+    rmSync(join(repo, 'web', 'late.ts'), { force: true });
+  }
+  {
+    // A web/ blob staged after the plan checked web/ but before the update
+    // went on (the runner-lock wait, say), with only the worktree copy put
+    // back: the baseline is taken before the plan, so this is caught too.
+    seed();
+    const own = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, env: gitEnv, encoding: 'utf-8', input: 'staged by the user\n' }).stdout.trim();
+    let entriesAt = '';
+    const waited = await txn({
+      service: 'running',
+      prepare: (c) => {
+        const real = c.gitRaw;
+        c.gitRaw = (...args) => {
+          const out = real(...args);
+          if (args[0] === 'status' && !entriesAt) {
+            git(repo, 'update-index', '--cacheinfo', `100644,${own},web/package.json`);
+            entriesAt = git(repo, 'ls-files', '-s', '--', 'web/');
+          }
+          return out;
+        };
+      },
+    });
+    if (waited.result.status !== 'updated' && repoHead() === v1Sha && entriesAt.includes(own)
+      && git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt && webLib.readWebJournal(ctx) === null) {
+      pass('a web/ blob staged after the plan, before the update went on: no commit, and the staged entry kept as it was');
+    } else fail(`staged after the plan: ${JSON.stringify({ result: waited.result, head: repoHead() === v1Sha, kept: git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt })}`);
+    git(repo, 'reset', '-q', '--', 'web');
+  }
+  {
+    // The target's web/ staged by the user before the update, which then fails
+    // after its commit (the build): the committed undo leaves that staging too.
+    seed();
+    git(repo, 'restore', '--source', target, '--staged', '--worktree', '--', 'web');
+    const entriesBefore = git(repo, 'ls-files', '-s', '--', 'web/');
+    const failed = await txn({ service: 'running', npmFail: 'run' });
+    if (failed.result.status === 'rolled-back' && repoHead() === v1Sha
+      && git(repo, 'ls-files', '-s', '--', 'web/') === entriesBefore && indexWebVs(target) === '') {
+      pass('the target\'s web/ staged by the user, build failed after the commit: the undo leaves those staged entries as they were');
+    } else fail(`pre-staged target, build failed: ${JSON.stringify({ result: failed.result, events: failed.events, head: repoHead() === v1Sha, index: indexWebVs(target) })}`);
+    if (repoHead() !== v1Sha) git(repo, 'reset', '-q', '--hard', v1Sha);
+    git(repo, 'reset', '-q', '--', 'web');
   }
   {
     // The dashboard service's state cannot be read: deferred, not assumed stopped.
@@ -1229,6 +1305,25 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (before !== '' && restoredWell(r) && stopAt >= 0 && r.events.lastIndexOf('launchctl bootstrap') > stopAt && r.state() === 'running') {
       pass('recover-web with the dashboard service running: stopped before the restore, started again after it');
     } else fail(`recover with a running service: ${JSON.stringify({ ...r, now: snapshot() })}`);
+  }
+  {
+    // Killed as HEAD moved, inside the index handoff: the run died holding
+    // index.lock. recover-web removes that lock (the very file it took) and
+    // leaves one another git command has taken since.
+    interrupted();
+    const indexLock = join(repo, '.git', 'index.lock');
+    const heldByRun = existsSync(indexLock);
+    const r = recoverWith();
+    const released = !existsSync(indexLock);
+    interrupted();
+    rmSync(indexLock, { force: true });
+    writeFileSync(indexLock, '');
+    const other = recoverWith();
+    const otherKept = existsSync(indexLock);
+    rmSync(indexLock, { force: true });
+    if (heldByRun && restoredWell(r) && released && restoredWell(other) && otherKept) {
+      pass('an index.lock the interrupted run held is removed by recover-web; one taken by another git command since is left');
+    } else fail(`index.lock after a crash: ${JSON.stringify({ heldByRun, released, r: r.result ?? r.error, other: other.result ?? other.error, otherKept })}`);
   }
   {
     // win32: the dashboard task's state cannot be read.
@@ -1543,7 +1638,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // HEAD is put back but the index cannot be reset (another git command
     // holds index.lock): the journal stays, and the next run finishes the reset.
     seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
     const crashed = webLib.readWebJournal(ctx);
     if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
     const runDir = join(webLib.webUpdateDir(ctx), crashed.run);
@@ -1564,7 +1659,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // lock): the files are restored, the journal stays, and the next run,
     // with the lock gone, moves HEAD back and finishes.
     seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
     const crashed = webLib.readWebJournal(ctx);
     if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
     const webCommit = repoHead();
@@ -1585,7 +1680,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // HEAD is left on the web/ commit, the journal stays, and the next run,
     // able to write it, records the undo, moves HEAD back and finishes.
     seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
     const crashed = webLib.readWebJournal(ctx);
     if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
     const webCommit = repoHead();
@@ -1609,7 +1704,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // HEAD is put back but comparing the index with it fails: whether the
     // new web/ is still staged cannot be told, so the journal stays.
     seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
     if (crash.status === 0 || !webLib.readWebJournal(ctx)) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
     const r = recoverWith({ gitRaw: (real) => (...args) => {
       if (args[0] === 'diff' && args.includes('--cached')) throw new Error('git diff timed out');
