@@ -755,23 +755,25 @@ function fenceGeminiArgs(args, _capabilities, { geminiPolicyDir } = {}) {
  * OPENCODE_CONFIG_CONTENT exists, because that source could override the
  * fence.
  *
- * Verified on OpenCode 1.19.6 and 1.4.0 (macOS arm64, 2026-12-18), with a
- * scripted model server standing in for the provider and a hostile setup:
- * an allow-all `permission` block in global and project config, an allow-all
- * legacy `tools` map, an allow-all override of the `build` agent,
- * OPENCODE_PERMISSION set to allow everything, and an MCP server whose tool
- * writes a file. Under the fence a read-only worker was offered only glob,
- * grep and read. Its calls to write, edit, bash, task, webfetch and the MCP
- * tools all failed, the MCP server was never started, no language server or
- * formatter from config ran, and it could not read `.env` or a file outside
- * the project. A writing worker could write and run commands in the project
- * and could not write outside it. Without the fence, a bare `opencode run`
- * wrote through its own tools and the MCP server, and ran the configured
- * language server and formatter. `--auto` is refused in the argv rather
- * than relied on (an explicit deny still won over it). Custom tools ran
- * their code even under `--pure`, and on 1.19.6 so did plugin files, which is
- * why opencode-fence.mjs refuses both. web/tests/lib/opencode-cli-runtime.test.mjs
- * repeats those checks against any opencode binary it finds.
+ * Verified on OpenCode 1.4.0, 1.14.17, 1.16.2, 1.18.35 and 1.19.6 (macOS arm64,
+ * 2026-12-18; 1.19.6 was the latest release), with a scripted model server
+ * standing in for the provider and a hostile setup: an allow-all `permission`
+ * block in global and project config, an allow-all legacy `tools` map, an
+ * allow-all override of the `build` agent, OPENCODE_PERMISSION set to allow
+ * everything, and an MCP server whose tool writes a file. Under the fence a
+ * read-only worker was offered only glob, grep and read. Its calls to write,
+ * edit, bash, task, webfetch and the MCP tools all failed, the MCP server was
+ * never started, no language server or formatter from config ran, and it could
+ * not read `.env`, a file outside the project (by path, `..`, glob or grep), or
+ * another session's output in OpenCode's tool-output folder. A writing worker
+ * could write and run commands in the project and could not write outside it.
+ * Without the fence, a bare `opencode run` wrote through its own tools and the
+ * MCP server, and ran the configured language server and formatter. `--auto` is
+ * refused in the argv rather than relied on (an explicit deny still won over
+ * it). Custom tools ran their code even under `--pure`, and on 1.19.6 so did
+ * plugin files, which is why opencode-fence.mjs refuses both.
+ * web/tests/lib/opencode-cli-runtime.test.mjs repeats those checks against any
+ * opencode binary it finds.
  */
 
 /**
@@ -815,13 +817,20 @@ export const OPENCODE_AGENT_NAME = /^career-ops-[0-9a-f]{16}$/;
  * - A writing worker gets `edit` (which covers write, edit and apply_patch) and
  *   `bash`, the same grant as Claude's Write, Edit and Bash. OpenCode's bash is
  *   not sandboxed, just as Claude's and Gemini's shells are not.
- * - `external_directory` is denied, so file tools stay inside the project
- *   folder (the folder OpenCode is started in, up to its git root).
+ * - `external_directory` is denied, so file tools stay inside the project:
+ *   the folder OpenCode is started in and, when that folder is inside a git
+ *   repository, that repository. OpenCode compares paths as text, so a
+ *   symlink inside the project that points outside it is followed.
+ * - OpenCode then allows every agent its truncated-tool-output folder
+ *   (`<data>/tool-output/*`, shared by every session on the machine) unless
+ *   the agent denies that exact glob. `toolOutputGlob` names it, so the deny
+ *   holds there too; without it a worker could read another session's output.
  *
  * @param {import("./worker-capabilities.mjs").Capabilities} capabilities
+ * @param {{toolOutputGlob?: string}} [options]
  * @returns {Record<string, string | Record<string, string>>}
  */
-export function opencodeAgentPermission({ writes, network }) {
+export function opencodeAgentPermission({ writes, network }, { toolOutputGlob } = {}) {
   return {
     "*": "deny",
     read: { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow", "mcp:*": "deny" },
@@ -830,7 +839,7 @@ export function opencodeAgentPermission({ writes, network }) {
     ...(network ? { websearch: "allow" } : {}),
     ...(network === "fetch" ? { webfetch: "allow" } : {}),
     ...(writes ? { edit: "allow", bash: "allow" } : {}),
-    external_directory: "deny",
+    external_directory: toolOutputGlob ? { "*": "deny", [toolOutputGlob]: "deny" } : "deny",
   };
 }
 
@@ -849,25 +858,34 @@ export function opencodeAgentPermission({ writes, network }) {
  * - `share`. OpenCode 1.4.0 uploads a session to opencode.ai when `share` is
  *   "auto". Later releases dropped sharing and still accept "disabled".
  *
+ * `default_agent` names the fence agent too. When `--agent` names an agent
+ * OpenCode did not load, `opencode run` falls back to the default agent; with
+ * `default_agent` set to an agent that is missing, OpenCode refuses the prompt
+ * before any model request instead of running as `build`.
+ *
  * The values here override the same keys in user and project files because
  * OpenCode merges OPENCODE_CONFIG_CONTENT after them.
  *
  * @param {import("./worker-capabilities.mjs").Capabilities} capabilities
- * @param {{agentName: string, mcpServerNames?: string[]}} options
+ * @param {{agentName: string, toolOutputGlob: string, mcpServerNames?: string[]}} options
  * @returns {Record<string, unknown>}
  */
-export function opencodeFenceConfig(capabilities, { agentName, mcpServerNames = [] }) {
+export function opencodeFenceConfig(capabilities, { agentName, toolOutputGlob, mcpServerNames = [] }) {
   if (!OPENCODE_AGENT_NAME.test(agentName)) {
     throw new Error(`cli-fencing: ${JSON.stringify(agentName)} is not a career-ops OpenCode agent name.`);
+  }
+  if (typeof toolOutputGlob !== "string" || !/[\\/]tool-output[\\/]\*$/.test(toolOutputGlob)) {
+    throw new Error("cli-fencing: the OpenCode fence needs the glob of OpenCode's tool-output folder to deny it.");
   }
   return {
     agent: {
       [agentName]: {
         mode: "primary",
         description: "career-ops worker",
-        permission: opencodeAgentPermission(capabilities),
+        permission: opencodeAgentPermission(capabilities, { toolOutputGlob }),
       },
     },
+    default_agent: agentName,
     mcp: Object.fromEntries(mcpServerNames.map((name) => [name, { enabled: false }])),
     lsp: false,
     formatter: false,

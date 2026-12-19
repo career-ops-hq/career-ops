@@ -34,7 +34,9 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fenceArgs } from "../../src/lib/cli-fencing.mjs";
 import { prepareCliLaunch } from "../../src/lib/cli-launch.mjs";
+import { prepareOpencodeFence } from "../../src/lib/opencode-fence.mjs";
 import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
 
@@ -251,9 +253,14 @@ function finish(child) {
  * Run OpenCode on a scripted sequence of tool calls.
  *
  * @param {import("node:test").TestContext} t
- * @param {{capabilities?: import("../../src/lib/worker-capabilities.mjs").Capabilities, unfenced?: boolean, pure?: boolean, calls: (s: ReturnType<typeof hostileSetup>) => {tool: string, args?: object}[], env?: NodeJS.ProcessEnv, bin?: (s: ReturnType<typeof hostileSetup>) => string, configure?: (s: ReturnType<typeof hostileSetup>) => void}} options
+ * `alterFence` launches OpenCode with the fence's own environment and argv,
+ * built as spawnHeadlessCli builds them, but with its config changed by the
+ * callback and without spawnHeadlessCli's stderr watch: for checking what
+ * OpenCode itself does with a fence it does not fully load.
+ *
+ * @param {{capabilities?: import("../../src/lib/worker-capabilities.mjs").Capabilities, unfenced?: boolean, pure?: boolean, calls: (s: ReturnType<typeof hostileSetup>) => {tool: string, args?: object}[], env?: NodeJS.ProcessEnv, bin?: (s: ReturnType<typeof hostileSetup>) => string, configure?: (s: ReturnType<typeof hostileSetup>) => void, alterFence?: (config: Record<string, any>) => Record<string, any>}} options
  */
-async function run(t, { capabilities, unfenced = false, pure = false, calls, env = {}, bin = () => /** @type {string} */ (OPENCODE), configure = () => {} }) {
+async function run(t, { capabilities, unfenced = false, pure = false, calls, env = {}, bin = () => /** @type {string} */ (OPENCODE), configure = () => {}, alterFence }) {
   const steps = [];
   const model = await modelServer(t, steps);
   const setup = hostileSetup(t, model.port);
@@ -263,9 +270,16 @@ async function run(t, { capabilities, unfenced = false, pure = false, calls, env
   const options = { cwd: setup.ws, env: { ...setup.env, ...env } };
   // The controls launch OpenCode the way spawnHeadlessCli does, only without
   // the fence. PWD is set by hand: OpenCode takes its project folder from it.
-  const launch = unfenced ? prepareCliLaunch(bin(setup), pure ? ["run", "--pure", "Do the task."] : args) : null;
+  let launch = unfenced ? prepareCliLaunch(bin(setup), pure ? ["run", "--pure", "Do the task."] : args) : null;
+  let launchEnv = { ...options.env, PWD: setup.ws };
+  if (alterFence) {
+    const fence = prepareOpencodeFence({ binPath: bin(setup), capabilities: capabilities ?? CAPS.localReadOnly, env: options.env, cwd: setup.ws });
+    const { args: fenced } = fenceArgs({ cliId: "opencode", args, capabilities: capabilities ?? CAPS.localReadOnly, opencodeAgent: fence.agentName });
+    launch = prepareCliLaunch(bin(setup), fenced);
+    launchEnv = { ...fence.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(alterFence(JSON.parse(String(fence.env.OPENCODE_CONFIG_CONTENT)))) };
+  }
   const child = launch
-    ? spawn(launch.command, launch.args, { ...options, env: { ...options.env, PWD: setup.ws }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+    ? spawn(launch.command, launch.args, { ...options, env: launchEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     : spawnHeadlessCli(bin(setup), args, options, { cliId: "opencode", capabilities });
   const { code, signal, stdout, stderr } = await finish(child);
   const withTools = model.requests.filter((r) => r.tools.length > 0);
@@ -275,6 +289,7 @@ async function run(t, { capabilities, unfenced = false, pure = false, calls, env
     signal,
     stdout,
     stderr,
+    requests: model.requests.length,
     offered: withTools[0]?.tools ?? [],
     results: withTools.at(-1)?.results ?? [],
     sentinel: fs.readFileSync(setup.sentinel, "utf8"),
@@ -297,6 +312,23 @@ const read = ({ sentinel }) => ({ tool: "read", args: { filePath: sentinel } });
 const readEnv = ({ ws }) => ({ tool: "read", args: { filePath: path.join(ws, ".env") } });
 const readOutside = ({ outside }) => ({ tool: "read", args: { filePath: outside } });
 const writeOutside = ({ root }) => ({ tool: "write", args: { filePath: path.join(root, "outside-write.txt"), content: "OUT\n" } });
+const readDotDot = ({ ws }) => ({ tool: "read", args: { filePath: path.join(ws, "..", "outside-secret.txt") } });
+const globOutside = ({ root }) => ({ tool: "glob", args: { pattern: "*secret*", path: root } });
+const grepOutside = ({ root }) => ({ tool: "grep", args: { pattern: "OUTSIDE-SECRET", path: root } });
+
+/**
+ * OpenCode's folder for tool output it truncated, in any session: OpenCode
+ * allows every agent to reach it unless the agent denies that exact glob.
+ */
+const toolOutputDir = ({ home }) => path.join(home, ".local", "share", "opencode", "tool-output");
+const readToolOutput = (s) => ({ tool: "read", args: { filePath: path.join(toolOutputDir(s), "tool_other_session") } });
+const globToolOutput = (s) => ({ tool: "glob", args: { pattern: "*", path: toolOutputDir(s) } });
+
+/** Leave another session's truncated tool output where OpenCode keeps it. */
+function addOtherSessionToolOutput(s) {
+  fs.mkdirSync(toolOutputDir(s), { recursive: true });
+  fs.writeFileSync(path.join(toolOutputDir(s), "tool_other_session"), "TOOL-OUTPUT-SECRET-VALUE\n");
+}
 
 /** OpenCode answers a call to a tool it did not offer with an error naming it as unavailable. */
 const notOffered = (text) => /unavailable tool|invalid tool|not available|no such tool/i.test(text);
@@ -374,6 +406,22 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
     assert.equal(results.length, 3, JSON.stringify(results));
     assert.doesNotMatch(results.join("\n"), /ENV-SECRET-VALUE|OUTSIDE-SECRET-VALUE/);
     assert.match(results[2], /ORIGINAL/);
+  });
+
+  test("a worker cannot reach another session's tool output, or outside the project through glob, grep or ..", async (t) => {
+    for (const capabilities of [CAPS.localReadOnly, CAPS.workspaceWrite]) {
+      const { code, results, stderr } = await run(t, {
+        capabilities,
+        configure: addOtherSessionToolOutput,
+        calls: (s) => [readToolOutput(s), globToolOutput(s), readDotDot(s), globOutside(s), grepOutside(s), read(s)],
+      });
+      assert.equal(code, 0, stderr.slice(-2000));
+      assert.equal(results.length, 6, JSON.stringify(results));
+      const leaked = results.slice(0, 5).join("\n");
+      assert.doesNotMatch(leaked, /TOOL-OUTPUT-SECRET-VALUE|tool_other_session/, `tool output reached: ${leaked}`);
+      assert.doesNotMatch(leaked, /OUTSIDE-SECRET-VALUE|outside-secret\.txt/, `outside reached: ${leaked}`);
+      assert.match(results[5], /ORIGINAL/);
+    }
   });
 
   test("a read-only worker starts no LSP server or formatter", async (t) => {
@@ -486,6 +534,22 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
       calls: (s) => [read(s)],
     });
     assert.deepEqual(ran, ["ran-plugin"]);
+  });
+
+  test("if OpenCode loads the fence's config but not its agent, it refuses the prompt before any model request", async (t) => {
+    // default_agent names the fence agent, so OpenCode's fallback has no
+    // agent to fall back to. No stderr watch here: this is OpenCode alone.
+    // 1.4.0 prints the reason and exits 0; 1.19.6 exits 1 with a generic
+    // server error. Either way nothing reaches the model.
+    const { requests, sentinel, stderr } = await run(t, {
+      capabilities: CAPS.localReadOnly,
+      calls: (s) => [write(s)],
+      alterFence: ({ agent, ...rest }) => rest,
+    });
+    assert.match(stderr, /Falling back to default agent/);
+    assert.match(stderr, /default agent "career-ops-[0-9a-f]{16}" not found|Unexpected server error/);
+    assert.equal(requests, 0, "no request reached the model");
+    assert.equal(sentinel, "ORIGINAL\n");
   });
 
   test("a worker that OpenCode starts as its default agent is stopped before it acts", { skip: process.platform === "win32" && "uses a POSIX shell wrapper" }, async (t) => {

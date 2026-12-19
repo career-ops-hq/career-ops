@@ -45,6 +45,7 @@ import {
   opencodeMcpServerNames,
   opencodePaths,
   opencodeProjectDirs,
+  opencodeToolOutputGlob,
   prepareOpencodeFence,
   readOpencodeConfigLayers,
   stripJsonc,
@@ -93,6 +94,20 @@ function decide(permission, name, pattern = "*") {
   const hostile = rules({ "*": "allow", read: { "*": "allow", "*.env": "allow", "mcp:*": "allow" }, external_directory: "allow" });
   const all = [...rules({ "*": "allow", read: { "*": "allow", "*.env": "ask" } }), ...hostile, ...rules(permission)];
   return all.findLast((rule) => wildcard(name, rule.permission) && wildcard(pattern, rule.pattern))?.action ?? "ask";
+}
+
+/** Where these tests pretend OpenCode keeps truncated tool output. */
+const TOOL_OUTPUT_GLOB = path.join(path.resolve("/home/u"), ".local", "share", "opencode", "tool-output", "*");
+
+/**
+ * The rules OpenCode ends up with for a config agent: the agent's own rules,
+ * then the allow OpenCode appends for its tool-output folder unless the agent
+ * has a deny on that exact glob (agent.ts, "Ensure Truncate.GLOB is allowed").
+ */
+function withOpencodeAppends(permission, glob = TOOL_OUTPUT_GLOB) {
+  const own = rules(permission);
+  const explicit = own.some((r) => r.permission === "external_directory" && r.action === "deny" && r.pattern === glob);
+  return explicit ? own : [...own, { permission: "external_directory", pattern: glob, action: "allow" }];
 }
 
 /** OpenCode hides a tool whose last rule for its permission is a deny on "*". */
@@ -158,18 +173,44 @@ test("an unknown worker kind gets the read-only agent", () => {
   assert.deepEqual(opencodeAgentPermission(capabilitiesFor("made-up-kind")), opencodeAgentPermission(CAPS.localReadOnly));
 });
 
-test("the fence config defines the agent and turns off MCP servers, LSP, formatters and sharing", () => {
+test("OpenCode's tool-output folder stays denied, which needs a deny on its exact glob", () => {
+  const evaluate = (ruleset, target) => ruleset.findLast((r) => wildcard("external_directory", r.permission) && wildcard(target, r.pattern))?.action;
+  const target = path.join(path.dirname(TOOL_OUTPUT_GLOB), "tool_other_session");
+  for (const capabilities of Object.values(CAPS)) {
+    const fenced = withOpencodeAppends(opencodeAgentPermission(capabilities, { toolOutputGlob: TOOL_OUTPUT_GLOB }));
+    assert.equal(evaluate(fenced, target), "deny", JSON.stringify(capabilities));
+    assert.equal(evaluate(fenced, path.resolve("/etc/passwd")), "deny");
+    // A "*" deny alone is not enough: OpenCode appends its allow after it.
+    const bare = withOpencodeAppends(opencodeAgentPermission(capabilities));
+    assert.equal(evaluate(bare, target), "allow", "the gap this deny closes");
+  }
+});
+
+test("the tool-output glob is built as OpenCode builds it", () => {
+  const home = path.posix.resolve("/home/u");
+  assert.equal(opencodeToolOutputGlob({ HOME: home }, "linux"), "/home/u/.local/share/opencode/tool-output/*");
+  assert.equal(opencodeToolOutputGlob({ HOME: home, XDG_DATA_HOME: "/data" }, "darwin"), "/data/opencode/tool-output/*");
+  assert.equal(opencodeToolOutputGlob({ HOME: home, XDG_DATA_HOME: "" }, "linux"), "/home/u/.local/share/opencode/tool-output/*");
+  assert.equal(opencodeToolOutputGlob({ HOME: home, XDG_DATA_HOME: "rel" }, "linux"), "rel/opencode/tool-output/*", "xdg-basedir does not resolve it");
+  assert.equal(opencodeToolOutputGlob({ USERPROFILE: "C:\\Users\\u", HOME: "/ignored" }, "win32"), "C:\\Users\\u\\.local\\share\\opencode\\tool-output\\*");
+});
+
+test("the fence config defines the agent, makes it the default, and turns off MCP servers, LSP, formatters and sharing", () => {
   const agentName = "career-ops-0123456789abcdef";
-  const config = opencodeFenceConfig(CAPS.networkReadOnly, { agentName, mcpServerNames: ["playwright", "writer"] });
+  const config = opencodeFenceConfig(CAPS.networkReadOnly, { agentName, toolOutputGlob: TOOL_OUTPUT_GLOB, mcpServerNames: ["playwright", "writer"] });
   assert.deepEqual(config, {
-    agent: { [agentName]: { mode: "primary", description: "career-ops worker", permission: opencodeAgentPermission(CAPS.networkReadOnly) } },
+    agent: { [agentName]: { mode: "primary", description: "career-ops worker", permission: opencodeAgentPermission(CAPS.networkReadOnly, { toolOutputGlob: TOOL_OUTPUT_GLOB }) } },
+    default_agent: agentName,
     mcp: { playwright: { enabled: false }, writer: { enabled: false } },
     lsp: false,
     formatter: false,
     share: "disabled",
   });
   for (const bad of ["build", "career-ops-", "career-ops-0123456789ABCDEF", "career-ops-0123456789abcdef0", "x career-ops-0123456789abcdef"]) {
-    assert.throws(() => opencodeFenceConfig(CAPS.localReadOnly, { agentName: bad }), /not a career-ops OpenCode agent name/, bad);
+    assert.throws(() => opencodeFenceConfig(CAPS.localReadOnly, { agentName: bad, toolOutputGlob: TOOL_OUTPUT_GLOB }), /not a career-ops OpenCode agent name/, bad);
+  }
+  for (const bad of [undefined, "", "/home/u/.local/share/opencode/*", "/home/u/tool-output"]) {
+    assert.throws(() => opencodeFenceConfig(CAPS.localReadOnly, { agentName, toolOutputGlob: bad }), /tool-output folder/, String(bad));
   }
 });
 
@@ -603,7 +644,7 @@ test("prepareOpencodeFence defines a fresh agent in the environment, writes noth
   const second = prepareOpencodeFence({ binPath: bin, capabilities: CAPS.workspaceWrite, env, cwd, plists: [] });
   assert.match(first.agentName, OPENCODE_AGENT_NAME);
   assert.notEqual(first.agentName, second.agentName, "a new name for every run");
-  assert.deepEqual(JSON.parse(first.env.OPENCODE_CONFIG_CONTENT), opencodeFenceConfig(CAPS.workspaceWrite, { agentName: first.agentName, mcpServerNames: ["playwright"] }));
+  assert.deepEqual(JSON.parse(first.env.OPENCODE_CONFIG_CONTENT), opencodeFenceConfig(CAPS.workspaceWrite, { agentName: first.agentName, toolOutputGlob: opencodeToolOutputGlob(env), mcpServerNames: ["playwright"] }));
   assert.equal(first.env.PWD, cwd);
   assert.equal(env.OPENCODE_CONFIG_CONTENT, undefined, "the caller's environment is not changed");
   assert.deepEqual(snapshot(env.HOME), beforeHome);
@@ -671,7 +712,8 @@ test("spawnHeadlessCli starts OpenCode as the record's agent, in the worker's fo
     assert.deepEqual(record.args, ["run", "--pure", "--agent", agent, "--", "PROMPT"], kind);
     assert.match(agent, OPENCODE_AGENT_NAME, kind);
     assert.deepEqual(Object.keys(config.agent), [agent], `${kind}: the agent run is the one defined`);
-    assert.deepEqual(config.agent[agent].permission, opencodeAgentPermission(capabilities), kind);
+    assert.deepEqual(config.agent[agent].permission, opencodeAgentPermission(capabilities, { toolOutputGlob: opencodeToolOutputGlob(env) }), kind);
+    assert.equal(config.default_agent, agent, `${kind}: a missing agent cannot fall back to build`);
     assert.equal(record.pwd, cwd, `${kind}: PWD points at the worker's folder, not the server's`);
     assert.equal(fs.realpathSync(record.cwd), cwd, kind);
   }

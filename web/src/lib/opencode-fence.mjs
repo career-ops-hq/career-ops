@@ -151,6 +151,26 @@ export function opencodePaths(env, cwd, platform = process.platform) {
 }
 
 /**
+ * OpenCode's Truncate.GLOB for this environment: `<data>/tool-output/*`.
+ *
+ * OpenCode allows every agent this folder unless the agent denies this exact
+ * string, so it is built exactly as OpenCode builds it: XDG_DATA_HOME as
+ * given (xdg-basedir does not resolve it), else the home folder's
+ * .local/share, then `opencode`, then `tool-output`. The home folder is
+ * os.homedir() in the worker: HOME, or USERPROFILE on Windows.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {NodeJS.Platform} [platform]
+ * @returns {string}
+ */
+export function opencodeToolOutputGlob(env, platform = process.platform) {
+  const pathFor = platform === "win32" ? path.win32 : path.posix;
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || os.userInfo().homedir;
+  const data = env.XDG_DATA_HOME || pathFor.join(home, ".local", "share");
+  return pathFor.join(data, "opencode", "tool-output", "*");
+}
+
+/**
  * The working folder and its parents, up to and including the git root, as
  * OpenCode walks them for project config. Without a git root, up to the top
  * of the file system.
@@ -697,7 +717,7 @@ export function prepareOpencodeFence({
   const mcpServerNames = opencodeMcpServerNames(layers);
 
   const agentName = `career-ops-${crypto.randomBytes(8).toString("hex")}`;
-  const config = opencodeFenceConfig(capabilities, { agentName, mcpServerNames });
+  const config = opencodeFenceConfig(capabilities, { agentName, mcpServerNames, toolOutputGlob: opencodeToolOutputGlob(env, platform) });
   return {
     agentName,
     env: { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config), PWD: folder },
