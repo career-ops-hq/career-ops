@@ -35,7 +35,29 @@ test('the check names the install target when both channels report the same vers
     assert.equal(result.remote, '2.0.0');
     assert.equal(result.web.status, 'absent');
     assert.equal(result.target_ref, target);
-    assert.equal(result.target_ref, await resolveTargetRef(['apply', '--confirm'], env, ctx));
+    assert.equal(result.target_ref, await resolveTargetRef(['apply', '--confirm', '--expect-ref', result.target_ref], env, ctx));
+  }
+});
+
+test('the offered ref checks the resolved target without selecting it', async () => {
+  const offered = 'career-ops-v2.0.0';
+  const newer = 'career-ops-v2.0.1';
+  const ctx = { curlGet: async () => JSON.stringify({ tag_name: newer }) };
+  const args = ['apply', '--confirm', '--expect-ref', offered];
+  assert.equal(await resolveTargetRef(['apply', '--confirm'], {}, ctx), newer);
+  await assert.rejects(resolveTargetRef(args, {}, ctx), /target changed.*check again/i);
+  await assert.rejects(resolveTargetRef(args, { CAREER_OPS_UPDATE_CHANNEL: 'main' }, ctx), /target changed/i);
+  await assert.rejects(resolveTargetRef(['apply', '--expect-ref=main'], {}, ctx), /target changed/i);
+});
+
+test('invalid or repeated --expect-ref values stop before the release lookup', async () => {
+  const ctx = { curlGet: async () => assert.fail('unexpected release lookup') };
+  for (const flags of [
+    ['--expect-ref'], ['--expect-ref='], ['--expect-ref', '--confirm'],
+    ['--expect-ref', 'web-v2.0.0'], ['--expect-ref=career-ops-v2.0.0-rc.1'],
+    ['--expect-ref', 'main', '--expect-ref=career-ops-v2.0.0'],
+  ]) {
+    await assert.rejects(resolveTargetRef(['apply', ...flags], {}, ctx), /--expect-ref/);
   }
 });
 
@@ -51,13 +73,14 @@ test('the release prompt uses only the check result for an optional, localized h
 test('the shortcut expires after one message and cannot answer another question', () => {
   assert.match(prompt, /only if [^.]*sole pending choice[^.]*reply 1 to update/i);
   assert.match(prompt, /`1` means yes only [^.]*entire next message[^.]*after that offer[^.]*this session/i);
-  assert.match(prompt, /never count menu selections or quoted text/i);
+  assert.match(prompt, /never count menu choices or quotes/i);
 });
 
 test('only an answer to the update can apply or dismiss the release', () => {
-  assert.match(prompt, /yes to this update.*`node update-system\.mjs apply --confirm`/i);
+  assert.match(prompt, /yes to this update.*`node update-system\.mjs apply --confirm --expect-ref \{target_ref\}`/i);
+  assert.match(prompt, /on mismatch, recheck and ask again/i);
   assert.match(prompt, /no to this update.*`node update-system\.mjs dismiss --version \{remote\}`/i);
-  assert.match(prompt, /without a clear answer.*do neither/i);
+  assert.match(prompt, /if unclear.*do neither/i);
 });
 
 test('the web notice stays manual and explicit requests still use update mode', () => {

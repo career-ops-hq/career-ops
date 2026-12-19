@@ -19,6 +19,8 @@
  *                                     # Apply update after explicit confirmation.
  *                                     # Default channel: the newest published
  *                                     # release tag, not main's current tip.
+ *   node update-system.mjs apply --confirm --expect-ref career-ops-v2.0.0
+ *                                     # Stop if the offered target changed.
  *   node update-system.mjs apply --force --confirm
  *                                     # …and overwrite system files this
  *                                     # install edited locally (#2337). Without
@@ -5519,9 +5521,27 @@ export function newerThanTarget(local, targetRef) {
  *   tag verbatim (e.g. `career-ops-v1.32.0`) or the literal `main`.
  */
 export async function resolveTargetRef(argv, env, ctx = {}) {
+  // A session offer can go stale before confirmation. Compare it with the
+  // normal channel resolution so the flag can never select a tag to install.
+  const expected = argvFlagValue(argv, '--expect-ref');
+  if (expected !== undefined) {
+    if (argv.filter(arg => arg === '--expect-ref' || arg.startsWith('--expect-ref=')).length > 1) {
+      throw new Error('Supply --expect-ref only once.');
+    }
+    if (expected !== 'main' && !RELEASE_TAG_RE.test(expected)) {
+      throw new Error('--expect-ref needs main or a career-ops-vX.Y.Z release tag.');
+    }
+  }
+  const checkOffer = (resolved) => {
+    if (expected !== undefined && expected !== resolved) {
+      throw new Error(`Update target changed from ${expected} to ${resolved}. Check again and confirm the new target.`);
+    }
+    return resolved;
+  };
+
   const runCurlGet = ctx.curlGet || curlGet;
   if (resolveChannel(argv, env) === 'main') {
-    return 'main';
+    return checkOffer('main');
   }
 
   const releaseRaw = await runCurlGet(RELEASES_API, [
@@ -5563,7 +5583,7 @@ export async function resolveTargetRef(argv, env, ctx = {}) {
       'Retry, or run with --channel main to update from the latest commit on main instead.',
     );
   }
-  return tagName;
+  return checkOffer(tagName);
 }
 
 // ── DISMISS MARKER ──────────────────────────────────────────────
@@ -8430,7 +8450,7 @@ if (isCli) {
       case 'rollback': rollback(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {
