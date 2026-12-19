@@ -33,3 +33,24 @@ test('"PCM" in a title leaves the annual salary alone', () => {
     assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[45000, 45000, 'GBP']], text);
   }
 });
+
+test('"per calendar month" with no figure in front is a payroll note, not the pay period', () => {
+  for (const text of [
+    '£45,000 p.a., paid per calendar month',
+    'Salary £45,000, paid per calendar month',
+    'Paid per calendar month. Salary £45,000',
+  ]) {
+    const comp = extractJdComp(text);
+    assert.equal(comp.nonAnnual, null, text);
+    assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[45000, 45000, 'GBP']], text);
+  }
+  for (const [text, raw] of [
+    ['£3,000 per  calendar month', '£3,000'],
+    ['£2,000 - £2,500 per calendar month', '£2,000 - £2,500'],
+    ['3,000 GBP per calendar month', '3,000 GBP'],
+  ]) {
+    const comp = extractJdComp(text);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(comp.nonAnnual?.raw, raw, text);
+  }
+});

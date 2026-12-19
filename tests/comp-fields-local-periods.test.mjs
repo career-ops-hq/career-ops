@@ -190,6 +190,10 @@ test('a UK "pcm" or "per calendar month" figure is monthly pay', () => {
   assert.deepEqual(range('£2,500 gbp pcm'), [30000, 30000, 'GBP', 'year']);
   assert.deepEqual(range('£2,000 pcm - £2,500 pcm'), [24000, 30000, 'GBP', 'year']);
   assert.deepEqual(range('£2,000 p.c.m. - £2,500 p.c.m.'), [24000, 30000, 'GBP', 'year']);
+  // A slash before the marker goes with it, and "per calendar month" may have any spacing.
+  assert.deepEqual(range('£2,000 / pcm - £2,500 / pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000/pcm - £2,500/pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 per  calendar month - £2,500 per  calendar month'), [24000, 30000, 'GBP', 'year']);
   assert.deepEqual(range('£30,000 per annum, paid monthly'), [30000, 30000, 'GBP', 'year']);
 });
 
@@ -200,6 +204,17 @@ test('the provider classifier reads "pcm" across any dash, and a payroll note do
   assert.equal(compensationPeriod('£3,000 per calendar month'), 'monthly');
   assert.equal(compensationPeriod('£45,000 p.a. (paid per calendar month)'), 'annual');
   assert.equal(compensationPeriod('Band 3 \u2014 4 PCM Engineer £45,000'), null);
+});
+
+test('a code on the top of a range that opens with a sign may be lower case', () => {
+  assert.equal(compensationPeriod('£2,000 - 2,500 gbp pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 \u2013 2,500 gbp pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 \u2014 2,500 gbp pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 to 2,500 gbp per calendar month'), 'monthly');
+  // An unsigned range still needs an upper-case code, and the code must be a currency.
+  assert.equal(compensationPeriod('2,000 - 2,500 gbp pcm'), null);
+  assert.equal(compensationPeriod('2,000 - 2,500 GBP pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 - 2,500 abc pcm'), null);
 });
 
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {

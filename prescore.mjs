@@ -1033,13 +1033,15 @@ const NON_ANNUAL_BASE_RE = /(?:(?:\b(?:per\s+hour|an\s+hour|a\s+(?:month|week|da
 // ends at a letter or digit, not at \b: "mês" and "månad" end in a non-ASCII
 // letter.
 const END = String.raw`(?![\p{L}\p{N}])`;
-// "pcm" is a cadence only right after a money figure, as in compensationPeriod():
-// "PCM Audio Engineer £45,000" and "Band 3 PCM Engineer" name no period.
+// "pcm" and "per calendar month" are a cadence only right after a money figure,
+// as in compensationPeriod(): "PCM Audio Engineer £45,000" and "Band 3 PCM
+// Engineer" name no period, and in "£45,000 p.a., paid per calendar month" the
+// words describe the payroll.
 const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
 const PCM_CODE = `(?<![A-Za-z])(?:${ISO_CODES.join('|')})`;
-const PCM_WORD_RE = /^(?:pcm|p\.\s*c\.\s*m\.?)$/i;
-const PCM_AFTER_MONEY = String.raw`(?=[pP])(?<=(?:[$€£₹¥]\s?${PCM_FIGURE}|\d[\d,.]*\s?[kK]|${PCM_CODE}\s?${PCM_FIGURE}|\d[\d,.]*\s*${PCM_CODE})(?:\s*(?:-|–|—|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?)${END}`;
-const NON_ANNUAL_EU = String.raw`(?:${PCM_AFTER_MONEY}|(?<![\p{L}\p{N}])(?:per\s+calendar\s+month|por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
+const PCM_WORD_RE = /^(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)$/i;
+const PCM_AFTER_MONEY = String.raw`(?=[pP])(?<=(?:[$€£₹¥]\s?${PCM_FIGURE}|\d[\d,.]*\s?[kK]|${PCM_CODE}\s?${PCM_FIGURE}|\d[\d,.]*\s*${PCM_CODE})(?:\s*(?:-|–|—|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)${END}`;
+const NON_ANNUAL_EU = String.raw`(?:${PCM_AFTER_MONEY}|(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
 const NON_ANNUAL_RE = new RegExp(`${NON_ANNUAL_BASE_RE.source}|${NON_ANNUAL_EU}`, 'iu');
 
 const CONTEXT_CHARS = 40;

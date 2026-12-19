@@ -318,12 +318,14 @@ export function withoutReviewTiming(raw) {
 // that opens with one. "PCM Audio Engineer", "Band 3 PCM Engineer" and "Band 3
 // AND PCM Engineer" are titles, and in "£45,000 p.a. (paid per calendar
 // month)" the words describe the payroll, not the figure. Group 1 is a code
-// after a figure that already has a sign, which may be written in any case
-// ("£2,500 gbp pcm"); groups 2 and 3 are the code of an unsigned figure, which
-// has to be upper case.
+// after a figure that already has a sign, or after the top of a range that
+// opens with one, which may be written in any case ("£2,500 gbp pcm", "£2,000 -
+// 2,500 gbp pcm"); groups 2 and 3 are the code of an unsigned figure, which has
+// to be upper case.
 const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
-const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:\s*([A-Za-z]{3}))?|\d[\d,.]*\s?[kK]|(?<![A-Za-z])([A-Za-z]{3})\s?${PCM_FIGURE}|\d[\d,.]*\s*([A-Za-z]{3}))`;
-const PCM_RANGE_TOP = String.raw`(?:\s*(?:-|–|—|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?`;
+const PCM_JOIN = String.raw`\s*(?:-|–|—|to)\s*`;
+const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*([A-Za-z]{3}))?|\d[\d,.]*\s?[kK]|(?<![A-Za-z])([A-Za-z]{3})\s?${PCM_FIGURE}|\d[\d,.]*\s*([A-Za-z]{3}))`;
+const PCM_RANGE_TOP = String.raw`(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?`;
 const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=${PCM_MONEY}${PCM_RANGE_TOP}\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)(?![\p{L}\p{N}])`, 'giu');
 
 /** @param {string} text */
