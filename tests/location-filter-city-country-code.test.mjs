@@ -12,41 +12,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildLocationFilter } from '../scan.mjs';
-import { codeIsCityCountry, homeCountryCodes, namesPlaceOutsideHome } from '../providers/_country.mjs';
+import { homeCountryCodes, namesPlaceOutsideHome, withoutCityCountryCode } from '../providers/_country.mjs';
 
 const FOREIGN = ['Pune, IN', 'Mumbai, IN', 'Bengaluru, IN', 'Toronto, CA', 'Vancouver, CA', 'München, DE, 80802', 'Munich, DE'];
 // US places, including towns named like foreign places and codes that are both.
 const US = ['Holland, MI', 'Paris, TX', 'Indianapolis, IN', 'Ontario, CA', 'Malta, MT', 'Ottawa, IL', 'Vancouver, WA', 'Munich, ND', 'Dublin, OH', 'Austin, TX, US'];
 const REMOTE_TITLE = 'Senior Data Engineer (Remote)';
 
-test('codeIsCityCountry: only a curated city and its own country code', () => {
-  for (const place of ['Pune, IN', 'Toronto, CA', 'München, DE, 80802']) {
+test('withoutCityCountryCode: only a curated city loses its own country code', () => {
+  assert.equal(withoutCityCountryCode('Pune, IN', 'IN'), 'pune');
+  assert.equal(withoutCityCountryCode('pune in', 'IN'), 'pune');
+  assert.equal(withoutCityCountryCode('Toronto, CA, CA', 'CA'), 'toronto');
+  assert.equal(withoutCityCountryCode('München, DE, 80802', 'DE'), 'munchen, 80802');
+  for (const place of US) {
     const code = place.split(',')[1].trim();
-    assert.equal(codeIsCityCountry(place, code), true, place);
+    assert.equal(withoutCityCountryCode(place, code), place);
   }
-  assert.equal(codeIsCityCountry('Holland, MI', 'MI'), false);
-  assert.equal(codeIsCityCountry('Indianapolis, IN', 'IN'), false);
-  assert.equal(codeIsCityCountry('Ontario, CA', 'CA'), false);
-  assert.equal(codeIsCityCountry('Malta, MT', 'MT'), false);
-  assert.equal(codeIsCityCountry('Ottawa, IL', 'IL'), false);
-});
-
-test('codeIsCityCountry: the city counts only right before its code', () => {
-  assert.equal(codeIsCityCountry('pune in', 'IN'), true);
   // Here IN follows Indianapolis, so it stays Indiana.
-  assert.equal(codeIsCityCountry('Pune or Indianapolis, IN', 'IN'), false);
-  assert.equal(namesPlaceOutsideHome('Pune or Indianapolis, IN', homeCountryCodes(['United States'])), false);
-  const filter = buildLocationFilter({ always_allow: ['United States'], block: ['India', 'Pune'] });
-  assert.equal(filter('Pune or Indianapolis, IN', undefined, 'Senior Data Engineer'), true);
+  for (const place of ['Pune or Indianapolis, IN', 'Pune/Indianapolis, IN']) {
+    assert.equal(withoutCityCountryCode(place, 'IN'), place);
+  }
 });
 
-test('each place is checked on its own: a known city does not hide the next place\'s state', () => {
+test('a known city and its code do not hide a US state, whatever separates the places', () => {
   const home = homeCountryCodes(['United States']);
-  const filter = buildLocationFilter({ allow: ['United States', 'Remote'] });
-  // Jobvite joins places with " · ", Lever with "; ".
-  for (const location of ['Toronto, CA · Ontario, CA', 'Toronto, CA; Ontario, CA']) {
+  const allow = buildLocationFilter({ allow: ['United States', 'Remote'] });
+  const always = buildLocationFilter({ always_allow: ['United States'], block: ['India', 'Pune', 'Canada', 'Toronto'] });
+  const locations = ['Pune/Indianapolis, IN', 'Pune or Indianapolis, IN', 'Toronto CA / Ontario, CA'];
+  // Jobvite joins places with " · ", Lever with "; ", ADP with " / ".
+  for (const separator of [' · ', '; ', ' / ', '/', ' | ', ' or ']) {
+    locations.push(`Pune, IN${separator}Indianapolis, IN`, `Toronto, CA${separator}Ontario, CA`);
+  }
+  for (const location of locations) {
     assert.equal(namesPlaceOutsideHome(location, home), false, location);
-    assert.equal(filter(location, undefined, REMOTE_TITLE), true, location);
+    assert.equal(allow(location, undefined, REMOTE_TITLE), true, location);
+    assert.equal(always(location, undefined, 'Senior Data Engineer'), true, location);
+  }
+  // Two foreign cities stay foreign.
+  for (const location of ['Pune, IN/Mumbai, IN', 'Pune/Mumbai, IN', 'Toronto, CA / Vancouver, CA']) {
+    assert.equal(namesPlaceOutsideHome(location, home), true, location);
+    assert.equal(allow(location, undefined, REMOTE_TITLE), false, location);
+    assert.equal(always(location, undefined, 'Senior Data Engineer'), false, location);
   }
 });
 
