@@ -101,7 +101,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
+          {/* Ask and the version pill sit over the sidebar's foot on tall windows. When
+              the usage meter makes the sidebar overflow, keep the footer pinned there
+              so its padding still clears them; the sidebar scrolls under it. */}
+          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40 md-tall:sticky md-tall:bottom-0 md-tall:bg-background md-tall:bg-linear-to-b md-tall:from-surface/30 md-tall:to-surface/30">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
