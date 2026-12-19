@@ -4,9 +4,10 @@
  *
  * Copies the User Layer (the paths in USER_PATHS, update-system.mjs: CV,
  * profile, portals, tracker and everything under data/, reports/, output/,
- * jds/ ...) from the data root to a destination folder. Nothing is ever
- * deleted at the destination, so a file you removed locally stays in the
- * backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json and
+ * jds/ ..., and the few DATA_CONTRACT.md lists that are not in it) from the
+ * data root to a destination folder. Nothing is ever deleted at the
+ * destination, so a file you removed locally stays in the backup.
+ * data/Connections.csv, data/contacts.tsv, data/reply-candidates.json and
  * output/contacts.vcf (the default vCard export)
  * hold other people's contact details and are left out unless you pass
  * --include-contacts.
@@ -125,13 +126,22 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // caller opts in with --include-contacts.
 const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'output/contacts.vcf'];
 
+// User Layer files that DATA_CONTRACT.md lists and USER_PATHS does not. The last
+// two are the tracker and its status log in the original root layout, which
+// resolveTrackerPath() still reads when data/applications.md does not exist.
+const MORE_USER_FILES = [
+  'config/cv-facts.json', 'config/benchmarks.yml', 'config/system-overlay.txt',
+  'batch/tracker-additions/', 'applications.md', 'status-log.tsv',
+];
+
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
  * covers. USER_PATHS is the updater's own list of what is yours, exported so
  * tools derive the same boundary; a fork's `config/local-paths.txt`
- * declarations come with it. The declaration file itself is added so a restore
- * brings the declarations back. A declaration file that cannot be parsed falls
- * back to the built-in list and is reported in `failed`, so the run exits non-zero.
+ * declarations come with it. MORE_USER_FILES adds what that list leaves out, and
+ * the declaration file itself is added so a restore brings the declarations
+ * back. A declaration file that cannot be parsed falls back to the built-in list
+ * and is reported in `failed`, so the run exits non-zero.
  */
 export function backupPaths(dataRoot, warnings = [], failed = []) {
   let paths = [...USER_PATHS];
@@ -141,7 +151,7 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
     // Declared files are missing from this backup, so the run must not read as a clean success.
     failed.push({ path: LOCAL_PATHS_FILE, error: `${error.message}; backing up the built-in user paths only` });
   }
-  return [...new Set([...paths, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  return [...new Set([...paths, ...MORE_USER_FILES, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
 }
 
 /**
