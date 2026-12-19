@@ -91,15 +91,17 @@ There's a clear path here, written down in one place: [GOVERNANCE.md](GOVERNANCE
 
 ## Adopting an abandoned PR
 
-Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead it goes through a public, predictable ladder:
+Life happens: a PR gets a review, the author moves on, and useful work strands at 80% done. We don't let a bot bury it, and we don't let it rot. Instead you get one clear date:
 
-1. **Two weeks of silence** after a review round, and a maintainer opts the PR into the ladder (`adoption/track`). You get a friendly ping: still yours, no rush.
-2. **Two more weeks**, a second check-in with the plan spelled out: two further weeks of silence and the work opens up for adoption.
-3. **Only then** a maintainer (never a bot) closes the PR with thanks and opens a companion issue labeled **`adoptable`**, pointing at the branch and listing exactly what's left to do.
+1. **Two weeks of silence** after we asked for changes (a month for a draft), and a maintainer posts a single note on the PR with a date: two weeks from that note, three if fewer than three of your PRs have been merged here. The PR gets the `adoption/notice` label.
+2. **Any comment or push from you before that date** stops the clock. Nothing else is needed: the label comes off within a day.
+3. **Only after the date**, a maintainer (never a bot) decides on that PR, one PR at a time, whether to close it with thanks. If the remaining work is worth finishing, they open a companion issue labeled **`adoptable`**, pointing at the branch and listing what's left to do. A closed PR can be reopened: comment on it, or open a new PR from the same branch.
+
+PRs already in the earlier two-step ladder (`adoption/track`, `adoption/pinged`, `adoption/warned`) finish on that ladder. Nothing that waits on us counts as silence: a review we owe, a promise we made in the thread, or CI that is broken for everyone.
 
 **Adopting one** is one of the highest-value first contributions you can make: the diff is mostly done, the review is already written, and the remaining work is scoped. Open a *new* PR that carries the original commits (git preserves the author's credit), or add a `Co-authored-by:` trailer for them. Both of you end up credited: the original author for the work, you for landing it.
 
-**If you're the original author coming back**: the work stays yours to reclaim at any point before someone else finishes it. Just say so on the issue. Any comment or push from you at any ladder step resets the clock completely.
+**If you're the original author coming back**: the work stays yours to reclaim at any point before someone else finishes it. Just say so on the issue. Any comment or push from you at any step stops the clock.
 
 ## Someone else's open PR stays theirs
 
