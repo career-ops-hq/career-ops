@@ -1,0 +1,146 @@
+// tests/update-lock-stale.test.mjs — a `.update-lock` left behind by an update
+// that was killed is reclaimed by the next claim, and only then: the lock names
+// the processes that hold it, and it is removed only when it names processes on
+// this machine and none of them is running. A lock that names no process (an
+// older updater's), one from another machine, or one any of whose processes
+// still runs is never removed.
+import { pass, fail } from './helpers.mjs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { hostname, tmpdir } from 'os';
+import { join, dirname } from 'path';
+import { spawn, spawnSync } from 'child_process';
+import { fileURLToPath, pathToFileURL } from 'url';
+import {
+  claimUpdateLock, releaseUpdateLock, updateLockState, updateLockBusyMessage, joinUpdateLock, legacyLockLooksLive,
+} from '../update-system.mjs';
+
+console.log('\nUpdate lock — a lock whose holder is gone is reclaimed, never one in use');
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const root = mkdtempSync(join(tmpdir(), 'co-update-lock-stale-'));
+const lockFile = join(root, '.update-lock');
+const started = '2026-01-01T00:00:00.000Z';
+const writeLock = (owner) => writeFileSync(lockFile, `${started}\n${owner === undefined ? '' : JSON.stringify(owner)}\n`);
+const ownerOf = () => JSON.parse(readFileSync(lockFile, 'utf8').split('\n')[1]);
+// The id of a process that has exited: spawned, waited for, gone.
+const deadPid = () => spawnSync(process.execPath, ['-e', ''], { encoding: 'utf8' }).pid;
+// Capture what the claim prints.
+const quietly = (fn) => {
+  const original = console.error;
+  const lines = [];
+  console.error = (...args) => lines.push(args.join(' '));
+  try {
+    return { value: fn(), stderr: lines.join('\n') };
+  } finally {
+    console.error = original;
+  }
+};
+
+try {
+  // A fresh claim records this process and this machine under the timestamp.
+  if (claimUpdateLock(root) && ownerOf().pids[0] === process.pid && ownerOf().host === hostname()
+    && legacyLockLooksLive(readFileSync(lockFile, 'utf8'))) {
+    pass('a claim records its process and machine on line 2; line 1 still dates it for older updaters');
+  } else fail(`fresh claim: ${readFileSync(lockFile, 'utf8')}`);
+  if (updateLockState(root).state === 'live' && claimUpdateLock(root) === false) pass('a lock this process holds is live, and a second claim loses');
+  else fail(`own lock: ${JSON.stringify(updateLockState(root))}`);
+  releaseUpdateLock(root);
+
+  // Holder killed: its id is not running any more.
+  const gone = deadPid();
+  writeLock({ pids: [gone], host: hostname() });
+  const reclaimed = quietly(() => claimUpdateLock(root));
+  if (reclaimed.value === true && ownerOf().pids[0] === process.pid && new RegExp(`stale \\.update-lock.*process ${gone}`).test(reclaimed.stderr)
+    && !existsSync(`${lockFile}.reclaim`)) {
+    pass('a lock whose only process is gone is reclaimed, and the claim says so');
+  } else fail(`dead holder: ${JSON.stringify(reclaimed)}`);
+  releaseUpdateLock(root);
+
+  // Holder running: a sleeping child stands in for an update in progress.
+  const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    writeLock({ pids: [live.pid], host: hostname() });
+    const before = readFileSync(lockFile, 'utf8');
+    if (claimUpdateLock(root) === false && readFileSync(lockFile, 'utf8') === before
+      && new RegExp(`process ${live.pid} on this machine holds`).test(updateLockBusyMessage(root))) {
+      pass('a lock whose process is running is refused, left byte for byte, and the message names the process');
+    } else fail('live holder: the lock was taken or changed');
+
+    // The parent was killed, the re-executed child still runs: still live.
+    writeLock({ pids: [deadPid(), live.pid], host: hostname() });
+    if (claimUpdateLock(root) === false && updateLockState(root).state === 'live') pass('parent gone but its child still running: the lock is live and refused');
+    else fail(`parent gone, child running: ${JSON.stringify(updateLockState(root))}`);
+  } finally {
+    live.kill();
+  }
+
+  // Another machine (a checkout on a shared drive): its ids mean nothing here.
+  writeLock({ pids: [deadPid()], host: `${hostname()}-elsewhere` });
+  if (claimUpdateLock(root) === false && updateLockState(root).state === 'unknown' && /written on .*-elsewhere/.test(updateLockBusyMessage(root))) {
+    pass('a lock written on another machine is never reclaimed, and the message names the machine');
+  } else fail(`other host: ${JSON.stringify(updateLockState(root))}`);
+
+  // An older updater's lock names no process; neither does an unreadable one.
+  for (const [label, text] of [['an older updater\'s timestamp-only lock', `${started}`], ['an unreadable lock', 'stale'], ['a lock with no ids', `${started}\n{"pids":[],"host":"${hostname()}"}\n`]]) {
+    writeFileSync(lockFile, text);
+    if (claimUpdateLock(root) === false && readFileSync(lockFile, 'utf8') === text && /does not name a process/.test(updateLockBusyMessage(root))) {
+      pass(`${label}: refused and left as it is, with the manual step named`);
+    } else fail(`${label}: ${JSON.stringify(updateLockState(root))}`);
+  }
+
+  // The child joins its parent's claim only: named in the lock, and running.
+  writeLock({ pids: [process.pid], host: hostname() });
+  const joinedOwn = joinUpdateLock(root, { parentPid: process.pid });
+  const joined = ownerOf().pids;
+  if (joinedOwn && joined.includes(process.pid) && readFileSync(lockFile, 'utf8').startsWith(`${started}\n`)) {
+    pass('the re-executed child joins a lock that names its running parent, keeping the timestamp');
+  } else fail(`join: ${JSON.stringify(joined)}`);
+  writeLock({ pids: [12345678], host: hostname() });
+  const foreign = readFileSync(lockFile, 'utf8');
+  if (joinUpdateLock(root, { parentPid: process.pid }) === false && readFileSync(lockFile, 'utf8') === foreign) {
+    pass('a lock that does not name the parent (another update reclaimed it): the child refuses to join and leaves it');
+  } else fail('the child joined a lock that is not its parent\'s');
+  const goneParent = deadPid();
+  writeLock({ pids: [goneParent], host: hostname() });
+  if (joinUpdateLock(root, { parentPid: goneParent }) === false && updateLockState(root).state === 'stale') {
+    pass('a parent that is no longer running: the child does not join, so its lock stays reclaimable');
+  } else fail(`dead parent join: ${JSON.stringify(updateLockState(root))}`);
+  if (joinUpdateLock(root, { parentPid: 1 }) === false) pass('an orphaned child (parent pid 1) never pins the lock');
+  else fail('joined with parent pid 1');
+  writeFileSync(lockFile, `${started}`);
+  if (joinUpdateLock(root, { parentPid: process.pid }) && ownerOf().pids.includes(process.pid)) {
+    pass('an older parent\'s timestamp-only lock: the child records its parent and itself');
+  } else fail('legacy lock join');
+
+  // Another reclaimer's guard: a fresh one makes this claim step back; one a
+  // killed reclaimer left behind ages out.
+  writeLock({ pids: [deadPid()], host: hostname() });
+  mkdirSync(`${lockFile}.reclaim`);
+  if (quietly(() => claimUpdateLock(root)).value === false && updateLockState(root).state === 'stale') pass('a reclaim already under way: this claim steps back and deletes nothing');
+  else fail('fresh guard: the lock was reclaimed under another reclaimer');
+  const old = new Date(Date.now() - 5 * 60_000);
+  utimesSync(`${lockFile}.reclaim`, old, old);
+  if (quietly(() => claimUpdateLock(root)).value === true && !existsSync(`${lockFile}.reclaim`)) pass('a guard left by a killed reclaimer ages out, and the stale lock is reclaimed');
+  else fail('old guard: the stale lock was not reclaimed');
+  releaseUpdateLock(root);
+
+  // Several updaters find the same stale lock at once: exactly one wins.
+  writeLock({ pids: [deadPid()], host: hostname() });
+  const racer = `
+    const { claimUpdateLock } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'update-system.mjs')).href)});
+    console.error = () => {};
+    process.stdout.write(String(claimUpdateLock(${JSON.stringify(root)})));
+    setTimeout(() => {}, 1500);
+  `;
+  const racers = Array.from({ length: 6 }, () => spawn(process.execPath, ['--input-type=module', '-e', racer], { stdio: ['ignore', 'pipe', 'ignore'] }));
+  const outcomes = await Promise.all(racers.map((child) => new Promise((resolve) => {
+    let out = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.on('close', () => resolve(out.trim()));
+  })));
+  const winners = outcomes.filter((o) => o === 'true').length;
+  if (winners === 1 && outcomes.every((o) => o === 'true' || o === 'false')) pass('six updaters reclaim the same stale lock at once: exactly one wins');
+  else fail(`racing reclaimers: ${JSON.stringify(outcomes)}`);
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

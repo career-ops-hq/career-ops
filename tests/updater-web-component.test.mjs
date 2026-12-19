@@ -15,7 +15,7 @@
  * The CLI end to end is in updater-web-update-apply.test.mjs and
  * updater-web-update-recovery.test.mjs.
  */
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync } from 'fs';
+import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync, chmodSync } from 'fs';
 import { join, dirname } from 'path';
 import { pathToFileURL } from 'url';
 import { spawnSync } from 'child_process';
@@ -30,7 +30,11 @@ const { base, gitEnv, git, read, diskVsTree } = fb;
 console.log('\n🧪 web/ update: constants shared with web/ and the updater');
 const webLib = await import(pathToFileURL(join(ROOT, 'lib', 'update-web.mjs')).href);
 const updater = await import(pathToFileURL(join(ROOT, 'update-system.mjs')).href);
-{
+// update-system.mjs ships tests/ without web/: the checks against web/'s own
+// modules run where web/ is.
+const hasWeb = existsSync(join(ROOT, 'web', 'src', 'lib', 'web-service.mjs'));
+if (!hasWeb) pass('constants shared with web/: skipped, this checkout has no web/');
+if (hasWeb) {
   const { SERVICE } = await import(pathToFileURL(join(ROOT, 'web', 'src', 'lib', 'web-service.mjs')).href);
   if (JSON.stringify(webLib.WEB_SERVICE) === JSON.stringify(SERVICE)) pass('the dashboard service names match web/src/lib/web-service.mjs');
   else fail(`service names drifted: ${JSON.stringify(webLib.WEB_SERVICE)} vs ${JSON.stringify(SERVICE)}`);
@@ -44,6 +48,14 @@ const updater = await import(pathToFileURL(join(ROOT, 'update-system.mjs')).href
   if (drift.length === 0) pass('the scheduled-scan lock resolves like web/src/lib/scheduled-runner-path.mjs (default, relative, absolute store)');
   else fail(`scheduled-scan lock path drifted for ${JSON.stringify(drift)}`);
 
+  const sh = read(join(ROOT, 'web', 'scripts', 'install-scan-schedule.sh'));
+  const ps1 = read(join(ROOT, 'web', 'scripts', 'install-scan-schedule.ps1'));
+  if (sh.includes(`LABEL=${webLib.SCAN_SCHEDULE.launchdLabel}\n`) && sh.includes(`MARKER='${webLib.SCAN_SCHEDULE.cronMarker}'`)
+    && ps1.includes(`$taskName = '${webLib.SCAN_SCHEDULE.taskName}'`) && sh.includes("TICK=\"touch '$STORE.tick'\"")
+    && /'--env', "\$name=\$value"/.test(ps1)) {
+    pass('the scheduled-scan job names, its tick command and its --env arguments match web/scripts/install-scan-schedule.sh and .ps1');
+  } else fail('the scheduled-scan job definition drifted from web/scripts/install-scan-schedule.*');
+
   const prepare = await import(pathToFileURL(join(ROOT, 'web', 'src', 'lib', 'web-service-prepare.mjs')).href);
   const npmDrift = ['darwin', 'linux', 'win32'].flatMap((platform) => [true, false].map((has) => ({ platform, has }))).filter(({ platform, has }) => {
     const input = { platform, execPath: join(base, 'node', 'node.exe'), exists: () => has };
@@ -51,7 +63,8 @@ const updater = await import(pathToFileURL(join(ROOT, 'update-system.mjs')).href
   });
   if (npmDrift.length === 0) pass('npm is invoked the way web/src/lib/web-service-prepare.mjs invokes it on every platform');
   else fail(`npmInvocation drifted: ${JSON.stringify(npmDrift)}`);
-
+}
+{
   if (webLib.WEB_UPDATE_INCOMPLETE_EXIT === updater.WEB_UPDATE_INCOMPLETE_EXIT && webLib.INCLUDE_WEB_FLAG === updater.INCLUDE_WEB_FLAG
     && updater.WEB_UPDATE_INCOMPLETE_EXIT !== updater.UPDATE_APPLIED_INSTALL_FAILED_EXIT && updater.WEB_UPDATE_INCOMPLETE_EXIT !== 1) {
     pass('update-system.mjs and lib/update-web.mjs agree on the flag and on exit code 4, distinct from 1 and 3');
@@ -88,7 +101,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     run: (command, args) => {
       recorded.push([command, ...args].join(' '));
       if (command === 'systemctl' && args[1] === 'is-active') return { status: 0, stdout: 'active\n', stderr: '' };
-      if (command === 'schtasks' && args[0] === '/Query') return { status: 0, stdout: 'TaskName: career-ops web\nStatus: Running\n', stderr: '' };
+      if (command === 'powershell.exe') return { status: 0, stdout: '4\r\n', stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
     },
   });
@@ -105,7 +118,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const expected = {
     darwin: ['launchctl print gui/501/io.career-ops.web', 'launchctl bootout gui/501/io.career-ops.web', `launchctl bootstrap gui/501 ${plist}`],
     linux: ['systemctl --user is-active career-ops-web.service', 'systemctl --user stop career-ops-web.service', 'systemctl --user start career-ops-web.service'],
-    win32: ['schtasks /Query /TN career-ops web /FO LIST /V /HRESULT', 'schtasks /End /TN career-ops web', 'schtasks /Run /TN career-ops web'],
+    win32: [
+      "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $t = Get-ScheduledTask -TaskName 'career-ops web' -ErrorAction SilentlyContinue; if ($null -eq $t) { 'none' } else { [int]$t.State }",
+      'schtasks /End /TN career-ops web', 'schtasks /Run /TN career-ops web',
+    ],
   };
   for (const platform of Object.keys(expected)) {
     if (seen[platform].running && JSON.stringify(seen[platform].calls) === JSON.stringify(expected[platform])) {
@@ -118,6 +134,65 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   if (!bare.installed && !bareLinux.installed && recorded.length === 0) pass('no service definition: reported not installed without asking the manager');
   else fail(`missing definition: ${JSON.stringify({ bare, bareLinux, recorded })}`);
 }
+
+  {
+    // Windows: the task's state is read as TaskState's number, the same in
+    // every language; one that cannot be read is an error, never "stopped".
+    const answering = (stdout, status = 0, stderr = '') => ({ platform: 'win32', home: join(base, 'win-home'), env: {}, run: () => ({ status, stdout, stderr }) });
+    const running = webLib.dashboardServiceState(answering('4\r\n'));
+    const ready = webLib.dashboardServiceState(answering('3\r\n'));
+    const none = webLib.dashboardServiceState(answering('none\r\n'));
+    const unreadable = [answering('', 1, 'powershell.exe not found'), answering('En cours d\'exécution\r\n')].map((ctx) => {
+      try { webLib.dashboardServiceState(ctx); return 'read'; } catch (err) { return err.message; }
+    });
+    if (running.running && running.installed && !ready.running && ready.installed && !none.installed
+      && unreadable.every((m) => /could not read the state of the task "career-ops web"/.test(m))) {
+      pass('win32: the task state is read as a number (4 running, 3 ready, none absent); an unreadable state throws');
+    const queued = webLib.dashboardServiceState(answering('2\r\n'));
+    const unitHome = join(base, 'unit-home');
+    mkdirSync(join(unitHome, '.config', 'systemd', 'user'), { recursive: true });
+    writeFileSync(join(unitHome, '.config', 'systemd', 'user', 'career-ops-web.service'), '');
+    const linuxIn = (stdout, status) => webLib.dashboardServiceState({ platform: 'linux', home: unitHome, env: {}, run: () => ({ status, stdout, stderr: '' }) });
+    if (queued.running && linuxIn('activating\n', 3).running && !linuxIn('inactive\n', 3).running && !linuxIn('failed\n', 3).running) {
+      pass('a dashboard about to run (systemd activating between restarts, a queued Windows task) counts as running, so it is stopped and started again');
+    } else fail(`about-to-run states: ${JSON.stringify({ queued, activating: linuxIn('activating\n', 3) })}`);
+    } else fail(`win32 task state: ${JSON.stringify({ running, ready, none, unreadable })}`);
+  }
+  {
+    // Where the installed scan job keeps its store, from its own definition.
+    const home = join(base, 'scan-home');
+    mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true });
+    const plist = join(home, 'Library', 'LaunchAgents', 'io.career-ops.scheduled-scan.plist');
+    writeFileSync(plist, "<string>cd '/repo' &amp;&amp; touch '/elsewhere/A&amp;B/scheduled-jobs.json.tick' &amp;&amp; CAREER_OPS_ROOT='/elsewhere/A&amp;B' 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string>");
+    const mac = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    writeFileSync(plist, '<string>a command the installer never wrote</string>');
+    const macOdd = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    const macNone = webLib.scheduledScanJob({ platform: 'darwin', home: join(base, 'no-such-home'), env: {}, run: () => ({ status: 1 }) });
+    const cron = (status, stdout, stderr = '') => webLib.scheduledScanJob({ platform: 'linux', home, env: {}, run: (c) => (c === 'crontab' ? { status, stdout, stderr } : { status: 1 }) });
+    const linux = cron(0, "0 * * * * other\n*/15 * * * * cd '/r' && touch '/data/50\\%/scheduled-jobs.json.tick' && CAREER_OPS_DATA_DIR='/data/50\\%' 'node' 'web/scripts/scheduled-jobs-runner.mjs' # career-ops recurring scan\n");
+    const linuxNone = cron(1, '', 'no crontab for user');
+    const linuxOther = cron(0, '0 * * * * something else\n');
+    const linuxBroken = cron(1, '', 'crontab: cannot open /var/spool/cron: Permission denied');
+    const absolute = join(base, 'win-store', 'jobs.json');
+    const winCtx = (stdout, status = 0) => ({
+      platform: 'win32', home, root: ROOT, env: {}, execPath: process.execPath,
+      run: (command, args, opts = {}) => {
+        if (command === 'powershell.exe') return { status, stdout, stderr: status ? 'access denied' : '' };
+        const r = spawnSync(command, args, { encoding: 'utf-8', env: opts.env });
+        return { status: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' };
+      },
+    });
+    // Resolving the Windows job's store runs web/'s own scheduled-runner-path.mjs.
+    const win = !hasWeb ? { store: absolute } : webLib.scheduledScanJob(winCtx(`"C:\\r\\web\\scripts\\scheduled-jobs-task.mjs" "--env" "CAREER_OPS_ROOT=" "--env" "CAREER_OPS_DATA_DIR=" "--env" "CAREER_OPS_SCHEDULED_JOBS_PATH=${absolute}" "--log" "C:\\x.log"\r\n`));
+    const winNone = webLib.scheduledScanJob(winCtx('none\r\n'));
+    const winBroken = webLib.scheduledScanJob(winCtx('', 1));
+    const winOld = webLib.scheduledScanJob(winCtx('"C:\\r\\web\\scripts\\scheduled-jobs-task.mjs" "--log" "C:\\x.log"\r\n'));
+    const ok = mac.store === '/elsewhere/A&B/scheduled-jobs.json' && 'error' in macOdd && !macNone.installed
+      && linux.store === '/data/50%/scheduled-jobs.json' && !linuxNone.installed && !linuxOther.installed && 'error' in linuxBroken
+      && win.store === absolute && !winNone.installed && 'error' in winBroken && 'error' in winOld;
+    if (ok) pass('the scan job\'s store is read from its launchd plist, crontab line or task arguments; one that cannot be read is reported, not guessed');
+    else fail(`scan job store: ${JSON.stringify({ mac, macOdd, macNone, linux, linuxNone, linuxOther, linuxBroken, win, winNone, winBroken, winOld })}`);
+  }
 
 // Crashes: a child process runs the transaction and is killed at a chosen
 // point; recoverWebUpdate() then has to put the previous web/ back.
@@ -259,18 +334,26 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   writeFileSync(join(withPlist, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'), '');
   const withoutPlist = join(base, 'tx-home-empty');
   mkdirSync(withoutPlist, { recursive: true });
-  const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null } = {}) => {
+  const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null } = {}) => {
+    const warnings = [];
     const c = webLib.createWebUpdateContext({
-      root: repo, dataRoot: repo, env: gitEnv, locallyModified: () => [],
-      installTimeoutMs: 60_000, buildTimeoutMs: 60_000, lockWaitMs: 100, log: () => {}, warn: () => {},
+      root: repo, dataRoot: repo, env, locallyModified: () => [],
+      installTimeoutMs: 60_000, buildTimeoutMs: 60_000, lockWaitMs: 100, log: () => {}, warn: (line) => warnings.push(line),
     });
     const events = [];
     let state = service;
-    Object.assign(c, { platform: 'darwin', uid: 501, home: service ? withPlist : withoutPlist, sleep: () => {} });
+    const home = service ? withPlist : withoutPlist;
+    const scanPlistPath = join(home, 'Library', 'LaunchAgents', 'io.career-ops.scheduled-scan.plist');
+    if (scanPlist !== null) {
+      mkdirSync(dirname(scanPlistPath), { recursive: true });
+      writeFileSync(scanPlistPath, scanPlist);
+    }
+    Object.assign(c, { platform: 'darwin', uid: 501, home, sleep: () => {} });
+    if (!hookRun) c.gitHookRunSupported = () => false;
     c.run = (command, args) => {
       events.push(`${command} ${args[0]}`);
       if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
-      if (args[0] === 'bootout') { state = 'stopped'; return { status: 0, stdout: '', stderr: '' }; }
+      if (args[0] === 'bootout') { state = 'stopped'; if (onStop) onStop(); return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'bootstrap') {
         if (startFail) return { status: 5, stdout: '', stderr: 'Bootstrap failed: 5' };
         state = 'running';
@@ -288,7 +371,9 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       return { status: 0 };
     };
     const result = await webLib.updateWebComponent(c, { source: target, label: 'test', message: () => 'chore: auto-update system files to v0: web/ 1.0.0 -> 2.0.0' });
-    return { result, events, state: () => state };
+    rmSync(scanPlistPath, { force: true });
+    if (scanPlist !== null && readdirSync(join(home, 'Library', 'LaunchAgents')).length === 0) rmSync(join(home, 'Library'), { recursive: true, force: true });
+    return { result, events, state: () => state, warnings };
   };
   const repoHead = () => git(repo, 'rev-parse', 'HEAD');
   const repoWeb = () => { try { return git(repo, 'rev-parse', '--verify', '--quiet', 'HEAD:web'); } catch { return ''; } };
@@ -361,10 +446,221 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const lock = tryAcquireDirLockSync(webLib.scheduledRunnerLockDir({ dataRoot: repo, env: {} }), { staleMs: 60_000, owner: { holder: 'scan' } });
     const { result, events } = await txn({ service: 'running' });
     if (lock) releaseOrWarn(lock);
-    if (result.status === 'deferred' && /scheduled scan/.test(result.reason) && untouched() && !events.some((e) => /bootout/.test(e))) {
+    if (result.status === 'deferred' && /scheduled scan is running/.test(result.reason) && untouched() && !events.some((e) => /bootout/.test(e))) {
       pass('a running scheduled scan: deferred before anything is stopped or moved');
     } else fail(`scheduled scan: ${JSON.stringify({ result, events })}`);
+  }  {
+    // The scan job was installed from a shell with another data directory:
+    // its store is not the one this process resolves. Its lock is the one a
+    // running scan holds, so that is the one that must be found and held.
+    seed();
+    const { tryAcquireDirLockSync, releaseOrWarn } = await import(pathToFileURL(join(ROOT, 'lib', 'dir-lock.mjs')).href);
+    const elsewhere = join(base, 'other-data-root', 'data');
+    mkdirSync(elsewhere, { recursive: true });
+    const plistFor = (store) => `<string>cd '${repo}' &amp;&amp; touch '${store}.tick' &amp;&amp; CAREER_OPS_DATA_DIR='${dirname(elsewhere)}' 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string>`;
+    const jobStore = join(elsewhere, 'scheduled-jobs.json');
+    const lock = tryAcquireDirLockSync(`${jobStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
+    const busy = await txn({ service: 'running', scanPlist: plistFor(jobStore) });
+    if (lock) releaseOrWarn(lock);
+    if (busy.result.status === 'deferred' && /scheduled scan is running/.test(busy.result.reason) && untouched() && busy.events.length === 0) {
+      pass('a scan running on the store its job was installed with (another data directory): found and deferred to');
+    } else fail(`scan on another store: ${JSON.stringify(busy)}`);
+
+    seed();
+    const free = await txn({ scanPlist: plistFor(jobStore) });
+    if (updatedTo(free.result) && !existsSync(`${jobStore}.runner.lock`)) pass('that store idle: both runner locks are held for the swap and released after');
+    else fail(`idle other store: ${JSON.stringify(free.result)}`);
+
+    seed();
+    const odd = await txn({ service: 'running', scanPlist: '<string>a command this updater cannot read</string>' });
+    if (odd.result.status === 'deferred' && /scheduled scan is installed .*cannot be told/.test(odd.result.reason) && untouched() && odd.events.length === 0) {
+      pass('an installed scan job whose store cannot be read: deferred before anything is stopped, rather than assumed idle');
+    } else fail(`unreadable scan job: ${JSON.stringify(odd)}`);
   }
+  if (process.platform !== 'win32') {
+    // The repository's commit hooks run on the web/ commit as `git commit`
+    // would run them; one that fails, or changes what is committed, stops it.
+    const hooksDir = join(repo, '.git', 'hooks');
+    const hookLog = join(base, 'hook-log.txt');
+    const hook = (name, body) => {
+      mkdirSync(hooksDir, { recursive: true });
+      writeFileSync(join(hooksDir, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(hooksDir, name), 0o755);
+    };
+    const clearHooks = () => {
+      for (const name of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit']) rmSync(join(hooksDir, name), { force: true });
+      rmSync(hookLog, { force: true });
+    };
+    try {
+      seed();
+      clearHooks();
+      hook('pre-commit', `echo "pre-commit $(git diff --cached --name-only | tr '\\n' ' ')" >> '${hookLog}'`);
+      hook('prepare-commit-msg', `echo "prepare-commit-msg $2" >> '${hookLog}'`);
+      // A commit-msg hook that adds a line and drops everything else after the subject.
+      hook('commit-msg', `head -1 "$1" > "$1.new" && printf '\\nReviewed-by: hook\\n' >> "$1.new" && mv "$1.new" "$1" && echo commit-msg >> '${hookLog}'`);
+      hook('post-commit', `echo "post-commit $(git rev-parse HEAD)" >> '${hookLog}'`);
+      const { result } = await txn();
+      const log = existsSync(hookLog) ? read(hookLog).trim().split('\n') : [];
+      const body = git(repo, 'log', '-1', '--format=%B');
+      const staged = (log[0] || '').replace(/^pre-commit /, '').trim().split(' ');
+      if (updatedTo(result) && log.length === 4 && log[0].startsWith('pre-commit ') && staged.length > 0 && staged.every((f) => f.startsWith('web/'))
+        && log[1] === 'prepare-commit-msg message' && log[2] === 'commit-msg' && log[3] === `post-commit ${repoHead()}`
+        && /^chore: auto-update system files to v0: web\/ 1\.0\.0 -> 2\.0\.0\n\nReviewed-by: hook\n\nCareer-Ops-Web-Update: run-/.test(body)) {
+        pass('commit hooks run in git commit\'s order on the web/ commit: pre-commit sees only web/ staged, the message hooks\' edit is kept, the run trailer restored');
+      } else fail(`hooks run: ${JSON.stringify({ result, log, body })}`);
+
+      seed();
+      clearHooks();
+      hook('pre-commit', 'echo "lint failed" >&2; exit 1');
+      const rejected = await txn({ service: 'running' });
+      if (rejected.result.status === 'rolled-back' && /pre-commit hook failed/.test(rejected.result.error || JSON.stringify(rejected.result)) && untouched()
+        && !rejected.events.includes('npm ci') && rejected.state() === 'running') {
+        pass('a pre-commit hook that fails: no commit, the previous web/ back, the service started again');
+      } else fail(`failing pre-commit: ${JSON.stringify(rejected)}`);
+
+      seed();
+      clearHooks();
+      hook('commit-msg', 'exit 1');
+      const badMessage = await txn();
+      if (badMessage.result.status === 'rolled-back' && untouched()) pass('a commit-msg hook that fails: no commit, the previous web/ back');
+      else fail(`failing commit-msg: ${JSON.stringify(badMessage.result)}`);
+
+      seed();
+      clearHooks();
+      hook('pre-commit', "echo formatted >> web/package.json && git add web/package.json");
+      const reformatted = await txn();
+      if (reformatted.result.status === 'rolled-back' && /changed the files being committed/.test(JSON.stringify(reformatted.result)) && untouched()) {
+        pass('a pre-commit hook that changes what is committed: refused, since web/ must match the target, and rolled back');
+      } else fail(`reformatting pre-commit: ${JSON.stringify(reformatted.result)}`);
+
+      seed();
+      clearHooks();
+      hook('pre-commit', 'exit 0');
+      const oldGit = await txn({ service: 'running', hookRun: false });
+      if (oldGit.result.status === 'deferred' && /commit hooks \(pre-commit\).*git 2\.36/.test(oldGit.result.reason) && untouched() && oldGit.events.length === 0) {
+        pass('commit hooks and a git that cannot run them for the web/ commit: deferred before anything is stopped or moved');
+      } else fail(`old git with hooks: ${JSON.stringify(oldGit)}`);
+      clearHooks();
+      seed();
+      if (updatedTo((await txn({ hookRun: false })).result)) pass('the same git with no commit hooks: updated as usual');
+      else fail('old git without hooks did not update');
+    } finally {
+      clearHooks();
+    }
+  }
+  {
+    // commit.gpgSign: the web/ commit is signed, as git commit would sign it.
+    const keygen = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'web-update-test', '-f', join(base, 'signing-key')], { encoding: 'utf-8' });
+    if (keygen.status === 0) {
+      seed();
+      // The fixture's environment turns signing off for every git it runs; this run sets it on.
+      const signing = { ...gitEnv, GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'commit.gpgSign', GIT_CONFIG_VALUE_0: 'true',
+        GIT_CONFIG_KEY_1: 'gpg.format', GIT_CONFIG_VALUE_1: 'ssh', GIT_CONFIG_KEY_2: 'user.signingkey', GIT_CONFIG_VALUE_2: join(base, 'signing-key') };
+      const { result } = await txn({ env: signing });
+      const raw = git(repo, 'cat-file', 'commit', 'HEAD');
+      if (updatedTo(result) && /^gpgsig -----BEGIN SSH SIGNATURE-----/m.test(raw)) pass('commit.gpgSign set: the web/ commit carries a signature');
+      else fail(`signed commit: ${JSON.stringify(result)} ${raw.slice(0, 200)}`);
+    } else pass('commit.gpgSign: skipped, ssh-keygen is not available here');
+  }
+  {
+    // Files written or edited under web/ while the update runs, after its plan
+    // was made, are in neither version: the run directory holding them is kept.
+    const runDirs = () => (existsSync(webLib.webUpdateDir(ctx)) ? readdirSync(webLib.webUpdateDir(ctx)).filter((n) => n.startsWith('run-')) : []);
+    const keptHas = (rel) => runDirs().some((run) => existsSync(join(webLib.webUpdateDir(ctx), run, ...rel.split('/'))));
+    seed();
+    const during = await txn({
+      service: 'running', npmFail: 'run',
+      duringNpm: (args) => {
+        if (args[0] !== 'ci') return;
+        write('web/my-notes.md', 'written during the build\n');
+        write('web/package.json', `${read(join(repo, 'web', 'package.json'))}// edited during the build\n`);
+      },
+    });
+    if (during.result.status === 'rolled-back' && untouched() && keptHas('failed/my-notes.md') && keptHas('failed/package.json')
+      && during.warnings.some((w) => /Kept .*neither web\/ version.*failed\//.test(w))) {
+      pass('a failed build after files were written or edited in the new web/: the old web/ is back and the failed tree with those files is kept, and said so');
+    } else fail(`files written during a failed build: ${JSON.stringify({ result: during.result, warnings: during.warnings, runs: runDirs() })}`);
+
+    seed();
+    const beforeCarry = await txn({ service: 'running', onStop: () => write('web/late.env', 'WRITTEN=after-plan\n') });
+    if (beforeCarry.result.status === 'updated' && keptHas('previous/late.env') && beforeCarry.warnings.some((w) => /Kept .*previous\/late\.env/.test(w))) {
+      pass('a file written in web/ after the plan, before the swap: the update finishes and the previous tree holding it is kept, not deleted');
+    } else fail(`file written before the carry: ${JSON.stringify({ result: beforeCarry.result, warnings: beforeCarry.warnings, runs: runDirs() })}`);
+
+    seed();
+    const clean = await txn({ service: 'running', npmFail: 'ci' });
+    if (clean.result.status === 'rolled-back' && runDirs().length === 0 && !clean.warnings.some((w) => /Kept/.test(w))) {
+      pass('nothing written meanwhile: the run directory is removed (its trees hold only the two versions and their build output)');
+    } else fail(`clean rollback kept a directory: ${JSON.stringify({ warnings: clean.warnings, runs: runDirs() })}`);
+  }
+  if (process.platform !== 'win32') {
+    // Hooks defined in git config (hook.<name>.event), not as files, run too.
+    seed();
+    const configHook = { ...gitEnv, GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_1: 'hook.gate.event', GIT_CONFIG_VALUE_1: 'pre-commit',
+      GIT_CONFIG_KEY_2: 'hook.gate.command', GIT_CONFIG_VALUE_2: 'echo "blocked by a config hook" >&2; exit 1' };
+    const listSupported = webLib.createWebUpdateContext({ root: repo, dataRoot: repo, env: gitEnv, locallyModified: () => [], log: () => {}, warn: () => {} }).gitHookListSupported();
+    if (listSupported) {
+      const gated = await txn({ env: configHook });
+      if (gated.result.status === 'rolled-back' && /pre-commit hook failed/.test(JSON.stringify(gated.result)) && untouched()) {
+        pass('a pre-commit hook defined in git config fails: the web/ commit is not made, and the update is undone');
+      } else fail(`config-defined hook: ${JSON.stringify(gated.result)}`);
+    } else pass('config-defined hooks: skipped, this git has no `git hook list` (and so no config hooks)');
+
+    // A pre-commit hook that rewrites web/ on disk without staging it.
+    const hooksDir = join(repo, '.git', 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    writeFileSync(join(hooksDir, 'pre-commit'), '#!/bin/sh\necho "/* formatted */" >> web/package.json\n');
+    chmodSync(join(hooksDir, 'pre-commit'), 0o755);
+    try {
+      seed();
+      const unstaged = await txn();
+      if (unstaged.result.status === 'rolled-back' && /rewrote web\/package\.json/.test(JSON.stringify(unstaged.result)) && untouched()) {
+        pass('a pre-commit hook that rewrites web/ on disk without staging: refused and rolled back, so the commit and disk never differ');
+      } else fail(`unstaged hook rewrite: ${JSON.stringify(unstaged.result)}`);
+    } finally {
+      rmSync(join(hooksDir, 'pre-commit'), { force: true });
+    }
+  }
+  {
+    // Killed after the web/ commit was made but before it was recorded, and the
+    // user committed on top before recover-web: the commit is named, not undone.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const journal = webLib.readWebJournal(ctx);
+    const webCommit = repoHead();
+    if (crash.status !== 0 && journal && !journal.newCommit && webCommit !== v1Sha) {
+      write('user.txt', 'mine\n');
+      git(repo, 'add', 'user.txt');
+      git(repo, 'commit', '-q', '-m', 'user work');
+      const result = webLib.recoverWebUpdate(ctx);
+      if (result.status === 'restored' && result.headNote && result.headNote.includes(webCommit) && git(repo, 'log', '-1', '--format=%s') === 'user work') {
+        pass('killed before the web/ commit was recorded, then committed on: recovery names the web/ commit to revert and leaves HEAD alone');
+      } else fail(`unrecorded commit after a user commit: ${JSON.stringify(result)}`);
+    } else fail(`crash after reset: status=${crash.status} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}`);
+  }
+  {
+    // The dashboard service's state cannot be read: deferred, not assumed stopped.
+    seed();
+    const c = webLib.createWebUpdateContext({
+      root: repo, dataRoot: repo, env: gitEnv, locallyModified: () => [],
+      installTimeoutMs: 60_000, buildTimeoutMs: 60_000, lockWaitMs: 100, log: () => {}, warn: () => {},
+    });
+    const calls = [];
+    Object.assign(c, {
+      platform: 'win32', sleep: () => {},
+      run: (command, args) => {
+        calls.push([command, ...args].join(' '));
+        if (command === 'powershell.exe' && args.at(-1).includes('recurring scan')) return { status: 0, stdout: 'none\r\n', stderr: '' };
+        return { status: 1, stdout: '', stderr: 'Get-ScheduledTask : Access is denied.' };
+      },
+      runNpm: () => { calls.push('npm'); return { status: 0 }; },
+    });
+    const result = await webLib.updateWebComponent(c, { source: target, label: 'test', message: () => 'm' });
+    if (result.status === 'deferred' && /dashboard service is running cannot be told/.test(result.reason) && untouched() && !calls.some((call) => /schtasks|npm/.test(call))) {
+      pass('win32: the dashboard task\'s state cannot be read: deferred before anything is stopped or moved');
+    } else fail(`unreadable service state: ${JSON.stringify({ result, calls })}`);
+  }
+
   {
     seed();
     rmSync(join(repo, 'web'), { recursive: true, force: true });

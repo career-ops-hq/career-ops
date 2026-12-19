@@ -188,6 +188,9 @@ export function createUpstreamFixture(fb) {
     const cli = /npm-cli\\.js$/.test(String(args[0] || ''));
     const npm = command === 'npm' || command === 'npm.cmd' || cli;
     const managers = ['launchctl', 'systemctl', 'schtasks'];
+    // This user's real crontab (a scan job installed on this machine) must not
+    // reach the fixture: it has none unless the test sets one.
+    if (command === 'crontab') return env.CO_TEST_CRONTAB ? result(0, env.CO_TEST_CRONTAB) : result(1, '', 'no crontab for fixture');
     if (!npm && !managers.includes(command)) return realSpawnSync.apply(this, arguments);
     const argv = cli ? args.slice(1) : args;
     log({ k: npm ? 'npm' : command, args: argv, cwd: opts.cwd || '' });

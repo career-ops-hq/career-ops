@@ -151,7 +151,7 @@ If no:
 
 ## Web UI update
 
-When the user explicitly asks to update the web UI (`web/`), or says yes to one of the questions above, run `node update-system.mjs apply --include-web --confirm` (it also brings the core to the latest release; from a linked worktree it redirects to `TARGET_DIR`). Exit code `0`: tell the user the versions it printed. Exit code `4`: the core is updated and `web/` is not; relay the updater's `web/` lines verbatim. Never run it, or add `--include-web` to any command, without that explicit yes in this conversation.
+When the user explicitly asks to update the web UI (`web/`), or says yes to one of the questions above, run `node update-system.mjs apply --include-web --confirm` (it also brings the core to the latest release; from a linked worktree it redirects to `TARGET_DIR`). Exit code `0`: tell the user the versions it printed. Exit code `4`: the core is updated and `web/` is not; relay the updater's `web/` lines verbatim. Whatever the exit code, if the output says `The updater that started this run predates --include-web`, the run updated the core and installed an updater that knows the flag: tell the user, and run the same command once more (their yes covers this second run). Never run it, or add `--include-web` to any command, without that explicit yes in this conversation.
 
 If any updater command says an interrupted `web/` update was found, show that line and ask whether to restore the previous `web/` with `node update-system.mjs recover-web`. Run it only on an explicit yes, then offer to run the update again.
 

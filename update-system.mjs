@@ -61,9 +61,9 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, rmdirSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
-import { tmpdir } from 'os';
+import { hostname, tmpdir } from 'os';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -127,13 +127,144 @@ const BACKUP_BRANCH_RE = /^backup-pre-update-\d+\.\d+\.\d+-\d{8}T\d{6}Z$/;
  * @returns {boolean} true when this run now holds the lock
  */
 export function claimUpdateLock(root) {
+  const path = join(root, '.update-lock');
+  // Line 1 stays the ISO timestamp older updaters wrote and read
+  // (legacyLockLooksLive); line 2 names the processes that hold the lock, so a
+  // lock they left behind when killed can be told from one still in use.
+  const content = `${new Date().toISOString()}\n${JSON.stringify({ pids: [process.pid], host: hostname() })}\n`;
   try {
-    writeFileSync(join(root, '.update-lock'), new Date().toISOString(), { flag: 'wx' });
+    writeFileSync(path, content, { flag: 'wx' });
     return true;
   } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') return false;
-    throw err;
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') throw err;
   }
+  return reclaimStaleUpdateLock(root, content);
+}
+
+/** Is a process with this id running? EPERM: it exists, under another user. */
+function processRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return /** @type {NodeJS.ErrnoException} */ (err).code === 'EPERM';
+  }
+}
+
+/**
+ * What `.update-lock` says about its holder.
+ *
+ *   free     there is no lock
+ *   live     a process it names is running on this machine
+ *   stale    it names processes on this machine and none of them is running
+ *   unknown  it names no process (written by an updater from before this
+ *            record, or unreadable), or it was written on another machine
+ *
+ * Only `stale` licenses removing it: a process that holds the lock is one of
+ * the ids it names, and an id that is not running cannot be holding anything.
+ * An id reused by an unrelated process reads as live, the safe direction.
+ *
+ * @param {string} root
+ * @returns {{state: 'free'|'live'|'stale'|'unknown', started?: string, pids?: number[], host?: string}}
+ */
+export function updateLockState(root) {
+  let text;
+  try {
+    text = readFileSync(join(root, '.update-lock'), 'utf8');
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return { state: 'free' };
+    return { state: 'unknown' };
+  }
+  const [first = '', second = ''] = text.split(/\r?\n/);
+  const started = first.trim();
+  let owner;
+  try {
+    owner = JSON.parse(second);
+  } catch {
+    return { state: 'unknown', started };
+  }
+  const pids = Array.isArray(owner?.pids) ? owner.pids.filter((pid) => Number.isInteger(pid) && pid > 0) : [];
+  if (pids.length === 0 || typeof owner.host !== 'string') return { state: 'unknown', started };
+  if (owner.host !== hostname()) return { state: 'unknown', started, pids, host: owner.host };
+  return { state: pids.some(processRunning) ? 'live' : 'stale', started, pids, host: owner.host };
+}
+
+/** A reclaim takes milliseconds; a guard older than this was left by a killed reclaimer. */
+const UPDATE_LOCK_RECLAIM_GUARD_STALE_MS = 60_000;
+
+/**
+ * Replace a stale `.update-lock` with this process's claim. Reclaimers take a
+ * guard directory first, so two of them cannot both judge the same stale lock
+ * and one delete the claim the other has just written; the state is read again
+ * inside the guard. A plain claim never deletes anything, so it needs no guard.
+ */
+function reclaimStaleUpdateLock(root, content) {
+  const path = join(root, '.update-lock');
+  if (updateLockState(root).state !== 'stale') return false;
+  const guard = `${path}.reclaim`;
+  try {
+    mkdirSync(guard);
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') return false;
+    try {
+      if (Date.now() - statSync(guard).mtimeMs <= UPDATE_LOCK_RECLAIM_GUARD_STALE_MS) return false;
+      // rmdir, not rm -rf: of two reclaimers that find it, one removal succeeds
+      // and the other fails (ENOENT), so only one goes on to take the guard.
+      rmdirSync(guard);
+      mkdirSync(guard);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const stale = updateLockState(root);
+    if (stale.state !== 'stale') return false;
+    unlinkSync(path);
+    writeFileSync(path, content, { flag: 'wx' });
+    console.error(`Removed a stale .update-lock: the update that held it (process ${stale.pids.join(', ')}, started ${stale.started || 'at an unknown time'}) is no longer running.`);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      rmSync(guard, { recursive: true, force: true });
+    } catch { /* ages out */ }
+  }
+}
+
+/**
+ * The re-executed child adds its own id to its parent's claim, so the lock
+ * stays live for as long as either runs: a child left running after its parent
+ * was killed still holds it. The child joins only a lock that names its parent
+ * (CAREER_OPS_UPDATE_LOCK_PID, else its parent process) while that parent is
+ * running: a parent already gone may have had its lock reclaimed by another
+ * update, and this run must then not go on beside it. A lock that names no
+ * process was written by an older parent, the one that started this child.
+ *
+ * @param {string} root
+ * @returns {boolean} false when the lock is not this run's
+ */
+export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS_UPDATE_LOCK_PID) || process.ppid } = {}) {
+  const path = join(root, '.update-lock');
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return false;
+  }
+  if (!processRunning(parentPid) || parentPid === 1) return false;
+  const [first = ''] = text.split(/\r?\n/);
+  const lock = updateLockState(root);
+  if (lock.pids && (lock.host !== hostname() || !lock.pids.includes(parentPid))) return false;
+  const all = [...new Set([...(lock.pids || []), parentPid, process.pid])];
+  // Written in place ('r+': never recreates a lock released meanwhile). The
+  // record only gains ids, so it only grows and leaves no stale tail; a reader
+  // that catches it half-written reads "unknown", which removes nothing.
+  try {
+    writeFileSync(path, `${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`, { flag: 'r+' });
+  } catch { /* the parent's claim still stands */ }
+  return true;
 }
 
 /**
@@ -146,6 +277,19 @@ export function releaseUpdateLock(root) {
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
   }
+}
+
+/** Why `.update-lock` could not be claimed, for the user. */
+export function updateLockBusyMessage(root) {
+  const lock = updateLockState(root);
+  if (lock.state === 'live') {
+    return `Update already in progress: process ${lock.pids.join(', ')} on this machine holds .update-lock (since ${lock.started || 'an unknown time'}).`;
+  }
+  if (lock.host) {
+    return `Update already in progress (.update-lock was written on ${lock.host}). If no update is running there, delete .update-lock.`;
+  }
+  return 'Update already in progress (.update-lock exists, and it does not name a process this updater can check). '
+    + 'If no update is running, delete .update-lock.';
 }
 
 /**
@@ -172,7 +316,8 @@ const LEGACY_REEXEC_FUTURE_SKEW_MS = 60_000;
  * @returns {boolean}
  */
 export function legacyLockLooksLive(lockText, now = Date.now()) {
-  const started = Date.parse(String(lockText ?? '').trim());
+  // The first line: later updaters add a second line naming the holder.
+  const started = Date.parse(String(lockText ?? '').trim().split(/\r?\n/)[0]);
   if (!Number.isFinite(started)) return false;
   const age = now - started;
   return age >= -LEGACY_REEXEC_FUTURE_SKEW_MS && age <= LEGACY_REEXEC_MAX_LOCK_AGE_MS;
@@ -5975,7 +6120,7 @@ export function reportWebResult(result) {
 async function recoverWeb() {
   assertOwnGitToplevel();
   if (!claimUpdateLock(ROOT)) {
-    console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+    console.error(updateLockBusyMessage(ROOT));
     process.exit(1);
   }
   try {
@@ -6794,7 +6939,14 @@ async function apply() {
 
   // Claim the lock atomically: two concurrent applies must not both win.
   if (!isReexec && !claimUpdateLock(ROOT)) {
-    console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+    console.error(updateLockBusyMessage(ROOT));
+    process.exit(1);
+  }
+  // The child runs under its parent's claim: it adds itself, so a child left
+  // running after its parent was killed keeps the lock live.
+  if (isReexec && !joinUpdateLock(ROOT)) {
+    console.error('The updater that started this run no longer holds .update-lock, so this run stops before changing anything.');
+    console.error(updateLockBusyMessage(ROOT));
     process.exit(1);
   }
 
@@ -7142,6 +7294,8 @@ async function apply() {
             ...(commitOnBranch ? { CAREER_OPS_UPDATE_COMMIT_ON_BRANCH: '1' } : {}),
             // Tells the child this parent knows --include-web; it requests nothing.
             CAREER_OPS_UPDATE_WEB_REQUEST: includeWeb ? '1' : '0',
+            // The process that holds .update-lock for this run: the child joins its claim only.
+            CAREER_OPS_UPDATE_LOCK_PID: String(process.pid),
             // Keep the legacy confirmation channel for older target updaters;
             // this process still requires the authenticated marker above.
             CAREER_OPS_UPDATE_CONFIRM: '1',
@@ -8353,7 +8507,7 @@ async function rollback() {
   // The web/ transaction runs under the update lock, like apply's.
   if (includeWeb) {
     if (!claimUpdateLock(ROOT)) {
-      console.error('Update already in progress (.update-lock exists). If stuck, delete it manually.');
+      console.error(updateLockBusyMessage(ROOT));
       process.exit(1);
     }
     // rollback() leaves through process.exit, which skips finally blocks.

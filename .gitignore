@@ -139,6 +139,7 @@ modes/_brief.md
 voice-dna.md
 .update-dismissed
 .update-lock
+.update-lock.*
 .manifesto-noted
 
 # Plugin layer — opt-in toggles + user-installed plugins + integrity lock (never auto-updated)
