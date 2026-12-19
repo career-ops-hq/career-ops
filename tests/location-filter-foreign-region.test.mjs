@@ -16,7 +16,7 @@ const US = ['Austin, TX, USA', 'Austin, TX, United States', 'Detroit, MI', 'Atla
 test('withoutForeignRegionCode: only a region that another country follows', () => {
   assert.equal(withoutForeignRegionCode('Perth, WA, Australia'), 'Perth, Australia');
   assert.equal(withoutForeignRegionCode('milano, mi, ita / Detroit, MI, USA'), 'milano, ita / Detroit, MI, USA');
-  for (const same of ['Austin, TX, USA', 'Detroit, MI', 'Atlanta, GA, Georgia', 'San Juan, PR, Puerto Rico', 'Remote, CA, Canada or US', 'Paris, TX, Francis']) {
+  for (const same of ['Austin, TX, USA', 'Detroit, MI', 'Atlanta, GA, Georgia', 'San Juan, PR, Puerto Rico', 'Remote, CA, Canada or US', 'Paris, TX, Francis', 'Remote, US, Canada', 'Remote, UK, Germany', 'Boston, MA, Germany', 'Austin, TX, Italy']) {
     assert.equal(withoutForeignRegionCode(same), same);
   }
 });
@@ -29,6 +29,18 @@ test('a US home with Remote does not admit a foreign region that looks like a st
     assert.equal(filter(place, undefined, 'Engineer (Remote)'), false, place);
   }
   for (const place of US) assert.equal(filter(place, undefined, 'Engineer (Remote)'), true, place);
+});
+
+test('a country list and a city of two countries read as before', () => {
+  const us = buildLocationFilter({ allow: ['United States', 'Remote'] });
+  for (const place of ['Remote, US, Canada', 'Austin, US, Canada', 'Boston, MA, Germany']) {
+    assert.equal(us(place, undefined, 'Engineer (Remote)'), true, place);
+  }
+  const uk = buildLocationFilter({ allow: ['United Kingdom', 'Remote'] });
+  assert.equal(uk('Remote, UK, Germany', undefined, 'Engineer (Remote)'), true);
+  // "Victoria" is also in Canada, but the place names Australia.
+  const canada = buildLocationFilter({ allow: ['Canada', 'Remote'] });
+  assert.equal(canada('Remote (Victoria Park, WA, Australia)', undefined, 'Engineer (Remote)'), false);
 });
 
 test('always_allow [United States] does not beat block for a foreign region', () => {
