@@ -10,7 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -272,6 +272,44 @@ test('CLI: a bare --out and an --in that equals --out both exit 2 and leave the 
     assert.equal(readFileSync(input, 'utf8'), '<p>Java</p>');
   } finally {
     process.stderr.write = stderr;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A directory under the data root can be a symlink to the folder holding the
+// real file (a split-root reports/). The input then resolves to the link's
+// target while an absolute --out keeps the link spelling; a lexical compare
+// missed the alias and the write would overwrite the source with cleaned text.
+test('CLI: --out is refused when it is the input file through a symlinked directory', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'posting-guard-alias-'));
+  const real = join(dir, 'real');
+  const link = join(dir, 'linked');
+  mkdirSync(real, { recursive: true });
+  try {
+    try {
+      symlinkSync(real, link, process.platform === 'win32' ? 'junction' : undefined);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+        t.skip('symlink/junction creation requires privileges on this host');
+        return;
+      }
+      throw err;
+    }
+    const input = join(real, 'jd.txt');
+    writeFileSync(input, 'Java role.\n');
+    const stderr = process.stderr.write.bind(process.stderr);
+    process.stderr.write = () => true;
+    try {
+      // Same file, one spelling through the link: must be refused.
+      assert.equal(main(['--in', input, '--out', join(link, 'jd.txt')]), 2);
+      assert.equal(main(['--in', join(link, 'jd.txt'), '--out', input]), 2);
+      assert.equal(readFileSync(input, 'utf8'), 'Java role.\n');
+      // A distinct output file in the linked directory stays writable.
+      assert.equal(main(['--in', input, '--out', join(link, 'clean.txt')]), 0);
+    } finally {
+      process.stderr.write = stderr;
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

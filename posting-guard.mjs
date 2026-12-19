@@ -51,8 +51,8 @@
  * 2 when the input or the --out file fails.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
 import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
@@ -1987,6 +1987,32 @@ export function withIntegrityLine(report, findings) {
   return `${stripped.trimEnd()}\n\n${line}\n`;
 }
 
+/**
+ * One identity for every spelling of a path, with symlinks resolved.
+ *
+ * realpathSync resolves a path that is on disk; a destination that does not
+ * exist yet resolves through its nearest existing ancestor, the same rule
+ * canonicalizeTrackerPath uses. Null when nothing can be resolved, in which
+ * case the caller compares the plain resolutions instead.
+ *
+ * @param {string} path
+ * @returns {string|null}
+ */
+function canonicalIdentity(path) {
+  const missing = [];
+  let current = resolve(path);
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...missing);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return null;
+      missing.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   if (args.error) {
@@ -2001,7 +2027,22 @@ export function main(argv = process.argv.slice(2)) {
   const root = getCareerOpsRoot();
   const inPath = args.in ? resolveUserPath(args.in, root) : null;
   const outPath = args.out ? resolveUserPath(args.out, root) : null;
-  if (inPath && outPath && resolve(inPath) === resolve(outPath)) {
+  // Compare canonical identities, not spellings. With a linked directory (a
+  // split-root reports/ reached through a symlink), the input resolves to the
+  // link's target while an absolute --out keeps its link spelling; a lexical
+  // compare misses the alias and the write below would overwrite the source
+  // with cleaned text. Every spelling of one file must be refused.
+  const sameFile = (a, b) => {
+    // Identical spellings are always refused, unconditionally: a concurrent
+    // retarget between the two identity reads could otherwise make the two
+    // canonical results differ while both name the same file, and the write
+    // would overwrite the source. This check cannot be raced into open.
+    if (resolve(a) === resolve(b)) return true;
+    const ca = canonicalIdentity(a);
+    const cb = canonicalIdentity(b);
+    return ca !== null && cb !== null && ca === cb;
+  };
+  if (inPath && outPath && sameFile(inPath, outPath)) {
     process.stderr.write('❌ --out must not be the --in file: the guard never rewrites its source\n');
     return 2;
   }
