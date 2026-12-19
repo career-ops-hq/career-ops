@@ -1,0 +1,21 @@
+{
+  "name": "career-ops-plugin-jobmentis",
+  "id": "jobmentis",
+  "repo": "https://github.com/squerne/career-ops-plugin-jobmentis",
+  "author": "squerne",
+  "hooks": [
+    "export",
+    "ingest"
+  ],
+  "description": "Keep your JobMentis tracker in step with your career-ops tracker, and bring your JobMentis job matches into the pipeline.",
+  "requiredEnv": [],
+  "allowedHosts": [
+    "www.jobmentis.com",
+    "jobmentis.com"
+  ],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "sha": "4a0796157fb36b8cc0580c7851271fd41c8fe6d5",
+  "registrationIssue": "https://github.com/career-ops-hq/career-ops/issues/9428"
+}
