@@ -110,6 +110,19 @@ test('dotted meridiems preserve bare invite times and sentence boundaries', () =
     text: 'Our office closes on November 20, 2026 at 2 p.m. We will invite you to an interview if there is a match.', date: REF }).when, '');
 });
 
+test('a dotted meridiem before a lowercase word stays in its sentence', () => {
+  const invite = (text) => inviteEvidence({ subject: 'Your application', text, date: REF });
+  for (const text of [
+    'Join us on November 20, 2026 at 2 p.m. with our team for an interview',
+    'Join us on November 20, 2026 at 2 P.M. with our team for an interview',
+    'Time: November 20, 2026 at 2 p.m. for your interview.',
+  ]) assert.match(invite(text).reasons.join('\n'), /proposed time 2026-11-20 14:00/, text);
+  // A capital letter after the meridiem still starts a new sentence.
+  const split = invite('We would like to invite you to an interview on November 20, 2026 at 2 p.m. If there is a match, we will be in touch.');
+  assert.equal(split.when, '2026-11-20T14:00');
+  assert.ok(split.reasons.includes('+2 direct invitation'));
+});
+
 test('booking links are matched on the host, not on text in the URL', () => {
   const base = { from: 'Maria Lopez <maria.lopez@acme.example>', subject: 'Your application to Acme', text: 'Thank you for applying. We received your application.', date: REF };
   assert.equal(inviteEvidence({ ...base, links: ['https://local.com/privacy'] }).bookingLink, '');
