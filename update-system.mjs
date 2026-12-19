@@ -5781,6 +5781,8 @@ async function latestRelease(runCurlGet) {
  * Whenever a target was resolved (up-to-date, dismissed, update-available),
  * the answer also carries `web`: webComponentStatus() for the same target
  * (#3269). `status` stays about the core; `web` says whether web/ is behind.
+ * An offer names its own target_ref even without web/. On main the latest
+ * release notes can describe a different target entirely.
  *
  * @param {string[]} argv
  * @param {NodeJS.ProcessEnv} env
@@ -5800,7 +5802,10 @@ export async function checkStatus(argv, env, ctx = {}) {
   const web = await webComponentStatus(latest.tagName, webCtx);
   if (compareVersions(local, remote) >= 0) return { status: 'up-to-date', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
   if (dismissalCovers(marker, remote, latest.publishedAt)) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
-  return { status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}), reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web };
+  return {
+    status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}),
+    target_ref: latest.tagName, reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web,
+  };
 }
 
 /**
@@ -5964,6 +5969,7 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     status: 'update-available',
     local,
     remote,
+    target_ref: 'main',
     reason: systemTreeDrift
       ? 'system-files-changed'
       : (compareVersions(local, remote) < 0 ? 'version-changed' : 'main-commit-unresolved'),
