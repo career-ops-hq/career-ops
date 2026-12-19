@@ -138,7 +138,7 @@ async function main(args) {
 
   const dataRoot = getCareerOpsRoot();
   const workspace = resolveWorkspaceRootFor(dataRoot);
-  const profilePath = hasProfileOverride() ? getProfilePath() : join(workspace, 'config', 'profile.yml');
+  const profilePath = hasProfileOverride() ? getProfilePath() : getProfilePath(workspace);
   const [input, output] = positionals.map(path => resolve(path));
   if (!input.toLowerCase().endsWith('.json')) throw new Error('RenderCV input must be a .json CV payload.');
   if (!output.toLowerCase().endsWith('.pdf') || !isWorkspaceOutputPath(output, workspace)) {
