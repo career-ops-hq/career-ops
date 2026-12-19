@@ -50,6 +50,7 @@ import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { resolveColumns, parseTrackerRow, linkedReportNumbers } from './tracker-parse.mjs';
+import { stripStatusDecoration } from './tracker-utils.mjs';
 import { findCaptureForReport, captureSlug } from './jd-capture.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -411,7 +412,8 @@ export function computeClosingSoon(trackerMd, { today, within = DEFAULT_WITHIN_D
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
     if (!row) continue;
-    const rawStatus = String(row.status || '').replace(/\*\*/g, '').trim();
+    // Bold and a date (`**Applied** 2026-01-02`) are no part of the state.
+    const rawStatus = stripStatusDecoration(row.status);
     // Same states.yml lookup as --status, so an alias cell (e.g. `evaluada`) matches.
     const status = lookup.get(rawStatus.toLowerCase()) ?? rawStatus;
     if (!wanted.has(status.toLowerCase())) continue;

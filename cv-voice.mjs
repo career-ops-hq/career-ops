@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { comparisonUsesZh, metricClaims, sourceMetricClaims, stripMarkup } from './verify-cv-facts.mjs';
+import { comparisonUsesZh, latexBody, metricClaims, sourceMetricClaims, stripMarkup } from './verify-cv-facts.mjs';
 
 export const BANNED_PHRASES = [
   'passionate about',
@@ -54,7 +54,10 @@ const DATE_RANGE_DASH = new RegExp(
 );
 
 function linesOf(text) {
-  const broken = String(text)
+  // LaTeX comments go before the bullet markers below go in. The marker starts
+  // a new line, so "% \item old bullet" left its "%" on the line above and the
+  // commented text was read as printed: one banned phrase there blocked the .tex.
+  const broken = latexBody(text)
     // The <head> is not printed. Its <title> carries the template's own
     // "Name — CV" separator, which the candidate never wrote.
     .replace(/<head[\s>][\s\S]*?<\/head>/gi, '\n')

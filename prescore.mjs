@@ -977,7 +977,14 @@ const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*(?:[kK]|[万萬])?`;
+const NUM_DIGITS = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?`;
+const NUM = String.raw`${NUM_DIGITS}\s*(?:[kK]|[万萬])?`;
+// The same number taking blanks only before its k. A pattern with more optional
+// parts after the number gives each part the blanks in front of it: with a free
+// blank run at the end of the number and before every optional part, a figure
+// followed by a long run of blanks and no currency was retried at every split of
+// the run (a "1" and 4,000 spaces took about 24 seconds).
+const NUM_TIGHT = String.raw`${NUM_DIGITS}(?:\s*(?:[kK]|[万萬]))?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
@@ -990,7 +997,7 @@ const RANGE_CONNECTOR = '(?:[-–—~〜～]|à|至|到|\\b(?:to|et|bis|a|tot|ti
 // 40.000 y 50.000 €", "tussen €3.500 en €4.500": "and" joins the bounds of one
 // band when "between" opens it.
 const BETWEEN_AND_RE = new RegExp(
-  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM}\\s*(?:(?:${CUR}|euros?|zł)\\s*)?(and|und|y|e|en|och)(?=\\s)`,
+  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM_TIGHT}(?:\\s*(?:${CUR}|euros?|zł))?\\s*(and|und|y|e|en|och)(?=\\s)`,
   'gi',
 );
 /**
@@ -1017,7 +1024,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}|euros?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£]|zł)`,
+  `\\b(${NUM_TIGHT})(?:\\s*(${ISO_CODES.join('|')}|euros?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM_TIGHT}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£]|zł)`,
   'gi',
 );
 
@@ -1493,7 +1500,8 @@ function isNonSalaryFigure(text, index, length) {
 const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
 const LPA_UNIT = String.raw`(?:lpa|lakhs?|lacs?|crores?|cr)`;
 const LPA_CURRENCY = String.raw`(?:(?:₹|Rs\.?|INR)\s*)?`;
-const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
+// The optional unit takes the blanks in front of it, as with NUM_TIGHT.
+const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})(?:\\s*(${LPA_UNIT}))?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_MULTIPLIER = 100_000;
 const CRORE_MULTIPLIER = 10_000_000;

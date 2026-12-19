@@ -14,6 +14,59 @@ export function extractDomain(emailStr) {
   return match ? match[1].toLowerCase() : null;
 }
 
+function withoutTrailingMailboxComments(from) {
+  let end = from.length;
+  while (from[end - 1] === ')') {
+    let depth = 0;
+    let index = end - 1;
+    for (; index >= 0; index--) {
+      const character = from[index];
+      let start = index;
+      while (from[start - 1] === '\\') start--;
+      const escaped = (index - start) % 2 !== 0;
+      if (escaped && index === end - 1) return from;
+      index = start;
+      if (escaped) continue;
+      if (character === ')') depth++;
+      if (character === '(' && --depth === 0) break;
+    }
+    if (depth !== 0) return from;
+    end = index;
+    while (end > 0 && /\s/.test(from[end - 1])) end--;
+  }
+  return from.slice(0, end);
+}
+
+/**
+ * Parse an email "From:" header into {name, email}. Handles the three shapes
+ * real mail clients produce: `"Name" <email>`, `Name <email>`, and a bare
+ * address with no display name. A value that is neither is treated as a bare
+ * name with no email (still useful — a contact can be saved without one, just
+ * not looked up for a follow-up draft later).
+ *
+ * With decodeQuotedPairs disabled, the result is the identity older imports saved.
+ */
+export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
+  if (!from || !from.trim()) return { name: '', email: null };
+  const trimmed = from.trim();
+  const mailbox = decodeQuotedPairs ? withoutTrailingMailboxComments(trimmed) : trimmed;
+  // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
+  const quoted = decodeQuotedPairs ? mailbox.match(/^"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>$/) : null;
+  const angleMatch = quoted ?? mailbox.match(/^"?([^"<]*?)"?\s*<([^<>]+)>$/);
+  if (angleMatch) {
+    const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
+    const email = angleMatch[2].trim();
+    return {
+      name: name.trim(),
+      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
+    };
+  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailbox)) {
+    return { name: '', email: mailbox.toLowerCase() };
+  }
+  return { name: trimmed, email: null };
+}
+
 export function normalizeStr(s) {
   return (s || '').toLowerCase().replace(/\s+/g, '');
 }
@@ -37,26 +90,19 @@ export function normalizeChinese(s) {
 // Definition in lib/placeholder-cell.mjs — it lived here and in
 // process-quality.mjs, and a third reader of the same files had neither.
 
-// Short names must land on a word boundary. The normalized check further down
-// has always required more than two characters, but the two substring checks
-// above it had no floor at all, so `HP` matched the word `PHP`. A boundary
-// keeps the short names that are real — HP, 3M, IBM — while refusing the ones
-// that merely occur inside a longer word.
 const SHORT_NAME_MAX = 3;
 
-// ...but only where a word boundary can exist. Chinese and Japanese run without
-// separators, so every neighbour of a name is itself a letter and the boundary
-// NEVER holds — requiring one would refuse `腾讯` inside `我们是腾讯的招聘团队`,
-// and two-character names are the norm in those scripts. They keep the
-// substring path and the normalizeChinese() handling written for them below.
-//
-// Hangul is deliberately NOT here. Korean orthography separates words with
-// spaces (띄어쓰기), so the boundary holds for it exactly as it does for Latin —
-// listing it would have waived the guard for no gain, letting a short Korean
-// name match inside a longer word, which is the very bug this rule exists to
-// stop. Found because the test asked for it never failed when Hangul was
-// removed (CodeRabbit, #3001).
-const NO_WORD_SEPARATOR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+// Spaces do not consistently mark word boundaries in these scripts.
+const CJK_NAME_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const JOINED_NAME_RE = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+// Korean particles and copulas and Marathi and Bengali case suffixes can
+// attach directly to names. The right boundary still follows the whole suffix.
+const COMPANY_SUFFIXES = [
+  [/\p{Script=Hangul}/u, '(?:의|이|가|은|는|을|를|에|에서|에게|께|께서|과|와|으로|로|도|만|부터|까지|입니다|이에요|예요)?'],
+  [/\p{Script=Devanagari}/u, '(?:मध्ये|मधून|कडून|कडे|साठी|पासून|पर्यंत|चा|ची|चे|च्या|ला|ने)?'],
+  [/\p{Script=Bengali}/u, '(?:তে|কে|এর|ের|র|এ|ে|য়|য়)?'],
+];
 
 // \p{M} sits alongside \p{L}/\p{N} in both lookarounds so a combining mark counts
 // as part of a word rather than as a boundary. Without it, "data" matches inside
@@ -64,55 +110,55 @@ const NO_WORD_SEPARATOR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Kataka
 // of a word, not the end of one. This has to agree with LATIN_WORD_RE: a needle
 // allowed to CONTAIN marks needs boundaries that treat marks as word material,
 // or the two halves of the rule disagree about where a word ends.
-function matchesOnWordBoundary(text, company) {
-  const escaped = company.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
+function matchesOnWordBoundary(text, needle, allowCompactSpacing = false, suffixPattern = '') {
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = allowCompactSpacing ? escaped.replace(/\s+/g, '\\s*') : escaped;
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${pattern}${suffixPattern}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').test(text);
 }
 
-export function checkCompanyMatch(text, company) {
-  if (!company || !text) return false;
-  if (isPlaceholderCompany(company)) return false;
+// All-uppercase tracker names lose any camel-case word break. Match a
+// two-word spelling only when both full words account for the stored name.
+function matchesSpacedUppercaseCompany(text, company) {
+  if (!/^[A-Z]{4,}$/.test(company)) return false;
+  for (const [, first, second] of text.matchAll(/(?<![\p{L}\p{M}\p{N}])([a-z]{2,})(?=\s+([a-z]{2,})(?![\p{L}\p{M}\p{N}]))/giu)) {
+    if ((first + second).toUpperCase() === company) return true;
+  }
+  return false;
+}
 
-  // A short name is decided by the boundary test alone: falling through to the
-  // substring checks below would reinstate the very match it just refused.
-  // Length is counted in CODE POINTS — `String.length` counts UTF-16 units, so a
-  // three-character supplementary-plane name reported 4 and slipped past the
-  // threshold into the substring path its BMP equivalent was refused.
-  //
-  // \p{M} counts, for the same reason it counts in matchesOnWordBoundary's
-  // lookarounds: a combining mark is word material. This gate exists to measure
-  // how much distinctive material a needle carries, and stripping marks measures
-  // it in a unit whose size depends on the script. Devanagari and Bengali write
-  // most vowels as marks, so `विप्रो` (Wipro, 6 code points) counted 3 and
-  // `টাটা` (Tata, 4) counted 2 — both were handed the rule written for two- and
-  // three-letter Latin acronyms, while their own transliterations, `Wipro` and
-  // `Tata`, were long enough to skip it. See the fourth-predicate note below.
+export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
+  if (!company || !text || isPlaceholderCompany(company)) return false;
+  company = company.trim();
+
+  // Count marks and supplementary-plane characters as word material when
+  // deciding whether to allow spacing variants or an attached suffix.
   const wordMaterial = company.replace(/[^\p{L}\p{M}\p{N}]/gu, '');
   const isShortName = Array.from(wordMaterial).length <= SHORT_NAME_MAX;
-  if (isShortName && !NO_WORD_SEPARATOR_RE.test(company)) {
-    return matchesOnWordBoundary(text, company);
+  const isCjkName = CJK_NAME_RE.test(company);
+  if (isCjkName || (!isShortName && JOINED_NAME_RE.test(company))) {
+    if (text.toLowerCase().includes(company.toLowerCase())) return true;
+    const compactCompany = normalizeStr(company);
+    if (compactCompany.length > 2 && normalizeStr(text).includes(compactCompany)) return true;
+
+    const cjkStem = isCjkName ? normalizeChinese(company) : '';
+    if (cjkStem.length >= 2 && text.includes(cjkStem)) return true;
+  } else {
+    // Whitespace can vary where the name has a separator or marks a word
+    // break with a capital (NorthStar). Keep the email intact so both
+    // outer boundaries still distinguish real mentions from substrings.
+    if (company.length > MAX_BOUNDARY_NEEDLE) return false;
+    const suffixPattern = allowAttachedSuffix
+      ? COMPANY_SUFFIXES.find(([script]) => script.test(company))?.[1] ?? ''
+      : '';
+    const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
+    if (matchesOnWordBoundary(text, needle, !isShortName, suffixPattern)) return true;
+    if (isShortName) return false;
+    // Full lowercasing also covers mappings such as İ to i + combining dot.
+    if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
+    if (allowUppercaseSpacing && matchesSpacedUppercaseCompany(text, company)) return true;
   }
 
-  // Exact substring
-  if (text.includes(company)) return true;
-  
-  const textLower = text.toLowerCase();
-  const compLower = company.toLowerCase();
-  
-  if (textLower.includes(compLower)) return true;
-
-  // Ignore spacing
-  const tNorm = normalizeStr(text);
-  const cNorm = normalizeStr(company);
-  if (cNorm.length > 2 && tNorm.includes(cNorm)) return true;
-
-  // Chinese names normalisation
-  const cChi = normalizeChinese(company);
-  if (cChi && cChi.length >= 2 && text.includes(cChi)) return true;
-
   // Corporate form: the tracker says "Acme Inc." and the mail says "Acme".
-  // Every check above looks for the whole tracker cell in the text, so it
-  // matches the reverse direction only.
   return corporateFormStems(company).some(stem => textHasTokenRun(text, stem));
 }
 
@@ -189,7 +235,7 @@ const CJK_RE = /[一-鿿㐀-䶿]/;
 // fails on its base letters, which are not Script=Latin.
 const LATIN_WORD_RE = /^[\p{Script=Latin}\p{M}\p{N}]+$/u;
 
-// Ceiling on the needle handed to matchesOnWordBoundary() from checkRoleMatch().
+// Ceiling on the role or company needle handed to matchesOnWordBoundary().
 //
 // That helper builds `new RegExp(..., 'iu')`, and V8's compiler stack-overflows
 // on a case-insensitive Unicode pattern once the literal needle is long enough
@@ -199,22 +245,8 @@ const LATIN_WORD_RE = /^[\p{Script=Latin}\p{M}\p{N}]+$/u;
 // blows up well before a single repeated character does), so this is set far
 // below any observed threshold rather than tuned to one.
 //
-// checkCompanyMatch, the helper's only other caller, cannot reach this: it is
-// gated by isShortName to names of SHORT_NAME_MAX characters. A role-title part
-// has no such ceiling, which is what makes the ceiling explicit here.
-//
-// 128 is far longer than any real single role word — the longest in a job title
-// is a German compound in the 40s — so nothing legitimate is turned away. A
-// part above it is malformed data (a JD pasted into the role field, a merged
-// CSV column) and falls through to the substring test, exactly as on main.
-//
-// The check must be on `bare`, not on the part it came from: toLowerCase() can
-// LENGTHEN a string, so `bare` is not simply a shorter subset. "İ" (U+0130)
-// lowercases to "i" plus a combining dot, and a part of 100 of them yields a
-// bare of 199 — nearly 2x. The margin here absorbs that regardless (reaching a
-// crash-length needle would still need a part in the thousands, which this
-// rejects either way), but measuring the string that actually reaches the regex
-// is the property worth holding onto.
+// A role-title part above this ceiling falls through to its existing substring
+// test. Longer company names and bounded titles do not supply boundary-based evidence.
 const MAX_BOUNDARY_NEEDLE = 128;
 
 // A role title that reduces to a single word — whether that word is generic
@@ -235,7 +267,7 @@ function isSingleWordRole(role) {
 // appears in the text as one contiguous substring. This is specific enough to
 // stand on its own, with no need for a corroborating company/domain signal —
 // unless the role is nothing but a single word (see isSingleWordRole).
-export function checkRoleMatchExact(text, role) {
+export function checkRoleMatchExact(text, role, { bounded = false } = {}) {
   if (!role || !text) return false;
   if (isSingleWordRole(role)) return false;
 
@@ -247,6 +279,10 @@ export function checkRoleMatchExact(text, role) {
   // entirely. isSingleWordRole doesn't catch this: splitting a whitespace-only
   // string on separators yields zero parts, not one.
   if (!rNorm) return false;
+  if (bounded) {
+    const needle = role.trim().replace(/\s+/g, ' ');
+    return needle.length <= MAX_BOUNDARY_NEEDLE && matchesOnWordBoundary(text.replace(/\s+/g, ' '), needle);
+  }
   if (tNorm.includes(rNorm)) return true;
 
   // Handle Chinese role titles ignoring symbols
@@ -378,7 +414,7 @@ const SHARED_DOMAINS = [
 // Dot-separated labels ending in a letters-only TLD. Rejects the shapes tracker
 // prose produces: sentence-final words ("gaps."), bare numerics ("3.34.5."), and
 // paths or filenames ("output/cv-2026-06-23.pdf").
-const DOMAIN_SHAPE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
+const DOMAIN_SHAPE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,63}$/;
 
 // Extensions of the artifacts career-ops writes into tracker notes. Several parse
 // as a valid TLD, so shape alone cannot tell a filename from a hostname: "cv.md"
@@ -542,12 +578,17 @@ function companyWideEligible(app, emailRange) {
   return appliedRange.latest <= emailRange.earliest;
 }
 
-export function matchCandidates(candidates, apps, followups = []) {
+export function matchCandidates(candidates, apps, followups = [], { includeContactConfirmation = false } = {}) {
   const results = [];
   
   for (const cand of candidates) {
-    const textContext = `${cand.from || ''} ${cand.subject || ''} ${cand.body_snippet || ''}`;
-    const fromDomain = extractDomain(cand.from);
+    const messageFields = [cand.subject || '', cand.body_snippet || ''];
+    const messageText = messageFields.join(' ');
+    const textFields = [cand.from || '', ...messageFields];
+    const textContext = textFields.join(' ');
+    const { email } = parseFromHeader(cand.from);
+    const fromDomain = email?.split('@')[1];
+    const hasValidSenderDomain = fromDomain && DOMAIN_SHAPE.test(fromDomain);
     const receivedAt = cand.received_at ?? cand.receivedAt ?? cand.email_date ?? cand.date;
     const emailRange = CALENDAR_DATE_SHAPE.test(String(receivedAt ?? '').trim()) ? candidateReceivedAt(cand) : null;
     const latestReceipt = emailRange && emailRange.latest
@@ -557,8 +598,26 @@ export function matchCandidates(candidates, apps, followups = []) {
     let highestScore = -1;
     let anyRoleMatch = false;
     const excludedRoles = [];
+    const possibleMatches = [];
     
     for (const app of apps) {
+      const isCompanyMatch = textFields.some(text => checkCompanyMatch(text, app.company));
+      const hasDomainMatch = hasValidSenderDomain
+        && getAppDomains(app, followups).some(d => fromDomain === d || fromDomain.endsWith(`.${d}`));
+      const usesAttachedSuffix = isCompanyMatch
+        && !textFields.some(text => checkCompanyMatch(text, app.company, { allowAttachedSuffix: false }));
+      const usesInferredName = isCompanyMatch && (usesAttachedSuffix || !textFields.some(text =>
+        checkCompanyMatch(text, app.company, { allowAttachedSuffix: false, allowUppercaseSpacing: false })));
+      // Partial role matches need company or domain evidence (#2671).
+      // An inferred company alone needs a bounded title in the message itself.
+      const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
+      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
+      const namesRole = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
+      const hasBoundedRole = usesInferredName && !hasDomainMatch
+        && messageFields.some(text => checkRoleMatchExact(text, app.role, { bounded: true }));
+      const isRoleMatch = usesInferredName && !hasDomainMatch ? hasBoundedRole : namesRole;
+      if (isRoleExactMatch || isRolePartialMatch || hasBoundedRole) anyRoleMatch = true;
+
       // The tracker Date is an evaluation date. Only an explicit own submission
       // note can establish when this application actually went out.
       const appliedDate = emailRange && parseAppliedDate(app.notes, { requireValidCalendarDate: true, requireExactDate: true, requireUnambiguousDate: true });
@@ -566,16 +625,9 @@ export function matchCandidates(candidates, apps, followups = []) {
       // Calendar notes have no timezone: allow UTC+14 at submission and UTC-12
       // on a date-only receipt rather than turn an adjacent local day into proof.
       if (appRange && appRange.earliest - 14 * 3600000 > latestReceipt) {
-        // Its role remains evidence that this is not a role-less company reply.
-        // Partial role words need the same company/domain corroboration as
-        // ordinary candidates, so unrelated future rows cannot block a match.
-        const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-        const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
-        const isCompanyMatch = checkCompanyMatch(textContext, app.company);
-        const hasDomainMatch = fromDomain
-          && getAppDomains(app, followups).some(d => fromDomain === d || fromDomain.endsWith(`.${d}`));
-        if (isRoleExactMatch || isRolePartialMatch) anyRoleMatch = true;
-        if (isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch))) {
+        // A named future role can rule out a fallback even when its mention
+        // is not strong enough to corroborate an inferred company.
+        if (namesRole || hasBoundedRole) {
           excludedRoles.push(app.role);
         }
         continue;
@@ -585,39 +637,32 @@ export function matchCandidates(candidates, apps, followups = []) {
       let companyHint = '';
       let roleHint = '';
       
-      const isCompanyMatch = checkCompanyMatch(textContext, app.company);
       if (isCompanyMatch) {
-        score += 2;
+        // A literal employer mention outranks an otherwise equal suffix match.
+        score += usesAttachedSuffix ? 1.75 : 2;
         signals.push('company-name');
         companyHint = app.company;
       }
 
-      let hasDomainMatch = false;
-      if (fromDomain) {
-        const appDomains = getAppDomains(app, followups);
-        if (appDomains.some(d => fromDomain === d || fromDomain.endsWith(`.${d}`))) {
-          hasDomainMatch = true;
-          score += 2;
-          signals.push('sender-domain');
-          companyHint = companyHint || app.company;
-        }
+      if (hasDomainMatch) {
+        score += 2;
+        signals.push('sender-domain');
+        companyHint = companyHint || app.company;
       }
 
-      // A role match on the *entire* role title is specific enough to stand on
-      // its own. A match on just one "significant word" of the role (e.g. the
-      // role split into descriptor parts) is not — those partial matches must be
-      // corroborated by a company-name or sender-domain signal, otherwise a
-      // generic multi-word title (e.g. "Talent Acquisition Specialist") lets any
-      // unrelated email that happens to contain one of those words falsely
-      // attribute itself to this application (#2671).
-      const isRoleExactMatch = checkRoleMatchExact(textContext, app.role);
-      const isRolePartialMatch = !isRoleExactMatch && checkRoleMatch(textContext, app.role);
-      if (isRoleExactMatch || isRolePartialMatch) anyRoleMatch = true;
-      const isRoleMatch = isRoleExactMatch || (isRolePartialMatch && (isCompanyMatch || hasDomainMatch));
       if (isRoleMatch) {
         score += 1.5;
         signals.push('role-title');
         roleHint = app.role;
+      }
+
+      // Cross-field mentions can make a competing attribution plausible.
+      // Keep that evidence out of selection and unattended corroboration.
+      if (!isCompanyMatch && checkCompanyMatch(messageText, app.company)) {
+        possibleMatches.push({ applicationNum: app.num, score: score + 2 });
+      } else if (usesInferredName && !isRoleMatch
+        && checkRoleMatchExact(messageText, app.role, { bounded: true })) {
+        possibleMatches.push({ applicationNum: app.num, score: score + 1.5 });
       }
 
       const postAppKeywords = ['interview', 'offer', 'rejection', '邀您面试', '简历通过', 'next steps', 'update on your application'];
@@ -650,6 +695,9 @@ export function matchCandidates(candidates, apps, followups = []) {
           signals: Array.from(new Set(signals)),
           score
         };
+        if (includeContactConfirmation) {
+          matchInfo.contact_needs_confirmation = usesInferredName && !hasDomainMatch && !hasBoundedRole;
+        }
         
         if (score > highestScore) {
           highestScore = score;
@@ -660,12 +708,15 @@ export function matchCandidates(candidates, apps, followups = []) {
       }
     }
     
+    const competingApplication = possibleMatches.some(possible => possible.score >= highestScore
+      && bestMatches.some(match => possible.applicationNum !== match.application_num));
     const soleRole = bestMatches.length === 1 ? bestMatches[0].role_hint : '';
     // A shorter title embedded in the excluded named role is not independent
     // evidence for the survivor. Equivalent titles still match both ways.
     const nestedExcludedRole = excludedRoles.some(role => checkRoleMatchExact(textContext, role)
       && checkRoleMatchExact(role, soleRole) && !checkRoleMatchExact(soleRole, role));
-    if (bestMatches.length === 1 && (!excludedRoles.length || (checkRoleMatchExact(textContext, soleRole) && !nestedExcludedRole))) {
+    if (bestMatches.length === 1 && !competingApplication
+      && (!excludedRoles.length || (checkRoleMatchExact(textContext, soleRole) && !nestedExcludedRole))) {
       const match = bestMatches[0];
       delete match.score;
       results.push(match);
@@ -678,7 +729,7 @@ export function matchCandidates(candidates, apps, followups = []) {
       const isRejection = classifyReply(cand).type === 'Rejected';
       const eligible = tiedApps.filter(app => companyWideEligible(app, emailRange));
 
-      if (isRejection && !anyRoleMatch && tiedCompanyCount === 1 && eligible.length > 0) {
+      if (isRejection && !competingApplication && !anyRoleMatch && tiedCompanyCount === 1 && eligible.length > 0) {
         results.push({
           message_id: cand.message_id,
           company_hint: eligible[0].company,
