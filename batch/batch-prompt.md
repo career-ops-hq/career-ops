@@ -386,9 +386,11 @@ Analyze whether the posting appears real and worth pursuing through these signal
 
 **Posting integrity** (always): open the block with the guard's `**Integrity:**` line from Step 1, copied as given: `clean`, or `flagged` with the classes it names. A flagged verdict is a signal to quote, never a reason to stop. See `docs/POSTING_GUARD.md`.
 
-Batch mode limitation: Playwright is not available, so exact apply-button state and freshness cannot be directly verified. Mark those signals as `unverified (batch mode)`.
+Batch mode limitation: Playwright is not available to you. The runner measures the posting itself and puts the result in the job message as `Posting liveness check:`, one of `live`, `closed (reason)`, `could not check (reason)`, or `not run (--liveness-gate is off)`. State that result and its reason in the report as the runner gave it; do not recheck it or reword it into a task for the reader. The runner skips most postings that carry an old posting date, but one can still reach you when the check is off or the date was not readable. When the JD states a posting date, report it.
 
-1. **Posting Freshness** — mark page date, redirects, and apply-button state `unverified (batch mode)`.
+**Posting-open rule (binding):** never ask or tell the reader to confirm that a posting or requisition is still open: no such line in Open questions, Next steps, HR questions, the Machine Summary `next_action`, or anywhere else. A posting date in the JD is a fact to report, not a reason to ask the reader to check.
+
+1. **Posting Freshness** — give the runner's `Posting liveness check:` result with its reason, and the posting date the JD states. Report page date, redirects, and apply-button state only as far as the JD text shows them; write `not read` for the rest.
 2. **Description Quality** — check specificity, realistic requirements, scope, compensation detail, boilerplate, and contradictions in the JD.
 3. **Company Hiring Signals** — use the bounded research already performed for layoffs, freezes, and same-department impact.
 4. **Reposting Detection** — check `data/scan-history.tsv` for the company plus a similar role title, and report count and period.
