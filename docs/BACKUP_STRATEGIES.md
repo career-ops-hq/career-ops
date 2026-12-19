@@ -199,13 +199,15 @@ any earlier day.
 
 ```bash
 restic -r /Volumes/Backup/career-data init         # choose a password and store it safely
-restic -r /Volumes/Backup/career-data backup ~/career-data
+restic -r /Volumes/Backup/career-data backup ~/career-data --exclude "$HOME/career-data/data/references.md"
 restic -r /Volumes/Backup/career-data snapshots
 restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 ```
 
 `restore` recreates the folder's full original path inside the target directory, so
 find `career-data` under `~/restore` and move it into place afterwards.
+
+The default example excludes the reference list and consent records. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
 
 restic also writes to S3, Backblaze B2, SFTP and rclone remotes. If you lose the password,
 the backup cannot be read.
