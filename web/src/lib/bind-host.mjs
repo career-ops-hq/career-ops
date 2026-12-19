@@ -361,3 +361,27 @@ export function planNextRun({ command, extra = [], envValue }) {
     loopbackUnreachable: !hostFlagSupplied && widened && !isWildcardAddress(bindHost),
   };
 }
+
+/** Env var the launcher sets for the child when the caller supplied -H/--hostname. */
+export const HOST_FLAG_ENV = "CAREER_OPS_WEB_HOST_FLAG";
+
+/**
+ * The environment `next` is started with.
+ *
+ * When the caller's own hostname flag decides the bind, nothing in the server
+ * process can say where it listens, so the run is marked and the terminal
+ * (pty-command.mjs terminalAvailability) stays off for it. The key is always
+ * cleared first, so a value inherited from the shell cannot outlive the run it
+ * described, and a run without the flag is never marked by a stale one.
+ *
+ * @param {Record<string, string|undefined>} baseEnv  usually process.env
+ * @param {{hostFlagSupplied: boolean}} plan           from planNextRun
+ * @returns {Record<string, string|undefined>}
+ */
+export function nextChildEnv(baseEnv, plan) {
+  /** @type {Record<string, string|undefined>} */
+  const env = { ...baseEnv, NEXT_TELEMETRY_DISABLED: "1" };
+  delete env[HOST_FLAG_ENV];
+  if (plan.hostFlagSupplied) env[HOST_FLAG_ENV] = "1";
+  return env;
+}
