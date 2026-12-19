@@ -7,7 +7,7 @@
 1. **पढ़ें** `data/pipeline.md` (`grep -n -m 20 '^- \[ \] ' data/pipeline.md` से खोजें, हर batch के बाद तब तक फिर से खोजें जब तक केवल वही items न दिखें जिन्हें आपने इस run में Pending में छोड़ा है, पूरी फ़ाइल न पढ़ें) → "Pending" / "En attente" / "Pendientes" / "Offen" / "लंबित" section में `- [ ]` items ढूंढें
 2. **हर pending URL के लिए**:
    a. `node reserve-report-num.mjs` run करके atomically अगला `REPORT_NUM` reserve करें (और report लिखने के बाद `node reserve-report-num.mjs --release <num>` run करके sentinel release करें)
-   b. **Offer extract करें** Playwright से (`browser_navigate` + `browser_snapshot`) → WebFetch → WebSearch
+   b. **Offer extract करें**: LinkedIn URL के लिए पहले AGENTS.md → **LinkedIn JD loading guard (#4121)** लागू करें; उसका one-attempt budget generic fallback chain से ऊपर है और `auto-pipeline` handoff में भी बना रहता है। बाकी URLs के लिए Playwright से (`browser_navigate` + `browser_snapshot`) → WebFetch → WebSearch
    c. URL accessible नहीं → `- [!]` mark करें note के साथ और continue करें
    d. **Complete auto-pipeline run करें**: A-F Evaluation → Report .md → PDF (यदि score >= 3.0) → Tracker
    e. **"Pending" से "Processed" में move करें**: `- [x] #NNN | URL | Company | Role | Score/5 | PDF हाँ/नहीं`
@@ -41,11 +41,11 @@
 3. **WebSearch (last resort):** Secondary portals पर search करें जो offer index करते हैं।
 
 **Special cases:**
-- **LinkedIn**: Login require हो सकता है → `[!]` mark करें और candidate से text paste करने को कहें
+- **LinkedIn**: AGENTS.md → **LinkedIn JD loading guard (#4121)** follow करें: पूरे modes में एक ही browser attempt। JD loading skeleton या unreadable रहे तो दोबारा navigate न करें; original URL को `[!]` mark करके रखें और candidate से text paste करने या employer/ATS का allowed source देने को कहें। Loading failure इस बात का सबूत नहीं कि posting closed है
 - **PDF**: यदि URL PDF की तरफ point करे, Read tool से directly पढ़ें
 - **`local:` prefix**: Local file पढ़ें। Example: `local:jds/naukri-pm-ai.md` → `jds/naukri-pm-ai.md` पढ़ें
 - **Naukri.com / Instahyre / Cutshort**: Common Indian job portals। Playwright usually cookie banners handle करता है
-- **LinkedIn India / Wellfound India**: Well-structured pages। WebFetch often sufficient
+- **Wellfound India**: Well-structured pages। WebFetch often sufficient. LinkedIn India पर ऊपर वाला LinkedIn नियम लागू होता है
 
 ## Automatic Numbering
 

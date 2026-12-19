@@ -7,7 +7,7 @@
 1. **讀取資料**：分析 `data/pipeline.md` (用 `grep -n -m 20 '^- \[ \] ' data/pipeline.md` 搜尋，每批處理完後再搜尋一次，直到只剩本次留在 Pending 的項目，不要讀取整個檔案)，找出 "Pending" 區塊下所有標記為 `- [ ]` 的待處理項目。
 2. **逐一處理**：對每一個未處理的 URL：
    a. **領取新報告編號**：執行 `node reserve-report-num.mjs` 原子地佔用下一個順序編號作為 `REPORT_NUM`；報告寫入後執行 `node reserve-report-num.mjs --release <num>` 釋放佔位。切勿自行掃描 `reports/` 取最大值加 1 —— 並行時多個 worker 會算出同一個編號（#749）。
-   b. **擷取職缺描述 (JD)**：首選 Playwright（透過 `browser_navigate` + `browser_snapshot`）渲染網頁擷取；次選 `WebFetch` 抓取靜態文字；最後以 `WebSearch` 搜尋同名職缺的快照。
+   b. **擷取職缺描述 (JD)**：LinkedIn URL 先遵守 AGENTS.md → **LinkedIn JD loading guard (#4121)**，其單次嘗試額度優先於通用備援鏈，並延續到後續的 `auto-pipeline` 交接。其他 URL 首選 Playwright（透過 `browser_navigate` + `browser_snapshot`）渲染網頁擷取；次選 `WebFetch` 抓取靜態文字；最後以 `WebSearch` 搜尋同名職缺的快照。
    c. **例外處理**：若連結因權限、失效等原因完全打不開，將該項標記為 `- [!]`，附上錯誤描述，然後繼續處理下一個。
    d. **執行一鍵管線評估**：跑 A–F 各維度評估 → 存成報告 `.md` → 依設定產生履歷 PDF（若評分達門檻）→ 自動登錄至 tracker。
    e. **把紀錄從「待處理」移入「已處理」**：更新狀態為 `- [x] #NNN | 職缺連結 | 公司名稱 | 職缺名稱 | 評分/5 | PDF 狀態`。

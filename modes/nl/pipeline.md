@@ -6,7 +6,7 @@ Processen bieden URL's aan die zijn verzameld in `data/pipeline.md`. De kandidaa
 
 1. **Lees** `data/pipeline.md` (zoek met `grep -n -m 20 '^- \[ \] ' data/pipeline.md` en zoek na elke ronde opnieuw tot alleen items verschijnen die je deze ronde in Pending hebt laten staan, lees niet het hele bestand) -> zoek de items `- [ ]` in de sectie "In afwachting" / "Pending" / "Pendientes" / "Offen" / "En attente"
 2. **Voor elke openstaande URL**:
-   a. **Extraheer de vacature** met Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch. Alleen geslaagde Playwright-navigatie plus een snapshot mogen bevestigen dat de vacature actief is. WebFetch en WebSearch dienen uitsluitend voor extractie en bevestigen nooit de actieve status
+   a. **Extraheer de vacature**: pas voor LinkedIn-URL's eerst AGENTS.md → **LinkedIn JD loading guard (#4121)** toe; het budget van één poging gaat voor op de algemene fallbackketen en blijft gelden bij de overdracht aan `auto-pipeline`. Anders met Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch. Alleen geslaagde Playwright-navigatie plus een snapshot mogen bevestigen dat de vacature actief is. WebFetch en WebSearch dienen uitsluitend voor extractie en bevestigen nooit de actieve status
    b. Als de URL niet toegankelijk is -> laat het item als `- [ ]` staan of markeer het als `- [!]` met de foutdetails, zodat het zichtbaar en opnieuw uitvoerbaar blijft; er is dan nog geen rapportnummer gereserveerd. Als extractie alleen via WebFetch of WebSearch lukt, ga dan verder met `**Verification:** unconfirmed` in het rapport. Gebruik `**Verification:** unconfirmed (batch mode)` uitsluitend bij headless batchverwerking
    c. Gebruik bij seriële verwerking het volgende `REPORT_NUM` via `node reserve-report-num.mjs`. Gebruik bij parallelle verwerking uitsluitend het nummer dat de coördinator vooraf uit de gereserveerde reeks heeft toegewezen; laat workers nooit zelfstandig een nummer reserveren
    d. Voer de volledige auto-pipeline uit binnen een cleanup-pad: Evaluatie A-F -> Rapport .md -> PDF (indien score >= 3.0) -> tracker-TSV in `batch/tracker-additions/`
@@ -43,7 +43,7 @@ Processen bieden URL's aan die zijn verzameld in `data/pipeline.md`. De kandidaa
 3. **WebSearch (laatste redmiddel):** Zoek op secundaire portals die de vacature indexeren. Gebruik zoekresultaten nooit als bevestiging dat de vacature actief is en zet `**Verification:** unconfirmed` in het rapport, of `**Verification:** unconfirmed (batch mode)` bij headless batchverwerking.
 
 **Speciale gevallen:**
-- **LinkedIn**: Mogelijk is een login vereist -> benadruk `[!]` en vraag de kandidaat om de tekst te plakken
+- **LinkedIn**: Volg AGENTS.md → **LinkedIn JD loading guard (#4121)**: één browserpoging, gedeeld over de modi. Blijft de vacature een laadskelet of onleesbaar, navigeer dan niet opnieuw; laat de oorspronkelijke URL als `[!]` staan en vraag de kandidaat om de tekst te plakken of een toegestane bron bij de werkgever/het ATS te geven. Een mislukte lading bewijst niet dat de vacature gesloten is
 - **PDF**: als de URL naar een PDF verwijst, kunt u deze direct lezen met de Leestool
 - **Prefix `local:`**: Lees het lokale bestand. Voorbeeld: `local:jds/linkedin-pm-ai.md` -> lees `jds/linkedin-pm-ai.md`
 - **Indeed NL/BE, Nationale Vacaturebank, Intermediair, Jobat, StepStone, VDAB en Werkenvoor.be**: veelgebruikte bronnen voor Nederlandstalige vacatures. Gebruik Playwright voor dynamische pagina's en cookiebanners

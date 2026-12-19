@@ -7,7 +7,7 @@ Memproses URL lowongan yang menumpuk di `data/pipeline.md`. Kandidat menambahkan
 1. **Baca** `data/pipeline.md` (cari dengan `grep -n -m 20 '^- \[ \] ' data/pipeline.md` dan ulangi pencarian setelah setiap batch sampai yang muncul hanya item yang Anda biarkan di Pending pada putaran ini, jangan baca seluruh file) -> temukan item `- [ ]` di bagian "Menunggu" / "Pending" / "Pendientes"
 2. **Untuk setiap URL yang menunggu**:
    a. Pesan `REPORT_NUM` urut berikutnya secara atomik dengan menjalankan `node reserve-report-num.mjs` (dan lepas sentinel dengan menjalankan `node reserve-report-num.mjs --release <num>` setelah report ditulis)
-   b. **Ekstrak lowongan** dengan Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
+   b. **Ekstrak lowongan**: untuk URL LinkedIn, terapkan dulu AGENTS.md → **LinkedIn JD loading guard (#4121)**; jatah satu percobaannya mengalahkan rantai fallback umum dan tetap berlaku saat diserahkan ke `auto-pipeline`. Selain itu, dengan Playwright (`browser_navigate` + `browser_snapshot`) -> WebFetch -> WebSearch
    c. Jika URL tidak bisa diakses -> tandai sebagai `- [!]` dengan catatan dan lanjutkan
    d. **Jalankan auto-pipeline lengkap**: Evaluasi A-F -> Report .md -> PDF (jika score >= 3.0) -> Tracker
    e. **Pindahkan dari "Menunggu" ke "Diproses"**: `- [x] #NNN | URL | Perusahaan | Role | Score/5 | PDF ya/tidak`
@@ -41,11 +41,11 @@ Memproses URL lowongan yang menumpuk di `data/pipeline.md`. Kandidat menambahkan
 3. **WebSearch (upaya terakhir):** Cari di portal sekunder yang mengindeks lowongan.
 
 **Kasus khusus:**
-- **LinkedIn**: Bisa memerlukan login -> tandai `[!]` dan minta kandidat menempelkan teksnya
+- **LinkedIn**: Ikuti AGENTS.md → **LinkedIn JD loading guard (#4121)**: satu percobaan browser, dipakai bersama lintas mode. Jika lowongan tetap berupa skeleton pemuatan atau tidak terbaca, jangan navigasi ulang; biarkan URL asli bertanda `[!]` dan minta kandidat menempelkan teksnya atau memberi sumber yang diizinkan dari pemberi kerja/ATS. Gagal memuat bukan bukti lowongan sudah ditutup
 - **PDF**: Jika URL menunjuk ke PDF, baca langsung dengan Read tool
 - **Prefiks `local:`**: Baca file lokal. Contoh: `local:jds/linkedin-pm-ai.md` -> baca `jds/linkedin-pm-ai.md`
 - **Glints / Jobstreet / Kalibrr**: Portal Indonesia yang umum. Playwright menangani cookie banner dengan baik
-- **LinkedIn ID / Indeed ID**: Lowongan terstruktur, mudah dibaca mesin. WebFetch biasanya cukup
+- **Indeed ID**: Lowongan terstruktur, mudah dibaca mesin. WebFetch biasanya cukup. LinkedIn ID mengikuti aturan LinkedIn di atas
 
 ## Penomoran otomatis
 
