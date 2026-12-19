@@ -113,7 +113,7 @@ npm run doctor
 
 ## verify
 
-Health check for pipeline data integrity. Runs 17 checks over `data/applications.md` and the files around it, numbered as in `verify-pipeline.mjs`. Checks marked *warning* are reported but never fail the run; the rest are errors.
+Health check for pipeline data integrity. Runs 19 checks over `data/applications.md` and the files around it, numbered as in `verify-pipeline.mjs`. Checks marked *warning* are reported but never fail the run; the rest are errors.
 
 1. Statuses are canonical (a `templates/states.yml` id or alias), with no markdown bold and no date in the cell.
 2. No two rows share a company+role pair (*warning*).
@@ -132,6 +132,8 @@ Health check for pipeline data integrity. Runs 17 checks over `data/applications
 15. Every enabled `portals.yml` entry is claimed by a provider, checked offline. An entry that sets `scan_method` is handed off to the agent instead and is not flagged; an unclaimed or unnamed entry without one is a *warning*, an unknown `provider` is an error.
 16. No invisible control characters in tracker cells.
 17. Every report has an archived JD, via `check-jd-archive.mjs` (a missing archive is an error, review-due findings are *warnings*).
+18. Report-numbered files in `output/` follow the filename standard, via `check-output-names.mjs` (*warning*).
+19. Each row's URL cell names the same posting as the `**URL:**` header of the report it links, via `verify-tracker-url-match.mjs` (#6061). Only two distinct employer-controlled URLs are flagged; aggregator URLs, a one-sided `?language=` and a missing URL on either side are skipped.
 
 ```bash
 npm run verify
@@ -2080,6 +2082,7 @@ These have no `npm run` binding — modes and agents call them with
 | Invocation | Purpose |
 |------------|---------|
 | `node onboard-write.mjs --answers <file.json\|-> [--target <dir>] [--force] [--only profile\|portals]` | Onboarding writer: copies `config/profile.example.yml` and `templates/portals.example.yml` line for line and changes only the answered fields (contact, targets, archetypes, narrative, title keywords, extra negatives, location allow-list, 45-day posting age). Keeps existing files unless `--force`, and `--only` limits a run to one file; prints `{"written":[],"kept":[]}` |
+| `node verify-tracker-url-match.mjs [--summary]` | Compare each tracker row's URL cell with the `**URL:**` header of the report it links. Read-only; JSON by default, `--summary` for a readable list. Exit 1 on any mismatch. `verify-pipeline.mjs` runs it as check 19 |
 | `node set-status.mjs <tracker#\|company> <State> [--note]` | Canonical tracker write path: strict states.yml validation, shared lock, atomic write. Modes call this instead of hand-editing `applications.md` |
 | `node mark-pdf-ready.mjs <report#> [--dry-run] [--json]` | Mark the matched tracker's PDF cell ready after the web PDF render path finishes; resolves the report number, uses the shared tracker lock, and writes atomically |
 | `node sync-pdf-flags.mjs [--dry-run] [--prune [--write]] [--json]` | Reconcile tracker PDF column against data/pdf-index.tsv; `--prune` drops manifest rows whose PDF is gone from disk (dry run by default, `--write` to commit) |
