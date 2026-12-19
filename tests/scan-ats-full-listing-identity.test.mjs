@@ -139,6 +139,25 @@ for (const [first, second] of [['scan-ats-full.mjs', 'scan.mjs'], ['scan.mjs', '
   }
 }
 
+// A match the blacklist drops at the end of the run claims no identity, as
+// scan.mjs rejects it before its dedup check: the allowed URL of the same
+// posting is still saved.
+{
+  const dir = sandbox();
+  try {
+    writeFileSync(join(dir, 'data', 'blacklist.md'),
+      '| Company | Since | Scope | Reason |\n|---|---|---|---|\n| myworkdaysite.com | 2026-01-01 | domain | test |\n', 'utf-8');
+    const blocked = { title: original.title, url: 'https://wd5.myworkdaysite.com/recruiting/acme/External/job/Remote/Staff-Engineer_JR00123' };
+    run(dir, 'scan-ats-full.mjs', [blocked, original]);
+    const lines = pending(dir);
+    if (lines.length === 1 && lines[0].includes(original.url)) {
+      pass('a blacklisted alias does not claim the identity; the allowed URL is saved');
+    } else fail(`a blacklisted alias blocked the allowed URL: ${describe(dir)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // --liveness: a match claims its identity only after verification, so a dead
 // alias found first does not reserve it and the live one is still saved.
 // (The Playwright check itself is not run here; filterLive's output is given.)

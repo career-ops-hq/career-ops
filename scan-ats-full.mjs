@@ -1496,6 +1496,17 @@ export function dedupTokenFor(job, provider) {
 }
 
 /**
+ * Whether a match may claim its listing identity now. Not under --liveness
+ * (claimed after verification), and not when the blacklist drops it at the end
+ * of the run: scan.mjs rejects such a posting before its dedup check, so it
+ * never claims the identity and an allowed URL of the same posting is saved.
+ */
+export function identityClaimable(offer, opts) {
+  if (opts.liveness) return false;
+  return Boolean(opts.includeBlacklisted) || !findBlacklistEntry(opts.blacklist, offer.company || '', offer.url);
+}
+
+/**
  * The sweep's dedup check for one match, under the rule scan.mjs applies
  * (isOfferSeen / markOfferSeen). A seen URL, provider key or listing identity
  * is a duplicate; a seen URL whose history row may hold this listing (no
@@ -1531,7 +1542,7 @@ export function claimSweepOffer(job, provider, seenUrls, { identityPromotableUrl
  * @param {object[] | null | undefined} offers
  * @param {Set<string>} seenUrls
  * @param {Map<string, Set<string|null>> | null} [identityPromotableUrls]
- * @param {{ claimIdentity?: boolean }} [options]
+ * @param {{ claimIdentity?: boolean | ((offer: object) => boolean) }} [options]
  */
 export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls = null, { claimIdentity = true } = {}) {
   const fresh = [];
@@ -1543,7 +1554,8 @@ export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls 
       continue;
     }
     if (seenUrls.has(token)) continue;
-    markOfferSeen(offer, seenUrls, { includeIdentity: claimIdentity });
+    const claim = typeof claimIdentity === 'function' ? claimIdentity(offer) : claimIdentity;
+    markOfferSeen(offer, seenUrls, { includeIdentity: claim });
     fresh.push(offer);
   }
   return fresh;
@@ -1760,7 +1772,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
       // behavior as before; kept via the shared helper so the two dedup sites
       // in this file can't quietly drift apart (#3439).
       if (!claimSweepOffer(job, provider, seenUrls, {
-        identityPromotableUrls: opts.identityPromotableUrls, claimIdentity: !opts.liveness,
+        identityPromotableUrls: opts.identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
       })) continue;
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
@@ -2306,7 +2318,7 @@ async function main() {
     }
   }
 
-  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: !opts.liveness });
+  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: (o) => identityClaimable(o, opts) });
   // Checkpointed matches were already deduped once — without re-seeding, a
   // resumed run re-scanning the in-flight overlap would duplicate them.
   // Reseed with the SAME token a fresh dedup check would produce (provider
@@ -2322,7 +2334,7 @@ async function main() {
   // unverified, so their identity waits for retainVerifiedListingIdentities.
   for (const o of newOffers) {
     seenUrls.add(dedupTokenFor(o, providerForSource(o.source)));
-    markOfferSeen(o, seenUrls, { includeIdentity: !opts.liveness });
+    markOfferSeen(o, seenUrls, { includeIdentity: identityClaimable(o, opts) });
   }
   const completedSources = new Set(checkpoint?.completedSources || []);
   const cc = checkpoint?.counters || {};
@@ -2593,7 +2605,7 @@ async function main() {
         continue;
       }
       if (!claimSweepOffer(job, provider, seenUrls, { // intra-scan dedup too
-        identityPromotableUrls, claimIdentity: !opts.liveness,
+        identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
       })) continue;
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
