@@ -36,7 +36,7 @@ test('"pd" is a day rate and "ph" an hourly rate', () => {
   assert.deepEqual(read('£400pd outside IR35'), [104000, 104000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400 - £500 pd'), [104000, 130000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400 - 500pd'), [104000, 130000, 'GBP', 'year', false]);
-  for (const text of ['£400 to 500pd', '£400  -  500pd', '£400 and up to 500pd', 'GBP 400 - 500pd', 'GBP 400pd - 500pd', '£400pd - £500pd']) {
+  for (const text of ['£400-500pd', '£400pd-500pd', '£400 to 500pd', '£400  -  500pd', '£400 and up to 500pd', 'GBP 400 - 500pd', 'GBP 400pd - 500pd', '£400pd - £500pd']) {
     assert.deepEqual(read(text), [104000, 130000, 'GBP', 'year', false], text);
   }
   assert.deepEqual(read('£12.50ph'), [12.5, 12.5, 'GBP', 'hour', false]);
@@ -60,6 +60,7 @@ test('a report line with the shorthand on both bounds gives its range', () => {
     ['£30,000pa - £35,000pa', 30000, 35000, 'year'],
     ['£30,000 pa - £35,000 pa', 30000, 35000, 'year'],
     ['£400pd - £500pd', 104000, 130000, 'day'],
+    ['£400-500pd', 104000, 130000, 'day'],
     ['£25p/h - £30p/h', 25, 30, 'hour'],
   ]) {
     const r = report(line);
