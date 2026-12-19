@@ -412,16 +412,22 @@ const ENGLISH_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june',
   'july', 'august', 'september', 'october', 'november', 'december',
 ];
-const ENGLISH_MONTH_PATTERN = ENGLISH_MONTHS.join('|');
+// A full month name or its short form, with an optional dot: "December",
+// "Dec", "Dec.", "Sept". The same spellings closing-soon.mjs reads.
+const ENGLISH_MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember|t)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const ENGLISH_MONTH_PATTERN = String.raw`${ENGLISH_MONTH_NAME}\.?`;
+const ORDINAL_DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
 const NAMED_INVITE_DATE_RE = new RegExp(
-  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+(\d{1,2}),?|(\d{1,2})\s+(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+${ORDINAL_DAY},?|${ORDINAL_DAY}\s+(?:of\s+)?(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
   'gi',
 );
+// "Dec. 16": the dot ends the abbreviation, not the sentence.
+const MONTH_ABBREVIATION_DOT_RE = new RegExp(String.raw`\b(${ENGLISH_MONTH_NAME})\.(?=[ \t]+\d)`, 'gi');
 
 /**
  * Best-effort extraction of a date mentioned in the invite (interview date
- * or email send date). Matches ISO dates and English dates with a full
- * month name in either order.
+ * or email send date). Matches ISO dates and English dates with a full or
+ * short month name in either order, with or without an ordinal day ("16th").
  *
  * A date that does not exist on the calendar ("February 31, 2026",
  * "2026-13-45") is skipped rather than reported: it is a typo or not a date,
@@ -437,8 +443,8 @@ export function extractDate(text) {
   }
 
   for (const [, leadingMonth, trailingDay, leadingDay, trailingMonth, year] of text.matchAll(NAMED_INVITE_DATE_RE)) {
-    const monthName = (leadingMonth ?? trailingMonth).toLowerCase();
-    const month = String(ENGLISH_MONTHS.indexOf(monthName) + 1).padStart(2, '0');
+    const monthName = (leadingMonth ?? trailingMonth).toLowerCase().slice(0, 3);
+    const month = String(ENGLISH_MONTHS.findIndex((name) => name.startsWith(monthName)) + 1).padStart(2, '0');
     const day = (trailingDay ?? leadingDay).padStart(2, '0');
     const date = `${year}-${month}-${day}`;
     if (parseDate(date)) return date;
@@ -460,7 +466,7 @@ const SCHEDULE_DATE_PATTERNS = [
 ].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'i'));
 
 const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
-  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}[ \t]+(?:${ENGLISH_MONTH_PATTERN})[ \t]+\d{4}\b))`,
+  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_PATTERN}[ \t]+\d{4}\b))`,
   'gi',
 );
 
@@ -527,6 +533,7 @@ function calledOff(body, index) {
 function scheduleDate(candidate) {
   // Keep a time abbreviation intact when it leads into a date.
   const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
+    .replace(MONTH_ABBREVIATION_DOT_RE, '$1')
     .split(/[.!?](?=\s|$)/, 1)[0];
   return extractDate(schedule.split(/\breply[ \t]+by\b/i, 1)[0]);
 }
