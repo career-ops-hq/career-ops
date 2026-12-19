@@ -220,6 +220,13 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Entwickler (kein\u2011Homeoffice)',
     'Entwickler (Non\u2011Homeoffice)',
     'Homeoffice: nicht möglich für diese Stelle',
+    'Homeoffice: nicht erlaubt',
+    'Entwickler - Homeoffice: nicht vorgesehen',
+    'Teletrabajo: no permitido',
+    'Télétravail : non autorisé',
+    'Operatore - Lavoro da remoto: non consentito',
+    'Ontwikkelaar (Thuiswerk: niet toegestaan)',
+    'Engineer - telecommuting: not available',
   ]) {
     assert.equal(titleSignalsRemote(t), false, t);
   }
