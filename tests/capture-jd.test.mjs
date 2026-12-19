@@ -742,6 +742,38 @@ test('captureJd commits without pushing unless push is requested', async () => {
   assert.equal(remoteHead(), before, 'the remote did not move');
 });
 
+test('the capture endpoint commits only when the request asks for it', async () => {
+  const { root, git, remoteHead } = initRepoWithRemote();
+  const token = ensureToken(root);
+  const server = createServer({ dataRoot: root, token, evalEnabled: false });
+  await listenOnSafePort(server);
+  const { port } = server.address();
+  const post = (payload) => fetch(`http://127.0.0.1:${port}/capture`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Capture-Token': token },
+    body: JSON.stringify(payload),
+  }).then((res) => res.json());
+
+  try {
+    const head = git('rev-parse', 'HEAD').stdout.trim();
+    const plain = await post({ url: 'https://acme.test/jobs/server-no-commit', evaluate: false });
+    assert.equal(plain.ok, true, JSON.stringify(plain));
+    assert.equal(plain.committed, false, JSON.stringify(plain));
+    assert.equal(git('rev-parse', 'HEAD').stdout.trim(), head, 'no commit without commit: true');
+    assert.ok(rowLines(root).some((l) => rowUrl(l) === 'https://acme.test/jobs/server-no-commit'), 'the capture is still saved');
+
+    const pushOnly = await post({ url: 'https://acme.test/jobs/server-push-only', push: true, evaluate: false });
+    assert.equal(pushOnly.committed, false, JSON.stringify(pushOnly));
+    assert.equal(git('rev-parse', 'HEAD').stdout.trim(), head, 'push without commit commits nothing');
+
+    const committed = await post({ url: 'https://acme.test/jobs/server-commit', commit: true, evaluate: false });
+    assert.equal(committed.committed, true, JSON.stringify(committed));
+    assert.notEqual(git('rev-parse', 'HEAD').stdout.trim(), head);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
 test('the capture endpoint commits without pushing unless the request asks for it', async () => {
   const { root, git, remoteHead } = initRepoWithRemote();
   const token = ensureToken(root);
@@ -756,12 +788,12 @@ test('the capture endpoint commits without pushing unless the request asks for i
 
   try {
     const before = remoteHead();
-    const quiet = await post({ url: 'https://acme.test/jobs/server-no-push', evaluate: false });
+    const quiet = await post({ url: 'https://acme.test/jobs/server-no-push', commit: true, evaluate: false });
     assert.equal(quiet.committed, true, JSON.stringify(quiet));
     assert.equal(quiet.pushed, false);
     assert.equal(remoteHead(), before, 'no push without an explicit request');
 
-    const pushed = await post({ url: 'https://acme.test/jobs/server-push', push: true, evaluate: false });
+    const pushed = await post({ url: 'https://acme.test/jobs/server-push', commit: true, push: true, evaluate: false });
     assert.equal(pushed.pushed, true, JSON.stringify(pushed));
     assert.equal(remoteHead(), git('rev-parse', 'HEAD').stdout.trim());
   } finally {
