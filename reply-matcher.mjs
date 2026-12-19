@@ -37,6 +37,18 @@ function withoutTrailingMailboxComments(from) {
   return from.slice(0, end);
 }
 
+// local@domain.tld. The domain's first character is taken on its own, so the
+// part before its first later dot cannot also match a run of dots.
+const MAILBOX_RE = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/;
+
+// `Name <address>` or `"Name" <address>`, split in two steps: the address,
+// then the name with at most one quote on each end.
+function splitAngleAddress(header) {
+  const parts = /^([^<]*)<([^<>]+)>$/.exec(header);
+  const name = parts && /^"?([^"]*)"?$/.exec(parts[1].trim());
+  return name ? [header, name[1], parts[2]] : null;
+}
+
 /**
  * Parse an email "From:" header into {name, email}. Handles the three shapes
  * real mail clients produce: `"Name" <email>`, `Name <email>`, and a bare
@@ -45,6 +57,9 @@ function withoutTrailingMailboxComments(from) {
  * not looked up for a follow-up draft later).
  *
  * With decodeQuotedPairs disabled, the result is the identity older imports saved.
+ *
+ * The sender writes this header, so every pattern here runs in linear time:
+ * a long run of spaces or dots cannot make a match retry each split of it.
  */
 export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
   if (!from || !from.trim()) return { name: '', email: null };
@@ -52,16 +67,16 @@ export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
   const mailbox = decodeQuotedPairs ? withoutTrailingMailboxComments(trimmed) : trimmed;
   // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
   const quoted = decodeQuotedPairs ? mailbox.match(/^"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>$/) : null;
-  const angleMatch = quoted ?? mailbox.match(/^"?([^"<]*?)"?\s*<([^<>]+)>$/);
+  const angleMatch = quoted ?? splitAngleAddress(mailbox);
   if (angleMatch) {
     const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
     const email = angleMatch[2].trim();
     return {
       name: name.trim(),
-      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
+      email: MAILBOX_RE.test(email) ? email.toLowerCase() : null,
     };
   }
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailbox)) {
+  if (MAILBOX_RE.test(mailbox)) {
     return { name: '', email: mailbox.toLowerCase() };
   }
   return { name: trimmed, email: null };
