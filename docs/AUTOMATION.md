@@ -200,6 +200,29 @@ The runner stamps `<store>.tick` on every start, and the page then shows
 "Ready" while the last check is under 35 minutes old, and "No recent check"
 after that, instead of looking for a crontab line or a launchd agent.
 
+#### Job filters and the weekly sweep
+
+A saved job's title and location lists (`negative`, `allow`, `block`,
+`blockHard`, `alwaysAllow`) replace the matching `portals.yml` list when they
+hold entries. An empty or absent list keeps the `portals.yml` list, so a job
+that sets only `positive` still honors your `negative` and location filters.
+`portals.yml` itself is never changed; the scan reads a temporary copy.
+
+A full-engine job may carry a `fullScan` object to run the reverse-ATS sweep
+(`scan-ats-full.mjs`) on a schedule:
+
+| Field | Effect |
+| --- | --- |
+| `vendors` | `--vendors`: scan only these sources. |
+| `skipVendors` | `--skip-vendors`: scan every source except these. |
+| `liveness` | `--liveness`: Playwright-check matches before they are written. |
+| `report` | `--md-out <data root>/reverse-ats-digests`: write a dated markdown digest. |
+
+A job with `fullScan` scans every source the engine knows with no per-source
+cap, unless `vendors` narrows it; the job's `ats` and scan-depth filters do not
+apply. Set `sinceDays` to the look-back window and `scanTimeoutMinutes` (5 to
+600) for a long sweep. Vendor names are lowercase letters, digits, `-`, and `_`.
+
 After any of these, new postings land in `data/pipeline.md` under `## Pending` on
 each run. Next you decide which are worth your attention — cheaply.
 
