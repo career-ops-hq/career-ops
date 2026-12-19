@@ -23,6 +23,7 @@ import { useEvaluationOptions } from "@/components/evaluation-options";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 import { DEFAULT_INBOX_SORT, INBOX_SORT_STORAGE_KEY, readInboxSort, writeInboxSort } from "@/lib/inbox-sort-pref.mjs";
 import { useT } from "@/components/i18n-provider";
+import { inboxName } from "@/lib/inbox-name.mjs";
 
 const SHORTLIST_KEY = "career-ops:shortlist";
 const HIDDEN_KEY = "career-ops:hidden";
@@ -209,7 +210,7 @@ export function InboxTriage({
         if (sources.size && (!e.source || !sources.has(e.source))) return false;
         if (seniorities.size && (!e.seniority || !seniorities.has(e.seniority))) return false;
         if (locQ.trim() && !(e.job.location || "").toLowerCase().includes(locQ.trim().toLowerCase())) return false;
-        if (kw.trim() && !`${e.job.company} ${e.job.role}`.toLowerCase().includes(kw.trim().toLowerCase())) return false;
+        if (kw.trim() && !`${inboxName(e.job).company} ${e.job.role}`.toLowerCase().includes(kw.trim().toLowerCase())) return false;
         return true;
       }),
     [enriched, hidden, within, sources, seniorities, locQ, kw],
@@ -279,10 +280,10 @@ export function InboxTriage({
     const actions = createInboxSkipActions((done) => persistSkip(job.url, done), () => {
       setHidden((h) => h.filter((u) => u !== job.url));
       setUndo((current) => current?.fn === notice.fn && !current.busy ? null : current);
-      setWriteError(t("Could not skip {company}. Please try Skip again.", { company: job.company }));
+      setWriteError(t("Could not skip {company}. Please try Skip again.", { company: inboxName(job).company }));
     });
     const notice: UndoNotice = {
-      label: t("Skipped {company}", { company: job.company }),
+      label: t("Skipped {company}", { company: inboxName(job).company }),
       fn: async () => {
         await actions.undo();
         setHidden((h) => h.filter((u) => u !== job.url));
@@ -434,7 +435,7 @@ export function InboxTriage({
     if (scoreable.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
     for (const it of scoreable) {
-      startJob({ title: t("Score · {company}", { company: it.company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
+      startJob({ title: t("Score · {company}", { company: inboxName(it).company }), subtitle: it.role, kind: "evaluate", input: it.url, page: "/pipeline", batchId, evaluationSections: sections });
     }
     const sent = new Set(scoreable.map((item) => item.url));
     setShortlist((items) => items.filter((item) => !sent.has(item.url)));

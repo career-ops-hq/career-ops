@@ -199,6 +199,12 @@ const CALL_SITES = [
     probe: 'none',
   },
   {
+    source: 'web/src/lib/core/pipeline-add-url.ts',
+    script: null,
+    args: [],
+    probe: 'none',
+  },
+  {
     // Like pipeline.ts: `node --input-type=module -e` with an inline module
     // that imports captureJd() from capture-jd.mjs. No flags reach the script.
     source: 'web/src/lib/core/capture.ts',

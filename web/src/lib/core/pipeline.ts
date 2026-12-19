@@ -88,9 +88,10 @@ process.stdin.on("end", async () => {
     // add would otherwise stamp scan-history.tsv's first_seen a day ahead,
     // opening scan.mjs's recheck/cooldown gate a day late for this row (#3070).
     const date = localToday();
-    await appendToPipeline(offers);
+    // The rows that landed (#7740): the core's dedup may write fewer than sent.
+    const added = await appendToPipeline(offers);
     await appendToScanHistory(offers, date, "added");
-    process.stdout.write(JSON.stringify({ added: offers.length }));
+    process.stdout.write(JSON.stringify({ added }));
   } catch (e) {
     process.stdout.write(JSON.stringify({ added: 0, error: String((e && e.message) || e) }));
   }
