@@ -67,6 +67,7 @@ import {
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot,
+  resolveCanonicalState, stripStatusDecoration, statusTextAfterDate,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -437,29 +438,21 @@ function loadStates(ctx) {
     throw new TrackerExit(1);
   }
   const doc = loadYaml(readFileSync(STATES_PATH, 'utf-8'));
-  const byKey = new Map(); // lowercased label/alias → canonical label
   const labels = [];
   for (const s of doc?.states || []) {
-    if (!s?.label) continue;
-    labels.push(s.label);
-    byKey.set(s.label.toLowerCase(), s.label);
-    if (s.id) byKey.set(String(s.id).toLowerCase(), s.label);
-    for (const alias of s.aliases || []) byKey.set(String(alias).toLowerCase(), s.label);
+    if (s?.label) labels.push(s.label);
   }
-  // The shape parseStatusLog() resolves ledger states against.
-  return { byKey, labels, canonical: loadCanonicalStates(STATES_PATH) };
+  // The shape parseStatusLog() and normalizeStatus() resolve states against.
+  return { labels, canonical: loadCanonicalStates(STATES_PATH) };
 }
 
-// Strip markdown bold, trailing dates, and surrounding noise, then resolve
-// against canonical labels/aliases. Returns the canonical label or null.
+// Resolve a Status cell to its canonical label, or null. Through the shared
+// reader, so every dated shape it knows (`Applied - 2026-08-03`, `Applied on
+// 2026-08-03`, `Rejected, 2026-09-01`, `2026-10-01 Rejected`) indexes as the
+// state the rest of the codebase reads it as, not as Evaluated (#9264).
 function normalizeStatus(raw, states) {
   if (!raw) return null;
-  const cleaned = String(raw)
-    .replace(/\*\*/g, '')
-    .replace(/\(?\d{4}-\d{2}-\d{2}\)?/g, '')
-    .trim()
-    .toLowerCase();
-  return states.byKey.get(cleaned) || null;
+  return resolveCanonicalState(stripStatusDecoration(raw), states.canonical);
 }
 
 const SCORE_RE = /^\*{0,2}(\d+(?:\.\d+)?\/5)\*{0,2}$/;
@@ -731,6 +724,12 @@ function parseTracker(states, ctx) {
       status = 'Evaluated';
       diag.unknownStatus++;
     } else {
+      // Text after the date (`Applied 2026-08-03 via referral`) is no part of
+      // the state. Keep the cell in Notes, as for an unknown status, so export
+      // does not drop it.
+      if (statusTextAfterDate(status)) {
+        notes = notes ? `${notes} [sync: original status "${status}"]` : `[sync: original status "${status}"]`;
+      }
       status = canonical;
     }
 
