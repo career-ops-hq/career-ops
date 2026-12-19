@@ -146,7 +146,9 @@ for (const [name, reply] of Object.entries({
 }
 
 test('a scored reply is still saved', (t) => {
-  const { saved, additions, log } = evaluate(t, VALID_EVALUATION);
+  // openrouter-runner names the report and the tracker row from SCORE_SUMMARY.
+  const summary = '---SCORE_SUMMARY---\nCOMPANY: Acme\nROLE: Platform Engineer\nSCORE: 4.2\nARCHETYPE: Platform\nLEGITIMACY: High Confidence\n---END_SUMMARY---';
+  const { saved, additions, log } = evaluate(t, `${VALID_EVALUATION}\n${summary}\n`);
   assert.equal(saved.length, 1, log);
   assert.equal(additions.length, 1, log);
 });

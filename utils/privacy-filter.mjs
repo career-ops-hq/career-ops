@@ -241,10 +241,10 @@ export function restoreIfEnabled(text, profileYmlText) {
 }
 
 /**
- * Redact the `cv`, `profile` and `profileMode` strings of a context object,
+ * Redact the `cv`, `profile`, `profileMode` and `custom` strings of a context object,
  * when the profile opts in. Returns a new object; the input is not mutated.
  *
- * @param {{cv?: string, profile?: string, profileMode?: string}} ctx
+ * @param {{cv?: string, profile?: string, profileMode?: string, custom?: string}} ctx
  * @returns {object}
  */
 export function anonymizeContext(ctx) {
@@ -253,7 +253,7 @@ export function anonymizeContext(ctx) {
   if (!isRedactionEnabled(profileYml)) return ctx;
 
   const out = { ...ctx };
-  for (const key of ['cv', 'profile', 'profileMode']) {
+  for (const key of ['cv', 'profile', 'profileMode', 'custom']) {
     if (out[key]) out[key] = redactCandidatePII(out[key], profileYml);
   }
   return out;

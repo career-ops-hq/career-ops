@@ -22,7 +22,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SHARED = readFileSync(join(ROOT, 'modes/_shared.md'), 'utf-8');
 const OFERTA = readFileSync(join(ROOT, 'modes/oferta.md'), 'utf-8');
-const CTX = { shared: SHARED, profileMode: '# Profile', profile: 'candidate:\n  full_name: Test', cv: '# Test Candidate' };
+const CTX = {
+  shared: SHARED, profileMode: '# Profile', profile: 'candidate:\n  full_name: Test', cv: '# Test Candidate',
+  custom: '', languageInstruction: 'Write all human-facing output in en.',
+};
 
 // Each is in the mode files today and must not reach the runner's prompt.
 const TOOL_INSTRUCTIONS = {

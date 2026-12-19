@@ -11063,21 +11063,11 @@ try {
   // as a non-data line, so the pasted evaluation vanished and verify-pipeline
   // still reported the tracker clean.
   //
-  // The sink is expressed as the #3706 contract rather than as per-file patterns:
-  // a write call whose payload interpolates a header constant, a newline, then
-  // the row. Patterns naming each file's own variables went stale the moment
-  // #3706 rewrote gemini-eval and openrouter-runner to emit TSV_ADDITION_HEADER
-  // -- they reported "bypasses the tracker-addition path" against a tree where
-  // both persist correctly, a false alarm on files this PR does not own. Keying
-  // on the shared contract means the check tracks the contract, not the spelling.
+  // The sink is the shared builder: every evaluator writes its addition with
+  // trackerTsvLine() from lib/tracker-addition.mjs, which owns the header row
+  // and the column order (tests/persist-evaluation-report.test.mjs pins them).
   // Presence of the string "tracker-additions" is deliberately NOT the test: a
   // comment satisfies that.
-  const writeSinkRe = /write(?:File|FileSync)\([\s\S]{0,200}?\$\{[A-Za-z0-9_]*(?:HEADER|Header)\}\\n\$\{([^}]+)\}/;
-  // ...and the payload has to BE the row. Accepting any identifier let a mutation
-  // that replaced `${trackerFields.join('\t')}` with `${placeholder}` pass, which
-  // is the failure-wearing-a-pass this check exists to stop. Either the join is
-  // inline, or the named variable's own definition is tab-separated
-  // (openrouter-runner builds `tsvLine` a line earlier).
   // Comments are stripped first: a commented-out writeFileSync block still
   // matches the raw source, so the harness would pass while the evaluator wrote
   // nothing -- the failure-wearing-a-pass this check exists to stop. Only
@@ -11089,14 +11079,11 @@ try {
     .split('\n')
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
+  const importsBuilderRe = /import\s*\{[^}]*\btrackerTsvLine\b[^}]*\}\s*from\s*'\.\/lib\/tracker-addition\.mjs'/;
+  const writeSinkRe = /write(?:File|FileSync)\([^;]{0,200}?trackerTsvLine\(\{/;
   const writesTheRow = (rawSource) => {
     const source = executable(rawSource);
-    const sink = source.match(writeSinkRe);
-    if (!sink) return false;
-    const payload = sink[1].trim();
-    if (/\.join\('\\t'\)$/.test(payload)) return true;
-    const defined = source.match(new RegExp(`const\\s+${payload.replace(/[^A-Za-z0-9_]/g, '')}\\s*=[^;]*`));
-    return Boolean(defined && defined[0].includes('\\t'));
+    return importsBuilderRe.test(source) && writeSinkRe.test(source);
   };
   const pastedRowRe = /Tracker entry \(add to|console\.log\(`[^`]*\|\s*\$\{num\}\s*\|/;
   const unpersistedEvaluators = evaluatorSources
@@ -11108,26 +11095,22 @@ try {
     fail(`headless evaluators bypass the tracker-addition path: ${unpersistedEvaluators.join(', ')}`);
   }
 
-  // The addition itself must carry all nine columns in the TSV contract's order
-  // (status BEFORE score) -- the two evaluators converted in #3707 build the row
-  // from a literal, so pin the field list rather than only the directory.
-  const nineFieldRe = new RegExp([
-    'const trackerFields = \\[',
-    "String\\(parseInt\\(num, 10\\)\\),",
+  // The addition must carry the evaluation's own fields, sanitized and scored
+  // through the shared helpers, and name the engine and model in its notes.
+  const additionFieldsRe = new RegExp([
+    'trackerTsvLine\\(\\{',
+    'num,',
     'today,',
-    'tsvSafe\\(company\\),',
-    'tsvSafe\\(role\\),',
-    "'Evaluated',",
-    'normalizedTrackerScore\\(score\\),',
-    "'❌',",
-    '`\\[\\$\\{num\\}\\]\\(reports/\\$\\{filename\\}\\)`,',
-    'tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
-    '\\];',
+    'company: tsvSafe\\(company\\),',
+    'role: tsvSafe\\(role\\),',
+    'score: normalizedTrackerScore\\(score\\),',
+    'reportFile: filename,',
+    'notes: tsvSafe\\(`[^`]*\\$\\{modelName\\}[^`]*`\\),',
   ].join('\\s*'));
   const wrongShape = ['openai-eval.mjs', 'ollama-eval.mjs']
-    .filter(name => !nineFieldRe.test(readFile(name)));
+    .filter(name => !additionFieldsRe.test(readFile(name)));
   if (wrongShape.length === 0) {
-    pass('openai-eval and ollama-eval build the nine-column addition with status before score');
+    pass('openai-eval and ollama-eval build the addition from the evaluation through trackerTsvLine()');
   } else {
     fail(`tracker addition fields wrong or reordered in: ${wrongShape.join(', ')}`);
   }
