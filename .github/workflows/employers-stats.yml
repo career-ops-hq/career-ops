@@ -1,0 +1,68 @@
+# employers-stats: publishes the registry figures to the orphan `stats` branch.
+#
+# The figures (seeds/employers-stats.mjs) are not committed to main: every
+# batch would have to regenerate them, and two open batches would collide in
+# the merge queue. This job recomputes them after each push to main that
+# touches the registry and commits employers-stats.json on top of `stats`,
+# the branch's only file. Readers fetch it from there.
+#
+# The checkout of main keeps no credentials. Only the publish step receives
+# GITHUB_TOKEN, and it pushes a normal commit, never a forced one. An
+# unchanged file makes no commit. An invalid registry fails the generator,
+# and nothing is published.
+name: employers-stats
+on:
+  push:
+    branches: [main]
+    paths: ['employers/**', 'seeds/employers-stats.mjs', 'data-static/employer-maintainers.txt']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: employers-stats
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: github.repository == 'career-ops-hq/career-ops'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24 }
+      - name: Compute the figures
+        run: node seeds/employers-stats.mjs > "$RUNNER_TEMP/employers-stats.json"
+      - name: Commit them to the stats branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATS_FILE: ${{ runner.temp }}/employers-stats.json
+        run: |
+          # publish-begin
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          work="$(mktemp -d)"
+          git init -q "$work"
+          git -C "$work" config user.name 'github-actions[bot]'
+          git -C "$work" config user.email '41898283+github-actions[bot]@users.noreply.github.com'
+          if git -C "$work" ls-remote --exit-code --heads "$remote" stats > /dev/null; then
+            git -C "$work" fetch -q --depth=1 "$remote" stats
+            git -C "$work" checkout -q -B stats FETCH_HEAD
+          else
+            git -C "$work" checkout -q --orphan stats
+          fi
+          cp "$STATS_FILE" "$work/employers-stats.json"
+          git -C "$work" add employers-stats.json
+          if git -C "$work" diff --cached --quiet; then
+            echo 'employers-stats.json is unchanged; nothing to publish.'
+            exit 0
+          fi
+          git -C "$work" commit -q -m "chore(stats): employers-stats.json from ${GITHUB_SHA}"
+          git -C "$work" push -q "$remote" stats:refs/heads/stats
+          # publish-end
