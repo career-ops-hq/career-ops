@@ -16,6 +16,7 @@ Default modes are in `modes/` (English). Market-specific mode sets (each include
 | Dutch (NL/BE) | `modes/nl/` | `vacature` / `solliciteren` | vakantiegeld, proeftijd, opzegtermijn, pensioen |
 | French (FR/BE/CH/LU) | `modes/fr/` | `offre` / `postuler` | CDI/CDD, SYNTEC, RTT, 13e mois, titres-restaurant, CSE |
 | German (DACH) | `modes/de/` | `angebot` / `bewerben` | 13. Monatsgehalt, Probezeit, Kündigungsfrist, AGG, Tarifvertrag |
+| Greek (Greece) | `modes/el/` | `angelia` / `aitisi` | μικτά/καθαρά, 14 μισθοί, ΕΡΓΑΝΗ, δοκιμαστική περίοδος, ΣΣΕ, μπλοκάκι |
 | Hindi (India) | `modes/hi/` | `naukri` / `aavedan` | CTC vs. in-hand, PF/EPF, Notice period/buyout, ESOPs |
 | India (English) | `modes/in/` | `offer` / `apply` | CTC vs. in-hand, LPA, batch eligibility, CGPA/backlog cut-offs, notice period/buyout, bonds |
 | Indonesian (Indonesia) | `modes/id/` | `lowongan` / `melamar` | THR, BPJS, PKWT, pesangon, UMR |
