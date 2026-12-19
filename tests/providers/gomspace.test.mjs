@@ -101,6 +101,24 @@ try {
     else fail(`${label}: got ${JSON.stringify(message)}`);
   }
 
+  // seen.add after title validation: a dup URL with a bad title must not block
+  // the same URL with a good title later.
+  const dupHtml =
+    '<html><body>' +
+    '<a href="https://gomspace.hr-on.com/show-job/12345"></a>' +
+    '<a href="https://gomspace.hr-on.com/show-job/12345"><h2>Senior RF Engineer</h2></a>' +
+    '</body></html>';
+  const dupJobs = mod.parseGomspaceListing(dupHtml, 'GomSpace');
+  if (dupJobs.length === 1 && dupJobs[0].title === 'Senior RF Engineer') pass('dup URL with bad title then good title keeps the good one');
+  else fail(`dup URL case: ${JSON.stringify(dupJobs.map((j) => j.title))}`);
+
+  // hr-on posting links present but none matched regex → throw markup change.
+  let badReMessage = '';
+  try { mod.parseGomspaceListing('<html><body>gomspace.com <a href=https://gomspace.hr-on.com/show-job/1>Job</a></body></html>', 'GomSpace'); }
+  catch (err) { badReMessage = err.message; }
+  if (/markup change/.test(badReMessage)) pass('hr-on links present but none parsed throws markup-change error');
+  else fail(`hr-on markup change case: got ${JSON.stringify(badReMessage)}`);
+
   // ── fetch(): default path ──
   const calls = [];
   const fetched = await gomspace.fetch(

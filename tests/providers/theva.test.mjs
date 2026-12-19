@@ -90,6 +90,17 @@ try {
     else fail(`${label}: got ${JSON.stringify(message)}`);
   }
 
+  // assertThevaUrl failure skips the row instead of throwing out of the loop.
+  const mixedHtml =
+    '<html><body>theva.de ' +
+    '<a href="https://www.theva.de/wp-content/uploads/2024/01/job-a.pdf">Job A</a>' +
+    '<a href="https://www.theva.de/wp-content/uploads/2024/02/job-b.pdf">Job B</a>' +
+    '</body></html>';
+  const mixedJobs = mod.parseThevaListing(mixedHtml, 'THEVA');
+  if (mixedJobs.length === 2
+      && mixedJobs.every((j) => j.url.startsWith('https://www.theva.de/'))) pass('two valid PDFs parsed, no exception from assertThevaUrl');
+  else fail(`mixed PDF case: ${JSON.stringify(mixedJobs.map((j) => j.title))}`);
+
   // ── fetch(): default path ──
   const calls = [];
   const fetched = await theva.fetch(

@@ -97,11 +97,17 @@ export function parseThevaListing(html, company) {
     const title = visibleText(titleRaw);
     if (!title || seen.has(pdfUrl)) continue;
     if (NON_JOB.test(title) || NON_JOB.test(pdfUrl)) continue;
-    seen.add(pdfUrl);
+    let pdfUrlValid;
+    try {
+      pdfUrlValid = assertThevaUrl(pdfUrl);
+    } catch {
+      continue;
+    }
+    seen.add(pdfUrlValid);
 
     jobs.push({
       title,
-      url: assertThevaUrl(pdfUrl),
+      url: pdfUrlValid,
       company,
       location: DEFAULT_LOCATION,
       department: DEPARTMENT,

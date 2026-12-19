@@ -54,7 +54,13 @@ export function assertInfiniteOrbitsUrl(url) {
 
 /** @param {string} slug */
 function slugToTitle(slug) {
-  return decodeURIComponent(slug)
+  let decoded;
+  try {
+    decoded = decodeURIComponent(slug);
+  } catch {
+    decoded = slug;
+  }
+  return decoded
     .replace(/–/g, '-')
     .replace(/-/g, ' ')
     .trim()
@@ -88,6 +94,11 @@ export function parseInfiniteOrbitsListing(html, company) {
   const re = /<a[^>]+href="(https:\/\/jobs\.infiniteorbits\.io\/jobs\/([^"\/]+))"[^>]*>([\s\S]*?)<\/a>/gi;
   const anchors = [...source.matchAll(re)];
   if (anchors.length === 0) {
+    // Posting-shaped links exist but none matched our regex (unquoted href,
+    // relative link, etc.): markup change → throw, not an empty board.
+    if (/jobs\.infiniteorbits\.io\/jobs\//i.test(source)) {
+      throw new Error('infiniteorbits: /jobs/ links present but none parsed — markup change');
+    }
     return [];
   }
 

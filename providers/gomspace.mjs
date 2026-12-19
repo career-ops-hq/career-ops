@@ -110,6 +110,11 @@ export function parseGomspaceListing(html, company) {
   const re = /<a[^>]+href=["'](https:\/\/gomspace\.hr-on\.com\/show-job\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   const anchors = [...source.matchAll(re)];
   if (anchors.length === 0) {
+    // Posting-shaped links exist but none matched our regex (unquoted href,
+    // relative link, etc.): markup change → throw, not an empty board.
+    if (/hr-on\.com\/show-job\//i.test(source)) {
+      throw new Error('gomspace: hr-on posting links present but none parsed — markup change');
+    }
     return [];
   }
 
@@ -121,11 +126,10 @@ export function parseGomspaceListing(html, company) {
     // stored job URL or the listingIdentity posting id.
     url = url.split('?')[0];
     assertGomspaceUrl(url, 'detail');
-    if (seen.has(url)) continue;
-    seen.add(url);
-
     const title = visibleText(body).replace(/^SEE\s+/i, '');
     if (!title) continue;
+    if (seen.has(url)) continue;
+    seen.add(url);
 
     jobs.push({
       title,

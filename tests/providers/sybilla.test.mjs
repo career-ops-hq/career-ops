@@ -93,6 +93,17 @@ try {
     else fail(`${label}: got ${JSON.stringify(message)}`);
   }
 
+  // seen.add after title validation: a dup URL with a bad title must not block
+  // the same URL with a good title later.
+  const dupHtml =
+    '<html><body>' +
+    '<a href="https://sybillatechnologies.com/career/ab/">ab</a>' +
+    '<a href="https://sybillatechnologies.com/career/optical-engineer/"><h2>Optical Engineer</h2></a>' +
+    '</body></html>';
+  const dupJobs = mod.parseSybillaListing(dupHtml, 'Sybilla Technologies');
+  if (dupJobs.length === 1 && dupJobs[0].title === 'Optical Engineer') pass('dup URL with bad title then good title keeps the good one');
+  else fail(`dup URL case: ${JSON.stringify(dupJobs.map((j) => j.title))}`);
+
   // ── fetch(): default path ──
   const calls = [];
   const fetched = await sybilla.fetch(

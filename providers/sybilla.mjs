@@ -81,11 +81,10 @@ export function parseSybillaListing(html, company) {
   const jobs = [];
   const seen = new Set();
   for (const [, jobUrl, slug, body] of anchors) {
-    if (seen.has(jobUrl)) continue;
-    seen.add(jobUrl);
-
     const title = visibleText(body);
     if (!title || title.length < 3) continue;
+    if (seen.has(jobUrl)) continue;
+    seen.add(jobUrl);
 
     jobs.push({
       title,

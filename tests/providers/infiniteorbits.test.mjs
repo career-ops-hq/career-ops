@@ -86,6 +86,20 @@ try {
     else fail(`${label}: got ${JSON.stringify(message)}`);
   }
 
+  // decodeURIComponent guarded: a malformed %-encoded slug falls back to raw.
+  const badEncHtml =
+    '<html><body>jobs.infiniteorbits.io <a href="https://jobs.infiniteorbits.io/jobs/%XXinvalid"><h2>Bad Encoded</h2></a></body></html>';
+  const badEncJobs = mod.parseInfiniteOrbitsListing(badEncHtml, 'Infinite Orbits');
+  if (badEncJobs.length === 1 && badEncJobs[0].title === 'Bad Encoded') pass('malformed %-encoded slug falls back to raw slug title');
+  else fail(`bad encoding case: ${JSON.stringify(badEncJobs.map((j) => j.title))}`);
+
+  // /jobs/ posting links present but none matched regex → throw markup change.
+  let badReMessage = '';
+  try { mod.parseInfiniteOrbitsListing('<html><body>jobs.infiniteorbits.io <a href=https://jobs.infiniteorbits.io/jobs/test-slug>Job</a></body></html>', 'Infinite Orbits'); }
+  catch (err) { badReMessage = err.message; }
+  if (/markup change/.test(badReMessage)) pass('/jobs/ links present but none parsed throws markup-change error');
+  else fail(`/jobs/ markup change case: got ${JSON.stringify(badReMessage)}`);
+
   // ── fetch(): default path ──
   const calls = [];
   const fetched = await infiniteorbits.fetch(
