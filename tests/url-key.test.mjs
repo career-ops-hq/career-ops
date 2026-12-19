@@ -90,6 +90,15 @@ ok('a language query on a #detail/job/<id> route is folded like the other fragme
   assert.equal(postingUrlRelation(`${base}?lang=en`, `${base}?lang=de`), 'distinct');
   assert.equal(postingUrlRelation(`${base}?lang=en`, base), 'one-sided-language');
 });
+ok('a Personio posting on its .de and .com host is one posting, per language', () => {
+  const de = 'https://aerowest.jobs.personio.de/job/1234567';
+  const com = 'https://aerowest.jobs.personio.com/job/1234567';
+  assert.equal(postingUrlRelation(`${de}?language=de`, `${com}?language=de`), 'same');
+  assert.equal(postingUrlRelation(de, com), 'same');
+  assert.equal(postingUrlRelation(`${de}?language=de`, `${com}?language=en`), 'distinct');
+  assert.equal(postingUrlRelation(`${com}?language=en`, de), 'one-sided-language');
+  assert.equal(postingUrlRelation(de, 'https://other.jobs.personio.com/job/1234567'), 'distinct');
+});
 ok('a fragment language against the bare fragment job is one-sided', () => {
   assert.equal(postingUrlRelation(
     'https://jobs.example.com/careers#/jobs/123?lang=en',
