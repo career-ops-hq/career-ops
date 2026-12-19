@@ -46,6 +46,12 @@ test('a skills heading ending in a colon is read like the bare heading', () => {
   assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Technical Skills:\nPython, Rust'), ['Rust']);
   assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Core Competencies：\nPython | Rust'), ['Rust']);
   assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Skills :\nPython, Rust'), ['Rust']);
+  // The colon may sit outside the emphasis: toPlainText keeps the asterisks of
+  // `*Skills*:` once the colon is gone, so the wrapper is stripped as well.
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## *Skills*:\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## *Skills:*\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## **Technical Skills**:\nPython, Rust'), ['Rust']);
+  assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## _Core Competencies_:\nPython, Rust'), ['Rust']);
   assert.deepEqual(coverage.cvTermsNotInJd(['Python'], '## Skills:\nPython, Rust\n## Education:\nTerraform'), ['Rust']);
 });
 
