@@ -1,7 +1,8 @@
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
-import { scopeFrom } from "@/lib/claude-invocation.mjs";
+import { claudeScopeFlags, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { headlessCommand } from "@/lib/core/headless-launch.mjs";
 import { resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { rewriteGate } from "@/lib/cv-studio/rewrite.mjs";
@@ -22,7 +23,7 @@ export function runRewrite(cliId: string, prompt: string): Promise<RewriteRun> {
   if (!gate.run) return Promise.resolve({ ok: false, reason: "unfenced", detail: fencing.notice ?? undefined });
   const args =
     spec.id === "claude"
-      ? ["-p", prompt, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", REWRITE_SCOPE.allowed, "--disallowedTools", REWRITE_SCOPE.disallowed]
+      ? [...headlessCommand({ worker: "text", cli: "claude", prompt }).args, ...claudeScopeFlags(REWRITE_SCOPE)]
       : spec.args(prompt);
   return new Promise((resolve) => {
     let child;

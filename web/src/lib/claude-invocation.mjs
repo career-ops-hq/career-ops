@@ -22,6 +22,7 @@
  */
 
 import { capabilitiesFor } from "./worker-capabilities.mjs";
+import { headlessCommand } from "./core/headless-launch.mjs";
 
 /**
  * Tools that can modify the user's files. `Bash` counts: `sh -c '> cv.md'` is a
@@ -146,6 +147,30 @@ export function grantsWriteCapability(scope) {
 }
 
 /**
+ * Claude's tool-scope flags: the fence a caller appends to the argv
+ * core/headless-launch.mjs gives it. Claude has no sandbox of its own to apply,
+ * so its permissions are these flags, and verifyClaudeArgs checks them against
+ * the worker's capability record before the spawn.
+ *
+ * `strictMcp` defaults on. --strict-mcp-config with no --mcp-config loads zero
+ * MCP servers, so the tool lists describe everything the agent can reach.
+ * Without it, a server from the user's own config could supply a write tool
+ * that appears in neither list. Only a writing kind keeps its MCP servers.
+ *
+ * @param {ToolScope} scope
+ * @param {{strictMcp?: boolean}} [options]
+ * @returns {string[]}
+ */
+export function claudeScopeFlags(scope, { strictMcp = true } = {}) {
+  return [
+    "--permission-mode", "acceptEdits",
+    ...(strictMcp ? ["--strict-mcp-config"] : []),
+    "--allowedTools", scope.allowed,
+    "--disallowedTools", scope.disallowed,
+  ];
+}
+
+/**
  * The complete headless `claude` argv for a run.
  *
  * Assembled here, not in the route, so a guard can assert on the command line
@@ -160,21 +185,10 @@ export function grantsWriteCapability(scope) {
  * @returns {string[]}
  */
 export function claudeCliArgs({ kind, prompt, codeRoot }) {
-  const scope = toolScopeFor(kind);
   return [
-    "-p", prompt,
-    "--output-format", "stream-json",
-    "--verbose",
-    "--include-partial-messages",
-    "--permission-mode", "acceptEdits",
-    // Every non-writing kind. --strict-mcp-config with no --mcp-config loads
-    // zero MCP servers, so the tool lists below describe everything the agent
-    // can reach. Without it, a server from the user's own config could supply
-    // a write tool that appears in neither list. evaluate no longer writes, so
-    // it is locked too. A writing kind keeps its MCP servers.
-    ...(capabilitiesFor(kind).writes ? [] : ["--strict-mcp-config"]),
-    "--allowedTools", scope.allowed,
-    "--disallowedTools", scope.disallowed,
+    ...headlessCommand({ worker: "stream", cli: "claude", prompt }).args,
+    // evaluate no longer writes, so it is locked too.
+    ...claudeScopeFlags(toolScopeFor(kind), { strictMcp: !capabilitiesFor(kind).writes }),
     ...(codeRoot ? ["--add-dir", codeRoot] : []),
   ];
 }

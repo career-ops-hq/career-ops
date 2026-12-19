@@ -16,7 +16,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fenceArgs, fencingReport, isCliAllowedForCapabilities, isFencingNotice } from "../../src/lib/cli-fencing.mjs";
+import { fenceArgs, fencingReport, isCliAllowedForCapabilities } from "../../src/lib/cli-fencing.mjs";
+import { isFencingNotice } from "../../src/lib/fencing-notice.mjs";
 import { CAPS, KNOWN_KINDS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
 import { scopeFrom } from "../../src/lib/claude-invocation.mjs";
 

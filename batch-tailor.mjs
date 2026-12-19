@@ -7,6 +7,7 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
+import { headlessCommand } from './lib/headless-launch.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 // CAREER_OPS_BATCH_STATE overrides the batch-state.tsv path — the same override
@@ -124,24 +125,18 @@ for (let i = 0; i < toProcess.length; i++) {
   
   const prompt = `Tailor the CV for this role and generate the HTML and PDF CVs. \nURL: ${job.url}\nReport number: ${job.reportNum}${reportContext}`;
   
-  const claudeArgs = [
-    '-p',
-    '--dangerously-skip-permissions',
-    '--append-system-prompt-file',
-    // Absolute: the state file already resolves through __dirname, so passing
-    // this one bare handed the worker a cwd-relative path that only exists when
-    // the script happens to run from the project root. modes/pdf.md is where
-    // the CV fact gate (verify-cv-facts.mjs, step 19) is instructed, so losing
-    // it silently drops the anti-fabrication check from a bulk CV run.
-    join(__dirname, 'modes', 'pdf.md'),
-    prompt
-  ];
+  // Absolute modes/pdf.md: the state file already resolves through __dirname,
+  // so passing this one bare handed the worker a cwd-relative path that only
+  // exists when the script happens to run from the project root. modes/pdf.md
+  // is where the CV fact gate (verify-cv-facts.mjs, step 19) is instructed, so
+  // losing it silently drops the anti-fabrication check from a bulk CV run.
+  const worker = headlessCommand({ worker: 'tailor', cli: 'claude', systemPromptFile: join(__dirname, 'modes', 'pdf.md'), prompt });
   
   // On Windows an npm-installed claude is only a .cmd shim, which spawnSync
   // cannot run without a shell (lib/agent-launch.mjs). Elsewhere this is 'claude'.
   let res;
   try {
-    const launch = resolveCliLaunch('claude', claudeArgs);
+    const launch = resolveCliLaunch(worker.bin, worker.args);
     res = spawnSync(launch.command, launch.args, { stdio: 'inherit' });
   } catch (err) {
     res = { status: null, error: err };
