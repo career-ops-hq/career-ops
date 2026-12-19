@@ -60,6 +60,13 @@ export function DecisionCard({ app, reason, age, onDecided }: { app: Application
   const company = companyPresentation(app);
   const labels = age ? ageLabels(age) : null;
   const closed = age?.open.state === "closed";
+  const openTone = closed
+    ? "text-red-700 dark:text-red-400"
+    : age?.open.state === "open"
+      ? "text-emerald-800 dark:text-emerald-400"
+      : age?.open.state === "uncertain"
+        ? "text-amber-800 dark:text-amber-400"
+        : "text-faint";
 
   const setStatus = async (status: "Applied" | "Discarded") => {
     if (submitting.current) return;
@@ -115,7 +122,19 @@ export function DecisionCard({ app, reason, age, onDecided }: { app: Application
           <span>·</span>
           <span>{labels.posted}</span>
           <span>·</span>
-          <span className={cn("font-medium", closed ? "text-red-700 dark:text-red-400" : age?.open.state === "open" ? "text-emerald-800 dark:text-emerald-400" : "text-faint")}>{labels.open}</span>
+          <span className={cn("font-medium", openTone)}>{labels.open}</span>
+          {age?.stale && (
+            <>
+              <span>·</span>
+              <span
+                data-testid="card-stale"
+                title={t("Older than max_posting_age_days in portals.yml (60 days when unset). Check the posting is still open before applying.")}
+                className="rounded bg-amber-500/10 px-1.5 font-medium text-amber-800 dark:text-amber-400"
+              >
+                {t("Stale")}
+              </span>
+            </>
+          )}
         </p>
       )}
       {reason && (
