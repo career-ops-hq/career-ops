@@ -329,9 +329,7 @@ Best,
 
 ## Dil (Language)
 
-- JD/rapor diliyle eşleştir.
-- JD Çince ise Basitleştirilmiş Çince kullan.
-- Şirketin/işe alımcının dili bilinmiyorsa varsayılan olarak kullanıcının dilini kullan.
+- Konu satırını ve gövdeyi `config/profile.yml` içindeki `language.output` dilinde (ayarlı değilse EN) yaz; JD veya raporun dili ne olursa olsun.
 - Kullanıcı aksini istemedikçe konu satırını gövdeyle aynı dilde tut.
 
 ---
