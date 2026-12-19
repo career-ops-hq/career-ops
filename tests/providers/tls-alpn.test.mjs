@@ -89,7 +89,7 @@ function createAlpnGateServer({ cert, key }) {
   return { server, seen };
 }
 
-test('stock undici.Agent sends ALPN http/1.1 while withConnectionScope omits ALPN', async () => {
+test('stock undici.Agent and withConnectionScope both offer ALPN http/1.1', async () => {
   const { cert, key } = createTestCert();
   const { server, seen } = createAlpnGateServer({ cert, key });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -99,7 +99,7 @@ test('stock undici.Agent sends ALPN http/1.1 while withConnectionScope omits ALP
     // Control: stock undici.Agent advertises ALPN and gets 429. undici 7 offers
     // ['http/1.1']; undici 8 enables allowH2 by default and offers
     // ['http/1.1', 'h2']. Either way http/1.1 comes first, and the scoped and
-    // direct connectors below must send no ALPN at all.
+    // direct connectors below offer http/1.1 alone.
     const stockAgent = new Agent({ connect: { ca: cert } });
     try {
       const blocked = await undiciFetch(`https://127.0.0.1:${port}/wday/cxs/acme/site/jobs`, {
@@ -118,22 +118,22 @@ test('stock undici.Agent sends ALPN http/1.1 while withConnectionScope omits ALP
       await stockAgent.destroy();
     }
 
-    // Scoped agent must NOT trigger ALPNCallback at all, and honors top-level
-    // agentOptions.tls / connectTimeout forwarding.
+    // The scoped agent offers http/1.1 too (#9558): a host that resets a
+    // handshake with no ALPN accepts this one. The 429 rather than a TLS error
+    // also shows top-level agentOptions.tls / connectTimeout forwarding, since
+    // the test certificate is trusted.
     seen.length = 0;
     await withConnectionScope(async () => {
       const { agent, fetch: scopedFetch } = currentConnectionScope();
-      const ok = await scopedFetch(`https://localhost:${port}/wday/cxs/acme/site/jobs`, {
+      const res = await scopedFetch(`https://localhost:${port}/wday/cxs/acme/site/jobs`, {
         method: 'POST',
         body: '{}',
         dispatcher: agent,
       });
-      assert.equal(ok.status, 200);
-      const body = await ok.json();
-      assert.equal(body.total, 1);
-      assert.equal(body.alpn, false);
+      assert.equal(res.status, 429);
     }, { agentOptions: { tls: { ca: cert }, connectTimeout: 5_000 } });
-    assert.equal(seen.length, 0);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].protocols, ['http/1.1']);
   } finally {
     await new Promise((r) => server.close(r));
   }
@@ -170,7 +170,7 @@ test('withConnectionScope forwards top-level connectTimeout and fetchJson keeps 
   }
 });
 
-test('createDirectConnect strips ALPNProtocols, omits IP SNI, handles http and timeouts', async () => {
+test('createDirectConnect offers http/1.1, omits IP SNI, handles http and timeouts', async () => {
   const { createDirectConnect } = await import('../../providers/_tls-connect.mjs');
   const { cert, key } = createTestCert();
   const { server, seen } = createAlpnGateServer({ cert, key });
@@ -184,15 +184,16 @@ test('createDirectConnect strips ALPNProtocols, omits IP SNI, handles http and t
     new Promise((r) => httpServer.listen(0, '127.0.0.1', r)),
   ]);
 
-  // Passing ALPNProtocols / alpnProtocols in options must still never transmit ALPN.
-  const connect = createDirectConnect({ ca: cert, ALPNProtocols: ['http/1.1'], alpnProtocols: ['http/1.1'] });
+  // Passing ALPNProtocols / alpnProtocols in options is replaced by http/1.1.
+  const connect = createDirectConnect({ ca: cert, ALPNProtocols: ['h2'], alpnProtocols: ['h2'] });
   const agent = new Agent({ connect });
 
   try {
-    // IP literal must omit SNI (no ERR_TLS_CERT_ALTNAME_INVALID or invalid SNI) and no ALPN.
+    // IP literal must omit SNI (no ERR_TLS_CERT_ALTNAME_INVALID or invalid SNI) and offers http/1.1.
     const httpsRes = await undiciFetch(`https://127.0.0.1:${server.address().port}/`, { dispatcher: agent });
-    assert.equal(httpsRes.status, 200);
-    assert.equal(seen.length, 0);
+    assert.equal(httpsRes.status, 429);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].protocols, ['http/1.1']);
 
     // Bracketed IPv6 explicit servername must also omit SNI, and multiple errors
     // must settle callback once without crashing.
@@ -230,6 +231,7 @@ test('createDirectConnect strips ALPNProtocols, omits IP SNI, handles http and t
         connect({ hostname: '::1', host: '::1', servername: '::1', protocol: 'https:', port: 443 }, () => resolve());
       });
       assert.equal('servername' in (capturedTlsOpts ?? {}), false, 'unbracketed ::1 must omit TLS servername');
+      assert.deepEqual(capturedTlsOpts?.ALPNProtocols, ['http/1.1']);
     } finally {
       tlsMod.connect = origTlsConnect;
     }
@@ -284,7 +286,7 @@ test('createDirectConnect strips ALPNProtocols, omits IP SNI, handles http and t
   }
 });
 
-test('a Workday host gets the browser-like ClientHello, other hosts keep Node defaults', async () => {
+test('a Workday host gets the browser-like ClientHello, other hosts offer http/1.1', async () => {
   const { createDirectConnect, isWorkdayHost, supportedGroups, BROWSER_LIKE_TLS } = await import('../../providers/_tls-connect.mjs');
 
   assert.equal(isWorkdayHost('acme.wd3.myworkdayjobs.com'), true);
@@ -320,7 +322,7 @@ test('a Workday host gets the browser-like ClientHello, other hosts keep Node de
   try {
     await connectTo(createDirectConnect({ ALPNProtocols: ['http/1.1'] }), 'acme.wd3.myworkdayjobs.com');
     await connectTo(createDirectConnect(), 'wd3.myworkdaysite.com');
-    await connectTo(createDirectConnect({ ALPNProtocols: ['http/1.1'] }), 'boards-api.greenhouse.io');
+    await connectTo(createDirectConnect({ ALPNProtocols: ['h2'] }), 'boards-api.greenhouse.io');
     await connectTo(createDirectConnect({ ciphers: 'TLS_AES_128_GCM_SHA256' }), 'acme.wd3.myworkdayjobs.com');
   } finally {
     tlsMod.connect = origTlsConnect;
@@ -333,7 +335,7 @@ test('a Workday host gets the browser-like ClientHello, other hosts keep Node de
     assert.equal(call.requestOCSP, true);
     assert.equal(call.secureOptions, BROWSER_LIKE_TLS.secureOptions);
   }
-  assert.equal('ALPNProtocols' in other, false, 'another host sends no ALPN list');
+  assert.deepEqual(other.ALPNProtocols, ['http/1.1'], 'another host offers http/1.1');
   assert.equal('ciphers' in other, false);
   assert.equal('sigalgs' in other, false);
   assert.equal(override.ciphers, 'TLS_AES_128_GCM_SHA256', 'a cipher list the caller passes wins');
@@ -402,7 +404,7 @@ test('unscoped native fetchJson uses the direct connector while preserving globa
   // 3. Unstubbed native fetchJson (direct, inside withAbortScope, and under
   // CAREER_OPS_CONNECTION_SCOPE=0 with signal) routes through the direct
   // connector: a Workday host gets the browser-like profile with ALPN
-  // h2, http/1.1, and another host sends no ALPNProtocols.
+  // h2, http/1.1, and another host offers http/1.1.
   const httpUrl = pathToFileURL(join(ROOT, 'providers/_http.mjs')).href;
   const scopeUrl = pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href;
   const tlsConnectUrl = pathToFileURL(join(ROOT, 'providers/_tls-connect.mjs')).href;
@@ -466,7 +468,7 @@ test('unscoped native fetchJson uses the direct connector while preserving globa
       assert.equal(call.requestOCSP, true);
     }
     const other = recorded[3];
-    assert.equal('ALPNProtocols' in other, false, 'another host sends no ALPN list');
+    assert.deepEqual(other.ALPNProtocols, ['http/1.1'], 'another host offers http/1.1');
     assert.equal('ciphers' in other, false, 'another host keeps Node default ciphers');
     assert.deepEqual(
       recorded.map((c) => c.servername),
