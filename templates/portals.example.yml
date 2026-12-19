@@ -1571,6 +1571,7 @@ search_queries:
 #   magneto         www.magneto365.com/co/<search path>       (Colombia board; e.g. /co/trabajos/buscar/tecnologia)
 #   bulldogjob      bulldogjob.pl/companies/jobs[/s/<filters>]  (Polish tech board; filters live in the path, e.g. /s/role,devops/city,Remote)
 #   jobindex        www.jobindex.dk/jobsoegning?<query>  (Danish board; filters as query parameters, e.g. ?q=python&geoareaid=15182)
+#   itjobbank       www.it-jobbank.dk/jobsoegning?<query>  (Danish IT board; the same query parameters as jobindex)
 #   paycom          www.paycomonline.net/v4/ats/web.php/portal/<client-key>/career-page  (or a posting link under the
 #                   same /portal/<client-key>/ path; or provider: paycom with client_key:)
 #   paylocity       recruiting.paylocity.com/Recruiting/Jobs/All/<board-guid>  (or api: field; a posting's
@@ -2518,6 +2519,11 @@ search_queries:
 #   jobindex:                             # optional: link the employer's own posting where the ad has one
 #     fetchDetails: true                  # one request per title-matched posting
 #     detailLimit: 25                     # default 25, max 100
+#   enabled: true                         # 250ms pacing between pages
+#
+# - name: Example it-jobbank              # Danish IT board, many employers
+#   careers_url: https://www.it-jobbank.dk/jobsoegning?geoareaid=15182  # auto-detected; filters as query parameters
+#   max_pages: 20                         # optional page cap (25 jobs/page, default 20, max 250)
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: The Hub                         # Nordic/EU startup board
