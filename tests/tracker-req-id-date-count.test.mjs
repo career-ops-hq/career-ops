@@ -22,6 +22,8 @@ for (const [notes, want, label] of [
   ['job 2 of 3 at this company', null, 'count before "of"'],
   ['Posting 10 days old', null, 'double-digit count of days'],
   ['req 6 months old', null, 'count of months'],
+  ['Posting 3-days old', null, 'hyphenated count of days'],
+  ['Req 2-interviews in', null, 'hyphenated count of interviews'],
 ]) {
   const got = extractReqNumber(notes);
   if (got === want) pass(`${label}: ${JSON.stringify(notes)} → ${want}`);

@@ -467,7 +467,14 @@ export function extractReqNumber(notes) {
   for (let m; (m = re.exec(text)); ) {
     const id = m[1];
     if (CALENDAR_DATE_RE.test(id)) continue;
-    if (/^\d+$/.test(id) && COUNT_NOUN_AFTER_RE.test(text.slice(m.index + m[0].length))) continue;
+    // The id token can carry the count noun with it (`3-days` is one token for
+    // the pattern), so look at what follows the leading digits of the token and
+    // then at the text after the whole match (#9504).
+    const digits = /^\d+/.exec(id);
+    if (digits) {
+      const afterDigits = id.slice(digits[0].length) + text.slice(m.index + m[0].length);
+      if (COUNT_NOUN_AFTER_RE.test(afterDigits)) continue;
+    }
     return id.toUpperCase();
   }
   return null;
