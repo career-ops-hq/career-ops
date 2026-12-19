@@ -71,7 +71,7 @@ test('"/" and "|" separate places for the US state check', () => {
   for (const place of ['San Francisco, CA | Seattle, WA', 'Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA/Bellevue, WA', 'San Francisco, CA / Toronto, ON, CA', 'Austin, TX 78701 / Toronto, ON, CA', 'Austin, TX (Hybrid) / Toronto, ON, CA', 'Paris, France / Austin, TX', 'Perth WA, Australia | Austin, TX', 'Perth, WA, Australia | Austin TX', 'CA/NY/TX']) {
     assert.equal(filter(place, undefined, 'Engineer'), true, place);
   }
-  for (const place of ['DE/FR', 'DE / FR', 'Remote (DE/FR)', 'Germany (DE) / France (FR)', 'Perth WA / Australia', 'Perth, WA, Australia / Milano, MI, Italy', 'Toronto, ON, CA | Paris, France']) {
+  for (const place of ['DE/FR', 'DE / FR', 'Remote (DE/FR)', 'Germany (DE) / France (FR)', 'Perth WA / Australia', 'Perth, WA, Australia / Milano, MI, Italy', 'Perth, WA, Australia/Milano, MI, IT', 'Belem, PA, Brazil/Victoria, BC', 'Toronto, ON, CA | Paris, France']) {
     assert.equal(filter(place, undefined, 'Engineer'), false, place);
   }
 });

@@ -668,7 +668,7 @@ function compileUsStateAbbrev(abbr) {
   // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
   // Australia" names another country, so its WA is not Washington.
   return (lower) => lower.includes(abbr)
-    && placesWithoutCountryCode(withoutForeignRegionCode(withoutCityCountryCode(lower, abbr))).some((place) => re.test(place));
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
 // "City, Region, CC" ends in an ISO country code, and several of those are
