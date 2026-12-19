@@ -113,7 +113,7 @@ function sweep(dir, dnsCode, extraArgs = []) {
       CAREER_OPS_ROOT: dir,
       CAREER_OPS_DATA_DIR: '',
       STUB_DNS_CODE: dnsCode,
-      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0',
+      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0',
     },
     timeout: 120_000,
   });

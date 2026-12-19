@@ -31,18 +31,17 @@ import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
-import { normalizeUrl, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { syncTrackerPdfFlags } from './sync-pdf-flags.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { occupiedTrackerNumbersFromLedgers } from './reserve-report-num.mjs';
@@ -105,6 +104,37 @@ function matchTrackerEol(file, nextText) {
   const had = new Set(prev.endsWith('\n') ? prevLines : prevLines.slice(0, -1));
   const lines = nextText.split('\n');
   return lines.map((l, i) => (i === lines.length - 1 || had.has(l) ? l : `${l.replace(/\r$/, '')}\r`)).join('\n');
+}
+
+// set-status, close-stale, followup-cadence and reserve-report-num read an
+// indented row, or a row whose cells are tab-separated inside the outer pipes,
+// as a live application. Every pass in this file reads a row only when the line
+// starts with `|` and splits on `|`, so such a row was invisible here: a
+// re-evaluation of it was added as a second row, and the sort stopped at it
+// (#9269). Rewrite those rows as plain pipe rows before any pass runs, so the
+// merge sees them and anything it writes back is in the canonical shape. The
+// header and separator rows get the same treatment, so later passes, which
+// detect columns without the legacy options, still find a custom header. Rows
+// that are already plain are returned untouched, byte for byte.
+function canonicalizeLegacyTrackerRows(lines) {
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = detectColumns(lines, options) || LEGACY_COLMAP;
+  const isHeader = (line) => !!line && !!detectColumns([line.replace(/\r$/, '')], options);
+  return lines.map((line, i) => {
+    const eol = line.endsWith('\r') ? '\r' : '';
+    const body = eol ? line.slice(0, -1) : line;
+    if (body.startsWith('|') && trackerRowSeparator(body) === '|') return line;
+    const row = body.trimStart();
+    const closed = row.trimEnd().endsWith('|');
+    const cells = splitTrackerCells(row).map(c => c.trim());
+    const inner = cells.slice(1, closed ? -1 : undefined);
+    // Only the separator under a tracker header: an indented separator of some
+    // other table stays as it is, so the sort still finds the tracker's own.
+    const isSeparator = row.startsWith('|') && inner.length > 0 && inner.every(c => /^:?-+:?$/.test(c))
+      && isHeader(lines[i - 1]);
+    if (!parseTrackerRow(body, colmap, options) && !detectColumns([body], options) && !isSeparator) return line;
+    return `|${inner.map(c => (c ? ` ${c} ` : ' ')).join('|')}${closed ? '|' : ''}${eol}`;
+  });
 }
 
 function writeTrackerReplacing(file, nextText) {
@@ -525,7 +555,7 @@ export async function mergeTracker(options = {}) {
     if (_aliasMap[lower]) return _aliasMap[lower];
 
     // DUPLICADO/Repost → Discarded
-    if (/^(duplicado|dup|repost)/i.test(lower)) return 'Discarded';
+    if (/^(duplicado|dup|repost(?:ed)?(?![\p{L}\p{M}\p{N}_]))/iu.test(lower)) return 'Discarded';
 
     // No states loaded (see above): keep the row's own status rather than record
     // an "Evaluated" it never claimed.
@@ -651,16 +681,9 @@ export async function mergeTracker(options = {}) {
   function reportPostingLocation(reportField) {
     const reportPath = resolveReportPath(reportField);
     if (!reportPath) return '';
-    const fence = machineSummarySection(readFileSync(reportPath, 'utf-8'))
-      .match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i);
-    if (!fence) return '';
-    try {
-      const location = loadYaml(fence[1])?.posting_location;
-      return typeof location === 'string' ? location.trim() : '';
-    } catch {
-      // A malformed optional summary should not prevent the tracker merge.
-      return '';
-    }
+    // A missing or malformed optional summary does not stop the tracker merge.
+    const location = loadMachineSummary(readFileSync(reportPath, 'utf-8'))?.posting_location;
+    return typeof location === 'string' ? location.trim() : '';
   }
 
   // A row's posting URL for the URL guards: its URL cell, else the URL its
@@ -1619,8 +1642,8 @@ export async function mergeTracker(options = {}) {
   // ---- Main ----
 
   /**
-   * First-run tracker: the header from AGENTS.md onboarding step 4, plus the URL
-   * column so posting-URL dedup is active from the first merge. Returns the new
+   * First-run tracker: onboarding leaves its creation to the first merge, so
+   * this writes NEW_TRACKER_CONTENT (URL column included). Returns the new
    * content (written unless --dry-run), or null when nothing is pending.
    */
   function createMissingTracker() {
@@ -1631,13 +1654,7 @@ export async function mergeTracker(options = {}) {
       console.log('No applications.md found and no pending additions. Nothing to merge.');
       return null;
     }
-    const content = [
-      '# Applications Tracker',
-      '',
-      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
-      '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
-      '',
-    ].join('\n');
+    const content = NEW_TRACKER_CONTENT;
     if (DRY_RUN) {
       console.log(`🔎 Dry-run: no tracker yet; would create ${APPS_FILE} for ${pending} pending addition(s).`);
       return content;
@@ -1853,7 +1870,7 @@ export async function mergeTracker(options = {}) {
       return moved;
     }
 
-    const appLines = appContent.split('\n');
+    const appLines = canonicalizeLegacyTrackerRows(appContent.split('\n'));
     let urlColumnAdded = false;
     if (BACKFILL_URLS) {
       const migration = addMissingUrlColumn(appLines);
@@ -2221,11 +2238,19 @@ export async function mergeTracker(options = {}) {
       // read it, from the report when the cell names no posting: the cell alone
       // missed that row, and the title tiers then appended a second row for the
       // same posting or updated a same-title row from another board.
+      //
+      // A key that lost a fragment or is an index page is not a posting on its
+      // own: two hash-routed postings on one board both key to the host root.
+      // There the role must agree too, or a new evaluation renames and relinks
+      // an existing row, Applied included, to a different job.
       const addUrl = normalizeUrl(addition.url);
+      const addKeyLossy = isLossyPostingKey(addition.url);
       let dupReason = null;
       if (addUrl) {
         for (const app of existingApps) {
-          if (normalizeUrl(postingUrl(app)) !== addUrl) continue;
+          const appPostingUrl = postingUrl(app);
+          if (normalizeUrl(appPostingUrl) !== addUrl) continue;
+          if ((addKeyLossy || isLossyPostingKey(appPostingUrl)) && !roleFuzzyMatch(addition.role, app.role)) continue;
           // Exact URL matches can cross company labels and report numbers.
           if (!resolvePostingApi && declaredEmployerUrl(app)) await loadAtsIdentityParsers();
           if (declaredEmployerConflict(app, addition)) continue;
@@ -2425,6 +2450,23 @@ export async function mergeTracker(options = {}) {
         return true;
       };
 
+      // True when both rows carry a posting URL, the URLs differ, and the pair
+      // crosses boards: at least one is an aggregator, and the two are not on
+      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
+      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
+      // one aggregator are not a cross-board pair even when neither carries an
+      // id: urlDiffers() already separates two different ids there, and a
+      // board with no id rule (Dice) spells one posting with or without `src`.
+      const crossBoardUnknown = (cand) => {
+        const candPostingUrl = postingUrl(cand);
+        const candUrl = normalizeUrl(candPostingUrl);
+        if (!addUrl || !candUrl || candUrl === addUrl) return false;
+        const candBoard = aggregatorDomain(candPostingUrl);
+        const addBoard = aggregatorDomain(addition.url);
+        if (!candBoard && !addBoard) return false;
+        return candBoard !== addBoard;
+      };
+
       // Remember the first submitted row this posting must not retarget.
       // Entry number and the fuzzy title search both skip it, then the search
       // continues. Warn once, after those tiers, and only when nothing else matched.
@@ -2445,35 +2487,22 @@ export async function mergeTracker(options = {}) {
         duplicate = existingApps.find(app =>
           app.num === addition.num && companiesMatch(app.company, addition.company)
           && !urlBlocksHeuristic(app) && !reqNumDiffers(app) && !jdRefDiffers(app)
-          // Same-run num collisions are reservation races, not row-id references:
-          // two TSVs that both claimed num=5 for DIFFERENT roles at one company
-          // are two distinct evaluations, and folding them keeps the first title
-          // with the second score (main renumbers and keeps both via the
-          // #1704/#1733 path). For a row queued THIS run, only accept the num
-          // match when the roles also fuzzy-match — consistent with tier-3's
-          // cross-run semantics. For rows already on disk, num remains the
-          // tracker row id and behavior is unchanged.
-          && (!app.addedThisRun || roleFuzzyMatch(addition.role, app.role))
+          // A num collision at the same company is not on its own evidence that
+          // the addition is the same posting (#8091): the number can be a
+          // hand-computed "max + 1", a legacy headerless TSV value, or a number
+          // re-reserved after its stale sentinel was collected, and a row with
+          // no URL (or an aggregator URL, which reads UNKNOWN at #3652) has
+          // nothing else to veto on. Require the same corroboration the fuzzy
+          // tier asks for — a fuzzy title match, plus the cross-board seniority
+          // check when the URLs sit on different boards. A visible duplicate the
+          // user can merge is safer than a silent overwrite of the row's score,
+          // date, report and notes. A legitimate re-evaluation of one posting
+          // still matches: it carries the row's title as well as its number.
+          && roleFuzzyMatch(addition.role, app.role)
+          && !(crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role))
           && !skipProtectedSubmitted(app)
         );
       }
-
-      // True when both rows carry a posting URL, the URLs differ, and the pair
-      // crosses boards: at least one is an aggregator, and the two are not on
-      // the same aggregator board. urlDiffers() reads such a pair as UNKNOWN
-      // (#3652), which leaves the fuzzy title as the only evidence. Two URLs on
-      // one aggregator are not a cross-board pair even when neither carries an
-      // id: urlDiffers() already separates two different ids there, and a
-      // board with no id rule (Dice) spells one posting with or without `src`.
-      const crossBoardUnknown = (cand) => {
-        const candPostingUrl = postingUrl(cand);
-        const candUrl = normalizeUrl(candPostingUrl);
-        if (!addUrl || !candUrl || candUrl === addUrl) return false;
-        const candBoard = aggregatorDomain(candPostingUrl);
-        const addBoard = aggregatorDomain(addition.url);
-        if (!candBoard && !addBoard) return false;
-        return candBoard !== addBoard;
-      };
 
       if (!csvImport && !duplicate) {
         // Company + role fuzzy match

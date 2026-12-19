@@ -647,6 +647,71 @@ eq('rejection language wins when both invite and rejection phrasing appear (refe
   eq('analyzeInvite exposes matchedPhrases for a rejection classification', Array.isArray(rejectionResult.matchedPhrases) && rejectionResult.matchedPhrases.length > 0, true);
 }
 
+{
+  const stripeRows = [{ num: 1, company: 'Stripe', role: 'Backend Engineer', status: 'Applied', date: '2026-06-01', notes: '' }];
+  const rejection = 'Unfortunately, we have decided not to move forward.';
+  const cases = [
+    ['interest in', 'Thank you for your interest in Stripe. After careful review, we have decided to move forward with other candidates.', 'rejection'],
+    ['applying to role', 'Thank you for applying to the Backend Engineer position at Stripe. Unfortunately, we will not be moving forward with your application.', 'rejection'],
+    ['subject application to', `Subject: Your application to Stripe\nHi Jane, ${rejection}`, 'rejection'],
+    ['past interview', `Thanks for taking the time to interview with Stripe. ${rejection}`, 'rejection'],
+    ['application at', `We have reviewed your application at Stripe. ${rejection}`, 'rejection'],
+    ['application with', `We have reviewed your application with Stripe. ${rejection}`, 'rejection'],
+    ['recruiting signature', `${rejection}\nThe Stripe Recruiting Team`, 'rejection'],
+    ['talent signature', `${rejection}\nThe Stripe Talent Team`, 'rejection'],
+    ['confirmed interview', 'Your interview with Stripe is confirmed for 12/22/2026', 'invite'],
+    ['interview has', 'Your interview with Stripe has been scheduled for 12/22/2026', 'invite'],
+    ['interview will', 'Your interview with Stripe will take place on 12/22/2026', 'invite'],
+    ['interview was', 'Your interview with Stripe was confirmed for 12/22/2026', 'invite'],
+  ];
+  for (const [label, text, classification] of cases) {
+    const result = analyzeInvite(text, stripeRows, { clarificationDraft: false });
+    eq(`${label}: classifies the email`, result.classification, classification);
+    eq(`${label}: extracts the company`, result.signals.company, 'Stripe');
+    eq(`${label}: finds one exact match`, result.candidates.map(({ appNumber, nameScore }) => [appNumber, nameScore]), [[1, 1]]);
+  }
+  const strong = analyzeInvite(cases[0][1], stripeRows, { clarificationDraft: false });
+  eq('strong rejection with an exact company: selects the tracker row', selectApplyTarget(strong, null).target?.appNumber, 1);
+  const weak = analyzeInvite(cases[1][1], stripeRows, { clarificationDraft: false });
+  eq('weak rejection with an exact company: still refuses auto-apply', selectApplyTarget(weak, null).code, 2);
+  const unnamed = analyzeInvite(`Thank you for your interest. ${rejection}`, stripeRows, { clarificationDraft: false });
+  eq('rejection with no company: extracts no company', unnamed.signals.company, null);
+  eq('rejection with no company: refuses auto-apply', selectApplyTarget(unnamed, null).code, 2);
+  eq('applying to: does not take a company from a separate sentence', extractCompany('Thank you for applying to our role. We work at Stripe.'), null);
+}
+
+{
+  const start = performance.now();
+  const company = extractCompany(`applying to ${' '.repeat(2000)}x`);
+  const elapsed = performance.now() - start;
+  eq('applying to: no company without at', company, null);
+  eq('applying to: long whitespace without at fails within one second', elapsed < 1_000, true);
+}
+
+{
+  const company = 'Smith, Jones & Co';
+  const row = { num: 1, company, status: 'Applied' };
+  for (const phrase of ['your interest in', 'applying to the Backend Engineer position at']) {
+    const text = `Thank you for ${phrase} ${company}. Unfortunately, we have decided not to move forward.`;
+    const full = analyzeInvite(text, [row], { clarificationDraft: false });
+    eq(`${phrase}: preserves the comma in the company name`, full.signals.company, company);
+    eq(`${phrase}: selects the full company name`, selectApplyTarget(full, null).target?.appNumber, 1);
+    const partial = analyzeInvite(text, [{ ...row, company: 'Smith' }], { clarificationDraft: false });
+    eq(`${phrase}: refuses auto-apply to a sole first-segment match`, selectApplyTarget(partial, null).code, 2);
+    eq(`${phrase}: keeps a conjunction inside a company name`, extractCompany(`Thank you for ${phrase} Smith, And Jones & Co.`), 'Smith, And Jones & Co');
+
+    for (const starter of ['and we', 'but we', 'we', 'unfortunately we', 'however, we', 'Unfortunately, we']) {
+      const clause = analyzeInvite(
+        `Thank you for ${phrase} Acme, ${starter} have decided not to move forward.`,
+        [{ ...row, company: 'Acme' }],
+        { clarificationDraft: false },
+      );
+      eq(`${phrase}: stops before the comma-led clause (${starter})`, clause.signals.company, 'Acme');
+      eq(`${phrase}: selects the exact company before a clause (${starter})`, selectApplyTarget(clause, null).target?.appNumber, 1);
+    }
+  }
+}
+
 // classifyEmail phraseStrength & demoted phrases
 eq('a strong rejection phrase reports phraseStrength "strong"', classifyEmail('We are sorry to inform you that we have decided not to move forward with your application.').phraseStrength, 'strong');
 eq('an interview-specific invite reports strong phraseStrength', classifyEmail('We would like to invite you to schedule your phone screen.').phraseStrength, 'strong');
@@ -735,6 +800,58 @@ eq('extractInterviewDate: returns null when date refers to application submissio
 eq('extractInterviewDate: extracts named date tied to "see you on"',
   extractInterviewDate('See you on July 9, 2026 for the technical screen.'),
   '2026-07-09');
+
+for (const [placement, separator] of [['on the same line', ' '], ['on a later line', '\n']]) {
+  eq('extractInterviewDate: finds a confirmation ' + placement + ' after a vague cue',
+    extractInterviewDate(['We can hold an interview on a weekday.', 'Your interview on December 14, 2026 is confirmed.'].join(separator)),
+    '2026-12-14');
+}
+eq('extractInterviewDate: ignores the reply deadline after a vague scheduling cue',
+  extractInterviewDate('Interview on a weekday, reply by December 12, 2026.'),
+  null);
+eq('extractInterviewDate: a later cancelled date does not outrank an earlier confirmation',
+  extractInterviewDate([
+    'We can hold an interview on a weekday.',
+    'Confirmed for December 14, 2026.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: a cancelled date is not read after a vague cue',
+  extractInterviewDate([
+    'We would like to invite you to interview with Acme.',
+    'Your interview on a weekday is not yet scheduled.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  null);
+{
+  const vague = 'We would like to invite you to interview with Acme.\nYour interview on a weekday is not yet scheduled.\n';
+  for (const [label, line, expected] of [
+    ['keeps the new date when it was rescheduled from an earlier one', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026).', '2026-12-16'],
+    ['keeps a date that is "not cancelled"', 'Your interview on December 16, 2026 is not cancelled.', '2026-12-16'],
+    ['reads a cancellation written before the cue', 'We cancelled your interview on December 7, 2026.', null],
+    ['reads a cancellation after a.m.', 'Your interview on December 7, 2026 at 10 a.m. was cancelled.', null],
+    ['rejects the old date when "rescheduled from ... to" follows it', 'Your interview on December 7, 2026 was rescheduled from December 7 to December 16.', null],
+    ['does not apply an earlier clause\'s cancellation to this date', 'We cancelled the old appointment, but your interview on December 16, 2026 is confirmed.', '2026-12-16'],
+    ['does not apply a later clause\'s cancellation to this date', 'Your interview on December 16, 2026 is confirmed, but the old appointment was cancelled.', '2026-12-16'],
+    ['keeps the date when "to" after "rescheduled from" is not a date', 'Your interview on December 16, 2026 (rescheduled from December 7, 2026 to accommodate the panel).', '2026-12-16'],
+    ['reads a cancellation in a later clause about the same interview', 'Your interview on December 7, 2026 was planned, but has been cancelled.', null],
+    ['rejects the old date when the new one has a weekday', 'Your interview on December 7, 2026 was rescheduled from December 7 to Wednesday, December 16.', null],
+    ['keeps the date when "we" cancelled another appointment', 'Your interview on December 16, 2026 is confirmed, but we cancelled the old appointment.', '2026-12-16'],
+    ['reads "but we cancelled it" as this interview', 'Your interview on December 7, 2026 was planned, but we cancelled it.', null],
+  ]) {
+    eq('extractInterviewDate: after a vague cue, ' + label, extractInterviewDate(vague + line), expected);
+  }
+}
+eq('extractInterviewDate: after vague cues, the earliest dated mention wins',
+  extractInterviewDate([
+    'We can hold an interview on a weekday or see you on a call.',
+    'See you on December 14, 2026 at 10am.',
+    'Your earlier interview on December 7, 2026 was cancelled.',
+  ].join('\n')),
+  '2026-12-14');
+eq('extractInterviewDate: keeps the interview date when the same sentence has an ISO reply deadline',
+  extractInterviewDate('Your interview on December 14, 2026, reply by 2026-12-10.'),
+  '2026-12-14');
 
 // --- #5016: classifyEmail phraseStrength on invite ---
 

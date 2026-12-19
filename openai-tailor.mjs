@@ -27,6 +27,7 @@ import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
@@ -151,7 +152,9 @@ if (!existsSync(reportPath)) {
   process.exit(1);
 }
 
-const jdText = readFileSync(jdPath, 'utf-8').trim();
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting. Tailoring has no Block G, so the findings stay out of the prompt.
+const jdText = guardPosting(readFileSync(jdPath, 'utf-8').trim()).clean;
 const reportText = readFileSync(reportPath, 'utf-8').trim();
 
 // The report filename identifies the application being tailored.

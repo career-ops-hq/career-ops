@@ -1186,7 +1186,7 @@ export function AssistantConsole() {
               onClick={() => setOpen(false)}
               className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
             >
-              <Settings className="size-3.5" /> {t("Pick a CLI in Config to enable the assistant →")}
+              <Settings className="size-3.5" /> {t("Pick a CLI in Config or see how to install one on the server →")}
             </Link>
           )}
 

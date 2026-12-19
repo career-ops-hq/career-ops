@@ -45,8 +45,14 @@ var reLedgerDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 // ReadStatusLedger reads only the ledger beside the active tracker, including
 // tracker overrides and the legacy root layout. Missing history is harmless;
 // other read failures must not silently erase previously reached stages.
+// A symlinked tracker is resolved first: set-status.mjs writes the ledger
+// beside the tracker's real file, not beside the link (#5374).
 func ReadStatusLedger(root string) (StatusLedger, error) {
-	content, err := os.ReadFile(filepath.Join(filepath.Dir(resolveTrackerPath(root)), "status-log.tsv"))
+	tracker := resolveTrackerPath(root)
+	if canonical, err := canonicalPath(tracker); err == nil {
+		tracker = canonical
+	}
+	content, err := os.ReadFile(filepath.Join(filepath.Dir(tracker), "status-log.tsv"))
 	if errors.Is(err, os.ErrNotExist) {
 		return StatusLedger{}, nil
 	}

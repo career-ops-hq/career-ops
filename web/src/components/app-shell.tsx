@@ -10,6 +10,7 @@ import { CoMark } from "@/components/co-mark";
 import { AssistantConsole } from "@/components/assistant-console";
 import { MobileNav, translateNavChip, translateNavLabel } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LanguageToggle } from "@/components/language-toggle";
 import { useT } from "@/components/i18n-provider";
 import { BackToTop } from "@/components/back-to-top";
 import { CommandPalette } from "@/components/command-palette";
@@ -71,6 +72,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <button type="button" onClick={cycleWidth} aria-label={t("Change page width")} title={t("Page width: small / medium / full")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <MoveHorizontal className="size-4" />
             </button>
+            <LanguageToggle className="p-2 text-muted hover:bg-surface-hover hover:text-foreground" />
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
           <nav className="flex flex-col gap-1">
@@ -112,7 +114,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <PanelLeftOpen className="size-4" />
           </button>
         )}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-hidden focus:outline-none">{children}</main>
+        {/* With no sidebar beside it (below md, or hidden), the version pill and Ask float
+            over the main column: leave room under the page so its last rows scroll clear
+            of them (#9377). Phones already get it from PageFrame's max-sm:pb-24. */}
+        <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed ? "sm:pb-12 md-tall:pb-32" : "sm:max-md:pb-12")}>{children}</main>
         <div className="print:hidden">
           <AssistantConsole />
           <BackToTop />

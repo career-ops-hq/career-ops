@@ -48,6 +48,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 
@@ -420,7 +421,9 @@ export const usageTracker = new TokenAccumulator();
 usageTracker.recordZeroToken('scan');
 usageTracker.recordZeroToken('pdf payload');
 
-export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker) {
+// `integrity` is guardPosting()'s Block G input. It goes ahead of the untrusted
+// markers: inside them, a posting could forge its own integrity block.
+export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker, integrity = '') {
   if (typeof retries !== 'number' || isNaN(retries) || retries < 1) retries = 1;
   let attempt = 0;
   let delay = 5000;
@@ -430,7 +433,7 @@ export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) 
       // system + user parts passed to the SDK, so gate and call cannot drift.
       // Checked inside the retry loop so a protected value aborts rather than
       // being retried, and the ambient interceptor backstops the SDK's fetch.
-      const userTurn = untrustedInput(jdText);
+      const userTurn = `${integrity}${untrustedInput(jdText)}`;
       assertGoogleRequestAllowed({
         systemInstruction: systemPromptTemplate,
         turns: [userTurn],
@@ -499,8 +502,13 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
       return await resolveDeadPosting();
     }
 
+    // Posting integrity gate (#46): the model reads the guard's cleaned text, never
+    // the raw scrape, and gets the guard's findings as Block G input.
+    const posting = guardPosting(jdText);
+    jdText = posting.clean;
+
     console.log(`🧠 Calling Gemini (${modelName})...`);
-    let evaluationText = await _evaluate(`URL: ${url}\n\n${jdText}`);
+    let evaluationText = await _evaluate(`URL: ${url}\n\n${jdText}`, undefined, undefined, undefined, posting.blockG);
 
     // Parse output
     if (/^---DEAD_POSTING---\s*$/m.test(evaluationText)) {
@@ -557,7 +565,7 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
 **PDF:** ${isMatchMode() ? '❌' : 'pending'}
 **Tool:** Gemini (${modelName})\n
 ---\n
-${withJdArchiveSection(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').trim(), jdText).trimEnd()}\n`;
+${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').trim(), posting.findings), jdText).trimEnd()}\n`;
 
     writeFileSync(reportPath, reportContent, 'utf-8');
 

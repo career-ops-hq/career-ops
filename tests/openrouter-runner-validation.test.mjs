@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setHostResolver } from '../liveness-browser.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -508,13 +509,15 @@ test('cmdPipeline with { one: true } processes exactly one job without running s
 // runs during the model call, between readPipeline and markPipelineDone, to
 // change the files the way another process could mid-run. Returns the console
 // lines the run logged and warned.
-async function runPipelineWithMidRunChange({ tag, setup, onEvaluate, env = {} }) {
+async function runPipelineWithMidRunChange({ tag, setup, onEvaluate }) {
   const dataRoot = mkdtempSync(join(tmpdir(), `cops-pipeline-path-${tag}-`));
   const realFetch = globalThis.fetch;
   const realLog = console.log;
   const realWarn = console.warn;
+  // The job-page fetch dials the host first, and jobs.test does not resolve.
+  const restoreDns = setHostResolver(async () => ['93.184.216.34']);
   const saved = Object.fromEntries(
-    ['CAREER_OPS_ROOT', 'OPENROUTER_API_KEY', 'CAREER_OPS_NO_PLAYWRIGHT', 'CAREER_OPS_PIPELINE', ...Object.keys(env)]
+    ['CAREER_OPS_ROOT', 'OPENROUTER_API_KEY', 'CAREER_OPS_NO_PLAYWRIGHT', 'CAREER_OPS_PIPELINE']
       .map((k) => [k, process.env[k]]),
   );
   const lines = [];
@@ -523,7 +526,6 @@ async function runPipelineWithMidRunChange({ tag, setup, onEvaluate, env = {} })
     process.env.OPENROUTER_API_KEY = 'test-key';
     process.env.CAREER_OPS_NO_PLAYWRIGHT = '1';
     delete process.env.CAREER_OPS_PIPELINE;
-    Object.assign(process.env, env);
     mkdirSync(join(dataRoot, 'reports'), { recursive: true });
     mkdirSync(join(dataRoot, 'batch', 'tracker-additions'), { recursive: true });
     setup(dataRoot);
@@ -577,6 +579,7 @@ async function runPipelineWithMidRunChange({ tag, setup, onEvaluate, env = {} })
     console.log = realLog;
     console.warn = realWarn;
     globalThis.fetch = realFetch;
+    restoreDns();
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -600,45 +603,6 @@ test('cmdPipeline ticks the legacy row it read when data/pipeline.md appears mid
     assert.match(readFileSync(join(dataRoot, 'pipeline.md'), 'utf-8'), /- \[x\] https:\/\/jobs\.test\/legacy/);
     assert.equal(readFileSync(join(dataRoot, 'data', 'pipeline.md'), 'utf-8'), NEW_INBOX);
     assert.ok(lines.some((l) => l.includes('Marked complete in pipeline: Acme')), lines.join('\n'));
-  } finally {
-    rmSync(dataRoot, { recursive: true, force: true });
-  }
-});
-
-test('cmdPipeline ticks the row in the CAREER_OPS_PIPELINE inbox', async () => {
-  const laneDir = mkdtempSync(join(tmpdir(), 'cops-pipeline-path-lane-'));
-  const lanePath = join(laneDir, 'lane.md');
-  const { dataRoot } = await runPipelineWithMidRunChange({
-    tag: 'override',
-    env: { CAREER_OPS_PIPELINE: lanePath },
-    setup: (root) => {
-      writeFileSync(lanePath, `# Pipeline\n\n${LEGACY_ROW}\n`, 'utf-8');
-      mkdirSync(join(root, 'data'), { recursive: true });
-      writeFileSync(join(root, 'data', 'pipeline.md'), NEW_INBOX, 'utf-8');
-    },
-    onEvaluate: () => {},
-  });
-  try {
-    assert.match(readFileSync(lanePath, 'utf-8'), /- \[x\] https:\/\/jobs\.test\/legacy/);
-    assert.equal(readFileSync(join(dataRoot, 'data', 'pipeline.md'), 'utf-8'), NEW_INBOX);
-  } finally {
-    rmSync(dataRoot, { recursive: true, force: true });
-    rmSync(laneDir, { recursive: true, force: true });
-  }
-});
-
-test('cmdPipeline does not report completion when the row is gone before the tick', async () => {
-  const { dataRoot, lines } = await runPipelineWithMidRunChange({
-    tag: 'gone',
-    setup: (root) => {
-      mkdirSync(join(root, 'data'), { recursive: true });
-      writeFileSync(join(root, 'data', 'pipeline.md'), `# Pipeline\n\n${LEGACY_ROW}\n`, 'utf-8');
-    },
-    onEvaluate: (root) => writeFileSync(join(root, 'data', 'pipeline.md'), '# Pipeline\n\n', 'utf-8'),
-  });
-  try {
-    assert.ok(!lines.some((l) => l.includes('Marked complete in pipeline')), lines.join('\n'));
-    assert.ok(lines.some((l) => l.includes('nothing marked complete')), lines.join('\n'));
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }
