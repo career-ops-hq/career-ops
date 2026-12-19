@@ -60,6 +60,7 @@ try {
       && rf.location === 'Aalborg, Denmark'
       && rf.department === 'Nanosatellite Systems'
       && rf.listingIdentity?.ats_provider === 'gomspace'
+      && rf.listingIdentity?.board_slug === 'gomspace'
       && rf.listingIdentity?.posting_id === '12345') {
     pass('a posting reads title, HR-On url, company, location, department and listingIdentity');
   } else fail(`rf posting=${JSON.stringify(rf)}`);

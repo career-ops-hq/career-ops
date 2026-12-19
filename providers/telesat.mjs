@@ -99,7 +99,7 @@ export function parseTelesatListing(html, company) {
       company,
       location: locM ? visibleText(locM[1]) : DEFAULT_LOCATION,
       ...(deptM ? { department: visibleText(deptM[1]) } : {}),
-      listingIdentity: { ats_provider: 'telesat', posting_id: id },
+      listingIdentity: { ats_provider: 'telesat', board_slug: 'telesat', posting_id: id },
     });
   }
   return jobs;

@@ -109,7 +109,7 @@ export function parseInfiniteOrbitsListing(html, company) {
       url: jobUrl,
       company,
       location: 'Toulouse, France',
-      listingIdentity: { ats_provider: 'infiniteorbits', posting_id: slug },
+      listingIdentity: { ats_provider: 'infiniteorbits', board_slug: 'infiniteorbits', posting_id: slug },
     });
   }
   return jobs;

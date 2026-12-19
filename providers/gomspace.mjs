@@ -133,7 +133,7 @@ export function parseGomspaceListing(html, company) {
       company,
       location: gomspaceLocation(title),
       department: DEPARTMENT,
-      listingIdentity: { ats_provider: 'gomspace', posting_id: gomspacePostingId(url) },
+      listingIdentity: { ats_provider: 'gomspace', board_slug: 'gomspace', posting_id: gomspacePostingId(url) },
     });
   }
   return jobs;

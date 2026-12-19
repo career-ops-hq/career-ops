@@ -83,6 +83,15 @@ try {
     else fail(`${label}: got ${JSON.stringify(message)}`);
   }
 
+  // Detail anchors exist but none parse (title class missing): markup change → throw.
+  let brokenMessage = '';
+  try {
+    mod.parseAerospacelabListing('<html><body>www.aerospacelab.com <a href="/jobs/detail/x">Anchor without title</a></body></html>', 'Aerospacelab');
+  }
+  catch (err) { brokenMessage = err.message; }
+  if (/markup change/.test(brokenMessage)) pass('detail links present but nothing parsed throws markup-change error');
+  else fail(`markup change case: got ${JSON.stringify(brokenMessage)}`);
+
   // ── fetch(): default path ──
   const calls = [];
   const fetched = await aerospacelab.fetch(

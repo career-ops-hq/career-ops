@@ -60,6 +60,7 @@ try {
       && rf.location === 'Ottawa, Canada'
       && rf.department === 'RF Engineering'
       && rf.listingIdentity?.ats_provider === 'telesat'
+      && rf.listingIdentity?.board_slug === 'telesat'
       && rf.listingIdentity?.posting_id === '1024') {
     pass('a posting reads title, absolute url, company, location, department and listingIdentity');
   } else fail(`rf posting=${JSON.stringify(rf)}`);

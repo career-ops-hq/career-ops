@@ -59,6 +59,7 @@ try {
       && slm.company === 'Infinite Orbits'
       && slm.location === 'Toulouse, France'
       && slm.listingIdentity?.ats_provider === 'infiniteorbits'
+      && slm.listingIdentity?.board_slug === 'infiniteorbits'
       && slm.listingIdentity?.posting_id === 'satellite-lifecycle-manager') {
     pass('a posting reads title, url, company, location and a stable listingIdentity');
   } else fail(`slm posting=${JSON.stringify(slm)}`);

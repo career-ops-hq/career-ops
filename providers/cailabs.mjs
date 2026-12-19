@@ -86,8 +86,14 @@ export function parseCailabsListing(html, company) {
 
   const articles = [...source.matchAll(/<article[^>]*>([\s\S]*?)<\/article>/gi)];
   if (articles.length === 0) {
-    // A real listing page (nav links present) with no article blocks: an
-    // empty board → [].
+    // No article blocks. Check whether this page carries posting-shaped links
+    // (job-detail anchors). If it does, the markup changed but the board is
+    // not empty — throw instead of silently returning []. Otherwise it's a
+    // genuinely empty board → [].
+    const postingLinks = source.match(/<a[^>]+href="[^"]*(?:offre|job|career)[^"]*"/gi);
+    if (postingLinks && postingLinks.length > 0) {
+      throw new Error('cailabs: posting links present but no <article> blocks parsed — markup change');
+    }
     return [];
   }
 
@@ -124,6 +130,41 @@ export function parseCailabsListing(html, company) {
 }
 
 /**
+ * Find the matching closing tag for an HTML opening tag at `startIndex`,
+ * respecting nested tags of the same name. Returns the full matched region
+ * [openTagStart, closeTagEnd] (end exclusive) or null when not found.
+ * @param {string} source
+ * @param {string} tagName
+ * @param {number} startIndex
+ * @returns {[number, number] | null}
+ */
+function findMatchingCloseTag(source, tagName, startIndex) {
+  const openRe = new RegExp(`<${tagName}[^>]*>`, 'gi');
+  const closeRe = new RegExp(`</${tagName}>`, 'gi');
+  let depth = 0;
+  let openStart = -1;
+  let openEnd = -1;
+  let lastIndex = startIndex;
+  for (;;) {
+    const m = openRe.exec(source);
+    if (!m || m.index < startIndex) break;
+    if (depth === 0) { openStart = m.index; openEnd = m.index + m[0].length; }
+    depth++;
+    openRe.lastIndex = m.index + m[0].length;
+  }
+  if (depth === 0) return null;
+  closeRe.lastIndex = openEnd;
+  for (;;) {
+    const m = closeRe.exec(source);
+    if (!m) break;
+    depth--;
+    if (depth === 0) return [openStart, m.index + m[0].length];
+    closeRe.lastIndex = m.index + m[0].length;
+  }
+  return null;
+}
+
+/**
  * Read a posting's description from its detail page. Returns '' when the page
  * carries no recognisable body — enrichment is best-effort.
  * @param {unknown} html
@@ -131,11 +172,23 @@ export function parseCailabsListing(html, company) {
 export function parseCailabsDetail(html) {
   const source = String(html ?? '');
   if (!source.trim()) return '';
-  const bodyM =
-    source.match(/<div[^>]*class="[^"]*(?:rich-text|description)[^"]*"[^>]*>([\s\S]*?)<\/div>/i) ||
-    source.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ||
-    source.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
-  return bodyM ? visibleText(bodyM[1]) : '';
+  // Try containers in order, using nesting-aware extraction for article
+  const divMatch = source.match(/<div[^>]*class="[^"]*(?:rich-text|description)[^"]*"[^>]*>/i);
+  if (divMatch) {
+    const match = findMatchingCloseTag(source, 'div', divMatch.index);
+    if (match) return visibleText(source.slice(match[0], match[1]));
+  }
+  const mainMatch = source.match(/<main[^>]*>/i);
+  if (mainMatch) {
+    const match = findMatchingCloseTag(source, 'main', mainMatch.index);
+    if (match) return visibleText(source.slice(match[0], match[1]));
+  }
+  const articleMatch = source.match(/<article[^>]*>/i);
+  if (articleMatch) {
+    const match = findMatchingCloseTag(source, 'article', articleMatch.index);
+    if (match) return visibleText(source.slice(match[0], match[1]));
+  }
+  return '';
 }
 
 /** @param {any} entry */

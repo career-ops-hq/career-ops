@@ -92,7 +92,7 @@ export function parseSybillaListing(html, company) {
       url: jobUrl,
       company,
       location: 'Bydgoszcz, Poland (Remote / Hybrid)',
-      listingIdentity: { ats_provider: 'sybilla', posting_id: slug },
+      listingIdentity: { ats_provider: 'sybilla', board_slug: 'sybilla', posting_id: slug },
     });
   }
   return jobs;

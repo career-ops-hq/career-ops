@@ -59,6 +59,7 @@ try {
       && oe.company === 'Sybilla Technologies'
       && oe.location === 'Bydgoszcz, Poland (Remote / Hybrid)'
       && oe.listingIdentity?.ats_provider === 'sybilla'
+      && oe.listingIdentity?.board_slug === 'sybilla'
       && oe.listingIdentity?.posting_id === 'optical-engineer') {
     pass('a posting reads title, url, company, location and a stable listingIdentity');
   } else fail(`optical engineer posting=${JSON.stringify(oe)}`);

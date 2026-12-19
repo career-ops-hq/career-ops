@@ -14,8 +14,9 @@ import { fetchTextWithRetry } from './_http.mjs';
 // `x_wd_ff_cd` location span. One list request per scan, no auth.
 //
 //   - A page that carries the Aerospacelab host but no `/jobs/detail/` anchors
-//     is a markup change → throw, not an empty board.
-//   - A page with zero `/jobs/detail/` anchors is a genuinely empty board → [].
+//     is a genuinely empty board → [].
+//   - A page with `/jobs/detail/` anchors that parse to no postings is a
+//     markup change → throw.
 //
 // The list carries no description or date, so `description` and `postedAt`
 // are omitted.
@@ -53,8 +54,8 @@ export function assertAerospacelabUrl(url) {
  *
  * Postings are `<a href="/jobs/detail/…">` anchors carrying an
  * `x_wd_jobs_title` heading and an `x_wd_ff_cd` location span. A page that
- * carries the host but no detail anchors is a markup change → throw. A page
- * with zero detail anchors is an empty board → [].
+ * carries the host but no detail anchors is a genuinely empty board → [].
+ * A page with detail anchors that parse to no postings is a markup change → throw.
  *
  * @param {unknown} html
  * @param {string} company
@@ -105,6 +106,9 @@ export function parseAerospacelabListing(html, company) {
       company,
       location,
     });
+  }
+  if (jobs.length === 0) {
+    throw new Error('aerospacelab: /jobs/detail/ links present but no posting parsed — markup change');
   }
   return jobs;
 }
