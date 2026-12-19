@@ -324,7 +324,12 @@ export function cvTermsNotInJd(keywords, cvText, { html = false } = {}) {
     if (headingMarker) {
       const level = headingMarker[1].length;
       const heading = headingText(line, level);
-      if (/^(?:skills?|technical skills|core competencies|competencies)$/i.test(heading || '')) {
+      // A trailing colon (`## Skills:`, `## Core Competencies：`) is punctuation,
+      // not part of the name — the same reading isExperienceHeading() gives an
+      // Experience heading (#9545). Without it the section was never read and
+      // the review list came back empty, which reads as "nothing missing".
+      const title = String(heading ?? '').normalize('NFC').trim().replace(/\s*[:\uFF1A]$/, '');
+      if (/^(?:skills?|technical skills|core competencies|competencies)$/i.test(title)) {
         skillsLevel = skillsLevel === null ? level : Math.min(skillsLevel, level);
       }
       else if (skillsLevel !== null && level <= skillsLevel) skillsLevel = null;
