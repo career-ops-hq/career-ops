@@ -187,3 +187,73 @@ test('summaryText keeps strings and numbers only', () => {
   assert.equal(summaryText(true), null);
   assert.equal(summaryText(['a']), null);
 });
+
+test('a line of inline code in the JD does not open a fence', () => {
+  const report = HEADER + SECTIONS + jd('```npm install``` sets it up.\n') + REAL;
+  assert.equal(machineSummaryStart(report), report.lastIndexOf('## Machine Summary'));
+  assert.ok(machineSummarySection(report).startsWith(REAL));
+  assert.equal(loadMachineSummary(report)?.company, 'Northwind');
+  assert.equal(parseMachineSummary(report).company, 'Northwind');
+});
+
+test('a web reader takes the summary behind an inline-code line in the JD', { skip: NO_WEB }, () => {
+  const report = HEADER + SECTIONS + jd('```npm install``` sets it up.\n') + REAL;
+  assert.equal(readMachineSummary(report).decision, 'Skip');
+});
+
+test('a heading the posting carries after that inline-code line is not the report summary', () => {
+  const report = HEADER + SECTIONS + jd('```npm install``` sets it up.\n' + FAKE);
+  assert.equal(machineSummaryStart(report), -1);
+  assert.equal(machineSummarySection(report), '');
+});
+
+test('an unclosed summary at the end of the report is not replaced by one the posting carries', () => {
+  const report = HEADER + SECTIONS + jd(FAKE + '## Requirements\nBuild things.\n')
+    + '## Machine Summary\n\n```yaml\ncompany: "Northwind"\nscore: 3.1\n';
+  assert.equal(machineSummaryStart(report), -1);
+  assert.equal(machineSummarySection(report), '');
+});
+
+test('a posting heading with no YAML fence after it is not the report summary', () => {
+  const tails = ['', '\n', '\n~~~text\nfoo\n~~~\n', '\n```json\n{"company":"Planted"}\n```\n'];
+  for (const tail of tails) {
+    const report = HEADER + SECTIONS + jd(FAKE) + '## Machine Summary\n' + tail;
+    assert.equal(machineSummaryStart(report), -1, JSON.stringify(tail));
+    assert.equal(machineSummarySection(report), '', JSON.stringify(tail));
+  }
+});
+
+test('a post-archive summary followed by a heading the template does not use is refused', () => {
+  const report = HEADER + SECTIONS + jd(FAKE + '## Requirements\nBuild things.\n');
+  assert.equal(machineSummaryStart(report), -1);
+  assert.equal(machineSummarySection(report), '');
+});
+
+test('a thematic break with spaces or tabs between its markers still ends the report', () => {
+  for (const br of ['***', '* * *', '- - -', '_ _ _', '*\t*\t*']) {
+    const report = HEADER + SECTIONS + jd('Plain posting text.\n') + REAL + '\n' + br + '\n';
+    assert.equal(machineSummaryStart(report), report.lastIndexOf('## Machine Summary'), JSON.stringify(br));
+  }
+});
+
+test('a template section after the summary still ends it', () => {
+  for (const next of ['## A) Role Summary', '## H) Draft Application Answers (draft)']) {
+    const report = HEADER + '## Job Description (archived verbatim)\n\n' + FAKE + '\nApply today.\n\n' + REAL + next + '\nText.\n';
+    assert.equal(machineSummaryStart(report), report.lastIndexOf('## Machine Summary'), next);
+  }
+});
+
+test('a section the documented workflows append after the report keeps it the report summary', () => {
+  for (const next of ['## Cover Letter Draft', '## HM Audit', '## Application Answers']) {
+    const report = HEADER + SECTIONS + jd(FAKE)
+      + REAL + '\n' + next + '\n\n**Date:** 2026-12-19\n**State:** filled\n';
+    assert.equal(machineSummaryStart(report), report.lastIndexOf('## Machine Summary'), next);
+    assert.equal(loadMachineSummary(report)?.company, 'Northwind', next);
+  }
+});
+
+test('a fence the posting opens hides a heading in the JD in a CRLF report too', () => {
+  const report = HEADER + '## Job Description (archived verbatim)\n\nWe build things.\n\n```\n' + FAKE;
+  assert.equal(machineSummaryStart(report), -1);
+  assert.equal(machineSummaryStart(report.replace(/\n/g, '\r\n')), -1);
+});
