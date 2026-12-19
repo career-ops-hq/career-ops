@@ -42,7 +42,13 @@ test('a country list and a city of two countries read as before', () => {
   assert.equal(uk('Remote, UK, Germany', undefined, 'Engineer (Remote)'), true);
   // "Victoria" is also in Canada, but the place names Australia.
   const canada = buildLocationFilter({ allow: ['Canada', 'Remote'] });
-  assert.equal(canada('Remote (Victoria Park, WA, Australia)', undefined, 'Engineer (Remote)'), false);
+  for (const place of ['Remote (Victoria Park, WA, Australia)', 'Victoria (Hybrid), WA, Australia', 'Remote (Perth, WA, aus)']) {
+    assert.equal(canada(place, undefined, 'Engineer (Remote)'), false, place);
+  }
+  const australia = buildLocationFilter({ allow: ['Australia', 'Remote'] });
+  for (const place of ['Remote (Perth, WA, aus)', 'Remote (Perth, WA, Australia)']) {
+    assert.equal(australia(place, undefined, 'Engineer (Remote)'), true, place);
+  }
   // Another place in the same text keeps its city.
   for (const place of ['Remote (Victoria, BC) · Cagliari, CA, Italy', 'Victoria, Cagliari, CA, Italy']) {
     assert.equal(canada(place, undefined, 'Engineer (Remote)'), true, place);
@@ -54,7 +60,7 @@ test('"/" and "|" separate places for the US state check', () => {
   for (const place of ['San Francisco, CA | Seattle, WA', 'Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA/Bellevue, WA', 'Austin TX / Perth, WA, Australia', 'Perth, WA, Australia | Austin TX', 'CA/NY/TX']) {
     assert.equal(filter(place, undefined, 'Engineer'), true, place);
   }
-  for (const place of ['DE/FR', 'DE / FR', 'Perth, WA, Australia / Milano, MI, Italy', 'Toronto, ON, CA | Paris, France']) {
+  for (const place of ['DE/FR', 'DE / FR', 'Remote (DE/FR)', 'Germany (DE) / France (FR)', 'Perth, WA, Australia / Milano, MI, Italy', 'Toronto, ON, CA | Paris, France']) {
     assert.equal(filter(place, undefined, 'Engineer'), false, place);
   }
 });

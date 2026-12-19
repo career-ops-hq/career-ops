@@ -683,10 +683,10 @@ function compileUsStateAbbrev(abbr) {
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
 // "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
-// "|" separate places too ("San Francisco, CA | Seattle, WA"), but a bare code
-// before one is not a place: the DE in "DE/FR" is Germany.
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but a code with no
+// city before it is not a place: the DE in "DE/FR" and "Remote (DE/FR)" is Germany.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
-const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || !/^\s*\p{L}{2}\s*$/u.test(piece));
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || !/(?:^|[([])\s*\p{L}{2}[\s)\]]*$/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {

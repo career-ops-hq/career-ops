@@ -534,7 +534,7 @@ export function withoutForeignRegionCode(location, mark = '') {
 // The text without the cities that stand before a foreign region: "Victoria Park, WA,
 // Australia" is not Canada, but the other place in "Victoria, BC · Cagliari, CA, Italy" is.
 function withoutForeignRegionCities(text) {
-  return withoutForeignRegionCode(text, '\0').split(/(?=[,;·|/()])/).filter(piece => !piece.includes('\0')).join('');
+  return withoutForeignRegionCode(text, '\0').split(/(?=[,;·|/])/).filter(piece => !piece.includes('\0')).join('');
 }
 // These regions never include the US or Canada.
 const REGION_LABEL = /(?<![\p{L}\p{N}])(?:emea|apac|europe|latam)(?![\p{L}\p{N}])/u;
@@ -593,6 +593,8 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     if (GEORGIA.test(segment)) named.push(['GE', 'US']);
     const part = segment.replace(US_STATE_NAMES_WITH_COUNTRY_WORD, ' ');
     const ownRegions = withoutForeignRegionCode(part);
+    // After a foreign region, "aus" in lower case is a country code too.
+    if (ownRegions !== part) named.push(...trailingCountryCodes(part.toUpperCase()).map(code => [code]));
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
     const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
