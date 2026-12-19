@@ -79,6 +79,26 @@ export function countryNameFromIso(code) {
   return countryName(c);
 }
 
+// A three-letter country code that ends a place: "Ottawa, ON, CAN", "Monterrey, MEX / Pune, IND".
+const TRAILING_ALPHA3 = /,(\s*)([A-Z]{3})(?=\s*(?:$|[;·|(]|\s[/–—-]\s))/gu;
+// "USA" is what users write in their own lists, and "Georgia" reads as the US state.
+const ALPHA3_KEPT = new Set(['USA', 'GEO']);
+
+/**
+ * The location with the three-letter country code that ends a place written out:
+ * "Ottawa, ON, CAN" becomes "Ottawa, ON, Canada". ADP and some Workday boards print
+ * the code, and a location_filter names the country. Only an uppercase, assigned
+ * code after a comma counts.
+ * @param {string} location
+ * @returns {string}
+ */
+export function withCountryNames(location) {
+  return location.replace(TRAILING_ALPHA3, (all, space, code) => {
+    const name = ALPHA3_KEPT.has(code) ? '' : countryNameFromIso(code);
+    return name ? `,${space}${name}` : all;
+  });
+}
+
 /** Opt-in conditional workplace geography. Missing evidence stays out of Inbox.
  * This is a deterministic admission gate, not a claim that employment/visa or
  * working-hours eligibility has been verified. Country restrictions in provider

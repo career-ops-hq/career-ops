@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, withoutCityCountryCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, withCountryNames, withoutCityCountryCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -894,13 +894,16 @@ export function buildLocationFilter(locationFilter) {
     if (!workplacePolicy(location, title, offer).eligible) return false;
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
+    // "Ottawa, ON, CAN" is read as "Ottawa, ON, Canada" too, next to the text itself.
+    const named = withCountryNames(original);
+    const namedLower = named.toLowerCase();
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
     // against a provider that never returns a location would otherwise let
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
-    const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower));
+    const matches = (m) => (lower !== '' && (m(lower, original) || (named !== original && m(namedLower, named)))) || (hint !== '' && m(hint, undefined, lower));
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -925,14 +928,14 @@ export function buildLocationFilter(locationFilter) {
     const allowHits = allow.filter(matches);
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
     if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
-    if (allowHits.length > 0) return !outsideHome(original, hint);
+    if (allowHits.length > 0) return !outsideHome(named, hint);
     if (usHome && BARE_US_LABELS.has(lower) && offerWorkMode(offer) === 'remote') return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
     // stays rejected. This widens `allow`, never `block`.
     // Nor can a remote title admit a place outside the home countries.
-    if (outsideHome(original, hint)) return false;
+    if (outsideHome(named, hint)) return false;
     return locationFilter.remote_title_fallback !== false && titleSignalsRemote(title);
   };
   // Detail readers may recheck this opt-in policy without repeating legacy
