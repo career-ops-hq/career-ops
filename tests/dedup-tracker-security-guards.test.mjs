@@ -132,7 +132,7 @@ test('dedup-tracker follows a symlinked tracker, refuses a directory tracker, an
   // Symlink as .bak destination must be refused before mutating tracker or target
   const liveTracker = join(dir, 'applications.md');
   writeFileSync(liveTracker, DUP_TRACKER);
-  const symBak = `${liveTracker}.bak`;
+  const symBak = `${liveTracker}.pre-dedup.bak`;
   if (canSymlink(outsideFile, symBak, 'file')) {
     const rBak = spawnSync(process.execPath, [DEDUP], {
       cwd: dir,

@@ -1391,10 +1391,13 @@ async function exportMd(args, ctx) {
       // leave the tracker lock dir held until it goes stale.
       return 1;
     }
-    // Never silently clobber — whatever was there is backed up first.
+    // Never silently clobber — whatever was there is backed up first. The
+    // tracker gets the export's own backup name, so a later tracker tool's
+    // backup does not replace it.
     if (existsSync(writeTarget)) {
-      copyFileSync(writeTarget, writeTarget + '.bak');
-      ctx.error(`Existing ${outPath} backed up to ${outPath}.bak`);
+      const backupSuffix = writesTracker ? '.pre-export.bak' : '.bak';
+      copyFileSync(writeTarget, writeTarget + backupSuffix);
+      ctx.error(`Existing ${outPath} backed up to ${outPath}${backupSuffix}`);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
     else writeFileAtomic(outPath, out);
@@ -1508,7 +1511,7 @@ async function deleteApp(args, ctx) {
   let removal;
   // Beside the transaction's canonical path, not ctx.mdPath: a tracker reached
   // through a symlink keeps its backup next to the real file.
-  const backupPath = `${trackerTransaction.path}.bak`;
+  const backupPath = `${trackerTransaction.path}.pre-delete.bak`;
   try {
     before = trackerTransaction.read();
     removal = removeRowByNum(before, num);

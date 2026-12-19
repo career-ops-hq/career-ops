@@ -27,7 +27,7 @@ function makeRoot() {
   return root;
 }
 const trackerPath = (root) => join(root, 'data', 'applications.md');
-const bakPath = (root) => `${trackerPath(root)}.bak`;
+const bakPath = (root) => `${trackerPath(root)}.pre-fix-links.bak`;
 const writeTracker = (root, lines, eol = '\n') => writeFileSync(trackerPath(root), lines.join(eol) + eol);
 const tracker = (root) => readFileSync(trackerPath(root), 'utf-8');
 function report(root, name) { writeFileSync(join(root, 'reports', name), '# Eval\n'); }
@@ -71,7 +71,7 @@ test('real run rewrites only the dead-link cell; backup holds the original bytes
   const r = run(root);
   assert.equal(r.status, 0, describeSpawn(r));
   assert.match(r.out, /1 dead report link\(s\) fixed/);
-  assert.match(r.out, /applications\.md\.bak/);
+  assert.match(r.out, /applications\.md\.pre-fix-links\.bak/);
   assert.equal(readFileSync(bakPath(root), 'utf-8'), before);
   // Whole-file comparison: the only difference is the one cell.
   assert.equal(tracker(root), before.replace(`| ${DEAD} |`, '| — |'));
@@ -349,8 +349,8 @@ test('a symlinked CAREER_OPS_TRACKER: the backup sits beside the real file and h
   const r = run(root, [], { CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: link });
   assert.equal(r.status, 0, describeSpawn(r));
   assert.match(readFileSync(real, 'utf-8'), /\| — \|/, 'the real file was rewritten');
-  assert.equal(readFileSync(`${real}.bak`, 'utf-8'), original, 'backup beside the real file, original bytes');
-  assert.equal(existsSync(`${link}.bak`), false, 'no backup beside the link');
+  assert.equal(readFileSync(`${real}.pre-fix-links.bak`, 'utf-8'), original, 'backup beside the real file, original bytes');
+  assert.equal(existsSync(`${link}.pre-fix-links.bak`), false, 'no backup beside the link');
 }));
 
 test('a symlinked tracker FILE: links resolve from the link\'s own folder, not only the target\'s (#5374)', withRoot((root, t) => {

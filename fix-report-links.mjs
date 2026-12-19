@@ -171,9 +171,9 @@ if (DRY_RUN) {
 } else if (result.changed.length > 0) {
   // Backup first. Written from the bytes this run parsed (read inside the
   // lock), next to the transaction's canonical path: copying APPS_FILE again
-  // would follow a CAREER_OPS_TRACKER symlink and put the .bak beside the
+  // would follow a CAREER_OPS_TRACKER symlink and put the backup beside the
   // link, or capture an edit made by a writer that bypasses the lock.
-  const backupPath = `${trackerTransaction.path}.bak`;
+  const backupPath = `${trackerTransaction.path}.pre-fix-links.bak`;
   writeFileSync(backupPath, content);
   trackerTransaction.replace(result.lines.join('\n'));
   console.log(`✅ Written to ${trackerTransaction.path} (backup: ${backupPath})`);

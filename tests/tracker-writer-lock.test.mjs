@@ -412,7 +412,7 @@ writerCase({
   ]),
   verify: content => content.includes('| Applied |'),
   verifyOutput: (stdout, _stderr, tracker) => stdout.includes(`Written to ${realpathSync(tracker)}`)
-    && stdout.includes(`${realpathSync(tracker)}.bak`),
+    && stdout.includes(`${realpathSync(tracker)}.pre-normalize.bak`),
 });
 
 writerCase({
@@ -424,7 +424,7 @@ writerCase({
   ]),
   verify: content => (content.match(/\| Acme \| Engineer \|/g) || []).length === 1,
   verifyOutput: (stdout, _stderr, tracker) => stdout.includes(`Written to ${realpathSync(tracker)}`)
-    && stdout.includes(`${realpathSync(tracker)}.bak`),
+    && stdout.includes(`${realpathSync(tracker)}.pre-dedup.bak`),
 });
 
 writerCase({
@@ -462,7 +462,7 @@ writerCase({
   verify: content => content.includes('| 1 | 2026-01-01 | Acme |')
     && content.includes(CONCURRENT_ROW),
   verifyOutput: (_stdout, stderr, tracker) => stderr.includes('Exported 2 applications')
-    && existsSync(`${realpathSync(tracker)}.bak`),
+    && existsSync(`${realpathSync(tracker)}.pre-export.bak`),
   completion: 'exports the fresh locked snapshot without losing concurrent rows',
 });
 

@@ -84,8 +84,8 @@ Options:
 const MERGE_TRACKER_KNOWN_FLAGS = ['--dry-run', '--verify', '--migrate', '--migrate-via', '--migrate-urls', '--backfill-urls', '--allow-headerless', '--help', '-h'];
 
 // applications.md is gitignored. A rewrite that changes bytes keeps the
-// previous file beside it, so a bad merge can be put back. An unchanged
-// rewrite leaves any existing backup where it is.
+// previous file beside it as applications.md.pre-merge.bak, so a bad merge can
+// be put back. An unchanged rewrite leaves any existing backup where it is.
 // Callers rebuild the file from lines split on '\n' and join with '\n'. On a
 // file that uses CRLF the rewritten rows lose their CR and the file ends up
 // mixed, so a row the old file did not hold takes the file's own ending: CRLF
@@ -138,17 +138,11 @@ function canonicalizeLegacyTrackerRows(lines) {
 }
 
 function writeTrackerReplacing(file, nextText) {
-  let backedUp = false;
   nextText = matchTrackerEol(file, nextText);
-  if (existsSync(file)) {
-    const prev = readFileSync(file, 'utf-8');
-    if (prev !== nextText) {
-      backupFileAtomically(file);
-      backedUp = true;
-    }
+  if (existsSync(file) && readFileSync(file, 'utf-8') !== nextText) {
+    backupFileAtomically(file, '.pre-merge.bak');
   }
   writeFileAtomic(file, nextText);
-  return backedUp;
 }
 
 // Executable hooks live beside this script even when user data is redirected
@@ -2867,23 +2861,16 @@ export async function mergeTracker(options = {}) {
       appLines.splice(insertIdx, 0, ...newLines);
     }
 
-    // Write back. keptEarlierBackup tells the PDF sync below not to replace
-    // a backup this write just saved, but only while the locked tracker still
-    // matches postMergeText. Another merge can replace both between the
-    // unlock here and the sync's own lock.
-    let keptEarlierBackup = false;
-    let postMergeText = null;
+    // Write back.
     if (!DRY_RUN) {
       const moved = sortTrackerRowsInPlace(appLines);
       if (moved > 0) console.log(`\n🔢 Sorted tracker by # ascending (${moved} row(s) repositioned).`);
-      // The text written, so the PDF sync compares like with like.
-      postMergeText = matchTrackerEol(APPS_FILE, appLines.join('\n'));
-      keptEarlierBackup = writeTrackerReplacing(APPS_FILE, postMergeText);
+      writeTrackerReplacing(APPS_FILE, appLines.join('\n'));
 
       // Move processed files to merged/ — but only the ones actually applied.
       // Archiving a TSV whose row never reached the tracker is what turns a bug
-      // into permanent data loss. The .bak beside the tracker is the previous
-      // file, so it does not contain that row either.
+      // into permanent data loss. The .pre-merge.bak beside the tracker is the
+      // previous file, so it does not contain that row either.
       if (!existsSync(MERGED_DIR)) mkdirSync(MERGED_DIR, { recursive: true });
       const archivable = tsvFiles.filter(f => !failedAdditions.includes(f) && !refusedAdditions.includes(f));
       for (const file of archivable) {
@@ -2917,8 +2904,6 @@ export async function mergeTracker(options = {}) {
           lockDir: TRACKER_LOCK_DIR,
           lock: options.lock,
           logger: console,
-          keepExistingBackup: keptEarlierBackup,
-          expectedText: postMergeText,
         });
         if (code !== 0) console.warn(`⚠️  Failed to sync PDF flags: sync-pdf-flags exited with ${code}`);
       } catch (e) {
