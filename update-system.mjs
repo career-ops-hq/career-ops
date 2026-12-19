@@ -9228,8 +9228,9 @@ async function rollback() {
       }[process.platform] || 'the dashboard service definition\'s working folder';
       console.error('Rollback warning: an earlier web/ update still owes a dashboard start, and the restored updater has no recover-web. '
         + `Once the rollback is done, first check that the dashboard service still runs this checkout's web/: ${ownerCheck} must print ${join(ROOT, 'web')}. `
-        + 'If it prints another folder, or nothing, the service is not this checkout\'s any more: do not start or restart it, and remove '
-        + `${record}, since the start it records was for this checkout's dashboard. If it prints this checkout's web/, `
+        + `If the check fails or prints no folder, keep ${record} and run the check again later. `
+        + `If it prints another checkout's web/, that dashboard is not this one's: do not start or restart it, and remove ${record}, since the start it records was for this checkout's dashboard. `
+        + 'If it prints this checkout\'s web/, '
         + (process.platform === 'darwin'
           ? 'start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` '
             + '(or `node web/scripts/web-service.mjs restart` if `launchctl print gui/$(id -u)/io.career-ops.web` shows it is still loaded).'

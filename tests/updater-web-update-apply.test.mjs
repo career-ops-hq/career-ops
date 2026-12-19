@@ -12,7 +12,7 @@
  * this tree with a local bare upstream and stand-ins for curl, npm and the
  * service managers; real git and a real filesystem throughout.
  */
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, chmodSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, chmodSync, realpathSync, renameSync } from 'fs';
 import { dirname, join } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync, spawnSync } from 'child_process';
@@ -273,23 +273,42 @@ try {
   // A plain rollback to a backup without recover-web while a dashboard start
   // is still owed: the manual steps check whose dashboard the service runs
   // before starting it or removing the record (another checkout may hold the
-  // per-user service name by now).
+  // per-user service name by now). The git directory is moved out of the
+  // checkout (a .git file points to it), so the record's path must come from
+  // git, not from a hardcoded .git/.
   {
     reset();
     const applied = cli(['apply', '--include-web', '--confirm']);
     backupWithoutRecoverWeb();
-    const record = join(inst, '.git', 'career-ops', 'web-update', 'restart-pending.json');
-    mkdirSync(dirname(record), { recursive: true });
-    writeFileSync(record, `${JSON.stringify({ version: 1, run: 'run-earlier', at: new Date().toISOString() })}\n`);
-    const r = cli(['rollback']);
-    const warning = r.stderr.split('\n').find((line) => line.includes('still owes a dashboard start')) || '';
-    const check = warning.indexOf('must print');
-    const start = warning.search(/start the dashboard with|web-service\.mjs restart/);
-    if (applied.status === 0 && r.status === 0 && check >= 0 && start > check && /WorkingDirectory/.test(warning)
-      && warning.includes(join('web')) && /another folder, or nothing, .*do not start or restart it/.test(warning)
-      && /check above still prints this checkout's web\/, remove /.test(warning)) {
-      pass('core-only rollback owing a dashboard start: the manual steps check the service runs this checkout\'s web/ before starting it or removing the record');
-    } else fail(`owed start, core-only rollback: ${JSON.stringify(warning)} ${tail(r)}`);
+    const outside = join(base, 'separate-gitdir');
+    renameSync(join(inst, '.git'), outside);
+    writeFileSync(join(inst, '.git'), `gitdir: ${outside}\n`);
+    try {
+      const record = join(outside, 'career-ops', 'web-update', 'restart-pending.json');
+      mkdirSync(dirname(record), { recursive: true });
+      writeFileSync(record, `${JSON.stringify({ version: 1, run: 'run-earlier', at: new Date().toISOString() })}\n`);
+      const r = cli(['rollback']);
+      const warning = r.stderr.split('\n').find((line) => line.includes('still owes a dashboard start')) || '';
+      const webDirs = [join(inst, 'web'), join(realpathSync(inst), 'web')];
+      const records = [record, join(realpathSync(outside), 'career-ops', 'web-update', 'restart-pending.json')];
+      const names = (list, text) => list.some((path) => text.includes(path));
+      const [check, unclear, other, start, settled] = [
+        warning.slice(warning.indexOf('first check'), warning.indexOf('If the check fails')),
+        warning.slice(warning.indexOf('If the check fails'), warning.indexOf('If it prints another')),
+        warning.slice(warning.indexOf('If it prints another'), warning.indexOf('If it prints this checkout')),
+        warning.slice(warning.indexOf('If it prints this checkout'), warning.indexOf('Once `node web')),
+        warning.slice(warning.indexOf('Once `node web')),
+      ];
+      if (applied.status === 0 && r.status === 0 && /WorkingDirectory/.test(check) && names(webDirs, check)
+        && /keep /.test(unclear) && names(records, unclear) && /do not start or restart it, and remove /.test(other) && names(records, other)
+        && /start the dashboard with/.test(start) && !/remove /.test(start)
+        && /still prints this checkout's web\/, remove /.test(settled) && names(records, settled) && !warning.includes(join(inst, '.git', 'career-ops'))) {
+        pass('core-only rollback owing a dashboard start: the steps check the service runs this checkout\'s web/ first, keep the record while that is unclear, and name the record in the git directory');
+      } else fail(`owed start, core-only rollback: ${JSON.stringify(warning)} ${tail(r)}`);
+    } finally {
+      rmSync(join(inst, '.git'), { force: true });
+      renameSync(outside, join(inst, '.git'));
+    }
   }
 
   // Locally modified tracked file, uncommitted: deferred, nothing under web/ changes.

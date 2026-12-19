@@ -15,7 +15,8 @@
  * The CLI end to end is in updater-web-update-apply.test.mjs and
  * updater-web-update-recovery.test.mjs.
  */
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync, chmodSync } from 'fs';
+import fsCjs, { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync, chmodSync, symlinkSync } from 'fs';
+import { syncBuiltinESMExports } from 'module';
 import { join, dirname } from 'path';
 import { pathToFileURL } from 'url';
 import { spawn, spawnSync } from 'child_process';
@@ -1036,6 +1037,75 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     git(repo, 'reset', '-q', '--', 'web');
   }
   {
+    // The new index goes into index.lock in pieces when the system writes
+    // fewer bytes than asked: every piece is written before the rename. A write
+    // that cannot go on throws before it, so the index stays as it was and the
+    // update (HEAD included) is undone.
+    const [realWrite, realOpen, realClose] = [fsCjs.writeSync, fsCjs.openSync, fsCjs.closeSync];
+    const indexBytes = () => readFileSync(join(repo, '.git', 'index'));
+    // Only writes to index.lock are cut short: everything else (the journal)
+    // is written as usual.
+    const shortWrites = async (answer) => {
+      const lockFds = new Set();
+      fsCjs.openSync = function (path) {
+        const fd = realOpen.apply(this, arguments);
+        if (String(path).endsWith(`${'.git'}/index.lock`) || String(path).endsWith('\\.git\\index.lock')) lockFds.add(fd);
+        return fd;
+      };
+      fsCjs.closeSync = function (fd) {
+        lockFds.delete(fd);
+        return realClose.apply(this, arguments);
+      };
+      fsCjs.writeSync = function (fd, buffer, offset, length, ...rest) {
+        if (lockFds.has(fd) && length > 64) {
+          if (answer === 'short') return realWrite.call(this, fd, buffer, offset, 64, ...rest);
+          return 0;
+        }
+        return realWrite.apply(this, arguments);
+      };
+      syncBuiltinESMExports();
+      try {
+        return await txn({ service: 'running' });
+      } finally {
+        [fsCjs.writeSync, fsCjs.openSync, fsCjs.closeSync] = [realWrite, realOpen, realClose];
+        syncBuiltinESMExports();
+      }
+    };
+    seed();
+    const pieces = await shortWrites('short');
+    const verified = spawnSync('git', ['ls-files', '-s'], { cwd: repo, env: gitEnv, encoding: 'utf-8' });
+    if (pieces.result.status === 'updated' && verified.status === 0 && indexWebVs(repoHead()) === '') {
+      pass('an index written in short pieces: all of it lands before the rename, and git reads it');
+    } else fail(`short writes: ${JSON.stringify({ result: pieces.result, ls: verified.status, stderr: verified.stderr })}`);
+
+    seed();
+    const before = indexBytes();
+    const stuck = await shortWrites('none');
+    if (stuck.result.status === 'rolled-back' && /could not be written in full/.test(stuck.result.reason) && repoHead() === v1Sha
+      && Buffer.compare(indexBytes(), before) === 0 && !existsSync(join(repo, '.git', 'index.lock')) && webLib.readWebJournal(ctx) === null) {
+      pass('an index write that cannot finish: no rename, the index byte for byte as it was, and the update undone');
+    } else fail(`unfinished index write: ${JSON.stringify({ result: stuck.result, head: repoHead() === v1Sha, same: Buffer.compare(indexBytes(), before) === 0 })}`);
+  }
+  if (process.platform !== 'win32') {
+    // A symlinked index: git writes through the link, so replacing the link
+    // would cut the index loose. Deferred before anything is stopped or moved.
+    seed();
+    const indexFile = join(repo, '.git', 'index');
+    const real = join(repo, '.git', 'index-real');
+    renameSync(indexFile, real);
+    symlinkSync(real, indexFile);
+    let linked;
+    try {
+      linked = await txn({ service: 'running' });
+    } finally {
+      rmSync(indexFile, { force: true });
+      renameSync(real, indexFile);
+    }
+    if (linked.result.status === 'deferred' && /symbolic link/.test(linked.result.reason) && repoHead() === v1Sha && linked.events.length === 0) {
+      pass('a symlinked index: deferred before the dashboard is stopped or anything moves');
+    } else fail(`symlinked index: ${JSON.stringify({ result: linked.result, events: linked.events })}`);
+  }
+  {
     // The dashboard service's state cannot be read: deferred, not assumed stopped.
     seed();
     const c = webLib.createWebUpdateContext({
@@ -1267,14 +1337,14 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const files = () => { const [head, , dir, pkg] = JSON.parse(snapshot()); return JSON.stringify([head, dir, pkg]); };
     return { journal, runDir, before: snapshot(), snapshot, filesBefore: files(), files };
   };
-  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null, git = null } = {}) => {
+  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null, git = null, home = null } = {}) => {
     const warnings = [];
     const events = [];
     let state = service;
     const c = webLib.createWebUpdateContext({
       root: repo, dataRoot: repo, env: gitEnv, locallyModified: () => [], lockWaitMs: 100, log: () => {}, warn: (line) => warnings.push(line),
     });
-    Object.assign(c, { platform, uid: 501, home: service ? withPlist : withoutPlist, sleep: () => {} });
+    Object.assign(c, { platform, uid: 501, home: home || (service ? withPlist : withoutPlist), sleep: () => {} });
     c.run = run || ((command, args) => {
       events.push(`${command} ${args[0]}`);
       if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
@@ -1318,12 +1388,16 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     interrupted();
     rmSync(indexLock, { force: true });
     writeFileSync(indexLock, '');
+    // Another git command's lock: left, and the index is not touched under
+    // it; the journal stays, and the next run, with the lock gone, finishes.
     const other = recoverWith();
     const otherKept = existsSync(indexLock);
+    const waited = /index's web\/ entries could not be reset \(another git command is writing the index/.test(other.error) && webLib.readWebJournal(ctx) !== null;
     rmSync(indexLock, { force: true });
-    if (heldByRun && restoredWell(r) && released && restoredWell(other) && otherKept) {
-      pass('an index.lock the interrupted run held is removed by recover-web; one taken by another git command since is left');
-    } else fail(`index.lock after a crash: ${JSON.stringify({ heldByRun, released, r: r.result ?? r.error, other: other.result ?? other.error, otherKept })}`);
+    const after = recoverWith();
+    if (heldByRun && restoredWell(r) && released && otherKept && waited && restoredWell(after)) {
+      pass('an index.lock the interrupted run held is removed by recover-web; one another git command holds is left, and recovery waits for it');
+    } else fail(`index.lock after a crash: ${JSON.stringify({ heldByRun, released, r: r.result ?? r.error, other: other.result ?? other.error, otherKept, after: after.result ?? after.error })}`);
   }
   {
     // win32: the dashboard task's state cannot be read.
@@ -1633,6 +1707,48 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('a dashboard that stays about to run and never runs: reported, and the owed start is kept');
     } else fail(`transitional state: ${JSON.stringify({ ...stuck, record: existsSync(record) })}`);
     rmSync(record, { force: true });
+  }
+  {
+    // A start owed to a dashboard that is gone: uninstalled, or the per-user
+    // service now runs another checkout's web/. No start can settle it, so the
+    // record is dropped with a note, and recover-web succeeds.
+    const otherHome = join(base, 'tx-home-other');
+    mkdirSync(join(otherHome, 'Library', 'LaunchAgents'), { recursive: true });
+    writeFileSync(join(otherHome, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'),
+      `<dict><key>WorkingDirectory</key><string>${xmlEscape(join(base, 'other-checkout', 'web'))}</string></dict>\n`);
+    for (const [label, home] of [['uninstalled', withoutPlist], ['now another checkout\'s', otherHome]]) {
+      seed();
+      const record = join(webLib.webUpdateDir(ctx), 'restart-pending.json');
+      mkdirSync(webLib.webUpdateDir(ctx), { recursive: true });
+      writeFileSync(record, JSON.stringify({ version: 1, run: 'run-x', manager: 'launchd' }));
+      const r = recoverWith({ service: 'stopped', home });
+      if (r.result?.status === 'restarted' && !r.result.serviceError && !r.result.restarted && !existsSync(record)
+        && !r.events.includes('launchctl bootstrap') && r.warnings.some((w) => /Dropped the dashboard start/.test(w))) {
+        pass(`a start owed to a dashboard that is ${label}: the record is dropped with a note, nothing is started, and recover-web succeeds`);
+      } else fail(`owed start, dashboard ${label}: ${JSON.stringify({ ...r, record: existsSync(record) })}`);
+    }
+  }
+  {
+    // A git add between the undo's comparison and its index reset: the undo
+    // holds index.lock across both, so git refuses it and nothing is replaced.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterRenameTo: 'index' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    if (crash.status === 0 || !webLib.readWebJournal(ctx)) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
+    write('late.txt', 'mine\n');
+    let add = null;
+    const r = recoverWith({ gitRaw: (real) => (...args) => {
+      const out = real(...args);
+      if (args[0] === 'diff' && args.includes('--cached') && add === null) {
+        add = spawnSync('git', ['add', 'late.txt'], { cwd: repo, env: gitEnv, encoding: 'utf-8' });
+      }
+      return out;
+    } });
+    if (add && add.status !== 0 && /index\.lock/.test(add.stderr) && r.result?.status === 'restored' && repoHead() === v1Sha
+      && indexWebVs(v1Sha) === '' && !existsSync(join(repo, '.git', 'index.lock')) && !git(repo, 'ls-files', '--', 'late.txt')
+      && read(join(repo, 'late.txt')) === 'mine\n') {
+      pass('recover-web: a git add between the index comparison and its reset is refused (index.lock held), and the index is put back');
+    } else fail(`git add during the undo: ${JSON.stringify({ add: add && { status: add.status, stderr: add.stderr.slice(0, 200) }, r: r.result?.status ?? r.error })}`);
+    rmSync(join(repo, 'late.txt'), { force: true });
   }
   {
     // HEAD is put back but the index cannot be reset (another git command
