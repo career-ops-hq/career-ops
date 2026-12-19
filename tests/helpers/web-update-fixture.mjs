@@ -20,6 +20,9 @@ import { fileURLToPath } from 'url';
 import { spawnSync, execFileSync } from 'child_process';
 import { ownRootEnv } from '../helpers.mjs';
 
+/** XML-escapes a path for a plist, as web/src/lib/web-service.mjs does. */
+const xmlEscape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /**
@@ -213,6 +216,8 @@ export function createUpstreamFixture(fb) {
       const step = argv[0] === 'ci' ? 'ci' : 'build';
       if (env.CO_TEST_NPM_KILL === step) process.kill(process.pid, 'SIGKILL');
       if (env.CO_TEST_NPM_FAIL === step) return result(1);
+      // A file of the checkout edited while the build runs (the user at work).
+      if (env.CO_TEST_NPM_TOUCH && step === 'build') fs.appendFileSync(path.join(opts.cwd, '..', env.CO_TEST_NPM_TOUCH), 'edited during the build\\n');
       const version = JSON.parse(fs.readFileSync(path.join(opts.cwd, 'package.json'), 'utf-8')).version;
       const dir = path.join(opts.cwd, step === 'ci' ? 'node_modules' : '.next');
       fs.mkdirSync(dir, { recursive: true });
@@ -285,7 +290,7 @@ export function createUpstreamFixture(fb) {
     if (def) {
       mkdirSync(dirname(def), { recursive: true });
       writeFileSync(def, process.platform === 'darwin'
-        ? `<plist><dict><key>Label</key><string>io.career-ops.web</string><key>WorkingDirectory</key><string>${workDir}</string></dict></plist>\n`
+        ? `<plist><dict><key>Label</key><string>io.career-ops.web</string><key>WorkingDirectory</key><string>${xmlEscape(workDir)}</string></dict></plist>\n`
         : `[Service]\nWorkingDirectory=${workDir}\nExecStart=node scripts/start.mjs\n`);
     }
     writeFileSync(svcState, running ? 'running' : 'stopped');

@@ -15,7 +15,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { pass, fail, warn } from './helpers.mjs';
 import { ROOT, fixtureBase, createUpstreamFixture } from './helpers/web-update-fixture.mjs';
 
@@ -128,6 +128,41 @@ try {
       && read(join(inst, 'web', '.env.local')) === 'CAREER_OPS_FIXTURE_SECRET=keep-me\n' && subjects(`${before}..HEAD`).some((s) => /restore web\/ 0\.2\.0 -> 0\.1\.0/.test(s))) {
       pass('rollback --include-web --confirm restores the backup\'s web/ as one unit, reinstalled and rebuilt, keeping local files');
     } else fail(`rollback --include-web ${tail(r)}`);
+  }
+
+  // A system file edited while rollback --include-web rebuilt web/: web/ is
+  // restored, the core is left alone without --force.
+  {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    const version = join(inst, 'VERSION');
+    const r = cli(['rollback', '--include-web', '--confirm'], { CO_TEST_NPM_TOUCH: 'VERSION' });
+    if (applied.status === 0 && r.status !== 0 && /appeared while web\/ was being restored: .*VERSION/.test(r.stderr) && webAt() === installedWeb
+      && read(version).endsWith('edited during the build\n')) {
+      pass('rollback --include-web: a system file edited during the web/ restore is not overwritten; web/ is restored, the core left as it is');
+    } else fail(`edit during the web/ restore ${tail(r)}`);
+  }
+
+  // The backup's updater has no recover-web and the web/ restore failed: the
+  // core is not rolled back to it, so the same command can be run again.
+  {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    const backup = git(inst, 'branch', '--list', 'backup-pre-update-*', '--format=%(refname:short)').split('\n').filter(Boolean)[0];
+    const tree = git(inst, 'rev-parse', `${backup}^{tree}`);
+    const env = { ...process.env, GIT_INDEX_FILE: join(inst, '.git', 'tmp-index') };
+    spawnSync('git', ['read-tree', tree], { cwd: inst, env });
+    spawnSync('git', ['rm', '-q', '--cached', 'lib/update-web.mjs'], { cwd: inst, env });
+    const oldTree = spawnSync('git', ['write-tree'], { cwd: inst, env, encoding: 'utf8' }).stdout.trim();
+    rmSync(join(inst, '.git', 'tmp-index'), { force: true });
+    const oldBackup = git(inst, 'commit-tree', oldTree, '-p', backup, '-m', 'backup from before recover-web');
+    git(inst, 'update-ref', `refs/heads/${backup}`, oldBackup);
+    const versionBefore = read(join(inst, 'VERSION'));
+    const r = cli(['rollback', '--include-web', '--confirm'], { CO_TEST_NPM_FAIL: 'ci' });
+    if (applied.status === 0 && r.status === 4 && /core files were left as they are/.test(r.stderr) && read(join(inst, 'VERSION')) === versionBefore
+      && existsSync(join(inst, 'lib', 'update-web.mjs'))) {
+      pass('rollback --include-web to a backup without recover-web, web/ restore failed: the core is kept, so it can be retried');
+    } else fail(`old backup, failed web/ restore ${tail(r)}`);
   }
 
   // Locally modified tracked file, uncommitted: deferred, nothing under web/ changes.

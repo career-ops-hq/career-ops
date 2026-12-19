@@ -207,56 +207,122 @@ function lockStateOf(text) {
  */
 const UPDATE_LOCK_RECLAIM_GUARD_STALE_MS = 60_000;
 
-/** The guard's owner record: this process, plus a token no other holder shares. */
-function guardOwnerFile(guard) {
-  return join(guard, 'owner');
+/** How many 50 ms tries a joining child gives a reclaimer to finish. */
+const JOIN_GUARD_TRIES = 40;
+
+/**
+ * The guard's owner record is a file named for its token, `owner-<token>`: a
+ * name no other holder shares, so a step aimed at one owner's record can never
+ * land on another's.
+ */
+function guardOwnerFile(guard, token) {
+  return join(guard, `owner-${token}`);
 }
 
-/** Who holds the reclaim guard: 'live', 'dead' (owner gone, or nameless and old), or 'fresh' (nameless, young). */
-function guardHolder(guard) {
-  let owner;
+/** The owner records in the guard: `[{token, pid, host}]`, unreadable ones with no pid. */
+function guardOwners(guard) {
+  let names;
   try {
-    owner = JSON.parse(readFileSync(guardOwnerFile(guard), 'utf8'));
+    names = readdirSync(guard);
   } catch {
+    return [];
+  }
+  return names.filter((name) => name.startsWith('owner-')).map((name) => {
+    const token = name.slice('owner-'.length);
     try {
-      return Date.now() - statSync(guard).mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS ? { state: 'dead', token: '' } : { state: 'fresh' };
+      const owner = JSON.parse(readFileSync(join(guard, name), 'utf8'));
+      if (Number.isInteger(owner?.pid)) return { token, pid: owner.pid, host: owner.host };
+    } catch { /* empty or cut short: its writer was killed mid-write, or is writing now */ }
+    // A record that names no process is judged by its age, like a nameless guard.
+    let mtimeMs = Date.now();
+    try {
+      mtimeMs = statSync(join(guard, name)).mtimeMs;
+    } catch { /* gone meanwhile: young, so held */ }
+    return { token, mtimeMs };
+  });
+}
+
+/**
+ * Who holds the reclaim guard: 'live', 'fresh' (nameless and young), or 'dead'
+ * with the tokens of the gone owners whose records are to be cleared (none for
+ * a nameless guard that has aged out).
+ */
+function guardHolder(guard) {
+  const owners = guardOwners(guard);
+  if (owners.length === 0) {
+    try {
+      return Date.now() - statSync(guard).mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS ? { state: 'dead', tokens: [] } : { state: 'fresh' };
     } catch {
       return { state: 'fresh' };
     }
   }
-  if (owner?.host !== hostname() || !Number.isInteger(owner?.pid)) return { state: 'live' };
-  return processRunning(owner.pid) ? { state: 'live' } : { state: 'dead', token: String(owner.token || '') };
+  // Two records come only from a reclaimer stalled for a minute between making
+  // the guard and naming itself; neither holder goes on with two. Held while
+  // any of them runs.
+  const gone = (owner) => (Number.isInteger(owner.pid)
+    ? owner.host === hostname() && !processRunning(owner.pid)
+    : Date.now() - owner.mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS);
+  return owners.every(gone) ? { state: 'dead', tokens: owners.map((owner) => owner.token) } : { state: 'live' };
 }
 
-/** The token the guard's owner record holds, or '' when it has none. */
-function guardToken(dir) {
-  try {
-    return String(JSON.parse(readFileSync(guardOwnerFile(dir), 'utf8')).token || '');
-  } catch {
-    return '';
-  }
+/** True while `token`'s record is the guard's only owner record. */
+function ownsGuard(guard, token) {
+  const owners = guardOwners(guard);
+  return owners.length === 1 && owners[0].token === token;
 }
 
 /**
- * Remove a guard whose owner is gone. It is renamed aside first, an atomic step
- * only one remover wins, and deleted only if what was moved is still the dead
- * owner's: a guard a live reclaimer took meanwhile is put back.
+ * Break the guard of owners that are gone, so this process can take it.
+ *
+ * Every step names what it removes, and each fails rather than touch anything
+ * else: a gone owner's record is unlinked by its token-named path (one breaker
+ * wins; a record already gone, or a live owner's, is never hit), and the guard
+ * directory is removed with rmdir, which refuses a directory a live reclaimer
+ * has meanwhile written its record into.
+ *
+ * One gone owner: its record is unlinked and this process writes its own into
+ * the same directory. Otherwise (nameless, or several gone owners) the records
+ * go, then the directory, and the caller takes a fresh guard.
+ *
+ * @returns {'held' | 'cleared' | 'lost'}
  */
-function removeDeadGuard(guard, token) {
-  const aside = `${guard}.dead-${process.pid}-${randomBytes(4).toString('hex')}`;
-  try {
-    renameSync(guard, aside);
-  } catch {
-    return false;
-  }
-  if (guardToken(aside) !== token) {
+export function breakDeadGuard(guard, deadTokens, token) {
+  if (deadTokens.length === 1) {
     try {
-      renameSync(aside, guard);
-    } catch { /* another guard is in place: the moved one's owner finds it missing and steps back */ }
-    return false;
+      unlinkSync(guardOwnerFile(guard, deadTokens[0]));
+    } catch {
+      return 'lost';
+    }
+    try {
+      writeFileSync(guardOwnerFile(guard, token), JSON.stringify({ pid: process.pid, host: hostname(), token }), { flag: 'wx' });
+    } catch {
+      return 'lost';
+    }
+    return ownsGuard(guard, token) ? 'held' : 'lost';
   }
-  rmSync(aside, { recursive: true, force: true });
-  return true;
+  for (const dead of deadTokens) {
+    try {
+      unlinkSync(guardOwnerFile(guard, dead));
+    } catch { /* another breaker removed it */ }
+  }
+  // Anything else left in an abandoned guard (an earlier format's `owner`
+  // file, a stray file) would keep rmdir from ever succeeding. Owner records
+  // are left: one there now is a live reclaimer's, and rmdir then refuses.
+  let leftovers = [];
+  try {
+    leftovers = readdirSync(guard).filter((name) => !name.startsWith('owner-'));
+  } catch { /* gone: rmdir says so */ }
+  for (const name of leftovers) {
+    try {
+      rmSync(join(guard, name), { recursive: true, force: true });
+    } catch { /* rmdir refuses below */ }
+  }
+  try {
+    rmdirSync(guard);
+  } catch {
+    return 'lost';
+  }
+  return 'cleared';
 }
 
 /**
@@ -271,27 +337,11 @@ function removeDeadGuard(guard, token) {
 function reclaimStaleUpdateLock(root, content) {
   const path = join(root, '.update-lock');
   if (updateLockState(root).state !== 'stale') return false;
-  const guard = `${path}.reclaim`;
-  const token = randomBytes(8).toString('hex');
-  const takeGuard = () => {
-    mkdirSync(guard);
-    writeFileSync(guardOwnerFile(guard), JSON.stringify({ pid: process.pid, host: hostname(), token }), { flag: 'wx' });
-  };
-  try {
-    takeGuard();
-  } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') return false;
-    const holder = guardHolder(guard);
-    if (holder.state !== 'dead' || !removeDeadGuard(guard, holder.token)) return false;
-    try {
-      takeGuard();
-    } catch {
-      return false;
-    }
-  }
+  const token = takeReclaimGuard(root);
+  if (!token) return false;
   try {
     const stale = updateLockState(root);
-    if (stale.state !== 'stale' || guardToken(guard) !== token) return false;
+    if (stale.state !== 'stale' || !ownsGuard(`${path}.reclaim`, token)) return false;
     unlinkSync(path);
     writeFileSync(path, content, { flag: 'wx' });
     console.error(`Removed a stale .update-lock: the update that held it (process ${stale.pids.join(', ')}, started ${stale.started || 'at an unknown time'}) is no longer running.`);
@@ -299,10 +349,50 @@ function reclaimStaleUpdateLock(root, content) {
   } catch {
     return false;
   } finally {
-    try {
-      if (guardToken(guard) === token) rmSync(guard, { recursive: true, force: true });
-    } catch { /* its owner (this process) is gone once this exits, so the next reclaimer removes it */ }
+    releaseReclaimGuard(root, token);
   }
+}
+
+/**
+ * Take the reclaim guard (`.update-lock.reclaim`), breaking it only from owners
+ * that are gone. Held by reclaimers, and by a re-executed child while it adds
+ * itself to its parent's claim, so neither runs beside the other.
+ *
+ * @returns {string} this holder's token, or '' when the guard is held
+ */
+function takeReclaimGuard(root) {
+  const guard = join(root, '.update-lock.reclaim');
+  const token = randomBytes(8).toString('hex');
+  const takeGuard = () => {
+    mkdirSync(guard);
+    writeFileSync(guardOwnerFile(guard, token), JSON.stringify({ pid: process.pid, host: hostname(), token }), { flag: 'wx' });
+  };
+  try {
+    takeGuard();
+    return token;
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') return '';
+  }
+  const holder = guardHolder(guard);
+  if (holder.state !== 'dead') return '';
+  const broken = breakDeadGuard(guard, holder.tokens, token);
+  if (broken === 'held') return token;
+  if (broken === 'lost') return '';
+  try {
+    takeGuard();
+    return token;
+  } catch {
+    return '';
+  }
+}
+
+/** Give the guard up, only while it is still this holder's; otherwise take back only this holder's own record. */
+function releaseReclaimGuard(root, token) {
+  const guard = join(root, '.update-lock.reclaim');
+  try {
+    if (ownsGuard(guard, token)) rmSync(guard, { recursive: true, force: true });
+    else unlinkSync(guardOwnerFile(guard, token));
+  } catch { /* its owner (this process) is gone once this exits, so the next reclaimer removes it */ }
 }
 
 /**
@@ -320,12 +410,28 @@ function reclaimStaleUpdateLock(root, content) {
 export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS_UPDATE_LOCK_PID) || process.ppid } = {}) {
   const path = join(root, '.update-lock');
   if (parentPid === 1) return false;
+  // Under the reclaim guard, so no reclaimer judges the parent-only record
+  // stale and removes it while this child adds itself. A guard held by a live
+  // reclaimer for more than a moment: not joined, which stops this run.
+  let token = '';
+  for (let tries = 0; !token && tries < JOIN_GUARD_TRIES; tries++) {
+    token = takeReclaimGuard(root);
+    // Held only as the guard's sole record: a second record means another
+    // holder believes it holds it too.
+    if (token && !ownsGuard(join(root, '.update-lock.reclaim'), token)) {
+      releaseReclaimGuard(root, token);
+      token = '';
+    }
+    if (!token) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  if (!token) return false;
   // One open file for the read, the check and the write, so the claim checked
   // is the claim written to ('r+': never recreates a lock released meanwhile).
   let fd;
   try {
     fd = openSync(path, 'r+');
   } catch {
+    releaseReclaimGuard(root, token);
     return false;
   }
   try {
@@ -337,7 +443,10 @@ export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS
     const all = [...new Set([...(lock.pids || []), parentPid, process.pid])];
     // The record only gains ids, so it only grows and leaves no stale tail; a
     // reader that catches it half-written reads "unknown", which removes nothing.
-    writeSync(fd, `${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`, 0);
+    const record = Buffer.from(`${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`);
+    // A short write returns a count without throwing: anything less than the
+    // whole record is not a join.
+    if (writeSync(fd, record, 0, record.length, 0) !== record.length) return false;
     // Reclaimed while this ran (the parent died between the read and the
     // write): the write went to the file that was removed, and the lock at the
     // path now is another update's. Not this run's, so it stops.
@@ -350,6 +459,7 @@ export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS
     return false;
   } finally {
     closeSync(fd);
+    releaseReclaimGuard(root, token);
   }
 }
 
@@ -6007,12 +6117,32 @@ export function webStaleNotice(result) {
  * @param {string} [root]
  * @returns {string}
  */
-export function pendingWebUpdateJournal(root = ROOT) {
+/** The record of a dashboard start a web/ update still owes, or ''. */
+export function pendingDashboardRestart(root = ROOT) {
   try {
-    const path = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'web-update', 'journal.json');
+    const path = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'web-update', 'restart-pending.json');
     return existsSync(path) ? path : '';
   } catch {
     return '';
+  }
+}
+
+export function pendingWebUpdateJournal(root = ROOT) {
+  let path;
+  try {
+    path = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'web-update', 'journal.json');
+  } catch {
+    // No git dir to read: apply and rollback stop on their own git calls.
+    return '';
+  }
+  try {
+    lstatSync(path);
+    return path;
+  } catch (err) {
+    // Only a journal that is not there is absent. One that cannot be checked
+    // (a folder without permission) might be there: report it as pending, so
+    // apply and rollback stop before writing anything.
+    return /** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT' || /** @type {NodeJS.ErrnoException} */ (err).code === 'ENOTDIR' ? '' : path;
   }
 }
 
@@ -6181,6 +6311,11 @@ export function reportWebResult(result) {
       if (result.carried?.length) console.log(`Kept ${result.carried.length} untracked or ignored file(s) you had under web/ (for example ${result.carried[0]}).`);
       if (result.saved) console.log(`Ignored files the new web/ ships in their place were saved in ${result.saved}.`);
       if (result.cleanupError) console.error(`Cleaning up after the update failed: ${result.cleanupError}. It can be deleted once you have checked web/.`);
+      if (result.settleError) {
+        console.error(`web/ is updated and committed, but its update journal could not be removed (${result.settleError}).`);
+        console.error('Run `node update-system.mjs recover-web` to finish it: it keeps the new web/ and only cleans up.');
+        return false;
+      }
       if (result.serviceError) {
         console.error(`The dashboard service was running before the update and could not be started again: ${result.serviceError}`);
         console.error('Start it with: node web/scripts/web-service.mjs restart');
@@ -8646,8 +8781,10 @@ async function rollback() {
       console.error('No backup branches found. Nothing to rollback.');
       process.exit(1);
     }
-    // The backup as a commit, read once: the web/ transaction records it, and
-    // recover-web acts only on a commit id, never on a branch that can move.
+    // The backup as a commit, read once: every read of it below, the checkout
+    // and the web/ transaction use the same commit even if the branch moves
+    // meanwhile (recover-web acts only on a commit id). The branch name is kept
+    // for messages and for the refs named after it.
     const latestCommit = git('rev-parse', '--verify', `${latest}^{commit}`);
 
     console.log(`Rolling back to: ${latest}`);
@@ -8666,8 +8803,8 @@ async function rollback() {
     // current+bootstrap coverage still gives a conservative restore set.
     let backupManifestPaths = [];
     try {
-      const backupSource = git('show', `${latest}:update-system.mjs`);
-      const { file: backupManifestFile, paths: backupSystemPaths } = manifestSystemPathsAt(latest);
+      const backupSource = git('show', `${latestCommit}:update-system.mjs`);
+      const { file: backupManifestFile, paths: backupSystemPaths } = manifestSystemPathsAt(latestCommit);
       const backupBootstrapPaths = extractArrayFromSource(backupSource, 'BOOTSTRAP_PATHS');
       if (backupSystemPaths.length === 0) throw new Error(`SYSTEM_PATHS in ${backupManifestFile} is missing or empty`);
       backupManifestPaths = filterSafeManifestPaths(
@@ -8681,7 +8818,7 @@ async function rollback() {
 
     const restoreCandidates = mergePathLists(safeCurrentPaths, backupManifestPaths);
     const concreteWarnings = warnRejected('tree');
-    const backupFiles = manifestTreeFiles(restoreCandidates, latest, userPaths, {
+    const backupFiles = manifestTreeFiles(restoreCandidates, latestCommit, userPaths, {
       onRejected: concreteWarnings,
     });
 
@@ -8722,7 +8859,7 @@ async function rollback() {
     // is conservative across file/directory transitions: if either tree has a
     // leaf where the other has descendants, that path was not wholly new.
     const backupTreeFiles = targetPairAvailable
-      ? gitRaw('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latest, '--')
+      ? gitRaw('--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', latestCommit, '--')
         .split('\0')
         .filter(Boolean)
       : [];
@@ -8798,17 +8935,20 @@ async function rollback() {
     // differently; status already reports that file's changes.
     const restoreTargets = restoreFiles.filter(willTouch);
     const trackedFolded = new Set([...trackedFileSet].map(foldedPath));
-    const untrackedOnDisk = restoreTargets
-      .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
-      .map((path) => ({ code: '!!', path }));
     // An update apply left staged is uncommitted too, and undoing it is what
     // rollback is for: only changes made on top of it block.
-    const dirty = rollbackDirtyFiles(
-      [...gitStatusEntries(), ...untrackedOnDisk],
+    const dirtyNow = () => rollbackDirtyFiles(
+      [
+        ...gitStatusEntries(),
+        ...restoreTargets
+          .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
+          .map((path) => ({ code: '!!', path })),
+      ],
       restoreTargets,
       removalCandidates.filter(willTouch),
       stagedUpdateOwnedFiles(),
     );
+    const dirty = dirtyNow();
     if (dirty.length > 0) {
       if (!process.argv.includes('--force')) {
         throw new Error(
@@ -8824,6 +8964,13 @@ async function rollback() {
     // back an updater from before --include-web and remove lib/update-web.mjs,
     // and with them recover-web: the web/ transaction runs while this updater,
     // which can finish or recover it, is still the one installed.
+    // Whether the backup's updater has recover-web (and --include-web).
+    let backupHasRecoverWeb = true;
+    try {
+      gitQuiet('cat-file', '-e', `${latestCommit}:lib/update-web.mjs`);
+    } catch {
+      backupHasRecoverWeb = false;
+    }
     let webOk = true;
     if (includeWeb) {
       webOk = await runWebUpdate({
@@ -8835,13 +8982,41 @@ async function rollback() {
         rollback: true,
       });
       if (pendingWebUpdateJournal()) {
-        throw new Error('the web/ restore was interrupted and could not be undone, so the core files were left as they are. '
+        throw new Error('the web/ step left its update journal in place (see above), so the core files were left as they are. '
           + `Run \`node update-system.mjs recover-web\`, then \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\` again`);
       }
+      // The core restore would put back an updater with no recover-web or
+      // --include-web while web/ still needs one (not restored, or a dashboard
+      // start owed): the core is left as it is, and the same command retries.
+      if (!backupHasRecoverWeb && (!webOk || pendingDashboardRestart())) {
+        console.error('The core files were left as they are: the backup\'s updater has no recover-web or --include-web, and web/ is not settled yet (see above).');
+        console.error(`Fix what is reported (or run \`node update-system.mjs recover-web\`), then run \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\` again; `
+          + 'or run `node update-system.mjs rollback` to restore only the core files and leave web/ as it is.');
+        process.exit(WEB_UPDATE_INCOMPLETE_EXIT);
+      }
+      // The web/ step can take minutes (npm ci, a build): a system file edited
+      // meanwhile is not overwritten without --force, which saves it first.
+      const dirtyLater = dirtyNow().filter((file) => !dirty.includes(file));
+      if (dirtyLater.length > 0) {
+        if (!process.argv.includes('--force')) {
+          throw new Error(
+            `uncommitted changes to ${dirtyLater.length} system file(s) appeared while web/ was being restored: ${dirtyLater.join(', ')}. `
+            + `web/ is restored and settled; the core files were left as they are. Commit or stash them, then run the same command again, `
+            + 'or add --force to save a copy of each and roll back anyway.',
+          );
+        }
+        const { dir, saved } = saveRollbackBackups(dirtyLater);
+        console.log(`Saved ${saved.length} file(s) changed during the web/ restore to ${dir} before overwriting them.`);
+      }
+    } else if (pendingDashboardRestart() && !backupHasRecoverWeb) {
+      // A plain rollback is unchanged, but the start an earlier web/ update
+      // still owes would outlive the recover-web that makes it.
+      console.error('Rollback warning: an earlier web/ update still owes a dashboard start, and the restored updater has no recover-web. '
+        + 'Start the dashboard with `node web/scripts/web-service.mjs restart` once the rollback is done.');
     }
 
     const restored = [];
-    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
+    const checkoutArgs = ['--literal-pathspecs', 'checkout', latestCommit, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
     for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
       const batch = [];

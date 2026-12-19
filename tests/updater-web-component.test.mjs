@@ -22,6 +22,9 @@ import { spawn, spawnSync } from 'child_process';
 import { pass, fail } from './helpers.mjs';
 import { ROOT, fixtureBase } from './helpers/web-update-fixture.mjs';
 
+/** XML-escapes a path for a plist, as web/src/lib/web-service.mjs does. */
+const xmlEscape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 const fb = fixtureBase('co-web-component-');
 const { base, gitEnv, git, read, diskVsTree } = fb;
 
@@ -100,7 +103,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const unitFile = join(svcHome, '.config', 'systemd', 'user', 'career-ops-web.service');
   const writeDefinitions = (workDir) => {
     mkdirSync(dirname(plistFile), { recursive: true });
-    writeFileSync(plistFile, `<dict>\n  <key>WorkingDirectory</key>\n  <string>${workDir.replace(/&/g, '&amp;')}</string>\n</dict>\n`);
+    writeFileSync(plistFile, `<dict>\n  <key>WorkingDirectory</key>\n  <string>${xmlEscape(workDir)}</string>\n</dict>\n`);
     mkdirSync(dirname(unitFile), { recursive: true });
     writeFileSync(unitFile, `[Service]\nWorkingDirectory=${workDir.replace(/%/g, '%%')}\nExecStart="node" "scripts/start.mjs"\n`);
   };
@@ -144,7 +147,11 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   recorded.length = 0;
   const bare = webLib.dashboardServiceState({ ...ctxFor('darwin'), home: join(base, 'no-such-home') });
   const bareLinux = webLib.dashboardServiceState({ ...ctxFor('linux'), home: join(base, 'no-such-home') });
-  if (!bare.installed && !bareLinux.installed && recorded.length === 0) pass('no service definition: reported not installed without asking the manager');
+  // systemd: no unit file here, so the user manager is asked once, read-only,
+  // whether it has the unit loaded from elsewhere; nothing is stopped or started.
+  if (!bare.installed && !bareLinux.installed && JSON.stringify(recorded) === JSON.stringify(['systemctl --user show -p LoadState -p FragmentPath -p WorkingDirectory career-ops-web.service'])) {
+    pass('no service definition: reported not installed (launchd without asking; systemd after one read-only query to the user manager)');
+  }
   else fail(`missing definition: ${JSON.stringify({ bare, bareLinux, recorded })}`);
 
   // Another checkout's dashboard (one service name per user): seen, left alone,
@@ -212,6 +219,27 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('a dashboard about to run (systemd activating between restarts, a queued Windows task) counts as running, so it is stopped and started again');
     } else fail(`about-to-run states: ${JSON.stringify({ queued, activating: linuxIn('activating\n', 3) })}`);
     } else fail(`win32 task state: ${JSON.stringify({ running, ready, none, unreadable })}`);
+  }
+  {
+    // The unit file is not under this shell's XDG_CONFIG_HOME, but the user
+    // manager has the dashboard loaded from where it was installed: found
+    // through systemctl, so a running one is stopped rather than missed.
+    const root = join(base, 'xdg-checkout');
+    const elsewhere = join(base, 'xdg-elsewhere', 'career-ops-web.service');
+    const answer = (loaded) => (command, args) => {
+      if (args[1] === 'show') {
+        return loaded
+          ? { status: 0, stdout: `LoadState=loaded\nFragmentPath=${elsewhere}\nWorkingDirectory=${join(root, 'web')}\n`, stderr: '' }
+          : { status: 0, stdout: 'LoadState=not-found\nFragmentPath=\nWorkingDirectory=\n', stderr: '' };
+      }
+      return { status: 0, stdout: 'active\n', stderr: '' };
+    };
+    const ctxFor = (loaded) => ({ platform: 'linux', home: join(base, 'xdg-home'), env: { XDG_CONFIG_HOME: join(base, 'xdg-other') }, root, run: answer(loaded) });
+    const found = webLib.dashboardServiceState(ctxFor(true));
+    const absent = webLib.dashboardServiceState(ctxFor(false));
+    if (found.installed && found.running && !absent.installed) {
+      pass('systemd: a dashboard unit loaded from another config directory is found through the user manager');
+    } else fail(`systemd unit elsewhere: ${JSON.stringify({ found, absent })}`);
   }
   {
     // Where the installed scan job keeps its store, from its own definition.
@@ -407,7 +435,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const withPlist = join(base, 'tx-home-service');
   mkdirSync(join(withPlist, 'Library', 'LaunchAgents'), { recursive: true });
   writeFileSync(join(withPlist, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'),
-    `<dict><key>WorkingDirectory</key><string>${join(repo, 'web')}</string></dict>\n`);
+    `<dict><key>WorkingDirectory</key><string>${xmlEscape(join(repo, 'web'))}</string></dict>\n`);
   const withoutPlist = join(base, 'tx-home-empty');
   mkdirSync(withoutPlist, { recursive: true });
   const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null } = {}) => {
@@ -466,7 +494,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   {
     seed();
     const { result, events, state } = await txn({ service: 'running' });
-    if (updatedTo(result) && JSON.stringify(events) === JSON.stringify(['launchctl print', 'launchctl bootout', 'npm ci', 'npm run', 'launchctl bootstrap']) && state() === 'running') {
+    if (updatedTo(result) && JSON.stringify(events) === JSON.stringify(['launchctl print', 'launchctl bootout', 'npm ci', 'npm run', 'launchctl bootstrap', 'launchctl print']) && state() === 'running') {
       pass('running service: stopped before the swap, started after install and build; web/ committed in one commit on top');
     } else fail(`running service: ${JSON.stringify({ result, events, state: state() })}`);
   }
@@ -494,7 +522,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     seed();
     const { result, events, state } = await txn({ service: 'running', npmFail: 'ci' });
     if (result.status === 'rolled-back' && untouched() && read(join(repo, 'web', '.env.local')) === 'SECRET=1\n'
-      && events.at(-1) === 'launchctl bootstrap' && state() === 'running' && !existsSync(join(webLib.webUpdateDir(ctx), result.run || 'none'))) {
+      && events.lastIndexOf('launchctl bootstrap') > events.lastIndexOf('launchctl bootout') && state() === 'running' && !existsSync(join(webLib.webUpdateDir(ctx), result.run || 'none'))) {
       pass('npm ci fails: commit undone, previous tree back with its node_modules, service started again on it');
     } else fail(`failed install: ${JSON.stringify({ result, events })}`);
   }
@@ -941,7 +969,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (crash.status === 0 || !journal) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
     const runDir = join(webLib.webUpdateDir(ctx), journal.run);
     const snapshot = () => JSON.stringify([repoHead(), read(journalPath()), existsSync(runDir) && readdirSync(runDir).sort(), read(join(repo, 'web', 'package.json'))]);
-    return { journal, runDir, before: snapshot(), snapshot };
+    // The same, except that the journal may now record the start owed for a
+    // dashboard the recovery stopped.
+    const files = () => { const [head, , dir, pkg] = JSON.parse(snapshot()); return JSON.stringify([head, dir, pkg]); };
+    return { journal, runDir, before: snapshot(), snapshot, filesBefore: files(), files };
   };
   const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null } = {}) => {
     const warnings = [];
@@ -995,14 +1026,15 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   }
   {
     // The service is running and will not stop.
-    const { before, snapshot } = interrupted();
+    const { filesBefore, files } = interrupted();
     const r = recoverWith({
       service: 'running',
       run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: '', stderr: '' } : { status: 5, stdout: '', stderr: 'Boot-out failed: 5' }),
     });
-    if (/could not stop the dashboard service/.test(r.error) && snapshot() === before) {
-      pass('recover-web when the running dashboard service will not stop: refused before anything moved');
-    } else fail(`recover with a service that will not stop: ${JSON.stringify({ ...r, same: snapshot() === before })}`);
+    const owed = webLib.readWebJournal(ctx)?.service?.running === true;
+    if (/could not stop the dashboard service/.test(r.error) && files() === filesBefore && owed) {
+      pass('recover-web when the running dashboard service will not stop: refused before anything moved, the start owed kept in the journal');
+    } else fail(`recover with a service that will not stop: ${JSON.stringify({ ...r, same: files() === filesBefore, owed })}`);
   }
   {
     // A scheduled scan holds the runner lock.
@@ -1100,6 +1132,21 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`refused rename: ${JSON.stringify({ error: r.error, unchanged, after: after.result?.status })}`);
   }
   {
+    // The dashboard was not running when the update was interrupted but is
+    // now: recovery stops it, and the restore then fails. The start that stop
+    // made owed is in the journal, so the next recovery makes it once web/ is
+    // back, even with the service found stopped.
+    const { runDir } = interrupted();
+    chmodSync(runDir, 0o555);
+    const r = recoverWith({ service: 'running' });
+    chmodSync(runDir, 0o755);
+    const owed = webLib.readWebJournal(ctx)?.service?.running === true;
+    const after = recoverWith({ service: 'stopped' });
+    if (r.error && /left stopped/.test(r.error) && r.state() === 'stopped' && owed && restoredWell(after) && after.state() === 'running') {
+      pass('a dashboard stopped by a recovery that then failed: the start owed is in the journal, and the next recovery makes it');
+    } else fail(`owed start across a failed recovery: ${JSON.stringify({ error: r.error, state: r.state(), owed, after: after.result?.status ?? after.error, afterState: after.state() })}`);
+  }
+  {
     // No web/ before the update and the build fails: the failed new tree is
     // not mistaken for the only copy of web/.
     seed();
@@ -1139,6 +1186,21 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('a change staged under web/ that the disk no longer shows: the update defers and the index keeps it');
     } else fail(`staged-only change: ${JSON.stringify({ result, staged })}`);
     git(repo, 'reset', '-q', '--', 'web/src/a.ts');
+  }
+  {
+    // A deletion staged in the index defers like any staged change; a file
+    // only missing on disk, with nothing staged, is repaired by the update.
+    seed();
+    git(repo, 'rm', '-q', 'web/src/a.ts');
+    const deferred = webLib.planWebUpdate(ctx, target);
+    // Unstaged again: the file is now only missing on disk.
+    git(repo, 'reset', '-q', '--', 'web/src/a.ts');
+    rmSync(join(repo, 'web', 'src', 'a.ts'), { force: true });
+    const repaired = webLib.planWebUpdate(ctx, target);
+    git(repo, 'checkout', '-q', '--', 'web/src/a.ts');
+    if (deferred.action === 'blocked' && deferred.localChanges.includes('web/src/a.ts') && repaired.action === 'ready' && !repaired.localChanges.includes('web/src/a.ts')) {
+      pass('a deletion staged under web/ defers the update; a file only missing on disk is repaired');
+    } else fail(`staged deletion: ${JSON.stringify({ deferred: [deferred.action, deferred.localChanges], repaired: [repaired.action, repaired.localChanges] })}`);
   }
   {
     // A rollback to a backup with no web/: reported, never treated as "nothing to do".
@@ -1182,11 +1244,96 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`garbled restart record: ${JSON.stringify(garbled)}`);
   }
   {
+    // The start command returns but the dashboard does not come up: the owed
+    // start is kept, so the next recover-web tries again.
+    seed();
+    const record = join(webLib.webUpdateDir(ctx), 'restart-pending.json');
+    mkdirSync(webLib.webUpdateDir(ctx), { recursive: true });
+    writeFileSync(record, JSON.stringify({ version: 1, run: 'run-x', manager: 'launchd' }));
+    const r = recoverWith({
+      service: 'stopped',
+      run: (command, args) => (args[0] === 'print' ? { status: 113, stdout: '', stderr: 'not found' } : { status: 0, stdout: '', stderr: '' }),
+    });
+    if (r.result?.status === 'restarted' && /not running/.test(r.result.serviceError || '') && existsSync(record)) {
+      pass('a start command that returns while the dashboard stays stopped: reported, and the owed start is kept for the next try');
+    } else fail(`unconfirmed start: ${JSON.stringify({ ...r, record: existsSync(record) })}`);
+    rmSync(record, { force: true });
+  }
+  {
+    // HEAD is put back but the index cannot be reset (another git command
+    // holds index.lock): the journal stays, and the next run finishes the reset.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crashed = webLib.readWebJournal(ctx);
+    if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
+    const runDir = join(webLib.webUpdateDir(ctx), crashed.run);
+    const indexLock = join(repo, '.git', 'index.lock');
+    writeFileSync(indexLock, '');
+    const r = recoverWith();
+    rmSync(indexLock, { force: true });
+    const kept = webLib.readWebJournal(ctx);
+    const midway = /index's web\/ entries could not be reset/.test(r.error) && kept?.indexRestore === true && repoHead() === v1Sha && repoDiskIs(v1Web);
+    const after = recoverWith();
+    const indexClean = spawnSync('git', ['diff', '--cached', '--quiet', 'HEAD', '--', 'web/'], { cwd: repo, env: gitEnv }).status === 0;
+    if (midway && restoredWell(after) && indexClean && !existsSync(runDir)) {
+      pass('recover-web whose index reset fails: files and HEAD back, journal kept; the next run resets the index and finishes');
+    } else fail(`index reset failure: ${JSON.stringify({ error: r.error, kept: kept && { phase: kept.phase, indexRestore: kept.indexRestore }, head: repoHead() === v1Sha, after: after.result?.status ?? after.error, indexClean })}`);
+  }
+  {
+    // Looking for processes in web/ throws: nothing moves, the scan lock is
+    // released and the dashboard stopped for the check is started again.
+    const { filesBefore, files } = interrupted();
+    const lockDir = webLib.scheduledRunnerLockDir({ dataRoot: repo, env: {} });
+    const r = recoverWith({ service: 'running', processDirs: () => { throw new Error('ps table unreadable'); } });
+    if (/cannot be told: looking for them failed \(ps table unreadable\)/.test(r.error) && files() === filesBefore && r.state() === 'running' && !existsSync(lockDir)) {
+      pass('recover-web whose process check throws: refused before anything moved, scan lock released, dashboard started again');
+    } else fail(`throwing process check: ${JSON.stringify({ ...r, same: files() === filesBefore, state: r.state(), lockLeft: existsSync(lockDir) })}`);
+    rmSync(join(repo, 'data'), { recursive: true, force: true });
+    const cleanup = recoverWith();
+    if (!restoredWell(cleanup)) fail(`cleanup after the throwing process check: ${JSON.stringify(cleanup.error || cleanup.result?.status)}`);
+  }
+  {
+    // The update went through but its journal could not be removed: not
+    // reported as done (exit 4), and recover-web is named to finish it.
+    const { reportWebResult } = await import(pathToFileURL(join(ROOT, 'update-system.mjs')).href);
+    const lines = [];
+    const [log, err] = [console.log, console.error];
+    console.log = (line) => lines.push(String(line));
+    console.error = (line) => lines.push(String(line));
+    let ok;
+    try {
+      ok = reportWebResult({ status: 'updated', from: '1.0.0', to: '2.0.0', settleError: 'EPERM: operation not permitted' });
+    } finally {
+      [console.log, console.error] = [log, err];
+    }
+    if (ok === false && lines.some((l) => /journal could not be removed/.test(l)) && lines.some((l) => /recover-web/.test(l))) {
+      pass('an update whose journal could not be removed: reported as incomplete, with recover-web to finish it');
+    } else fail(`unsettled journal report: ${JSON.stringify({ ok, lines })}`);
+  }
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    // A journal folder that cannot be read might hold a journal: reported as
+    // pending, so apply and rollback stop, never read as "none".
+    const { pendingWebUpdateJournal } = await import(pathToFileURL(join(ROOT, 'update-system.mjs')).href);
+    seed();
+    const dir = webLib.webUpdateDir(ctx);
+    mkdirSync(dir, { recursive: true });
+    const none = pendingWebUpdateJournal(repo);
+    chmodSync(dir, 0o000);
+    let locked;
+    try {
+      locked = pendingWebUpdateJournal(repo);
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+    if (none === '' && locked.endsWith('journal.json')) pass('a web-update folder that cannot be read counts as a pending journal, not as none');
+    else fail(`unreadable journal folder: ${JSON.stringify({ none, locked })}`);
+  }
+  {
     // Another checkout's dashboard is installed: this update leaves it alone.
     seed();
     const plist = join(withPlist, 'Library', 'LaunchAgents', 'io.career-ops.web.plist');
     const mine = read(plist);
-    writeFileSync(plist, `<dict><key>WorkingDirectory</key><string>${join(base, 'elsewhere', 'web')}</string></dict>\n`);
+    writeFileSync(plist, `<dict><key>WorkingDirectory</key><string>${xmlEscape(join(base, 'elsewhere', 'web'))}</string></dict>\n`);
     const logged = [];
     const { result, events, state } = await txn({ service: 'running' });
     writeFileSync(plist, mine);

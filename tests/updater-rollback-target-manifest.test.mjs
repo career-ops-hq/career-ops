@@ -1075,10 +1075,13 @@ function readMaybe(path) {
       'rollback succeeds with more restored files than one command line can name',
       `bulk rollback failed (status ${result.status}): ${output.slice(-600)}`,
     );
+    // Rollback checks out the backup by its commit id, read once, so a moving
+    // branch cannot change what it restores.
+    const backupCommit = execFileSync('git', ['rev-parse', `${fixture.backup}^{commit}`], { cwd: dir, encoding: 'utf8' }).trim();
     const checkouts = readFileSync(trace, 'utf8').trim().split('\n')
       .map((line) => JSON.parse(line))
       .filter((event) => event.event === 'start' && event.argv.includes('checkout')
-        && event.argv.includes(fixture.backup))
+        && event.argv.includes(backupCommit))
       .map((event) => event.argv.slice(1));
     check(
       checkouts.length > 0 && checkouts.length <= 10,
