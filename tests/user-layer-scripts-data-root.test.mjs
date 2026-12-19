@@ -13,6 +13,11 @@
 // holding only the script's import closure, so reading the wrong root cannot be
 // masked by the repository's own user-layer files. Each code root also carries a
 // decoy user-layer file that a __dirname-relative lookup would pick up instead.
+//
+// These scripts keep a separate code root because their decoys live in it, and
+// batch-state.tsv belongs to the code root. Each case sets CAREER_OPS_ROOT only:
+// the other ways to name a data root are path-resolver.mjs's, and
+// tests/data-root-contract.test.mjs covers the rest of the scripts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -34,7 +39,6 @@ const NODE_MODULES = (() => {
   const pkg = createRequire(join(ROOT, 'package.json')).resolve('js-yaml/package.json');
   return pkg.slice(0, pkg.lastIndexOf(`${sep}node_modules${sep}`) + `${sep}node_modules`.length);
 })();
-const MODES = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'marker'];
 // Anything that could point a child at the developer's real files, or change
 // the code path under test, is cleared before the per-case env is applied.
 const CLEARED_ENV = [
@@ -95,13 +99,11 @@ function write(path, content) {
   writeFileSync(path, content);
 }
 
-/** Child env selecting the data root via `mode`; the marker lives in the code root. */
-function envFor(mode, { code, data }, extra = {}) {
+/** Child env with CAREER_OPS_ROOT naming the data root. */
+function envFor({ data }, extra = {}) {
   const env = { ...process.env };
   for (const key of CLEARED_ENV) delete env[key];
-  if (mode === 'marker') writeFileSync(join(code, '.career-ops-data'), data);
-  else env[mode] = data;
-  return { ...env, ...extra };
+  return { ...env, CAREER_OPS_ROOT: data, ...extra };
 }
 
 function run(f, script, args, env, input) {
@@ -119,31 +121,29 @@ function run(f, script, args, env, input) {
 
 // ── batch-tailor.mjs ─────────────────────────────────────────────────────────
 
-for (const mode of MODES) {
-  test(`batch-tailor.mjs reads reports/ from the data root (${mode})`, (t) => {
-    const f = fixture(t, 'batch-tailor.mjs');
-    // batch/ is System Layer: the default state file stays on the code root.
-    write(join(f.code, 'batch', 'batch-state.tsv'),
-      'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
-      + '1\thttps://example.com/job\tcompleted\t-\t-\t007\t4.5\t-\t0\n');
-    const report = join(f.data, 'reports', '007-fabrikam-2026-01-01.md');
-    write(report, '# Fabrikam\n');
-    write(join(f.code, 'reports', '007-decoy-2026-01-01.md'), '# decoy\n');
+test('batch-tailor.mjs reads reports/ from the data root', (t) => {
+  const f = fixture(t, 'batch-tailor.mjs');
+  // batch/ is System Layer: the default state file stays on the code root.
+  write(join(f.code, 'batch', 'batch-state.tsv'),
+    'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+    + '1\thttps://example.com/job\tcompleted\t-\t-\t007\t4.5\t-\t0\n');
+  const report = join(f.data, 'reports', '007-fabrikam-2026-01-01.md');
+  write(report, '# Fabrikam\n');
+  write(join(f.code, 'reports', '007-decoy-2026-01-01.md'), '# decoy\n');
 
-    // An empty PATH keeps the worker spawn from reaching a real `claude`: it
-    // fails with ENOENT, so the batch returns failure after logging it. Windows keys the
-    // variable as `Path`, so every casing is replaced.
-    const env = envFor(mode, f);
-    for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
-    env.PATH = join(f.dir, 'empty-bin');
+  // An empty PATH keeps the worker spawn from reaching a real `claude`: it
+  // fails with ENOENT, so the batch returns failure after logging it. Windows keys the
+  // variable as `Path`, so every casing is replaced.
+  const env = envFor(f);
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+  env.PATH = join(f.dir, 'empty-bin');
 
-    const result = run(f, 'batch-tailor.mjs', ['--min-score', '4.0'], env);
-    assert.equal(result.status, 1, describeSpawn(result));
-    assert.ok(result.output.includes(`Report: ${report}`),
-      `expected the data-root report to be handed to the worker:\n${result.output}`);
-    assert.doesNotMatch(result.output, /decoy/, `batch-tailor read reports/ from the code root:\n${result.output}`);
-  });
-}
+  const result = run(f, 'batch-tailor.mjs', ['--min-score', '4.0'], env);
+  assert.equal(result.status, 1, describeSpawn(result));
+  assert.ok(result.output.includes(`Report: ${report}`),
+    `expected the data-root report to be handed to the worker:\n${result.output}`);
+  assert.doesNotMatch(result.output, /decoy/, `batch-tailor read reports/ from the code root:\n${result.output}`);
+});
 
 // ── cv-templates.mjs ─────────────────────────────────────────────────────────
 
@@ -160,72 +160,48 @@ function cvTemplatesFixture(t) {
   return f;
 }
 
-for (const mode of MODES) {
-  test(`cv-templates.mjs reads config/profile.yml from the data root (${mode})`, (t) => {
-    const f = cvTemplatesFixture(t);
-    const result = run(f, 'cv-templates.mjs', ['resolve', 'cv'], envFor(mode, f));
-    assert.equal(result.status, 0, describeSpawn(result));
-    assert.equal(result.stdout.trim(), join(f.code, 'templates', 'cv-template.fancy.html'),
-      'expected the data-root profile default, resolved against the code-root templates/');
-  });
-}
+test('cv-templates.mjs reads config/profile.yml from the data root', (t) => {
+  const f = cvTemplatesFixture(t);
+  const result = run(f, 'cv-templates.mjs', ['resolve', 'cv'], envFor(f));
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(result.stdout.trim(), join(f.code, 'templates', 'cv-template.fancy.html'),
+    'expected the data-root profile default, resolved against the code-root templates/');
+});
 
 test('cv-templates.mjs: CAREER_OPS_PROFILE still overrides the data-root profile', (t) => {
   const f = cvTemplatesFixture(t);
   const override = join(f.dir, 'override-profile.yml');
   write(override, 'cv:\n  template: bold\n');
   const result = run(f, 'cv-templates.mjs', ['resolve', 'cv'],
-    envFor('CAREER_OPS_ROOT', f, { CAREER_OPS_PROFILE: override }));
+    envFor(f, { CAREER_OPS_PROFILE: override }));
   assert.equal(result.status, 0, describeSpawn(result));
   assert.equal(result.stdout.trim(), join(f.code, 'templates', 'cv-template.bold.html'));
 });
 
 // ── openrouter-runner.mjs ────────────────────────────────────────────────────
 
-for (const mode of MODES) {
-  test(`openrouter-runner.mjs reads reports/ and the model blacklist from the data root (${mode})`, (t) => {
-    // tracker-parse.mjs reads its alias table at import time; the runner reads
-    // the English mode canon from the code root before any command.
-    const f = fixture(t, 'openrouter-runner.mjs', {
-      nodeModules: true, assets: ['tracker-aliases.json', 'modes/_shared.md', 'modes/oferta.md'],
-    });
-    write(join(f.data, 'data', 'model-blacklist.json'), JSON.stringify(['a/one:free', 'b/two:free']));
-    write(join(f.code, 'data', 'model-blacklist.json'),
-      JSON.stringify(['d/1:free', 'd/2:free', 'd/3:free', 'd/4:free', 'd/5:free'])); // decoy
-    // Scored below the 4.0 gate, so `apply` stops at the confirmation prompt
-    // (answered "no") before any network call. A pinned model skips the
-    // free-model fetch that would otherwise run first.
-    write(join(f.data, 'reports', '009-fabrikam-2026-01-01.md'), '# Fabrikam\n\n**Score:** 2.0/5\n');
-
-    const result = run(f, 'openrouter-runner.mjs', ['apply', '9'],
-      envFor(mode, f, { CAREER_OPS_MODEL: 'test/pinned:free' }), 'no\n');
-    assert.equal(result.status, 0, describeSpawn(result));
-    assert.doesNotMatch(result.output, /Report not found/, `apply looked for reports/ off the code root:\n${result.output}`);
-    assert.match(result.output, /scored 2\.0\/5/, result.output);
-    assert.match(result.output, /Aborted\./, result.output);
-    assert.match(result.output, /Loaded 2 pre-blacklisted model\(s\)/,
-      `model-blacklist.json was not read from the data root:\n${result.output}`);
+test('openrouter-runner.mjs reads reports/ and the model blacklist from the data root', (t) => {
+  // tracker-parse.mjs reads its alias table at import time; the runner reads
+  // the English mode canon from the code root before any command.
+  const f = fixture(t, 'openrouter-runner.mjs', {
+    nodeModules: true, assets: ['tracker-aliases.json', 'modes/_shared.md', 'modes/oferta.md'],
   });
-}
+  write(join(f.data, 'data', 'model-blacklist.json'), JSON.stringify(['a/one:free', 'b/two:free']));
+  write(join(f.code, 'data', 'model-blacklist.json'),
+    JSON.stringify(['d/1:free', 'd/2:free', 'd/3:free', 'd/4:free', 'd/5:free'])); // decoy
+  // Scored below the 4.0 gate, so `apply` stops at the confirmation prompt
+  // (answered "no") before any network call. A pinned model skips the
+  // free-model fetch that would otherwise run first.
+  write(join(f.data, 'reports', '009-fabrikam-2026-01-01.md'), '# Fabrikam\n\n**Score:** 2.0/5\n');
 
-// cmdEvaluate reserves its report number only AFTER a live OpenRouter call (the
-// API URL is hardcoded), so the child-process cases above cannot reach the
-// reserve/release call sites offline. Pin their arguments at the source level
-// instead: the allocator's own tests call it directly and would stay green if
-// either call site drifted back to the code root.
-test('openrouter-runner.mjs reserves and releases report numbers under DATA_ROOT', () => {
-  const src = readFileSync(join(ROOT, 'openrouter-runner.mjs'), 'utf-8');
-  const reserve = src.match(/reserveReportNumbers\(\s*1\s*,\s*\{([^}]*)\}/);
-  assert.ok(reserve, 'reserveReportNumbers(1, { ... }) call not found');
-  assert.match(reserve[1], /rootDir:\s*DATA_ROOT\b/, `reserve rootDir is not DATA_ROOT: ${reserve[1]}`);
-  assert.match(reserve[1], /reportsDir:\s*path\.join\(\s*DATA_ROOT\s*,\s*'reports'\s*\)/,
-    `reserve reportsDir is not under DATA_ROOT: ${reserve[1]}`);
-  const release = src.match(/releaseReportNumbers\([^,]+,\s*\{([^}]*)\}/);
-  assert.ok(release, 'releaseReportNumbers(..., { ... }) call not found');
-  assert.match(release[1], /reportsDir:\s*path\.join\(\s*DATA_ROOT\s*,\s*'reports'\s*\)/,
-    `release reportsDir is not under DATA_ROOT: ${release[1]}`);
-  assert.doesNotMatch(src, /path\.join\(\s*__dirname\s*,\s*'(?:reports|data)'/,
-    'openrouter-runner.mjs still joins a user-layer directory onto __dirname');
+  const result = run(f, 'openrouter-runner.mjs', ['apply', '9'],
+    envFor(f, { CAREER_OPS_MODEL: 'test/pinned:free' }), 'no\n');
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.doesNotMatch(result.output, /Report not found/, `apply looked for reports/ off the code root:\n${result.output}`);
+  assert.match(result.output, /scored 2\.0\/5/, result.output);
+  assert.match(result.output, /Aborted\./, result.output);
+  assert.match(result.output, /Loaded 2 pre-blacklisted model\(s\)/,
+    `model-blacklist.json was not read from the data root:\n${result.output}`);
 });
 
 // ── merge-tracker.mjs / reserve-report-num.mjs ───────────────────────────────
@@ -260,27 +236,23 @@ function assertRefused(f, result) {
     'the batch runner refused this row, so a merge run by hand must not add it');
 }
 
-for (const mode of MODES) {
-  test(`merge-tracker.mjs reads batch-state.tsv from the code root (${mode})`, (t) => {
-    const f = mergeFixture(t, 'code');
-    assertRefused(f, run(f, 'merge-tracker.mjs', [], envFor(mode, f)));
-  });
-}
+test('merge-tracker.mjs reads batch-state.tsv from the code root', (t) => {
+  const f = mergeFixture(t, 'code');
+  assertRefused(f, run(f, 'merge-tracker.mjs', [], envFor(f)));
+});
 
 test('merge-tracker.mjs reads the data root batch-state.tsv when the code root has none', (t) => {
   const f = mergeFixture(t, 'data');
-  assertRefused(f, run(f, 'merge-tracker.mjs', [], envFor('CAREER_OPS_ROOT', f)));
+  assertRefused(f, run(f, 'merge-tracker.mjs', [], envFor(f)));
 });
 
-for (const mode of MODES) {
-  test(`reserve-report-num.mjs reads batch-state.tsv from the code root (${mode})`, (t) => {
-    const f = fixture(t, 'reserve-report-num.mjs', { nodeModules: true, assets: ['tracker-aliases.json'] });
-    write(join(f.code, 'batch', 'batch-state.tsv'), BATCH_STATE_HEADER + failedRow('001'));
-    const result = run(f, 'reserve-report-num.mjs', [], envFor(mode, f));
-    assert.equal(result.status, 0, describeSpawn(result));
-    assert.equal(result.stdout.trim(), '002', `001 is recorded as failed and must not be handed out:\n${result.output}`);
-  });
-}
+test('reserve-report-num.mjs reads batch-state.tsv from the code root', (t) => {
+  const f = fixture(t, 'reserve-report-num.mjs', { nodeModules: true, assets: ['tracker-aliases.json'] });
+  write(join(f.code, 'batch', 'batch-state.tsv'), BATCH_STATE_HEADER + failedRow('001'));
+  const result = run(f, 'reserve-report-num.mjs', [], envFor(f));
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(result.stdout.trim(), '002', `001 is recorded as failed and must not be handed out:\n${result.output}`);
+});
 
 // A data root can keep a batch-state.tsv of its own. The runner never copies
 // its rows into the code root's file, so once the code root had one, the
@@ -289,14 +261,14 @@ for (const mode of MODES) {
 test('merge-tracker.mjs still refuses a number the data root batch-state.tsv recorded as failed', (t) => {
   const f = mergeFixture(t, 'data');
   write(join(f.code, 'batch', 'batch-state.tsv'), BATCH_STATE_HEADER + completedRow('003'));
-  assertRefused(f, run(f, 'merge-tracker.mjs', [], envFor('CAREER_OPS_ROOT', f)));
+  assertRefused(f, run(f, 'merge-tracker.mjs', [], envFor(f)));
 });
 
 test('reserve-report-num.mjs skips a number the data root batch-state.tsv recorded as failed', (t) => {
   const f = fixture(t, 'reserve-report-num.mjs', { nodeModules: true, assets: ['tracker-aliases.json'] });
   write(join(f.data, 'batch', 'batch-state.tsv'), BATCH_STATE_HEADER + failedRow('001'));
   write(join(f.code, 'batch', 'batch-state.tsv'), BATCH_STATE_HEADER + completedRow('-'));
-  const result = run(f, 'reserve-report-num.mjs', [], envFor('CAREER_OPS_ROOT', f));
+  const result = run(f, 'reserve-report-num.mjs', [], envFor(f));
   assert.equal(result.status, 0, describeSpawn(result));
   assert.equal(result.stdout.trim(), '002', `001 is recorded as failed in the data root and must not be handed out:\n${result.output}`);
 });
