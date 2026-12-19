@@ -453,6 +453,35 @@ const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], [
   .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
   .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: word(name) })));
+// Per country code, its known cities followed right there by that code: "Pune, IN",
+// "pune in". In "Pune or Indianapolis, IN" the IN belongs to Indianapolis.
+const CITY_BEFORE_OWN_CODE = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
+  const cities = PLACE_ALIASES.filter(([c]) => c === code).map(([, name]) => escape(name)).join('|');
+  const own = `(?:\\s*,\\s*|\\s+)${code.toLowerCase()}(?![\\p{L}\\p{N}])`;
+  return [code, new RegExp(`(?<![\\p{L}\\p{N}])(${cities})(?:${own})+`, 'gu')];
+}));
+
+/**
+ * The location without a two-letter code that is the country of the well-known
+ * city right before it. "Pune, IN" names Pune, so IN there is India, not
+ * Indiana; "Toronto, CA" is Canada and "München, DE, 80802" is Germany. Only
+ * that code goes, so a US state named elsewhere in the text still counts,
+ * whatever separates the places: "Pune, IN/Indianapolis, IN" keeps Indiana.
+ * Only the curated city list counts, which leaves out names US towns share:
+ * "Ontario, CA" and "Malta, MT" keep their state. "Holland, MI" and "Paris, TX"
+ * keep it too, because MI and TX are not the city's country.
+ * @param {string} location - one or more places, any case
+ * @param {string} code - the two-letter code, any case
+ * @returns {string} the folded text without those codes, or the input unchanged
+ *   when it has none
+ */
+export function withoutCityCountryCode(location, code) {
+  const pairs = CITY_BEFORE_OWN_CODE.get(code.toUpperCase());
+  if (!pairs) return location;
+  const text = fold(location);
+  const rest = text.replace(pairs, '$1');
+  return rest === text ? location : rest;
+}
 // These regions never include the US or Canada.
 const REGION_LABEL = /(?<![\p{L}\p{N}])(?:emea|apac|europe|latam)(?![\p{L}\p{N}])/u;
 const NORTH_AMERICA = new Set(['US', 'CA']);
@@ -499,7 +528,8 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     const part = segment.replace(US_STATE_NAMES_WITH_COUNTRY_WORD, ' ');
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
-    const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code)) && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(part));
+    const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
+      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(part, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);
     else named.push(...AMBIGUOUS_CITIES.filter(p => p.match.test(part)).map(p => p.codes));
