@@ -1,0 +1,61 @@
+// extractGapsByCompany ties each 🔴 line of question-bank.md to the company
+// whose section it is in. A sub-heading inside that section used to end it, and
+// a company name matched inside a longer word.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { extractGapsByCompany } from '../weekly-digest.mjs';
+
+const gaps = (lines, companies) => Object.fromEntries(extractGapsByCompany(lines.join('\n'), companies));
+
+test('a sub-heading keeps its company', () => {
+  assert.deepEqual(
+    gaps([
+      '## Acme Corp',
+      '- 🔴 Why us',
+      '### Behavioral',
+      '- 🔴 Conflict story',
+      '#### Follow-ups',
+      '- 🔴 What changed after',
+      '### System design',
+      '- 🔴 Rate limiter',
+    ], ['Acme Corp']),
+    { 'Acme Corp': ['🔴 Why us', '🔴 Conflict story', '🔴 What changed after', '🔴 Rate limiter'] },
+  );
+});
+
+test('a heading at the same or a higher level ends the section', () => {
+  assert.deepEqual(
+    gaps(['## Acme Corp', '### Technical', '- 🔴 in', '## Globex', '- 🔴 out', '### Technical', '- 🔴 out'], ['Acme Corp']),
+    { 'Acme Corp': ['🔴 in'] },
+  );
+  assert.deepEqual(
+    gaps(['### Acme Corp', '- 🔴 in', '## General', '- 🔴 out'], ['Acme Corp']),
+    { 'Acme Corp': ['🔴 in'] },
+  );
+});
+
+test('a company under a topic heading does not leak into its sibling', () => {
+  assert.deepEqual(
+    gaps(['## Technical', '- 🔴 out', '### Acme Corp', '- 🔴 in', '### Globex', '- 🔴 out'], ['Acme Corp']),
+    { 'Acme Corp': ['🔴 in'] },
+  );
+});
+
+test('a company name is matched whole', () => {
+  assert.deepEqual(gaps(['## Metabase', '- 🔴 SQL'], ['Meta']), {});
+  assert.deepEqual(gaps(['## Canada Post', '- 🔴 SQL'], ['Ada']), {});
+  for (const heading of ['## Meta', '## META: onsite', '## Questions (Meta)', "## Meta's loop", '## Meta株式会社']) {
+    assert.deepEqual(gaps([heading, '- 🔴 SQL'], ['Meta']), { Meta: ['🔴 SQL'] }, heading);
+  }
+});
+
+test('the longest company name in a heading wins', () => {
+  assert.deepEqual(gaps(['## Acme Labs', '- 🔴 SQL'], ['Acme', 'Acme Labs']), { 'Acme Labs': ['🔴 SQL'] });
+});
+
+test('punctuation and non-Latin letters in a name are literal', () => {
+  for (const name of ['Yahoo!', 'C3.ai', 'AT&T', 'A&&B (EU) [x]-y/z', 'E*TRADE', '--^^ Co', 'Société Générale', 'ソニー', '삼성']) {
+    assert.deepEqual(gaps([`## ${name} | Engineer`, '- 🔴 SQL'], [name]), { [name]: ['🔴 SQL'] }, name);
+  }
+});

@@ -168,14 +168,25 @@ export function loadSessions(dir = DEFAULT_SESSIONS_DIR) {
 // ── Question bank (best-effort, optional) ──────────────────────────
 
 /**
+ * Match a company name in a heading as a whole name, so "Meta" does not take
+ * the gaps under "Metabase". Scripts written without spaces are not a boundary
+ * problem: "株式会社" may follow the name directly.
+ */
+function wholeNamePattern(name) {
+  const word = String.raw`[[\p{L}\p{M}\p{N}]--[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]]`;
+  const escaped = name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+  return new RegExp(`(?<!${word})${escaped}(?!${word})`, 'iv');
+}
+
+/**
  * Best-effort scan of question-bank.md for 🔴-tagged lines, associated with
  * a company by nearest preceding markdown heading. question-bank.md has no
  * fixed schema (candidate-edited free text seeded by `interview/debrief`),
  * so this is intentionally loose: any line containing 🔴 is treated as a
  * gap entry, labelled with the line's own text (bullet/status markers
- * stripped), and attributed to whichever heading above it last matched one
- * of `companyNames` (case-insensitive substring match). Returns a Map of
- * lowercased company name -> array of gap-entry strings.
+ * stripped), and attributed to the innermost enclosing heading that names one
+ * of `companyNames` (case-insensitive, whole name). Returns a Map of company
+ * name -> array of gap-entry strings.
  *
  * @param {string} content - Raw question-bank.md text.
  * @param {string[]} companyNames - Company names to attribute gaps to (from
@@ -185,20 +196,27 @@ export function loadSessions(dir = DEFAULT_SESSIONS_DIR) {
 export function extractGapsByCompany(content, companyNames) {
   const byCompany = new Map();
   if (!content || !Array.isArray(companyNames) || companyNames.length === 0) return byCompany;
-  const lookup = companyNames.map((n) => ({ raw: n, lower: n.toLowerCase() }));
+  // Longest name first, so "Acme Labs" wins over "Acme" in a heading that names it.
+  const lookup = [...companyNames]
+    .sort((a, b) => b.length - a.length)
+    .map((name) => ({ name, pattern: wholeNamePattern(name) }));
+  // The headings the current line sits under, outermost first.
+  const open = [];
   let currentCompany = null;
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (/^#{1,6}\s/.test(line)) {
-      const headingText = line.replace(/^#{1,6}\s*/, '').toLowerCase();
-      const found = lookup.find((c) => headingText.includes(c.lower));
-      if (found) currentCompany = found.raw;
-      // A heading that doesn't match a known in-range company just means
-      // we're now inside an unrelated section — leave currentCompany as-is
-      // only if it's genuinely a sub-heading; safer to clear so an old
-      // company's gaps don't leak into a differently-headed section.
-      else currentCompany = null;
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      const level = heading[1].length;
+      while (open.length && open[open.length - 1].level >= level) open.pop();
+      const found = lookup.find((c) => c.pattern.test(heading[2]));
+      // A sub-heading that names no in-range company ("### System design") is
+      // still inside the section above it. One at the same or a higher level
+      // closed that section, so an old company's gaps don't leak past it.
+      const company = found ? found.name : open[open.length - 1]?.company ?? null;
+      open.push({ level, company });
+      currentCompany = company;
       continue;
     }
     if (line.includes('🔴') && currentCompany) {
