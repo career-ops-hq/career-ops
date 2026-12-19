@@ -26,6 +26,22 @@ export function scanEngineDetail(engine) {
 }
 
 /**
+ * @param {string | undefined} scope "company-only" checks the saved list alone; anything else is broad.
+ */
+export function scanScopeLabel(scope) {
+  return scope === "company-only" ? "Saved companies only" : "Broad search";
+}
+
+/**
+ * @param {string | undefined} scope
+ */
+export function scanScopeDetail(scope) {
+  return scope === "company-only"
+    ? "Checks only the companies you saved. Your search queries do not run."
+    : "Checks your saved companies and runs the search_queries in portals.yml, so new employers can show up. Saved and preferred employers still rank higher.";
+}
+
+/**
  * @param {number | string} every
  * @param {string} unit minutes, hours, or days
  * @returns {string}

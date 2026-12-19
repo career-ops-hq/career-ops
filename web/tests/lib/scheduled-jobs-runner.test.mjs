@@ -142,7 +142,7 @@ test("scan command honors the selected engine and bounded filters", () => {
     ats: ["lever", "ashby"],
     limitPerAts: 999,
   };
-  assert.deepEqual(buildScanCommand({ engine: "portals", filters }), {
+  assert.deepEqual(buildScanCommand({ engine: "portals", scope: "company-only", filters }), {
     script: "scan.mjs",
     args: ["--since", "5", "--quiet"],
   });
@@ -380,6 +380,32 @@ test("manual claims persist a running record and reject duplicate runs", async (
     const completed = readScheduledStore(storePath);
     assert.equal(completed.queue.length, 0);
     assert.equal(completed.runs[0].state, "success");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("run records carry the job's search scope", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-scope-run-"));
+  const storePath = path.join(temp, "scheduled-jobs.json");
+  try {
+    const now = new Date().toISOString();
+    const broadId = "00000000-0000-4000-8000-00000000000a";
+    const companyId = "00000000-0000-4000-8000-00000000000b";
+    const store = {
+      jobs: [
+        { id: broadId, name: "Broad", status: "active", engine: "portals", filters: {}, timezone: "UTC", startAt: now, every: 1, unit: "hours", createdAt: now, updatedAt: now },
+        { id: companyId, name: "Companies", status: "active", engine: "portals", scope: "company-only", filters: {}, timezone: "UTC", startAt: now, every: 1, unit: "hours", createdAt: now, updatedAt: now },
+      ],
+      runs: [],
+      queue: [],
+    };
+    const broadClaim = claimManualJob(store, broadId);
+    const companyClaim = claimManualJob(store, companyId);
+    assert.equal(store.runs.find((run) => run.id === broadClaim.runId).scope, "broad");
+    assert.equal(store.runs.find((run) => run.id === companyClaim.runId).scope, "company-only");
+    await recordCompletion(storePath, companyClaim, { state: "success", attempt: 1, rolesFound: 0, durationMs: 1, message: "ok" }, store);
+    assert.equal(store.runs.find((run) => run.id === companyClaim.runId).scope, "company-only");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
