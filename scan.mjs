@@ -683,15 +683,14 @@ function compileUsStateAbbrev(abbr) {
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
 // "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
-// "|" separate places only after "City, ST" ("San Francisco, CA | Seattle, WA"). Without
-// the comma the code can be a country or a foreign region: "DE/FR", "Perth WA / Australia".
-// So the TX in "Austin TX / Toronto, ON, Canada" does not count.
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one a code
+// counts only after a comma. Without it the code can be a country or a foreign region:
+// "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
-// A ZIP code or a short note may follow the state: "Austin, TX 78701 / ...", "Austin, TX (Hybrid) / ...".
-const PLACE_SEPARATOR = /[;·]|(?<=,\s{0,3}\p{L}{2}(?:\s{1,3}\d{5}(?:-\d{4})?)?(?:\s{0,3}\([^()|/]{1,30}\))?\s{0,3})[|/]/u;
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(PLACE_SEPARATOR).flatMap((place) => {
+  return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     const parts = place.split(',');
     const code = parts.at(-1).trim();
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
