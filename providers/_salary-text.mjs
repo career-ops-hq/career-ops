@@ -185,14 +185,17 @@ function parseChineseAmount(raw) {
 // ("80-90k", "60-80 万"), but not to one that is already written out in full:
 // "$90,000 - 120k" is $90,000 to $120,000, not $90 million, and "6000-1万" is
 // 6,000 to 10,000. The two bounds of a range are close in size, so a bound
-// with no unit takes the other's only when that brings the two closer.
+// with no unit takes the other's only when that brings the two closer; a tie
+// ("0k-120000") leaves it as written. So does a unit that cannot apply to it:
+// 万 takes a plain decimal only, so "6,000-1万" is 6,000 to 10,000.
 const boundSpread = (a, b) => Math.max(a, b) / Math.min(a, b);
 function rangeBounds(toNum, loText, loUnit, hiText, hiUnit) {
   const shared = [toNum(loText, loUnit || hiUnit), toNum(hiText, hiUnit || loUnit)];
-  if (shared.includes(null) || Boolean(loUnit) === Boolean(hiUnit)) return shared;
+  if (Boolean(loUnit) === Boolean(hiUnit)) return shared;
   const own = [toNum(loText, loUnit), toNum(hiText, hiUnit)];
   if (own.includes(null)) return shared;
-  return boundSpread(...own) < boundSpread(...shared) ? own : shared;
+  if (shared.includes(null)) return own;
+  return boundSpread(...shared) < boundSpread(...own) ? shared : own;
 }
 
 /**
