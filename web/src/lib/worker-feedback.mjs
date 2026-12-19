@@ -1,6 +1,6 @@
-import { evaluationGateForJob, jobStateLabel } from "./job-gate.mjs";
+import { jobStateLabel } from "./job-gate.mjs";
 
-/** @typedef {{ id: string, title: string, subtitle?: string, status: string }} Worker */
+/** @typedef {{ id: string, title: string, subtitle?: string, status: string, gate?: import("./job-gate.mjs").JobGate }} Worker */
 
 /** @param {Pick<Worker, 'title' | 'subtitle'>} job */
 export function workerIdentity(job) {
@@ -14,11 +14,9 @@ export function workerDetailsLabel(job) {
 
 /** @param {Worker[]} jobs @param {number} total */
 export function workerBatchSummary(jobs, total = jobs.length) {
+  const states = jobs.map((job) => jobStateLabel(job).toLowerCase());
   const counts = [
-    ["running", jobs.filter((j) => j.status === "running").length],
-    ["completed", jobs.filter((j) => j.status === "done").length],
-    ["needs review", jobs.filter((j) => j.status === "gated" || evaluationGateForJob(j)).length],
-    ["failed", jobs.filter((j) => j.status === "error" && !evaluationGateForJob(j)).length],
+    ...["running", "completed", "needs review", "skipped", "failed"].map((state) => [state, states.filter((label) => label === state).length]),
     ["unavailable", Math.max(0, total - jobs.length)],
   ];
   return counts.filter(([, count]) => count).map(([state, count]) => `${count} ${state}`).join(", ");

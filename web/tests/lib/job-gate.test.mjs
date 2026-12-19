@@ -12,7 +12,8 @@ const job = (text = stopped) => ({ id: "fixture", kind: "evaluate", status: "err
 test("every canonical gate reason survives backend, stream and job presentation", async () => {
   assert.equal(Object.isFrozen(EVALUATION_GATE_REASONS), true);
   for (const reason of EVALUATION_GATE_REASONS) {
-    const text = 'Stopped before scoring.\n<<evaluation-gate>>\n' + JSON.stringify({ status: "needs_confirmation", reason, message: "Review this condition." }) + '\n<</evaluation-gate>>\nVERDICT: N/A/5 — Review required.';
+    const skipped = reason === "low_fit";
+    const text = '<<evaluation-gate>>\n' + JSON.stringify({ status: skipped ? "skipped" : "needs_confirmation", reason, message: "Review this condition." }) + `\n<</evaluation-gate>>\nVERDICT: ${skipped ? "1.0" : "N/A"}/5 — Test reason.`;
     const gate = classifyEvaluationGate(text);
     assert.equal(gate?.reason, reason);
     const stream = new ReadableStream({ start(controller) {
@@ -22,8 +23,19 @@ test("every canonical gate reason survives backend, stream and job presentation"
     const completion = await readJobStream(stream, () => {});
     assert.equal(completion.status, "gated");
     assert.equal(completion.reason, reason);
-    assert.equal(evaluationGateForJob({ ...job(text), status: "gated", gate: completion })?.reason, reason);
+    const currentJob = { ...job(text), status: "gated", gate: completion };
+    assert.equal(evaluationGateForJob(currentJob)?.reason, reason);
+    assert.equal(jobStateLabel(currentJob), skipped ? "Skipped" : "Needs review");
   }
+});
+
+test("a saved low-fit skip shows the verdict instead of the missing-report error", () => {
+  const original = job("**Fixture, Manager: 1.0/5.** This isn’t a fit, so I wrote no report and made no tracker entry.\n\n**VERDICT:** 1.0/5 — Role does not match target skills");
+  original.steps[0].label = "This evaluation didn't produce a report, so it isn't in your tracker. To see why, read the steps listed above and the Output section below.";
+  assert.equal(jobStateLabel(original), "Skipped");
+  assert.deepEqual(evaluationGateForJob(original), { reason: "low_fit", message: "1.0/5. Role does not match target skills", confirmationRequired: false });
+  assert.equal(jobStateLabel({ ...original, text: "VERDICT: 1.0/5 — Role does not match target skills" }), "Failed");
+  assert.equal(jobStateLabel({ ...original, steps: [{ kind: "status", label: "Connection error" }, ...original.steps] }), "Failed");
 });
 
 test("old explicit stops gain review context without rewriting their error status or text", () => {
