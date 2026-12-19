@@ -184,6 +184,54 @@ function wholeNamePattern(name) {
   return new RegExp(`(?<!${word})${before}${escaped}${after}(?!${word})`, 'v');
 }
 
+/** Column where a line's text starts. A tab goes to the next multiple of 4. */
+function indentColumn(rawLine) {
+  let column = 0;
+  for (const ch of rawLine) {
+    if (ch === '\t') column += 4 - (column % 4);
+    else if (ch === ' ') column += 1;
+    else break;
+  }
+  return column;
+}
+
+/**
+ * Returns a function that takes the lines of a Markdown text in order and tells
+ * whether each one belongs to a fenced code block. A fence marker may be
+ * indented at most 3 columns inside its container: the page, or the list item
+ * the line is in.
+ */
+function fenceTracker() {
+  // Content columns of the list items the current line is in, outermost first.
+  const items = [];
+  let fence = null;
+  return (rawLine) => {
+    let text = rawLine.trim();
+    if (!text) return fence !== null;
+    let column = indentColumn(rawLine);
+    // A line left of the list item that holds the fence ends both.
+    if (fence && column < fence.base) fence = null;
+    if (fence) {
+      const closes = /^(`+|~+)$/.test(text) && text.startsWith(fence.marker) && column - fence.base <= 3;
+      if (closes) fence = null;
+      return true;
+    }
+    while (items.length && items[items.length - 1] > column) items.pop();
+    const base = () => items[items.length - 1] ?? 0;
+    for (let item; column - base() <= 3 && (item = text.match(/^(?:[-*+]|\d{1,9}[.)])( +)(?=\S)/)); ) {
+      // Five or more spaces after the bullet: the text is indented code.
+      const width = item[1].length > 4 ? item[0].length - item[1].length + 1 : item[0].length;
+      items.push(column + width);
+      column += item[0].length;
+      text = text.slice(item[0].length);
+    }
+    const marker = text.match(/^(`{3,}(?!.*`)|~{3,})/);
+    if (!marker || column - base() > 3) return false;
+    fence = { marker: marker[1], base: base() };
+    return true;
+  };
+}
+
 /**
  * Best-effort scan of question-bank.md for 🔴-tagged lines, associated with
  * a company by nearest preceding markdown heading. question-bank.md has no
@@ -209,20 +257,12 @@ export function extractGapsByCompany(content, companyNames) {
   // The headings the current line sits under, outermost first.
   const open = [];
   let currentCompany = null;
-  // The fenced code block the current line is in, if any. Its closing marker
-  // may be indented at most 3 columns more than the opening one.
-  let fence = null;
+  const inFence = fenceTracker();
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    const marker = line.match(/^(`{3,}(?!.*`)|~{3,})(.*)$/);
-    if (marker) {
-      const indent = rawLine.match(/^\s*/)[0].replace(/\t/g, '    ').length;
-      if (!fence) fence = { marker: marker[1], indent };
-      else if (marker[1].startsWith(fence.marker) && !marker[2] && indent <= fence.indent + 3) fence = null;
-    }
     // "## install" inside a code block is a comment, not a heading.
-    const heading = fence ? null : line.match(/^(#{1,6})\s+(.*)$/);
+    const heading = inFence(rawLine) ? null : line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
       while (open.length && open[open.length - 1].level >= level) open.pop();
