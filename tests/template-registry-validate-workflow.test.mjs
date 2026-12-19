@@ -163,7 +163,8 @@ test('the base validator judges the directory --root names', () => {
   const bad = prCheckout({ 'evil.json': JSON.stringify({ name: 'oops', id: 'evil' }) });
   const r = run(VALIDATOR, '--root', bad);
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stderr, /oops/);
+  // Problems are named by the file that holds them, not by fields the entry controls.
+  assert.match(r.stderr, /evil\.json: name must start with/);
   assert.equal(run(VALIDATOR, '--root', prCheckout()).status, 0, 'an empty registry is valid');
 });
 

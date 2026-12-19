@@ -47,6 +47,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { walkTree } from './lib/walk-tree.mjs';
 import { kebab, loadProfileDefault } from './cv-templates.mjs';
+import { acquireTemplateLocks, recordedFiles, releaseTemplateLocks } from './lib/templates-install.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import {
   LOCAL_PATHS_FILE,
@@ -191,7 +192,34 @@ function templateUserFiles(dataRoot, warnings, failed) {
   for (const { rel, entry } of levels.flat()) {
     if (entry.isFile() && (isGeneratedTemplateArtifact(rel) || isUserConfiguredTemplateVariant(rel, variants))) found.push(rel);
   }
-  return found.sort();
+  return [...new Set([...found, ...installedPackFiles(dataRoot, warnings, failed)])].sort();
+}
+
+// The raw bytes of templates.lock, or null when there is none or it cannot be read.
+function readLockText(dataRoot) {
+  try { return readFileSync(join(dataRoot, 'templates.lock'), 'utf-8'); } catch { return null; }
+}
+
+// templates.lock is copied, so the pack files it records have to go with it. A
+// checkout outside the data root is not part of this backup: say so.
+function installedPackFiles(dataRoot, warnings, failed) {
+  let recorded;
+  try {
+    recorded = recordedFiles(dataRoot);
+  } catch (error) {
+    failed.push({ path: 'templates.lock', error: `could not list installed template packs: ${error.message}` });
+    return [];
+  }
+  for (const { rel, message } of recorded.refused) failed.push({ path: rel, error: message });
+  const found = [];
+  const outside = new Set();
+  for (const { checkout, abs } of recorded.files) {
+    const rel = relative(recorded.base, abs);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) outside.add(checkout);
+    else found.push(rel.split(sep).join('/'));
+  }
+  for (const checkout of outside) warnings.push(`template packs installed in ${checkout} are outside the data root and are not copied. Back that folder's templates/ up separately.`);
+  return found;
 }
 
 // Agent-tool settings can hold API tokens. They are kept out of a backup that
@@ -248,8 +276,8 @@ export function isExcluded(relPath, { includeContacts = false, skipAgentSettings
   if (skipAgentSettings && isAgentSetting(lower)) return true;
   // Any .vcf is a vCard export from contacts.mjs, which takes a custom path.
   if (!includeContacts && isContactFile(dir, base)) return true;
-  // plugins.lock is a User Layer file (USER_PATHS), not a transient lock.
-  if (lower === 'plugins.lock') return false;
+  // plugins.lock and templates.lock are User Layer files (USER_PATHS), not transient locks.
+  if (lower === 'plugins.lock' || lower === 'templates.lock') return false;
   return /\.(lock|tmp|tick|part)$/.test(name);
 }
 
@@ -621,29 +649,56 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
     result.warnings.push(`${LOCAL_PATHS_FILE} in the checkout is not read when the data root is elsewhere; back up fork-local files it declares separately.`);
   }
   let skippedAgentFiles = 0;
-  const entries = backupPaths(dataRoot, result.warnings, result.failed);
-  for (const entry of entries) {
-    // Count what a synced destination leaves out, from the effective backup
-    // paths themselves (declared ones such as .claude/settings.local.json too),
-    // so the warning below appears only when a settings file was really skipped.
-    if (syncedTo && isAgentSetting(entry.toLowerCase())) {
-      try {
-        skippedAgentFiles += listEntry(dataRoot, entry, { include: { includeContacts }, onError: () => {} }).length;
-      } catch { /* unreadable: nothing to count */ }
-      continue;
-    }
-    let files;
+  // The pack files are listed from templates.lock, and templates.lock is copied
+  // with them. A reinstall in between would leave the copy half old and half new.
+  // A reinstall deletes the old pack files before it writes the new lock, so the
+  // lock is held from listing to the last copy: no install, replace or remove can
+  // run meanwhile. A dry run writes nothing and takes none, and a data root with
+  // no templates.lock takes none either, so a read-only one can still be copied.
+  // This one read decides both: with no file here the run expects none at the end,
+  // so a first install at any point after it fails the comparison below.
+  const hadLock = readLockText(dataRoot) !== null;
+  let held = [];
+  if (!dryRun && hadLock) {
     try {
-      files = listEntry(dataRoot, entry, {
-        include,
-        onError: fail,
-        onSkip: (p) => result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`),
-      });
+      held = acquireTemplateLocks(dataRoot);
     } catch (error) {
-      fail(entry, error);
-      continue;
+      result.failed.push({ path: 'templates.lock', error: `${error.message}; nothing was copied` });
+      return result;
     }
-    for (const file of files) copyFile(dataRoot, file, file.rel);
+  }
+  let entries;
+  try {
+    const lockBefore = hadLock ? readLockText(dataRoot) : null;
+    entries = backupPaths(dataRoot, result.warnings, result.failed);
+    for (const entry of entries) {
+      // Count what a synced destination leaves out, from the effective backup
+      // paths themselves (declared ones such as .claude/settings.local.json too),
+      // so the warning below appears only when a settings file was really skipped.
+      if (syncedTo && isAgentSetting(entry.toLowerCase())) {
+        try {
+          skippedAgentFiles += listEntry(dataRoot, entry, { include: { includeContacts }, onError: () => {} }).length;
+        } catch { /* unreadable: nothing to count */ }
+        continue;
+      }
+      let files;
+      try {
+        files = listEntry(dataRoot, entry, {
+          include,
+          onError: fail,
+          onSkip: (p) => result.warnings.push(`skipped ${p}: it is, or sits under, a symlink`),
+        });
+      } catch (error) {
+        fail(entry, error);
+        continue;
+      }
+      for (const file of files) copyFile(dataRoot, file, file.rel);
+    }
+    if (readLockText(dataRoot) !== lockBefore) {
+      result.failed.push({ path: 'templates.lock', error: 'templates.lock changed while the backup ran, so the copied lock and pack files may not match; run the backup again' });
+    }
+  } finally {
+    releaseTemplateLocks(held);
   }
   if (includeClaudeMemory) {
     result.claudeMemory = 0;
