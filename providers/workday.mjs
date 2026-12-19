@@ -1321,7 +1321,12 @@ export default {
       // Some tenants' CXS responses never include postedOn at all (e.g.
       // adventhealth, on every page). Early-stop can't apply then — there's
       // no dated posting to recognize as "past the window".
-      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number');
+      // A "Posted 30+ Days Ago" row under a --since window that reaches past
+      // the bucket is dated later from its detail document, so a page of only
+      // those rows is not a board with no dates.
+      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number')
+        || (sinceMs !== null && jobs.some((j) => j.postedAt === undefined && j.minAgeDays !== undefined
+          && sinceMs < Date.now() - j.minAgeDays * 86_400_000 && !isMultiLocationPlaceholder(j.location)));
 
       // Zero dated postings on page 0, --include-undated off, --since-bounded
       // scan: further pagination is pure waste — every posting from this
@@ -1660,8 +1665,23 @@ export default {
       // is not jobBase-relative has no recoverable path and is filtered out
       // HERE rather than skipped inside the loop, so that the "left unresolved
       // by the cap" count below cannot absorb it and report the wrong reason.
-      const pending = placeholders.filter((j) => j.url.startsWith(`${ep.jobBase}/`));
-      const unaddressable = placeholders.length - pending.length;
+      const placeholderPending = placeholders.filter((j) => j.url.startsWith(`${ep.jobBase}/`));
+      const unaddressable = placeholders.length - placeholderPending.length;
+      // "Posted 30+ Days Ago" carries no date, so a single-location posting in
+      // that bucket would stay undated forever. It is dated from the same detail
+      // document, after the placeholders, inside the same request cap and time
+      // budget, but only when a --since window reaches past the bucket's
+      // minimum age: then the exact date decides whether the posting is in the
+      // window. With no window, or one that minAgeDays already rules out, the
+      // bucket is the catch-all for most of a large board and a date is not
+      // worth a GET each.
+      const dateDecidesWindow = (j) => sinceMs !== null && sinceMs < Date.now() - j.minAgeDays * 86_400_000;
+      const undatedPending = jobs.filter((j) =>
+        j.postedAt === undefined && j.minAgeDays !== undefined && dateDecidesWindow(j)
+        && !isMultiLocationPlaceholder(j.location)
+        && j.url.startsWith(`${ep.jobBase}/`)
+        && (!titleWanted || titleWanted(j.title)));
+      const pending = [...placeholderPending, ...undatedPending];
       let resolved = 0;
       let redated = 0;
       let failed = 0;
@@ -1726,6 +1746,15 @@ export default {
           if (workdayBreakerOpen() || tenantRetryState.get(workdayBudgetKey(`${ep.cxsBase}${externalPath}`))?.skipped) break;
           continue;
         }
+        if (!isMultiLocationPlaceholder(job.location)) {
+          // Date-only fetch: the location is already a real place.
+          const started = postedAtFromDetail(detail);
+          if (started !== undefined) {
+            job.postedAt = started;
+            redated++;
+          }
+          continue;
+        }
         const places = locationsFromDetail(detail);
         if (places === '') {
           failed++;
@@ -1755,8 +1784,8 @@ export default {
         const stopCause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
         // The deadline can also cut off the last pending request, which leaves
         // nothing unattempted to count and is still a time-budget shortfall.
-        const capped = pending.length > attempted
-          ? `, ${pending.length - attempted} left unresolved by the ${stopCause}`
+        const capped = placeholderPending.length > attempted
+          ? `, ${placeholderPending.length - attempted} left unresolved by the ${stopCause}`
           : stoppedByTime ? `, stopped by the ${stopCause}` : '';
         const unreadable = failed - gone > 0 ? `, ${failed - gone} detail document(s) unreadable` : '';
         const removed = gone > 0 ? `, ${gone} posting(s) no longer listed (404)` : '';
