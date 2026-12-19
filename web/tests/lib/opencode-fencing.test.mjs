@@ -126,7 +126,17 @@ test("a non-writing record allows no permission that can write, run commands or 
       assert.equal(decide(permission, name), "deny", `${kind}: ${name}`);
       assert.ok(hidden(permission, name), `${kind}: ${name} is not even offered`);
     }
-    for (const name of ["read", "glob", "grep"]) assert.equal(decide(permission, name, "src/notes.md"), "allow", `${kind}: ${name}`);
+    for (const name of ["read", "glob"]) assert.equal(decide(permission, name, "src/notes.md"), "allow", `${kind}: ${name}`);
+  }
+});
+
+test("no record gets grep, which would search .env past read's file rules", () => {
+  // OpenCode's grep asks only for `grep`, with the search pattern, and runs
+  // ripgrep with --hidden: a read rule on *.env never applies to it.
+  for (const capabilities of Object.values(CAPS)) {
+    const permission = opencodeAgentPermission(capabilities, { toolOutputGlob: TOOL_OUTPUT_GLOB });
+    assert.equal(decide(permission, "grep", "."), "deny", JSON.stringify(capabilities));
+    assert.ok(hidden(permission, "grep"), `grep is not even offered: ${JSON.stringify(capabilities)}`);
   }
 });
 
@@ -460,6 +470,17 @@ test("a config file that cannot be parsed, or that is not an object, refuses the
     put(path.join(cwd, "opencode.json"), content);
     assert.throws(() => readOpencodeConfigLayers({ env, cwd, paths }), reason, content);
   }
+});
+
+test("a config parse error does not quote the config, whose substituted values can be secrets", (t) => {
+  const { cwd, env, paths } = configTree(t);
+  put(path.join(cwd, "opencode.json"), '{"provider": {"x": {"options": {"apiKey": {env:CAREER_OPS_TEST_KEY}}}}}');
+  assert.throws(
+    () => readOpencodeConfigLayers({ env: { ...env, CAREER_OPS_TEST_KEY: "sk-SECRET-123" }, cwd, paths }),
+    // V8 quotes about ten characters either side of the failure, so look
+    // for the start of the value, not all of it.
+    (error) => /could not parse the OpenCode config file/.test(error.message) && !error.message.includes("sk-SEC"),
+  );
 });
 
 test("an MCP server whose name OpenCode would substitute again refuses the run", () => {

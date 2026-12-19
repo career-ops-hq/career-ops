@@ -761,7 +761,7 @@ function fenceGeminiArgs(args, _capabilities, { geminiPolicyDir } = {}) {
  * block in global and project config, an allow-all legacy `tools` map, an
  * allow-all override of the `build` agent, OPENCODE_PERMISSION set to allow
  * everything, and an MCP server whose tool writes a file. Under the fence a
- * read-only worker was offered only glob, grep and read. Its calls to write,
+ * read-only worker was offered only glob and read. Its calls to write,
  * edit, bash, task, webfetch and the MCP tools all failed, the MCP server was
  * never started, no language server or formatter from config ran, and it could
  * not read `.env`, a file outside the project (by path, `..`, glob or grep), or
@@ -812,7 +812,10 @@ export const OPENCODE_AGENT_NAME = /^career-ops-[0-9a-f]{16}$/;
  * - `read` allows everything except `.env` files, which OpenCode itself only
  *   asks about by default. MCP resources are read under the `read` permission
  *   with the pattern `mcp:<server>:<uri>`, so `mcp:*` is denied as well.
- * - `glob` and `grep` only list and search the project.
+ * - `glob` lists the project. `grep` stays denied: OpenCode's grep runs
+ *   ripgrep with `--hidden` and checks only the `grep` permission, against
+ *   the search pattern, never `read`'s file rules, so it would return lines
+ *   from `.env`. A worker that needs a search reads the files.
  * - `websearch` and `webfetch` follow the record's `network` value, as on Gemini.
  * - A writing worker gets `edit` (which covers write, edit and apply_patch) and
  *   `bash`, the same grant as Claude's Write, Edit and Bash. OpenCode's bash is
@@ -835,7 +838,6 @@ export function opencodeAgentPermission({ writes, network }, { toolOutputGlob } 
     "*": "deny",
     read: { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow", "mcp:*": "deny" },
     glob: "allow",
-    grep: "allow",
     ...(network ? { websearch: "allow" } : {}),
     ...(network === "fetch" ? { webfetch: "allow" } : {}),
     ...(writes ? { edit: "allow", bash: "allow" } : {}),

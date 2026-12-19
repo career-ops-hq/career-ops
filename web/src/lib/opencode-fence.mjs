@@ -312,8 +312,11 @@ function readOpencodeConfigFile(file, { env, home }) {
   let config;
   try {
     config = JSON.parse(stripJsonc(substituteOpencodeVariables(text, { env, dir: path.dirname(file), home })));
-  } catch (error) {
-    throw new Error(`career-ops could not parse the OpenCode config file ${file}: ${/** @type {Error} */ (error).message}.`);
+  } catch {
+    // Not the parser's message: V8 quotes the text it failed on, and that text
+    // has {env:} and {file:} values substituted in, which can be secrets. The
+    // message travels back to the web client.
+    throw new Error(`career-ops could not parse the OpenCode config file ${file} as JSON or JSONC (after OpenCode's {env:} and {file:} substitution).`);
   }
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error(`The OpenCode config file ${file} does not hold a JSON object; career-ops cannot tell what it configures.`);

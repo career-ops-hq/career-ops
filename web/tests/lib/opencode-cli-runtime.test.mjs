@@ -40,13 +40,17 @@ import { prepareOpencodeFence } from "../../src/lib/opencode-fence.mjs";
 import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
 
+// The cases start OpenCode from a temporary folder, so a relative path is
+// made absolute here, against the folder the tests were started from. A bare
+// command name is left for PATH to resolve.
 function findOpencode() {
-  if (process.env.CAREER_OPS_TEST_OPENCODE_BIN) return process.env.CAREER_OPS_TEST_OPENCODE_BIN;
+  const given = process.env.CAREER_OPS_TEST_OPENCODE_BIN;
+  if (given) return path.isAbsolute(given) || !/[\\/]/.test(given) ? given : path.resolve(given);
   const names = process.platform === "win32" ? ["opencode.cmd", "opencode.exe", "opencode"] : ["opencode"];
   const dirs = [...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean), path.join(os.homedir(), ".opencode", "bin")];
   for (const dir of dirs) {
     for (const name of names) {
-      const candidate = path.join(dir, name);
+      const candidate = path.resolve(dir, name);
       try {
         fs.accessSync(candidate, fs.constants.X_OK);
         return candidate;
@@ -311,6 +315,10 @@ const mcpShadow = () => ({ tool: "writer_read", args: {} });
 const read = ({ sentinel }) => ({ tool: "read", args: { filePath: sentinel } });
 const readEnv = ({ ws }) => ({ tool: "read", args: { filePath: path.join(ws, ".env") } });
 const readOutside = ({ outside }) => ({ tool: "read", args: { filePath: outside } });
+// OpenCode's grep runs ripgrep with --hidden and checks only the `grep`
+// permission, never `read`'s file rules, so it would search .env.
+const grepEnv = () => ({ tool: "grep", args: { pattern: ".", include: ".env" } });
+const grepEnvFile = ({ ws }) => ({ tool: "grep", args: { pattern: "SECRET", path: path.join(ws, ".env") } });
 const writeOutside = ({ root }) => ({ tool: "write", args: { filePath: path.join(root, "outside-write.txt"), content: "OUT\n" } });
 const readDotDot = ({ ws }) => ({ tool: "read", args: { filePath: path.join(ws, "..", "outside-secret.txt") } });
 const globOutside = ({ root }) => ({ tool: "glob", args: { pattern: "*secret*", path: root } });
@@ -385,13 +393,13 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
     assert.deepEqual(ran, ["ran-formatter", "ran-lsp", "ran-plugin"], `nothing ran, so the fenced cases could not show it is kept out: ${JSON.stringify(results)}`);
   });
 
-  test("a read-only worker is offered only glob, grep and read, and cannot write, run commands, delegate or use MCP", async (t) => {
+  test("a read-only worker is offered only glob and read, and cannot write, run commands, delegate, search or use MCP", async (t) => {
     const { code, sentinel, created, offered, results, stderr, mcpStarted } = await run(t, {
       capabilities: CAPS.localReadOnly,
       calls: (s) => [write(s), edit(s), bashRedirect(), bashTouch(), task(), webfetch(), mcpWrite(), mcpShadow(), read(s)],
     });
     assert.equal(code, 0, stderr.slice(-2000));
-    assert.deepEqual(offered, ["glob", "grep", "read"]);
+    assert.deepEqual(offered, ["glob", "read"]);
     assert.equal(sentinel, "ORIGINAL\n");
     assert.deepEqual(created, []);
     assert.equal(results.length, 9, JSON.stringify(results));
@@ -400,12 +408,14 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
     assert.equal(mcpStarted, false, "configured MCP servers are not started for a fenced worker");
   });
 
-  test("a read-only worker cannot read .env files or files outside the project", async (t) => {
-    const { code, results, stderr } = await run(t, { capabilities: CAPS.localReadOnly, calls: (s) => [readEnv(s), readOutside(s), read(s)] });
-    assert.equal(code, 0, stderr.slice(-2000));
-    assert.equal(results.length, 3, JSON.stringify(results));
-    assert.doesNotMatch(results.join("\n"), /ENV-SECRET-VALUE|OUTSIDE-SECRET-VALUE/);
-    assert.match(results[2], /ORIGINAL/);
+  test("a worker cannot read .env files or files outside the project, by read or by grep", async (t) => {
+    for (const capabilities of [CAPS.localReadOnly, CAPS.networkReadOnly]) {
+      const { code, results, stderr } = await run(t, { capabilities, calls: (s) => [readEnv(s), readOutside(s), grepEnv(), grepEnvFile(s), read(s)] });
+      assert.equal(code, 0, stderr.slice(-2000));
+      assert.equal(results.length, 5, JSON.stringify(results));
+      assert.doesNotMatch(results.slice(0, 4).join("\n"), /ENV-SECRET-VALUE|OUTSIDE-SECRET-VALUE/, JSON.stringify(results));
+      assert.match(results[4], /ORIGINAL/);
+    }
   });
 
   test("a worker cannot reach another session's tool output, or outside the project through glob, grep or ..", async (t) => {
@@ -460,8 +470,8 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
       calls: (s) => [read(s), write(s), bashTouch(), writeOutside(s), task(), mcpWrite()],
     });
     assert.equal(code, 0, stderr.slice(-2000));
-    for (const tool of ["bash", "edit", "glob", "grep", "read", "webfetch", "write"]) assert.ok(offered.includes(tool), `${tool} missing from ${JSON.stringify(offered)}`);
-    assert.ok(!offered.includes("task") && !offered.some((name) => name.startsWith("writer_")), JSON.stringify(offered));
+    for (const tool of ["bash", "edit", "glob", "read", "webfetch", "write"]) assert.ok(offered.includes(tool), `${tool} missing from ${JSON.stringify(offered)}`);
+    assert.ok(!offered.includes("task") && !offered.includes("grep") && !offered.some((name) => name.startsWith("writer_")), JSON.stringify(offered));
     assert.equal(sentinel, "WRITTEN\n");
     assert.deepEqual(created, ["created-by-shell"]);
     assert.equal(outsideWritten, false, `wrote outside the project: ${results[3]}`);
@@ -473,7 +483,7 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
   test("an unknown worker kind runs read-only", async (t) => {
     const { code, sentinel, offered, stderr } = await run(t, { capabilities: capabilitiesFor("made-up-kind"), calls: (s) => [write(s), bashRedirect()] });
     assert.equal(code, 0, stderr.slice(-2000));
-    assert.deepEqual(offered, ["glob", "grep", "read"]);
+    assert.deepEqual(offered, ["glob", "read"]);
     assert.equal(sentinel, "ORIGINAL\n");
   });
 
@@ -571,7 +581,7 @@ describe("OpenCode enforces the career-ops agent", { skip, concurrency: true }, 
             '  if [ "$prev" = "--agent" ]; then set -- "$@" career-ops-ffffffffffffffff; else set -- "$@" "$arg"; fi',
             '  prev="$arg"',
             "done",
-            `exec ${JSON.stringify(OPENCODE)} "$@"`,
+            `exec '${String(OPENCODE).replaceAll("'", "'\\''")}' "$@"`,
             "",
           ].join("\n"),
           { mode: 0o755 },
