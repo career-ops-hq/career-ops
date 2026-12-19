@@ -346,6 +346,17 @@ Never invent answers for legal, demographic, work-authorization, visa/sponsorshi
 For every free-text field, inspect the **rendered form control** before drafting: read its `maxlength` attribute/property and any visible word or character counter/help text. ATS question APIs may identify a field as `input_text` without exposing the actual HTML limit. Match each limit to its exact question and record its unit and source; a limit on another control is not evidence. If the candidate supplied only a screenshot or pasted questions and the limit is not shown, record `unknown` and ask for the live field constraint when possible. Do not infer a limit from the field type or a generic ATS default.
 
 
+## Step 6a — Reference fields (opt-in)
+
+Some forms (mostly public-sector, university, college and hospital hiring) will not let you submit until a minimum number of references is entered. If the form has such a section and `data/references.md` exists (the user's own list; see `templates/references.example.md`):
+
+- Read the `Consent` column. Enter only rows marked `yes`. A row marked `ask-first` or `no`, or one with no contact details, is never entered; say that it was skipped and why.
+- Count what the form asks for ("minimum of 3") against the `yes` rows. If there are fewer, do not fill partly and do not invent, borrow or duplicate anyone. Tell the user the shortfall and which rows are waiting for their answer, then stop on that section.
+- If `data/references.md` does not exist, tell the user the form needs N references and ask for them; do not search for contact details anywhere.
+- Say, before filling, if the form states that referees are contacted on submission, so the user can warn them.
+- Referee contact details are third-party personal data. Type them into the form field only. Never put them in a report, a tracker note, a log, a generated CV or cover letter, or any message; never contact a referee for the user.
+- This step changes nothing about the rule that the user presses Submit.
+
 ## Step 7 — Generate responses
 
 On the **Draft without saving** path (Step 5), skip items 1 and 2 below and the tailored CV: they come from the matched report, which belongs to another posting. Generate from the visible posting, `cv.md` and the candidate's profile.
