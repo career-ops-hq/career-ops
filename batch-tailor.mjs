@@ -7,6 +7,7 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
+import { buildAgentProxyEnv } from './lib/token-optimizer.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 // CAREER_OPS_BATCH_STATE overrides the batch-state.tsv path — the same override
@@ -141,8 +142,9 @@ for (let i = 0; i < toProcess.length; i++) {
   // cannot run without a shell (lib/agent-launch.mjs). Elsewhere this is 'claude'.
   let res;
   try {
-    const launch = resolveCliLaunch('claude', claudeArgs);
-    res = spawnSync(launch.command, launch.args, { stdio: 'inherit' });
+    const workerEnv = buildAgentProxyEnv(process.env, { dataRoot: getCareerOpsRoot() });
+    const launch = resolveCliLaunch('claude', claudeArgs, { env: workerEnv });
+    res = spawnSync(launch.command, launch.args, { stdio: 'inherit', env: workerEnv });
   } catch (err) {
     res = { status: null, error: err };
   }

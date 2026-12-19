@@ -63,6 +63,8 @@ const AGENT_EXCLUSIONS = new Map([
   ['remember-cli.mjs', 'records the user\'s preferred CLI; spawns no session'],
   ['rank-pipeline.mjs', 'sends pipeline row fields (company, role, URL), never a posting body'],
   ['batch-tailor.mjs', 'spawns tailoring workers over reports whose archived JD the evaluator already guarded'],
+  ['token-proxy.mjs', 'wraps user-invoked CLIs or starts local headroom proxy without reading/passing posting text'],
+  ['lib/token-optimizer.mjs', 'spawns local headroom proxy binary only and never constructs prompts with posting text'],
 ]);
 
 function roster(predicate, exclusions) {
