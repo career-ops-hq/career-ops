@@ -427,6 +427,22 @@ export function trackerRowIdentity(row) {
 export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|posting|ref(?:erence)?)\s*(?:(?:id|number)(?=[\s:#])|no(?:\.|(?=\s*[:#])))(?![\s:#_-]*(?:req|jr|job|posting|ref|r_))|requisition|req|jr|job|posting|ref(?:erence)?|r_)(?:[\s:#-]+(?:gh_jid|(?:job|req|requisition|posting)_id)(?=[\s:#-]))?[\s:#_-]*([a-z][a-z0-9-]*\d[a-z0-9-]*|\d[a-z0-9-]*)\b/i;
 
 /**
+ * An id that is a calendar date, not a requisition number: `Posting 2026-11-30
+ * on LinkedIn` must not read the date as an id, since two rows noted on
+ * different days would then block a legitimate merge (#9504).
+ */
+const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A count, not an id: a lone number followed by one of these words is how many
+ * days old the posting is, how many interviews are left, and so on — `Posting 3
+ * days old`, `Req 2 interviews left`, `job 2 of 3 at this company`. Only an
+ * all-digit id right before the noun is dropped; `Job 3M` or `Job ID 65136`
+ * keep their id because nothing in this list follows them.
+ */
+const COUNT_NOUN_AFTER_RE = /^[\s-]*(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?|of)\b/i;
+
+/**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
  *
  * Tier-3 duplicate detection (company + fuzzy role match) has no awareness of
@@ -443,8 +459,18 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
  */
 export function extractReqNumber(notes) {
   if (!notes) return null;
-  const m = String(notes).match(REQ_NUMBER_RE);
-  return m ? m[1].toUpperCase() : null;
+  const text = String(notes);
+  // REQ_NUMBER_RE takes the first label it finds, so `Posting 3 days old, req
+  // JR-10423` returned the count `3` and lost JR-10423. Walk the matches and
+  // skip the ones that are a date or a count, keeping the first real id (#9504).
+  const re = new RegExp(REQ_NUMBER_RE.source, 'gi');
+  for (let m; (m = re.exec(text)); ) {
+    const id = m[1];
+    if (CALENDAR_DATE_RE.test(id)) continue;
+    if (/^\d+$/.test(id) && COUNT_NOUN_AFTER_RE.test(text.slice(m.index + m[0].length))) continue;
+    return id.toUpperCase();
+  }
+  return null;
 }
 
 /**
