@@ -527,11 +527,13 @@ jobs:
     # fetches its TeX bundle on the first compile. `--needs` selects the suites
     # that declare those tools (tests/required-tools.mjs) and turns a missing
     # tool into a failure instead of a skip. A job of its own rather than a
-    # step in cv-visual, so its result has its own check. Not a required
-    # check, so the merge queue would gain nothing from running it again.
+    # step in cv-visual, so its result has its own check. It runs in the merge
+    # queue too: the queue's merge commit is what lands on main, and two PRs
+    # green on their own can break these suites together. Making it a required
+    # check is a repository setting.
     needs: changes
     # Skipped on a docs-only PR for the reason given on cv-visual.
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     # Image build plus the TeX bundle download. Limited for the test job's reason.
     timeout-minutes: 20
@@ -549,10 +551,12 @@ jobs:
             sh -c 'npm install --ignore-scripts --package-lock=false && node install-latex-engine.mjs && node test-all.mjs --needs browser,latex'
   upgrade-gate:
     name: Upgrade regression gate
-    # Skipped in the merge queue for cv-visual's reason above.
+    # Runs in the merge queue for tool-suites' reason above. Every leg upgrades
+    # from upgrade-tests.mjs's BASELINE_TAG, so a release cut while a PR waits
+    # does not change what its queue run tests.
     needs: changes
     # Skipped on a docs-only PR for the reason given on cv-visual.
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     # About 3 minutes. Limited for the test job's reason.
     timeout-minutes: 20
@@ -569,7 +573,7 @@ jobs:
           go-version: '1.27'   # old updaters rebuild the dashboard during apply
           cache-dependency-path: dashboard/go.sum
       - run: npm install --ignore-scripts
-      - name: Upgrade PR gate (newest old release -> this commit)
+      - name: Upgrade PR gate (pinned baseline release -> this commit)
         run: node upgrade-tests.mjs --pr-gate
       - name: Canary (harness must be able to fail)
         run: node upgrade-tests.mjs --canary
