@@ -170,12 +170,18 @@ export function loadSessions(dir = DEFAULT_SESSIONS_DIR) {
 /**
  * Match a company name in a heading as a whole name, so "Meta" does not take
  * the gaps under "Metabase". Scripts written without spaces are not a boundary
- * problem: "株式会社" may follow the name directly.
+ * problem: "株式会社" may follow the name directly. A run of Katakana is one
+ * word though, so "ソニー" does not match inside "パナソニー". Both sides are
+ * lowercased, since the `i` flag does not pair "İ" with "i̇".
  */
 function wholeNamePattern(name) {
+  const lower = name.toLowerCase();
   const word = String.raw`[[\p{L}\p{M}\p{N}]--[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]]`;
-  const escaped = name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
-  return new RegExp(`(?<!${word})${escaped}(?!${word})`, 'iv');
+  const kana = String.raw`[[\p{L}\p{M}]&&\p{scx=Katakana}]`;
+  const before = new RegExp(`^${kana}`, 'v').test(lower) ? `(?<!${kana})` : '';
+  const after = new RegExp(`${kana}$`, 'v').test(lower) ? `(?!${kana})` : '';
+  const escaped = lower.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+  return new RegExp(`(?<!${word})${before}${escaped}${after}(?!${word})`, 'v');
 }
 
 /**
@@ -203,14 +209,20 @@ export function extractGapsByCompany(content, companyNames) {
   // The headings the current line sits under, outermost first.
   const open = [];
   let currentCompany = null;
+  // The marker of the fenced code block the current line is in, if any.
+  let fence = null;
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    const marker = line.match(/^(`{3,}(?!.*`)|~{3,})(.*)$/);
+    if (marker && !fence) fence = marker[1];
+    else if (marker && marker[1].startsWith(fence) && !marker[2]) fence = null;
+    // "## install" inside a code block is a comment, not a heading.
+    const heading = fence ? null : line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
       while (open.length && open[open.length - 1].level >= level) open.pop();
-      const found = lookup.find((c) => c.pattern.test(heading[2]));
+      const found = lookup.find((c) => c.pattern.test(heading[2].toLowerCase()));
       // A sub-heading that names no in-range company ("### System design") is
       // still inside the section above it. One at the same or a higher level
       // closed that section, so an old company's gaps don't leak past it.

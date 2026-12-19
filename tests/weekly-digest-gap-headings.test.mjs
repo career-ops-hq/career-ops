@@ -59,3 +59,31 @@ test('punctuation and non-Latin letters in a name are literal', () => {
     assert.deepEqual(gaps([`## ${name} | Engineer`, '- 🔴 SQL'], [name]), { [name]: ['🔴 SQL'] }, name);
   }
 });
+
+test('a Katakana name is matched as a whole run', () => {
+  assert.deepEqual(gaps(['## パナソニー', '- 🔴 SQL'], ['ソニー']), {});
+  assert.deepEqual(gaps(['## ソニーズ', '- 🔴 SQL'], ['ソニー']), {});
+  for (const heading of ['## ソニー株式会社', '## ソニーの面接', '## 株式会社ソニー']) {
+    assert.deepEqual(gaps([heading, '- 🔴 SQL'], ['ソニー']), { 'ソニー': ['🔴 SQL'] }, heading);
+  }
+});
+
+test('case is ignored for a dotted capital I', () => {
+  for (const heading of ['## İşbank', '## i\u0307şbank']) {
+    assert.deepEqual(gaps([heading, '- 🔴 SQL'], ['İşbank']), { 'İşbank': ['🔴 SQL'] }, heading);
+  }
+});
+
+test('a # line in a fenced code block is not a heading', () => {
+  for (const [open, close] of [['```sh', '```'], ['~~~', '~~~~'], ['````md', '````']]) {
+    assert.deepEqual(
+      gaps(['## Acme', open, '## install', '```js', close, '- 🔴 after', '## Globex', '- 🔴 out'], ['Acme']),
+      { Acme: ['🔴 after'] },
+      open,
+    );
+  }
+  assert.deepEqual(
+    gaps(['## Acme', '```npm ci``` first', '## Globex', '- 🔴 out'], ['Acme']),
+    {},
+  );
+});
