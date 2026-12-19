@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildLocationFilter } from '../scan.mjs';
-import { withCountryNames } from '../providers/_country.mjs';
+import { trailingCountryCodes } from '../providers/_country.mjs';
 
 const PLACES = [
   ['Ottawa, ON, CAN', 'Canada'],
@@ -18,14 +18,18 @@ const PLACES = [
   ['Stevenage, herts, GBR', 'United Kingdom'],
   ['Bengaluru, IND', 'India'],
   ['Barcelona, ESP', 'Spain'],
+  ['Ankara, TUR', 'Turkey'],
+  ['Bremen, DEU', 'Deutschland'],
+  ['Remote (Quezon City, PHL)', 'Philippines'],
 ];
 
-test('withCountryNames: only an uppercase assigned code that ends a place', () => {
-  assert.equal(withCountryNames('Ottawa, ON, CAN'), 'Ottawa, ON, Canada');
-  assert.equal(withCountryNames('Monterrey, MEX / Pune, IND'), 'Monterrey, Mexico / Pune, India');
-  assert.equal(withCountryNames('Toronto, ON, CAN · Vancouver, BC, CAN'), 'Toronto, ON, Canada · Vancouver, BC, Canada');
-  for (const same of ['Atlanta, GA, USA', 'Tbilisi, GEO', 'New York, NYC', 'Toronto, can', 'CAN Bank, Austin, TX', 'Remote, CAN or USA', 'Dublin, OH', '']) {
-    assert.equal(withCountryNames(same), same);
+test('trailingCountryCodes: only an uppercase assigned code that ends a place', () => {
+  assert.deepEqual(trailingCountryCodes('Ottawa, ON, CAN'), ['CA']);
+  assert.deepEqual(trailingCountryCodes('Monterrey, MEX / Pune, IND'), ['MX', 'IN']);
+  assert.deepEqual(trailingCountryCodes('Toronto, ON, CAN · Madrid, ESP (Hybrid)'), ['CA', 'ES']);
+  assert.deepEqual(trailingCountryCodes('Remote (Quezon City, PHL)'), ['PH']);
+  for (const none of ['Atlanta, GA, USA', 'Tbilisi, GEO', 'New York, NYC', 'Toronto, can', 'CAN Bank, Austin, TX', 'Remote, CAN or USA', 'Dublin, OH', '', null]) {
+    assert.deepEqual(trailingCountryCodes(none), [], String(none));
   }
 });
 
@@ -43,6 +47,19 @@ test('a remote title does not admit a place in another country written as a code
   for (const place of ['Atlanta, GA, USA', 'Austin, USA', 'Ottawa, ON, CAN / Austin, TX, USA']) {
     assert.equal(us(place, undefined, 'Engineer (Remote)'), true, place);
   }
+});
+
+test('the code stands for one country, not for every word in its name', () => {
+  const hongKong = buildLocationFilter({ always_allow: ['Hong Kong'], block_hard: ['China'] });
+  assert.equal(hongKong('Central, HKG', undefined, 'Engineer'), true);
+  assert.equal(hongKong('Shenzhen, CHN', undefined, 'Engineer'), false);
+  // "Papua New Guinea", "South Sudan", "Macao SAR China", "Caribbean Netherlands",
+  // and the other way round "Guinea" is not "Equatorial Guinea".
+  for (const [place, other] of [['Port Moresby, PNG', 'Guinea'], ['Juba, SSD', 'Sudan'], ['Taipa, MAC', 'China'], ['Kralendijk, BES', 'Netherlands'], ['Conakry, GIN', 'Equatorial Guinea']]) {
+    assert.equal(buildLocationFilter({ block: [other] })(place, undefined, 'Engineer'), true, place);
+  }
+  // Hong Kong is not home for a list that names China.
+  assert.equal(buildLocationFilter({ allow: ['China', 'Remote'] })('Central, HKG', undefined, 'Engineer (Remote)'), false);
 });
 
 test('a list that already names the code keeps matching it', () => {
