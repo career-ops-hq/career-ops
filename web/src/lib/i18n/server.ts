@@ -27,11 +27,9 @@ export async function getLocale(): Promise<Locale> {
     /* no profile yet */
   }
 
-  const envLocale = process.env.LC_ALL || process.env.LANG;
-  if (envLocale) {
-    return normalizeLocale(envLocale, DEFAULT_LOCALE);
-  }
-
+  // Deliberately no LC_ALL/LANG fallback: a server's ambient OS locale must not
+  // choose the UI language. The browser suites render on machines whose locale
+  // is not English, and the documented chain ends at language.output → en.
   return DEFAULT_LOCALE;
 }
 
