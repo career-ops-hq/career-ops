@@ -8,15 +8,23 @@ import { cn } from "@/lib/cn";
 import { visibleNavItems } from "@/lib/nav-items";
 import { paletteItems, rankPalette } from "@/lib/command-palette.mjs";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
-import { useT } from "@/components/i18n-provider";
+import { useLocale, useT } from "@/components/i18n-provider";
+import type { Locale } from "@/lib/i18n";
 import { translateNavLabel } from "@/components/mobile-nav";
 
 const LIMIT = 50;
+const LANGUAGE_PREFIX = "language:";
+// Each language is named in itself, so it can be found whichever UI language is on.
+const LANGUAGES: { locale: Locale; label: string; search: string }[] = [
+  { locale: "en", label: "English", search: "english engelsk en language språk" },
+  { locale: "nb", label: "Norsk bokmål", search: "norsk bokmål norwegian nb no language språk" },
+];
 const noSubscribe = () => () => {};
 
 export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean }) {
   const router = useRouter();
   const t = useT();
+  const { locale, setLocale } = useLocale();
   const { applications, loading } = usePipeline();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -36,8 +44,17 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
       ...item,
       label: translateNavLabel(t, item.label),
     }));
-    return rankPalette(paletteItems(pages, applications), query, LIMIT);
-  }, [followupsEnabled, applications, query, t]);
+    const languages = LANGUAGES.filter((language) => language.locale !== locale).map((language) => ({
+      id: `${LANGUAGE_PREFIX}${language.locale}`,
+      kind: "page" as const,
+      label: `${t("Switch language")}: ${language.label}`,
+      detail: "",
+      tag: t("Language"),
+      href: `${LANGUAGE_PREFIX}${language.locale}`,
+      search: `${t("Switch language")} ${language.search}`.toLowerCase(),
+    }));
+    return rankPalette([...paletteItems(pages, applications), ...languages], query, LIMIT);
+  }, [followupsEnabled, applications, query, t, locale]);
   const current = Math.min(active, results.length - 1);
 
   function open() {
@@ -48,6 +65,10 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
 
   function choose(href: string) {
     dialogRef.current?.close();
+    if (href.startsWith(LANGUAGE_PREFIX)) {
+      setLocale(href.slice(LANGUAGE_PREFIX.length) as Locale);
+      return;
+    }
     router.push(href);
   }
 
@@ -141,7 +162,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
               <span className="shrink-0">{item.label}</span>
               {item.detail && <span className="truncate text-xs text-muted">{item.detail}</span>}
               <span className="ml-auto shrink-0 font-mono text-[10px] text-faint">
-                {item.kind === "page" ? t("Page") : item.tag}
+                {item.id.startsWith(LANGUAGE_PREFIX) ? item.tag : item.kind === "page" ? t("Page") : item.tag}
               </span>
             </li>
           ))}

@@ -72,6 +72,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <button type="button" onClick={cycleWidth} aria-label={t("Change page width")} title={t("Page width: small / medium / full")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <MoveHorizontal className="size-4" />
             </button>
+            <LanguageToggle className="p-2 text-muted hover:bg-surface-hover hover:text-foreground" />
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
           <nav className="flex flex-col gap-1">
@@ -104,10 +105,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
             <UsageMeter />
-            <div className="flex items-center gap-1">
-              <LanguageToggle />
-              <ThemeToggle showLabel />
-            </div>
+            <ThemeToggle showLabel />
           </div>
         </aside>
         {collapsed && (

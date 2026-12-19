@@ -386,7 +386,7 @@ export function PipelineView({
         router.refresh();
       });
     },
-    [tab, router, showSavedStatus],
+    [tab, router, showSavedStatus, t],
   );
   const onHeldSave = useCallback((
     key: string,
