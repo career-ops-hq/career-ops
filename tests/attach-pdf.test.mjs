@@ -280,3 +280,19 @@ test('--missing warns about an indexed path outside the workspace, and lists the
     fx.cleanup();
   }
 });
+
+test('a unique tracker number cannot attach a PDF to two applications sharing a report', (t) => {
+  const { root, pdf, cleanup } = makeRoot();
+  t.after(cleanup);
+  const tracker = TRACKER.replace('— | imported', '[001](../reports/001-larkspur-2026-05-12.md) | imported');
+  writeFileSync(join(root, 'data', 'applications.md'), tracker);
+  const original = '1\toutput/northwind.pdf\t\t\t2026-06-01\tcv\n';
+  writeFileSync(join(root, 'data', 'pdf-index.tsv'), original);
+  writeFileSync(join(root, 'output', 'northwind.pdf'), '%PDF-1.4\n');
+
+  const result = run(root, ['2', pdf]);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /report number 1/i);
+  assert.equal(index(root), original);
+  assert.deepEqual(readdirSync(join(root, 'output')), ['northwind.pdf']);
+});
