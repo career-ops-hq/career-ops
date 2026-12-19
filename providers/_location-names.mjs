@@ -113,13 +113,20 @@ const NEW_REMOTE_MARKER = new RegExp(
 // role is remote. The marker must be a whole word, so "ohne
 // Homeofficepflicht" does not negate a later "Homeoffice". A hyphen inside a
 // word ends no clause and starts no negation: in "Entwickler (Homeoffice) -
-// No-Code" and "No-Code Entwickler Homeoffice" the "No" is part of "No-Code".
-// A negation joined straight to the marker still counts ("Non-Homeoffice").
+// No-Code", "No-Code Entwickler Homeoffice" and "Low-No Homeoffice" the "No" is
+// part of a longer word. A negation joined straight to the marker still counts
+// ("Non-Homeoffice", "kein‑Homeoffice" with a non-breaking hyphen). "nicht
+// möglich" after the marker negates it wherever the clause goes on
+// ("Homeoffice: nicht möglich für diese Stelle"); a bare negation must end it.
 const NEGATION_WORDS = String.raw`(?:nicht|kein|keine|ohne|not|without|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)`;
-const WORD_GAP = String.raw`(?:\s+|[-'’])`;
+// The characters that join two words into one: the hyphen, the hyphen and
+// non-breaking hyphen of Unicode (U+2010, U+2011) and the apostrophes.
+const WORD_JOIN = String.raw`[-\u2010\u2011'’]`;
+const WORD_GAP = String.raw`(?:\s+|${WORD_JOIN})`;
 const NEGATED_REMOTE_MARKER = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])${NEGATION_WORDS}(?:[-'’]|\s+(?:[\p{L}\p{N}%]+${WORD_GAP}){0,3})${MARKER_WORDS}(?![\p{L}\p{N}])`
-  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${POSSIBLE_WORDS})?(?=\s*(?:$|(?![-'’][\p{L}\p{N}])[^\p{L}\p{N}\s]))`,
+  String.raw`(?<![\p{L}\p{N}]|[\p{L}\p{N}]${WORD_JOIN})${NEGATION_WORDS}(?:${WORD_JOIN}|\s+(?:[\p{L}\p{N}%]+${WORD_GAP}){0,3})${MARKER_WORDS}(?![\p{L}\p{N}])`
+  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}\s+${POSSIBLE_WORDS}(?![\p{L}\p{N}])`
+  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?=\s*(?:$|(?!${WORD_JOIN}[\p{L}\p{N}])[^\p{L}\p{N}\s]))`,
   'iu',
 );
 const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;
