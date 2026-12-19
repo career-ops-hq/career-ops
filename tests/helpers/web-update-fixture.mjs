@@ -218,8 +218,9 @@ export function createUpstreamFixture(fb) {
       if (env.CO_TEST_NPM_FAIL === step) return result(1);
       // A file of the checkout edited while the build runs (the user at work).
       if (env.CO_TEST_NPM_TOUCH && step === 'build') fs.appendFileSync(path.join(opts.cwd, '..', env.CO_TEST_NPM_TOUCH), 'edited during the build\\n');
-      // A file of the checkout made executable while the build runs (a mode-only edit).
-      if (env.CO_TEST_NPM_CHMOD && step === 'build') fs.chmodSync(path.join(opts.cwd, '..', env.CO_TEST_NPM_CHMOD), 0o755);
+      // A file of the checkout whose mode changes while the build runs (a
+      // mode-only edit): made executable, or given CO_TEST_NPM_CHMOD_MODE (octal).
+      if (env.CO_TEST_NPM_CHMOD && step === 'build') fs.chmodSync(path.join(opts.cwd, '..', env.CO_TEST_NPM_CHMOD), env.CO_TEST_NPM_CHMOD_MODE ? parseInt(env.CO_TEST_NPM_CHMOD_MODE, 8) : 0o755);
       const version = JSON.parse(fs.readFileSync(path.join(opts.cwd, 'package.json'), 'utf-8')).version;
       const dir = path.join(opts.cwd, step === 'ci' ? 'node_modules' : '.next');
       fs.mkdirSync(dir, { recursive: true });

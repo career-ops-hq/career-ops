@@ -11,7 +11,7 @@ import { join, dirname } from 'path';
 import { spawn, spawnSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {
-  claimUpdateLock, releaseUpdateLock, updateLockState, updateLockBusyMessage, joinUpdateLock, legacyLockLooksLive, breakDeadGuard, guardRecordName, takeReclaimGuard,
+  claimUpdateLock, releaseUpdateLock, updateLockState, updateLockBusyMessage, joinUpdateLock, legacyLockLooksLive, breakDeadGuard, guardRecordName, takeReclaimGuard, reclaimStaleUpdateLock,
 } from '../update-system.mjs';
 
 console.log('\nUpdate lock — a lock whose holder is gone is reclaimed, never one in use');
@@ -278,6 +278,46 @@ try {
     if (quick && readdirSync(guard).length === 1) pass('a guard made and named without a stall is held');
     else fail(`quick guard take: ${JSON.stringify({ quick })}`);
     rmSync(guard, { recursive: true, force: true });
+  }
+
+  // The wall clock jumps ahead while no monotonic time passes: A's guard,
+  // made but not yet named, looks a minute old, so B takes it for abandoned,
+  // breaks it, takes its own and judges the stale lock. A's record then lands
+  // in B's guard without a stall A could see. B writes its claim and takes its
+  // record out right after A reads the lock (still stale then). A must not
+  // delete B's live claim.
+  {
+    rmSync(guard, { recursive: true, force: true });
+    writeLock({ pids: [deadPid()], host: hostname() });
+    const bClaim = `${started}\n${JSON.stringify({ pids: [process.pid], host: hostname() })}\n`;
+    const aClaim = `${started}\n${JSON.stringify({ pids: [process.pid], host: hostname(), who: 'A' })}\n`;
+    let bToken = '';
+    let reads = 0;
+    const won = quietly(() => reclaimStaleUpdateLock(root, aClaim, {
+      takeGuard: (r) => takeReclaimGuard(r, {
+        clock: () => 0,
+        afterMake: () => {
+          utimesSync(guard, old, old);
+          bToken = takeReclaimGuard(root);
+        },
+      }),
+      lockState: (r) => {
+        const state = updateLockState(r);
+        if (++reads === 2 && bToken) {
+          // B finishes: its claim replaces the stale lock, then its record goes.
+          rmSync(lockFile);
+          writeFileSync(lockFile, bClaim, { flag: 'wx' });
+          rmSync(join(guard, guardRecordName(bToken)));
+        }
+        return state;
+      },
+    })).value;
+    const lockNow = existsSync(lockFile) ? readFileSync(lockFile, 'utf8') : '';
+    if (bToken && won === false && lockNow && lockNow !== aClaim) {
+      pass('a guard aged by a wall-clock jump and shared with another reclaimer: this one checks it holds the guard before reading the lock, and never deletes the other\'s claim');
+    } else fail(`wall-clock jump: ${JSON.stringify({ bToken, won, lockNow, reads })}`);
+    rmSync(guard, { recursive: true, force: true });
+    releaseUpdateLock(root);
   }
 
   // Several updaters find the same stale lock at once: exactly one wins.

@@ -1060,7 +1060,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const files = () => { const [head, , dir, pkg] = JSON.parse(snapshot()); return JSON.stringify([head, dir, pkg]); };
     return { journal, runDir, before: snapshot(), snapshot, filesBefore: files(), files };
   };
-  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null } = {}) => {
+  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null, git = null } = {}) => {
     const warnings = [];
     const events = [];
     let state = service;
@@ -1077,6 +1077,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     });
     if (processDirs) c.processDirs = processDirs;
     if (gitRaw) c.gitRaw = gitRaw(c.gitRaw);
+    if (git) c.git = git(c.git);
     let result;
     let error = '';
     try {
@@ -1422,6 +1423,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (midway && restoredWell(after) && repoHead() === v1Sha) {
       pass('recover-web that cannot move HEAD back: journal kept; the next run moves HEAD back and finishes');
     } else fail(`HEAD move failure: ${JSON.stringify({ error: r.error, result: r.result, kept: Boolean(kept), head: repoHead(), webCommit, v1Sha, after: after.result?.status ?? after.error })}`);
+  }
+  {
+    // The undo cannot be recorded before HEAD moves (the journal write fails):
+    // HEAD is left on the web/ commit, the journal stays, and the next run,
+    // able to write it, records the undo, moves HEAD back and finishes.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crashed = webLib.readWebJournal(ctx);
+    if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
+    const webCommit = repoHead();
+    // A directory where the journal's temporary file goes makes the write fail,
+    // from undoCommit's first look at HEAD on (the files are back by then).
+    const blocker = join(webLib.webUpdateDir(ctx), `journal.json.${process.pid}.tmp`);
+    const r = recoverWith({ git: (real) => (...args) => {
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD' && args.length === 2) mkdirSync(blocker, { recursive: true });
+      return real(...args);
+    } });
+    rmSync(blocker, { recursive: true, force: true });
+    const kept = webLib.readWebJournal(ctx);
+    const midway = /the undo could not be recorded/.test(r.error || '') && Boolean(kept) && repoHead() === webCommit && webCommit !== v1Sha;
+    const after = recoverWith();
+    const indexClean = spawnSync('git', ['diff', '--cached', '--quiet', 'HEAD', '--', 'web/'], { cwd: repo, env: gitEnv }).status === 0;
+    if (midway && restoredWell(after) && repoHead() === v1Sha && indexClean) {
+      pass('recover-web that cannot record the undo before moving HEAD: HEAD and journal kept; the next run moves HEAD back and finishes');
+    } else fail(`undo marker write failure: ${JSON.stringify({ error: r.error, result: r.result?.status, kept: Boolean(kept), head: repoHead(), webCommit, v1Sha, after: after.result?.status ?? after.error, indexClean })}`);
   }
   {
     // HEAD is put back but comparing the index with it fails: whether the

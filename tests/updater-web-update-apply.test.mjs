@@ -12,7 +12,7 @@
  * this tree with a local bare upstream and stand-ins for curl, npm and the
  * service managers; real git and a real filesystem throughout.
  */
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, chmodSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync, spawnSync } from 'child_process';
@@ -174,6 +174,22 @@ try {
     if (applied.status === 0 && r.status === 0 && saved.length === 2 && /changed during the web\/ restore/.test(r.stdout)) {
       pass('rollback --include-web --force: a saved file whose executable bit changed during the web/ step is saved again');
     } else fail(`mode-only edit during the web/ restore ${JSON.stringify(saved)} ${tail(r)}`);
+  }
+
+  // Only the owner's bit is git's executable bit: a saved file going from 744
+  // to 645 during the web/ step (any-x both times) is saved again too.
+  if (process.platform !== 'win32') {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    const version = join(inst, 'VERSION');
+    writeFileSync(version, `${read(version)}local edit\n`);
+    chmodSync(version, 0o744);
+    const r = cli(['rollback', '--include-web', '--confirm', '--force'], { CO_TEST_NPM_CHMOD: 'VERSION', CO_TEST_NPM_CHMOD_MODE: '645' });
+    const rollbackDir = join(inst, '.git', 'career-ops', 'rollback');
+    const saved = existsSync(rollbackDir) ? readdirSync(rollbackDir).filter((d) => existsSync(join(rollbackDir, d, 'VERSION'))) : [];
+    if (applied.status === 0 && r.status === 0 && saved.length === 2 && /changed during the web\/ restore/.test(r.stdout)) {
+      pass('rollback --include-web --force: a saved file that loses the owner\'s executable bit during the web/ step (744 to 645) is saved again');
+    } else fail(`owner-bit edit during the web/ restore ${JSON.stringify(saved)} ${tail(r)}`);
   }
 
   // The backup's updater has no recover-web and the web/ restore failed: the

@@ -345,14 +345,21 @@ export function breakDeadGuard(guard, deadRecords, token) {
  * owner removes it only while it is still its own. A plain claim never deletes
  * anything, so it needs no guard.
  */
-function reclaimStaleUpdateLock(root, content) {
+export function reclaimStaleUpdateLock(root, content, { lockState = updateLockState, takeGuard = takeReclaimGuard } = {}) {
   const path = join(root, '.update-lock');
-  if (updateLockState(root).state !== 'stale') return false;
-  const token = takeReclaimGuard(root);
+  if (lockState(root).state !== 'stale') return false;
+  const token = takeGuard(root);
   if (!token) return false;
   try {
-    const stale = updateLockState(root);
-    if (stale.state !== 'stale' || !ownsGuard(`${path}.reclaim`, token)) return false;
+    // Ownership first, then the lock. Another reclaimer whose record shares
+    // the guard (it broke a guard taken for abandoned, as a wall clock that
+    // jumps ahead can make a young one look) takes its record out only after
+    // its own claim is written. So once this record is the only one, a lock
+    // read now shows that claim as live; read before, it could still look
+    // stale, and the claim would be deleted.
+    if (!ownsGuard(`${path}.reclaim`, token)) return false;
+    const stale = lockState(root);
+    if (stale.state !== 'stale') return false;
     unlinkSync(path);
     writeFileSync(path, content, { flag: 'wx' });
     console.error(`Removed a stale .update-lock: the update that held it (process ${stale.pids.join(', ')}, started ${stale.started || 'at an unknown time'}) is no longer running.`);
@@ -8995,13 +9002,14 @@ async function rollback() {
     const dirty = dirtyNow();
     // What each was when it was saved: one edited again during the web/ step
     // is saved again, so its newest contents are kept too.
-    // The executable bit counts too: checkout overwrites a mode-only edit as well.
+    // The executable bit counts too: checkout overwrites a mode-only edit as
+    // well. Git's: the owner's (a group or other bit alone is not executable to it).
     const printOf = (file) => {
       const path = join(ROOT, ...file.split('/'));
       try {
         const info = lstatSync(path);
         if (info.isSymbolicLink()) return `link:${readlinkSync(path)}`;
-        return `file:${info.mode & 0o111 ? 'x' : '-'}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
+        return `file:${info.mode & 0o100 ? 'x' : '-'}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
       } catch {
         return 'missing';
       }
