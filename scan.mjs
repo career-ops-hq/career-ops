@@ -809,6 +809,14 @@ const WORLDWIDE_LOCATION_LABELS = new Set([
 // role sits, so it admits a role only when the provider marks it remote.
 const BARE_US_LABELS = new Set(['united states', 'united states of america', 'usa', 'us', 'u.s.', 'u.s', 'u.s.a.', 'u.s.a']);
 
+// "Remote - US", "Remote-US", "Remote (US)", "US; Remote": the same label with the
+// word remote in it, so it says on its own that the role is remote.
+const REMOTE_LABEL_WORDS = /(?<![\p{L}\p{N}])(?:(?:fully|100%)[\s-]+)?remote(?:ly)?(?![\p{L}\p{N}])/gu;
+function isRemoteUsLabel(lower) {
+  const rest = lower.replace(REMOTE_LABEL_WORDS, ' ').replace(/[()[\],;:|/·–—-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return lower.search(REMOTE_LABEL_WORDS) >= 0 && BARE_US_LABELS.has(rest);
+}
+
 const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
@@ -931,6 +939,7 @@ export function buildLocationFilter(locationFilter) {
     if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
     if (usHome && BARE_US_LABELS.has(lower) && offerWorkMode(offer) === 'remote') return true;
+    if (usHome && isRemoteUsLabel(lower) && ['', 'remote'].includes(offerWorkMode(offer))) return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
