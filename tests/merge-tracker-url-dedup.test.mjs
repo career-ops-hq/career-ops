@@ -819,6 +819,17 @@ ok('two Jobicy job ids stay TWO rows; one id stays ONE row (#4469)', () => {
     'https://www.jobicy.com/jobs/161691-director-of-marketing/'), 'same feed id');
 });
 
+ok('two builtin.com job ids stay TWO rows; one id stays ONE row', () => {
+  // The national site puts the job id last, as the city sites do. Before it had
+  // an id rule, two requisitions at one title folded into one tracker row.
+  assert.equal(mergeTwoWithUrls(
+    'https://builtin.com/job/senior-customer-success-manager/3300392',
+    'https://builtin.com/job/senior-customer-success-manager/3300417').length, 2, 'two job ids are two postings');
+  assertMerged(mergeTwoWithUrls(
+    'https://builtin.com/job/senior-customer-success-manager/3300417',
+    'https://www.builtin.com/job/senior-customer-success-manager/3300417/'), 'same job id');
+});
+
 ok('KNOWN LIMITATION: an unmapped aggregator id shape over-merges two requisitions', () => {
   // This pins today's behaviour; it does not endorse it. JV_1 and JV_2 are two
   // DIFFERENT listings, and with no extractable id they fold into ONE row — the
