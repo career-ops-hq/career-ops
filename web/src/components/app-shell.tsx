@@ -10,6 +10,7 @@ import { CoMark } from "@/components/co-mark";
 import { AssistantConsole } from "@/components/assistant-console";
 import { MobileNav, translateNavChip, translateNavLabel } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LanguageToggle } from "@/components/language-toggle";
 import { useT } from "@/components/i18n-provider";
 import { BackToTop } from "@/components/back-to-top";
 import { CommandPalette } from "@/components/command-palette";
@@ -71,9 +72,12 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <button type="button" onClick={cycleWidth} aria-label={t("Change page width")} title={t("Page width: small / medium / full")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <MoveHorizontal className="size-4" />
             </button>
+            <LanguageToggle className="p-2 text-muted hover:bg-surface-hover hover:text-foreground" />
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex flex-col gap-1">
+          {/* The links scroll on their own, so the footer (usage meter, theme) keeps
+              its place above the room Ask and the version pill take at md-tall. */}
+          <nav className="flex min-h-0 flex-col gap-1 overflow-y-auto">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (
@@ -101,10 +105,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          {/* Ask and the version pill sit over the sidebar's foot on tall windows. When
-              the usage meter makes the sidebar overflow, keep the footer pinned there
-              so its padding still clears them; the sidebar scrolls under it. */}
-          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40 md-tall:sticky md-tall:bottom-0 md-tall:bg-background md-tall:bg-linear-to-b md-tall:from-surface/30 md-tall:to-surface/30">
+          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>

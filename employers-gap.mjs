@@ -64,10 +64,16 @@ export const NOT_PUBLIC_NAME = /(\s[-–—|:]\s*(linkedin|indeed|glassdoor|zipr
  */
 export function notPublicReason(coords) {
   const slug = coords.ats === 'workday' ? coords.board.split('/')[0] : coords.board;
+  // A Workday board is tenant/data center/site, and the site names the channel:
+  // "LinkedIn", "RELX_LinkedIn_Jobs", "Internal_Careers", "relx_referrals". Read it too,
+  // without its separators, for the channel rules only: an example tenant or a UUID
+  // is a property of the tenant.
+  const site = coords.ats === 'workday' ? (coords.board.split('/').at(-1) ?? '').replace(/[-_.\s]/g, '') : '';
   for (const [re, why] of NOT_PUBLIC_RULES) {
     // A ClearCompany board id is always a GUID: there the UUID is the public board, not a placeholder.
     if (coords.ats === 'clearcompany' && why === UUID_REASON) continue;
     if (re.test(slug)) return why;
+    if (site && why !== UUID_REASON && !/example/.test(why) && re.test(site)) return why;
   }
   return null;
 }

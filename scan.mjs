@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome } from './providers/_country.mjs';
+import { buildWorkplacePolicy, countryKeywordCodes, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, trailingCountryCodes, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -642,8 +642,10 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
       if (!/^[A-Z]{2}$/.test(trimmed)) {
         // "Germany" also names "Deutschland", "remote" also names "Homeoffice":
         // one matcher per spelling, any of them counts (providers/_location-names.mjs).
-        const matchers = locationNameVariants(trimmed.toLowerCase()).map(compileLocationKeyword);
-        return matchers.length === 1 ? matchers[0] : (...args) => matchers.some(m => m(...args));
+        const names = locationNameVariants(trimmed.toLowerCase());
+        const matchers = names.map(compileLocationKeyword);
+        // The countries the entry names, for a place that ends in a code ("Ottawa, ON, CAN").
+        return Object.assign((...args) => matchers.some(m => m(...args)), { countries: countryKeywordCodes(names) });
       }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
       return (lower, original) => typeof original === 'string' && re.test(original);
@@ -663,7 +665,10 @@ const US_COUNTRY_ALWAYS_ALLOW = new Set(['united states', 'usa', 'u.s.', 'u.s.a.
 function compileUsStateAbbrev(abbr) {
   const escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
-  return (lower) => placesWithoutCountryCode(lower).some((place) => re.test(place));
+  // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
+  // Australia" names another country, so its WA is not Washington.
+  return (lower) => lower.includes(abbr)
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
 // "City, Region, CC" ends in an ISO country code, and several of those are
@@ -677,11 +682,15 @@ function compileUsStateAbbrev(abbr) {
 // with a country slot other than US has no US state at all, so "Perth WA, AU"
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
-// "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
+// "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one a code
+// counts only after a comma. Without it the code can be a country or a foreign region:
+// "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]/).flatMap((place) => {
+  return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     const parts = place.split(',');
     const code = parts.at(-1).trim();
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
@@ -802,6 +811,18 @@ const WORLDWIDE_LOCATION_LABELS = new Set([
   'remote (worldwide)',
 ]);
 
+// A location that is only the home country says nothing about where in it the
+// role sits, so it admits a role only when the provider marks it remote.
+const BARE_US_LABELS = new Set(['united states', 'united states of america', 'usa', 'us', 'u.s.', 'u.s', 'u.s.a.', 'u.s.a']);
+
+// "Remote - US", "Remote-US", "Remote (US)", "US; Remote": the same label with the
+// word remote in it, so it says on its own that the role is remote.
+const REMOTE_LABEL_WORDS = /(?<![\p{L}\p{N}])(?:(?:fully|100%)[\s-]+)?remote(?:ly)?(?![\p{L}\p{N}])/gu;
+function isRemoteUsLabel(lower) {
+  const rest = lower.replace(REMOTE_LABEL_WORDS, ' ').replace(/[()[\],;:|/·–—-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return lower.search(REMOTE_LABEL_WORDS) >= 0 && BARE_US_LABELS.has(rest);
+}
+
 const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
@@ -875,6 +896,7 @@ export function buildLocationFilter(locationFilter) {
   });
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
+  const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
   const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
@@ -888,13 +910,15 @@ export function buildLocationFilter(locationFilter) {
     if (!workplacePolicy(location, title, offer).eligible) return false;
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
+    const countryCodes = trailingCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
     // against a provider that never returns a location would otherwise let
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
-    const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower));
+    const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower))
+      || countryCodes.some(code => m.countries?.has(code));
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -920,6 +944,8 @@ export function buildLocationFilter(locationFilter) {
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
     if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
+    if (usHome && BARE_US_LABELS.has(lower) && offerWorkMode(offer) === 'remote') return true;
+    if (usHome && isRemoteUsLabel(lower) && ['', 'remote'].includes(offerWorkMode(offer))) return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
@@ -4029,6 +4055,13 @@ function postedAtIsoDate(postedAt) {
   if (typeof postedAt !== 'number' || !Number.isFinite(postedAt) || postedAt <= 0) return '';
   return new Date(postedAt).toISOString().slice(0, 10);
 }
+// The offer's own work mode ('' when unknown): workplaceType, or isRemote.
+function offerWorkMode(offer) {
+  const type = normalizeWorkplaceType(offer?.workplaceType);
+  if (type) return type;
+  return offer?.isRemote === true ? 'remote' : '';
+}
+
 export function formatScanHistoryRow(offer, date, status = 'added') {
   const place = normalizeLocation(offer.location);
   const record = {
@@ -4071,7 +4104,9 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // `location` above stays as the provider wrote it, the way `company` does
     // beside `normalized_company`.
     normalized_location: place.location,
-    work_mode: place.workMode,
+    // The location text names no mode for a bare "United States", so fall back
+    // to the offer's own fields; the pending-row refilter reads this back.
+    work_mode: place.workMode || offerWorkMode(offer),
     metro: place.metro,
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
@@ -4358,7 +4393,7 @@ function sameJobWriteKey(url) {
 
 // The posting url a cached JD file recorded in its frontmatter when it was
 // saved. Null when the file is missing, unreadable or carries no safe url.
-function localJdPostingUrl(ref, root = DATA_ROOT) {
+export function localJdPostingUrl(ref, root = DATA_ROOT) {
   if (typeof ref !== 'string' || !LOCAL_JD_REF.test(ref)) return null;
   try {
     const text = readFileSync(path.join(root, ref.slice('local:'.length)), 'utf-8');
