@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompText } from '../lib/comp-fields.mjs';
+import { compFromReport, parseCompText } from '../lib/comp-fields.mjs';
+import { periodOriginal } from '../lib/pay-record.mjs';
 
 const read = (text) => {
   const p = parseCompText(text);
@@ -19,6 +20,7 @@ test('"pa" joined to the figure is annual pay, and a later "paid monthly" does n
   assert.deepEqual(read('GBP 30,000pa'), [30000, 30000, 'GBP', 'year', false]);
   assert.deepEqual(read('GBP 28,000 - 32,000pa'), [28000, 32000, 'GBP', 'year', false]);
   assert.deepEqual(read('GBP 30000pa - GBP 35000pa'), [30000, 35000, 'GBP', 'year', false]);
+  assert.deepEqual(read('GBP 30000pa - 35000pa'), [30000, 35000, 'GBP', 'year', false]);
   assert.deepEqual(read('Salary: £30,000pa plus benefits'), [30000, 30000, 'GBP', 'year', false]);
   assert.deepEqual(read('£28,000 - £32,000pa'), [28000, 32000, 'GBP', 'year', false]);
   assert.deepEqual(read('£28k-£32kpa'), [28000, 32000, 'GBP', 'year', false]);
@@ -34,7 +36,7 @@ test('"pd" is a day rate and "ph" an hourly rate', () => {
   assert.deepEqual(read('£400pd outside IR35'), [104000, 104000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400 - £500 pd'), [104000, 130000, 'GBP', 'year', false]);
   assert.deepEqual(read('£400 - 500pd'), [104000, 130000, 'GBP', 'year', false]);
-  for (const text of ['£400 to 500pd', '£400  -  500pd', '£400 and up to 500pd', 'GBP 400 - 500pd']) {
+  for (const text of ['£400 to 500pd', '£400  -  500pd', '£400 and up to 500pd', 'GBP 400 - 500pd', 'GBP 400pd - 500pd', '£400pd - £500pd']) {
     assert.deepEqual(read(text), [104000, 130000, 'GBP', 'year', false], text);
   }
   assert.deepEqual(read('£12.50ph'), [12.5, 12.5, 'GBP', 'hour', false]);
@@ -50,4 +52,25 @@ test('the letters name a period only after a money figure', () => {
   assert.deepEqual(read('£30,000, 5 PD days'), [30000, 30000, 'GBP', 'year', false]);
   assert.deepEqual(read('GBP 25 per hour, 5PD days'), [25, 25, 'GBP', 'hour', false]);
   assert.deepEqual(read('£28,000 - £32,000 per annum, 5 PD days'), [28000, 32000, 'GBP', 'year', false]);
+});
+
+test('a report line with the shorthand on both bounds gives its range', () => {
+  const report = (line) => compFromReport(`# Acme - Engineer\n\nThe posted salary is ${line}.\n`);
+  for (const [line, min, max, period] of [
+    ['£30,000pa - £35,000pa', 30000, 35000, 'year'],
+    ['£30,000 pa - £35,000 pa', 30000, 35000, 'year'],
+    ['£400pd - £500pd', 104000, 130000, 'day'],
+    ['£25p/h - £30p/h', 25, 30, 'hour'],
+  ]) {
+    const r = report(line);
+    assert.equal(r.status, 'parsed', line);
+    assert.deepEqual([r.fields.comp_min, r.fields.comp_max, r.fields.comp_currency, r.statedPeriod], [min, max, 'GBP', period], line);
+  }
+  assert.equal(report('5PD - 10PD days').status, 'none');
+});
+
+test('the pay record names the period the shorthand states', () => {
+  assert.equal(periodOriginal('£500pd', 'year'), 'day');
+  assert.equal(periodOriginal('£12.50ph', 'hour'), 'hour');
+  assert.equal(periodOriginal('£30,000 pa, paid monthly', 'year'), 'year');
 });
