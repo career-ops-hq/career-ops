@@ -57,6 +57,9 @@ function runMerge(env, args = []) {
   };
   delete childEnv.CAREER_OPS_DATA_DIR;
   delete childEnv.CAREER_OPS_CODE_ROOT;
+  // The shipped aggregator list decides whether a pair is one posting on two
+  // boards; a developer's override without a board these cases name splits them.
+  delete childEnv.CAREER_OPS_AGGREGATOR_DOMAINS;
   return execFileSync('node', [MERGE, '--allow-headerless', ...args], { encoding: 'utf-8', env: childEnv });
 }
 function trackerRows(env) {
