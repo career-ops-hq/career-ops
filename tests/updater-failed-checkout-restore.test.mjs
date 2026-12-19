@@ -172,7 +172,7 @@ console.log('\n🧪 Testing that a failed update restores what it had checked ou
 {
   const source = readFileSync(join(ROOT, 'update-system.mjs'), 'utf-8');
   const start = source.indexOf('async function apply() {');
-  const end = source.indexOf('\nfunction rollback(', start);
+  const end = source.indexOf('\nasync function rollback(', start);
   const body = start === -1 || end === -1 ? '' : source.slice(start, end)
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
@@ -216,7 +216,7 @@ console.log('\n🧪 Testing that a failed update restores what it had checked ou
 {
   const source = readFileSync(join(ROOT, 'update-system.mjs'), 'utf-8');
   const start = source.indexOf('async function apply() {');
-  const end = source.indexOf('\nfunction rollback(', start);
+  const end = source.indexOf('\nasync function rollback(', start);
   const body = start === -1 || end === -1 ? '' : source.slice(start, end)
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
