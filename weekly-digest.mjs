@@ -277,11 +277,11 @@ export function extractGapsByCompany(content, companyNames) {
     // "## install" inside a code block is a comment, not a heading, and a 🔴
     // there is part of an example, not a gap.
     if (inFence(rawLine)) continue;
-    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    const heading = line.match(/^(#{1,6})(?:\s+(.*))?$/);
     if (heading) {
       const level = heading[1].length;
       while (open.length && open[open.length - 1].level >= level) open.pop();
-      const found = lookup.find((c) => c.pattern.test(heading[2].toLowerCase()));
+      const found = lookup.find((c) => c.pattern.test((heading[2] ?? '').toLowerCase()));
       // A sub-heading that names no in-range company ("### System design") is
       // still inside the section above it. One at the same or a higher level
       // closed that section, so an old company's gaps don't leak past it.

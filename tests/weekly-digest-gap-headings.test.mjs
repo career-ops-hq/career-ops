@@ -116,3 +116,9 @@ test('a red line inside a code fence is not a gap', () => {
   assert.deepEqual(gaps(['## Acme', '```md', '- 🔴 example', '```', '- 🔴 real'], ['Acme']), { Acme: ['🔴 real'] });
   assert.deepEqual(gaps(['## Acme', '```md', '## Globex', '- 🔴 out'], ['Acme']), {});
 });
+
+test('a heading without text closes the section like any other', () => {
+  assert.deepEqual(gaps(['## Acme', '- 🔴 SQL', '##', '- 🔴 out'], ['Acme']), { Acme: ['🔴 SQL'] });
+  assert.deepEqual(gaps(['## Acme', '###', '- 🔴 SQL'], ['Acme']), { Acme: ['🔴 SQL'] });
+  assert.deepEqual(gaps(['## Acme', '#sql', '- 🔴 SQL'], ['Acme']), { Acme: ['🔴 SQL'] });
+});
