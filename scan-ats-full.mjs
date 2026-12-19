@@ -1783,6 +1783,10 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       // in-flight requests stop (#5570). The operation.active flag below only
       // gates work BETWEEN fetches; it can't stop the fetch already in flight.
       const controller = new AbortController();
+      // As in boardScope: a host-pacing wait moves the watchdog's deadline out,
+      // so a seed queued behind a Greenhouse hold is not taken for a stuck
+      // host and quarantined.
+      const paceMeter = createPaceMeter();
       return withConnectionScope(async () => {
       if (quarantinedHosts.has(hostKey)) {
         errors++;
@@ -1802,7 +1806,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
           timedOut = true;
           operation.active = false;
           controller.abort();
-        });
+        }, () => paceMeterWaitedMs(paceMeter));
       } catch (err) {
         operation.active = false;
         if (timedOut) quarantinedHosts.add(hostKey);
@@ -1819,7 +1823,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         // quarantining prevents queued work from replacing it.
         operationPromise.catch(() => {});
       }
-      }, { signal: controller.signal });
+      }, { signal: controller.signal, paceMeter });
     });
   }, () => { if (progress) progress.companiesScanned++; });
 
@@ -2078,12 +2082,14 @@ async function main() {
     else process.stdout.write(s);
   };
 
-  // One request budget per host family that shares an upstream rate limit:
-  // every Greenhouse board is read from one API host (see
-  // GREENHOUSE_CONCURRENCY), and portals.yml `host_pacing` can set a rate per
-  // family, as in scan.mjs. CAREER_OPS_HOST_PACING=0 turns pacing off.
+  // One request budget for every Greenhouse board, which are all read from one
+  // API host (see GREENHOUSE_CONCURRENCY); portals.yml `host_pacing.greenhouse`
+  // can change its rate, as in scan.mjs. Only the greenhouse family is paced
+  // here: Workday boards in this sweep already go through the Workday
+  // provider's own concurrency limit and time budget, which do not count a
+  // pacing wait. CAREER_OPS_HOST_PACING=0 turns pacing off.
   if (process.env.CAREER_OPS_HOST_PACING !== '0') {
-    configureHostPacing(config?.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`) });
+    configureHostPacing(config?.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`), only: ['greenhouse'] });
   }
 
   const fullTitleFilterConfig = resolveTitleFilterConfig(config);

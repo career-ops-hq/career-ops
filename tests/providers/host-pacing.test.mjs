@@ -217,6 +217,29 @@ test('Workday pacing is opt-in; a bad Workday rate warns and leaves it unpaced',
   resetHostPacing();
 });
 
+test('a rate below the minimum warns and is not used', () => {
+  const warnings = [];
+  try {
+    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 0.001 } }, { warn: (m) => warnings.push(m) }), { greenhouse: 360 });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /at least 0\.01/);
+    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 0.01 } }), { greenhouse: 0.01 });
+  } finally {
+    resetHostPacing();
+  }
+});
+
+test('only: paces the named families and leaves the others unpaced', () => {
+  try {
+    const rates = configureHostPacing({ workday: { requests_per_minute: 60 }, greenhouse: { requests_per_minute: 120 } }, { only: ['greenhouse'] });
+    assert.deepEqual(rates, { greenhouse: 120 });
+    assert.equal(pacerForHost('visa.wd5.myworkdayjobs.com'), null);
+    assert.notEqual(pacerForHost('boards-api.greenhouse.io'), null);
+  } finally {
+    resetHostPacing();
+  }
+});
+
 test('Greenhouse is paced at its default rate unless portals.yml sets one', () => {
   const warnings = [];
   try {

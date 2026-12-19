@@ -223,12 +223,18 @@ export function resolveRequestsPerMinute(raw, warn = () => {}, family = '', fall
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
   if (typeof raw !== 'boolean') {
     const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) return n;
+    if (Number.isFinite(n) && n >= MIN_REQUESTS_PER_MINUTE) return n;
   }
   const outcome = fallback === null ? `${family} is NOT paced this run` : `${family} uses its default of ${fallback}/min this run`;
-  warn(`host_pacing.${family}.requests_per_minute must be a positive number, got ${JSON.stringify(raw)}; ${outcome}`);
+  warn(`host_pacing.${family}.requests_per_minute must be a number of at least ${MIN_REQUESTS_PER_MINUTE}, got ${JSON.stringify(raw)}; ${outcome}`);
   return fallback;
 }
+
+// The lowest rate accepted: one request every 100 minutes. A slower rate gives
+// waits that a queue of requests can push past the longest delay setTimeout
+// supports (about 24.8 days); Node then fires after 1 ms and the request would
+// go out unpaced.
+export const MIN_REQUESTS_PER_MINUTE = 0.01;
 
 /**
  * Turn pacing on for every family that has a rate: its portals.yml rate, or
@@ -236,12 +242,14 @@ export function resolveRequestsPerMinute(raw, warn = () => {}, family = '', fall
  * Replaces any earlier configuration.
  *
  * @param {Record<string, { requests_per_minute?: number }>|null|undefined} config - portals.yml `host_pacing`.
- * @param {{ now?: () => number, sleep?: Function, warn?: (msg: string) => void }} [deps]
+ * @param {{ now?: () => number, sleep?: Function, warn?: (msg: string) => void, only?: string[] }} [deps]
+ *   `only` limits pacing to the named families; the others stay unpaced.
  */
 export function configureHostPacing(config = {}, deps = {}) {
-  const { warn = () => {}, ...clock } = deps;
+  const { warn = () => {}, only = null, ...clock } = deps;
   pacers = new Map();
   for (const family of HOST_FAMILIES) {
+    if (only && !only.includes(family.id)) continue;
     const fallback = 'defaultRequestsPerMinute' in family ? family.defaultRequestsPerMinute : null;
     const rpm = resolveRequestsPerMinute(config?.[family.id]?.requests_per_minute, warn, family.id, fallback);
     if (rpm !== null) pacers.set(family.id, createPacer({ requestsPerMinute: rpm, ...clock }));
