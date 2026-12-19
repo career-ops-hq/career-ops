@@ -667,8 +667,8 @@ function compileUsStateAbbrev(abbr) {
   const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
   // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
   // Australia" names another country, so its WA is not Washington.
-  return (lower) => placesWithoutCountryCode(withoutForeignRegionCode(withoutCityCountryCode(lower, abbr)))
-    .some((place) => re.test(place));
+  return (lower) => lower.includes(abbr)
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
 // "City, Region, CC" ends in an ISO country code, and several of those are
@@ -683,10 +683,11 @@ function compileUsStateAbbrev(abbr) {
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
 // "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
-// "|" separate places too ("San Francisco, CA | Seattle, WA"), but a code with no
-// city before it is not a place: the DE in "DE/FR" and "Remote (DE/FR)" is Germany.
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one a code
+// counts only after a comma. Without it the code can be a country or a foreign region:
+// "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
-const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || !/(?:^|[([])\s*\p{L}{2}[\s)\]]*$/u.test(piece));
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
