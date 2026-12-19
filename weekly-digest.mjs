@@ -191,6 +191,21 @@ function expandTabs(line) {
   return out;
 }
 
+/** Column where a horizontal rule ("* * *") starts at the end of a line, or Infinity. */
+function ruleColumn(line) {
+  const mark = line.at(-1);
+  let start = Infinity;
+  let marks = 0;
+  if (mark !== '-' && mark !== '*') return start;
+  for (let i = line.length - 1; line[i] === mark || line[i] === ' '; i--) {
+    if (line[i] === mark) {
+      start = i;
+      marks += 1;
+    }
+  }
+  return marks >= 3 ? start : Infinity;
+}
+
 /**
  * Returns a function that takes the lines of a Markdown text in order and tells
  * whether each one belongs to a fenced code block. A fence marker may be
@@ -215,8 +230,8 @@ function fenceTracker() {
     while (items.length && items[items.length - 1] > column) items.pop();
     const base = () => items[items.length - 1] ?? 0;
     // "* * *" is a horizontal rule, not three list items.
-    const isRule = /^ *([-*])(?: *\1){2,}$/.test(line);
-    for (let item; !isRule && column - base() <= 3 && (item = line.slice(column).match(/^([-*+]|\d{1,9}[.)])( +|$)/)); ) {
+    const rule = ruleColumn(line);
+    for (let item; column < rule && column - base() <= 3 && (item = line.slice(column).match(/^([-*+]|\d{1,9}[.)])( +|$)/)); ) {
       // The text starts one column after the marker if the item has none on
       // this line, or if it is indented code (five or more spaces).
       const spaces = item[2].length;
@@ -234,7 +249,7 @@ function fenceTracker() {
  * Best-effort scan of question-bank.md for 🔴-tagged lines, associated with
  * a company by nearest preceding markdown heading. question-bank.md has no
  * fixed schema (candidate-edited free text seeded by `interview/debrief`),
- * so this is intentionally loose: any line containing 🔴 is treated as a
+ * so this is intentionally loose: any line with 🔴 outside a code block is a
  * gap entry, labelled with the line's own text (bullet/status markers
  * stripped), and attributed to the innermost enclosing heading that names one
  * of `companyNames` (case-insensitive, whole name). Returns a Map of company
@@ -259,8 +274,10 @@ export function extractGapsByCompany(content, companyNames) {
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    // "## install" inside a code block is a comment, not a heading.
-    const heading = inFence(rawLine) ? null : line.match(/^(#{1,6})\s+(.*)$/);
+    // "## install" inside a code block is a comment, not a heading, and a 🔴
+    // there is part of an example, not a gap.
+    if (inFence(rawLine)) continue;
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
       while (open.length && open[open.length - 1].level >= level) open.pop();

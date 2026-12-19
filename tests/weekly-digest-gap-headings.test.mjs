@@ -100,6 +100,7 @@ test('a fence marker is indented at most 3 columns in its container', () => {
     ['- 🔴 skip', '    ```sh', '    ## x', '    ```'],
     ['-\titem', '    ```sh', '    ## x', '    ```'],
     ['-', '  ```sh', '  ## x', '    ```'],
+    ['- * * *', '    ```sh', '  ## x', '  ```'],
   ];
   for (const block of inside) {
     const found = gaps(['## Acme', ...block, '- 🔴 after', '## Globex', '- 🔴 out'], ['Acme']).Acme;
@@ -109,4 +110,9 @@ test('a fence marker is indented at most 3 columns in its container', () => {
   for (const block of [['    ~~~'], ['\t```'], ['* * *', '    ~~~'], ['-', '  ```sh', '    ```'], ['- item', '  ```sh', '  code']]) {
     assert.deepEqual(gaps(['## Acme', ...block, '## Globex', '- 🔴 out'], ['Acme']), {}, JSON.stringify(block));
   }
+});
+
+test('a red line inside a code fence is not a gap', () => {
+  assert.deepEqual(gaps(['## Acme', '```md', '- 🔴 example', '```', '- 🔴 real'], ['Acme']), { Acme: ['🔴 real'] });
+  assert.deepEqual(gaps(['## Acme', '```md', '## Globex', '- 🔴 out'], ['Acme']), {});
 });
