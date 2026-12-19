@@ -193,6 +193,18 @@ const CALL_SITES = [
     probe: 'flags-only',
   },
   {
+    source: 'web/src/app/api/apply/resolve/route.ts',
+    script: 'linkedin-apply.mjs',
+    args: ['https://www.linkedin.com/jobs/view/123/', '--report', '{{report}}'],
+    probe: 'flags-only',
+  },
+  {
+    source: 'web/src/app/api/apply/resolve/route.ts',
+    script: 'linkedin-apply.mjs',
+    args: ['--report', '{{report}}', '--set', 'https://job-boards.greenhouse.io/acme/jobs/123'],
+    probe: 'flags-only',
+  },
+  {
     source: 'web/src/lib/core/pipeline.ts',
     script: null,
     args: [],

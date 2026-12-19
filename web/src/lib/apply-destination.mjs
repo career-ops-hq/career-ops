@@ -41,14 +41,20 @@ export function applyDestination({ n, pdfOnDisk = false, postingUrl, alreadyOnRe
 }
 
 /**
- * @param {{ dest: ApplyGo | ApplyStop, company?: string, from?: string }} input
- * @returns {{ href: string, url: string, opts: { prefill: true, company: string, n: string, from: string } } | null}
+ * @param {{ dest: ApplyGo | ApplyStop, company?: string, from?: string, notice?: string }} input
+ * @returns {{ href: string, url: string, opts: { prefill: true, company: string, n: string, from: string, notice?: string } } | null}
  */
-export function applyOpenArgs({ dest, company = "", from = "" }) {
+export function applyOpenArgs({ dest, company = "", from = "", notice = "" }) {
   if (!dest || dest.kind !== "apply") return null;
   return {
     href: dest.href,
     url: dest.url,
-    opts: { prefill: true, company, n: dest.n, from },
+    opts: {
+      prefill: true,
+      company,
+      n: dest.n,
+      from,
+      ...(notice ? { notice } : {}),
+    },
   };
 }
