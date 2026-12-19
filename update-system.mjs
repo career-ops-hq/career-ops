@@ -2573,6 +2573,7 @@ function continuedBackup(branch, runGit = git) {
  * paired with the same target, whose run committed the very commit this run
  * starts from (its installed ref). That is a second run of the same update,
  * with nothing committed in between; anything else is an update of its own.
+ * The link names the first run's backup, following that backup's own link.
  * @returns {string} The backup linked to, or ''.
  */
 export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
@@ -2585,19 +2586,46 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
     }
   };
   const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
+  const start = commitOf(`refs/heads/${backupBranch}`);
+  if (!start) return '';
+  // The newest backup that is both: an attempt in between that never
+  // committed (refused, or to another target) does not hide it.
   const earlier = newestBackupBranch(branches, (branch) => branch !== backupBranch && BACKUP_BRANCH_RE.test(branch)
-    && commitOf(targetRefForBackup(branch)) !== '');
-  if (!earlier || commitOf(targetRefForBackup(earlier)) !== targetCommit) return '';
-  const installed = commitOf(`${BACKUP_INSTALLED_PREFIX}${earlier}`);
-  if (!installed || installed !== commitOf(`refs/heads/${backupBranch}`)) return '';
-  runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${earlier}`, `refs/heads/${earlier}`);
-  return earlier;
+    && commitOf(targetRefForBackup(branch)) === targetCommit
+    && commitOf(`${BACKUP_INSTALLED_PREFIX}${branch}`) === start);
+  if (!earlier) return '';
+  // Linked to the first run's backup, not the previous retry's: every link is
+  // one step, so pruning the backups in between cannot break a chain.
+  const present = new Set(orderedBackupBranches(branches));
+  let first = earlier;
+  for (const seen = new Set([first]); ;) {
+    const before = continuedBackup(first, runGit);
+    if (!before || seen.has(before) || !present.has(before)) break;
+    seen.add(before);
+    first = before;
+  }
+  runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${first}`, `refs/heads/${first}`);
+  return first;
 }
 
 /** Record the commit this run's core update made, for linkRetryBackup. */
-function recordInstalledCommit(backupBranch, ctx = {}) {
+function recordInstalledCommit(backupBranch, commit, ctx = {}) {
   const runGit = ctx.git || git;
-  runGit('update-ref', `${BACKUP_INSTALLED_PREFIX}${backupBranch}`, 'HEAD');
+  runGit('update-ref', `${BACKUP_INSTALLED_PREFIX}${backupBranch}`, commit);
+}
+
+/**
+ * HEAD, read right after a commit, when it is the commit just made on
+ * `parent`; '' otherwise (a commit of someone else's in between, or HEAD
+ * unreadable), so a commit this run did not make is never recorded as its own.
+ */
+function commitMadeOn(parent) {
+  try {
+    const made = git('rev-parse', 'HEAD');
+    return made !== parent && git('rev-parse', `${made}^`) === parent ? made : '';
+  } catch {
+    return '';
+  }
 }
 
 export function parsePositiveInt(value, fallback) {
@@ -7434,15 +7462,6 @@ async function apply() {
     // And with the overlay merge base in force before it (#4326), before
     // anything can make rollback select this backup.
     pairOverlayBase(backupBranch);
-    // A second run of the update that just installed this target's core (the
-    // --include-web retry) is linked to that run's backup, so rollback goes
-    // back to before the first run. Without the link it is an update of its own.
-    try {
-      const continued = linkRetryBackup(backupBranch, targetCommit);
-      if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
-    } catch (err) {
-      console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
-    }
 
     // 2b. Verify the target before touching a single file, on both axes.
     //
@@ -7471,6 +7490,17 @@ async function apply() {
     const refusal = downgradeRefusal(local, targetVersion);
     if (refusal) {
       throw new Error(refusalMessage(targetCommit, refusal, isReexec));
+    }
+
+    // Once the target is verified: a second run of the update that just
+    // installed this target's core (the
+    // --include-web retry) is linked to that run's backup, so rollback goes
+    // back to before the first run. Without the link it is an update of its own.
+    try {
+      const continued = linkRetryBackup(backupBranch, targetCommit);
+      if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
+    } catch (err) {
+      console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
     }
 
     // The data root holds the user layer, including config/system-overlay.txt
@@ -8399,6 +8429,8 @@ async function apply() {
     let usedIndexCommit = false;
     // Keep the closing summary consistent with a withheld commit.
     let skippedBranchCommit = false;
+    // The commit this update's core commit made, read right after it.
+    let coreCommit = '';
 
     // The staging and scoped-commit paths must use the same concrete file list.
     // Passing a manifest directory to `git commit -- <dir>` reads matching
@@ -8471,10 +8503,14 @@ async function apply() {
           ),
         }));
       } else if (branchDecision.commit && usedIndexCommit) {
+        const parent = git('rev-parse', 'HEAD');
         git('commit', '-m', updateCommitMessage(remote, overlayMerges.map((r) => r.file)));
+        coreCommit = commitMadeOn(parent);
         clearStagedUpdate();
       } else if (branchDecision.commit) {
+        const parent = git('rev-parse', 'HEAD');
         commitPathspecs(updateCommitMessage(remote, overlayMerges.map((r) => r.file)), expandedPathsToStage, { literal: true });
+        coreCommit = commitMadeOn(parent);
         clearStagedUpdate();
       }
     } catch (e) {
@@ -8505,6 +8541,18 @@ async function apply() {
         );
       }
       // Otherwise, genuinely nothing to commit (already up to date)
+    }
+
+    // Recorded now, before any exit below that asks for a second run (a
+    // dependency install that failed, a manifest the old updater missed): that
+    // run is linked to this backup by it. Only a commit this run made.
+    if (coreCommit) {
+      try {
+        recordInstalledCommit(backupBranch, coreCommit);
+      } catch (err) {
+        // Only a later retry's link needs it: that retry stays a rollback point of its own.
+        console.error(`Updater warning: could not record the commit this update made (${err.message}).`);
+      }
     }
 
     // Record each overlaid file's next merge ancestor (#4326): the target's
@@ -8567,14 +8615,6 @@ async function apply() {
       return;
     }
 
-    if (!skippedBranchCommit) {
-      try {
-        recordInstalledCommit(backupBranch);
-      } catch (err) {
-        // Only a later retry's link needs it: that retry stays a rollback point of its own.
-        console.error(`Updater warning: could not record the commit this update made (${err.message}).`);
-      }
-    }
     if (preservedSet.has('VERSION')) {
       console.log(`\nUpdate complete: target v${remote}; local VERSION preserved at v${localVersion()}`);
     } else {

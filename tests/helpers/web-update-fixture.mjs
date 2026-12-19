@@ -186,7 +186,14 @@ export function createUpstreamFixture(fb) {
     return { kill() {}, on() {} };
   };
   cp.execSync = function (command) {
-    if (/^(npm install|npx playwright install)\\b/.test(String(command))) { log({ k: 'exec', command: String(command) }); return Buffer.alloc(0); }
+    if (/^(npm install|npx playwright install)\\b/.test(String(command))) {
+      log({ k: 'exec', command: String(command) });
+      // The core's npm install failing (a registry error), when a test asks.
+      if (env.CO_TEST_CORE_NPM_FAIL && /^npm install\\b/.test(String(command))) {
+        throw Object.assign(new Error('Command failed: npm install'), { status: 1, stderr: 'npm error code E404\\n' });
+      }
+      return Buffer.alloc(0);
+    }
     return realExecSync.apply(this, arguments);
   };
   const result = (status, stdout = '', stderr = '') => ({ status, stdout, stderr, signal: null, pid: 0, output: [null, stdout, stderr] });

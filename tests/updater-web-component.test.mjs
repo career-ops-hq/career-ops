@@ -900,6 +900,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       git(repo, 'add', 'web/mine.ts');
     }
     const staged = indexWebVs(v1Sha);
+    // Mode, blob and stage of every web/ entry: a staged blob replaced in place shows.
+    const entriesBefore = git(repo, 'ls-files', '-s', '--', 'web/');
     let result;
     try {
       result = webLib.recoverWebUpdate(ctx);
@@ -907,11 +909,55 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       result = { status: 'threw', error: err.message };
     }
     const index = indexWebVs(v1Sha);
-    const indexRight = stageOwn ? index === staged && index.includes('web/mine.ts') : index === '';
+    const indexRight = stageOwn ? git(repo, 'ls-files', '-s', '--', 'web/') === entriesBefore && index.includes('web/mine.ts') : index === '';
     if (staged !== '' && result.status === 'restored' && repoHead() === v1Sha && indexRight && webLib.readWebJournal(ctx) === null) {
       pass(`killed before the web/ commit was recorded, HEAD moved back by hand${label}: ${stageOwn ? 'the staged web/ entries are left as they are' : 'the update\'s web/ entries are taken out of the index'}`);
     } else fail(`HEAD moved back by hand${label}: ${JSON.stringify({ result, staged, index })}`);
     if (stageOwn) git(repo, 'rm', '-q', '--cached', 'web/mine.ts');
+  }
+  {
+    // The target's web/ already staged by the user (worktree and index), and
+    // the update killed during staging: it never wrote the index, so recovery
+    // leaves the user's staged entries as they were.
+    seed();
+    git(repo, 'restore', '--source', target, '--staged', '--worktree', '--', 'web');
+    const entriesBefore = git(repo, 'ls-files', '-s', '--', 'web/');
+    rmSync(reachedFile, { force: true });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ rename: journalRenamesBefore('carrying') })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    let landed = null;
+    try { landed = JSON.parse(read(reachedFile)); } catch { /* not reached */ }
+    const journal = webLib.readWebJournal(ctx);
+    let result;
+    try {
+      result = webLib.recoverWebUpdate(ctx);
+    } catch (err) {
+      result = { status: 'threw', error: err.message };
+    }
+    if (crash.status !== 0 && landed !== null && journal?.phase === 'staging' && !journal.indexWrite && result.status === 'restored'
+      && repoHead() === v1Sha && git(repo, 'ls-files', '-s', '--', 'web/') === entriesBefore && indexWebVs(target) === '') {
+      pass('the target\'s web/ staged by the user, update killed while staging: recovery leaves those staged entries as they were');
+    } else fail(`pre-staged target, killed while staging: ${JSON.stringify({ status: crash.status, landed, phase: journal?.phase, result, index: indexWebVs(target) })}`);
+    git(repo, 'reset', '-q', '--', 'web');
+  }
+  {
+    // A file staged under web/ while the update runs (here, as the dashboard
+    // stops): the commit is not made over it, the update is undone, and the
+    // staged entry is still there.
+    seed();
+    let entriesAt = '';
+    const during = await txn({
+      service: 'running',
+      onStop: () => {
+        write('web/staged-meanwhile.ts', 'mine\n');
+        git(repo, 'add', 'web/staged-meanwhile.ts');
+        entriesAt = git(repo, 'ls-files', '-s', '--', 'web/');
+      },
+    });
+    if (during.result.status === 'rolled-back' && /staged while the update ran/.test(during.result.reason) && repoHead() === v1Sha
+      && git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt && entriesAt.includes('web/staged-meanwhile.ts') && webLib.readWebJournal(ctx) === null) {
+      pass('a file staged under web/ while the update runs: no commit, the update undone, and the staged entry kept as it was');
+    } else fail(`staged during the update: ${JSON.stringify({ result: during.result, head: repoHead() === v1Sha, entries: git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt })}`);
+    git(repo, 'rm', '-q', '--cached', '--ignore-unmatch', 'web/staged-meanwhile.ts');
   }
   {
     // The dashboard service's state cannot be read: deferred, not assumed stopped.

@@ -159,6 +159,21 @@ try {
     } else fail(`independent second run: backup ${picked} ${tail(web)} ${tail(r)}`);
   }
 
+  // The core's npm install fails after its commit (exit 3, run it again): the
+  // commit is recorded before that exit, so the second run is linked, and
+  // rollback goes back to before the first.
+  {
+    reset();
+    const first = cli(['apply', '--confirm'], { CO_TEST_CORE_NPM_FAIL: '1' });
+    const second = cli(['apply', '--include-web', '--confirm']);
+    const r = cli(['rollback']);
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (first.status === 3 && second.status === 0 && /continues the update backed up in/.test(second.stdout) && r.status === 0
+      && picked && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha) {
+      pass('a core npm install that failed after the commit (exit 3), then run again: the second run is linked, and rollback goes back to before the first');
+    } else fail(`retry after a failed core install: first ${first.status}, second ${second.status}, backup ${picked} ${tail(first)} ${tail(second)}`);
+  }
+
   // A system file edited while rollback --include-web rebuilt web/: web/ is
   // restored, the core is left alone without --force.
   {
