@@ -60,6 +60,8 @@ function runMerge(env, args = []) {
   // The shipped aggregator list decides whether a pair is one posting on two
   // boards; a developer's override without a board these cases name splits them.
   delete childEnv.CAREER_OPS_AGGREGATOR_DOMAINS;
+  // CSV-import mode turns off the fuzzy company+title tier these cases test.
+  delete childEnv.CAREER_OPS_MERGE_CSV_IMPORT;
   return execFileSync('node', [MERGE, '--allow-headerless', ...args], { encoding: 'utf-8', env: childEnv });
 }
 function trackerRows(env) {
