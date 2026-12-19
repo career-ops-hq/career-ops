@@ -113,7 +113,7 @@ npm run doctor
 
 ## verify
 
-Health check for pipeline data integrity. Runs 17 checks over `data/applications.md` and the files around it, numbered as in `verify-pipeline.mjs`. Checks marked *warning* are reported but never fail the run; the rest are errors.
+Health check for pipeline data integrity. Runs 19 checks over `data/applications.md` and the files around it, numbered as in `verify-pipeline.mjs`. Checks marked *warning* are reported but never fail the run; the rest are errors.
 
 1. Statuses are canonical (a `templates/states.yml` id or alias), with no markdown bold and no date in the cell.
 2. No two rows share a company+role pair (*warning*).
@@ -132,12 +132,30 @@ Health check for pipeline data integrity. Runs 17 checks over `data/applications
 15. Every enabled `portals.yml` entry is claimed by a provider, checked offline. An entry that sets `scan_method` is handed off to the agent instead and is not flagged; an unclaimed or unnamed entry without one is a *warning*, an unknown `provider` is an error.
 16. No invisible control characters in tracker cells.
 17. Every report has an archived JD, via `check-jd-archive.mjs` (a missing archive is an error, review-due findings are *warnings*).
+18. Report-numbered files in `output/` follow the filename standard, via `check-output-names.mjs` (*warning*, #6667).
+19. Every tracker row's URL names the same posting as the report it links, via `verify-tracker-url-match.mjs` (an error when the two URLs are two distinct employer postings, #6061).
 
 ```bash
 npm run verify
 ```
 
 **Exit codes:** `0` pipeline clean (zero errors), `1` errors found. Warnings (e.g. possible duplicates) do not cause a non-zero exit.
+
+---
+
+## verify-tracker-url-match
+
+Does each tracker row's URL cell name the same posting as the report the row links? `verify-pipeline` Check 3 only proves the report FILE exists and Check 9 compares URLs between reports; neither compares a row's own URL cell with its report's `**URL:**` header, so a row pointing at posting A while its report documents posting B passed both. `verify-pipeline.mjs` now runs this as Check 19.
+
+A pair is flagged only when both URLs are employer-controlled and `postingUrlRelation` says `distinct` (AGENTS.md's URL identity rule): an aggregator URL (LinkedIn, Indeed, ...) on either side is skipped, as is a one-sided language parameter. A row with two reports (a re-evaluation, #5780) is flagged only when it agrees with none of them. Read-only.
+
+```bash
+node verify-tracker-url-match.mjs            # JSON
+node verify-tracker-url-match.mjs --summary  # human-readable
+node verify-tracker-url-match.mjs --help
+```
+
+**Exit codes:** `1` when at least one mismatch is found, `0` otherwise — skips never fail the run.
 
 ---
 

@@ -21,6 +21,7 @@
  * 16. No invisible control characters in tracker cells (error — see #3892)
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
  * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
+ * 19. Every tracker row's URL matches its linked report — verify-tracker-url-match.mjs (error — see #6061)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -49,6 +50,7 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
+import { runCheck as runTrackerUrlMatch } from './verify-tracker-url-match.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { summaryText } from './lib/machine-summary-section.mjs';
 
@@ -897,6 +899,24 @@ if (outputNamesResult.findings.length === 0) {
   ok(outputNamesResult.checked === 0
     ? 'No report-numbered artifacts in output/ — nothing to check for the filename standard'
     : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
+}
+
+// --- Check 19: tracker row URL matches its linked report (#6061) ---
+// verify-tracker-url-match.mjs has existed since #6061, but nothing ran it, so
+// a row whose URL cell names posting A while its report documents posting B
+// still passed this health check. Its severity is its own: the script exits 1
+// on any mismatch, and its classifier already skips aggregator URLs and
+// one-sided language parameters, so a reported pair is two employer postings.
+const urlMatchResult = runTrackerUrlMatch();
+for (const m of urlMatchResult.mismatches) {
+  error(`#${m.num} ${m.company} — ${m.role}: tracker URL and report ${m.reportFile} name different postings`
+    + ` (row: ${m.rowUrl} | report: ${m.reportUrl})`,
+  'open both and correct the row URL cell or the report header; node verify-tracker-url-match.mjs --summary lists every mismatch');
+}
+if (urlMatchResult.mismatches.length === 0) {
+  ok(urlMatchResult.checked === 0
+    ? 'No tracker row with a report URL to compare against its report URL'
+    : `All ${urlMatchResult.checked} tracker row(s) with a report URL agree with their report`);
 }
 
 // --- Summary ---
