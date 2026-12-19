@@ -54,15 +54,15 @@ const PARSE_CASES = [
   ['Five years experience required', 'stated', 5, true, '5+'],
   // Compound number words above twenty are read whole, never as their last
   // word ("twenty-two" is not "two") or their first ("twenty-five" is not 20)
-  ['Minimum twenty-two years of experience required', 'none', null, false, 'none stated'],
-  ['Minimum twenty five years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty-two years of experience required', 'stated', 22, true, '22+'],
+  ['Minimum twenty five years of experience required', 'stated', 25, true, '25+'],
   // Tens above fifty are read whole too ("sixty-five" is not 5)
-  ['Minimum sixty-five years of experience required', 'none', null, false, 'none stated'],
-  ['Minimum sixty years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum sixty-five years of experience required', 'stated', 65, true, '65+'],
+  ['Minimum sixty years of experience required', 'stated', 60, true, '60+'],
   // En dash compound
-  ['Minimum twenty\u2013five years of experience required', 'none', null, false, 'none stated'],
-  // A discarded compound must not leave its unit as a one-year bar
-  ['Minimum twenty-one year of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty\u2013five years of experience required', 'stated', 25, true, '25+'],
+  // The compound is read whole, never leaving its unit as a one-year bar
+  ['Minimum twenty-one year of experience required', 'stated', 21, true, '21+'],
   // The compound's hyphen is not the range joiner: "and" still splits two bars
   ['twenty-five and 3 years of experience required', 'stated', 3, true, '3+'],
   // Control: a standalone one-year bar still counts
@@ -90,8 +90,9 @@ const PARSE_CASES = [
   ['Bachelor degree with 7 years of experience, or a Master degree with 5 years of experience.', 'stated', 5, true, '5/7+ by degree'],
   ['10 or more years with a Bachelor’s Degree, or at least 8 years with an Advanced Degree, or 2 years with a PhD', 'stated', 2, true, '2/8/10+ by degree'],
   ['BS in Computer Science + 7 years of experience / MS + 5 years', 'stated', 5, true, '5/7+ by degree'],
-  // Years instead of a degree bind only candidates without it
-  ['Bachelor’s degree or 4 years of equivalent experience.', 'none', null, false, 'none stated'],
+  // Years instead of a degree bind only candidates without it: shown, never a
+  // gate, and never `none stated`, which is kept for a JD that names no figure
+  ['Bachelor’s degree or 4 years of equivalent experience.', 'substitute-only', null, false, 'degree or 4+'],
   ['Bachelor\'s degree and 5+ years of experience, or equivalent', 'stated', 5, true, '5+'],
   // Required vs preferred
   // One sentence that states both: each figure takes the cue of its own clause
@@ -160,6 +161,65 @@ const PARSE_CASES = [
   ['5+ years of experience, or an equivalent combination of education and experience', 'stated', 5, false, '5+ or equivalent'],
   ['- 5+ years of relevant experience\n- Or an equivalent combination of education and experience', 'stated', 5, false, '5+ or equivalent'],
   ['A year of experience in customer support', 'stated', 1, true, '1+'],
+  // 2026-11-20 audit of 58 `none stated` rows whose full JD was read: the real
+  // sentences behind each miss. "in business" read as company history
+  // ("been in business for 30 years") hid every "experience in business ..." bar
+  ['- 3+ years of experience in business operations, strategy & operations, management consulting', 'stated', 3, true, '3+'],
+  ["- 4+ years of experience and a bachelor's degree in Business, Economics, Statistics, or a related field.", 'stated', 4, true, '4+'],
+  ['- Minimum 3 years of relevant experience in business operations, controls, governance, strategy', 'stated', 3, true, '3+'],
+  ['10+ years of professional experience, including significant experience in business strategy consulting', 'stated', 10, true, '10+'],
+  ['5+ years of diverse problem solving experience in business, finance or strategy', 'stated', 5, true, '5+'],
+  ['We have been in business for 30 years.', 'none', null, false, 'none stated'],
+  // Company history with the company named, not "we": still not a requirement.
+  ['Acme has 15 years in business.', 'none', null, false, 'none stated'],
+  // Whose years: the sentence's subject decides, not the size of the figure.
+  ['Minimum 25 years of experience required', 'stated', 25, true, '25+'],
+  ['With over 15 years of experience serving clients, Acme is a trusted partner.', 'none', null, false, 'none stated'],
+  ['With over 25 years of experience serving clients, Acme is a trusted partner.', 'none', null, false, 'none stated'],
+  ['Acme brings 12 years of experience in industrial automation.', 'none', null, false, 'none stated'],
+  ['Backed by 18 years of experience, Acme delivers.', 'none', null, false, 'none stated'],
+  // The owner follows a later comma when the fields are a list.
+  ['With over 25 years of experience in finance, technology and consulting, Acme is a trusted partner.', 'none', null, false, 'none stated'],
+  ['With 30 years in banking, insurance, and wealth management, Acme Partners helps clients grow.', 'none', null, false, 'none stated'],
+  ['With 5+ years of experience in finance, technology and consulting, you will lead the plan.', 'stated', 5, true, '5+'],
+  ['With 5+ years of experience in finance, you will own the model.', 'stated', 5, true, '5+'],
+  ['The candidate has 6 years of experience in audit.', 'stated', 6, true, '6+'],
+  ['Typically has 15+ years of Industry Experience with 10+ years of Program Management Experience.', 'stated', 10, true, '10/15+'],
+  ['Acme has 15 years in business.', 'none', null, false, 'none stated'],
+  ['Requirements:\n- 5 years of experience\npreferred qualifications\n- 8 years of experience', 'stated', 5, true, '5+'],
+  ['Minimum 3 years of supervisory or management experience required', 'skill-only', null, false, 'skill 3+'],
+  ['5 years of managerial/supervisory experience', 'skill-only', null, false, 'skill 5+'],
+  // A lowercase line under a heading is not joined onto it, so the heading still opens its section.
+  ['Preferred qualifications\nexperience in financial services and payments\n8+ years of experience in fintech', 'preferred-only', null, false, 'pref 8+'],
+  // Spelled-out numbers, "approximately", "X-Y+" ranges, spaced dashes
+  ['- At least three years of relevant experience in business management, finance, investment banking', 'stated', 3, true, '3+'],
+  ['Approximately 1–3+ years of experience in strategy', 'stated', 1, true, '1-3'],
+  ['3-5+ years of overall experience', 'stated', 3, true, '3-5'],
+  ['1 – 3 years of work experience', 'stated', 1, true, '1-3'],
+  ['4+ years of professional work experience', 'stated', 4, true, '4+'],
+  ['7+ years experience in business planning and analysis', 'stated', 7, true, '7+'],
+  // A field list between the figure and "experience"
+  ['8+ years finance, consulting, or strategy experience required', 'stated', 8, true, '8+'],
+  ["- Bachelor's Degree in Business, Marketing, or related field AND 5+ years integrated marketing (e.g., digital, relationship, social media, campaign), event management, or related work experience OR equivalent experience.", 'stated', 5, true, '5+'],
+  ['This is envisioned as a two- to three-year role. Success will position you for growth, building experience.', 'none', null, false, 'none stated'],
+  // A bare figure that is its own item under a required heading
+  ['Requirements:\n- 5+ years', 'stated', 5, true, '5+'],
+  // Degree-conditional bars joined by OR (Walmart, Google): the lowest gates
+  ["Minimum Qualifications: Bachelor's degree in Business, Statistics, or related field and 7 years' experience in retail merchandising, operations management, or related area OR 9 years' experience in retail merchandising, operations management, or related area. 3 years' supervisory experience.", 'stated', 7, true, '7/9+ by degree'],
+  ['- 4 years of experience in business development, partnerships, management consulting, or investment banking, or 2 years with advanced degree.', 'stated', 2, true, '2/4+ by degree'],
+  // "Option 1: ... Option 2: ..." (Walmart): each option is one way in
+  ["Option 1: Bachelor's degree in Business, Engineering, or related field and 4 years' experience in data analysis. Option 2: Master's degree in Business or related field and 2 years' experience in data analysis. Option 3: 6 years' experience in data analysis.", 'stated', 2, true, '2/4/6+ by degree'],
+  ["• Option 1: Bachelor's degree in computer science or related area and 8 years' experience in engineering program management.\n• Option 2: 10 years' experience in engineering program management.", 'stated', 8, true, '8/10+ by degree'],
+  // The same bar wrapped onto a second line, and an OR item continuing the one above
+  ["Minimum Qualifications...\nBachelor's degree in Business, Marketing, Communications, or related field and 3 years' experience in marketing or related field OR 7 years'\nexperience in marketing or related field.", 'stated', 3, true, '3/7+ by degree'],
+  ["- Master's Degree in Business Administration or related field AND 3+ years strategy, business planning, consulting, or finance experience\n- OR Bachelor's Degree in Business, Finance, or related field AND 4+ years strategy, business planning, consulting, or finance experience\n- OR equivalent experience", 'stated', 3, true, '3/4+ by degree'],
+  // Apostrophe shapes
+  ["1 yearʼs experience in marketing", 'stated', 1, true, '1+'],
+  ['5 years´ experience in finance', 'stated', 5, true, '5+'],
+  // Supervisory years are part of the overall bar, never the bar itself
+  ["Bachelor's degree and 4 years' experience in operations. 2 years' supervisory experience.", 'stated', 4, true, '4+'],
+  ['- 10+ years of relevant experience across strategy and operations\n- 6+ years of people leadership experience', 'stated', 10, true, '10+'],
+  ["3 years' supervisory experience.", 'skill-only', null, false, 'skill 3+'],
   // A sentence that opens with a figure still starts a new sentence.
   ['We are 10 years old. 3+ years of experience required.', 'stated', 3, true, '3+'],
   ['Founded 12 years ago. 5 years of experience in sales.', 'stated', 5, true, '5+'],
@@ -430,6 +490,19 @@ await ok('a reading from the listing alone is shown but never drops', async () =
   }
 });
 
+await ok('a listing excerpt that names no figure is labelled as listing-only, not as the JD', async () => {
+  const { kept } = await applyExperienceFilter([offer(9, { description: 'Join our strategy team. Apply today.' })], filter, {
+    fetchJd: async () => null,
+  });
+  assert.strictEqual(kept[0].years.source, 'listing');
+  assert.strictEqual(kept[0].years.label, 'none stated (listing only)');
+  // The full JD saying nothing is still plain `none stated`.
+  const full = await applyExperienceFilter([offer(10)], filter, { fetchJd: async () => 'Join our strategy team.' });
+  assert.strictEqual(full.kept[0].years.label, 'none stated');
+  assert.strictEqual(formatYearsSegment(parseYearsRequirement('Apply today.'), 'unknown', 'listing'), 'yrs: none stated (listing only)');
+  assert.strictEqual(formatYearsSegment(parseYearsRequirement('Apply today.'), 'unknown'), 'yrs: none stated');
+});
+
 await ok('progress is reported once per offer', async () => {
   const seen = [];
   await applyExperienceFilter([offer(1), offer(4)], filter, {
@@ -450,7 +523,7 @@ const stubCtx = (answers) => {
       fetchJson: async (url) => {
         calls.push(url);
         const a = answers[url];
-        if (a instanceof Error) throw Object.assign(a, { status: 404 });
+        if (a instanceof Error) throw Object.assign(a, { status: /** @type {any} */ (a).status ?? 404 });
         if (a === undefined) throw Object.assign(new Error(`unexpected ${url}`), { status: 404 });
         return a;
       },
@@ -482,7 +555,9 @@ await ok('Ashby reads the board once for every posting on it, and does not re-re
   assert.match(String(b), /6\+ years/);
 
   const failing = new Map();
-  const bad = stubCtx({ [api]: new Error('gone') });
+  // A board that is down (a 503 after the retries), not one that 404s: that
+  // falls through to the posting page (the next test).
+  const bad = stubCtx({ [api]: Object.assign(new Error('down'), { status: 503 }) });
   await assert.rejects(fetchJdText('https://jobs.ashbyhq.com/acme/aaaaaaaa-0000-0000-0000-000000000001', { ctx: bad.ctx, boardCache: failing }));
   const afterFirst = bad.calls.length;
   // A board that failed after its retries stays failed for the run: every
@@ -491,10 +566,52 @@ await ok('Ashby reads the board once for every posting on it, and does not re-re
   assert.strictEqual(bad.calls.length, afterFirst, 'a failed board is not requested again');
 });
 
-await ok('a host with no public JD API makes no request', async () => {
+await ok('an embed-only Ashby board whose API 404s is read from the posting page, not left unread', async () => {
+  // Whatnot (2026-11-20): api.ashbyhq.com/posting-api/job-board/whatnot answers
+  // 404 while jobs.ashbyhq.com/whatnot/{id} carries the full JobPosting JSON-LD.
+  const api = 'https://api.ashbyhq.com/posting-api/job-board/whatnot';
+  const url = 'https://jobs.ashbyhq.com/whatnot/3a0e0253-554f-4735-a8ea-9e3cae87044c';
+  const { ctx, calls } = stubCtx({ [api]: Object.assign(new Error('HTTP 404'), { status: 404 }) });
+  const pages = [];
+  const fetchPage = async (u) => { pages.push(u); return { text: 'Strategy lead. 5+ years of experience in strategy.' }; };
+  const boardCache = new Map();
+  const text = await fetchJdText(url, { ctx, boardCache, fetchPage });
+  assert.deepStrictEqual(calls, [api]);
+  assert.deepStrictEqual(pages, [url]);
+  assert.strictEqual(parseYearsRequirement(String(text)).display, '5+');
+  // The second posting on the board reuses the cached 404 and goes straight to its page.
+  await fetchJdText('https://jobs.ashbyhq.com/whatnot/54868b38-559e-44be-a0c9-c6adb073f385', { ctx, boardCache, fetchPage });
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(pages.length, 2);
+  // A page with no posting stays null (unread), and a closed page still throws.
+  assert.strictEqual(await fetchJdText(url, { ctx, fetchPage: async () => null }), null);
+  await assert.rejects(fetchJdText(url, { ctx, fetchPage: async () => ({ closed: true, evidence: 'validThrough' }) }), /closed/);
+  // An authoritative 404 (Greenhouse) is still a failed read, never a page read.
+  const gh = stubCtx({ 'https://boards-api.greenhouse.io/v1/boards/acme/jobs/9?content=true': Object.assign(new Error('HTTP 404'), { status: 404 }) });
+  await assert.rejects(fetchJdText('https://boards.greenhouse.io/acme/jobs/9', { ctx: gh.ctx, fetchPage: async () => { throw new Error('page reader must not run'); } }), /404/);
+});
+
+await ok('a host with no JD API or host reader falls to the page reader, and makes no API request', async () => {
   const { ctx, calls } = stubCtx({});
-  assert.strictEqual(await fetchJdText('https://careers.example.com/jobs/42', { ctx }), null);
+  const pages = [];
+  const fetchPage = async (url) => { pages.push(url); return null; };
+  assert.strictEqual(await fetchJdText('https://careers.example.com/jobs/42', { ctx, fetchPage }), null);
   assert.strictEqual(calls.length, 0);
+  assert.deepStrictEqual(pages, ['https://careers.example.com/jobs/42']);
+  // The page's own JobPosting is the JD when there is one.
+  const text = await fetchJdText('https://careers.example.com/jobs/43', { ctx, fetchPage: async () => ({ text: '5+ years of experience' }) });
+  assert.strictEqual(text, '5+ years of experience');
+  // A page that calls itself closed is a failed read (unread), never a JD.
+  await assert.rejects(fetchJdText('https://careers.example.com/jobs/44', { ctx, fetchPage: async () => ({ closed: true, evidence: 'validThrough' }) }), /closed/);
+});
+
+await ok('a host reader serves the JD before the page reader is asked', async () => {
+  const api = 'https://acme.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById;Id=%2242%22,siteNumber=CX_1';
+  const { ctx, calls } = stubCtx({ [api]: { items: [{ Id: '42', Title: 'Analyst', ExternalDescriptionStr: '<p>About</p>', ExternalQualificationsStr: '<ul><li>4+ years of experience</li></ul>' }] } });
+  const fetchPage = async () => { throw new Error('page reader must not run'); };
+  const text = await fetchJdText('https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/42', { ctx, fetchPage });
+  assert.deepStrictEqual(calls, [api]);
+  assert.match(String(text), /4\+ years of experience/);
 });
 
 await ok('action: label keeps an out-of-band offer and marks it', async () => {
