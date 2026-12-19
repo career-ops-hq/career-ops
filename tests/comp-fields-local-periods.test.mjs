@@ -217,6 +217,30 @@ test('a code on the top of a range that opens with a sign may be lower case', ()
   assert.equal(compensationPeriod('£2,000 - 2,500 abc pcm'), null);
 });
 
+test('a k figure before an upper-case code is money for "pcm"', () => {
+  assert.deepEqual(range('2.5k GBP pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('2k - 2.5k GBP pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('2.5 k GBP per calendar month'), [30000, 30000, 'GBP', 'year']);
+  assert.equal(compensationPeriod('2.5k GBP pcm'), 'monthly');
+  // The code of an unsigned figure still has to be upper case.
+  assert.equal(compensationPeriod('2.5k gbp pcm'), null);
+});
+
+test('"pcm" written first is the pay period, as "per month" is', () => {
+  for (const text of [
+    '£2,500 pcm, paid weekly',
+    '£2,500 p.c.m., paid weekly',
+    '£2,500 per calendar month, paid weekly',
+    '£2,500 per month, paid weekly',
+  ]) {
+    assert.deepEqual(range(text), [30000, 30000, 'GBP', 'year'], text);
+    assert.equal(parseCompText(text).statedPeriod, 'month', text);
+  }
+  // A "PCM" with no figure in front names no period, so the later word counts.
+  assert.deepEqual(range('PCM Engineer £900 per week'), [46800, 46800, 'GBP', 'year']);
+  assert.deepEqual(range('£45,000 p.a. (paid per calendar month)'), [45000, 45000, 'GBP', 'year']);
+});
+
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
   const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
   const r = compFromReport(md);

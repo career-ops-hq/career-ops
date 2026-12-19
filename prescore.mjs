@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyAt, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1043,11 +1043,13 @@ const END = String.raw`(?![\p{L}\p{N}])`;
 // "pcm" and "per calendar month" are a cadence only right after a money figure,
 // as in compensationPeriod(): "PCM Audio Engineer £45,000" and "Band 3 PCM
 // Engineer" name no period, and in "£45,000 p.a., paid per calendar month" the
-// words describe the payroll.
+// words describe the payroll. This pattern is case-blind, so a marker it finds
+// is checked again with pcmAfterMoneyAt(): the code of an unsigned figure has
+// to be upper case there ("2,500 GBP pcm", not "2,500 gbp pcm").
 const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
 const PCM_CODE = `(?<![A-Za-z])(?:${ISO_CODES.join('|')})`;
 const PCM_WORD_RE = /^(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)$/i;
-const PCM_AFTER_MONEY = String.raw`(?=[pP])(?<=(?:[$€£₹¥]\s?${PCM_FIGURE}|\d[\d,.]*\s?[kK]|${PCM_CODE}\s?${PCM_FIGURE}|\d[\d,.]*\s*${PCM_CODE})(?:\s*(?:-|–|—|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)${END}`;
+const PCM_AFTER_MONEY = String.raw`(?=[pP])(?<=(?:[$€£₹¥]\s?${PCM_FIGURE}|\d[\d,.]*\s?[kK]|${PCM_CODE}\s?${PCM_FIGURE}|${PCM_FIGURE}\s*${PCM_CODE})(?:\s*(?:-|–|—|to)\s*(?:[$€£₹¥]\s?)?${PCM_FIGURE})?\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)${END}`;
 const NON_ANNUAL_EU = String.raw`(?:${PCM_AFTER_MONEY}|(?<![\p{L}\p{N}])(?:por\s+(?:m[êe]s|hora|dia|semana)|ao\s+(?:m[êe]s|dia)|mensais|mensal(?:mente)?|sal[áa]rio\s+mensal|semanal|di[áa]rio|al\s+(?:mese|giorno)|alla\s+settimana|all['’]ora|mensile|mensilmente|settimanale|giornalier[oa]|per\s+(?:maand|uur|week|dag|m[åa]nad|timme|vecka)|maandelijks|wekelijks|dagelijks|maandsalaris|uurtarief|i\s+m[åa]naden|m[åa]nadsl[öo]n|m[åa]natligen|miesi[ęe]cznie|(?:na|za)\s+(?:miesi[ąa]c|godzin[ęe])|tygodniowo|dziennie|im\s+Monat|in\s+der\s+Stunde|pro\s+Std\.?|par\s+mois|au\s+mois|sueldo\s+mensual|salario\s+mensual|por\s+d[íi]a)${END}|\/\s*(?:m[êe]s|mese|maand|mnd|m[åa]nad|miesi[ąa]c|mies\.?|Std\.?|uur|timme|godz\.?|settimana|vecka)${END})`;
 const NON_ANNUAL_RE = new RegExp(`${NON_ANNUAL_BASE_RE.source}|${NON_ANNUAL_EU}`, 'iu');
 
@@ -1155,7 +1157,9 @@ function nonAnnualFigureLookup(text, matches) {
   for (const marker of text.matchAll(CADENCE_RE)) {
     if (/[\r\n]/.test(marker[0])) continue;
     // A matched "pcm" already had its money figure; alone it has none to test against.
-    const nonAnnual = NON_ANNUAL_RE.test(marker[0]) || PCM_WORD_RE.test(marker[0]);
+    const pcm = PCM_WORD_RE.test(marker[0]);
+    if (pcm && !pcmAfterMoneyAt(text, marker.index)) continue;
+    const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
     events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), type: 'cadence' });
   }
   events.sort((a, b) => a.index - b.index);
