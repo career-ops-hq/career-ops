@@ -1,3 +1,5 @@
+import { asciiFold } from "./core/ascii-fold.mjs";
+
 /**
  * Derive the key used to find a company's tailored CV in output/, where the pdf
  * mode names files `cv-{candidate}-{company}-{date}.pdf`.
@@ -13,16 +15,17 @@
  * pattern that backtracks polynomially on adversarial input (CodeQL).
  *
  * @param {string | undefined | null} company
- * `keys` lists every slug a file could carry for this company: the folded
- * `slug` (what lib/output-names.mjs writes) and, for an accented name, the
- * `legacy` slug that drops the accented letters ("zo-caf"), which covers written
- * without --report and older CVs still carry. Resolvers match them through
- * matchesCompanyKeys() (cv-match.mjs), which applies the legacy slug to
- * non-standard names only.
+ * `keys` lists every slug a file could carry for this company: the `slug` that
+ * lib/output-names.mjs writes, the same spelling the web pdf run takes from the
+ * report file name (both fold through asciiFold, so "Ørsted" is "orsted" in
+ * either layout), and, for an accented name, the `legacy` slug that drops the
+ * accented letters ("zo-caf"), which covers written without --report and older
+ * CVs still carry. Resolvers match them through matchesCompanyKeys()
+ * (cv-match.mjs), which applies every key after the first to non-standard names
+ * only.
  *
  * @returns {{ slug: string, first: string, legacy: string, keys: string[] } | null}
  */
-import { asciiFold } from "./core/ascii-fold.mjs";
 
 export function companySlug(company) {
   const c = (company ?? "").trim();
@@ -33,10 +36,16 @@ export function companySlug(company) {
   // (ø, ß, ł ...). One fold, so the key and the filename cannot disagree.
   const slug = asciiFold(c).replace(/ /g, "-");
   if (!slug) return null;
+  // The web pdf run names output/cv-{candidate}-{report}-{company}-{date}.pdf
+  // with the company segment of the report file name, which folds through the
+  // same asciiFold, so it lands on `slug` and needs no key of its own.
   const legacy = (c.toLowerCase().match(/[a-z0-9]+/g) ?? []).join("-");
-  // A legacy key that is a kind word ("CVé" -> "cv", "Coveré" -> "cover") would
-  // match every cv-*.pdf / *-cover.pdf, whatever the company, so it is dropped.
-  const usable = legacy && legacy !== slug && legacy !== "cv" && legacy !== "cover";
-  const keys = usable ? [slug, legacy] : [slug];
+  // A key after the first that is a kind word ("CVé" -> "cv", "Cøver" -> "cover")
+  // would match every cv-*.pdf / *-cover.pdf, whatever the company, so it is
+  // dropped: only the standard layout's own spelling may be that short.
+  const isKindWord = (key) => key === "cv" || key === "cover";
+  const usable = legacy && legacy !== slug && !isKindWord(legacy);
+  const keys = [slug];
+  if (usable && !keys.includes(legacy)) keys.push(legacy);
   return { slug, first: slug.split("-")[0], legacy: legacy || slug, keys };
 }
