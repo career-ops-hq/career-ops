@@ -92,7 +92,8 @@ import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
-import { boardKey, boardRestorer, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
+import { boardKey, boardRestorer, DEAD_BOARD_MISSES, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
+import { clearUnreachableBoard, formatCauseCounts, isRetiringFailure, loadUnreachableBoards, recordUnreachableBoard, saveUnreachableBoards } from './unreachable-boards.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { barePrefixDomainKeywords, buildDomainFilter } from './title-keywords.mjs';
 import { KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
@@ -170,6 +171,8 @@ const RESOLVER_FAILURE_LIMIT = 50;
 const CHECKPOINT_PATH = path.join(DATA_ROOT, 'data/cache/ats-full-checkpoint.json');
 const CHECKPOINT_EVERY = 500;
 const DEAD_BOARDS_PATH = path.join(DATA_ROOT, 'data/dead-boards.tsv');
+// The boards unreachable on their latest check, and why (unreachable-boards.mjs).
+const UNREACHABLE_BOARDS_PATH = path.join(DATA_ROOT, 'data/unreachable-boards.tsv');
 const EMPTY_BOARDS_PATH = path.join(DATA_ROOT, 'data/empty-boards.tsv');
 // A source that is still throttling after this many boards in a row (each one
 // already retried with the vendor's Retry-After) is parked: its resume point
@@ -365,6 +368,16 @@ function saveDeadBoardsBestEffort(rows) {
     return true;
   } catch (err) {
     console.error(`\n⚠ dead-board cache write failed (${err.message}) — sweep continues`);
+    return false;
+  }
+}
+
+function saveUnreachableBoardsBestEffort(rows) {
+  try {
+    saveUnreachableBoards(UNREACHABLE_BOARDS_PATH, rows);
+    return true;
+  } catch (err) {
+    console.error(`\n⚠ unreachable-board report write failed (${err.message}) — sweep continues`);
     return false;
   }
 }
@@ -1891,7 +1904,9 @@ export function withTimeout(promise, ms, label, onTimeout = null) {
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       onTimeout?.();
-      reject(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`));
+      // Marked, so failureCause() does not have to read the message: it carries
+      // the board's name, and a board called "abort…" would read as an abort.
+      reject(Object.assign(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`), { timedOut: true }));
     }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
@@ -2243,6 +2258,14 @@ async function main() {
   let totalErrors = cc.totalErrors || 0;
   let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
+  // Unreachable boards by failureCause() label, and how many of them answered
+  // a 404 on their way to retirement (isRetiringFailure). Counted as each
+  // failure happens, so a checkpoint carries them like the other counters.
+  const unreachableByCause = { ...(cc.unreachableByCause || {}) };
+  let totalRetiringBoards = cc.totalRetiringBoards || 0;
+  // What this run itself did, apart from a resumed checkpoint's totals.
+  const runStart = { companiesScanned: totalCompaniesScanned, errors: totalErrors };
+  const unreachableBoards = loadUnreachableBoards(UNREACHABLE_BOARDS_PATH);
   let droppedNoDate = cc.droppedNoDate || 0;
   let droppedContent = cc.droppedContent || 0;
   let capHit = false;
@@ -2373,6 +2396,8 @@ async function main() {
             postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown - back('droppedEmploymentTypeUnknown'),
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
+            retiringBoards: live.totalRetiringBoards ?? totalRetiringBoards,
+            unreachableByCause: live.unreachableByCause ?? unreachableByCause,
             domainFilterActive: Boolean(domainFilter),
             domainGatedBoards: domainGatedBoards - back('domainGatedBoards'),
             domainGatedPostings: domainGatedPostings - back('domainGatedPostings'),
@@ -2428,6 +2453,7 @@ async function main() {
 
   const snapshotCounters = () => ({
     totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
+    unreachableByCause, totalRetiringBoards,
     droppedNoDate, droppedContent,
     droppedEmploymentType: employmentTypeGate.dropped,
     droppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
@@ -2638,6 +2664,16 @@ async function main() {
     flushBoardStores = () => {
       saveDeadBoardsBestEffort(asParked(deadBoards));
       if (emptyBoards) saveEmptyBoardsBestEffort(asParked(emptyBoards));
+      saveUnreachableBoardsBestEffort(unreachableBoards);
+    };
+    // Per-source tally for the `done` line.
+    const causeCounts = {};
+    const noteFailure = (entry, err) => {
+      const cause = recordUnreachableBoard(unreachableBoards, name, boardKey(entry), err);
+      causeCounts[cause] = (causeCounts[cause] || 0) + 1;
+      unreachableByCause[cause] = (unreachableByCause[cause] || 0) + 1;
+      if (isRetiringFailure(err)) totalRetiringBoards++;
+      return cause;
     };
     let consecutiveResolverFailures = 0;
     let resolverOutage = false;
@@ -2666,6 +2702,13 @@ async function main() {
     liveCounters = () => {
       const rewind = pendingRewind();
       const back = (key) => rewind?.replayed[key] || 0;
+      const causes = { ...unreachableByCause };
+      for (const [key, n] of Object.entries(rewind?.replayed || {})) {
+        if (!key.startsWith('cause:')) continue;
+        const cause = key.slice('cause:'.length);
+        causes[cause] -= n;
+        if (!causes[cause]) delete causes[cause];
+      }
       const counts = stoppedScanCounts({
         phase: checkpointPhase,
         totalCompaniesScanned,
@@ -2677,7 +2720,7 @@ async function main() {
         errors: errors - back('errors'),
         rateLimitedBoards: rateLimitedBoards - back('rateLimited'),
       });
-      return { ...counts, replayed: rewind?.replayed || {} };
+      return { ...counts, unreachableByCause: causes, totalRetiringBoards: totalRetiringBoards - back('retiring'), replayed: rewind?.replayed || {} };
     };
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
@@ -2697,6 +2740,10 @@ async function main() {
         if (key in counters) counters[key] -= n;
       }
       if (rewind) counters.totalRetiredBoardsSkipped -= rewind.replayed.deadSkipped || 0;
+      if (rewind) {
+        counters.totalRetiringBoards = live.totalRetiringBoards;
+        counters.unreachableByCause = live.unreachableByCause;
+      }
       const offset = rewind ? rewind.resumeAt : lastResumeAt;
       return writeCheckpoint({
         ...checkpointBase(),
@@ -2730,7 +2777,7 @@ async function main() {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
         // one watchdog, so enrichment latency can't blow past COMPANY_TIMEOUT_MS.
-        await boardScope(source, `${name}/${entry.name}`, COMPANY_TIMEOUT_MS, async () => {
+        await boardScope(source, `${name}/${entry.name}`, COMPANY_TIMEOUT_MS, async (signal) => {
           // Most boards in a public directory hold nothing the title filter
           // wants; where the provider can list a board cheaply, find that out
           // before downloading every posting body.
@@ -2744,6 +2791,7 @@ async function main() {
               }
               undoDeadBoard();
               recordBoardResult(deadBoards, name, deadBoard, 200);
+              if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, deadBoard);
               endRateLimitStreak();
               consecutiveResolverFailures = 0;
               return;
@@ -2752,6 +2800,9 @@ async function main() {
           const jobs = await source.provider.fetch(entry, sourceCtx);
           undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
+          // A fetch that returns after the watchdog fired (Workday hands back
+          // the pages it had) must not drop the row the timeout recorded.
+          if (!signal.aborted) clearUnreachableBoard(unreachableBoards, name, deadBoard);
           if (emptyBoards) {
             if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard), emptyBoards]);
             recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
@@ -2815,6 +2866,9 @@ async function main() {
         }
         undoDeadBoard();
         recordBoardFailure(deadBoards, name, deadBoard, err);
+        const cause = noteFailure(entry, err);
+        count(`cause:${cause}`);
+        if (isRetiringFailure(err)) count('retiring');
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
             rateLimitStreak.add(idx);
@@ -2841,7 +2895,7 @@ async function main() {
         } else {
           consecutiveResolverFailures = 0;
         }
-        if (opts.verbose) console.error(`  ✗ ${name}/${entry.name}: ${err.message}`);
+        if (opts.verbose) console.error(`  ✗ ${name}/${entry.name} [${cause}]: ${err.message}${err?.location ? ` -> ${err.location}` : ''}`);
       }
     }, ({ done, resumeAt }) => {
       lastDone = done;
@@ -2878,6 +2932,15 @@ async function main() {
       cappedBoards -= back('cappedBoards');
       noDateSkipCompanies -= back('noDateSkipCompanies');
       noDateSkipJobs -= back('noDateSkipJobs');
+      totalRetiringBoards -= back('retiring');
+      for (const key of Object.keys(replayed)) {
+        if (!key.startsWith('cause:')) continue;
+        const cause = key.slice('cause:'.length);
+        for (const tallied of [causeCounts, unreachableByCause]) {
+          tallied[cause] -= replayed[key];
+          if (!tallied[cause]) delete tallied[cause];
+        }
+      }
       // Newest first: a board listed twice has two records, and the older one
       // holds the row from before this pass, so it has to run last.
       for (const [index, restore] of boardUndos.reverse()) if (index >= resumeAt) restore();
@@ -2906,6 +2969,7 @@ async function main() {
             retrySignal = signal;
             const jobs = await source.provider.fetch(entry, sourceCtx);
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
+            if (!signal.aborted && !jobs.workdayTruncated) clearUnreachableBoard(unreachableBoards, name, boardKey(entry));
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one
             // still truncated is admitted rather than counted as gated.
@@ -2916,8 +2980,10 @@ async function main() {
             } else {
               await processJobs(jobs, name, source.provider, entry.name);
             }
-            if (jobs.workdayTruncated) {
+            // After a timeout the catch below has already counted this board.
+            if (jobs.workdayTruncated && !signal.aborted) {
               errors++; // still not fully covered — move on
+              noteFailure(entry, Object.assign(new Error(`still truncated after sequential retry (${jobs.workdayTruncated})`), { truncated: true }));
               // A board pushed here as 'transient' can legitimately come back
               // 'structural': the retry's root crawl succeeded, the clamp got
               // detected for the first time, and the split then hit its own
@@ -2933,7 +2999,8 @@ async function main() {
           errors++;
           if (isRateLimitedBoardError(err)) rateLimitedBoards++;
           recordBoardFailure(deadBoards, name, boardKey(entry), err);
-          if (opts.verbose) console.error(`  ✗ ${name}/${entry.name} (retry): ${err.message}`);
+          const cause = noteFailure(entry, err);
+          if (opts.verbose) console.error(`  ✗ ${name}/${entry.name} (retry) [${cause}]: ${err.message}${err?.location ? ` -> ${err.location}` : ''}`);
           // No fuller fetch is coming, so a deferred board's partial page is
           // admitted ungated, the fallback the retry takes for a board that
           // comes back truncated again. Without it, a title match already in
@@ -3015,7 +3082,8 @@ async function main() {
     }
     writeStopCheckpoint = () => false;
     liveCounters = restingCounters;
-    log(`\n  done (${errors} unreachable boards, ${deadBoardsSkipped} retired boards skipped${emptyBoardsSkipped ? `, ${emptyBoardsSkipped} empty boards skipped (recheck ~${EMPTY_BOARD_RECHECK_DAYS}d)` : ''})`);
+    const causes = formatCauseCounts(causeCounts);
+    log(`\n  done (${errors} unreachable boards${causes ? `: ${causes}` : ''}; ${deadBoardsSkipped} retired boards skipped${emptyBoardsSkipped ? `, ${emptyBoardsSkipped} empty boards skipped (recheck ~${EMPTY_BOARD_RECHECK_DAYS}d)` : ''})`);
   }
   // A parked source leaves the sweep unfinished just as an outage does: the
   // seed passes wait for the run that completes it, and the checkpoint stays.
@@ -3066,7 +3134,21 @@ async function main() {
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
-  log(`Unreachable boards: ${totalErrors}${totalRateLimitedBoards ? ` (${totalRateLimitedBoards} rate-limited)` : ''}`);
+  // A board answering 404 on its way to retirement is not an outage, so it is
+  // counted on a line of its own and not in the unreachable headline.
+  log(`Unreachable boards: ${Math.max(0, totalErrors - totalRetiringBoards)}${totalRateLimitedBoards ? ` (${totalRateLimitedBoards} rate-limited)` : ''}`);
+  // Retiring boards are all http-404s; the rest of that label (a 404 after a
+  // board's first page) stays under the headline.
+  const causeSummary = formatCauseCounts({ ...unreachableByCause, 'http-404': (unreachableByCause['http-404'] || 0) - totalRetiringBoards });
+  if (causeSummary) log(`  by cause:         ${causeSummary}`);
+  if (totalRetiringBoards) log(`Retiring boards:    ${totalRetiringBoards} (answered 404; skipped after ${DEAD_BOARD_MISSES} misses in a row)`);
+  // The report holds directory-scan failures only; a seed pass (--seeds yc)
+  // counts its failures in the headline but records none, so it gets no pointer.
+  const reportedFailures = Object.values(unreachableByCause).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
+  if (reportedFailures && !opts.dryRun) log(`  each board, with its cause (directory scans): ${path.relative(process.cwd(), UNREACHABLE_BOARDS_PATH) || UNREACHABLE_BOARDS_PATH}`);
+  if (checkpoint) {
+    log(`This run:           ${Math.max(0, totalCompaniesScanned - runStart.companiesScanned)} companies scanned, ${Math.max(0, totalErrors - runStart.errors)} boards failed (totals above include the resumed checkpoint)`);
+  }
   if (parkedNames.length) log(`Parked (throttled): ${parkedNames.join(', ')} — continue with --resume`);
   if (cappedBoards) log(`Page-capped boards: ${cappedBoards} (partial coverage — later postings not scanned)`);
   // Reported whenever the gate RAN, including when it skipped nothing: a zero
@@ -3184,6 +3266,10 @@ async function main() {
       postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
       unreachableBoards: totalErrors,
       rateLimitedBoards: totalRateLimitedBoards,
+      // A subset of unreachableBoards: boards answering 404 on their way to
+      // retirement, and the whole count split by failureCause() label.
+      retiringBoards: totalRetiringBoards,
+      unreachableByCause,
       retiredBoardsSkipped: totalRetiredBoardsSkipped,
       cappedBoards,
       // `domainFilterActive` is not derivable from the two counts: zero skipped

@@ -281,7 +281,7 @@ export default {
           lastPageFull = false;
           break;
         }
-        if (!Array.isArray(page)) throw new Error(`lever: ${entry.name} returned a non-array page (${typeof page}) for skip=${skip}`);
+        if (!Array.isArray(page)) throw new Error(`lever: unexpected response for ${entry.name} — non-array page (${page === null ? 'null' : typeof page}) for skip=${skip}`);
         lastTooLarge = null;
         if (page.length === 0) { lastPageFull = false; ended = true; break; }
         // A server that ignores `limit` must not amplify the total: refuse the page.
