@@ -704,7 +704,7 @@ const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 const US_STATE_ZIP_RE = /^\p{L}{2}\s+\d{5}(?:-\d{4})?$/u;
-const US_IN_PLACE_RE = /,\s*(?:usa|us|united states)\s*,/;
+const US_IN_PLACE_RE = /,\s*(?:usa|us|u\.s\.(?:a\.)?|united states)\s*,/;
 
 // canonicalCountryName walks the whole country list, and every state code
 // checks the same parts again, so each part is looked up once.

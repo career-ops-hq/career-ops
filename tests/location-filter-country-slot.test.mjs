@@ -71,6 +71,8 @@ test('a country name or a postal code in the country slot keeps a foreign place 
     'Austin, TX, USA, Waterloo, ON, Canada',
     'Palo Alto, CA, USA, Bengaluru, Karnataka, India',
     'Sunnyvale, CA, USA, United Kingdom',
+    'Austin, TX, U.S., Waterloo, ON, Canada',
+    'Austin, TX, U.S.A., Waterloo, ON, Canada',
   ]) {
     assert.equal(usBlock(location), true, `${location} passes as a US place`);
   }
