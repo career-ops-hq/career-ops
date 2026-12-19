@@ -50,6 +50,35 @@ test('only the Greenhouse board API host is in the greenhouse family', () => {
   assert.equal(hostFamily('boards-api.greenhouse.io.evil.example'), null);
 });
 
+test('paceHost records its wait on the pace meter of the current scope, and only there', async () => {
+  const { createPaceMeter, paceMeterWaitedMs, withAbortScope } = await import('../../providers/_connection-scope.mjs');
+  const { paceHost } = await import('../../providers/_host-pacing.mjs');
+  configureHostPacing({ workday: { requests_per_minute: 600 } }); // 100 ms, real clock
+  try {
+    const meter = createPaceMeter();
+    const other = createPaceMeter();
+    const signal = new AbortController().signal;
+    await withAbortScope(signal, () => paceHost('visa.wd5.myworkdayjobs.com'), other); // first slot: no wait
+    let midWait = 0;
+    await withAbortScope(signal, async () => {
+      const waiting = paceHost('adobe.wd5.myworkdayjobs.com'); // ~100 ms
+      await new Promise((r) => setTimeout(r, 50));
+      midWait = paceMeterWaitedMs(meter);
+      await waiting;
+      // Two overlapping waits of one board count once: ~100 ms more, not ~300.
+      await Promise.all([paceHost('visa.wd5.myworkdayjobs.com'), paceHost('visa.wd5.myworkdayjobs.com')]);
+      await paceHost('api.lever.co'); // not paced
+    }, meter);
+    assert.ok(midWait >= 40, `a wait in progress is visible (${midWait} ms)`);
+    assert.ok(meter.waitedMs >= 280 && meter.waitedMs < 450, `waited ${meter.waitedMs} ms`);
+    assert.equal(meter.active, 0);
+    assert.ok(other.waitedMs < 20, `the other scope saw no wait (${other.waitedMs} ms)`);
+    await paceHost('visa.wd5.myworkdayjobs.com'); // no scope: nothing to record, no throw
+  } finally {
+    resetHostPacing();
+  }
+});
+
 test('pacing is off until configured', () => {
   resetHostPacing();
   assert.equal(pacerForHost('visa.wd5.myworkdayjobs.com'), null);

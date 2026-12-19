@@ -71,7 +71,7 @@ import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
-import { withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
+import { createPaceMeter, paceMeterWaitedMs, withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
 import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import greenhouse from './providers/greenhouse.mjs';
@@ -504,30 +504,6 @@ export function stoppedScanCounts({
 
 function isRateLimitedBoardError(err) {
   return err?.status === 429 || err?.rateLimited === true;
-}
-
-/** Rate-limit answers the host pacer has counted so far, across all families. */
-function hostRateLimitSignals() {
-  let total = 0;
-  for (const st of Object.values(hostPacingStats())) total += st.rateLimited;
-  return total;
-}
-
-/**
- * Whether a board that hit the board watchdog was held back by host pacing.
- * The pacer's wait counts against COMPANY_TIMEOUT_MS. Under a sustained
- * throttle, each request that follows a hold meets a new 429 and starts the
- * next hold, so the family lets about one request through per hold and a
- * queued board can time out before its retries finish. Such a timeout is the
- * throttle, not a dead board: it must extend the 429 streak that parks the
- * source, not end it.
- *
- * @param {unknown} err
- * @param {number} signalsAtStart - hostRateLimitSignals() when the board started
- * @param {number} signalsNow - hostRateLimitSignals() when it failed
- */
-export function isThrottledBoardTimeout(err, signalsAtStart, signalsNow) {
-  return /** @type {any} */ (err)?.code === 'board_timeout' && signalsNow > signalsAtStart;
 }
 
 /**
@@ -1876,16 +1852,25 @@ const COMPANY_TIMEOUT_MS = 5 * 60_000;
 // of paginating on in the background until it finishes on its own — which kept
 // the process alive minutes past its own summary and burned a 4-attempt retry
 // on every abandoned request.
+// Time the board spends waiting for a host-pacing slot does not count against
+// timeoutMs: the scope carries a pace meter, and the watchdog moves its
+// deadline by what the meter holds. Under a sustained throttle a queued board
+// therefore still sends its requests, gets its own 429 and extends the streak
+// that parks the source, instead of timing out first as an ordinary failure.
+// The deadline stays finite: every hold ends and lets at least one queued
+// request through (providers/_host-pacing.mjs), and a board makes a bounded
+// number of attempts.
 export function boardScope(source, label, timeoutMs, fn) {
   const controller = new AbortController();
+  const paceMeter = createPaceMeter();
   // The signal is handed to `fn` as well as carried in the scope, so a caller
   // can tell a timed-out board from a failed one and skip any post-timeout
   // fallback work (e.g. processing a deferred board's partial page outside the
   // scope, where it would run uncancelled, #5570).
-  const run = () => withTimeout(fn(controller.signal), timeoutMs, label, () => controller.abort());
+  const run = () => withTimeout(fn(controller.signal), timeoutMs, label, () => controller.abort(), () => paceMeterWaitedMs(paceMeter));
   return source.singleHost
-    ? withAbortScope(controller.signal, run)
-    : withConnectionScope(run, { signal: controller.signal });
+    ? withAbortScope(controller.signal, run, paceMeter)
+    : withConnectionScope(run, { signal: controller.signal, paceMeter });
 }
 
 export function createKeyedLimiter(limit) {
@@ -1914,13 +1899,31 @@ export function createKeyedLimiter(limit) {
   };
 }
 
-export function withTimeout(promise, ms, label, onTimeout = null) {
+/**
+ * Race `promise` against `ms`. `extraMs`, if given, is read each time the timer
+ * fires: while it has grown, the deadline moves out by it and the timer waits
+ * again (boardScope passes the board's host-pacing wait this way).
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @param {string} label
+ * @param {(() => void)|null} [onTimeout]
+ * @param {(() => number)|null} [extraMs]
+ */
+export function withTimeout(promise, ms, label, onTimeout = null, extraMs = null) {
   let timer;
+  const startedAt = Date.now();
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
+    const check = () => {
+      const remaining = startedAt + ms + (extraMs?.() ?? 0) - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(check, remaining);
+        return;
+      }
       onTimeout?.();
-      reject(Object.assign(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`), { code: 'board_timeout' }));
-    }, ms);
+      reject(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`));
+    };
+    timer = setTimeout(check, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -2762,7 +2765,6 @@ async function main() {
       const undoDeadBoard = () => {
         if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
       };
-      const rateLimitSignalsAtStart = hostRateLimitSignals();
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2846,10 +2848,6 @@ async function main() {
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
         count('errors');
-        if (isThrottledBoardTimeout(err, rateLimitSignalsAtStart, hostRateLimitSignals())
-          && err !== null && typeof err === 'object') {
-          /** @type {any} */ (err).rateLimited = true;
-        }
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           count('rateLimited');

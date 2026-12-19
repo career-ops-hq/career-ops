@@ -36,7 +36,7 @@
  * SUGGESTED_REQUESTS_PER_MINUTE); Greenhouse has one.
  */
 
-import { currentAbortSignal } from './_connection-scope.mjs';
+import { currentAbortSignal, currentPaceMeter, meterWait } from './_connection-scope.mjs';
 
 /**
  * Families of hosts that share one upstream rate limit.
@@ -281,10 +281,14 @@ export function isFamilyRateLimitStatus(host, status) {
   return Boolean(family && 'extraRateLimitStatuses' in family && family.extraRateLimitStatuses.includes(/** @type {number} */ (status)));
 }
 
-/** Wait for a slot if `host` is in a paced family. No-op otherwise. */
+/**
+ * Wait for a slot if `host` is in a paced family. No-op otherwise. The wait is
+ * recorded on the current unit of work's pace meter, if it has one, while it
+ * runs, so a board watchdog that fires mid-wait already sees it.
+ */
 export async function paceHost(host) {
   const pacer = pacerForHost(host);
-  if (pacer) await pacer.acquire(currentAbortSignal());
+  if (pacer) await meterWait(currentPaceMeter(), () => pacer.acquire(currentAbortSignal()));
   return pacer;
 }
 

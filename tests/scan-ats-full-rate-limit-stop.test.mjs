@@ -639,21 +639,3 @@ globalThis.fetch = async (url) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-test('a board watchdog timeout carries the board_timeout code', async () => {
-  const { withTimeout } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
-  await assert.rejects(
-    withTimeout(new Promise(() => {}), 10, 'greenhouse/acme'),
-    (err) => err.code === 'board_timeout' && /greenhouse\/acme: timed out/.test(err.message),
-  );
-});
-
-test('a board timeout counts as rate-limited only when the host pacer saw a rate-limit answer during it', async () => {
-  const { isThrottledBoardTimeout } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
-  const timeout = Object.assign(new Error('greenhouse/acme: timed out after 300s'), { code: 'board_timeout' });
-  assert.equal(isThrottledBoardTimeout(timeout, 3, 5), true);
-  assert.equal(isThrottledBoardTimeout(timeout, 5, 5), false, 'a slow board with no throttle is an ordinary timeout');
-  const failed = Object.assign(new Error('HTTP 500'), { status: 500 });
-  assert.equal(isThrottledBoardTimeout(failed, 3, 5), false, 'only a watchdog timeout is reclassified');
-  assert.equal(isThrottledBoardTimeout(undefined, 3, 5), false);
-});
