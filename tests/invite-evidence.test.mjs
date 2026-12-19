@@ -110,12 +110,19 @@ test('dotted meridiems preserve bare invite times and sentence boundaries', () =
     text: 'Our office closes on November 20, 2026 at 2 p.m. We will invite you to an interview if there is a match.', date: REF }).when, '');
 });
 
+test('a word that starts like a meridiem is not one', () => {
+  for (const text of ['November 20, 2026 at 2 amazing', 'November 20, 2026 at 10 a.mission', 'November 20, 2026 at 1 - 2 p.mission']) {
+    assert.equal(when(text), '', text);
+  }
+});
+
 test('a dotted meridiem before a lowercase word stays in its sentence', () => {
   const invite = (text) => inviteEvidence({ subject: 'Your application', text, date: REF });
   for (const text of [
     'Join us on November 20, 2026 at 2 p.m. with our team for an interview',
     'Join us on November 20, 2026 at 2 P.M. with our team for an interview',
     'Time: November 20, 2026 at 2 p.m. for your interview.',
+    'Time: November 20, 2026 at 2 p.m. (for your interview).',
   ]) assert.match(invite(text).reasons.join('\n'), /proposed time 2026-11-20 14:00/, text);
   // A capital letter after the meridiem still starts a new sentence.
   const split = invite('We would like to invite you to an interview on November 20, 2026 at 2 p.m. If there is a match, we will be in touch.');
