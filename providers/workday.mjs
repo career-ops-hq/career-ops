@@ -569,11 +569,14 @@ const CAREERS_RE = /^https:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z
 // reports zero jobs and then reads as unreachable (#3498). Matched first so a
 // hand-verified CXS `api:` is honored as written instead of corrupting the entry.
 const CXS_RE = /^https:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/([\w-]+)\/([^/?#]+)(?:\/jobs)?(?:[/?#]|$)/;
-// A myworkdaysite tenant: `https://{instance}.myworkdaysite.com/recruiting/{tenant}/{site}`.
+// A myworkdaysite tenant: `https://{instance}.myworkdaysite.com[/{xx-XX}]/recruiting/{tenant}/{site}`.
 // Same Workday product, but the tenant lives in the PATH, not the hostname —
 // so neither CAREERS_RE nor CXS_RE matches it and every such board silently
-// threw "cannot derive CXS endpoint".
-const SITE_RE = /^https:\/\/([\w-]+)\.myworkdaysite\.com\/recruiting\/([\w-]+)\/([^/?#]+)/;
+// threw "cannot derive CXS endpoint". The optional locale segment is the one
+// CAREERS_RE already accepts: a board copied from the browser address bar is
+// `/en-US/recruiting/...` (#9544), and liveness-api.mjs reads postings under
+// that prefix too.
+const SITE_RE = /^https:\/\/([\w-]+)\.myworkdaysite\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?recruiting\/([\w-]+)\/([^/?#]+)/;
 
 // The tenant id the CXS API expects for a tenant read off a hostname. A DNS
 // label cannot hold an underscore, so Workday serves a tenant whose id has one

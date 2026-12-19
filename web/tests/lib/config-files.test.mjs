@@ -92,7 +92,7 @@ test("readConfigFile reports missing and parse errors without content", () => {
   }
 });
 
-test("readConfigFile refuses files outside the data folder, symlinks included", () => {
+test("readConfigFile refuses files outside the data folder, symlinks included", (t) => {
   const { base, root } = makeRoot();
   try {
     const other = join(base, "other-user");
@@ -100,7 +100,14 @@ test("readConfigFile refuses files outside the data folder, symlinks included", 
     writeFileSync(join(other, "config/profile.yml"), "candidate:\n  full_name: Someone Else\n");
     assert.deepEqual(readConfigFile(root, join(other, "config/profile.yml")), { status: "outside" });
     assert.deepEqual(readConfigFile(root, join(root, "../other-user/config/profile.yml")), { status: "outside" });
-    symlinkSync(join(other, "config/profile.yml"), join(root, "config/profile.yml"));
+    try {
+      symlinkSync(join(other, "config/profile.yml"), join(root, "config/profile.yml"));
+    } catch (e) {
+      // Windows refuses a file symlink without admin rights or Developer Mode.
+      if (e?.code !== "EPERM" || e?.syscall !== "symlink") throw e;
+      t.diagnostic("symlink leg skipped: no symlink privilege (EPERM)");
+      return;
+    }
     assert.deepEqual(readConfigFile(root, join(root, "config/profile.yml")), { status: "outside" });
   } finally {
     rmSync(base, { recursive: true, force: true });

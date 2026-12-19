@@ -448,7 +448,11 @@ test('after a scan the Map added offers to, one line suggests sharing the boards
   assert.doesNotMatch(run.later[0].stdout, SHARE);
   // Never in a dry run, a scheduled run, or with the Map off.
   assert.doesNotMatch(runScan({ index: 'on', boards, args: ['--dry-run'] }).result.stdout, SHARE);
-  const scheduled = runScan({ index: 'on', boards, args: [], extraEnv: { CAREER_OPS_SCAN_TRIGGER: 'schedule' } });
+  // A scheduled scan first waits a random spread of up to 10 minutes before it reads the
+  // Map (indexStartDelayMs); a 1 ms time limit makes that spread 0, so the scan runs to its
+  // end instead of being killed by the spawn timeout with nothing printed.
+  const scheduled = runScan({ index: 'on', boards, args: [], extraEnv: { CAREER_OPS_SCAN_TRIGGER: 'schedule', CAREER_OPS_SCAN_TIMEOUT_MS: '1' } });
+  assert.equal(scheduled.result.status, 0, describeSpawn(scheduled.result));
   assert.doesNotMatch(scheduled.result.stdout, SHARE);
   assert.equal(scheduled.shareState, null);
   assert.doesNotMatch(runScan({ index: 'on', boards, args: [], extraEnv: { CI: 'true' } }).result.stdout, SHARE);
