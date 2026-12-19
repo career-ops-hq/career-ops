@@ -502,6 +502,40 @@ export function withoutCityCountryCode(location, code) {
   const rest = text.replace(pairs, '$1');
   return rest === text ? location : rest;
 }
+// "MI, Italy" or "WA 6000, Australia" at the end of a place: a two-letter region, its
+// postcode if there is one, and the country after it.
+const REGION_BEFORE_COUNTRY = /,\s*(\p{L}{2})(?:\s+\d[\d-]{3,8})?(\s*,\s*([^,;·|/()]+?))(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/gu;
+// Region codes of other countries that are also USPS state codes (ISO 3166-2, plus
+// India's older CT, OR and UT). Any other pair, such as "Boston, MA, Germany", is a
+// list of two places and keeps its state.
+const REGIONS_LIKE_US_STATES = new Map(Object.entries({
+  AU: 'wa',
+  BR: 'al ma ms mt pa sc',
+  IE: 'co ky mn mo',
+  IN: 'ar ct ga la mn or tn ut',
+  IT: 'al ar ca co ct me mi mn mo ms mt or pa ri tn va vt',
+}).map(([country, regions]) => [country, new Set(regions.split(' '))]));
+
+/**
+ * The location without a region code that its own country follows: in
+ * "Perth, WA, Australia" WA is Western Australia, not Washington, and in
+ * "MILANO, MI, ITA" MI is Milan's province. Only a place that ends in the country's
+ * name, alias or three-letter code counts, so "Austin, TX, USA" keeps Texas and
+ * "Remote, US, Canada" keeps the US.
+ * @param {string} location - any case
+ * @param {string} [mark] - put where each region was
+ * @returns {string}
+ */
+export function withoutForeignRegionCode(location, mark = '') {
+  return location.replace(REGION_BEFORE_COUNTRY, (all, region, rest, country) => (
+    [...countryKeywordCodes([country])].some(code => REGIONS_LIKE_US_STATES.get(code)?.has(region.toLowerCase())) ? mark + rest : all));
+}
+
+// The text without the cities that stand before a foreign region: "Victoria Park, WA,
+// Australia" is not Canada, but the other place in "Victoria, BC · Cagliari, CA, Italy" is.
+function withoutForeignRegionCities(text) {
+  return withoutForeignRegionCode(text, '\0').split(/(?=[,;·|/])/).filter(piece => !piece.includes('\0')).join('');
+}
 // These regions never include the US or Canada.
 const REGION_LABEL = /(?<![\p{L}\p{N}])(?:emea|apac|europe|latam)(?![\p{L}\p{N}])/u;
 const NORTH_AMERICA = new Set(['US', 'CA']);
@@ -558,13 +592,19 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     // "Georgia" is the country or the state: foreign to a German home, home to a US one.
     if (GEORGIA.test(segment)) named.push(['GE', 'US']);
     const part = segment.replace(US_STATE_NAMES_WITH_COUNTRY_WORD, ' ');
+    const ownRegions = withoutForeignRegionCode(part);
+    // After a foreign region, "aus" in lower case is a country code too.
+    if (ownRegions !== part) named.push(...trailingCountryCodes(part.toUpperCase()).map(code => [code]));
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
     const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
-      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(part, code)));
+      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(ownRegions, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);
-    else named.push(...AMBIGUOUS_CITIES.filter(p => p.match.test(part)).map(p => p.codes));
+    else {
+      const cities = withoutForeignRegionCities(part);
+      named.push(...AMBIGUOUS_CITIES.filter(p => p.match.test(cities)).map(p => p.codes));
+    }
   }
   if (REGION_LABEL.test(text) && [...home].every(code => NORTH_AMERICA.has(code))) named.push([]);
   return named.length > 0 && !named.some(codes => codes.some(code => home.has(code)));
