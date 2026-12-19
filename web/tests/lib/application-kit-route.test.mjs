@@ -13,6 +13,7 @@ const routeSource = readFileSync(new URL("../../src/app/api/application-kit/rout
 const previousRoot = process.env.CAREER_OPS_ROOT;
 const previousCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
 const previousTracker = process.env.CAREER_OPS_TRACKER;
+const previousBatchState = process.env.CAREER_OPS_BATCH_STATE;
 const root = await mkdtemp(join(tmpdir(), "career-ops-application-kit-"));
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const kitId = "kit-1";
@@ -35,6 +36,11 @@ const initialKit = {
 process.env.CAREER_OPS_ROOT = root;
 process.env.CAREER_OPS_CODE_ROOT = repoRoot;
 delete process.env.CAREER_OPS_TRACKER;
+// reserve-report-num.mjs and merge-tracker.mjs also read the checkout's
+// batch/batch-state.tsv, whatever the data root, and treat a failed row's
+// report number as taken. Point them at a scratch file so a failed batch run
+// in the developer's checkout cannot change the numbers these tests expect.
+process.env.CAREER_OPS_BATCH_STATE = join(root, "batch", "batch-state.tsv");
 const {
   GET,
   PATCH,
@@ -69,6 +75,8 @@ after(() => {
   else process.env.CAREER_OPS_CODE_ROOT = previousCodeRoot;
   if (previousTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
   else process.env.CAREER_OPS_TRACKER = previousTracker;
+  if (previousBatchState === undefined) delete process.env.CAREER_OPS_BATCH_STATE;
+  else process.env.CAREER_OPS_BATCH_STATE = previousBatchState;
 });
 
 test("PATCH persists valid edits and leaves unsupported report conclusions absent", async () => {

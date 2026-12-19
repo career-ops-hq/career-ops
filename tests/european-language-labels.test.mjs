@@ -33,6 +33,35 @@ test('employment type: internship, temporary and contract', () => {
   }
 });
 
+test('employment type: an inflected temporary adjective still reads as temporary', () => {
+  for (const v of [
+    'Befristeter Vertrag', 'Befristete Stelle', 'befristetes Arbeitsverhältnis', 'Zeitlich begrenzte Stelle',
+    'Contratos temporales', 'Missions temporaires', 'Saisonnière', 'Posizione temporanea', 'Contratti temporanei',
+    'Temporária', 'Contratos temporários', 'Tijdelijke baan', 'Tillfälligt jobb', 'Midlertidige stillinger', 'Praca tymczasowe',
+    'Tidsbegränsat arbete', 'Tidsbegränsade anställningar', 'Tidsbegrænset stilling', 'Tidsbegrenset stilling',
+    'midlertidigt arbejde', 'pracy tymczasowej', 'umowa na prace sezonowa',
+  ]) {
+    assert.equal(normalizeEmploymentType(v), 'temporary', v);
+  }
+  for (const v of [
+    'Unbefristete Stelle', 'Unbefristeter Vertrag', 'nicht befristete Stelle',
+    'Ikke midlertidige stillinger', 'ikke en midlertidig stilling', 'inte ett tillfälligt jobb', 'inte en tidsbegränsad tjänst',
+    'icke tidsbegränsade anställningar', 'Icke tidsbegränsad anställning', 'icke tillfälliga jobb',
+    'ej tidsbegränsade anställningar', 'Ej tidsbegränsad anställning', 'ej en tidsbegränsad tjänst',
+    'anställningar som inte är tidsbegränsade', 'contratos que no son temporales', 'contratto che non è temporaneo',
+    'stillinger som ikke er midlertidige', 'praca, która nie jest tymczasowa',
+  ]) {
+    assert.equal(normalizeEmploymentType(v), undefined, v);
+  }
+});
+
+test('employment type: a negation in one label does not reach the next', () => {
+  assert.equal(normalizeEmploymentType(['ej', 'full_time']), 'full_time');
+  assert.equal(normalizeEmploymentType(['inte', 'Tidsbegränsad']), 'temporary');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'nicht befristet']), 'full_time');
+  assert.equal(normalizeEmploymentType(['Vollzeit', 'befristet']), 'temporary');
+});
+
 test('employment type: priority and mixed labels follow the English rule', () => {
   assert.equal(normalizeEmploymentType('Vollzeit, befristet'), 'temporary');
   assert.equal(normalizeEmploymentType('Vollzeit oder Teilzeit'), 'part_time');
@@ -141,4 +170,57 @@ test('remote title fallback: reads the local words and their negations', () => {
   }
   assert.equal(titleSignalsRemote('Program Manager - Remote'), true);
   assert.equal(titleSignalsRemote('Non-Remote Program Manager'), false);
+});
+
+test('remote title fallback: a negation of something else does not cancel the local marker', () => {
+  for (const t of [
+    'Kundenberater (m/w/d) Homeoffice - ohne Vorkenntnisse',
+    'Kundenberater ohne Vorkenntnisse - Homeoffice',
+    'Sachbearbeiter (m/w/d) im Homeoffice, kein Schichtdienst',
+    'Teleoperador/a - Teletrabajo - sin experiencia',
+    'Conseiller client - Télétravail - sans diplôme',
+    'Klantenservice medewerker - Thuiswerk - geen ervaring nodig',
+    'Konsultant (praca zdalna) - bez doświadczenia',
+    'Operatore call center da remoto - senza esperienza',
+    'Atendente (teletrabalho) - sem experiência',
+    'Kundtjänst (distansarbete) - utan erfarenhet',
+    'Engineer (telecommuting) - no relocation',
+    'Kundenberater ohne Homeofficepflicht - Homeoffice',
+    'Entwickler (Homeoffice) - No-Code',
+    'No-Code Entwickler (Homeoffice)',
+    'Fundraiser (Homeoffice) - Non-Profit',
+    'Berater - Homeoffice - No-Code-Plattformen',
+    'No-Code Entwickler Homeoffice',
+    'Non-Profit Berater Homeoffice',
+    'Low-No Homeoffice',
+    'No\u2011Code Entwickler Homeoffice',
+    'Entwickler (Homeoffice) - No\u2011Code',
+  ]) {
+    assert.equal(titleSignalsRemote(t), true, t);
+  }
+  for (const t of [
+    'Entwickler (kein Homeoffice)',
+    'Entwickler - nicht im Homeoffice',
+    'Agente - sin posibilidad de teletrabajo',
+    'Entwickler - kein 100% Homeoffice',
+    'Ingénieur - pas de télétravail',
+    'Ingeniero - No es remoto',
+    'Analista (não é remoto)',
+    'Operatore - non da remoto',
+    'Kundtjänst - inte på distans',
+    'Ontwikkelaar - geen thuiswerk',
+    'Programista - nie zdalnie',
+    'Entwickler - Homeoffice: nicht möglich',
+    'Desarrollador - Remoto: no',
+    'Entwickler: Homeoffice: nicht möglich (m/w/d)',
+    'Entwickler (m/w/d): Homeoffice: nicht möglich',
+    'Desarrollador - Remoto: no | Madrid',
+    'Entwickler (Non-Homeoffice)',
+    'Entwickler (kein Homeoffice-Job)',
+    'Entwickler (kein\u2011Homeoffice)',
+    'Entwickler (Non\u2011Homeoffice)',
+    'Homeoffice: nicht möglich für diese Stelle',
+  ]) {
+    assert.equal(titleSignalsRemote(t), false, t);
+  }
 });

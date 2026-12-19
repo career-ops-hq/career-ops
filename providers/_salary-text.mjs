@@ -102,7 +102,9 @@ const DOLLAR_FAMILY_PREFIX_RE = /(?<![A-Za-z])(?:US|CA|AU|NZ|HK|NT|MX|R|S|A|C)\$
 // Chinese spellings: 万/萬 (x10,000), "N薪" (months of pay per year), the
 // 年薪 / 月薪 period words, 税前 (gross) and the 人民币 / 元 currency words.
 const ZH_HINT_RE = /[万萬薪元]|人民币|人民幣|[税稅][前后後]|[\/／]\s*[年月]|每[年月]/;
-const ZH_MONTHS_RE = /[\s·•*×xX,]*(\d+)\s*薪/g;
+// A match starts only where the separator run or the figure starts: retried
+// from every digit of a long figure, the count read the text in quadratic time.
+const ZH_MONTHS_RE = /(?<![\s·•*×xX,])[\s·•*×xX,]*(?<!\d)(\d+)\s*薪/g;
 const ZH_ANNUAL_RE = /年薪|\/\s*年|每年/;
 const ZH_MONTHLY_RE = /月薪|\/\s*月|每月/;
 const ZH_UNIT = /** @type {Record<string, number>} */ ({ k: 1000, K: 1000, 万: 10000, 萬: 10000 });
@@ -226,9 +228,12 @@ export function parseAmount(raw) {
   // order. Other periods remain unparseable because callers must annualize them
   // from the JD's own inputs before treating them as annual gross.
   // "a year" ("$100,000 - $120,000 a year") and "p.a." close an annual
-  // figure the same way "per year" does.
+  // figure the same way "per year" does. A gross word may stand in front of
+  // any of them ("gross/year", "brutto jährlich", "brut par an", "lordo
+  // annuo"). On its own it states no period, and "4.000 € brutto" is often a
+  // monthly figure, so a bare gross word is not stripped.
   const stripAnnual = (value) => value.replace(
-    /\s*(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|(?:(?:gross|brutto)\s+)?(?:per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno)|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
     '',
   ).trim();
   s = stripAnnual(s);

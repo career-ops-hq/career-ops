@@ -29,6 +29,7 @@ function merge(status) {
           // Isolate from the checkout's batch history: a failed report #1 there
           // would make the batch-state guard refuse this fixture.
           CAREER_OPS_BATCH_STATE: join(work, 'batch-state.tsv'),
+          CAREER_OPS_PDF_INDEX: '',
         },
       });
     } catch { /* a refused row leaves the tracker empty */ }
