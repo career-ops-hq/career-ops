@@ -293,6 +293,18 @@ ok('Jobgether: the Lever board posting id is the posting id on both Lever hosts'
   assert.notEqual(aggregatorPostingId('https://jobs.lever.co/jobgether/abc-124').id, 'abc-123');
   assert.equal(aggregatorPostingId('https://jobs.lever.co/jobgether'), null);
 });
+ok('Jobspresso: the /job/{slug}/ WordPress slug is the posting id', () => {
+  // WordPress keeps a post slug unique (a repeat title gets -2), so the slug
+  // names one listing. Without it two listings at one title read as UNKNOWN.
+  assert.deepEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics/'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.deepEqual(aggregatorPostingId('https://www.jobspresso.co/job/Customer-Success-Manager-Acme-Analytics'),
+    { domain: 'jobspresso.co', id: 'customer-success-manager-acme-analytics' });
+  assert.notEqual(aggregatorPostingId('https://jobspresso.co/job/customer-success-manager-acme-analytics-2/').id,
+    'customer-success-manager-acme-analytics');
+  assert.equal(aggregatorPostingId('https://jobspresso.co/remote-customer-support-jobs/'), null);
+  assert.equal(aggregatorPostingId('https://jobspresso.co/job/'), null);
+});
 ok('Indeed: jk (and vjk on a results page) is the posting id, the region host is not', () => {
   assert.deepEqual(aggregatorPostingId('https://uk.indeed.com/viewjob?jk=abc123'),
     { domain: 'indeed.com', id: 'abc123' });
