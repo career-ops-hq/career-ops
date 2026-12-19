@@ -61,10 +61,10 @@
  */
 
 import { execFile, execFileSync, execSync, spawnSync } from 'child_process';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, rmdirSync, openSync, closeSync, fstatSync, fchmodSync, constants as fsConstants } from 'fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, unlinkSync, rmSync, lstatSync, statSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, writeSync, readlinkSync, symlinkSync, chmodSync, renameSync, rmdirSync, openSync, closeSync, fstatSync, fchmodSync, ftruncateSync, constants as fsConstants } from 'fs';
 import { join, dirname, basename, resolve, posix as pathPosix } from 'path';
 import { hostname, tmpdir } from 'os';
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 // NOTE: this file must stay *self-loading* — no static (top-level) relative
@@ -210,16 +210,31 @@ const UPDATE_LOCK_RECLAIM_GUARD_STALE_MS = 60_000;
 /** How many 50 ms tries a joining child gives a reclaimer to finish. */
 const JOIN_GUARD_TRIES = 40;
 
+/** This host, as a short tag that fits in a file name. */
+const GUARD_HOST_TAG = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
+
 /**
- * The guard's owner record is a file named for its token, `owner-<token>`: a
- * name no other holder shares, so a step aimed at one owner's record can never
- * land on another's.
+ * The name of an owner record: `owner-<token>.<pid>.<host tag>`. Everything
+ * the record says is in its name, which an exclusive create makes appear
+ * whole: there is no record that a reader can catch half-written and that
+ * becomes another later. The token is a name no other holder shares, so a
+ * step aimed at one owner's record can never land on another's.
  */
-function guardOwnerFile(guard, token) {
-  return join(guard, `owner-${token}`);
+export function guardRecordName(token, pid = process.pid, hostTag = GUARD_HOST_TAG) {
+  return `owner-${token}.${pid}.${hostTag}`;
 }
 
-/** The owner records in the guard: `[{token, pid, host}]`, unreadable ones with no pid. */
+function guardOwnerFile(guard, token) {
+  return join(guard, guardRecordName(token));
+}
+
+const GUARD_RECORD = /^owner-([0-9A-Za-z]+)\.([1-9][0-9]*)\.([0-9a-f]{16})$/;
+
+/**
+ * The owner records in the guard: `[{name, token, pid, hostTag}]`. A file of
+ * another shape (none this updater writes) names no process and is judged by
+ * its age, like a nameless guard.
+ */
 function guardOwners(guard) {
   let names;
   try {
@@ -228,30 +243,26 @@ function guardOwners(guard) {
     return [];
   }
   return names.filter((name) => name.startsWith('owner-')).map((name) => {
-    const token = name.slice('owner-'.length);
-    try {
-      const owner = JSON.parse(readFileSync(join(guard, name), 'utf8'));
-      if (Number.isInteger(owner?.pid)) return { token, pid: owner.pid, host: owner.host };
-    } catch { /* empty or cut short: its writer was killed mid-write, or is writing now */ }
-    // A record that names no process is judged by its age, like a nameless guard.
+    const match = GUARD_RECORD.exec(name);
+    if (match) return { name, token: match[1], pid: Number(match[2]), hostTag: match[3] };
     let mtimeMs = Date.now();
     try {
       mtimeMs = statSync(join(guard, name)).mtimeMs;
     } catch { /* gone meanwhile: young, so held */ }
-    return { token, mtimeMs };
+    return { name, token: name, mtimeMs };
   });
 }
 
 /**
  * Who holds the reclaim guard: 'live', 'fresh' (nameless and young), or 'dead'
- * with the tokens of the gone owners whose records are to be cleared (none for
- * a nameless guard that has aged out).
+ * with the record names of the gone owners to clear (none for a nameless
+ * guard that has aged out).
  */
 function guardHolder(guard) {
   const owners = guardOwners(guard);
   if (owners.length === 0) {
     try {
-      return Date.now() - statSync(guard).mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS ? { state: 'dead', tokens: [] } : { state: 'fresh' };
+      return Date.now() - statSync(guard).mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS ? { state: 'dead', records: [] } : { state: 'fresh' };
     } catch {
       return { state: 'fresh' };
     }
@@ -259,10 +270,10 @@ function guardHolder(guard) {
   // Two records come only from a reclaimer stalled for a minute between making
   // the guard and naming itself; neither holder goes on with two. Held while
   // any of them runs.
-  const gone = (owner) => (Number.isInteger(owner.pid)
-    ? owner.host === hostname() && !processRunning(owner.pid)
+  const gone = (owner) => (owner.pid
+    ? owner.hostTag === GUARD_HOST_TAG && !processRunning(owner.pid)
     : Date.now() - owner.mtimeMs > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS);
-  return owners.every(gone) ? { state: 'dead', tokens: owners.map((owner) => owner.token) } : { state: 'live' };
+  return owners.every(gone) ? { state: 'dead', records: owners.map((owner) => owner.name) } : { state: 'live' };
 }
 
 /** True while `token`'s record is the guard's only owner record. */
@@ -275,7 +286,7 @@ function ownsGuard(guard, token) {
  * Break the guard of owners that are gone, so this process can take it.
  *
  * Every step names what it removes, and each fails rather than touch anything
- * else: a gone owner's record is unlinked by its token-named path (one breaker
+ * else: a gone owner's record is unlinked by its own name (one breaker
  * wins; a record already gone, or a live owner's, is never hit), and the guard
  * directory is removed with rmdir, which refuses a directory a live reclaimer
  * has meanwhile written its record into.
@@ -286,23 +297,23 @@ function ownsGuard(guard, token) {
  *
  * @returns {'held' | 'cleared' | 'lost'}
  */
-export function breakDeadGuard(guard, deadTokens, token) {
-  if (deadTokens.length === 1) {
+export function breakDeadGuard(guard, deadRecords, token) {
+  if (deadRecords.length === 1) {
     try {
-      unlinkSync(guardOwnerFile(guard, deadTokens[0]));
+      unlinkSync(join(guard, deadRecords[0]));
     } catch {
       return 'lost';
     }
     try {
-      writeFileSync(guardOwnerFile(guard, token), JSON.stringify({ pid: process.pid, host: hostname(), token }), { flag: 'wx' });
+      writeFileSync(guardOwnerFile(guard, token), '', { flag: 'wx' });
     } catch {
       return 'lost';
     }
     return ownsGuard(guard, token) ? 'held' : 'lost';
   }
-  for (const dead of deadTokens) {
+  for (const dead of deadRecords) {
     try {
-      unlinkSync(guardOwnerFile(guard, dead));
+      unlinkSync(join(guard, dead));
     } catch { /* another breaker removed it */ }
   }
   // Anything else left in an abandoned guard (an earlier format's `owner`
@@ -365,7 +376,7 @@ function takeReclaimGuard(root) {
   const token = randomBytes(8).toString('hex');
   const takeGuard = () => {
     mkdirSync(guard);
-    writeFileSync(guardOwnerFile(guard, token), JSON.stringify({ pid: process.pid, host: hostname(), token }), { flag: 'wx' });
+    writeFileSync(guardOwnerFile(guard, token), '', { flag: 'wx' });
   };
   try {
     takeGuard();
@@ -375,7 +386,7 @@ function takeReclaimGuard(root) {
   }
   const holder = guardHolder(guard);
   if (holder.state !== 'dead') return '';
-  const broken = breakDeadGuard(guard, holder.tokens, token);
+  const broken = breakDeadGuard(guard, holder.records, token);
   if (broken === 'held') return token;
   if (broken === 'lost') return '';
   try {
@@ -407,7 +418,7 @@ function releaseReclaimGuard(root, token) {
  * @param {string} root
  * @returns {boolean} false when the lock is not this run's
  */
-export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS_UPDATE_LOCK_PID) || process.ppid } = {}) {
+export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS_UPDATE_LOCK_PID) || process.ppid, write = writeSync } = {}) {
   const path = join(root, '.update-lock');
   if (parentPid === 1) return false;
   // Under the reclaim guard, so no reclaimer judges the parent-only record
@@ -434,8 +445,10 @@ export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS
     releaseReclaimGuard(root, token);
     return false;
   }
+  let original = null;
   try {
-    const text = readFileSync(fd, 'utf8');
+    const before = readFileSync(fd);
+    const text = before.toString('utf8');
     if (!processRunning(parentPid)) return false;
     const [first = ''] = text.split(/\r?\n/);
     const lock = lockStateOf(text);
@@ -445,8 +458,10 @@ export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS
     // reader that catches it half-written reads "unknown", which removes nothing.
     const record = Buffer.from(`${first.trim()}\n${JSON.stringify({ pids: all, host: hostname() })}\n`);
     // A short write returns a count without throwing: anything less than the
-    // whole record is not a join.
-    if (writeSync(fd, record, 0, record.length, 0) !== record.length) return false;
+    // whole record is not a join, and the parent's record is put back below.
+    original = before;
+    if (write(fd, record, 0, record.length, 0) !== record.length) throw new Error('short write');
+    original = null;
     // Reclaimed while this ran (the parent died between the read and the
     // write): the write went to the file that was removed, and the lock at the
     // path now is another update's. Not this run's, so it stops.
@@ -455,12 +470,26 @@ export function joinUpdateLock(root, { parentPid = Number(process.env.CAREER_OPS
     return written.ino === now.ino && written.dev === now.dev;
   } catch {
     // Not recorded: if the parent died now, the lock would look stale while
-    // this child still works. Stop instead.
+    // this child still works. Stop instead, with the parent's record as it
+    // was, so the lock stays the parent's and is reclaimed once it is gone.
+    if (original) restoreLockRecord(fd, original);
     return false;
   } finally {
     closeSync(fd);
     releaseReclaimGuard(root, token);
   }
+}
+
+/** Put back the record a failed join began to overwrite. Best effort. */
+function restoreLockRecord(fd, original) {
+  try {
+    for (let off = 0; off < original.length;) {
+      const n = writeSync(fd, original, off, original.length - off, off);
+      if (n <= 0) return;
+      off += n;
+    }
+    ftruncateSync(fd, original.length);
+  } catch { /* the record is left as it is: a reader takes it as unknown, which removes nothing */ }
 }
 
 /**
@@ -8949,6 +8978,17 @@ async function rollback() {
       stagedUpdateOwnedFiles(),
     );
     const dirty = dirtyNow();
+    // What each was when it was saved: one edited again during the web/ step
+    // is saved again, so its newest contents are kept too.
+    const printOf = (file) => {
+      const path = join(ROOT, ...file.split('/'));
+      try {
+        return lstatSync(path).isSymbolicLink() ? `link:${readlinkSync(path)}` : `file:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
+      } catch {
+        return 'missing';
+      }
+    };
+    const savedPrints = new Map(dirty.map((file) => [file, printOf(file)]));
     if (dirty.length > 0) {
       if (!process.argv.includes('--force')) {
         throw new Error(
@@ -8995,8 +9035,9 @@ async function rollback() {
         process.exit(WEB_UPDATE_INCOMPLETE_EXIT);
       }
       // The web/ step can take minutes (npm ci, a build): a system file edited
-      // meanwhile is not overwritten without --force, which saves it first.
-      const dirtyLater = dirtyNow().filter((file) => !dirty.includes(file));
+      // meanwhile, or edited again after it was saved, is not overwritten
+      // without --force, which saves its current contents first.
+      const dirtyLater = dirtyNow().filter((file) => !savedPrints.has(file) || savedPrints.get(file) !== printOf(file));
       if (dirtyLater.length > 0) {
         if (!process.argv.includes('--force')) {
           throw new Error(

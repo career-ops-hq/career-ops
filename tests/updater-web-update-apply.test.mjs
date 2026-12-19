@@ -143,6 +143,24 @@ try {
     } else fail(`edit during the web/ restore ${tail(r)}`);
   }
 
+  // With --force, a file already edited (and saved) before the rollback and
+  // edited again during the web/ step is saved again, so its newest contents
+  // are kept as well as the earlier ones.
+  {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    const version = join(inst, 'VERSION');
+    writeFileSync(version, `${read(version)}local edit\n`);
+    const r = cli(['rollback', '--include-web', '--confirm', '--force'], { CO_TEST_NPM_TOUCH: 'VERSION' });
+    const rollbackDir = join(inst, '.git', 'career-ops', 'rollback');
+    const saved = existsSync(rollbackDir) ? readdirSync(rollbackDir).map((d) => read(join(rollbackDir, d, 'VERSION'))) : [];
+    if (applied.status === 0 && r.status === 0 && webAt() === installedWeb && saved.length === 2
+      && saved.some((v) => v.endsWith('local edit\n')) && saved.some((v) => v.endsWith('local edit\nedited during the build\n'))
+      && /changed during the web\/ restore/.test(r.stdout)) {
+      pass('rollback --include-web --force: a file saved before the web/ step and edited again during it is saved again before it is overwritten');
+    } else fail(`re-edit during the web/ restore ${JSON.stringify(saved)} ${tail(r)}`);
+  }
+
   // The backup's updater has no recover-web and the web/ restore failed: the
   // core is not rolled back to it, so the same command can be run again.
   {

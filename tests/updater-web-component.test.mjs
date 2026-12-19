@@ -218,6 +218,15 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (queued.running && linuxIn('activating\n', 3).running && !linuxIn('inactive\n', 3).running && !linuxIn('failed\n', 3).running) {
       pass('a dashboard about to run (systemd activating between restarts, a queued Windows task) counts as running, so it is stopped and started again');
     } else fail(`about-to-run states: ${JSON.stringify({ queued, activating: linuxIn('activating\n', 3) })}`);
+    // Confirming a start needs more: about to run is not running yet.
+    const agentHome = join(base, 'agent-home');
+    mkdirSync(join(agentHome, 'Library', 'LaunchAgents'), { recursive: true });
+    writeFileSync(join(agentHome, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'), `<dict>\n  <key>WorkingDirectory</key>\n  <string>${xmlEscape(winWeb)}</string>\n</dict>\n`);
+    const launchdIn = (stdout) => webLib.dashboardServiceState({ platform: 'darwin', uid: 501, home: agentHome, env: {}, root: winRoot, run: () => ({ status: 0, stdout, stderr: '' }) });
+    if (!queued.started && running.started && !linuxIn('activating\n', 3).started && linuxIn('active\n', 0).started
+      && launchdIn('io.career-ops.web = {\n\tstate = running\n}\n').started && !launchdIn('io.career-ops.web = {\n\tstate = not running\n}\n').started) {
+      pass('a start is confirmed only by a running state: systemd activating, a queued task or a loaded launchd job that is not running do not count');
+    } else fail(`started states: ${JSON.stringify({ queued, running, activating: linuxIn('activating\n', 3), notRunning: launchdIn('\tstate = not running\n') })}`);
     } else fail(`win32 task state: ${JSON.stringify({ running, ready, none, unreadable })}`);
   }
   {
@@ -456,7 +465,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (!hookRun) c.gitHookRunSupported = () => false;
     c.run = (command, args) => {
       events.push(`${command} ${args[0]}`);
-      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
+      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; if (onStop) onStop(); return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'bootstrap') {
         if (startFail) return { status: 5, stdout: '', stderr: 'Bootstrap failed: 5' };
@@ -974,7 +983,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const files = () => { const [head, , dir, pkg] = JSON.parse(snapshot()); return JSON.stringify([head, dir, pkg]); };
     return { journal, runDir, before: snapshot(), snapshot, filesBefore: files(), files };
   };
-  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null } = {}) => {
+  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null } = {}) => {
     const warnings = [];
     const events = [];
     let state = service;
@@ -984,12 +993,13 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     Object.assign(c, { platform, uid: 501, home: service ? withPlist : withoutPlist, sleep: () => {} });
     c.run = run || ((command, args) => {
       events.push(`${command} ${args[0]}`);
-      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
+      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'bootstrap') { state = 'running'; return { status: 0, stdout: '', stderr: '' }; }
       return { status: 0, stdout: '', stderr: '' };
     });
     if (processDirs) c.processDirs = processDirs;
+    if (gitRaw) c.gitRaw = gitRaw(c.gitRaw);
     let result;
     let error = '';
     try {
@@ -1257,6 +1267,15 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (r.result?.status === 'restarted' && /not running/.test(r.result.serviceError || '') && existsSync(record)) {
       pass('a start command that returns while the dashboard stays stopped: reported, and the owed start is kept for the next try');
     } else fail(`unconfirmed start: ${JSON.stringify({ ...r, record: existsSync(record) })}`);
+    // Loaded but never running (launchd reports the job, not in state running):
+    // no second start, and the record is kept.
+    const stuck = recoverWith({
+      service: 'stopped',
+      run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: '\tstate = not running\n', stderr: '' } : { status: 0, stdout: '', stderr: '' }),
+    });
+    if (stuck.result?.status === 'restarted' && /has not started/.test(stuck.result.serviceError || '') && existsSync(record)) {
+      pass('a dashboard that stays about to run and never runs: reported, and the owed start is kept');
+    } else fail(`transitional state: ${JSON.stringify({ ...stuck, record: existsSync(record) })}`);
     rmSync(record, { force: true });
   }
   {
@@ -1280,17 +1299,40 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`index reset failure: ${JSON.stringify({ error: r.error, kept: kept && { phase: kept.phase, indexRestore: kept.indexRestore }, head: repoHead() === v1Sha, after: after.result?.status ?? after.error, indexClean })}`);
   }
   {
-    // Looking for processes in web/ throws: nothing moves, the scan lock is
-    // released and the dashboard stopped for the check is started again.
+    // HEAD is put back but comparing the index with it fails: whether the
+    // new web/ is still staged cannot be told, so the journal stays.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    if (crash.status === 0 || !webLib.readWebJournal(ctx)) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
+    const r = recoverWith({ gitRaw: (real) => (...args) => {
+      if (args[0] === 'diff' && args.includes('--cached')) throw new Error('git diff timed out');
+      return real(...args);
+    } });
+    const kept = webLib.readWebJournal(ctx);
+    const midway = /could not be compared with it \(git diff timed out\)/.test(r.error) && kept?.indexRestore === true && repoHead() === v1Sha;
+    const after = recoverWith();
+    const indexClean = spawnSync('git', ['diff', '--cached', '--quiet', 'HEAD', '--', 'web/'], { cwd: repo, env: gitEnv }).status === 0;
+    if (midway && restoredWell(after) && indexClean) {
+      pass('recover-web whose index comparison fails: journal kept with the reset owed; the next run compares, resets and finishes');
+    } else fail(`index comparison failure: ${JSON.stringify({ error: r.error, kept: kept && { phase: kept.phase, indexRestore: kept.indexRestore }, after: after.result?.status ?? after.error, indexClean })}`);
+  }
+  {
+    // Looking for processes in web/ throws: nothing moves and the scan lock is
+    // released. web/ is past the swap (the new tree, unbuilt), so the
+    // dashboard stopped for the check stays stopped, its start owed in the
+    // journal until web/ is restored.
     const { filesBefore, files } = interrupted();
     const lockDir = webLib.scheduledRunnerLockDir({ dataRoot: repo, env: {} });
     const r = recoverWith({ service: 'running', processDirs: () => { throw new Error('ps table unreadable'); } });
-    if (/cannot be told: looking for them failed \(ps table unreadable\)/.test(r.error) && files() === filesBefore && r.state() === 'running' && !existsSync(lockDir)) {
-      pass('recover-web whose process check throws: refused before anything moved, scan lock released, dashboard started again');
-    } else fail(`throwing process check: ${JSON.stringify({ ...r, same: files() === filesBefore, state: r.state(), lockLeft: existsSync(lockDir) })}`);
+    const owed = webLib.readWebJournal(ctx)?.service?.running === true;
+    if (/cannot be told: looking for them failed \(ps table unreadable\)/.test(r.error) && files() === filesBefore && r.state() === 'stopped' && owed
+      && !r.events.includes('launchctl bootstrap') && r.warnings.some((w) => /left stopped: web\/ is not settled/.test(w)) && !existsSync(lockDir)) {
+      pass('recover-web whose process check throws past the swap: refused before anything moved, scan lock released, dashboard left stopped with its start owed');
+    } else fail(`throwing process check: ${JSON.stringify({ ...r, same: files() === filesBefore, state: r.state(), owed, lockLeft: existsSync(lockDir) })}`);
+    const resumed = recoverWith({ service: 'stopped' });
+    if (restoredWell(resumed) && resumed.state() === 'running') pass('the next recover-web restores web/ first, then starts the dashboard it owed');
+    else fail(`after the refused recovery: ${JSON.stringify({ status: resumed.result?.status, error: resumed.error, state: resumed.state() })}`);
     rmSync(join(repo, 'data'), { recursive: true, force: true });
-    const cleanup = recoverWith();
-    if (!restoredWell(cleanup)) fail(`cleanup after the throwing process check: ${JSON.stringify(cleanup.error || cleanup.result?.status)}`);
   }
   {
     // The update went through but its journal could not be removed: not
