@@ -828,18 +828,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       } else fail(`unrecorded commit after a user commit: ${JSON.stringify(result)}`);
     } else fail(`crash after reset: status=${crash.status} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}`);
   }
+  // The index's web/ entries against a commit's web/: '' when they match.
+  const indexWebVs = (commit) => git(repo, 'diff', '--cached', '--name-only', commit, '--', 'web/');
+  // Killed right after the web/ commit's own index reset, before the commit was
+  // recorded; the marker says the kill landed there and not at a neighbour.
+  const crashAfterReset = () => {
+    seed();
+    rmSync(reachedFile, { force: true });
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    let landed = null;
+    try { landed = JSON.parse(read(reachedFile)); } catch { /* not reached */ }
+    const webCommit = repoHead();
+    const journal = webLib.readWebJournal(ctx);
+    const ok = crash.status !== 0 && landed?.git === 'reset' && journal !== null && !journal.newCommit && webCommit !== v1Sha
+      && indexWebVs(webCommit) === '';
+    return { ok, webCommit, detail: `status=${crash.status} landed=${JSON.stringify(landed)} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}` };
+  };
   for (const [label, failing, committedOn] of [
     ['its parent cannot be read', 'rev-list', false],
     ['whether the pre-update commit is under HEAD cannot be told', 'merge-base', true],
   ]) {
     // Killed before the web/ commit was recorded, then a git error while looking
     // for it: whether it is on HEAD is unknown, so the journal stays for a retry.
-    seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
-    const webCommit = repoHead();
-    const journal = webLib.readWebJournal(ctx);
-    if (crash.status === 0 || !journal || journal.newCommit || webCommit === v1Sha) {
-      fail(`crash after reset (${label}): status=${crash.status} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}`);
+    const { ok, webCommit, detail } = crashAfterReset();
+    if (!ok) {
+      fail(`crash after reset (${label}): ${detail}`);
       continue;
     }
     if (committedOn) {
@@ -861,14 +874,44 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } catch (err) {
       error = err.message;
     }
-    const kept = webLib.readWebJournal(ctx) !== null && repoHead() === headThen && /could not be told/.test(error);
+    const kept = webLib.readWebJournal(ctx) !== null && repoHead() === headThen && indexWebVs(headThen) === '' && /could not be told/.test(error);
     const retried = kept ? webLib.recoverWebUpdate(ctx) : null;
+    // HEAD left on the user's commit keeps its index; HEAD moved back brings the index's web/ with it.
     const settled = committedOn
-      ? retried?.status === 'restored' && retried.headNote?.includes(webCommit) && repoHead() === headThen
-      : retried?.status === 'restored' && untouched();
+      ? retried?.status === 'restored' && retried.headNote?.includes(webCommit) && repoHead() === headThen && indexWebVs(headThen) === ''
+      : retried?.status === 'restored' && untouched() && indexWebVs(v1Sha) === '';
     if (kept && settled) {
-      pass(`killed before the web/ commit was recorded, and ${label}: recovery keeps the journal and leaves HEAD alone; the next recover-web settles it`);
-    } else fail(`indeterminate web/ commit (${label}): ${JSON.stringify({ error, kept, retried, head: repoHead() })}`);
+      pass(`killed before the web/ commit was recorded, and ${label}: recovery keeps the journal and leaves HEAD and the index alone; the next recover-web settles it`);
+    } else fail(`indeterminate web/ commit (${label}): ${JSON.stringify({ error, kept, retried, head: repoHead(), index: indexWebVs(v1Sha) })}`);
+  }
+  for (const [label, stageOwn] of [['', false], [', with a file of the user\'s staged under web/', true]]) {
+    // Killed before the web/ commit was recorded, then HEAD moved back to the
+    // commit before by hand: the commit is out of reach, but the index still
+    // holds the update's web/, so recovery resets it. Entries that are neither
+    // version are the user's and stay staged.
+    const { ok, detail } = crashAfterReset();
+    if (!ok) {
+      fail(`crash after reset, HEAD moved back by hand${label}: ${detail}`);
+      continue;
+    }
+    git(repo, 'update-ref', 'HEAD', v1Sha);
+    if (stageOwn) {
+      write('web/mine.ts', 'mine\n');
+      git(repo, 'add', 'web/mine.ts');
+    }
+    const staged = indexWebVs(v1Sha);
+    let result;
+    try {
+      result = webLib.recoverWebUpdate(ctx);
+    } catch (err) {
+      result = { status: 'threw', error: err.message };
+    }
+    const index = indexWebVs(v1Sha);
+    const indexRight = stageOwn ? index === staged && index.includes('web/mine.ts') : index === '';
+    if (staged !== '' && result.status === 'restored' && repoHead() === v1Sha && indexRight && webLib.readWebJournal(ctx) === null) {
+      pass(`killed before the web/ commit was recorded, HEAD moved back by hand${label}: ${stageOwn ? 'the staged web/ entries are left as they are' : 'the update\'s web/ entries are taken out of the index'}`);
+    } else fail(`HEAD moved back by hand${label}: ${JSON.stringify({ result, staged, index })}`);
+    if (stageOwn) git(repo, 'rm', '-q', '--cached', 'web/mine.ts');
   }
   {
     // The dashboard service's state cannot be read: deferred, not assumed stopped.
@@ -1399,6 +1442,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (garbled.result?.status === 'restarted' && garbled.state() === 'running' && !existsSync(record)) {
       pass('an unreadable restart record still gets the dashboard started');
     } else fail(`garbled restart record: ${JSON.stringify(garbled)}`);
+
+    // A run that a scan defers still makes the start an earlier run owed. When
+    // that start fails, the record stays and the report names recover-web.
+    seed();
+    mkdirSync(webLib.webUpdateDir(ctx), { recursive: true });
+    writeFileSync(record, JSON.stringify({ version: 1, run: 'run-x', manager: 'launchd' }));
+    const { tryAcquireDirLockSync, releaseOrWarn } = await import(pathToFileURL(join(ROOT, 'lib', 'dir-lock.mjs')).href);
+    const scan = tryAcquireDirLockSync(webLib.scheduledRunnerLockDir(ctx), { staleMs: 60_000, createParent: true, owner: { holder: 'scan' } });
+    const deferred = await txn({ service: 'stopped', startFail: true });
+    if (scan) releaseOrWarn(scan);
+    const { reportWebResult } = await import(pathToFileURL(join(ROOT, 'update-system.mjs')).href);
+    const lines = [];
+    const [log, err] = [console.log, console.error];
+    console.log = (line) => lines.push(String(line));
+    console.error = (line) => lines.push(String(line));
+    let ok;
+    try {
+      ok = reportWebResult(deferred.result);
+    } finally {
+      [console.log, console.error] = [log, err];
+    }
+    if (deferred.result.status === 'deferred' && /Bootstrap failed/.test(deferred.result.serviceError || '') && existsSync(record) && untouched()
+      && ok === false && lines.some((l) => /could not be started again: .*Bootstrap failed/.test(l)) && lines.some((l) => /node update-system\.mjs recover-web/.test(l))) {
+      pass('a deferred run whose owed dashboard start fails: the record is kept and the report names recover-web');
+    } else fail(`deferred run with a failed owed start: ${JSON.stringify({ result: deferred.result, record: existsSync(record), ok, lines })}`);
   }
   {
     // The start command returns but the dashboard does not come up: the owed

@@ -129,14 +129,34 @@ try {
       pass('rollback --include-web --confirm restores the backup\'s web/ as one unit, reinstalled and rebuilt, keeping local files');
     } else fail(`rollback --include-web ${tail(r)}`);
     // The --include-web run came after a plain apply to the same target (the
-    // retry after an updater that predates the flag): its backup holds the
-    // updated core, so rollback goes back to the plain apply's backup and
-    // undoes the core update too.
-    const version = readFileSync(join(inst, 'VERSION'), 'utf-8').trim();
+    // retry after an updater that predates the flag), and is linked to the
+    // plain apply's backup: rollback goes back to that one, from before the
+    // core update, and the files it restores on disk are that commit's.
     const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
-    if (version !== v1 && picked && git(inst, 'rev-parse', `${picked}:update-system.mjs`) === git(inst, 'rev-parse', `${installedSha}:update-system.mjs`)) {
+    const pickedSha = picked ? git(inst, 'rev-parse', `${picked}^{commit}`) : '';
+    // Blob ids, so the comparison is byte for byte.
+    const onDiskIs = (file) => git(inst, 'hash-object', '--', file) === git(inst, 'rev-parse', `${installedSha}:${file}`);
+    if (pickedSha === installedSha && onDiskIs('VERSION') && onDiskIs('modes/update.md')) {
       pass('rollback after an --include-web retry of the same update: goes back to before the core update, not to the retry\'s backup');
-    } else fail(`rollback target after a retry: VERSION ${version}, backup ${picked} ${tail(r)}`);
+    } else fail(`rollback target after a retry: backup ${picked} (${pickedSha}), VERSION restored ${onDiskIs('VERSION')}, modes/update.md restored ${onDiskIs('modes/update.md')} ${tail(r)}`);
+  }
+
+  // A commit of the user's between the two runs: the second is an update of its
+  // own, not linked, and rollback restores its backup (the newest).
+  {
+    reset();
+    const plain = cli(['apply', '--confirm']);
+    writeFileSync(join(inst, 'my-notes.md'), 'mine\n');
+    git(inst, 'add', 'my-notes.md');
+    git(inst, 'commit', '-q', '-m', 'my notes');
+    const between = head();
+    const web = cli(['apply', '--include-web', '--confirm']);
+    const r = cli(['rollback']);
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (plain.status === 0 && web.status === 0 && !/continues the update backed up/.test(web.stdout) && r.status === 0
+      && picked && git(inst, 'rev-parse', `${picked}^{commit}`) === between) {
+      pass('a commit between two runs to the same target: the second is a rollback point of its own, and rollback restores it');
+    } else fail(`independent second run: backup ${picked} ${tail(web)} ${tail(r)}`);
   }
 
   // A system file edited while rollback --include-web rebuilt web/: web/ is

@@ -1008,6 +1008,10 @@ export const SYSTEM_OVERLAY_FILE = 'config/system-overlay.txt';
 // later read as local reverts. A file with no entry falls back to history.
 export const OVERLAY_BASE_REF = 'refs/career-ops/overlay-base';
 const OVERLAY_BASE_BACKUP_PREFIX = 'refs/backup-pre-update-overlay-base/';
+// The commit an update's core commit made, keyed by its backup; and, for a
+// second run of that update, the backup it continues (#3269 retry).
+const BACKUP_INSTALLED_PREFIX = 'refs/backup-pre-update-installed/';
+const BACKUP_CONTINUES_PREFIX = 'refs/backup-pre-update-continues/';
 // Marks an update commit that wrote merged content into these files, so the
 // history fallback in overlayBaseBlob() never mistakes it for upstream's blob.
 const OVERLAY_MERGED_TRAILER = 'Career-Ops-Overlay-Merged: ';
@@ -2450,11 +2454,12 @@ export function pruneStaleTargetRefs(ctx = {}) {
   );
   const pruned = [];
   // The overlay base a backup replaced (#4326) is paired the same way.
-  for (const prefix of ['refs/backup-pre-update-target/', OVERLAY_BASE_BACKUP_PREFIX]) {
+  // So are the retry links: a continues ref is named <backup>/<earlier backup>.
+  for (const prefix of ['refs/backup-pre-update-target/', OVERLAY_BASE_BACKUP_PREFIX, BACKUP_INSTALLED_PREFIX, BACKUP_CONTINUES_PREFIX]) {
     const targetRefs = runGit('for-each-ref', '--format=%(refname)', prefix)
       .split('\n').filter(Boolean);
     for (const targetRef of targetRefs) {
-      const backupBranch = targetRef.slice(prefix.length);
+      const backupBranch = targetRef.slice(prefix.length).split('/')[0];
       if (!BACKUP_BRANCH_RE.test(backupBranch)) continue;
       if (branches.has(`refs/heads/${backupBranch}`)) continue;
       runGit('update-ref', '-d', targetRef);
@@ -2526,50 +2531,73 @@ function newestBackupBranch(branches, accept = () => true) {
 // A newer backup with no paired target (a retry that died before the fetch
 // pinned one) must not hide an older backup that still can name its release.
 //
-// A backup taken when the core was already at its target is a second run of
-// the same update (the --include-web retry after an updater that predates the
-// flag, or a later web/-only update): it holds the updated core. Rollback then
-// goes back to the older backup paired with the same target, the state before
-// that update's first run, so it undoes the core update the user confirmed.
+// A backup linked to an earlier one (linkRetryBackup) was taken by a second run
+// of that same update (the --include-web retry after an updater that predates
+// the flag): it holds the core the first run installed. Rollback follows the
+// link back to the state before the first run, so it undoes the core update the
+// user confirmed. A backup with no link is a rollback point of its own.
 function rollbackBackupBranch(branches, runGit = git) {
-  const pairedTarget = (branch) => {
+  const paired = newestBackupBranch(branches, (branch) => {
     try {
-      return runGit('rev-parse', '--verify', '--quiet', `${targetRefForBackup(branch)}^{commit}`) || '';
+      runGit('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
+      return branch;
+    } catch {
+      // This backup has no paired target. Try the next older one.
+    }
+  });
+  if (!paired) return newestBackupBranch(branches);
+  const present = new Set(orderedBackupBranches(branches));
+  let pick = paired;
+  const seen = new Set([pick]);
+  for (;;) {
+    const earlier = continuedBackup(pick, runGit);
+    if (!earlier || seen.has(earlier) || !present.has(earlier)) return pick;
+    seen.add(earlier);
+    pick = earlier;
+  }
+}
+
+/** The backup `branch` continues (a second run of the same update), or ''. */
+function continuedBackup(branch, runGit = git) {
+  try {
+    const refs = runGit('for-each-ref', '--format=%(refname)', `${BACKUP_CONTINUES_PREFIX}${branch}/`).split('\n').filter(Boolean);
+    const earlier = refs.length === 1 ? refs[0].slice(`${BACKUP_CONTINUES_PREFIX}${branch}/`.length) : '';
+    return BACKUP_BRANCH_RE.test(earlier) ? earlier : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Link this run's backup to the one it continues: the newest earlier backup
+ * paired with the same target, whose run committed the very commit this run
+ * starts from (its installed ref). That is a second run of the same update,
+ * with nothing committed in between; anything else is an update of its own.
+ * @returns {string} The backup linked to, or ''.
+ */
+export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
+  const runGit = ctx.git || git;
+  const commitOf = (ref) => {
+    try {
+      return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`) || '';
     } catch {
       return '';
     }
   };
-  const paired = orderedBackupBranches(branches)
-    .map((branch) => ({ branch, target: pairedTarget(branch) }))
-    .filter((entry) => entry.target);
-  if (paired.length === 0) return newestBackupBranch(branches);
-  // Every system file the target's manifest lists is already the target's in
-  // the backup. Anything that differs (a backup taken before the update, or a
-  // local edit) or cannot be read keeps the backup as a rollback point of its own.
-  const coreAtTarget = ({ branch, target }) => {
-    try {
-      const { paths } = manifestSystemPathsAt(target, {
-        has: (path) => {
-          try {
-            runGit('cat-file', '-e', `${target}:${path}`);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        show: (path) => runGit('show', `${target}:${path}`),
-      });
-      if (paths.length === 0) return false;
-      // Exit 1 (a difference) throws, like any failure.
-      runGit('--literal-pathspecs', 'diff', '--quiet', branch, target, '--', ...paths);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  let pick = 0;
-  while (pick + 1 < paired.length && paired[pick + 1].target === paired[pick].target && coreAtTarget(paired[pick])) pick++;
-  return paired[pick].branch;
+  const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
+  const earlier = newestBackupBranch(branches, (branch) => branch !== backupBranch && BACKUP_BRANCH_RE.test(branch)
+    && commitOf(targetRefForBackup(branch)) !== '');
+  if (!earlier || commitOf(targetRefForBackup(earlier)) !== targetCommit) return '';
+  const installed = commitOf(`${BACKUP_INSTALLED_PREFIX}${earlier}`);
+  if (!installed || installed !== commitOf(`refs/heads/${backupBranch}`)) return '';
+  runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${earlier}`, `refs/heads/${earlier}`);
+  return earlier;
+}
+
+/** Record the commit this run's core update made, for linkRetryBackup. */
+function recordInstalledCommit(backupBranch, ctx = {}) {
+  const runGit = ctx.git || git;
+  runGit('update-ref', `${BACKUP_INSTALLED_PREFIX}${backupBranch}`, 'HEAD');
 }
 
 export function parsePositiveInt(value, fallback) {
@@ -6424,7 +6452,12 @@ export function reportWebResult(result) {
         console.error('web/ is replaced as one unit, so these cannot be kept. Commit them somewhere else or remove them');
         console.error('(git status -- web/ lists them), then run the same command again.');
       }
-      if (result.serviceError) console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+      if (result.serviceError) {
+        // A start an earlier run still owed, tried here and failed: it stays on
+        // record, and recover-web makes it.
+        console.error(`The dashboard service could not be started again: ${result.serviceError}`);
+        console.error(DASHBOARD_START_HINT);
+      }
       return false;
     case 'rolled-back':
       console.error(`web/ update failed and was undone: ${result.reason}`);
@@ -7401,6 +7434,15 @@ async function apply() {
     // And with the overlay merge base in force before it (#4326), before
     // anything can make rollback select this backup.
     pairOverlayBase(backupBranch);
+    // A second run of the update that just installed this target's core (the
+    // --include-web retry) is linked to that run's backup, so rollback goes
+    // back to before the first run. Without the link it is an update of its own.
+    try {
+      const continued = linkRetryBackup(backupBranch, targetCommit);
+      if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
+    } catch (err) {
+      console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
+    }
 
     // 2b. Verify the target before touching a single file, on both axes.
     //
@@ -8525,6 +8567,14 @@ async function apply() {
       return;
     }
 
+    if (!skippedBranchCommit) {
+      try {
+        recordInstalledCommit(backupBranch);
+      } catch (err) {
+        // Only a later retry's link needs it: that retry stays a rollback point of its own.
+        console.error(`Updater warning: could not record the commit this update made (${err.message}).`);
+      }
+    }
     if (preservedSet.has('VERSION')) {
       console.log(`\nUpdate complete: target v${remote}; local VERSION preserved at v${localVersion()}`);
     } else {
@@ -9120,14 +9170,19 @@ async function rollback() {
       }
     } else if (pendingDashboardRestart() && !backupHasRecoverWeb) {
       // A plain rollback is unchanged, but the start an earlier web/ update
-      // still owes would outlive the recover-web that makes it.
-      // On macOS the update unloaded the job (bootout): a restart (kickstart)
-      // cannot find it, so the definition is loaded again instead.
+      // still owes would outlive the recover-web that makes it. On macOS the
+      // update unloaded the job (bootout): a restart (kickstart) cannot find
+      // it, so the definition is loaded again instead. The record is the
+      // checkout's own (its git directory, not always .git/), and is removed
+      // by hand only once the dashboard runs, or a later recover-web would
+      // start it again.
+      const record = pendingDashboardRestart();
       console.error('Rollback warning: an earlier web/ update still owes a dashboard start, and the restored updater has no recover-web. '
         + (process.platform === 'darwin'
           ? 'Once the rollback is done, start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` '
             + '(or `node web/scripts/web-service.mjs restart` if `launchctl print gui/$(id -u)/io.career-ops.web` shows it is still loaded).'
-          : 'Start the dashboard with `node web/scripts/web-service.mjs restart` once the rollback is done.'));
+          : 'Start the dashboard with `node web/scripts/web-service.mjs restart` once the rollback is done.')
+        + ` Once \`node web/scripts/web-service.mjs status\` shows it running, remove ${record}, so a later recover-web does not start it again.`);
     }
 
     const restored = [];
