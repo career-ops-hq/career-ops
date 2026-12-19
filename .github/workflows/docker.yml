@@ -44,7 +44,7 @@ jobs:
         run: script -qec './cops doctor --json' /dev/null
       - name: Print a PDF with the image's Chromium through ./cops
         run: |
-          js="require('playwright').chromium.launch().then(async (b) => { const p = await b.newPage(); await p.setContent('<p>ok</p>'); await p.pdf({ path: '/tmp/smoke.pdf' }); await b.close(); })"
+          js="require('playwright').chromium.launch().then(async (b) => { const p = await b.newPage(); await p.setContent('<p>ok</p>'); console.log('PDF bytes:', (await p.pdf()).length); await b.close(); })"
           script -qec "./cops node -e \"$js\"" /dev/null
       - name: Show the container log
         if: failure()
