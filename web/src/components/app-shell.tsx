@@ -10,6 +10,7 @@ import { CoMark } from "@/components/co-mark";
 import { AssistantConsole } from "@/components/assistant-console";
 import { MobileNav, translateNavChip, translateNavLabel } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LanguageToggle } from "@/components/language-toggle";
 import { useT } from "@/components/i18n-provider";
 import { BackToTop } from "@/components/back-to-top";
 import { CommandPalette } from "@/components/command-palette";
@@ -103,7 +104,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
             <UsageMeter />
-            <ThemeToggle showLabel />
+            <div className="flex items-center gap-1">
+              <LanguageToggle />
+              <ThemeToggle showLabel />
+            </div>
           </div>
         </aside>
         {collapsed && (

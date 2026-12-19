@@ -8,12 +8,15 @@ import { cn } from "@/lib/cn";
 import { visibleNavItems } from "@/lib/nav-items";
 import { paletteItems, rankPalette } from "@/lib/command-palette.mjs";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
+import { useT } from "@/components/i18n-provider";
+import { translateNavLabel } from "@/components/mobile-nav";
 
 const LIMIT = 50;
 const noSubscribe = () => () => {};
 
 export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean }) {
   const router = useRouter();
+  const t = useT();
   const { applications, loading } = usePipeline();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -28,10 +31,13 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
     () => "",
   );
 
-  const results = useMemo(
-    () => rankPalette(paletteItems(visibleNavItems(followupsEnabled), applications), query, LIMIT),
-    [followupsEnabled, applications, query],
-  );
+  const results = useMemo(() => {
+    const pages = visibleNavItems(followupsEnabled).map((item) => ({
+      ...item,
+      label: translateNavLabel(t, item.label),
+    }));
+    return rankPalette(paletteItems(pages, applications), query, LIMIT);
+  }, [followupsEnabled, applications, query, t]);
   const current = Math.min(active, results.length - 1);
 
   function open() {
@@ -79,12 +85,12 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
       <button
         type="button"
         onClick={open}
-        aria-label="Search"
+        aria-label={t("Search")}
         aria-keyshortcuts="Control+K Meta+K"
         className="mb-4 flex items-center gap-3 rounded-md border border-border px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
       >
         <Search className="size-4" />
-        Search
+        {t("Search")}
         {shortcut && (
           <kbd className="ml-auto rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-faint">{shortcut}</kbd>
         )}
@@ -105,8 +111,8 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
             aria-expanded="true"
             aria-controls={listId}
             aria-activedescendant={results.length ? optionId(current) : undefined}
-            aria-label="Jump to a page or application"
-            placeholder="Jump to a page, company, role or #number"
+            aria-label={t("Jump to a page or application")}
+            placeholder={t("Jump to a page, company, role or #number")}
             autoComplete="off"
             spellCheck={false}
             value={query}
@@ -118,7 +124,7 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
             className="h-12 w-full bg-transparent text-sm outline-none placeholder:text-faint"
           />
         </div>
-        <ul ref={listRef} id={listId} role="listbox" aria-label="Results" className="max-h-[min(60vh,24rem)] overflow-y-auto p-1.5">
+        <ul ref={listRef} id={listId} role="listbox" aria-label={t("Results")} className="max-h-[min(60vh,24rem)] overflow-y-auto p-1.5">
           {results.map((item, index) => (
             <li
               key={item.id}
@@ -135,15 +141,15 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
               <span className="shrink-0">{item.label}</span>
               {item.detail && <span className="truncate text-xs text-muted">{item.detail}</span>}
               <span className="ml-auto shrink-0 font-mono text-[10px] text-faint">
-                {item.tag}
+                {item.kind === "page" ? t("Page") : item.tag}
               </span>
             </li>
           ))}
         </ul>
         {results.length === 0 && (
-          <p className="px-4 pb-4 pt-1 text-sm text-muted">No page or application matches {`"${query.trim()}"`}</p>
+          <p className="px-4 pb-4 pt-1 text-sm text-muted">{t("No page or application matches \"{query}\"", { query: query.trim() })}</p>
         )}
-        {loading && applications.length === 0 && <p className="px-4 pb-3 text-xs text-faint">Loading applications</p>}
+        {loading && applications.length === 0 && <p className="px-4 pb-3 text-xs text-faint">{t("Loading applications")}</p>}
       </dialog>,
       document.body,
       )}

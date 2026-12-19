@@ -970,9 +970,9 @@ export function PipelineView({
             className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
             title={displayMode === "timeline" ? t("Timeline shows newest applications first") : undefined}
           >
-            Sort
+            {t("Sort")}
             <select
-              aria-label="Sort tracked roles"
+              aria-label={t("Sort tracked roles")}
               disabled={displayMode === "timeline"}
               value={`${sort.key}:${sort.dir}`}
               onChange={(event) => {
