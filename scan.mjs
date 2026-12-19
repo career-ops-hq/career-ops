@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, trailingCountryCodes, withoutCityCountryCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, countryKeywordCodes, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, trailingCountryCodes, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -665,8 +665,10 @@ const US_COUNTRY_ALWAYS_ALLOW = new Set(['united states', 'usa', 'u.s.', 'u.s.a.
 function compileUsStateAbbrev(abbr) {
   const escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
-  // "Pune, IN" names an Indian city, so its IN is India, not Indiana.
-  return (lower) => placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(place));
+  // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
+  // Australia" names another country, so its WA is not Washington.
+  return (lower) => placesWithoutCountryCode(withoutForeignRegionCode(withoutCityCountryCode(lower, abbr)))
+    .some((place) => re.test(place));
 }
 
 // "City, Region, CC" ends in an ISO country code, and several of those are
@@ -680,11 +682,14 @@ function compileUsStateAbbrev(abbr) {
 // with a country slot other than US has no US state at all, so "Perth WA, AU"
 // does not read as Washington. Providers join several places with "; "
 // (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
-// "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
+// "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
+// "|" separate places too ("San Francisco, CA | Seattle, WA"), but a bare code
+// before one is not a place: the DE in "DE/FR" is Germany.
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || !/^\s*\p{L}{2}\s*$/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]/).flatMap((place) => {
+  return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
     const parts = place.split(',');
     const code = parts.at(-1).trim();
     if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
