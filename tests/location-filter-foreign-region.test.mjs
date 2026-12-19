@@ -1,0 +1,40 @@
+// tests/location-filter-foreign-region.test.mjs: "Perth, WA, Australia" is not in Washington.
+//
+// A two-letter region before another country's name is that country's region. Read
+// as a US state, it passed a US home with a Remote allow token, and it passed
+// always_allow: [United States] even when block listed the country.
+//
+// Run:  node --test tests/location-filter-foreign-region.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildLocationFilter } from '../scan.mjs';
+import { homeCountryCodes, namesPlaceOutsideHome, withoutForeignRegionCode } from '../providers/_country.mjs';
+
+const FOREIGN = ['Perth, WA, Australia', 'MILANO, MI, ITA', 'Milano, MI, Italy', 'Chennai, TN, India', 'Midleton Co, CO, IRL', 'Sydney, NSW, Australia, Perth, WA, Australia', 'Remote (Milano, MI, Italy)'];
+const US = ['Austin, TX, USA', 'Austin, TX, United States', 'Detroit, MI', 'Atlanta, GA, Georgia', 'Perth, WA, Australia; Seattle, WA', 'Milano, MI, Italy / Detroit, MI, USA'];
+
+test('withoutForeignRegionCode: only a region that another country follows', () => {
+  assert.equal(withoutForeignRegionCode('Perth, WA, Australia'), 'Perth, Australia');
+  assert.equal(withoutForeignRegionCode('milano, mi, ita / Detroit, MI, USA'), 'milano, ita / Detroit, MI, USA');
+  for (const same of ['Austin, TX, USA', 'Detroit, MI', 'Atlanta, GA, Georgia', 'San Juan, PR, Puerto Rico', 'Remote, CA, Canada or US', 'Paris, TX, Francis']) {
+    assert.equal(withoutForeignRegionCode(same), same);
+  }
+});
+
+test('a US home with Remote does not admit a foreign region that looks like a state', () => {
+  const home = homeCountryCodes(['United States']);
+  const filter = buildLocationFilter({ allow: ['United States', 'Remote'] });
+  for (const place of FOREIGN) {
+    assert.equal(namesPlaceOutsideHome(place, home), true, place);
+    assert.equal(filter(place, undefined, 'Engineer (Remote)'), false, place);
+  }
+  for (const place of US) assert.equal(filter(place, undefined, 'Engineer (Remote)'), true, place);
+});
+
+test('always_allow [United States] does not beat block for a foreign region', () => {
+  const filter = buildLocationFilter({ always_allow: ['United States'], block: ['Australia', 'Italy', 'India', 'Ireland'] });
+  for (const place of FOREIGN) assert.equal(filter(place, undefined, 'Engineer'), false, place);
+  for (const place of [...US, 'San Juan, PR, Puerto Rico', 'Austin TX; Perth, WA, Australia']) {
+    assert.equal(filter(place, undefined, 'Engineer'), true, place);
+  }
+});
