@@ -785,23 +785,6 @@ eq('extractInterviewDate: takes the day-first interview date from the body',
   extractInterviewDate('Sent: 2026-12-09\n\nYour interview is on 14 December 2026.'),
   '2026-12-14');
 
-// An ordinal day or a short month name, as invites often write the date.
-eq('extractInterviewDate: reads an ordinal day after a full month name',
-  extractInterviewDate('Your interview is scheduled for Tuesday, December 16th, 2026 at 10am'), '2026-12-16');
-eq('extractInterviewDate: reads a short month name',
-  extractInterviewDate('Your interview is scheduled for Tue, Dec 16, 2026 at 10am'), '2026-12-16');
-eq('extractInterviewDate: reads an ordinal day before the month',
-  extractInterviewDate('Your interview is scheduled for 16th December 2026'), '2026-12-16');
-eq('extractInterviewDate: reads "16th of December"',
-  extractInterviewDate('Your interview is on the 16th of December 2026.'), '2026-12-16');
-eq('extractInterviewDate: a dot after a short month does not end the sentence',
-  extractInterviewDate('Your interview is scheduled for Dec. 16, 2026 at 10am.'), '2026-12-16');
-eq('extractInterviewDate: reads a day-first short month after a weekday',
-  extractInterviewDate('Your interview is on Tue 16 Dec 2026 10:00.'), '2026-12-16');
-eq('extractDate: reads "Sept" as September', extractDate('interview on Sept 16, 2026'), '2026-09-16');
-eq('extractDate: skips an impossible ordinal date', extractDate('Interview on Feb 30th, 2026'), null);
-eq('extractDate: a month and year with no day is not a date', extractDate('Interview in May 2026'), null);
-
 eq('extractInterviewDate: ignores email Sent: header date and extracts scheduled interview date',
   extractInterviewDate('Sent: Monday, June 1, 2026 10:00 AM\nSubject: Interview\n\nYour interview with Acme is scheduled for 2026-06-20.'),
   '2026-06-20');

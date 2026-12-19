@@ -421,8 +421,13 @@ const NAMED_INVITE_DATE_RE = new RegExp(
   String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+${ORDINAL_DAY},?|${ORDINAL_DAY}\s+(?:of\s+)?(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
   'gi',
 );
-// "Dec. 16": the dot ends the abbreviation, not the sentence.
-const MONTH_ABBREVIATION_DOT_RE = new RegExp(String.raw`\b(${ENGLISH_MONTH_NAME})\.(?=[ \t]+\d)`, 'gi');
+// "Dec. 16, 2026": the dot ends the abbreviation, not the sentence. Only
+// before a day and a year, so "... in May. 2026-05-01 is the deadline" still
+// ends at "May.".
+const MONTH_ABBREVIATION_DOT_RE = new RegExp(
+  String.raw`\b(${ENGLISH_MONTH_NAME})\.(?=[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}\b)`,
+  'gi',
+);
 
 /**
  * Best-effort extraction of a date mentioned in the invite (interview date
@@ -466,7 +471,7 @@ const SCHEDULE_DATE_PATTERNS = [
 ].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'i'));
 
 const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
-  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_PATTERN}[ \t]+\d{4}\b))`,
+  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|${ENGLISH_MONTH_PATTERN}[ \t]+\d|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_PATTERN}[ \t]+\d{4}\b))`,
   'gi',
 );
 
@@ -517,7 +522,8 @@ const REFERS_BACK = /\b(?:it|this\s+one)\b/i;
 // whole clause is read, so "We cancelled your interview on ..." counts, and
 // "a.m." and "p.m." do not end it.
 function calledOff(body, index) {
-  const text = body.replace(/\b([ap])\.m\./gi, '$1m  ');
+  // Same length, so the offsets into body stay valid.
+  const text = body.replace(/\b([ap])\.m\./gi, '$1m  ').replace(MONTH_ABBREVIATION_DOT_RE, '$1 ');
   const sentenceStart = text.slice(0, index).search(/[^.!?;\n]*$/);
   let start = sentenceStart;
   let end = text.slice(index).search(/[.!?](?=\s|$)|[;\n]/);

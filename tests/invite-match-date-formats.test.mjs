@@ -1,0 +1,41 @@
+// tests/invite-match-date-formats.test.mjs: an interview date written with an
+// ordinal day or a short month name, as invites often write it ("December
+// 16th, 2026", "Tue, Dec 16, 2026", "Dec. 16, 2026", "Sept 16, 2026").
+import { pass, fail } from './helpers.mjs';
+import { extractDate, extractInterviewDate } from '../invite-match.mjs';
+
+function eq(label, actual, expected) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a === e) pass(label);
+  else fail(`${label}: expected ${e}, got ${a}`);
+}
+
+eq('reads an ordinal day after a full month name',
+  extractInterviewDate('Your interview is scheduled for Tuesday, December 16th, 2026 at 10am'), '2026-12-16');
+eq('reads a short month name',
+  extractInterviewDate('Your interview is scheduled for Tue, Dec 16, 2026 at 10am'), '2026-12-16');
+eq('reads an ordinal day before the month',
+  extractInterviewDate('Your interview is scheduled for 16th December 2026'), '2026-12-16');
+eq('reads "16th of December"',
+  extractInterviewDate('Your interview is on the 16th of December 2026.'), '2026-12-16');
+eq('a dot after a short month does not end the sentence',
+  extractInterviewDate('Your interview is scheduled for Dec. 16, 2026 at 10am.'), '2026-12-16');
+eq('reads a day-first short month after a weekday',
+  extractInterviewDate('Your interview is on Tue 16 Dec 2026 10:00.'), '2026-12-16');
+eq('reads a dotted short month after "a.m."',
+  extractInterviewDate('Interview scheduled for 10 a.m. Dec. 16th, 2026'), '2026-12-16');
+eq('reads "Sept" as September', extractDate('interview on Sept 16, 2026'), '2026-09-16');
+eq('skips an impossible ordinal date', extractDate('Interview on Feb 30th, 2026'), null);
+eq('a month and year with no day is not a date', extractDate('Interview in May 2026'), null);
+
+// A dot after a month name ends the sentence unless a day and a year follow.
+eq('a dot after a month with no date after it still ends the sentence',
+  extractInterviewDate('Interview scheduled for May. 2026-05-01 is the reply deadline.'), null);
+
+// The cancellation check reads past "Dec." as well, so a later called-off
+// mention is still skipped, as it is for "December 7, 2026".
+eq('a cancelled "Dec. 7" mention is not the interview date',
+  extractInterviewDate('Interview on a weekday.\nYour interview on Dec. 7, 2026 was cancelled.'), null);
+eq('a cancelled "December 7" mention is not the interview date',
+  extractInterviewDate('Interview on a weekday.\nYour interview on December 7, 2026 was cancelled.'), null);
