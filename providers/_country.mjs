@@ -79,6 +79,26 @@ export function countryNameFromIso(code) {
   return countryName(c);
 }
 
+// A three-letter country code that ends a place: "Ottawa, ON, CAN", "Remote (Pune, IND)".
+const TRAILING_ALPHA3 = /,\s*([A-Z]{3})(?=\s*(?:$|[;·|()]|\s[/–—-]\s))/gu;
+// "USA" is what users write in their own lists, and "Georgia" reads as the US state.
+const ALPHA3_SKIPPED = new Set(['USA', 'GEO']);
+
+/**
+ * Two-letter codes of the countries that a three-letter code ending a place stands
+ * for: "Ottawa, ON, CAN" gives CA. ADP and some Workday boards print the code, and a
+ * location_filter names the country. Only an uppercase, assigned code after a comma
+ * counts. Codes, not names: "Hong Kong SAR China" would also match "China".
+ * @param {unknown} location
+ * @returns {string[]}
+ */
+export function trailingCountryCodes(location) {
+  if (typeof location !== 'string') return [];
+  return [...location.matchAll(TRAILING_ALPHA3)].map(([, code]) => code)
+    .filter(code => !ALPHA3_SKIPPED.has(code) && Object.hasOwn(ALPHA3_TO_ALPHA2, code))
+    .map(code => ALPHA3_TO_ALPHA2[code]);
+}
+
 /** Opt-in conditional workplace geography. Missing evidence stays out of Inbox.
  * This is a deterministic admission gate, not a claim that employment/visa or
  * working-hours eligibility has been verified. Country restrictions in provider
@@ -493,6 +513,18 @@ const GEORGIA = /(?<![\p{L}\p{N}])georgia(?![\p{L}\p{N}])/u;
 const US_MARKER = /(?<![\p{L}\p{N}])(?:united states(?: of america)?|usa|u\.s\.a?\.?|us)(?![\p{L}\p{N}])/u;
 
 /**
+ * ISO codes of the keywords that are, as a whole, a country name or alias or a
+ * three-letter code: "Equatorial Guinea" is GQ and not GN. A two-letter entry is
+ * skipped because US configs use them for states.
+ * @param {unknown} keywords
+ * @returns {Set<string>}
+ */
+export function countryKeywordCodes(keywords) {
+  const names = new Set(list(keywords).filter(v => !/^[a-z]{2}$/.test(v)).map(countryValue));
+  return new Set([...COUNTRY_NAMES, ...COUNTRY_ALIASES].filter(c => names.has(c.name)).map(c => c.code));
+}
+
+/**
  * Home countries named by a location keyword list: full country names and
  * aliases, plus the US for a US state name. A bare two-letter entry is skipped
  * because US configs use them for states ("IL" is Illinois, not Israel). Any
@@ -520,7 +552,7 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
   if (!home.size) return false;
   const text = fold(location);
   if (!text) return false;
-  const named = [];
+  const named = trailingCountryCodes(location).map(code => [code]);
   // A US marker in one `;` segment must not hide a city named in another.
   for (const segment of text.split(';')) {
     // "Georgia" is the country or the state: foreign to a German home, home to a US one.
