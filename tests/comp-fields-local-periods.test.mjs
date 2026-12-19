@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { parseCompText, compFromAts, compFromReport } from '../lib/comp-fields.mjs';
+import { compensationPeriod } from '../providers/_salary-text.mjs';
 
 const range = (text) => {
   const p = parseCompText(text);
@@ -168,6 +169,52 @@ test('a "p/h" rate keeps the whole figure', () => {
   assert.deepEqual(range('$27 - $30p/h'), [27, 30, 'USD', 'hour']);
   assert.deepEqual(range('Salary: £9.97p/h'), [9.97, 9.97, 'GBP', 'hour']);
   assert.deepEqual(range('£10 p/h'), [10, 10, 'GBP', 'hour']);
+});
+
+test('a UK "pcm" or "per calendar month" figure is monthly pay', () => {
+  assert.deepEqual(range('£2,500 pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 - £2,500 PCM'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('Salary: £2,500 pcm + benefits'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£3,000 p.c.m.'), [36000, 36000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,500 / pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£3,000 per calendar month'), [36000, 36000, 'GBP', 'year']);
+  // "PCM" away from a figure is not a period.
+  assert.deepEqual(range('PCM Audio Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  // Nor is "PCM" after a number that is not money, such as a band or grade.
+  assert.deepEqual(range('Band 3 PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('Band 3 and PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('Band 3 AND PCM Engineer £45,000'), [45000, 45000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 - 2,500 PCM'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('GBP 2,500 pcm'), [30000, 30000, 'GBP', 'year']);
+  // A code after a signed figure may be lower case; each bound may repeat the marker.
+  assert.deepEqual(range('£2,500 gbp pcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 pcm - £2,500 pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 p.c.m. - £2,500 p.c.m.'), [24000, 30000, 'GBP', 'year']);
+  // A slash before the marker goes with it, and "per calendar month" may have any spacing.
+  assert.deepEqual(range('£2,000 / pcm - £2,500 / pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000/pcm - £2,500/pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 per  calendar month - £2,500 per  calendar month'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£30,000 per annum, paid monthly'), [30000, 30000, 'GBP', 'year']);
+});
+
+test('the provider classifier reads "pcm" across any dash, and a payroll note does not override "p.a."', () => {
+  assert.equal(compensationPeriod('Salary: £2,000 - 2,500 pcm'), 'monthly');
+  assert.equal(compensationPeriod('Salary: £2,000 \u2013 2,500 pcm'), 'monthly');
+  assert.equal(compensationPeriod('Salary: £2,000 \u2014 2,500 pcm'), 'monthly');
+  assert.equal(compensationPeriod('£3,000 per calendar month'), 'monthly');
+  assert.equal(compensationPeriod('£45,000 p.a. (paid per calendar month)'), 'annual');
+  assert.equal(compensationPeriod('Band 3 \u2014 4 PCM Engineer £45,000'), null);
+});
+
+test('a code on the top of a range that opens with a sign may be lower case', () => {
+  assert.equal(compensationPeriod('£2,000 - 2,500 gbp pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 \u2013 2,500 gbp pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 \u2014 2,500 gbp pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 to 2,500 gbp per calendar month'), 'monthly');
+  // An unsigned range still needs an upper-case code, and the code must be a currency.
+  assert.equal(compensationPeriod('2,000 - 2,500 gbp pcm'), null);
+  assert.equal(compensationPeriod('2,000 - 2,500 GBP pcm'), 'monthly');
+  assert.equal(compensationPeriod('£2,000 - 2,500 abc pcm'), null);
 });
 
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {

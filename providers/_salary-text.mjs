@@ -318,6 +318,34 @@ export function withoutReviewTiming(raw) {
   return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, ' ').replace(ANNUAL_THEN_REVIEW_RE, ' ');
 }
 
+// "pcm" and "per calendar month" count only right after a money figure: one
+// with a currency sign, a k or an upper-case ISO code, or the top of a range
+// that opens with one. "PCM Audio Engineer", "Band 3 PCM Engineer" and "Band 3
+// AND PCM Engineer" are titles, and in "£45,000 p.a. (paid per calendar
+// month)" the words describe the payroll, not the figure. Group 1 is a code
+// after a figure that already has a sign, or after the top of a range that
+// opens with one, which may be written in any case ("£2,500 gbp pcm", "£2,000 -
+// 2,500 gbp pcm"); groups 2 and 3 are the code of an unsigned figure, which has
+// to be upper case.
+const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
+const PCM_JOIN = String.raw`\s*(?:-|–|—|to)\s*`;
+const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*([A-Za-z]{3}))?|\d[\d,.]*\s?[kK]|(?<![A-Za-z])([A-Za-z]{3})\s?${PCM_FIGURE}|\d[\d,.]*\s*([A-Za-z]{3}))`;
+const PCM_RANGE_TOP = String.raw`(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?`;
+const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=${PCM_MONEY}${PCM_RANGE_TOP}\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)(?![\p{L}\p{N}])`, 'giu');
+
+/** @param {string} text */
+function pcmAfterMoney(text) {
+  for (const [, signedCode, leadingCode, trailingCode] of text.matchAll(PCM_RE)) {
+    if (signedCode) {
+      if (canonicalCurrencyCode(signedCode)) return true;
+      continue;
+    }
+    const code = leadingCode ?? trailingCode;
+    if (!code || (code === code.toUpperCase() && canonicalCurrencyCode(code))) return true;
+  }
+  return false;
+}
+
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -334,6 +362,8 @@ export function compensationPeriod(raw) {
   if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
+  // UK postings write a monthly figure as "pcm" or "per calendar month".
+  if (pcmAfterMoney(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';
