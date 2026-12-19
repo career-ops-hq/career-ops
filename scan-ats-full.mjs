@@ -157,8 +157,9 @@ const JOIN_CONCURRENCY = 2;
 // `host_pacing` sets another) and holds every worker after a 429 or a
 // rate-limit 403 until the limit has ended. Workers only hide a slow board's
 // latency: with four, the sweep holds the paced rate while one board downloads
-// a large body.
-const GREENHOUSE_CONCURRENCY = 4;
+// a large body. With pacing turned off (CAREER_OPS_HOST_PACING=0) nothing caps
+// the rate, so the sweep keeps two workers.
+const GREENHOUSE_CONCURRENCY = process.env.CAREER_OPS_HOST_PACING === '0' ? 2 : 4;
 // A refusing resolver fails every lookup in milliseconds, so a sweep that
 // keeps going just feeds it (#2229). Stop after this many consecutive
 // resolver-level failures — high enough that a handful of unlucky boards
@@ -500,6 +501,11 @@ export function stoppedScanCounts({
     totalErrors: totalErrors + errors,
     ...rateLimitedField,
   };
+}
+
+/** A requests-per-minute rate for the summary: whole above 10, two significant digits below. */
+export function formatRate(perMinute) {
+  return perMinute >= 10 ? String(Math.round(perMinute)) : String(Number(perMinute.toPrecision(2)));
 }
 
 function isRateLimitedBoardError(err) {
@@ -3128,7 +3134,7 @@ async function main() {
   }
   for (const [family, st] of Object.entries(hostPacingStats())) {
     if (st.requests === 0) continue;
-    log(`Host pacing:        ${family}: ${st.requests} request(s) at ${Math.round(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${Math.round(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total (portals.yml host_pacing to tune, CAREER_OPS_HOST_PACING=0 disables)`);
+    log(`Host pacing:        ${family}: ${st.requests} request(s) at ${formatRate(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${formatRate(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total (portals.yml host_pacing to tune, CAREER_OPS_HOST_PACING=0 disables)`);
   }
   // noDateSkipJobs is a subset of droppedNoDate, not a separate pool: every
   // no-postedOn workday posting counted here also hits the per-job undated

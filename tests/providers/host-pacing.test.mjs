@@ -229,16 +229,26 @@ test('defaultSleep waits past the setTimeout range in steps instead of firing af
   await pending; // resolves on abort
 });
 
-test('a rate below the minimum warns and is not used', () => {
-  const warnings = [];
+test('a very low positive rate is accepted', () => {
   try {
-    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 0.001 } }, { warn: (m) => warnings.push(m) }), { greenhouse: 360 });
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /at least 0\.01/);
-    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 0.01 } }), { greenhouse: 0.01 });
+    assert.deepEqual(configureHostPacing({ workday: { requests_per_minute: 0.001 } }).workday, 0.001);
   } finally {
     resetHostPacing();
   }
+});
+
+test('a later Retry-After that lands during a hold moves the end of the hold out, without slowing the family again', async () => {
+  const clock = fakeClock();
+  const pacer = createPacer({ requestsPerMinute: 600, now: clock.now, sleep: clock.sleep }); // 100 ms
+  pacer.onRateLimited(null); // 30 s hold, interval 200 ms
+  const interval = pacer.intervalMs;
+  clock.advance(1_000);
+  pacer.onRateLimited(60_000); // ends 61 s from the first signal, later than 30 s
+  assert.equal(pacer.intervalMs, interval, 'no second slow-down');
+  clock.advance(1_000);
+  pacer.onRateLimited(5_000); // ends before the current hold: ignored
+  const waited = await pacer.acquire();
+  assert.equal(waited, 59_000, 'the queued request waits until the later deadline');
 });
 
 test('only: paces the named families and leaves the others unpaced', () => {

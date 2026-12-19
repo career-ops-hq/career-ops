@@ -28,6 +28,14 @@ const { parallelEach, withTimeout, datasetFingerprint, restorePendingRetries, re
   }
 }
 
+// formatRate: a fractional rate stays visible in the Host pacing summary line.
+{
+  const got = [360, 45, 9.99, 0.5, 0.01, 0.0125].map(mod.formatRate);
+  const want = ['360', '45', '10', '0.5', '0.01', '0.013'];
+  if (JSON.stringify(got) === JSON.stringify(want)) pass('formatRate keeps fractional rates instead of rounding them to 0');
+  else fail(`formatRate gave ${JSON.stringify(got)}`);
+}
+
 // withTimeout: time reported through extraMs moves the deadline out, so a
 // board's host-pacing wait does not use up its budget.
 {

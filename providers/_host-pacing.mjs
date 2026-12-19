@@ -202,8 +202,21 @@ export function createPacer({
     onRateLimited(retryAfterMs = null) {
       stats.rateLimited++;
       // A signal that lands while the family is already held came from a
-      // request sent before the hold; it must not stack a second hold.
-      if (now() < holdUntil) return;
+      // request sent before the hold; it must not stack a second hold or slow
+      // the family again. A Retry-After that ends later than the current hold
+      // still moves the end of the hold out, so no queued request is sent
+      // inside the window the server named.
+      if (now() < holdUntil) {
+        if (Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
+          const until = now() + Math.min(retryAfterMs, maxCooldownMs);
+          if (until > holdUntil) {
+            holdUntil = until;
+            holdSeq++;
+            nextAt = Math.max(nextAt, holdUntil);
+          }
+        }
+        return;
+      }
       successStreak = 0;
       intervalMs = Math.min(intervalMs * 2, baseIntervalMs * maxBackoffFactor);
       stats.maxIntervalMs = Math.max(stats.maxIntervalMs, intervalMs);
@@ -235,16 +248,12 @@ export function resolveRequestsPerMinute(raw, warn = () => {}, family = '', fall
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
   if (typeof raw !== 'boolean') {
     const n = Number(raw);
-    if (Number.isFinite(n) && n >= MIN_REQUESTS_PER_MINUTE) return n;
+    if (Number.isFinite(n) && n > 0) return n;
   }
   const outcome = fallback === null ? `${family} is NOT paced this run` : `${family} uses its default of ${fallback}/min this run`;
-  warn(`host_pacing.${family}.requests_per_minute must be a number of at least ${MIN_REQUESTS_PER_MINUTE}, got ${JSON.stringify(raw)}; ${outcome}`);
+  warn(`host_pacing.${family}.requests_per_minute must be a positive number, got ${JSON.stringify(raw)}; ${outcome}`);
   return fallback;
 }
-
-// The lowest rate accepted: one request every 100 minutes. Any slower rate is
-// a configuration mistake, not a pacing need.
-export const MIN_REQUESTS_PER_MINUTE = 0.01;
 
 /**
  * Turn pacing on for every family that has a rate: its portals.yml rate, or
