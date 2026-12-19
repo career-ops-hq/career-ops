@@ -351,10 +351,11 @@ For every free-text field, inspect the **rendered form control** before drafting
 Some forms (mostly public-sector, university, college and hospital hiring) will not let you submit until a minimum number of references is entered. If the form has such a section and `data/references.md` exists (the user's own list; see `templates/references.example.md`):
 
 - Read the `Consent` column. Enter only rows marked `yes`. A row marked `ask-first` or `no`, or one with no contact details, is never entered; say that it was skipped and why.
-- Count what the form asks for ("minimum of 3") against the `yes` rows. If there are fewer, do not fill partly and do not invent, borrow or duplicate anyone. Tell the user the shortfall and which rows are waiting for their answer, then stop on that section.
+- Count what the form asks for ("minimum of 3") against only complete, eligible rows: `yes` with contact details and every other field the form requires. If there are fewer, do not fill partly and do not invent, borrow or duplicate anyone. Tell the user the shortfall and which rows are waiting for their answer, then stop on that section.
 - If `data/references.md` does not exist, tell the user the form needs N references and ask for them; do not search for contact details anywhere.
 - Say, before filling, if the form states that referees are contacted on submission, so the user can warn them.
 - Referee contact details are third-party personal data. Type them into the form field only. Never put them in a report, a tracker note, a log, a generated CV or cover letter, or any message; never contact a referee for the user.
+- Before every Save, Next, Continue, or handoff for Submit, re-check the current list and reconcile the live reference fields with complete, eligible rows. Clear or replace previously entered rows whose consent was withdrawn or whose details are incomplete; stop if the minimum is no longer met. A local consent change does not delete data already saved by the employer: tell the candidate to use the employer’s process to correct it.
 - This step changes nothing about the rule that the user presses Submit.
 
 ## Step 7 — Generate responses
@@ -382,7 +383,7 @@ Before marking any free-text answer ready for copy-paste, count the **final** re
 
 Run the fact gate on every drafted answer before showing any of them, here and in an unattended run. The gate that checks a generated CV checks these answers too: a number, an employer, a title or a tool the sources do not state blocks.
 
-1. Write the response text of every answer to `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md` (`data_root` from `node doctor.mjs --json`), one paragraph per answer. Leave out the form questions and any "Ask candidate" line: a figure in a question is the employer's, not the candidate's.
+1. Write the response text of every answer to `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md` (`data_root` from `node doctor.mjs --json`), one paragraph per answer. Exclude all reference-field values, including names, relationships, organizations, dates, contact details and notes; use only non-identifying status such as "Reference slot 1 entered from data/references.md" or "Reference slot 2 skipped: consent not yes". Apply the same exclusion to the inputs file in item 2, even when the candidate supplied the details in chat. Leave out the form questions and any "Ask candidate" line: a figure in a question is the employer's, not the candidate's.
 2. When the candidate stated a fact in this conversation for this application (a notice period, a start date, a salary figure), write their words verbatim to `{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`. Only the candidate's own words go there, never a drafted answer. Pass the file to the gate only when this run wrote it for this application: inputs the candidate gave for another role are not evidence for this one, even under the same name.
 3. Run the gate with every primary source that exists:
 
@@ -477,7 +478,9 @@ After the final answers are filled into the form or handed to the candidate for 
 
 The script writes to whatever `--report` it is given and cannot tell one posting from another, so this check is yours to make before calling it.
 
-The section must include:
+**Reference-field exception (also applies to Step 9):** exclude all reference-field values from `## Application Answers`, including free-text and short-answer values. Before creating `answers.json` or calling `application-answers.mjs`, remove those values from the payload; the helper does not redact them. Record only non-identifying slot status: entered from `data/references.md`, or skipped and why. Never include a referee’s name or other details in status text. Apply this filter again when refreshing a submitted snapshot.
+
+The section must include (subject to the reference-field exception):
 - `**Date:** YYYY-MM-DD`
 - `**State:** filled` or `**State:** submitted`
 - Free-text answers exactly as submitted

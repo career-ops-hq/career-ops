@@ -1,6 +1,6 @@
 # References
 
-Your list of professional references (user layer, opt-in). Copy this file to `data/references.md` and edit it. `data/` is gitignored, so the contact details of the people you list never leave your machine. The system never creates or fills it for you, and no update touches it.
+Your list of professional references (user layer, opt-in). Copy this file to `data/references.md` and edit it. In the default checkout, `data/` is gitignored; an external data root needs its own ignore rules (see `DATA_CONTRACT.md` → Custom Data Directory). Gitignore prevents ordinary Git tracking, not disclosure: when a hosted AI assistant reads this file, the rows it reads reach its AI provider, including rows it will skip. Eligible details are also entered into the employer’s form, which may save them before final submission. To keep these details out of the AI provider, leave this list unconfigured and enter references manually. The system never creates or fills it for you, and no update touches it.
 
 Some application forms, mostly in public-sector, university, college and hospital hiring, require a minimum number of references before they let you submit. When `data/references.md` exists, the `apply` mode reads it at **Step 6a** and uses it only for those fields.
 
