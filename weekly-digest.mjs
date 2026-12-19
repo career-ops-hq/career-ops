@@ -209,14 +209,18 @@ export function extractGapsByCompany(content, companyNames) {
   // The headings the current line sits under, outermost first.
   const open = [];
   let currentCompany = null;
-  // The marker of the fenced code block the current line is in, if any.
+  // The fenced code block the current line is in, if any. Its closing marker
+  // may be indented at most 3 columns more than the opening one.
   let fence = null;
   for (const rawLine of String(content).replace(/\r\n/g, '\n').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
     const marker = line.match(/^(`{3,}(?!.*`)|~{3,})(.*)$/);
-    if (marker && !fence) fence = marker[1];
-    else if (marker && marker[1].startsWith(fence) && !marker[2]) fence = null;
+    if (marker) {
+      const indent = rawLine.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+      if (!fence) fence = { marker: marker[1], indent };
+      else if (marker[1].startsWith(fence.marker) && !marker[2] && indent <= fence.indent + 3) fence = null;
+    }
     // "## install" inside a code block is a comment, not a heading.
     const heading = fence ? null : line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {

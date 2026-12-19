@@ -82,6 +82,16 @@ test('a # line in a fenced code block is not a heading', () => {
       open,
     );
   }
+  // Indented 4 columns it is code, not the end of the block. In a list item
+  // the whole block is indented.
+  assert.deepEqual(
+    gaps(['## Acme', '```md', '    ```', '## Globex', '```', '- 🔴 after'], ['Acme']),
+    { Acme: ['🔴 after'] },
+  );
+  assert.deepEqual(
+    gaps(['## Acme', '- 🔴 one', '    ```sh', '    ## install', '    ```', '- 🔴 two', '## Globex', '- 🔴 out'], ['Acme']),
+    { Acme: ['🔴 one', '🔴 two'] },
+  );
   assert.deepEqual(
     gaps(['## Acme', '```npm ci``` first', '## Globex', '- 🔴 out'], ['Acme']),
     {},
