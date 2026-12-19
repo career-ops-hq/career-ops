@@ -371,12 +371,27 @@ function reclaimStaleUpdateLock(root, content) {
  *
  * @returns {string} this holder's token, or '' when the guard is held
  */
-function takeReclaimGuard(root) {
+export function takeReclaimGuard(root, { clock = () => performance.now(), afterMake = () => {} } = {}) {
   const guard = join(root, '.update-lock.reclaim');
   const token = randomBytes(8).toString('hex');
   const takeGuard = () => {
+    // The guard is made, then named. Until its record is written it is
+    // nameless, and another reclaimer takes a nameless guard for abandoned
+    // only once it is UPDATE_LOCK_RECLAIM_GUARD_STALE_MS old. So a take that
+    // finished well inside that window wrote its record into the guard it
+    // made. One that took longer (this process stalled between the two
+    // steps) may have written it into a guard another reclaimer made after
+    // breaking this one: its record comes back out, and the guard is not held.
+    const started = clock();
     mkdirSync(guard);
+    afterMake();
     writeFileSync(guardOwnerFile(guard, token), '', { flag: 'wx' });
+    if (clock() - started > UPDATE_LOCK_RECLAIM_GUARD_STALE_MS / 2) {
+      try {
+        unlinkSync(guardOwnerFile(guard, token));
+      } catch { /* already gone with the guard it was in */ }
+      throw Object.assign(new Error('the reclaim guard took too long to name, so it may not be this process\'s'), { code: 'ESTALLED' });
+    }
   };
   try {
     takeGuard();
@@ -8980,10 +8995,13 @@ async function rollback() {
     const dirty = dirtyNow();
     // What each was when it was saved: one edited again during the web/ step
     // is saved again, so its newest contents are kept too.
+    // The executable bit counts too: checkout overwrites a mode-only edit as well.
     const printOf = (file) => {
       const path = join(ROOT, ...file.split('/'));
       try {
-        return lstatSync(path).isSymbolicLink() ? `link:${readlinkSync(path)}` : `file:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
+        const info = lstatSync(path);
+        if (info.isSymbolicLink()) return `link:${readlinkSync(path)}`;
+        return `file:${info.mode & 0o111 ? 'x' : '-'}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
       } catch {
         return 'missing';
       }

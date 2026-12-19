@@ -278,7 +278,9 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
 
   const rollbackEnd = updaterSource.indexOf('// ── DISMISS', applyEnd);
   const rollbackBody = rollbackEnd > applyEnd ? updaterSource.slice(applyEnd, rollbackEnd) : '';
-  const rollbackCheckoutArgs = /const checkoutArgs\s*=\s*\[\s*['"]--literal-pathspecs['"],\s*['"]checkout['"],\s*latest,\s*['"]--['"]\s*\]/;
+  // From the backup's commit id (latestCommit), resolved once, so a backup
+  // branch moved during the rollback cannot change what is restored.
+  const rollbackCheckoutArgs = /const checkoutArgs\s*=\s*\[\s*['"]--literal-pathspecs['"],\s*['"]checkout['"],\s*latestCommit,\s*['"]--['"]\s*\]/;
   const rollbackCheckoutBatches = /argvBatches\(\s*restoreFiles,\s*\{\s*budget:\s*checkoutBudget\s*\}\)/;
   const rollbackCheckoutCall = /git\(\s*\.\.\.checkoutArgs,\s*\.\.\.batch\s*\)/;
   check(

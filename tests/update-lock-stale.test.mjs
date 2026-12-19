@@ -5,13 +5,13 @@
 // older updater's), one from another machine, or one any of whose processes
 // still runs is never removed.
 import { pass, fail } from './helpers.mjs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, writeSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, writeSync } from 'fs';
 import { hostname, tmpdir } from 'os';
 import { join, dirname } from 'path';
 import { spawn, spawnSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {
-  claimUpdateLock, releaseUpdateLock, updateLockState, updateLockBusyMessage, joinUpdateLock, legacyLockLooksLive, breakDeadGuard, guardRecordName,
+  claimUpdateLock, releaseUpdateLock, updateLockState, updateLockBusyMessage, joinUpdateLock, legacyLockLooksLive, breakDeadGuard, guardRecordName, takeReclaimGuard,
 } from '../update-system.mjs';
 
 console.log('\nUpdate lock — a lock whose holder is gone is reclaimed, never one in use');
@@ -248,6 +248,36 @@ try {
       pass('a short write while joining: not joined, and the parent\'s record is left whole');
     } else fail(`short join write: ${JSON.stringify({ joined, now: readFileSync(lockFile, 'utf8'), before })}`);
     releaseUpdateLock(root);
+  }
+
+  // A reclaimer stalls for over a minute between making the guard and naming
+  // itself. Another takes the nameless guard for abandoned, breaks it and
+  // takes its own. The stalled one's record lands in that new guard: it sees
+  // its take ran too long, takes the record back out and does not hold it,
+  // so the other stays the only holder (and its release leaves nothing that
+  // would let the stalled one go on).
+  {
+    rmSync(guard, { recursive: true, force: true });
+    let now = 0;
+    let other = '';
+    const stalled = takeReclaimGuard(root, {
+      clock: () => now,
+      afterMake: () => {
+        utimesSync(guard, old, old);
+        other = takeReclaimGuard(root);
+        now += 61_000;
+      },
+    });
+    const records = existsSync(guard) ? readdirSync(guard) : [];
+    if (stalled === '' && other && records.length === 1 && records[0].startsWith(`owner-${other}.`)) {
+      pass('a reclaimer that stalled between making and naming the guard backs out: the one that broke it stays its only holder');
+    } else fail(`stalled guard take: ${JSON.stringify({ stalled, other, records })}`);
+    rmSync(guard, { recursive: true, force: true });
+    // Quick enough, the take holds.
+    const quick = takeReclaimGuard(root, { clock: () => now });
+    if (quick && readdirSync(guard).length === 1) pass('a guard made and named without a stall is held');
+    else fail(`quick guard take: ${JSON.stringify({ quick })}`);
+    rmSync(guard, { recursive: true, force: true });
   }
 
   // Several updaters find the same stale lock at once: exactly one wins.

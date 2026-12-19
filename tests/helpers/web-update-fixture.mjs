@@ -218,6 +218,8 @@ export function createUpstreamFixture(fb) {
       if (env.CO_TEST_NPM_FAIL === step) return result(1);
       // A file of the checkout edited while the build runs (the user at work).
       if (env.CO_TEST_NPM_TOUCH && step === 'build') fs.appendFileSync(path.join(opts.cwd, '..', env.CO_TEST_NPM_TOUCH), 'edited during the build\\n');
+      // A file of the checkout made executable while the build runs (a mode-only edit).
+      if (env.CO_TEST_NPM_CHMOD && step === 'build') fs.chmodSync(path.join(opts.cwd, '..', env.CO_TEST_NPM_CHMOD), 0o755);
       const version = JSON.parse(fs.readFileSync(path.join(opts.cwd, 'package.json'), 'utf-8')).version;
       const dir = path.join(opts.cwd, step === 'ci' ? 'node_modules' : '.next');
       fs.mkdirSync(dir, { recursive: true });
@@ -225,6 +227,15 @@ export function createUpstreamFixture(fb) {
       return result(0);
     }
     const verb = command === 'schtasks' ? argv[0] : command === 'systemctl' ? argv[1] : argv[0];
+    // The user manager reports the unit it has loaded: the fixture's unit
+    // file, when the test installed one.
+    if (command === 'systemctl' && verb === 'show') {
+      const unit = path.join(process.env.XDG_CONFIG_HOME || '', 'systemd', 'user', 'career-ops-web.service');
+      let text = '';
+      try { text = fs.readFileSync(unit, 'utf-8'); } catch { return result(0, 'LoadState=not-found\\nFragmentPath=\\nWorkingDirectory=\\n'); }
+      const dir = (/^WorkingDirectory=-?(.*)$/m.exec(text) || [])[1] || '';
+      return result(0, 'LoadState=loaded\\nFragmentPath=' + unit + '\\nWorkingDirectory=' + dir.trim().replace(/%%/g, '%') + '\\n');
+    }
     if (['print', 'is-active', '/Query'].includes(verb)) {
       if (command === 'schtasks') return state() ? result(0, 'Status: ' + (state() === 'running' ? 'Running' : 'Ready') + '\\n') : result(1, '', 'ERROR: not found');
       if (command === 'systemctl') return state() === 'running' ? result(0, 'active\\n') : result(3, 'inactive\\n');

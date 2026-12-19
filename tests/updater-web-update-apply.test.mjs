@@ -161,6 +161,21 @@ try {
     } else fail(`re-edit during the web/ restore ${JSON.stringify(saved)} ${tail(r)}`);
   }
 
+  // The same for a mode-only edit: a saved file made executable during the
+  // web/ step is saved again before checkout resets its mode.
+  if (process.platform !== 'win32') {
+    reset();
+    const applied = cli(['apply', '--include-web', '--confirm']);
+    const version = join(inst, 'VERSION');
+    writeFileSync(version, `${read(version)}local edit\n`);
+    const r = cli(['rollback', '--include-web', '--confirm', '--force'], { CO_TEST_NPM_CHMOD: 'VERSION' });
+    const rollbackDir = join(inst, '.git', 'career-ops', 'rollback');
+    const saved = existsSync(rollbackDir) ? readdirSync(rollbackDir).filter((d) => existsSync(join(rollbackDir, d, 'VERSION'))) : [];
+    if (applied.status === 0 && r.status === 0 && saved.length === 2 && /changed during the web\/ restore/.test(r.stdout)) {
+      pass('rollback --include-web --force: a saved file whose executable bit changed during the web/ step is saved again');
+    } else fail(`mode-only edit during the web/ restore ${JSON.stringify(saved)} ${tail(r)}`);
+  }
+
   // The backup's updater has no recover-web and the web/ restore failed: the
   // core is not rolled back to it, so the same command can be run again.
   {
@@ -168,10 +183,16 @@ try {
     const applied = cli(['apply', '--include-web', '--confirm']);
     const backup = git(inst, 'branch', '--list', 'backup-pre-update-*', '--format=%(refname:short)').split('\n').filter(Boolean)[0];
     const tree = git(inst, 'rev-parse', `${backup}^{tree}`);
-    const env = { ...process.env, GIT_INDEX_FILE: join(inst, '.git', 'tmp-index') };
-    spawnSync('git', ['read-tree', tree], { cwd: inst, env });
-    spawnSync('git', ['rm', '-q', '--cached', 'lib/update-web.mjs'], { cwd: inst, env });
-    const oldTree = spawnSync('git', ['write-tree'], { cwd: inst, env, encoding: 'utf8' }).stdout.trim();
+    // The fixture's git environment (no inherited GIT_DIR and the like), with
+    // an index of its own; each step is checked before its tree is used.
+    const env = { ...fb.gitEnv, GIT_INDEX_FILE: join(inst, '.git', 'tmp-index') };
+    for (const args of [['read-tree', tree], ['rm', '-q', '--cached', 'lib/update-web.mjs']]) {
+      const step = spawnSync('git', args, { cwd: inst, env, encoding: 'utf8' });
+      if (step.status !== 0) throw new Error(`git ${args[0]} for the old backup failed: ${step.stderr}`);
+    }
+    const written = spawnSync('git', ['write-tree'], { cwd: inst, env, encoding: 'utf8' });
+    if (written.status !== 0) throw new Error(`git write-tree for the old backup failed: ${written.stderr}`);
+    const oldTree = written.stdout.trim();
     rmSync(join(inst, '.git', 'tmp-index'), { force: true });
     const oldBackup = git(inst, 'commit-tree', oldTree, '-p', backup, '-m', 'backup from before recover-web');
     git(inst, 'update-ref', `refs/heads/${backup}`, oldBackup);

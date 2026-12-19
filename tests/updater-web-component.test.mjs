@@ -15,7 +15,7 @@
  * The CLI end to end is in updater-web-update-apply.test.mjs and
  * updater-web-update-recovery.test.mjs.
  */
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync, chmodSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, cpSync, renameSync, chmodSync } from 'fs';
 import { join, dirname } from 'path';
 import { pathToFileURL } from 'url';
 import { spawn, spawnSync } from 'child_process';
@@ -109,10 +109,19 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   };
   writeDefinitions(svcWeb);
   let taskWorkDir = svcWeb;
-  const ctxFor = (platform) => ({
-    platform, uid: 501, home: svcHome, env: {}, root: svcRoot, caseInsensitive: false, sleep: () => {},
+  // The systemd user manager answers with the unit it has loaded: the unit
+  // file under the given home, when there is one.
+  const shownUnit = (home) => {
+    const file = join(home, '.config', 'systemd', 'user', 'career-ops-web.service');
+    if (!existsSync(file)) return { status: 0, stdout: 'LoadState=not-found\nFragmentPath=\nWorkingDirectory=\n', stderr: '' };
+    const dir = (/^WorkingDirectory=(.*)$/m.exec(readFileSync(file, 'utf-8')) || [])[1] || '';
+    return { status: 0, stdout: `LoadState=loaded\nFragmentPath=${file}\nWorkingDirectory=${dir.replace(/%%/g, '%')}\n`, stderr: '' };
+  };
+  const ctxFor = (platform, home = svcHome) => ({
+    platform, uid: 501, home, env: {}, root: svcRoot, caseInsensitive: false, sleep: () => {},
     run: (command, args) => {
       recorded.push([command, ...args].join(' '));
+      if (command === 'systemctl' && args[1] === 'show') return shownUnit(home);
       if (command === 'systemctl' && args[1] === 'is-active') return { status: 0, stdout: 'active\n', stderr: '' };
       if (command === 'powershell.exe') return { status: 0, stdout: `4\r\n${taskWorkDir}\r\n`, stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
@@ -130,7 +139,14 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const plist = join(svcHome, 'Library', 'LaunchAgents', 'io.career-ops.web.plist');
   const expected = {
     darwin: ['launchctl print gui/501/io.career-ops.web', 'launchctl bootout gui/501/io.career-ops.web', `launchctl bootstrap gui/501 ${plist}`],
-    linux: ['systemctl --user is-active career-ops-web.service', 'systemctl --user stop career-ops-web.service', 'systemctl --user start career-ops-web.service'],
+    linux: [
+      'systemctl --user show -p LoadState -p FragmentPath -p WorkingDirectory career-ops-web.service',
+      'systemctl --user is-active career-ops-web.service',
+      'systemctl --user stop career-ops-web.service',
+      // Before the start: the unit the manager has loaded must still run this checkout's web/.
+      'systemctl --user show -p LoadState -p FragmentPath -p WorkingDirectory career-ops-web.service',
+      'systemctl --user start career-ops-web.service',
+    ],
     win32: [
       "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $t = Get-ScheduledTask -TaskName 'career-ops web' -ErrorAction SilentlyContinue; if ($null -eq $t) { 'none' } else { [int]$t.State; $t.Actions[0].WorkingDirectory }",
       'schtasks /End /TN career-ops web',
@@ -145,10 +161,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`${platform} service commands: ${JSON.stringify(seen[platform])}`);
   }
   recorded.length = 0;
-  const bare = webLib.dashboardServiceState({ ...ctxFor('darwin'), home: join(base, 'no-such-home') });
-  const bareLinux = webLib.dashboardServiceState({ ...ctxFor('linux'), home: join(base, 'no-such-home') });
-  // systemd: no unit file here, so the user manager is asked once, read-only,
-  // whether it has the unit loaded from elsewhere; nothing is stopped or started.
+  const bare = webLib.dashboardServiceState(ctxFor('darwin', join(base, 'no-such-home')));
+  const bareLinux = webLib.dashboardServiceState(ctxFor('linux', join(base, 'no-such-home')));
+  // systemd: the user manager is asked once, read-only, and says it has no
+  // such unit; nothing is stopped or started.
   if (!bare.installed && !bareLinux.installed && JSON.stringify(recorded) === JSON.stringify(['systemctl --user show -p LoadState -p FragmentPath -p WorkingDirectory career-ops-web.service'])) {
     pass('no service definition: reported not installed (launchd without asking; systemd after one read-only query to the user manager)');
   }
@@ -164,7 +180,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const startRefused = ['darwin', 'linux', 'win32'].map((platform) => {
     try { webLib.startDashboardService(ctxFor(platform)); return 'started'; } catch (err) { return err.message; }
   });
-  const askedManager = recorded.filter((call) => !call.startsWith('powershell.exe')).length;
+  // Read-only queries only: nothing stopped or started.
+  const askedManager = recorded.filter((call) => !call.startsWith('powershell.exe') && !call.startsWith('systemctl --user show ')).length;
   if (others.every((o) => o.installed && !o.running && o.detail.includes(otherWeb)) && askedManager === 0
     && startRefused.every((m) => /was not started: .* runs .*other-checkout/.test(m))) {
     pass('a dashboard running another checkout\'s web/: reported installed and not this one\'s, never stopped or started from here');
@@ -179,7 +196,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   // Only a recognised "stopped" counts as stopped: a manager that cannot be asked is not an answer.
   const answer = (platform, status, stdout, stderr = '') => {
     try {
-      return webLib.dashboardServiceState({ ...ctxFor(platform), run: () => ({ status, stdout, stderr }) }).running ? 'running' : 'stopped';
+      const run = (command, args) => (command === 'systemctl' && args[1] === 'show' ? shownUnit(svcHome) : { status, stdout, stderr });
+      return webLib.dashboardServiceState({ ...ctxFor(platform), run }).running ? 'running' : 'stopped';
     } catch (err) { return `throws: ${err.message}`; }
   };
   const states = {
@@ -214,7 +232,12 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const unitHome = join(base, 'unit-home');
     mkdirSync(join(unitHome, '.config', 'systemd', 'user'), { recursive: true });
     writeFileSync(join(unitHome, '.config', 'systemd', 'user', 'career-ops-web.service'), `[Service]\nWorkingDirectory=${winWeb}\n`);
-    const linuxIn = (stdout, status) => webLib.dashboardServiceState({ platform: 'linux', home: unitHome, env: {}, root: winRoot, run: () => ({ status, stdout, stderr: '' }) });
+    const linuxIn = (stdout, status) => webLib.dashboardServiceState({
+      platform: 'linux', home: unitHome, env: {}, root: winRoot,
+      run: (command, args) => (args[1] === 'show'
+        ? { status: 0, stdout: `LoadState=loaded\nFragmentPath=/units/career-ops-web.service\nWorkingDirectory=${winWeb}\n`, stderr: '' }
+        : { status, stdout, stderr: '' }),
+    });
     if (queued.running && linuxIn('activating\n', 3).running && !linuxIn('inactive\n', 3).running && !linuxIn('failed\n', 3).running) {
       pass('a dashboard about to run (systemd activating between restarts, a queued Windows task) counts as running, so it is stopped and started again');
     } else fail(`about-to-run states: ${JSON.stringify({ queued, activating: linuxIn('activating\n', 3) })}`);
@@ -249,6 +272,50 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (found.installed && found.running && !absent.installed) {
       pass('systemd: a dashboard unit loaded from another config directory is found through the user manager');
     } else fail(`systemd unit elsewhere: ${JSON.stringify({ found, absent })}`);
+
+    // A manager that cannot be asked is not an answer, even with no unit file
+    // in sight: the update defers. No systemd at all is a real absence.
+    const ask = (shown) => {
+      try {
+        const state = webLib.dashboardServiceState({ ...ctxFor(true), run: (command, args) => (args[1] === 'show' ? shown : { status: 0, stdout: 'active\n', stderr: '' }) });
+        return state.installed ? 'installed' : 'absent';
+      } catch (err) { return `throws: ${err.message}`; }
+    };
+    const lookups = {
+      noBus: ask({ status: 1, stdout: '', stderr: 'Failed to connect to bus: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined' }),
+      timedOut: ask({ status: 1, stdout: '', stderr: 'systemctl did not finish within 20s' }),
+      oddState: ask({ status: 0, stdout: 'LoadState=error\nFragmentPath=\nWorkingDirectory=\n', stderr: '' }),
+      noSystemctl: ask({ status: 1, stdout: '', stderr: 'spawnSync systemctl ENOENT', missing: true }),
+      noSystemd: ask({ status: 1, stdout: '', stderr: 'System has not been booted with systemd as init system (PID 1). Can\'t operate.' }),
+    };
+    if (['noBus', 'timedOut', 'oddState'].every((k) => /^throws: the systemd user manager did not say whether/.test(lookups[k]))
+      && lookups.noSystemctl === 'absent' && lookups.noSystemd === 'absent') {
+      pass('systemd: a lookup that fails or times out defers instead of reading as "not installed"; no systemd at all is not installed');
+    } else fail(`systemd lookups: ${JSON.stringify(lookups)}`);
+
+    // A unit file under this shell's XDG_CONFIG_HOME names this checkout, but
+    // the manager has the same unit loaded from another checkout: the manager's
+    // registration is the one acted on, so it is left alone.
+    const shellUnit = join(base, 'xdg-other', 'systemd', 'user', 'career-ops-web.service');
+    mkdirSync(dirname(shellUnit), { recursive: true });
+    writeFileSync(shellUnit, `[Service]\nWorkingDirectory=${join(root, 'web')}\n`);
+    const otherRun = join(base, 'xdg-other-checkout', 'web');
+    const calls = [];
+    const managerOther = {
+      ...ctxFor(true),
+      run: (command, args) => {
+        calls.push(args[1]);
+        return args[1] === 'show'
+          ? { status: 0, stdout: `LoadState=loaded\nFragmentPath=${elsewhere}\nWorkingDirectory=${otherRun}\n`, stderr: '' }
+          : { status: 0, stdout: 'active\n', stderr: '' };
+      },
+    };
+    const seenOther = webLib.dashboardServiceState(managerOther);
+    const startOther = (() => { try { webLib.startDashboardService(managerOther); return 'started'; } catch (err) { return err.message; } })();
+    if (seenOther.installed && !seenOther.running && seenOther.detail.includes(otherRun) && /was not started/.test(startOther)
+      && !calls.some((verb) => verb === 'stop' || verb === 'start')) {
+      pass('systemd: the manager\'s loaded unit decides whose dashboard it is, not a unit file in this shell\'s config directory');
+    } else fail(`manager registration over shell file: ${JSON.stringify({ seenOther, startOther, calls })}`);
   }
   {
     // Where the installed scan job keeps its store, from its own definition.
@@ -266,16 +333,26 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const linuxOther = cron(0, '0 * * * * something else\n');
     const linuxBroken = cron(1, '', 'crontab: cannot open /var/spool/cron: Permission denied');
     const absolute = join(base, 'win-store', 'jobs.json');
-    const winCtx = (stdout, status = 0) => ({
-      platform: 'win32', home, root: ROOT, env: {}, execPath: process.execPath,
+    const winCtx = (stdout, status = 0, root = ROOT) => ({
+      platform: 'win32', home, root, env: {}, execPath: process.execPath,
       run: (command, args, opts = {}) => {
         if (command === 'powershell.exe') return { status, stdout, stderr: status ? 'access denied' : '' };
         const r = spawnSync(command, args, { encoding: 'utf-8', env: opts.env });
         return { status: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' };
       },
     });
-    // Resolving the Windows job's store runs web/'s own scheduled-runner-path.mjs.
-    const win = !hasWeb ? { store: absolute } : webLib.scheduledScanJob(winCtx(`"C:\\r\\web\\scripts\\scheduled-jobs-task.mjs" "--env" "CAREER_OPS_ROOT=" "--env" "CAREER_OPS_DATA_DIR=" "--env" "CAREER_OPS_SCHEDULED_JOBS_PATH=${absolute}" "--log" "C:\\x.log"\r\n`));
+    // Resolving the Windows job's store loads only core code (path-resolver),
+    // never web/: recover-web needs it while web/ may be moved aside mid-swap.
+    const win = webLib.scheduledScanJob(winCtx(`"C:\\r\\web\\scripts\\scheduled-jobs-task.mjs" "--env" "CAREER_OPS_ROOT=" "--env" "CAREER_OPS_DATA_DIR=" "--env" "CAREER_OPS_SCHEDULED_JOBS_PATH=${absolute}" "--log" "C:\\x.log"\r\n`));
+    const coreOnly = join(base, 'core-only-checkout');
+    const coreData = join(base, 'core-only-data');
+    mkdirSync(coreOnly, { recursive: true });
+    mkdirSync(coreData, { recursive: true });
+    cpSync(join(ROOT, 'path-resolver.mjs'), join(coreOnly, 'path-resolver.mjs'));
+    const noWeb = webLib.scheduledScanJob(winCtx(`"C:\\r\\web\\scripts\\scheduled-jobs-task.mjs" "--env" "CAREER_OPS_ROOT=${coreData}" "--env" "CAREER_OPS_DATA_DIR=" "--env" "CAREER_OPS_SCHEDULED_JOBS_PATH=jobs/s.json" "--log" "C:\\x.log"\r\n`, 0, coreOnly));
+    if (!existsSync(join(coreOnly, 'web')) && noWeb.store === join(coreData, 'jobs', 's.json')) {
+      pass('Windows scan store: resolved with web/ missing (the data root from path-resolver, a relative store under it)');
+    } else fail(`scan store without web/: ${JSON.stringify(noWeb)}`);
     const winNone = webLib.scheduledScanJob(winCtx('none\r\n'));
     const winBroken = webLib.scheduledScanJob(winCtx('', 1));
     const winOld = webLib.scheduledScanJob(winCtx('"C:\\r\\web\\scripts\\scheduled-jobs-task.mjs" "--log" "C:\\x.log"\r\n'));
@@ -1141,9 +1218,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('a restore stopped by a refused rename: HEAD, web/ and the journal left together as they were; the next run restores');
     } else fail(`refused rename: ${JSON.stringify({ error: r.error, unchanged, after: after.result?.status })}`);
   }
-  {
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     // The dashboard was not running when the update was interrupted but is
-    // now: recovery stops it, and the restore then fails. The start that stop
+    // now: recovery stops it, and the restore then fails (a run folder it
+    // cannot rename out of, as above: root and Windows rename it anyway). The start that stop
     // made owed is in the journal, so the next recovery makes it once web/ is
     // back, even with the service found stopped.
     const { runDir } = interrupted();
@@ -1211,6 +1289,32 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (deferred.action === 'blocked' && deferred.localChanges.includes('web/src/a.ts') && repaired.action === 'ready' && !repaired.localChanges.includes('web/src/a.ts')) {
       pass('a deletion staged under web/ defers the update; a file only missing on disk is repaired');
     } else fail(`staged deletion: ${JSON.stringify({ deferred: [deferred.action, deferred.localChanges], repaired: [repaired.action, repaired.localChanges] })}`);
+  }
+  {
+    // A rename staged in the index (git mv a b) removes its origin from the
+    // index: where the target still ships the origin, the update defers, even
+    // though the destination matches what the target ships.
+    seed();
+    const idx = join(base, `rename-target-index-${process.pid}`);
+    const env = { ...gitEnv, GIT_INDEX_FILE: idx };
+    const run = (...args) => {
+      const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf-8' });
+      if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    run('read-tree', target);
+    const headBlob = git(repo, 'rev-parse', 'HEAD:web/src/a.ts');
+    run('update-index', '--add', '--cacheinfo', `100644,${headBlob},web/src/b.ts`);
+    const renameTarget = git(repo, 'commit-tree', run('write-tree'), '-p', target, '-m', 'target that also ships b.ts');
+    rmSync(idx, { force: true });
+    git(repo, 'mv', 'web/src/a.ts', 'web/src/b.ts');
+    const plan = webLib.planWebUpdate(ctx, renameTarget);
+    git(repo, 'reset', '-q', '--', 'web/src/a.ts', 'web/src/b.ts');
+    rmSync(join(repo, 'web', 'src', 'b.ts'), { force: true });
+    git(repo, 'checkout', '-q', '--', 'web/src/a.ts');
+    if (plan.action === 'blocked' && plan.localChanges.includes('web/src/a.ts')) {
+      pass('a rename staged under web/: its origin counts as a local change, so the update defers instead of putting it back');
+    } else fail(`staged rename: ${JSON.stringify({ action: plan.action, localChanges: plan.localChanges, reason: plan.reason })}`);
   }
   {
     // A rollback to a backup with no web/: reported, never treated as "nothing to do".
@@ -1299,6 +1403,27 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`index reset failure: ${JSON.stringify({ error: r.error, kept: kept && { phase: kept.phase, indexRestore: kept.indexRestore }, head: repoHead() === v1Sha, after: after.result?.status ?? after.error, indexClean })}`);
   }
   {
+    // HEAD cannot be moved back (another git command holds the branch's ref
+    // lock): the files are restored, the journal stays, and the next run,
+    // with the lock gone, moves HEAD back and finishes.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const crashed = webLib.readWebJournal(ctx);
+    if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
+    const webCommit = repoHead();
+    const branch = spawnSync('git', ['symbolic-ref', 'HEAD'], { cwd: repo, env: gitEnv, encoding: 'utf-8' }).stdout.trim();
+    const refLock = join(repo, '.git', ...branch.split('/')) + '.lock';
+    writeFileSync(refLock, '');
+    const r = recoverWith();
+    rmSync(refLock, { force: true });
+    const kept = webLib.readWebJournal(ctx);
+    const midway = /HEAD is still the web\/ update commit .* could not be moved back/.test(r.error || '') && Boolean(kept) && webCommit !== v1Sha && repoHead() === webCommit;
+    const after = recoverWith();
+    if (midway && restoredWell(after) && repoHead() === v1Sha) {
+      pass('recover-web that cannot move HEAD back: journal kept; the next run moves HEAD back and finishes');
+    } else fail(`HEAD move failure: ${JSON.stringify({ error: r.error, result: r.result, kept: Boolean(kept), head: repoHead(), webCommit, v1Sha, after: after.result?.status ?? after.error })}`);
+  }
+  {
     // HEAD is put back but comparing the index with it fails: whether the
     // new web/ is still staged cannot be told, so the journal stays.
     seed();
@@ -1360,15 +1485,20 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const dir = webLib.webUpdateDir(ctx);
     mkdirSync(dir, { recursive: true });
     const none = pendingWebUpdateJournal(repo);
+    const noneRead = webLib.readWebJournal(ctx);
     chmodSync(dir, 0o000);
     let locked;
+    let lockedRead;
     try {
       locked = pendingWebUpdateJournal(repo);
+      // recover-web reads it the same way: reported, not "nothing to recover".
+      lockedRead = webLib.readWebJournal(ctx);
     } finally {
       chmodSync(dir, 0o755);
     }
-    if (none === '' && locked.endsWith('journal.json')) pass('a web-update folder that cannot be read counts as a pending journal, not as none');
-    else fail(`unreadable journal folder: ${JSON.stringify({ none, locked })}`);
+    if (none === '' && locked.endsWith('journal.json') && noneRead === null && lockedRead?.unreadable === true && /could not be checked \(EACCES\)/.test(lockedRead.problem)) {
+      pass('a web-update folder that cannot be read counts as a pending journal, for apply and rollback and for recover-web alike');
+    } else fail(`unreadable journal folder: ${JSON.stringify({ none, locked, noneRead, lockedRead })}`);
   }
   {
     // Another checkout's dashboard is installed: this update leaves it alone.
