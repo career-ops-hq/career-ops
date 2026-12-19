@@ -62,6 +62,20 @@ Languages: C++, C#
   return { root, input, env };
 }
 
+test('both help flags describe the exporter without a CV or Python', t => {
+  const { root, env } = withFixture(t);
+  const run = flag => spawnSync(process.execPath, [cli, flag], {
+    cwd: root, encoding: 'utf8', env: { ...env, CAREER_OPS_ROOT: join(root, 'missing-workspace'),
+      CAREER_OPS_RENDERCV_PYTHON: join(root, 'missing-python') },
+  });
+  const long = run('--help');
+  const short = run('-h');
+  assert.equal(long.status, 0, long.stderr);
+  assert.equal(short.status, 0, short.stderr);
+  assert.match(long.stdout, /^Usage: node generate-rendercv\.mjs/m);
+  assert.equal(short.stdout, long.stdout);
+});
+
 test('maps the shared CV payload to typed RenderCV entries', () => {
   const { cv, design, locale } = toRenderCv(payload, { ...options, sectionOrder: ['skills', 'education'] });
   assert.equal(design.theme, 'engineeringresumes');

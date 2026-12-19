@@ -123,16 +123,16 @@ function run(command, args, options = {}) {
 }
 
 async function main(args) {
-  const { values, positionals } = parseArgs({
-    args, allowPositionals: true,
-    options: { theme: { type: 'string', default: 'engineeringresumes' }, locale: { type: 'string' },
-      format: { type: 'string' }, 'allow-ask': { type: 'string', multiple: true }, help: { type: 'boolean' } },
-  });
-  if (values.help) {
+  if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: node generate-rendercv.mjs <cv.json> <output.pdf> [--theme=engineeringresumes] [--locale=english] [--format=a4|letter] [--allow-ask=<id>]');
     console.log(`Themes: ${THEMES.join(', ')}`);
     return;
   }
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true,
+    options: { theme: { type: 'string', default: 'engineeringresumes' }, locale: { type: 'string' },
+      format: { type: 'string' }, 'allow-ask': { type: 'string', multiple: true } },
+  });
   if (positionals.length !== 2) throw new Error('Provide a CV JSON payload and PDF output path. See --help.');
   if (!THEMES.includes(values.theme)) throw new Error(`Unknown RenderCV theme. Use: ${THEMES.join(', ')}`);
 
