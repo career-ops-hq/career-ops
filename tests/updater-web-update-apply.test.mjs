@@ -128,6 +128,15 @@ try {
       && read(join(inst, 'web', '.env.local')) === 'CAREER_OPS_FIXTURE_SECRET=keep-me\n' && subjects(`${before}..HEAD`).some((s) => /restore web\/ 0\.2\.0 -> 0\.1\.0/.test(s))) {
       pass('rollback --include-web --confirm restores the backup\'s web/ as one unit, reinstalled and rebuilt, keeping local files');
     } else fail(`rollback --include-web ${tail(r)}`);
+    // The --include-web run came after a plain apply to the same target (the
+    // retry after an updater that predates the flag): its backup holds the
+    // updated core, so rollback goes back to the plain apply's backup and
+    // undoes the core update too.
+    const version = readFileSync(join(inst, 'VERSION'), 'utf-8').trim();
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (version !== v1 && picked && git(inst, 'rev-parse', `${picked}:update-system.mjs`) === git(inst, 'rev-parse', `${installedSha}:update-system.mjs`)) {
+      pass('rollback after an --include-web retry of the same update: goes back to before the core update, not to the retry\'s backup');
+    } else fail(`rollback target after a retry: VERSION ${version}, backup ${picked} ${tail(r)}`);
   }
 
   // A system file edited while rollback --include-web rebuilt web/: web/ is

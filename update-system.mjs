@@ -2504,9 +2504,8 @@ function backupTimestamp(branchName) {
   ) || 0;
 }
 
-function newestBackupBranch(branches, accept = () => true) {
+function orderedBackupBranches(branches) {
   const branchList = branches.split('\n').map(b => b.trim()).filter(Boolean);
-  if (branchList.length === 0) return null;
 
   // Prefer timestamped backup branches created by current versions. Older
   // backups are still accepted below for rollback compatibility.
@@ -2515,25 +2514,62 @@ function newestBackupBranch(branches, accept = () => true) {
     .filter(entry => entry.timestamp > 0)
     .sort((a, b) => b.timestamp - a.timestamp);
 
-  const ordered = timestamped.length > 0
+  return timestamped.length > 0
     ? timestamped.map(entry => entry.branch)
     : branchList;
+}
 
-  return ordered.find(accept) || null;
+function newestBackupBranch(branches, accept = () => true) {
+  return orderedBackupBranches(branches).find(accept) || null;
 }
 
 // A newer backup with no paired target (a retry that died before the fetch
 // pinned one) must not hide an older backup that still can name its release.
+//
+// A backup taken when the core was already at its target is a second run of
+// the same update (the --include-web retry after an updater that predates the
+// flag, or a later web/-only update): it holds the updated core. Rollback then
+// goes back to the older backup paired with the same target, the state before
+// that update's first run, so it undoes the core update the user confirmed.
 function rollbackBackupBranch(branches, runGit = git) {
-  const paired = newestBackupBranch(branches, (branch) => {
+  const pairedTarget = (branch) => {
     try {
-      runGit('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
-      return branch;
+      return runGit('rev-parse', '--verify', '--quiet', `${targetRefForBackup(branch)}^{commit}`) || '';
     } catch {
-      // This backup has no paired target. Try the next older one.
+      return '';
     }
-  });
-  return paired || newestBackupBranch(branches);
+  };
+  const paired = orderedBackupBranches(branches)
+    .map((branch) => ({ branch, target: pairedTarget(branch) }))
+    .filter((entry) => entry.target);
+  if (paired.length === 0) return newestBackupBranch(branches);
+  // Every system file the target's manifest lists is already the target's in
+  // the backup. Anything that differs (a backup taken before the update, or a
+  // local edit) or cannot be read keeps the backup as a rollback point of its own.
+  const coreAtTarget = ({ branch, target }) => {
+    try {
+      const { paths } = manifestSystemPathsAt(target, {
+        has: (path) => {
+          try {
+            runGit('cat-file', '-e', `${target}:${path}`);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        show: (path) => runGit('show', `${target}:${path}`),
+      });
+      if (paths.length === 0) return false;
+      // Exit 1 (a difference) throws, like any failure.
+      runGit('--literal-pathspecs', 'diff', '--quiet', branch, target, '--', ...paths);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let pick = 0;
+  while (pick + 1 < paired.length && paired[pick + 1].target === paired[pick].target && coreAtTarget(paired[pick])) pick++;
+  return paired[pick].branch;
 }
 
 export function parsePositiveInt(value, fallback) {
@@ -6333,6 +6369,13 @@ function webHeadNote(note, commit) {
   }
 }
 
+// The start a web/ update owes is kept on record (restart-pending.json) until
+// the service runs, and recover-web makes it the way the update does: it checks
+// the installed definition still runs this checkout's web/, then loads and
+// starts it. `web-service.mjs restart` only restarts a job the manager still
+// has, and on macOS the update unloaded it (launchctl bootout).
+const DASHBOARD_START_HINT = 'Once the cause is fixed, start it with: node update-system.mjs recover-web';
+
 /**
  * Print what the web/ transaction did, in the terms the user acts on.
  *
@@ -6353,7 +6396,7 @@ export function reportWebResult(result) {
       console.log(result.reason ? `web/ left as it is: ${result.reason}.` : `web/ is already what the target ships (${version(result.to)}).`);
       if (result.serviceError) {
         console.error(`An earlier web/ update stopped the dashboard service, and it could not be started again: ${result.serviceError}`);
-        console.error('Start it with: node web/scripts/web-service.mjs restart (or run node update-system.mjs recover-web to try again).');
+        console.error(DASHBOARD_START_HINT);
         return false;
       }
       return true;
@@ -6369,7 +6412,7 @@ export function reportWebResult(result) {
       }
       if (result.serviceError) {
         console.error(`The dashboard service was running before the update and could not be started again: ${result.serviceError}`);
-        console.error('Start it with: node web/scripts/web-service.mjs restart');
+        console.error(DASHBOARD_START_HINT);
         return false;
       }
       return true;
@@ -6389,7 +6432,7 @@ export function reportWebResult(result) {
       if (result.headNote) webHeadNote(result.headNote, result.commit);
       if (result.serviceError) {
         console.error(`The dashboard service could not be started again: ${result.serviceError}`);
-        console.error('Start it with: node web/scripts/web-service.mjs restart');
+        console.error(DASHBOARD_START_HINT);
       }
       console.error('Fix the cause and run the same command again.');
       return false;
@@ -6422,7 +6465,7 @@ async function recoverWeb() {
         : `No interrupted web/ update was found. An earlier one had stopped the dashboard service and was interrupted before starting it again: ${result.restarted ? 'started it' : 'it is running again'}.`);
       if (result.serviceError) {
         console.error(`The dashboard service could not be started again: ${result.serviceError}`);
-        console.error('Start it with: node web/scripts/web-service.mjs restart');
+        console.error(DASHBOARD_START_HINT);
         process.exitCode = 1;
       }
     }
@@ -6447,7 +6490,7 @@ async function recoverWeb() {
     }
     if (result.serviceError) {
       console.error(`The dashboard service could not be started again: ${result.serviceError}`);
-      console.error('Start it with: node web/scripts/web-service.mjs restart');
+      console.error(DASHBOARD_START_HINT);
       process.exitCode = 1;
     }
   } finally {
@@ -9078,8 +9121,13 @@ async function rollback() {
     } else if (pendingDashboardRestart() && !backupHasRecoverWeb) {
       // A plain rollback is unchanged, but the start an earlier web/ update
       // still owes would outlive the recover-web that makes it.
+      // On macOS the update unloaded the job (bootout): a restart (kickstart)
+      // cannot find it, so the definition is loaded again instead.
       console.error('Rollback warning: an earlier web/ update still owes a dashboard start, and the restored updater has no recover-web. '
-        + 'Start the dashboard with `node web/scripts/web-service.mjs restart` once the rollback is done.');
+        + (process.platform === 'darwin'
+          ? 'Once the rollback is done, start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` '
+            + '(or `node web/scripts/web-service.mjs restart` if `launchctl print gui/$(id -u)/io.career-ops.web` shows it is still loaded).'
+          : 'Start the dashboard with `node web/scripts/web-service.mjs restart` once the rollback is done.'));
     }
 
     const restored = [];

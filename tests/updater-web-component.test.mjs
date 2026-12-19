@@ -828,6 +828,48 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       } else fail(`unrecorded commit after a user commit: ${JSON.stringify(result)}`);
     } else fail(`crash after reset: status=${crash.status} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}`);
   }
+  for (const [label, failing, committedOn] of [
+    ['its parent cannot be read', 'rev-list', false],
+    ['whether the pre-update commit is under HEAD cannot be told', 'merge-base', true],
+  ]) {
+    // Killed before the web/ commit was recorded, then a git error while looking
+    // for it: whether it is on HEAD is unknown, so the journal stays for a retry.
+    seed();
+    const crash = spawnSync(process.execPath, ['-e', crashScript({ afterGit: 'reset' })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+    const webCommit = repoHead();
+    const journal = webLib.readWebJournal(ctx);
+    if (crash.status === 0 || !journal || journal.newCommit || webCommit === v1Sha) {
+      fail(`crash after reset (${label}): status=${crash.status} journal=${JSON.stringify(journal)} ${crash.stderr.slice(-300)}`);
+      continue;
+    }
+    if (committedOn) {
+      write('user.txt', 'mine\n');
+      git(repo, 'add', 'user.txt');
+      git(repo, 'commit', '-q', '-m', 'user work');
+    }
+    const headThen = repoHead();
+    const broken = {
+      ...ctx,
+      git: (...args) => {
+        if (args[0] === failing) throw Object.assign(new Error(`git ${failing} failed: fatal: unable to read object`), { status: 128 });
+        return ctx.git(...args);
+      },
+    };
+    let error = '';
+    try {
+      webLib.recoverWebUpdate(broken);
+    } catch (err) {
+      error = err.message;
+    }
+    const kept = webLib.readWebJournal(ctx) !== null && repoHead() === headThen && /could not be told/.test(error);
+    const retried = kept ? webLib.recoverWebUpdate(ctx) : null;
+    const settled = committedOn
+      ? retried?.status === 'restored' && retried.headNote?.includes(webCommit) && repoHead() === headThen
+      : retried?.status === 'restored' && untouched();
+    if (kept && settled) {
+      pass(`killed before the web/ commit was recorded, and ${label}: recovery keeps the journal and leaves HEAD alone; the next recover-web settles it`);
+    } else fail(`indeterminate web/ commit (${label}): ${JSON.stringify({ error, kept, retried, head: repoHead() })}`);
+  }
   {
     // The dashboard service's state cannot be read: deferred, not assumed stopped.
     seed();
