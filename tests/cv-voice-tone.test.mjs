@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { voiceIssues, voiceTellMessage, voiceDashWarning } from '../cv-voice.mjs';
+import { BANNED_PHRASES, voiceIssues, voiceTellMessage, voiceDashWarning } from '../cv-voice.mjs';
 
 test('flags template connectors like "resulting in" and "thereby"', () => {
   const issues = voiceIssues('- Built an API gateway, resulting in faster deploys.');
@@ -107,4 +107,30 @@ test('LaTeX \\resumeItem and \\item bullets count toward the -ed streak, without
     '\\end{itemize}',
   ].join('\n');
   assert.ok(voiceIssues(items).some((i) => i.kind === 'bullet-verb-ed'));
+});
+
+test('a commented-out LaTeX bullet is not read as printed text', () => {
+  const cv = (...lines) => [
+    '\\documentclass{article}',
+    '\\begin{document}',
+    '\\begin{itemize}',
+    ...lines,
+    '\\end{itemize}',
+    '\\end{document}',
+  ].join('\n');
+  const banned = `${BANNED_PHRASES[0]} payments`;
+  for (const bullet of [`\\item ${banned}`, `\\resumeItem{${banned}}`]) {
+    for (const comment of ['% ', '%', '  %% ', '\\item Ran the API. % ']) {
+      assert.deepEqual(voiceIssues(cv(`${comment}${bullet}`), 'Ran the API.'), [], `${comment}${bullet}`);
+    }
+    // The same bullet without the comment is printed, so it still stops the file.
+    assert.ok(voiceTellMessage(voiceIssues(cv(bullet), 'Ran the API.')), bullet);
+  }
+  // An escaped percent sign is text, so what follows it is still read.
+  assert.ok(voiceTellMessage(voiceIssues(cv(`\\item Cut cost 20\\% and ${banned}`), 'Cut cost 20%')));
+  // A commented bullet neither counts toward the "-ed" run nor breaks it.
+  const ed = ['\\item Designed A.', '\\item Deployed B.', '\\item Configured C.'];
+  const hasRun = (tex) => voiceIssues(tex).some((i) => i.kind === 'bullet-verb-ed');
+  assert.equal(hasRun(cv(...ed, '% \\item Updated D.')), false);
+  assert.equal(hasRun(cv(...ed, '% \\item Old text.', '\\item Updated D.')), true);
 });

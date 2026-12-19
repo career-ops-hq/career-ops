@@ -204,7 +204,9 @@ export function atsBoardUrlOf(rawUrl, vendor = atsVendorOf(rawUrl)) {
     //   {wdN}.myworkdaysite.com/recruiting/{tenant}/{site}, the tenant in the path
     // A posting link keeps the board form it came from. A link copied from the
     // browser starts with a locale (/en-US/recruiting/...), which the seed
-    // drops: the provider reads a myworkdaysite board only without one.
+    // drops so every seed for the same board is spelled one way — the board
+    // form the entry names, which providers/workday.mjs reads with or without
+    // the locale (#9544).
     const segments = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] || '') ? parts.slice(1) : parts;
     if (u.hostname.toLowerCase().endsWith('.myworkdaysite.com')) {
       if (segments[0] !== 'recruiting' || !/^[\w-]+$/.test(segments[1] || '') || !segments[2]) return null;

@@ -21,7 +21,8 @@
  * 16. No invisible control characters in tracker cells (error — see #3892)
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
  * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
- * 19. No follow-up or contacts ledger left where an older layout wrote it (warning — see #9088)
+ * 19. Row URL matches its linked report: verify-tracker-url-match.mjs's findings (error, see #6061)
+ * 20. No follow-up or contacts ledger left where an older layout wrote it (warning — see #9088)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -50,6 +51,7 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
+import { runCheck as checkTrackerUrlMatch } from './verify-tracker-url-match.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { summaryText } from './lib/machine-summary-section.mjs';
 
@@ -899,7 +901,24 @@ if (outputNamesResult.findings.length === 0) {
     : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
 }
 
-// --- Check 19: ledgers left where an older layout wrote them (#9088) ---
+// --- Check 19: row URL matches its linked report (#6061) ---
+// verify-tracker-url-match.mjs compares each row's URL cell with the **URL:**
+// header of the report it links; Check 3 only proves that report exists and
+// Check 9 only compares reports with each other. Error, as the script's own
+// exit 1 is: it flags only two distinct employer-controlled postings, and
+// skips aggregators, one-sided ?language=, missing URLs and a row that agrees
+// with one of its reports.
+const urlMatchResult = checkTrackerUrlMatch();
+for (const m of urlMatchResult.mismatches) error(
+  `#${m.num}: row URL names a different posting than its linked report ${m.reportFile}: row ${m.rowUrl}, report ${m.reportUrl}`,
+  'open both and correct the row URL cell or the report header (node verify-tracker-url-match.mjs --summary lists every mismatch)');
+if (urlMatchResult.mismatches.length === 0) {
+  ok(urlMatchResult.checked === 0
+    ? 'No rows with both a URL and a report link, nothing to compare'
+    : `No row URL disagrees with its linked report (${urlMatchResult.checked} row(s) checked)`);
+}
+
+// --- Check 20: ledgers left where an older layout wrote them (#9088) ---
 // Follow-ups and contacts follow the tracker's folder, so a file in data/ (or
 // beside a legacy root-level tracker) goes unread. It may belong to another
 // tracker, so the user decides whether to merge it.

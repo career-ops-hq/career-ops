@@ -57,6 +57,11 @@ function runMerge(env, args = []) {
   };
   delete childEnv.CAREER_OPS_DATA_DIR;
   delete childEnv.CAREER_OPS_CODE_ROOT;
+  // The shipped aggregator list decides whether a pair is one posting on two
+  // boards; a developer's override without a board these cases name splits them.
+  delete childEnv.CAREER_OPS_AGGREGATOR_DOMAINS;
+  // CSV-import mode turns off the fuzzy company+title tier these cases test.
+  delete childEnv.CAREER_OPS_MERGE_CSV_IMPORT;
   return execFileSync('node', [MERGE, '--allow-headerless', ...args], { encoding: 'utf-8', env: childEnv });
 }
 function trackerRows(env) {
@@ -817,6 +822,17 @@ ok('two Jobicy job ids stay TWO rows; one id stays ONE row (#4469)', () => {
   assertMerged(mergeTwoWithUrls(
     'https://jobicy.com/jobs/161691-director-of-marketing',
     'https://www.jobicy.com/jobs/161691-director-of-marketing/'), 'same feed id');
+});
+
+ok('two builtin.com job ids stay TWO rows; one id stays ONE row', () => {
+  // The national site puts the job id last, as the city sites do. Before it had
+  // an id rule, two requisitions at one title folded into one tracker row.
+  assert.equal(mergeTwoWithUrls(
+    'https://builtin.com/job/senior-customer-success-manager/3300392',
+    'https://builtin.com/job/senior-customer-success-manager/3300417').length, 2, 'two job ids are two postings');
+  assertMerged(mergeTwoWithUrls(
+    'https://builtin.com/job/senior-customer-success-manager/3300417',
+    'https://www.builtin.com/job/senior-customer-success-manager/3300417/'), 'same job id');
 });
 
 ok('KNOWN LIMITATION: an unmapped aggregator id shape over-merges two requisitions', () => {

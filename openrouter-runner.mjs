@@ -1021,8 +1021,7 @@ function isOpenRow(entry) {
   return !entry.finished && !entry.indented && !entry.expired;
 }
 
-function readPipeline() {
-  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+function readPipeline(pipelinePath = resolvePipelinePath(DATA_ROOT)) {
   const content = fs.existsSync(pipelinePath) ? fs.readFileSync(pipelinePath, 'utf-8') : '';
   return pipelineEntries(content).filter(isOpenRow).map(({ cells }) => ({
     url: cells[0],
@@ -1037,6 +1036,10 @@ function readPipeline() {
 // truncating writeFileSync, which erased any row a scanner appended through
 // appendToPipeline in between. The URL is read the way readPipeline reads it.
 export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath(DATA_ROOT) } = {}) {
+  // True only when this call actually ticked the row: cmdPipeline resolves the
+  // path once (#9202), and reporting a completion for a row that was not in the
+  // file it wrote would hide a listing that is still pending in the other file.
+  let done = false;
   await withPipelineLock(pipelinePath, async () => {
     if (!fs.existsSync(pipelinePath)) return;
     const content = fs.readFileSync(pipelinePath, 'utf-8');
@@ -1045,7 +1048,9 @@ export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath
     const lines = content.split('\n');
     lines[row.index] = setEntryChecked(lines[row.index], true);
     atomicWriteFile(pipelinePath, lines.join('\n'));
+    done = true;
   });
+  return done;
 }
 
 // Both writes go through the shared writers in scan.mjs rather than this
@@ -1309,7 +1314,12 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
 
 // -- PIPELINE --
 async function cmdPipeline(ctx, options = {}) {
-  const pending = readPipeline();
+  // Resolved once, before the pending rows are read, and the same path is used
+  // for each completion: readPipeline() and markPipelineDone() each resolved it
+  // on their own, so a data/pipeline.md appearing mid-run could leave the row
+  // this run read pending while reporting it complete (#9202).
+  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+  const pending = readPipeline(pipelinePath);
   if (pending.length === 0) {
     console.log('No pending listings in pipeline.md.');
     return;
@@ -1326,8 +1336,11 @@ async function cmdPipeline(ctx, options = {}) {
     try {
       const res = await cmdEvaluate(item.url, ctx);
       if (res && res.success === true) {
-        await markPipelineDone(item.url);
-        console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        if (await markPipelineDone(item.url, { pipelinePath })) {
+          console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        } else {
+          console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+        }
       } else {
         console.warn(`  Evaluation incomplete or failed. Listing preserved as pending in pipeline.md for retry.`);
       }

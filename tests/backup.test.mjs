@@ -660,8 +660,10 @@ try {
   for (const blank of [['--claude-memory-dir', ''], ['--claude-memory-dir', '   '], ['--claude-memory-dir=']]) {
     const blankRun = spawnSync(NODE, ['backup.mjs', '--dest', join(tmp, 'backup', 'blank'), ...blank, '--json'], { cwd: ROOT, env: memEnv, encoding: 'utf8' });
     assert.equal(blankRun.status, 2, JSON.stringify(blank) + blankRun.stdout + blankRun.stderr);
-    // The `=` spelling is already refused by the shared flag check, which reports on stderr.
-    assert.match(blank.length === 1 ? blankRun.stderr : JSON.parse(blankRun.stdout).error, blank.length === 1 ? /requires a value/ : /needs a folder/);
+    // An empty value, in either spelling, is refused by the shared flag check,
+    // which reports on stderr; a value of spaces reaches backup.mjs's own check.
+    const shared = blank.length === 1 || blank[1] === '';
+    assert.match(shared ? blankRun.stderr : JSON.parse(blankRun.stdout).error, shared ? /requires a value/ : /needs a folder/);
   }
   assert.equal(existsSync(join(tmp, 'backup', 'blank')), false);
   // Memory files do not hide an empty data root.
