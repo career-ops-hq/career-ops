@@ -505,9 +505,24 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     writeFileSync(plist, "<dict><key>Other</key><dict><key>CAREER_OPS_DATA_DIR</key><string>/unrelated</string></dict>"
       + "<string>cd '/repo' &amp;&amp; touch '/real/scheduled-jobs.json.tick' &amp;&amp; 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string></dict>");
     const macNoEnv = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
-    if (macScoped.store === '/real/scheduled-jobs.json' && sameEnv(macScoped.runs?.env, { CAREER_OPS_DATA_DIR: '/real' }) && sameEnv(macNoEnv.runs?.env, {})) {
-      pass('plist path variables: read from the EnvironmentVariables dictionary only, never from a comment or another dictionary');
-    } else fail(`plist variable scope: ${JSON.stringify({ macScoped, macNoEnv })}`);
+    // Only the root dictionary's EnvironmentVariables is the job's: one nested
+    // in another dictionary or in an array, before or after it, is not, and
+    // neither is one nested with no root one at all.
+    const scanString = "<string>cd '/repo' &amp;&amp; touch '/real/scheduled-jobs.json.tick' &amp;&amp; 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string>";
+    const nestedEnv = (value) => `<key>EnvironmentVariables</key><dict><key>CAREER_OPS_DATA_DIR</key><string>${value}</string></dict>`;
+    const nestedBefore = `<key>Other</key><dict>${nestedEnv('/nested')}</dict><key>List</key><array><dict>${nestedEnv('/in-array')}</dict><dict/></array>`;
+    writeFileSync(plist, `<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n${nestedBefore}<key>Label</key><string>x</string>\n<key>EnvironmentVariables</key>\n<dict>\n<key>CAREER_OPS_DATA_DIR</key>\n<string>/root-level</string>\n</dict>\n<key>After</key><dict>${nestedEnv('/after')}</dict><key>ProgramArguments</key><array>${scanString}</array></dict>\n</plist>`);
+    const macDepth = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    writeFileSync(plist, `<plist><dict>${nestedBefore}<key>EnvironmentVariables</key><dict/><key>ProgramArguments</key><array>${scanString}</array></dict></plist>`);
+    const macNestedOnly = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    // A comment that never ends hides everything after it, as it does for launchd.
+    writeFileSync(plist, `<plist><dict><key>ProgramArguments</key><array>${scanString}</array><!-- <key>EnvironmentVariables</key><dict><key>CAREER_OPS_DATA_DIR</key><string>/unclosed</string></dict></dict></plist>`);
+    const macUnclosed = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    if (macScoped.store === '/real/scheduled-jobs.json' && sameEnv(macScoped.runs?.env, { CAREER_OPS_DATA_DIR: '/real' }) && sameEnv(macNoEnv.runs?.env, {})
+      && sameEnv(macDepth.runs?.env, { CAREER_OPS_DATA_DIR: '/root-level' }) && sameEnv(macNestedOnly.runs?.env, {})
+      && macUnclosed.store === '/real/scheduled-jobs.json' && sameEnv(macUnclosed.runs?.env, {})) {
+      pass('plist path variables: read from the root dictionary\'s EnvironmentVariables only, never from a comment, another dictionary or a nested one');
+    } else fail(`plist variable scope: ${JSON.stringify({ macScoped, macNoEnv, macDepth, macNestedOnly, macUnclosed })}`);
     if (sameEnv(inherited.runs?.env, { CAREER_OPS_DATA_DIR: '/with space/data', CAREER_OPS_ROOT: '/root one', CAREER_OPS_SCHEDULED_JOBS_PATH: 'pinned.json' }) && inherited.runs.root === '/r'
       && sameEnv(macInherited.runs?.env, { CAREER_OPS_DATA_DIR: '/plist/A&B', CAREER_OPS_ROOT: '/pinned/root' })
       && sameEnv(linux.runs?.env, { CAREER_OPS_DATA_DIR: '/data/50%' }) && sameEnv(mac.runs?.env, { CAREER_OPS_ROOT: '/elsewhere/A&B' })) {
