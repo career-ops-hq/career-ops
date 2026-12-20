@@ -152,7 +152,7 @@ function msgText(m: Msg): string {
   return m.parts.filter((p): p is Extract<Part, { type: "text" }> => p.type === "text").map((p) => p.text).join(" ").trim();
 }
 
-export function AssistantConsole() {
+export function AssistantConsole({ followupsEnabled }: { followupsEnabled: boolean }) {
   const t = useT();
   const greeting = t(
     "Hi — I'm your career-ops assistant. I can walk you through onboarding, answer questions about your pipeline, or take you where you need to go. What would you like to do?",
@@ -608,6 +608,7 @@ export function AssistantConsole() {
 
   function buildCtx(): ActionCtx {
     return {
+      followupsEnabled,
       t,
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
