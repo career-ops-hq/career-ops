@@ -509,7 +509,13 @@ export function extractInterviewDate(text) {
 // (Wednesday,) December 16" moves the date away, while "... to accommodate the
 // panel" does not.
 const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d))))\b/i;
-const NOT_CALLED_OFF = /(?:\bnot|n't|\bnever)\s+(?:been\s+)?(?:cancell?ed|postponed|called\s+off|rescheduled)\b/gi;
+// The negation covers a whole list: "not postponed or cancelled".
+const CALL_OFF_TERM = String.raw`(?:cancell?ed|postponed|called\s+off|rescheduled)`;
+const NOT_CALLED_OFF = new RegExp(
+  String.raw`(?:\bnot|n't|\bnever)\s+(?:been\s+)?${CALL_OFF_TERM}(?:\s*,?\s*(?:or|nor|and)?\s+${CALL_OFF_TERM})*\b`,
+  'gi',
+);
+const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
 // A contrast can start a clause about another appointment: "We cancelled the
 // old appointment, but your interview on ... is confirmed."
 const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet)\b/gi;
@@ -535,7 +541,15 @@ function calledOff(body, index) {
     if (at < index) start = at;
     else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
   }
-  return CALLED_OFF.test(text.slice(start, end).replace(NOT_CALLED_OFF, ''));
+  // Blanked rather than removed, so offsets in the clause still match body.
+  const clause = text.slice(start, end).replace(NOT_CALLED_OFF, (m) => ' '.repeat(m.length));
+  for (const term of clause.matchAll(CALLED_OFF_ALL)) {
+    // "We rescheduled your interview for December 16": a "rescheduled" before
+    // the cue introduces the new date rather than withdrawing it.
+    if (/^rescheduled/i.test(term[0]) && start + term.index < index) continue;
+    return true;
+  }
+  return false;
 }
 
 function scheduleDate(candidate) {

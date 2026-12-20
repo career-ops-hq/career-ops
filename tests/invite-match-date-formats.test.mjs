@@ -55,3 +55,11 @@ eq('a cancelled "December 3" first mention is not the interview date',
   extractInterviewDate('Your interview on December 3, 2026 was cancelled. Please expect a new invite.'), null);
 eq('a later confirmed date wins over a cancelled first mention',
   extractInterviewDate('Your interview on Dec. 3, 2026 was cancelled. Your interview is on Dec. 5, 2026 at 2 p.m.'), '2026-12-05');
+
+// The first-pass check keeps a confirmed or a replacement date.
+eq('a rescheduling notice keeps its new date',
+  extractInterviewDate('We have rescheduled your interview for December 16, 2026.'), '2026-12-16');
+eq('"not postponed or cancelled" keeps the date',
+  extractInterviewDate('Your interview on December 3, 2026 is not postponed or cancelled. See you then.'), '2026-12-03');
+eq('a date rescheduled away is still not the interview date',
+  extractInterviewDate('Your interview on December 3, 2026 was rescheduled. A new invite will follow.'), null);
