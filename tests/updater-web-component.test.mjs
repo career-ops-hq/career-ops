@@ -171,8 +171,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   // launchd answers for the job itself: 113 when it has none loaded.
   const noPlist = (print) => {
     const c = ctxFor('darwin', join(base, 'no-such-home'));
-    const run = c.run;
-    return { ...c, run: (command, args) => { const out = run(command, args); return command === 'launchctl' && args[0] === 'print' ? print : out; } };
+    const recording = c.run;
+    return { ...c, run: (command, args) => { const out = recording(command, args); return command === 'launchctl' && args[0] === 'print' ? print : out; } };
   };
   const bare = webLib.dashboardServiceState(noPlist({ status: 113, stdout: '', stderr: 'Could not find service' }));
   const bareLinux = webLib.dashboardServiceState(ctxFor('linux', join(base, 'no-such-home')));
