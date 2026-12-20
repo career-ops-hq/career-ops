@@ -60,7 +60,7 @@ export type ActionCtx = {
   estimateCost?: (kind: string, count: number) => { tokens?: number; usd?: number };
   rememberFact: (fact: string) => void;
   writeStatus: (n: string, status: string) => void | Promise<void>; // UPDATE-only writeback via /api/status
-  setApplyField: (idOrLabel: string, value: string) => void; // edit an apply-proxy answer
+  setApplyField: (idOrLabel: string, value: string) => boolean; // edit an apply-proxy answer
   startApply: (url: string) => void; // open the apply form-proxy for a posting URL
   applyExplore?: (patch: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => void; // build a FREE discovery search
   // These resolve to null once the route confirms the write, else to a sentence saying it was not saved.
@@ -335,7 +335,9 @@ const ACTIONS: Record<string, ActionDef> = {
       const field = (raw.field ?? raw.label) as unknown;
       const value = raw.value;
       if (!isStr(field) || typeof value !== "string") return { status: "ignored", note: "need a field and a value" };
-      ctx.setApplyField(String(field), value);
+      if (!ctx.setApplyField(String(field), value)) {
+        return { status: "ignored", note: tx(ctx, "The original form or field is no longer available. No edit was made.") };
+      }
       return { status: "done", note: tx(ctx, "Updated \"{field}\".", { field: String(field) }) };
     },
   },

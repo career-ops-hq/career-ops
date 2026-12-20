@@ -291,3 +291,66 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   await until(async () => (await status.innerText()) === "");
   assert.deepEqual(unexpected, []);
 });
+
+test("a delayed assistant edit stays with the original application form", { skip: liveServerSkip("ASSISTANT_FEEDBACK_TEST_URL"), timeout: 60_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const contact = page.getByRole("textbox", { name: "Contact", exact: true });
+  let session = 0, revision = 0;
+  await page.addInitScript(() => localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" })));
+  await page.route("**/api/**", (route) => route.request().method() === "GET" ? route.continue() : route.abort());
+  await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+  await page.route("**/api/assistant/chats**", (route) => route.fulfill({ json: route.request().method() === "PUT"
+    ? { ...route.request().postDataJSON(), revision: ++revision, title: "Fixture" } : { chats: [], errors: [] } }));
+  await page.route("**/api/apply/close", (route) => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/apply/session", (route) => route.fulfill({ json: {
+    id: "session-" + ++session, title: "Fixture form", fields: [{ id: "contact", type: "text", label: "Contact" }],
+  } }));
+  await page.route("**/api/assistant", (route) => route.fulfill({
+    contentType: "text/plain",
+    body: 'Drafting.\n<<act:navigate {"path":"/followups"}>>\n<<act:setApplyField {"field":"contact","value":"suggested"}>>',
+  }));
+
+  async function readForm(value) {
+    await page.getByPlaceholder("Paste an application form URL").fill("https://example.com/application");
+    await button("Read form").click();
+    await contact.fill(value);
+  }
+
+  await page.goto(`${origin.origin}/apply`);
+  await readForm("original");
+  await button("Ask the assistant").click();
+  for (const replace of [false, true]) {
+    const cadence = "**/api/followups/cadence?only=enabled";
+    let release;
+    const hold = new Promise((resolve) => { release = resolve; });
+    await page.route(cadence, async (route) => {
+      await hold;
+      await route.fulfill({ json: { enabled: false } });
+    }, { times: 1 });
+    const check = page.waitForRequest(cadence);
+    await page.getByRole("textbox", { name: "Message to assistant" }).fill("Edit contact");
+    await button("Send").click();
+    await check;
+    if (replace) {
+      // Reopen the very same URL and field id while the first action is waiting.
+      await page.keyboard.press("Escape");
+      await button("new").click();
+      await readForm("replacement");
+      await button("Ask the assistant").click();
+    }
+    const response = page.waitForResponse(cadence);
+    release();
+    assert.equal((await response).ok(), true);
+    await page.getByRole("status", { name: "Assistant request status" }).filter({ hasText: "Reply ready." }).waitFor({ state: "attached" });
+    assert.equal(await contact.inputValue(), replace ? "replacement" : "suggested");
+    const reply = await page.getByRole("group", { name: "Latest assistant reply" }).innerText();
+    assert.equal(reply.includes('Updated "contact".'), !replace);
+  }
+  assert.equal(session, 2);
+});
