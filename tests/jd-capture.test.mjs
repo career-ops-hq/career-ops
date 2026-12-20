@@ -190,6 +190,12 @@ try {
     companyNameFromReport('no title and no summary here\n') === null);
   check('an unfilled template does not yield a name',
     companyNameFromReport(report('# Evaluation: {Company} — {Role}', ['company: "{company}"'])) === null);
+  // CodeRabbit on #8903: a YAML comment is not part of the name. Keeping it made a
+  // folded "orsted" report miss its own Ørsted capture and report a missing archive.
+  check('a comment after the company is not part of the name',
+    companyNameFromReport(report('# Evaluation: Backend — Ørsted', ['company: Ørsted # EU entity'])) === 'Ørsted');
+  check('a quoted company keeps its comment character',
+    companyNameFromReport(report('# Evaluation: Backend — Acme', ['company: "Acme #1 Corp"'])) === 'Acme #1 Corp');
   // The archived JD is pasted verbatim, so a posting can bring its own
   // "## Machine Summary" heading and YAML fence. The report's own block is the
   // last section; reading the first one returned the example's employer (#8903).

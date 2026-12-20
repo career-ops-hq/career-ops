@@ -49,10 +49,14 @@ function joinDeclarations(src) {
     let line = lines[i];
     if (/^[ \t]*(?:import|export)\b/.test(line)) {
       // A declaration is complete once it ends with a quoted specifier
-      // (`from './x.mjs'`, or a bare `import './x.mjs'`) or a semicolon.
+      // (`from './x.mjs'`, or a bare `import './x.mjs'`) or a semicolon. A
+      // trailing comment is not part of it: without dropping the comment the
+      // next line was appended to a complete declaration and the anchored
+      // import pattern then read only the first specifier (#8903 review).
+      line = stripComments(line);
       while (!/['"][^'"]*['"]\s*;?\s*$/.test(line) && i + 1 < lines.length) {
         i += 1;
-        line = `${line} ${lines[i].trim()}`;
+        line = `${line} ${stripComments(lines[i]).trim()}`;
       }
     }
     out.push(line);
@@ -307,7 +311,9 @@ let checkedModules = 0;
 for (const suite of suites) {
   const src = readFileSync(join(ROOT, suite), 'utf8');
   if (!COPY_CALL.test(src)) continue;
-  const wholeDirs = copiedDirs(src);
+  // A copy call commented out is not a copy: counting it exempted the missing
+  // dependencies of a module the suite does not copy at all (#8903 review).
+  const wholeDirs = copiedDirs(stripComments(src));
   let suiteModules = 0;
   let failed = false;
   for (const group of copyGroups(src)) {

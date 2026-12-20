@@ -92,6 +92,20 @@ export function companySpellings(name) {
  * @param {unknown} reportText
  * @returns {string | null}
  */
+/**
+ * A YAML value without its trailing comment: `company: Ørsted # EU entity` names
+ * Ørsted, and keeping the comment in the name made a folded `orsted` report miss
+ * its own capture (CodeRabbit on #8903). A `#` inside a quoted value stays part
+ * of the name.
+ */
+function yamlValue(value) {
+  if (value == null) return null;
+  const text = String(value);
+  const quoted = /^(['"]).*?\1/.exec(text);
+  if (quoted) return quoted[0];
+  return text.replace(/(?:^|\s)#.*$/, '');
+}
+
 export function companyNameFromReport(reportText) {
   const text = String(reportText ?? '');
   // Placeholders and quoted values are not names: `{company}` in a template and
@@ -109,7 +123,7 @@ export function companyNameFromReport(reportText) {
     ? /^[ \t]*```[^\n]*\r?\n([\s\S]*?)^[ \t]*```/m.exec(section.slice(heading.index + heading[0].length))
     : null;
   if (fence) {
-    const name = usable(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]);
+    const name = usable(yamlValue(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]));
     if (name) return name;
   }
   const title = /^#[ \t]+Evaluation:[ \t]*(.+)$/m.exec(text);
