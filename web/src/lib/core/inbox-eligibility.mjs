@@ -1,26 +1,11 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveCodeRoot } from './code-root.mjs';
+import { isUniversalRemote, regionMatches } from '../inbox.ts';
 
-const GLOBAL_REMOTE = /\b(worldwide|world wide|global|globally)\b/i;
-const ANYWHERE = /\banywhere\b/i;
 const BARE_REMOTE = /^\s*(?:remote|remoto)\s*$/i;
 const KNOWN_PLACE_SENTINEL = new Set(['ZZ']);
 const UNAMBIGUOUS_COUNTRY_CODES = new Set(['us', 'uk', 'gb']);
-
-function isUniversalRemote(loc) {
-  if (GLOBAL_REMOTE.test(loc)) return true;
-  if (!ANYWHERE.test(loc)) return false;
-  const scoped = loc.match(/\banywhere\b\s+in\s+(.+)/i);
-  return !scoped || /^the\s+world\b|^world\b/i.test(scoped[1].trim());
-}
-
-function regionMatches(loc, region) {
-  const r = region.trim().toLowerCase();
-  if (!r) return false;
-  const escaped = r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^a-z])${escaped}($|[^a-z])`, 'i').test(loc);
-}
 
 /**
  * Pure matcher factory reusing `providers/_country.mjs` and

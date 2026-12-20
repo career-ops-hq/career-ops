@@ -26,7 +26,14 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
   const triage = onInbox ? readTriageProfile() : undefined;
-  const eligibilityOf = onInbox && triage ? await loadInboxEligibilityMatcher(triage.authorizedRegions) : null;
+  let eligibilityOf: ((location: string | undefined) => "ok" | "warn" | null) | null = null;
+  if (onInbox && triage) {
+    try {
+      eligibilityOf = await loadInboxEligibilityMatcher(triage.authorizedRegions);
+    } catch {
+      // Fall back to client-side location hint if core helpers cannot be loaded.
+    }
+  }
   const fitted = onInbox ? withInboxFit(pending) : null;
   const inboxJobs = fitted && eligibilityOf
     ? fitted.jobs.map((job) => ({ ...job, eligibility: eligibilityOf(job.location) }))
