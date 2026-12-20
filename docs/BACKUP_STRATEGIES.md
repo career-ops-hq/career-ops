@@ -117,7 +117,7 @@ git init -b main
 # Keep referee details out of Git, including private remote history.
 printf '\n/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
 git check-ignore -q -- data/references.md || exit 1
-if git ls-files -- ':(icase,glob)data/*references*' | grep -q .; then
+if git ls-files -- data | grep -iq 'references'; then
   echo 'Stop: a reference list or copy is already tracked; resolve this before pushing.' >&2
   exit 1
 fi
