@@ -2,9 +2,10 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { normalizeEmploymentType } from './_employment-type.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { sleep } from './_http.mjs';
+import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 
 const SITE_ORIGIN = 'https://www.remotenow.tech';
@@ -63,7 +64,7 @@ export function normalizeRemotenowJob(item) {
   if (!title || !company) return null;
 
   const url = `${SITE_ORIGIN}/jobs/${item.id}`;
-  const location = String(item.location || 'Remote').trim();
+  const location = String(item.location || '').trim();
 
   let postedAt;
   if (item.publishedAt) {
@@ -72,13 +73,12 @@ export function normalizeRemotenowJob(item) {
   }
 
   const rawDesc = item.descriptionOriginal || item.descriptionZh || item.summary || '';
-  const description = htmlToText(String(rawDesc)).trim();
+  const description = htmlToText(String(rawDesc), { cap: Infinity }).trim();
 
   const eligibilityParts = [];
   if (item.eligibility) eligibilityParts.push(String(item.eligibility).trim());
   if (item.timezoneNote) eligibilityParts.push(String(item.timezoneNote).trim());
   const eligibilityText = eligibilityParts.filter(Boolean).join(' | ');
-
   const employmentType = normalizeEmploymentType(item.employmentType);
 
   /** @type {Job} */
@@ -91,7 +91,7 @@ export function normalizeRemotenowJob(item) {
     ...(description ? { description } : {}),
     ...(eligibilityText ? { eligibilityText } : {}),
     ...(employmentType ? { employmentType } : {}),
-    ...workplaceField(/remote/i.test(location) ? 'remote' : ''),
+    ...workplaceField(item.workplaceType ?? item.workMode),
   };
   return job;
 }
@@ -102,7 +102,7 @@ export default {
 
   detect(entry) {
     if (entry?.provider === 'remotenow') {
-      return { url: entry.careers_url || `${SITE_ORIGIN}/jobs` };
+      return { url: entry.careers_url || entry.api || `${SITE_ORIGIN}/jobs` };
     }
     const raw = String(entry?.careers_url || entry?.api || '');
     if (/^https?:\/\/(?:www\.)?remotenow\.tech(?:\/|$)/i.test(raw)) {
@@ -112,7 +112,8 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    if (entry?.careers_url) assertRemotenowUrl(entry.careers_url);
+    const configuredUrl = entry?.careers_url || entry?.api;
+    if (configuredUrl) assertRemotenowUrl(configuredUrl);
     const maxPages = resolveMaxPages(entry, ctx);
     const maxAgeDays = Number.isInteger(entry?.max_age_days) && entry.max_age_days > 0
       ? entry.max_age_days
@@ -122,6 +123,7 @@ export default {
     const seen = new Set();
     /** @type {Job[]} */
     const jobs = [];
+    let stoppedByCap = false;
 
     for (let page = 1; page <= maxPages; page++) {
       const apiUrl = new URL(API_BASE);
@@ -129,7 +131,7 @@ export default {
       apiUrl.searchParams.set('page', String(page));
       if (entry?.remotenow?.free_only) apiUrl.searchParams.set('free', 'true');
 
-      const payload = await ctx.fetchJson(apiUrl.toString(), { redirect: 'error' });
+      const payload = await fetchJsonWithRetry(ctx, apiUrl.toString(), { redirect: 'error' });
       const items = payload?.data?.items;
       if (!Array.isArray(items) || items.length === 0) break;
 
@@ -147,9 +149,16 @@ export default {
       }
 
       if (reachedCutoff || payload?.data?.gated) break;
-      if (page < maxPages) {
-        await (ctx.sleep ? ctx.sleep(PAGE_DELAY_MS) : sleep(PAGE_DELAY_MS));
+      if (page === maxPages) {
+        stoppedByCap = true;
+        break;
       }
+      await (ctx.sleep ? ctx.sleep(PAGE_DELAY_MS) : sleep(PAGE_DELAY_MS));
+    }
+
+    if (stoppedByCap) {
+      console.warn(`[remotenow] Reached page cap (${maxPages}); results may be incomplete.`);
+      markTruncated(jobs, 'page-cap');
     }
 
     return jobs;

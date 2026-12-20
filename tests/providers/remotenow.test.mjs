@@ -18,15 +18,15 @@ try {
   if (d1?.url === 'https://www.remotenow.tech/jobs') pass('detect() resolves explicit provider: "remotenow"');
   else fail(`detect explicit failed: ${JSON.stringify(d1)}`);
 
-  const d2 = remotenow.detect({ careers_url: 'https://www.remotenow.tech/jobs' });
-  if (d2?.url === 'https://www.remotenow.tech/jobs') pass('detect() claims remotenow.tech URL');
-  else fail(`detect URL failed: ${JSON.stringify(d2)}`);
+  const d2 = remotenow.detect({ api: 'https://www.remotenow.tech/api/jobs' });
+  if (d2?.url === 'https://www.remotenow.tech/api/jobs') pass('detect() claims api-only remotenow.tech URL');
+  else fail(`detect api-only failed: ${JSON.stringify(d2)}`);
 
   const d3 = remotenow.detect({ careers_url: 'https://example.com/jobs' });
   if (d3 === null) pass('detect() rejects non-remotenow URLs');
   else fail(`detect should return null for other hosts, got: ${JSON.stringify(d3)}`);
 
-  // normalizeRemotenowJob() filtering & mapping
+  // normalizeRemotenowJob() filtering & mapping (no location-based workplaceType inference; preserves >4000 chars)
   const nowIso = new Date().toISOString();
   const validItem = {
     id: 3706,
@@ -35,11 +35,12 @@ try {
     title: 'Senior Frontend Engineer',
     companyName: 'Doist',
     location: 'Remote - Worldwide',
+    workplaceType: 'remote',
     publishedAt: nowIso,
     employmentType: 'Full-Time',
     eligibility: 'Worldwide',
     timezoneNote: 'Async UTC-8 to UTC+9',
-    descriptionOriginal: '<p>Build <b>modern</b> web apps.</p>',
+    descriptionOriginal: `<p>${'B'.repeat(4500)}</p>`,
   };
   const job = normalizeRemotenowJob(validItem);
   if (
@@ -50,11 +51,18 @@ try {
     job.workplaceType === 'remote' &&
     job.employmentType === 'full_time' &&
     job.eligibilityText === 'Worldwide | Async UTC-8 to UTC+9' &&
-    job.description === 'Build modern web apps.'
+    job.description?.length === 4500
   ) {
-    pass('normalizeRemotenowJob() maps valid item to canonical Job fields');
+    pass('normalizeRemotenowJob() maps valid item without truncating long description');
   } else {
     fail(`normalizeRemotenowJob() mismatch: ${JSON.stringify(job)}`);
+  }
+
+  const noWorkplace = normalizeRemotenowJob({ id: 9, title: 'Role', companyName: 'Remote Co', location: 'Remote' });
+  if (noWorkplace && !('workplaceType' in noWorkplace)) {
+    pass('normalizeRemotenowJob() omits workplaceType when dedicated field is absent');
+  } else {
+    fail(`normalizeRemotenowJob() should omit workplaceType without dedicated field: ${JSON.stringify(noWorkplace)}`);
   }
 
   if (normalizeRemotenowJob({ id: 1, isDemo: true, title: 'Demo', companyName: 'X' }) === null) {
@@ -104,15 +112,41 @@ try {
     fail(`fetch() returned unexpected jobs: ${JSON.stringify(fetched)}`);
   }
 
-  // Rejects untrusted URLs (SSRF check)
-  let rejected = false;
-  try {
-    await remotenow.fetch({ careers_url: 'https://evil.example.com/jobs' }, { fetchJson: async () => ({}) });
-  } catch {
-    rejected = true;
+  // Page cap marks results as truncated
+  const capped = await remotenow.fetch(
+    { provider: 'remotenow', max_pages: 1 },
+    {
+      sleep: async () => {},
+      fetchJson: async () => ({ data: { gated: false, items: [validItem] } }),
+    },
+  );
+  if (capped.truncated?.reason === 'page-cap') {
+    pass('fetch() marks returned jobs truncated when page cap stops pagination');
+  } else {
+    fail(`fetch() did not mark page-cap truncation: ${JSON.stringify(capped.truncated)}`);
   }
-  if (rejected) pass('fetch() rejects untrusted hostnames');
-  else fail('fetch() did not reject untrusted hostname');
+
+  // Rejects untrusted hostnames BEFORE making any request
+  const evilCalls = [];
+  let rejectedMsg = '';
+  try {
+    await remotenow.fetch(
+      { api: 'https://evil.example.com/api/jobs' },
+      {
+        fetchJson: async (url) => {
+          evilCalls.push(url);
+          return {};
+        },
+      },
+    );
+  } catch (err) {
+    rejectedMsg = err.message;
+  }
+  if (evilCalls.length === 0 && /untrusted hostname/i.test(rejectedMsg)) {
+    pass('fetch() rejects untrusted hostnames with zero network calls');
+  } else {
+    fail(`untrusted hostname test failed: calls=${evilCalls.length}, msg=${rejectedMsg}`);
+  }
 } catch (err) {
   fail(`remotenow test threw: ${err.stack || err.message}`);
 }
