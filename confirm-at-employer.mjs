@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { checkLivenessViaApi, isAtsPosting, resolveAtsApi } from './liveness-api.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
-import { atsVendorOf } from './ats-vendor.mjs';
+import { atsVendorOf, KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
 import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
@@ -278,8 +278,8 @@ const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'n
 // postings: Getro's vanity domains (#8844), and every other board the scanner
 // reads there (Senjob, Just Join IT, Kalibrr, a Consider VC board, ...). Use
 // the configured board hosts, not discovery provenance: a board result may
-// already link to an employer's ATS. An entry whose URL is an employer's own
-// ATS (Ashby, Greenhouse, ...) stays an employer board.
+// already link to an employer's ATS. An entry whose URL or provider is an
+// employer's own ATS (Ashby, Greenhouse, Teamtailor, ...) stays an employer board.
 function configuredBoardHosts(portalsText) {
   const hosts = new Set();
   try {
@@ -290,7 +290,11 @@ function configuredBoardHosts(portalsText) {
         const url = new URL(entry?.careers_url);
         if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
         const host = url.hostname.toLowerCase().replace(/\.$/, '');
-        if (entry.provider !== 'getro' && atsVendorOf(url.href) !== host) continue;
+        // An employer ATS on a branded domain ("careers.example.com" for a
+        // Teamtailor tenant) is unknown to atsVendorOf(), so the entry's
+        // provider is checked too.
+        if (entry.provider !== 'getro'
+          && (KNOWN_ATS_VENDORS.includes(entry.provider) || atsVendorOf(url.href) !== host)) continue;
         hosts.add(host.replace(/^www\./, ''));
       } catch { /* one malformed board must not hide the other hosts */ }
     }

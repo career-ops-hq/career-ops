@@ -81,3 +81,19 @@ test('only the configured host and its www twin count, not lookalikes', async ()
     assert.equal(r.verdict, 'employer_url', url);
   }
 });
+
+test('a job_boards entry whose provider is an ATS stays an employer board on a branded domain', async () => {
+  // atsVendorOf() cannot tell a branded Teamtailor host from a job board, so
+  // the entry's own provider decides: a known ATS vendor is the employer's.
+  const branded = [
+    'job_boards:',
+    '  - name: Example careers',
+    '    provider: teamtailor',
+    '    careers_url: https://careers.example.com/jobs',
+    '',
+  ].join('\n');
+  const url = 'https://careers.example.com/jobs/123-backend-engineer';
+  const r = await confirmAtEmployer(posting(url), { ...noNetwork, portalsText: branded, checkLiveness: async () => ({ result: 'active' }) });
+  assert.equal(r.verdict, 'employer_url');
+  assert.equal(r.employerUrl, url);
+});
