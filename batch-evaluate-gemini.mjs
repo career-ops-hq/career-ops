@@ -217,7 +217,7 @@ export function parseBatchArgs(args) {
  */
 export function pendingOfferIndices(pipelineLines, limit) {
   const indices = pipelineEntries(pipelineLines.join('\n'))
-    .filter(entry => !entry.finished && !entry.expired)
+    .filter(entry => !entry.finished && !entry.expired && !entry.indented)
     .map(entry => entry.index);
   return limit > 0 ? indices.slice(0, limit) : indices;
 }
@@ -468,7 +468,7 @@ async function verifyPostingLiveness(browser, url) {
 
 export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {
   const entry = parsePipelineEntry(line);
-  if (!entry || entry.checked || entry.expired || !/^https?:\/\//.test(entry.cells[0])) return { line, processed: false };
+  if (!entry || entry.checked || entry.expired || !/^https?:\/\//i.test(entry.cells[0])) return { line, processed: false };
 
   const [url, company, title] = entry.cells;
   let companyHint = company || 'Unknown';

@@ -384,7 +384,9 @@ function reconcile() {
     }
   }
   copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
-  writeFileAtomic(PIPELINE_FILE, newContent);
+  // Through a symlinked inbox (a lane file linked in) to its target: renaming
+  // over the link itself would swap it for a copy and leave the inbox stale.
+  writeFileAtomic(realpathSync(PIPELINE_FILE), newContent);
   console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
   if (refiltered.length) console.log(`🗒️  ${refiltered.length} removal${refiltered.length === 1 ? '' : 's'} logged to ${DISCARD_LOG}`);
 }
