@@ -147,14 +147,31 @@ test("a first batch that fails reports nothing added", async () => {
   assert.deepEqual(result, { added: 0, failure: { kind: "connection" } });
 });
 
+// The route's writers prefer these two paths over the root when they are set,
+// so CAREER_OPS_ROOT does not redirect them: a `npm test` that inherited either
+// would append the fixture offers to the user's own pipeline and scan history,
+// and the change would outlive the temporary root (CodeRabbit on #8895).
+const ISOLATED_ENV = [
+  "CAREER_OPS_ROOT",
+  "CAREER_OPS_CODE_ROOT",
+  "CAREER_OPS_PROFILE",
+  "CAREER_OPS_PIPELINE",
+  "CAREER_OPS_SCAN_HISTORY",
+];
+
 test("one request carrying the whole list adds nothing at all", async () => {
   // What the client did before the batching: the route refuses the body, so the
   // user's "Add all" of a large scan added none of it.
   const { POST } = await import("../../src/app/api/explore/add/route.ts");
   const root = mkdtempSync(path.join(tmpdir(), "explore-add-single-"));
-  const names = ["CAREER_OPS_ROOT", "CAREER_OPS_CODE_ROOT", "CAREER_OPS_PROFILE"];
+  const names = ISOLATED_ENV;
   const previous = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  // Unset as well as saved: the writers prefer these two over the root, so a
+  // value inherited from `npm test` would take the fixture offers outside the
+  // temporary root and leave them there after the cleanup (CodeRabbit on #8895).
   delete process.env.CAREER_OPS_PROFILE;
+  delete process.env.CAREER_OPS_PIPELINE;
+  delete process.env.CAREER_OPS_SCAN_HISTORY;
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
   try {
@@ -182,9 +199,14 @@ test("one request carrying the whole list adds nothing at all", async () => {
 test("a batched add lands every offer through the real route", async () => {
   const { POST } = await import("../../src/app/api/explore/add/route.ts");
   const root = mkdtempSync(path.join(tmpdir(), "explore-add-batches-"));
-  const names = ["CAREER_OPS_ROOT", "CAREER_OPS_CODE_ROOT", "CAREER_OPS_PROFILE"];
+  const names = ISOLATED_ENV;
   const previous = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  // Unset as well as saved: the writers prefer these two over the root, so a
+  // value inherited from `npm test` would take the fixture offers outside the
+  // temporary root and leave them there after the cleanup (CodeRabbit on #8895).
   delete process.env.CAREER_OPS_PROFILE;
+  delete process.env.CAREER_OPS_PIPELINE;
+  delete process.env.CAREER_OPS_SCAN_HISTORY;
   process.env.CAREER_OPS_ROOT = root;
   process.env.CAREER_OPS_CODE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
   try {
