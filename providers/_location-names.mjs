@@ -102,7 +102,7 @@ const POSSIBLE_WORDS = String.raw`(?:m[oö]glich|possible|posible|poss[ií]vel|p
 // What a negation after the marker can deny: that it is possible, allowed or
 // available, in each gender and number ("non autorisés", "no permitidas",
 // "non disponibili", "nie dozwolona").
-const ALLOWED_WORDS = String.raw`(?:${POSSIBLE_WORDS}|erlaubt|gestattet|vorgesehen|verf[uü]gbar|allowed|permitted|available|permitid[oa]s?|autorizad[oa]s?|disponibles?|autoris[eé]e?s?|permis(?:es?)?|consentit[oaie]|disponibil[ei]|dispon[ií]ve(?:l|is)|toegestaan|beschikbaar|till[aå](?:te[nt]|tna)|tillg[aä]nglig[at]?|dozwolon[aey]|dost[eę]pn[aey])`;
+const ALLOWED_WORDS = String.raw`(?:${POSSIBLE_WORDS}|erlaubt|gestattet|vorgesehen|verf[uü]gbar|allowed|permitted|available|permitid[oa]s?|autorizad[oa]s?|disponibles?|autoris[eé]e?s?|permis(?:es?)?|consentit[oaie]|autorizzat[oaie]|disponibil[ei]|dispon[ií]ve(?:l|is)|toegestaan|beschikbaar|till[aå](?:te[nt]|tna)|tillg[aä]nglig[at]?|dozwolon[aey]|dost[eę]pn[aey])`;
 const NEW_REMOTE_MARKER = new RegExp(
   String.raw`(?<![\p{L}\p{N}])${MARKER_WORDS}(?=$|\s*[^\p{L}\s]|\s+${POSSIBLE_WORDS}(?![\p{L}\p{N}]))`,
   'iu',
