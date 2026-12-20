@@ -23,6 +23,16 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
     .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
 }
 
+// What follows a present-tense French closure word when it announces a
+// deadline rather than a closure: a date ("le 15 janvier", ": 15/01/2027", "en
+// mars 2027", "demain", "à partir du 31") or a condition ("dès que", "lorsque",
+// "une fois", "si"), after an optional comma, colon or semicolon. Spelled as
+// normalizeForMatch() leaves the text: accent-free, with an ASCII apostrophe.
+const FRENCH_DEADLINE_WORDS = 'le|au|a|des|en|dans|avant|jusqu|lorsqu|lorsque|quand|apres|si|demain|apres-demain|ce soir|d\'ici|fin|debut|mi'
+  + '|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche'
+  + '|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre';
+const FRENCH_NOT_DEADLINE = String.raw`(?!\s*[,:;]?\s*(?:\d|(?:${FRENCH_DEADLINE_WORDS})\b|une fois))`;
+
 const HARD_EXPIRED_PATTERNS = [
   /job (is )?no longer available/i,
   // "is no longer open" must stay on one sentence of the job copy. "no longer
@@ -130,15 +140,23 @@ const HARD_EXPIRED_PATTERNS = [
   /recrutement (termine|cloture)/i,
   /candidatures (closes|cloturees)/i,
   // The same notices written as sentences, verb included: "Cette offre a
-  // expiré", "Le poste a été pourvu", "Les candidatures sont closes". "Le poste
-  // est à pourvoir" (still to fill) and "L'offre expire le 31 janvier" (a date
-  // ahead) never match. A closing word followed by a date or a condition ("sont
-  // closes le 15 janvier", "dès que nous avons trouvé") announces a deadline.
-  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:a expire|est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b/i,
-  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) (?:a (?:deja )?ete|est(?: deja)?) pourvue?\b/i,
-  /\b(?:cette |l')(?:offre|annonce) (?:a ete|est) (?:cloturee|fermee|desactivee|retiree)\b/i,
-  /\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b(?!\s+(?:le|au|a|des|jusqu|lorsque|quand|apres|une fois|si)\b)/i,
-  /\ble recrutement (?:est|a ete) (?:termine|cloture|clos)\b(?!\s+(?:le|au|a|des|jusqu|lorsque|quand|apres|une fois|si|pour)\b)/i,
+  // expiré", "Le poste a été pourvu", "Les candidatures sont closes". A past
+  // tense states a closure, its date included ("Le recrutement a été clôturé le
+  // 15 novembre"). A present tense followed by a date or a condition announces
+  // a deadline instead ("sont closes le 15 janvier", "est pourvu dès que le
+  // candidat signe"), so FRENCH_NOT_DEADLINE rules those out. "Le poste est à
+  // pourvoir" (still to fill) and "L'offre expire le 31 janvier" never match. A
+  // condition in front ("Si le poste est pourvu, ...") is FRENCH_CONDITION_CLAUSE.
+  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? a expire\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) a (?:deja )?ete pourvue?\b/i,
+  new RegExp(String.raw`\b(?:ce |le |cette |l')(?:poste|offre|annonce) est(?: deja)? pourvue?\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:cette |l')(?:offre|annonce) a ete (?:cloturee|fermee|desactivee|retiree)\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce) est (?:cloturee|fermee|desactivee|retiree)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\bles candidatures ont ete (?:closes|cloturees|fermees)\b/i,
+  new RegExp(String.raw`\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\ble recrutement a ete (?:termine|cloture|clos)\b/i,
+  new RegExp(String.raw`\ble recrutement est (?:termine|cloture|clos)\b${FRENCH_NOT_DEADLINE}`, 'i'),
   // Polish (pracuj.pl and boards on the same layout keep an archived offer
   // online, "Aplikuj" button included, and say it is closed only in a banner).
   // Spelled in the normalized alphabet: normalizeForMatch() folds ą/ń/ż but
@@ -422,6 +440,14 @@ const CONDITION_MARKER = /(?:\b(?:until|till|once|when|whenever|after|before|unl
 const TIME_OR_CONDITION_CLAUSE = new RegExp(
   String.raw`${CONDITION_MARKER.source} (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
 );
+// French openers of a condition or time clause: "Si le poste est pourvu, cette
+// annonce sera retirée" describes what happens once the posting closes. They
+// apply only to a French closure match: "si" is also an Italian pronoun ("si è
+// chiusa") and Spanish "sí", so the shared marker above leaves it out.
+const FRENCH_CONDITION_CLAUSE = new RegExp(
+  String.raw`\b(?:si|s'il|lorsque|lorsqu'\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+);
+const FRENCH_MATCH_START = /^(?:(?:cette|ce|le|les) |l')?(?:offre|poste|annonce|candidatures|recrutement)\b/i;
 const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the |this )?$`, 'iu');
 
 // A bare "etter" opens the clause only when the match itself starts at the
@@ -436,6 +462,7 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
   if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
+  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {

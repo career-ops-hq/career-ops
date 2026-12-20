@@ -7,8 +7,10 @@
 // offre a expiré", "Le poste a été pourvu", "Les candidatures sont closes",
 // "Cette annonce n'est plus en ligne". A closed page that keeps its "Postuler"
 // button then read active, and one without it uncertain, so scan --verify never
-// dropped it. The guards below keep a deadline still ahead and a posting still
-// to fill live.
+// dropped it. The guards below keep live a deadline still ahead, a posting
+// still to fill, and a closure stated under a condition ("Si le poste est
+// pourvu, ..."). A past-tense closure with its date ("a été clôturé le 15
+// novembre") is a closure.
 //
 // Run:  node --test tests/liveness-french-closure-verbs.test.mjs
 
@@ -40,6 +42,10 @@ test('a French closure sentence with its verb is expired', () => {
     'Les candidatures sont désormais closes.',
     'Les candidatures sont clôturées.',
     'Le recrutement est terminé.',
+    'Le recrutement a été clôturé le 15 novembre 2026.',
+    'Les candidatures ont été clôturées le 2 décembre.',
+    'Les candidatures sont closes depuis le 15 novembre.',
+    'Le poste est pourvu, merci de votre intérêt.',
   ]) {
     const r = classify(text);
     assert.equal(r.result, 'expired', `${text} → ${r.result} (${r.code})`);
@@ -55,6 +61,15 @@ test('a deadline still ahead or a post still to fill stays live', () => {
     'L’offre expire le 31 janvier.',
     'Le recrutement est terminé lorsque le candidat a signé son contrat.',
     'Les candidatures sont closes dès que nous avons trouvé le bon profil.',
+    'Si le poste est pourvu, cette annonce sera retirée.',
+    'Lorsque le poste a été pourvu, nous retirons l’annonce.',
+    'Dès que le poste est pourvu, l’offre disparaît du site.',
+    'Cette offre est clôturée le 15 janvier 2027.',
+    'Le poste est pourvu dès que le candidat signe son contrat.',
+    'Les candidatures sont closes, le 15 janvier 2027.',
+    'Les candidatures sont closes : 15/01/2027.',
+    'Les candidatures sont closes en mars 2027.',
+    'Les candidatures sont closes demain.',
   ]) {
     const r = classify(text);
     assert.equal(r.result, 'active', `${text} → ${r.result} (${r.code})`);
