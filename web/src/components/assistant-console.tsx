@@ -17,6 +17,7 @@ import { Modal } from "@/components/ui/modal";
 import { dispatch, type ActionCtx, type DoneInfo } from "@/app/actions/registry";
 import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
 import { scoreNum } from "@/lib/format";
+import { canOpenFollowups } from "@/lib/nav-destinations.mjs";
 import { pendingActOpenerStart } from "@/lib/act-envelope.mjs";
 import { cleanMessages } from "@/lib/assistant-history.mjs";
 import { StatusConfirmationCard, type StatusConfirmationPart } from "@/components/assistant-status-confirmation";
@@ -606,8 +607,9 @@ export function AssistantConsole() {
     if (parts.length) appendParts(parts);
   }
 
-  function buildCtx(): ActionCtx {
+  function buildCtx(followupsEnabled: boolean): ActionCtx {
     return {
+      followupsEnabled,
       t,
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
@@ -658,8 +660,9 @@ export function AssistantConsole() {
     };
   }
 
-  function runDispatch(id: string, args: Record<string, unknown>) {
-    const res = dispatch(id, args, buildCtx());
+  async function runDispatch(id: string, args: Record<string, unknown>) {
+    const followupsEnabled = id === "navigate" && await canOpenFollowups(args?.path);
+    const res = dispatch(id, args, buildCtx(followupsEnabled));
     if (res.status === "done") appendCards(res);
     else if (res.status === "ignored") {
       if (res.note) appendParts([{ type: "note", text: res.note }]);
@@ -836,20 +839,20 @@ export function AssistantConsole() {
           } catch {
             continue;
           }
-          hasActionOutput = runDispatch(e.id, args) || hasActionOutput;
+          hasActionOutput = await runDispatch(e.id, args) || hasActionOutput;
         }
         for (const p of shimNavs) {
           const k = `go:${p}`;
           if (!shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = runDispatch("navigate", { path: p }) || hasActionOutput;
+            hasActionOutput = await runDispatch("navigate", { path: p }) || hasActionOutput;
           }
         }
         for (const f of shimRems) {
           const k = `rem:${f}`;
           if (f && !shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = runDispatch("remember", { fact: f }) || hasActionOutput;
+            hasActionOutput = await runDispatch("remember", { fact: f }) || hasActionOutput;
           }
         }
       }

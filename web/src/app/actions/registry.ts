@@ -11,6 +11,7 @@
 import type { Application, InboxJob } from "@/lib/career-ops";
 import type { Job } from "@/components/jobs/job-store";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
+import { isAllowedPath } from "@/lib/nav-destinations.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
 import { formatBatchSpendConfirmation, requiresBatchSpendConfirmation } from "@/lib/run-cost-estimate.mjs";
@@ -49,6 +50,7 @@ function tx(ctx: ActionCtx, key: string, vars?: Vars): string {
 }
 
 export type ActionCtx = {
+  followupsEnabled: boolean;
   push: (path: string) => void; // router.push — section/detail change
   replace: (path: string) => void; // router.replace — incremental filter tweak
   startJob: (opts: StartJobInput) => string | null;
@@ -111,19 +113,6 @@ const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0
 // Same shape as core normalizeTextKey(s, " ") — keeps accents/CJK, strips punct (#2666).
 const normCompany = (s: string) => normalizeTextKey(s, " ");
 
-// Allow only in-app routes (with optional :segment and ?query). Blocks anything
-// that isn't one of the app's own sections — the model can't navigate offsite.
-function isAllowedPath(p: string): boolean {
-  if (!p.startsWith("/")) return false;
-  if (/^(https?:)?\/\//i.test(p)) return false;
-  const path = p.split(/[?#]/)[0];
-  if (path === "/") return true;
-  // The apply checklist is the one two-segment route. A wider pattern would
-  // also allow /explore/:x/apply and similar paths this app does not have.
-  if (/^\/pipeline\/[^/]+\/apply$/.test(path)) return true;
-  return /^\/(explore|pipeline|portals|analytics|cv|config|apply|jobs)(\/[^/]+)?$/.test(path);
-}
-
 function genBatchId(): string {
   return `batch-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 }
@@ -158,7 +147,7 @@ const ACTIONS: Record<string, ActionDef> = {
     sideEffect: "none",
     run: (raw, ctx) => {
       const path = raw.path;
-      if (!isStr(path) || !isAllowedPath(path)) return { status: "ignored", note: "blocked navigation" };
+      if (!isStr(path) || !isAllowedPath(path, ctx.followupsEnabled)) return { status: "ignored", note: "blocked navigation" };
       ctx.push(path);
       return { status: "done" };
     },
