@@ -99,3 +99,14 @@ test('tracker sync keeps the text after a date, so export does not lose it', (t)
   assert.equal(exported.status, 0, describeSpawn(exported));
   assert.match(exported.stdout, /\| 8 \|.*via referral/);
 });
+
+test('tracker sync keeps a dated cell in Notes, so export does not lose the date', (t) => {
+  const { root, byId } = indexedRows(t);
+  for (const [id, status] of ROWS.filter(([id]) => ['3', '5', '6', '7', '9', '10', '12'].includes(id))) {
+    assert.ok(byId.get(id).notes.includes(`[sync: original status "${status}"]`), `row ${id}: ${byId.get(id).notes}`);
+  }
+  assert.doesNotMatch(byId.get('1').notes, /\[sync:/);
+  const exported = run(root, ['export']);
+  assert.equal(exported.status, 0, describeSpawn(exported));
+  assert.match(exported.stdout, /\| 5 \|.*Applied - 2026-08-03/);
+});
