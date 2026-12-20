@@ -661,7 +661,7 @@ export function AssistantConsole() {
   }
 
   async function runDispatch(id: string, args: Record<string, unknown>) {
-    const followupsEnabled = id === "navigate" && await canOpenFollowups(args.path);
+    const followupsEnabled = id === "navigate" && await canOpenFollowups(args?.path);
     const res = dispatch(id, args, buildCtx(followupsEnabled));
     if (res.status === "done") appendCards(res);
     else if (res.status === "ignored") {

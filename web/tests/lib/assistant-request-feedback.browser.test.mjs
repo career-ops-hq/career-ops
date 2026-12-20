@@ -244,6 +244,14 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   }
   assert.deepEqual(reads, [false, false], "each action reads the setting when it arrives");
 
+  await send("null-navigation");
+  replies.get("null-navigation").end('<<act:navigate null>>\nStill here.\n<<act:navigate {"path":"/followups"}>>');
+  await until(async () => /^(Reply ready|Request failed)/.test(await status.innerText()));
+  assert.equal(await status.innerText(), "Reply ready.");
+  assert.match(await latest.innerText(), /Still here\./);
+  assert.deepEqual(reads, [false, false, false], "only the following valid action reads the setting");
+  assert.equal(new URL(page.url()).pathname, "/pipeline");
+
   await send("closed");
   await page.keyboard.press("Escape");
   await until(() => focused(open));
