@@ -395,3 +395,5 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-14 `2026-12-14-santifer.94` (15 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-14 `2026-12-14-santifer.95` (15 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
 - 2026-12-14 `2026-12-14-santifer.96` (40 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-19 `2026-12-19-santifer.3` (1 board, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-20 `2026-12-20-santifer` (4 boards, source `user-submissions@2026-12-20`): Sent by users of career-ops
