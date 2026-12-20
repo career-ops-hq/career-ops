@@ -115,7 +115,7 @@ Versioned history, works across machines, and you already have Git.
 cd ~/career-data
 git init -b main
 # Keep referee details out of Git, including private remote history.
-printf '\n/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
+printf '\n/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
 git check-ignore -q -- data/references.md || exit 1
 if git ls-files -- data | grep -iq 'references'; then
   echo 'Stop: a reference list or copy is already tracked; resolve this before pushing.' >&2
