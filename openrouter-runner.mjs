@@ -1006,7 +1006,11 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
       // A <br> may carry attributes ("<br class=...>"); it is still a rendered
       // line break, and missing it put two rendered lines on one line.
       .replace(/<\s*br\b[^>]*>/gi, '\n')
-      .replace(/<\s*\/\s*(?:p|div|li|tr|h[1-6]|section|article|header|footer|ul|ol|table)\s*>/gi, '\n')
+      // A pre, dt or dd block ends on its own line: without these closers the
+      // text after them joined the block before it, so a page whose denial sits in
+      // a <pre> put "DataDome" and "Access Denied" on one line and was read as a
+      // bot challenge (CodeRabbit on #8956).
+      .replace(/<\s*\/\s*(?:p|div|li|tr|dt|dd|pre|h[1-6]|section|article|header|footer|ul|ol|table)\s*>/gi, '\n')
       .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
       .replace(/ ?\n ?/g, '\n')
       .replace(/\n{2,}/g, '\n')
