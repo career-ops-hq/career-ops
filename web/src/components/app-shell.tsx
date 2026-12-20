@@ -75,7 +75,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <LanguageToggle className="p-2 text-muted hover:bg-surface-hover hover:text-foreground" />
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex flex-col gap-1">
+          <nav className="flex min-h-24 flex-1 flex-col gap-1 overflow-y-auto">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (
@@ -103,7 +103,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
+          <div className="mt-auto shrink-0 space-y-3 pb-16 pt-4 md-tall:pb-40">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
