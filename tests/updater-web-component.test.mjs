@@ -813,6 +813,45 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (updatedTo(free.result) && !existsSync(`${jobStore}.runner.lock`)) pass('that store idle: both runner locks are held for the swap and released after');
     else fail(`idle other store: ${JSON.stringify(free.result)}`);
 
+    // The scan installer puts the job on another store while the update waits
+    // for the first store's lock. The locks asked for at the start no longer
+    // cover a tick, so the job is read again once they are held: a scan
+    // running on the new store defers the update, and an idle one has its
+    // lock held for the swap in place of the old store's.
+    const movedStore = join(base, 'moved-data-root', 'data', 'scheduled-jobs.json');
+    mkdirSync(dirname(movedStore), { recursive: true });
+    const reinstalled = async (scanOnNewStore) => {
+      seed();
+      const first = tryAcquireDirLockSync(`${jobStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
+      let second = null;
+      let moved = false;
+      let during = null;
+      const out = await txn({
+        scanPlist: plistFor(jobStore),
+        duringNpm: () => { during = during || { old: existsSync(`${jobStore}.runner.lock`), moved: existsSync(`${movedStore}.runner.lock`) }; },
+        prepare: (c) => {
+          c.sleep = () => {
+            if (moved) return;
+            moved = true;
+            writeFileSync(join(c.home, 'Library', 'LaunchAgents', 'io.career-ops.scheduled-scan.plist'), plistFor(movedStore));
+            if (scanOnNewStore) second = tryAcquireDirLockSync(`${movedStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
+            releaseOrWarn(first);
+          };
+        },
+      });
+      if (!moved) releaseOrWarn(first);
+      if (second) releaseOrWarn(second);
+      return { ...out, moved, during, left: existsSync(`${jobStore}.runner.lock`) || existsSync(`${movedStore}.runner.lock`) };
+    };
+    const scanning = await reinstalled(true);
+    if (scanning.moved && scanning.result.status === 'deferred' && /scheduled scan is running/.test(scanning.result.reason) && untouched() && !scanning.left) {
+      pass('the scan job installed again on another store while the update waited, a scan running there: seen once the first locks were held, and deferred to');
+    } else fail(`scan job moved, scan running: ${JSON.stringify({ moved: scanning.moved, result: scanning.result, left: scanning.left })}`);
+    const idle = await reinstalled(false);
+    if (idle.moved && updatedTo(idle.result) && idle.during?.moved === true && idle.during.old === false && !idle.left) {
+      pass('the scan job installed again on an idle store while the update waited: the new store\'s lock is the one held for the swap, and released after');
+    } else fail(`scan job moved, idle: ${JSON.stringify({ moved: idle.moved, result: idle.result, during: idle.during, left: idle.left })}`);
+
     seed();
     const odd = await txn({ service: 'running', scanPlist: '<string>a command this updater cannot read</string>' });
     if (odd.result.status === 'deferred' && /scheduled scan is installed .*cannot be told/.test(odd.result.reason) && untouched() && odd.events.length === 0) {
@@ -2320,9 +2359,13 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const lockDir = webLib.scheduledRunnerLockDir({ dataRoot: repo, env: {} });
     const r = recoverWith({ service: 'running', processDirs: () => { throw new Error('ps table unreadable'); } });
     const owed = webLib.readWebJournal(ctx)?.service?.running === true;
-    if (/cannot be told: looking for them failed \(ps table unreadable\)/.test(r.error) && files() === filesBefore && r.state() === 'stopped' && owed
+    // The refusal says so: no file moved, but the dashboard is down until
+    // recover-web is run again, so it does not say "nothing was changed".
+    const saysStopped = /No file was changed\. The dashboard service was stopped for the recovery and stays stopped until recover-web has restored web\//.test(r.error)
+      && !/Nothing was changed/.test(r.error) && /run recover-web again, or restore it by hand/.test(r.error);
+    if (/cannot be told: looking for them failed \(ps table unreadable\)/.test(r.error) && saysStopped && files() === filesBefore && r.state() === 'stopped' && owed
       && !r.events.includes('launchctl bootstrap') && r.warnings.some((w) => /left stopped: web\/ is not settled/.test(w)) && !existsSync(lockDir)) {
-      pass('recover-web whose process check throws past the swap: refused before anything moved, scan lock released, dashboard left stopped with its start owed');
+      pass('recover-web whose process check throws past the swap: refused before anything moved, scan lock released, dashboard left stopped with its start owed, and the refusal says it is stopped');
     } else fail(`throwing process check: ${JSON.stringify({ ...r, same: files() === filesBefore, state: r.state(), owed, lockLeft: existsSync(lockDir) })}`);
     const resumed = recoverWith({ service: 'stopped' });
     if (restoredWell(resumed) && resumed.state() === 'running') pass('the next recover-web restores web/ first, then starts the dashboard it owed');
