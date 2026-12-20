@@ -3,8 +3,9 @@
 //
 // Before this, the pin stayed. A later move into Applied then found it,
 // reported `already-seeded`, and kept the old date. Only a pin the seeder could
-// have written goes: no note, set on or after the undone move. Logged
-// follow-ups, pins with a note, older pins and other rows' pins stay.
+// have written goes: no note, set on or after the undone move, due on the
+// cadence default from that move. Logged follow-ups, pins with a note, chosen
+// dates, older pins and other rows' pins stay.
 //
 // Run:  node --test tests/set-status-undo-followup-pin.test.mjs
 
@@ -16,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { retractSeededPin } from '../followup-seed.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // A developer shell may point these at real files. The child must not.
@@ -26,7 +28,7 @@ const CLEARED = [
   'CAREER_OPS_FOLLOWUPS_LOCK',
 ];
 
-function sandbox({ status = 'Evaluated', ledger = null, followups = null } = {}) {
+function sandbox({ status = 'Evaluated', notes = '', ledger = null, followups = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-undo-pin-'));
   mkdirSync(join(dir, 'data'));
   const tracker = join(dir, 'data', 'applications.md');
@@ -35,7 +37,7 @@ function sandbox({ status = 'Evaluated', ledger = null, followups = null } = {})
     '# Applications Tracker', '',
     '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
     '|---|---|---|---|---|---|---|---|---|',
-    `| 7 | 2026-02-01 | Acme | Backend Engineer | 4.4/5 | ${status} | ❌ | | |`, '',
+    `| 7 | 2026-02-01 | Acme | Backend Engineer | 4.4/5 | ${status} | ❌ | | ${notes} |`, '',
   ].join('\n'));
   if (ledger) writeFileSync(join(dir, 'data', 'status-log.tsv'), ledger);
   if (followups) writeFileSync(followupsPath, followups);
@@ -74,34 +76,69 @@ test('undo of a move into Applied removes the seeded pin, so re-applying seeds a
   } finally { s.cleanup(); }
 });
 
-test('undo keeps logged follow-ups, noted pins, older pins and other rows', () => {
+test('undo keeps logged follow-ups and every pin the seeder did not write for that move', () => {
   const s = sandbox({
     status: 'Applied',
     ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n',
     followups: [
       LOGGED,
-      '- next #7 2026-02-10 (set 2026-02-01)',
-      '- next #7 2026-02-17 (set 2026-02-03)',
-      '- next #7 2026-02-20 (set 2026-02-05) — recruiter asked for Friday',
-      '- next #8 2026-02-17 (set 2026-02-03)',
+      '- next #7 2026-02-08 (set 2026-02-01)',
+      '- next #7 2026-02-10',
+      '- next #7 2026-02-10 (set 2026-02-03)',
+      '- next #7 2026-02-24 (set 2026-02-04)',
+      '- next #7 2026-02-10 (set 2026-02-05) — recruiter asked for Friday',
+      '- next #8 2026-02-10 (set 2026-02-03)',
       '',
     ].join('\n'),
   });
   try {
     const r = s.run(['--row', '7', '--undo', '--json']);
     assert.equal(r.status, 0, describeSpawn(r));
-    assert.deepEqual(JSON.parse(r.stdout).followupRetracted, { retracted: true, pins: ['- next #7 2026-02-17 (set 2026-02-03)'] });
+    assert.deepEqual(JSON.parse(r.stdout).followupRetracted, { retracted: true, pins: ['- next #7 2026-02-10 (set 2026-02-03)'] });
     assert.deepEqual(s.pins(7), [
-      '- next #7 2026-02-10 (set 2026-02-01)',
-      '- next #7 2026-02-20 (set 2026-02-05) — recruiter asked for Friday',
+      '- next #7 2026-02-08 (set 2026-02-01)',
+      '- next #7 2026-02-10',
+      '- next #7 2026-02-24 (set 2026-02-04)',
+      '- next #7 2026-02-10 (set 2026-02-05) — recruiter asked for Friday',
     ]);
     assert.equal(s.pins(8).length, 1);
     assert.match(s.followupsText(), /\| 1 \| 7 \| 2026-02-04 \|/);
   } finally { s.cleanup(); }
 });
 
+test('undo removes a pin seeded from an Applied date in the notes', () => {
+  const s = sandbox({
+    status: 'Applied',
+    notes: 'Applied 2026-01-30',
+    ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n',
+    followups: '- next #7 2026-02-06 (set 2026-02-03)\n',
+  });
+  try {
+    const r = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).followupRetracted.retracted, true);
+    assert.deepEqual(s.pins(7), []);
+  } finally { s.cleanup(); }
+});
+
+test('the removal keeps the pin when the row is Applied again by the time it runs', async () => {
+  const followups = '- next #7 2026-02-10 (set 2026-02-03)\n';
+  const s = sandbox({ status: 'Applied', followups });
+  try {
+    const result = await retractSeededPin(7, {
+      since: '2026-02-03',
+      trackerPath: join(s.dir, 'data', 'applications.md'),
+      followupsPath: join(s.dir, 'data', 'follow-ups.md'),
+      profilePath: join(s.dir, 'config', 'profile.yml'),
+      lockDir: join(s.dir, 'followups.lock'),
+    });
+    assert.deepEqual(result, { retracted: false, pins: [], reason: 'applied-again' });
+    assert.equal(s.followupsText(), followups);
+  } finally { s.cleanup(); }
+});
+
 test('undo --dry-run reports the pin it would remove and writes nothing', () => {
-  const followups = `${LOGGED}\n- next #7 2026-02-17 (set 2026-02-03)\n`;
+  const followups = `${LOGGED}\n- next #7 2026-02-10 (set 2026-02-03)\n`;
   const s = sandbox({ status: 'Applied', ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n', followups });
   try {
     const r = s.run(['--row', '7', '--undo', '--dry-run', '--json']);
@@ -112,7 +149,7 @@ test('undo --dry-run reports the pin it would remove and writes nothing', () => 
 });
 
 test('undo that leaves the row Applied, or of a move out of Applied, keeps the pin', () => {
-  const pin = '- next #7 2026-02-17 (set 2026-02-03)\n';
+  const pin = '- next #7 2026-02-10 (set 2026-02-03)\n';
   for (const [status, ledger] of [
     ['Applied', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n7\t2026-02-05\tApplied\tApplied\tweb\t\n'],
     ['Responded', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n7\t2026-02-05\tApplied\tResponded\tset-status\t\n'],

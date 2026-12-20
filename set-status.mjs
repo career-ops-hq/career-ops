@@ -1140,6 +1140,7 @@ if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
   followupRetracted = await retractFollowupOnUndo(target.num, {
     trackerPath: APPS_FILE,
     since: undone.date,
+    authoredNotes,
     dryRun: flags.dryRun,
     quiet: flags.json,
   });
