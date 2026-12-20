@@ -25,6 +25,21 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<details>
+<summary><strong>Nowość w 2.0 · career-ops Map.</strong> Twój skan może teraz przeszukiwać miliony ofert pracy z dziesiątek tysięcy firm. <em>Obejrzyj (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Szukaj razem z nami wszystkimi.</strong> Map powstaje z <a href="employers/">rejestru</a>, do którego każdy może dodawać firmy: <a href="https://career-ops.org/map">przez stronę internetową</a> lub <a href="employers/README.md">przez pull request</a>. Każda firma jest sprawdzana, zanim do niego&nbsp;trafi.<br>
+<strong>Mniej tokenów.</strong> Oferty z Map trafiają do ciebie przez skrypt skanowania, a nie przez twojego agenta przeszukującego&nbsp;sieć.<br>
+<strong>Twoje CV nigdy nie jest wysyłane do&nbsp;Map.</strong>
+</p>
+
+<p align="center">Jak go zdobyć: <a href="#szybki-start">zainstaluj career-ops poniżej</a> i powiedz tak, gdy zapyta twój pierwszy skan. · <a href="https://career-ops.org/map">Przeglądaj Map w&nbsp;przeglądarce</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Stworzone przez <a href="https://github.com/santifer"><strong>@santifer</strong></a>, z udziałem&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.pl.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.pl.md#builders">900+ kontrybutorów</a></p>
@@ -154,7 +169,7 @@ Wklej ofertę. Powie ci, czy ten wieczór jest tego wart.
 - **Nie dla ciebie?** Ocenia rolę względem twojego prawdziwego CV i każe odpuścić słabe dopasowanie. Możesz to nadpisać.
 - **Warto?** Przygotowuje szkic CV, listu motywacyjnego i odpowiedzi. Ty je czytasz. Ty je wysyłasz.
 - **Z kim rozmawiać?** Znajduje osobę i przygotowuje szkic wiadomości. Nigdy jej nie wysyła.
-- **Gdzie to wszystko trafia?** Każda aplikacja zostaje na twoim komputerze. Do nas nic nie jest wysyłane.
+- **Gdzie to wszystko trafia?** Twoje CV nigdy nie opuszcza twojego komputera, poza wybranym przez ciebie dostawcą AI i pracodawcami, do których aplikujesz. Nic o tobie nie jest udostępniane bez twojego „tak”. Szczegóły w [Co opuszcza twój komputer](#co-opuszcza-twój-komputer).
 - **Czego powinienem się nauczyć?** Po serii odmów nazywa lukę.
 
 Pierwsze uruchomienia są szorstkie. Jeszcze cię nie zna. Porozmawiaj z nim: twoje CV, czego chcesz, czego odmawiasz. Potraktuj to jak pierwszy tydzień rekrutera.
@@ -165,10 +180,32 @@ Przy pierwszym uruchomieniu pyta o to wszystko na czacie. Nic do ręcznej konfig
 
 - **Automatycznie wysyłać aplikacji.** Przygotowuje szkic odpowiedzi do każdego pola; ty sprawdzasz i klikasz Wyślij. Skrypt nigdy nie wykonuje POST (`prepare-application.mjs`).
 - **Nie wysyła maili.** Tylko szkice. W całym kodzie nie ma żadnego transportu poczty.
-- **Nie dzwoni do domu.** Bez telemetrii, bez naszego backendu. Twoje CV idzie z twojej maszyny do wybranego przez ciebie dostawcy AI i nigdzie indziej. Jedyny publiczny rejestr to to repozytorium: `HIRED.md` i jego issues.
+- **Nie udostępnia niczego o tobie bez twojego „tak”.** Twoje CV i profil idą z twojej maszyny do wybranego przez ciebie dostawcy AI i do pracodawców, do których aplikujesz, i nigdzie indziej. Przeszukiwanie wspólnej mapy to twój wybór: najpierw pyta, wysyła tylko twoje filtry wyszukiwania, a wyłączysz je przez `index: off`. Jedyny publiczny rejestr to to repozytorium: `HIRED.md` i jego issues.
 - **Nie namawia do aplikowania poniżej 4.0/5.** Powie, żeby tego nie robić. Możesz to zignorować, a on to powie.
 
 Przeredagowuje twoje CV; nigdy nie wolno mu go zmyślać. Kontrola w kodzie zatrzymuje PDF z liczbami lub faktami, których nie ma ani w twoim CV, ani w `article-digest.md`, ale nie potrafi jeszcze ocenić każdego przeformułowania. Czytaj każde CV przed wysłaniem. Szczegóły w [FAQ](#faq).
+
+## career-ops Map
+
+Wspólna mapa tego, kto zatrudnia, tworzona przez tych, którzy szukają. Miliony ofert pracy z portali kariery dziesiątek tysięcy firm. Każda oferta prowadzi do oryginalnego ogłoszenia. Za darmo, bez konta.
+
+- **Szukaj razem z nami wszystkimi.** Przy pierwszym skanie career-ops pyta: „Przeszukać też career-ops Map? Wysyłane są tylko twoje filtry wyszukiwania, nigdy twoje CV”. Z Map twój skan sięga poza firmy z twojej listy. Zobacz [Co opuszcza twój komputer](#co-opuszcza-twój-komputer).
+- **Mniej tokenów.** Oferty z Map trafiają do ciebie przez skrypt skanowania, a nie przez twojego agenta przeszukującego sieć.
+- **Wybierz firmy do własnej listy.** `node employers-pick.mjs --name telefonica` pokazuje pasujące portale kariery w rejestrze dołączonym do career-ops. Dodaj `--write`, żeby wpisać je do swojego `portals.yml`. Nie używa sieci ani AI.
+- **Powstaje z otwartego rejestru.** Map powstaje z [rejestru](employers/), do którego każdy może dodawać firmy: [przez stronę internetową](https://career-ops.org/map) lub [przez pull request](employers/README.md). Każda firma jest sprawdzana, zanim do niego trafi.
+
+Zobacz na [career-ops.org/map](https://career-ops.org/map).
+
+## Co opuszcza twój komputer
+
+- **Do wybranego przez ciebie dostawcy AI:** wszystko, co każesz mu przeczytać, w tym twoje CV. Obowiązuje jego polityka prywatności.
+- **Do wspólnej mapy, tylko jeśli powiesz tak:** career-ops pyta, zanim pierwszy raz przeszuka mapę (albo ustawiasz `index: on`). Potem każdy skan wysyła twoje filtry wyszukiwania: słowa z twojego filtra tytułów oraz, jeśli je ustawisz, tryb pracy, rodzaj zatrudnienia i kraj, plus datę, od której szukać. Nigdy twojego CV, profilu ani aplikacji. Serwer nie przechowuje treści twojego wyszukiwania. Żeby egzekwować limity użycia, liczy zapytania na adres pod losowym odciskiem, który zmienia się codziennie; te liczniki są codziennie usuwane. Jeśli korzystasz z mapy, `doctor` sprawdza też, czy serwer działa. Ustaw `index: off`, żeby przestać; uruchom `node scan.mjs --index-debug`, żeby wypisać dokładne zapytania bez ich wysyłania.
+- **Do career-ops.org, tylko jeśli udostępniasz firmy:** po skanie z Map career-ops może zapytać, czy udostępnić śledzone przez ciebie portale kariery, których rejestr jeszcze nie ma (najwyżej raz w miesiącu). Jeśli powiesz tak, najpierw czyta jedną stronę każdego portalu, żeby sprawdzić, czy są na nim oferty, a potem wysyła adres każdego portalu do career-ops.org, i nic więcej: ani twojego imienia, ani CV, ani wyszukiwania. Jak każda strona internetowa, widzi twój adres IP, gdy się łączysz. Jeśli to się nie uda, możesz zamiast tego otworzyć publiczny pull request: tam twoja nazwa użytkownika jest publiczna obok dodanych przez ciebie firm, a commit zawiera imię i nazwisko oraz adres e-mail, których używa twoje konto GitHub. Zobacz [Share a company you know](employers/README.md#share-a-company-you-know).
+- **Gdy aplikujesz:** to, co wpiszesz w formularz pracodawcy, trafia do tego pracodawcy. To ty klikasz Wyślij.
+- **Do portali z ofertami i innych usług:** zapytania potrzebne do tego, o co prosisz, wysyłane bezpośrednio z twojej maszyny, w tym przez każdy włączony przez ciebie plugin. Aplikacja webowa pobiera logo firm z Google: Google otrzymuje domenę, którą career-ops ma lub zgaduje dla tej firmy (może spróbować więcej niż jednej), oraz, jak przy każdym zapytaniu, twój adres IP. Pyta też GitHub, czy jest nowa wersja, a jej instalacja pobiera pakiety z npm i przeglądarkę dla Playwright. W trybie deweloperskim Next.js sprawdza też w npm swoją najnowszą wersję.
+- **Do nas nic więcej.** Brak analityki w narzędziu, brak konta. Jeśli otworzysz link do career-ops.org, to zwykła wizyta na stronie, a strona ma własną analitykę.
+
+Kto prowadzi serwer i jak długo co przechowuje: [informacja o prywatności](https://career-ops.org/privacy#index-server).
 
 ## Funkcje
 
@@ -190,7 +227,7 @@ Przeredagowuje twoje CV; nigdy nie wolno mu go zmyślać. Kontrola w kodzie zatr
 | **Bank historii na rozmowy** | Gromadzi historie STAR+Refleksja między ocenami: 5-10 głównych historii, które możesz dopasować do pytań behawioralnych, jakie dostaniesz |
 | **Skrypty negocjacyjne** | Frameworki negocjacji wynagrodzenia, odpowiedź na obniżkę geograficzną, wykorzystanie konkurencyjnych ofert                              |
 | **Szkice maili aplikacyjnych** | Formalne maile do rekrutera, z polecenia lub na zimno z raportu albo wklejonego opisu, z tematem, checklistą załączników, udokumentowanymi punktami dopasowania i blokiem kontaktowym z profilu. Tylko szkice: career-ops nigdy nie wysyła, nie składa i nie klika niczego. |
-| **Skaner portali**       | 100+ wstępnie skonfigurowanych firm (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + własne zapytania wyszukiwania w sieci po Ashby, Greenhouse, Lever, Wellfound |
+| **Skaner portali**       | Ma rejestr 50 000+ firm: career-ops Map (opcjonalnie) przeszukuje za ciebie ich oferty pracy, a `employers-pick` dodaje dowolną z nich do twojej własnej listy, która zaczyna się od 180+ wstępnie skonfigurowanych (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + własne zapytania wyszukiwania w sieci po Ashby, Greenhouse, Lever, Wellfound |
 | **Odkrywanie firm po finansowaniu** | Komenda `company:funded` (najpierw przegląd) pokazuje firmy z niedawnym finansowaniem i diagnostykę źródeł z ustrukturyzowanych publicznych feedów, bez edytowania twoich danych |
 | **Przetwarzanie wsadowe** | Równoległa ocena przez headless workery CLI (`claude -p` / `opencode run`)                                                             |
 | **Dashboard TUI**        | Interfejs terminalowy do przeglądania, filtrowania i sortowania pipeline'u                                                               |
@@ -396,7 +433,7 @@ Wszystkie korzystają z jednego routera, `.agents/skills/career-ops/SKILL.md`, i
 
 ## Skonfigurowane portale
 
-Skaner ma **100+ firm** gotowych do skanowania i **35+ zapytań wyszukiwania** po głównych portalach z ofertami. Skopiuj `templates/portals.example.yml` do `portals.yml` i dodaj własne:
+career-ops ma rejestr **50 000+ firm**. career-ops Map (opcjonalnie) przeszukuje za ciebie ich oferty pracy; dowolną z nich dodasz do własnej listy przez `employers-pick`. Twoja lista zaczyna się od **180+ firm** i **40+ zapytań wyszukiwania** po głównych portalach z ofertami. Skopiuj `templates/portals.example.yml` do `portals.yml` i dodaj własne:
 
 **Laboratoria AI:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **Voice AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -605,7 +642,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops to lokalne narzędzie open source, NIE usługa hostowana.** Używając tego oprogramowania, przyjmujesz do wiadomości, że:
 
-1. **Ty kontrolujesz swoje dane.** Twoje CV, dane kontaktowe i dane osobowe zostają na twojej maszynie i są wysyłane bezpośrednio do wybranego przez ciebie dostawcy AI (Anthropic, OpenAI itd.). Nie zbieramy, nie przechowujemy ani nie mamy dostępu do żadnych twoich danych.
+1. **Ty kontrolujesz swoje dane.** Twoje CV, dane kontaktowe i dane osobowe zostają na twojej maszynie i są wysyłane bezpośrednio do wybranego przez ciebie dostawcy AI (Anthropic, OpenAI itd.) oraz do pracodawców, do których aplikujesz. Nie zbieramy ich ani nie przechowujemy. Jeśli zdecydujesz się przeszukiwać career-ops Map, jego serwer otrzymuje twoje filtry wyszukiwania, nigdy twoje CV: zobacz [Co opuszcza twój komputer](#co-opuszcza-twój-komputer).
 2. **Ty kontrolujesz AI.** Domyślne prompty instruują AI, by nie wysyłało aplikacji automatycznie, ale modele AI mogą zachowywać się nieprzewidywalnie. Jeśli modyfikujesz prompty lub używasz innych modeli, robisz to na własne ryzyko. **Zawsze sprawdzaj poprawność treści wygenerowanych przez AI przed wysłaniem.**
 3. **Ty przestrzegasz regulaminów stron trzecich.** Musisz używać tego narzędzia zgodnie z regulaminami portali kariery, z którymi wchodzisz w interakcję (Greenhouse, Lever, Workday, LinkedIn itd.). Nie używaj tego narzędzia do spamowania pracodawców ani przeciążania systemów ATS.
 4. **Brak gwarancji.** Oceny to rekomendacje, nie prawda. Modele AI mogą halucynować umiejętności lub doświadczenie. Autorzy nie ponoszą odpowiedzialności za wyniki zatrudnienia, odrzucone aplikacje, ograniczenia kont ani żadne inne konsekwencje.

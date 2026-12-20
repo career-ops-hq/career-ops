@@ -710,8 +710,8 @@ if (WANTS_HELP) {
   process.exit(0);
 }
 
-// Below the project's Node floor (lib/node-floor.mjs, #4801) the tracker's
-// node:sqlite cannot load, so every suite that runs tracker.mjs or doctor.mjs
+// Below the project's Node floor (lib/node-floor.mjs, #4801) undici or the
+// tracker's node:sqlite cannot load, so every suite that runs them
 // fails, each with the cause buried in its own output, and only after a full
 // run. Say so once, up front, the way doctor.mjs does, and run nothing. Called
 // where each kind of run starts, after its own flag checks, so a usage error
@@ -4036,8 +4036,8 @@ try {
 }
 
 if (
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] })
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] })
 ) {
   pass('application-answers CLI rejects missing option values');
 } else {
@@ -5550,7 +5550,7 @@ try {
 // still dedup against the bare form, while an identity-bearing param (e.g.
 // Greenhouse's gh_jid) must NOT be stripped.
 try {
-  const { normalizeUrlForDedup } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const { normalizeUrlForDedup, seenJobKey } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   const bare = 'https://acme.jobs.personio.com/job/2670127';
   const withLang = `${bare}?language=en`;
@@ -5609,10 +5609,10 @@ try {
       pipelinePath: join(fixtureRoot, 'data', 'pipeline.md'),
       applicationsPath: join(fixtureRoot, 'data', 'applications.md'),
     });
-    if (seen.has(normalizeUrlForDedup(bare)) && seen.has(normalizeUrlForDedup(withLang))) {
+    if (seen.has(seenJobKey(bare)) && seen.has(seenJobKey(withLang))) {
       pass('scan.mjs loadSeenUrls dedups a history row against a cosmetic query-suffix variant (#2065)');
     } else {
-      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(normalizeUrlForDedup(bare))} has(withLang)=${seen.has(normalizeUrlForDedup(withLang))}`);
+      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(seenJobKey(bare))} has(withLang)=${seen.has(seenJobKey(withLang))}`);
     }
 
     // Same dedupUrl-once pattern the main-loop and runSeedScan/scan-ats-full
@@ -5621,7 +5621,7 @@ try {
     let dupeCount = 0;
     let newCount = 0;
     for (const jobUrl of [bare, withLang, withTrailingSlash]) {
-      const dedupUrl = normalizeUrlForDedup(jobUrl);
+      const dedupUrl = seenJobKey(jobUrl);
       if (seen.has(dedupUrl)) {
         dupeCount++;
       } else {
@@ -11279,44 +11279,7 @@ try {
   }
   rmSync(highRangeTmp, { recursive: true, force: true });
 
-  // Range-vs-range: two concurrent --count 4 reservations must not overlap.
-  // Terminates by construction: each restart strictly advances the base.
-  let reserveRetries = 1;
-  while (reserveRetries >= 0) {
-    const concTmp = mkdtempSync(join(tmpdir(), 'career-ops-reserve-conc-'));
-    try {
-      const spawnReserve = () => new Promise(resolve => {
-        const child = spawn(NODE, [RESERVE, '--count', '4'], {
-          env: { ...process.env, CAREER_OPS_REPORTS_DIR: concTmp, CAREER_OPS_BATCH_STATE: join(concTmp, 'batch-state.tsv') },
-        });
-        let stdout = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.on('close', () => resolve(stdout.trim()));
-      });
-      const [rangeX, rangeY] = await Promise.all([spawnReserve(), spawnReserve()]);
-      const toNums = r => {
-        const [s, e] = r.split('-').map(Number);
-        return Array.from({ length: e - s + 1 }, (_, i) => s + i);
-      };
-      const overlap = toNums(rangeX).filter(n => toNums(rangeY).includes(n));
-      if (rangeX && rangeY && overlap.length === 0) {
-        pass(`concurrent --count 4 reservations are disjoint (${rangeX} vs ${rangeY})`);
-      } else {
-        throw new Error(`concurrent ranges overlap: ${rangeX} vs ${rangeY} share [${overlap}]`);
-      }
-      break;
-    } catch (e) {
-      if (reserveRetries > 0) {
-        warn(`concurrent reservation test flaked (${e.message}). Retrying once...`);
-        reserveRetries -= 1;
-      } else {
-        fail(`concurrent reservation test failed: ${e.message}`);
-        break;
-      }
-    } finally {
-      rmSync(concTmp, { recursive: true, force: true });
-    }
-  }
+  // Range-vs-range contention: tests/reserve-report-num-concurrency.test.mjs.
 
   // --release with a range deletes every sentinel in it.
   const reserveRunFail = (args, dir) => {
@@ -17684,7 +17647,7 @@ try {
   //
   // In the REQUIRED suite on purpose: web-ci.yml is informative-only, so asserting
   // this only there would gate nothing. Importing is safe — these are
-  // dependency-free ESM modules and the root suite runs on Node >= 22.13.
+  // dependency-free ESM modules and the root suite runs on Node >= 22.19.
   const webLib = join(ROOT, 'web', 'src', 'lib');
   const runRoutePath = join(ROOT, 'web', 'src', 'app', 'api', 'run', 'route.ts');
   if (!existsSync(webLib)) {

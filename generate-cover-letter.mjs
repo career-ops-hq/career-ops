@@ -668,8 +668,10 @@ export const DEFAULT_COVER_MAX_PAGES = 1;
  * the PDF still builds.
  *
  * Wording is allowed when cv.md, voice-dna.md, cv-facts.json or the candidate's
- * own answers for this letter already use it. Read before the ATS pass, which
- * replaces long dashes and would hide them.
+ * own answers for this letter already use it. The template connectors and the
+ * run of "-ed" bullets are about rhythm, so they are noted wherever the words
+ * come from, as in a CV. Read before the ATS pass, which replaces long dashes
+ * and would hide them.
  *
  * @param {string} html - The letter's HTML before the ATS text pass.
  * @param {{root?: string, payload?: object}} [options]
@@ -697,6 +699,10 @@ export async function coverLetterVoiceNotes(html, { root = getCareerOpsRoot(), p
       `Voice check warning for cover letter: ${dashes.map((dash) => `an ${dash}`).join(", ")}. `
       + "Cover mode bans long dashes. The PDF replaces them, but the draft and any text you paste elsewhere keep them.",
     );
+  }
+  for (const issue of issues) {
+    if (issue.kind !== "connector" && issue.kind !== "bullet-verb-ed") continue;
+    notes.push(`Voice check warning for cover letter: ${issue.value}. The PDF still builds.`);
   }
   return notes;
 }

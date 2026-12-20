@@ -45,6 +45,10 @@ export default {
           url: j.url.trim(),
           company: typeof j.company_name === 'string' && j.company_name.trim() ? j.company_name.trim() : (entry.name || 'Working Nomads'),
           location: typeof j.location === 'string' ? j.location.trim() : '',
+          // Every posting on this board is remote, and its location field is an
+          // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
+          // Without isRemote, workplace_policy reads it as an office location.
+          isRemote: true,
         };
         // `pub_date` is ISO 8601 with an offset (2026-10-29T09:50:51-04:00).
         const postedAt = toEpochMs(j.pub_date);

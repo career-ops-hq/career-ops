@@ -324,7 +324,16 @@ export function cvTermsNotInJd(keywords, cvText, { html = false } = {}) {
     if (headingMarker) {
       const level = headingMarker[1].length;
       const heading = headingText(line, level);
-      if (/^(?:skills?|technical skills|core competencies|competencies)$/i.test(heading || '')) {
+      // A trailing colon (`## Skills:`, `## Core Competencies：`) is punctuation,
+      // not part of the name — the same reading isExperienceHeading() gives an
+      // Experience heading (#9545). Without it the section was never read and
+      // the review list came back empty, which reads as "nothing missing".
+      // With the colon outside the emphasis (`## *Skills*:`) toPlainText left
+      // the asterisks around the name, so a wrapper the colon removal exposes
+      // is stripped too.
+      const title = String(heading ?? '').normalize('NFC').trim().replace(/\s*[:\uFF1A]$/, '')
+        .replace(/^(\*{1,3}|_{1,3})(\S(?:.*?\S)?)\1$/, '$2').trim();
+      if (/^(?:skills?|technical skills|core competencies|competencies)$/i.test(title)) {
         skillsLevel = skillsLevel === null ? level : Math.min(skillsLevel, level);
       }
       else if (skillsLevel !== null && level <= skillsLevel) skillsLevel = null;
@@ -649,9 +658,10 @@ export function htmlToText(html) {
     // Strip comments first so a comment can't shelter a tag from the strips below.
     .replace(/<!--[\s\S]*?-->/g, ' ')
     // Match the full opening tag (incl. attributes) before the lazy body, and
-    // tolerate whitespace in the closing tag — a stricter filter CodeQL accepts.
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
+    // accept whitespace or attributes in the closing tag, as browsers do (</script\t\n bar>).
+    // The {0,256} cap keeps a long run of unclosed end tags linear.
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]{0,256}>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]{0,256}>/gi, ' ')
     .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag));
   return decodeEntities(text).replace(/\s+/g, ' ').trim();
 }

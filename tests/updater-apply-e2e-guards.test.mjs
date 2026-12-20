@@ -173,8 +173,9 @@ cp.execSync = function (command) {
 
   // ── #3052: a target older than the installed version is refused ──────────
   {
-    if (min === 0) throw new Error(`installed VERSION ${installedVersion} has no older minor to publish — pick another older version`);
-    publish(`${maj}.${min - 1}.0`);
+    // X.0.0 has no older minor: the previous major is older too.
+    if (min === 0 && maj === 0) throw new Error(`installed VERSION ${installedVersion} has no older version to publish`);
+    publish(min > 0 ? `${maj}.${min - 1}.0` : `${maj - 1}.99.0`);
     const r = apply(inst);
     if (r.status !== 0 && /is older than installed .*refusing/.test(r.stdout + r.stderr) && !/Update complete/.test(r.stdout) && state(inst) === before) {
       pass('a target older than the installed version is refused and no tracked file changed (#3052)');
