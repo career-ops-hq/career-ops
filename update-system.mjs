@@ -6523,7 +6523,8 @@ async function recoverWeb() {
     if (result.status === 'restarted') {
       console.log(result.serviceError
         ? 'No interrupted web/ update was found, but an earlier one had stopped the dashboard service and was interrupted before starting it again.'
-        : `No interrupted web/ update was found. An earlier one had stopped the dashboard service and was interrupted before starting it again: ${result.restarted ? 'started it' : 'it is running again'}.`);
+        : `No interrupted web/ update was found. An earlier one had stopped the dashboard service and was interrupted before starting it again: ${
+          result.restarted ? 'started it' : result.dropped ? 'this checkout has no dashboard service left to start, so nothing was started' : 'it is running again'}.`);
       if (result.serviceError) {
         console.error(`The dashboard service could not be started again: ${result.serviceError}`);
         console.error(DASHBOARD_START_HINT);

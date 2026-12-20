@@ -291,7 +291,9 @@ try {
       const warning = r.stderr.split('\n').find((line) => line.includes('still owes a dashboard start')) || '';
       const webDirs = [join(inst, 'web'), join(realpathSync(inst), 'web')];
       const records = [record, join(realpathSync(outside), 'career-ops', 'web-update', 'restart-pending.json')];
-      const names = (list, text) => list.some((path) => text.includes(path));
+      // The path an instruction names, whole: `restart-pending.json.bak` is
+      // not the record, and `web-old` is not web/.
+      const names = (list, text, around) => list.includes((around.exec(text) || [])[1]);
       const [check, unclear, other, start, settled] = [
         warning.slice(warning.indexOf('first check'), warning.indexOf('If the check fails')),
         warning.slice(warning.indexOf('If the check fails'), warning.indexOf('If it prints another')),
@@ -299,10 +301,11 @@ try {
         warning.slice(warning.indexOf('If it prints this checkout'), warning.indexOf('Once `node web')),
         warning.slice(warning.indexOf('Once `node web')),
       ];
-      if (applied.status === 0 && r.status === 0 && /WorkingDirectory/.test(check) && names(webDirs, check)
-        && /keep /.test(unclear) && names(records, unclear) && /do not start or restart it, and remove /.test(other) && names(records, other)
+      if (applied.status === 0 && r.status === 0 && /WorkingDirectory/.test(check) && names(webDirs, check, /must print (.*)\. $/)
+        && names(records, unclear, /keep (.*) and run the check again later\. $/)
+        && names(records, other, /do not start or restart it, and remove (.*), since the start it records /)
         && /start the dashboard with/.test(start) && !/remove /.test(start)
-        && /still prints this checkout's web\/, remove /.test(settled) && names(records, settled) && !warning.includes(join(inst, '.git', 'career-ops'))) {
+        && names(records, settled, /still prints this checkout's web\/, remove (.*), so a later recover-web /) && !warning.includes(join(inst, '.git', 'career-ops'))) {
         pass('core-only rollback owing a dashboard start: the steps check the service runs this checkout\'s web/ first, keep the record while that is unclear, and name the record in the git directory');
       } else fail(`owed start, core-only rollback: ${JSON.stringify(warning)} ${tail(r)}`);
     } finally {
