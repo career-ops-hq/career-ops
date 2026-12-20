@@ -53,7 +53,7 @@ Run the career-ops tracker mode and summarize the current statuses.
 
 Determine the mode from `$mode`:
 
-If `$mode` is `help`, `menu`, or `all`, or the user asks for career-ops help, the menu, "all commands" or "more workflows" without naming a task, show the full command catalog below and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command. A request for help with a task ("help me evaluate this job: <URL>") routes to that task's mode by the table below.
+If `$mode` is `help`, `menu`, or `all`, or the user asks for career-ops help, the menu, "all commands" or "more workflows" without naming a task, show the full command catalog below and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command. A request for help with a task ("help me evaluate this job: <URL>") is not a discovery request: route it by the rules below.
 
 | Input | Mode |
 |-------|------|
