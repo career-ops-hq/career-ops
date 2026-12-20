@@ -123,7 +123,7 @@ if git ls-files -- data | grep -iq 'references'; then
 fi
 git add -A
 # A nested .gitignore can re-include a copy, so re-check what is staged.
-if git diff --cached --name-only -- data | grep -iq 'references'; then
+if git diff --cached --name-only | grep -iq 'references'; then
   git reset -q
   echo 'Stop: a reference list or copy is staged; remove it from the data folder before pushing.' >&2
   exit 1
@@ -145,7 +145,7 @@ second repository over the checkout, the project's `.gitignore` silently skips `
 To back up later:
 
 ```bash
-cd ~/career-data && git add -A && ! git diff --cached --name-only -- data | grep -iq 'references' && git commit -m "backup $(date +%F)" && git push
+cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -m "backup $(date +%F)" && git push
 ```
 
 To schedule that, use the same tools as [scheduled scans](AUTOMATION.md) (cron, launchd,
@@ -153,7 +153,7 @@ Task Scheduler) with the command above. In a crontab, `%` has a special meaning,
 it as `\%`:
 
 ```bash
-0 20 * * * cd ~/career-data && git add -A && ! git diff --cached --name-only -- data | grep -iq 'references' && git commit -q -m "backup $(date +\%F)" && git push -q
+0 20 * * * cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -q -m "backup $(date +\%F)" && git push -q
 ```
 
 **On a new machine** (or at the start of a cloud session):
@@ -177,8 +177,9 @@ Keep secrets out of it: API keys belong in `.env` / `.career-ops.env` in the che
 not in the data folder. The `git grep --cached` line in the first block checks what you
 staged before anything is committed or pushed. Run it again after `git add -A` whenever
 you add files you did not write yourself. The later backup commands stop without committing
-if any staged path contains `references`; if that happens, run `git status`, move the copy out
-of the data folder and unstage it.
+if any staged path contains `references`, anywhere in the repository (the check is deliberately
+broad, so a harmless file with that word in its name also stops it); if that happens, run
+`git status`, then move a referee copy out of the folder, or rename a harmless file, and unstage it.
 
 ---
 
@@ -220,7 +221,7 @@ restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 `restore` recreates the folder's full original path inside the target directory, so
 find `career-data` under `~/restore` and move it into place afterwards.
 
-The default example uses the same broad, case-insensitive `references` substring pattern to exclude the list, hidden copies, editor wrappers and backup suffixes. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
+If you already run a restic command from an earlier version of this guide, replace it with the command above before you create `data/references.md`; snapshots already written keep any earlier copy. The default example uses the same broad, case-insensitive `references` substring pattern to exclude the list, hidden copies, editor wrappers and backup suffixes. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
 
 restic also writes to S3, Backblaze B2, SFTP and rclone remotes. If you lose the password,
 the backup cannot be read.
