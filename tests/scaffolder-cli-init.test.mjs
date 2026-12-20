@@ -48,21 +48,24 @@ function runInit(t, { args, tag }) {
   const preload = join(dir, 'stub.cjs');
   const log = join(dir, 'calls.jsonl');
   writeFileSync(preload, PRELOAD);
-  const env = { ...process.env, SCAFFOLDER_STUB_LOG: log, SCAFFOLDER_STUB_TAG: tag ?? '' };
   const result = spawnSync(process.execPath, ['--require', preload, CLI, 'init', ...args], {
-    cwd: dir, env, encoding: 'utf8', timeout: 30_000,
+    cwd: dir,
+    env: { ...process.env, SCAFFOLDER_STUB_LOG: log, SCAFFOLDER_STUB_TAG: tag ?? '' },
+    encoding: 'utf8', timeout: 30_000,
   });
   const calls = existsSync(log)
     ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     : [];
-  return { dir, env, result, calls };
+  return { dir, result, calls };
 }
 
 test('init clones the latest release tag into the named folder and installs there', (t) => {
   const tag = 'career-ops-v1.37.0';
-  const { dir, env, result, calls } = runInit(t, { args: ['my-ws'], tag });
+  const { dir, result, calls } = runInit(t, { args: ['my-ws'], tag });
   assert.equal(result.status, 0, describeSpawn(result));
-  const npm = npmCommand(['install'], { env });
+  // The live process.env, as cli.mjs passes it. A spread copy loses Windows'
+  // case-insensitive lookup, so under Git Bash (COMSPEC) it would miss ComSpec.
+  const npm = npmCommand(['install']);
   assert.deepEqual(calls, [
     { kind: 'exec', file: 'git', args: ['--version'], cwd: null },
     { kind: 'fetch', url: LATEST_RELEASE },
@@ -76,9 +79,9 @@ test('init clones the latest release tag into the named folder and installs ther
 });
 
 test('init without a usable release clones main into ./career-ops and says why', (t) => {
-  const { env, result, calls } = runInit(t, { args: [] });
+  const { result, calls } = runInit(t, { args: [] });
   assert.equal(result.status, 0, describeSpawn(result));
-  const npm = npmCommand(['install'], { env });
+  const npm = npmCommand(['install']);
   assert.deepEqual(calls, [
     { kind: 'exec', file: 'git', args: ['--version'], cwd: null },
     { kind: 'fetch', url: LATEST_RELEASE },
