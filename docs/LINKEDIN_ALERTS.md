@@ -49,6 +49,20 @@ the 15-minute worker in step 4. Remove the crontab entry to stop downloading.
 10 * * * * sh "$HOME/poll-jobs.sh"
 ```
 
+Keep cron failure notifications enabled. If curl reports error 63 (file too
+large), the temporary file is discarded and nothing reaches the worker. Before
+the 24-hour window rolls over, download the same URL outside the inbox with a
+larger limit you can safely store. Split the completed download on whole lines
+with `split -l 1 -a 4 jobs.ndjson job-`. After splitting finishes, rename each
+part under 2,000,000 bytes with a unique `.tensorust.ndjson` suffix and move
+it into the inbox. Keep the original until the parts are archived. For any
+single oversized event, copy its public job URL into a plain text alert instead.
+Choose a narrower public watch if the feed keeps exceeding the limit.
+
+If the worker reports a scan history write failure, check the history file
+permissions and available disk space. The next poll retries the pending batch
+and skips jobs already saved to the pipeline.
+
 Only this script contacts Tensorust. The request contains the public watch ID
 and feed filters. Your CV, pipeline and tracker stay local. The free personal
 feed covers the last 24 hours, so a longer gap can miss jobs. Commercial
