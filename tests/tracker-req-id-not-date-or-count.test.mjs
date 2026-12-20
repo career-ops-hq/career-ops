@@ -89,9 +89,15 @@ function runTracker(t, script, rows, addition) {
     CAREER_OPS_TRACKER: tracker,
     CAREER_OPS_ADDITIONS: additions,
     CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(additions),
+    // dedup-tracker redirects follow-up history when it removes a row: keep
+    // that history, its lock and the tracker index in this temp folder.
+    CAREER_OPS_FOLLOWUPS: join(base, 'follow-ups.md'),
+    CAREER_OPS_FOLLOWUPS_LOCK: join(base, 'follow-ups.lock'),
+    CAREER_OPS_TRACKER_DB: join(base, 'tracker.db'),
   };
   delete env.CAREER_OPS_DATA_DIR;
   delete env.CAREER_OPS_CODE_ROOT;
+  delete env.CAREER_OPS_PROFILE;
   execFileSync(NODE, [join(ROOT, script)], { encoding: 'utf-8', env });
   return readFileSync(tracker, 'utf-8').split('\n').filter((line) => /^\|\s*\d+\s*\|/.test(line));
 }
