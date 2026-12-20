@@ -43,7 +43,7 @@ test('each place in a joined location gets its own country-code check', () => {
 });
 
 test('a country name or a postal code in the country slot keeps a foreign place blocked', () => {
-  const block = buildLocationFilter({ always_allow: ['united states'], block: ['perth', 'chennai', 'milano', 'sydney', 'dresden'] });
+  const block = buildLocationFilter({ always_allow: ['united states'], block: ['perth', 'chennai', 'milano', 'sydney', 'dresden', 'toronto'] });
   for (const location of [
     'Perth, WA, Australia',
     'Perth, WA, AU, 6000',
@@ -55,6 +55,7 @@ test('a country name or a postal code in the country slot keeps a foreign place 
     'Perth, WA, Australia · Milano, MI, Italy',
     'Perth, WA, Australia / Milano',
     'Dresden, SN, Germany, DE 01067',
+    'Toronto, ON, CA',
   ]) {
     assert.equal(block(location), false, `${location} stays blocked`);
   }
@@ -73,6 +74,7 @@ test('a country name or a postal code in the country slot keeps a foreign place 
     'Sunnyvale, CA, USA, United Kingdom',
     'Austin, TX, U.S., Waterloo, ON, Canada',
     'Austin, TX, U.S.A., Waterloo, ON, Canada',
+    'Austin, TX, U.S., Toronto, ON, CA',
   ]) {
     assert.equal(usBlock(location), true, `${location} passes as a US place`);
   }

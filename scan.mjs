@@ -698,8 +698,9 @@ function compileUsStateAbbrev(abbr) {
 // code after the US ("Chicago, USA, IL 60606") is not a postal part. The FL in
 // "Coconut Creek, FL 33073" stays a state too. A state name after its own code
 // is the state, not a country: "Atlanta, GA, Georgia, 30303". A list joined by
-// commas that names the US before a foreign country keeps its US places:
-// "Austin, TX, USA, Waterloo, ON, Canada".
+// commas that names the US before a foreign country, by name or by code, keeps
+// its US places: "Austin, TX, USA, Waterloo, ON, Canada", "Austin, TX, U.S.,
+// Toronto, ON, CA".
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
@@ -760,7 +761,8 @@ function splitPlacesWithoutCountryCode(lower) {
     } else if (USPS_CODES.has(code) && parts.at(-2).trim() === code) {
       return [place];
     }
-    return code === 'us' ? [parts.slice(0, -1).join(',')] : [];
+    if (code === 'us') return [parts.slice(0, -1).join(',')];
+    return US_IN_PLACE_RE.test(place) ? [place] : [];
   });
 }
 
