@@ -75,13 +75,21 @@ export function normalizeText(s) {
 }
 
 /**
- * The boundary-delimited pattern for one normalized term: see countOccurrences().
+ * The boundary-delimited pattern for one normalized term. A space between two
+ * words of the term also matches a hyphen in the text: the keyword "full
+ * stack" finds "Full-Stack", which an exact match missed, telling the
+ * candidate to add a keyword the CV already carries. The rule runs one way
+ * only. A hyphenated spelling in the text is always the compound, but a spaced
+ * one can be ordinary prose: "fine tuning the funnel" must not count as the
+ * skill "Fine-tuning" (see AMBIGUOUS_LOWER_CANONICAL). So a hyphen in the term
+ * stays a hyphen, and a missing separator ("fullstack") is still another word.
  *
  * @param {string} t - A term already passed through normalizeText().
  * @returns {RegExp} A global pattern.
  */
 function termPattern(t) {
-  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
   return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
 }
 
