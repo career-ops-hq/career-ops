@@ -81,6 +81,12 @@ eq('an earlier clause cancelling another appointment keeps the date',
   extractInterviewDate('We cancelled the old appointment and your interview is on December 16, 2026.'), '2026-12-16');
 eq('"and cancelled your interview on" still cancels the date',
   extractInterviewDate('We reviewed your file and cancelled your interview on December 16, 2026.'), null);
+eq('"and" joining a second cancelled object still cancels the date',
+  extractInterviewDate('Interview on a weekday.\nWe cancelled your screening and your interview on December 16, 2026.'), null);
+eq('a move to an ordinal street keeps the date',
+  extractInterviewDate('We rescheduled your interview for December 16, 2026, moved to 5th Avenue.'), '2026-12-16');
+eq('a date rescheduled to an ordinal day with a time is the old one',
+  extractInterviewDate('Interview on a weekday.\nWe rescheduled your interview on December 3, 2026 to 5th at noon.'), null);
 {
   const started = Date.now();
   const date = extractInterviewDate(`Your interview on December 3, 2026 is not postponed${' '.repeat(5000)}really.`);

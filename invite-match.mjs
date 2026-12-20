@@ -520,7 +520,7 @@ const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
 // target has to be a date, so a move to another time ("from 9 a.m. to 10 a.m.")
 // keeps the date.
 const MOVED_TO_DATE = new RegExp(
-  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
+  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)(?=\s*(?:[.,;!?)]|$)|\s+(?:at|from|between|in|by|@)\b|\s+\d)|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
   'i',
 );
 // A contrast can start a clause about another appointment: "We cancelled the
@@ -532,6 +532,10 @@ const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet|and)\b/gi;
 // cancelled it" are still about this one.
 const OWN_SUBJECT = /^\W*\w+[\s,]+(?:the|that|this|our|your|their|an?|another|other|we|they|i|he|she)\b/i;
 const REFERS_BACK = /\b(?:it|this\s+one)\b/i;
+// Before the cue, "and" starts an independent clause only if a subject and a
+// verb follow it ("and your interview is on ..."). "and your interview on ..."
+// is a second object of the verb before it.
+const AND_CLAUSE = /^and\s+(?:the|that|this|our|your|their|an?|another|we|they|i|he|she|it)\b[^;]*?\b(?:is|are|was|were|will|has|have|had|remains?|stays?|starts?|takes?|\w+ed)\b/i;
 
 // Whether the clause holding the cue at `index` calls the interview off. The
 // whole clause is read, so "We cancelled your interview on ..." counts, and
@@ -547,8 +551,12 @@ function calledOff(body, index) {
     const at = sentenceStart + contrast.index;
     // Before the cue, "and" starts a new clause ("We cancelled the old
     // appointment and your interview is on ...") unless it joins a call-off
-    // to the cue ("...and cancelled your interview on ...").
-    if (at < index) { if (!/^and$/i.test(contrast[0]) || !CALLED_OFF.test(text.slice(at, index))) start = at; }
+    // to the cue ("...and cancelled your interview on ...") or adds a second
+    // object ("We cancelled your screening and your interview on ...").
+    if (at < index) {
+      const between = text.slice(at, index);
+      if (!/^and$/i.test(contrast[0]) || (AND_CLAUSE.test(text.slice(at, end)) && !CALLED_OFF.test(between))) start = at;
+    }
     else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
   }
   // Blanked rather than removed, so offsets in the clause still match body.
