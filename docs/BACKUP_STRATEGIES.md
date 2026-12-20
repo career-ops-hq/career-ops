@@ -115,7 +115,7 @@ Versioned history, works across machines, and you already have Git.
 cd ~/career-data
 git init -b main
 # Keep referee details out of Git, including private remote history.
-printf '\n/data/references.md\n' >> .gitignore
+printf '\n/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS].[mM][dD]*\n' >> .gitignore
 git check-ignore -q -- data/references.md || exit 1
 git ls-files --error-unmatch -- data/references.md >/dev/null 2>&1 && exit 1
 git add -A
@@ -177,14 +177,14 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --exclude '/data/references.md' --progress
+rclone sync ~/career-data gdrive:career-data --exclude '/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS].[mM][dD]*' --progress
 ```
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
 same direction every time, and use `rclone copy` if you would rather never delete on the
 remote. To restore, swap the arguments: `rclone copy gdrive:career-data ~/career-data`.
 
-The example excludes the reference list and consent records. Remove that exclusion only after explicitly choosing to copy third-party details to that destination; encryption alone is not an inclusion decision. An exclusion does not remove copies already uploaded: manage those separately through the provider. Apply the same exclusion to any scheduled sync.
+The example excludes the reference list and consent records, including hidden copies, editor wrappers and backup suffixes such as `.bak`, `.orig`, `.old` and `.save` (also repeated suffixes and case variants). These deliberately broad filename patterns can exclude unrelated files containing the same basename; review the exclusions before use. Remove that exclusion only after explicitly choosing to copy third-party details to that destination; encryption alone is not an inclusion decision. An exclusion does not remove copies already uploaded: manage those separately through the provider. Apply the same exclusion to any scheduled sync.
 
 There is no history: a file you damage today is synced over tomorrow's copy. Turn on your
 provider's version history, or combine this with Pattern 3.
@@ -199,7 +199,7 @@ any earlier day.
 
 ```bash
 restic -r /Volumes/Backup/career-data init         # choose a password and store it safely
-restic -r /Volumes/Backup/career-data backup ~/career-data --exclude '**/data/references.md'
+restic -r /Volumes/Backup/career-data backup ~/career-data --exclude '**/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS].[mM][dD]*'
 restic -r /Volumes/Backup/career-data snapshots
 restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 ```
@@ -207,7 +207,7 @@ restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 `restore` recreates the folder's full original path inside the target directory, so
 find `career-data` under `~/restore` and move it into place afterwards.
 
-The default example excludes the reference list and consent records. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
+The default example uses the same broad, case-insensitive basename pattern to exclude the list, hidden copies, editor wrappers and backup suffixes. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
 
 restic also writes to S3, Backblaze B2, SFTP and rclone remotes. If you lose the password,
 the backup cannot be read.
