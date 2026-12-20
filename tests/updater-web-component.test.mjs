@@ -216,11 +216,40 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     try { webLib.startDashboardService(ctxFor(platform)); return 'started'; } catch (err) { return err.message; }
   });
   // Read-only queries only: nothing stopped or started.
-  const askedManager = recorded.filter((call) => !call.startsWith('powershell.exe') && !call.startsWith('systemctl --user show ')).length;
+  const askedManager = recorded.filter((call) => !call.startsWith('powershell.exe') && !call.startsWith('systemctl --user show ') && !call.startsWith('launchctl print ')).length;
   if (others.every((o) => o.installed && !o.running && o.detail.includes(otherWeb)) && askedManager === 0
     && startRefused.every((m) => /was not started: .* runs .*other-checkout/.test(m))) {
     pass('a dashboard running another checkout\'s web/: reported installed and not this one\'s, never stopped or started from here');
   } else fail(`other checkout's dashboard: ${JSON.stringify({ others, startRefused, recorded })}`);
+  {
+    // launchd runs the job as it was when loaded, and a stop acts on that
+    // job: an install interrupted between writing the plist and loading it
+    // leaves the two naming different checkouts. The web/ the loaded job
+    // runs in is read from launchd's own report.
+    const loadedIn = (dir) => {
+      const c = ctxFor('darwin');
+      const recording = c.run;
+      const print = { status: 0, stdout: `gui/501/io.career-ops.web = {\n\tstate = running\n\n\tprogram = /bin/sh\n\tworking directory = ${dir}\n\n\tpid = 4242\n}\n`, stderr: '' };
+      try {
+        return webLib.dashboardServiceState({ ...c, run: (command, args) => { const out = recording(command, args); return command === 'launchctl' && args[0] === 'print' ? print : out; } });
+      } catch (err) {
+        return err.message;
+      }
+    };
+    recorded.length = 0;
+    // The plist names another checkout (as written above); the loaded job is this one's.
+    const oursLoaded = loadedIn(svcWeb);
+    writeDefinitions(svcWeb);
+    // The plist names this checkout; the loaded job is another's.
+    const othersLoaded = loadedIn(otherWeb);
+    const agree = loadedIn(svcWeb);
+    writeDefinitions(otherWeb);
+    if (typeof oursLoaded === 'string' && /launchd runs the dashboard job io\.career-ops\.web in this checkout's web\/, but .* now names .*other-checkout/.test(oursLoaded)
+      && othersLoaded.installed && !othersLoaded.running && /launchd has loaded runs .*other-checkout.*not this checkout's web\//.test(othersLoaded.detail)
+      && agree.running === true && agree.started === true && !agree.detail && recorded.every((call) => call.startsWith('launchctl print '))) {
+      pass('darwin: the loaded dashboard job\'s folder is read from launchd: another checkout\'s job under this checkout\'s plist is left alone, this checkout\'s job under another\'s plist defers');
+    } else fail(`loaded dashboard job and its plist: ${JSON.stringify({ oursLoaded, othersLoaded, agree, recorded })}`);
+  }
   if (process.platform !== 'win32') {
     // A plist that cannot be looked at (here: its folder is a link to itself)
     // is not an absent one: launchd may still run that dashboard.
@@ -731,8 +760,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
 
   {
     seed();
+    // The first two queries are for the loaded scan job (before and after its
+    // locks are taken), the third for the dashboard.
     const { result, events, state } = await txn({ service: 'running' });
-    if (updatedTo(result) && JSON.stringify(events) === JSON.stringify(['launchctl print', 'launchctl bootout', 'npm ci', 'npm run', 'launchctl bootstrap', 'launchctl print']) && state() === 'running') {
+    if (updatedTo(result) && JSON.stringify(events) === JSON.stringify(['launchctl print', 'launchctl print', 'launchctl print', 'launchctl bootout', 'npm ci', 'npm run', 'launchctl bootstrap', 'launchctl print']) && state() === 'running') {
       pass('running service: stopped before the swap, started after install and build; web/ committed in one commit on top');
     } else fail(`running service: ${JSON.stringify({ result, events, state: state() })}`);
   }
@@ -804,7 +835,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const lock = tryAcquireDirLockSync(`${jobStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
     const busy = await txn({ service: 'running', scanPlist: plistFor(jobStore) });
     if (lock) releaseOrWarn(lock);
-    if (busy.result.status === 'deferred' && /scheduled scan is running/.test(busy.result.reason) && untouched() && busy.events.length === 0) {
+    if (busy.result.status === 'deferred' && /scheduled scan is running/.test(busy.result.reason) && untouched() && busy.events.every((e) => e === 'launchctl print')) {
       pass('a scan running on the store its job was installed with (another data directory): found and deferred to');
     } else fail(`scan on another store: ${JSON.stringify(busy)}`);
 
@@ -817,7 +848,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // for the first store's lock. The locks asked for at the start no longer
     // cover a tick, so the job is read again once they are held: a scan
     // running on the new store defers the update, and an idle one has its
-    // lock held for the swap in place of the old store's.
+    // lock held for the swap along with the old store's (a tick started
+    // before the job moved may still be on its way to that one).
     const movedStore = join(base, 'moved-data-root', 'data', 'scheduled-jobs.json');
     mkdirSync(dirname(movedStore), { recursive: true });
     const reinstalled = async (scanOnNewStore) => {
@@ -848,9 +880,39 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('the scan job installed again on another store while the update waited, a scan running there: seen once the first locks were held, and deferred to');
     } else fail(`scan job moved, scan running: ${JSON.stringify({ moved: scanning.moved, result: scanning.result, left: scanning.left })}`);
     const idle = await reinstalled(false);
-    if (idle.moved && updatedTo(idle.result) && idle.during?.moved === true && idle.during.old === false && !idle.left) {
-      pass('the scan job installed again on an idle store while the update waited: the new store\'s lock is the one held for the swap, and released after');
+    if (idle.moved && updatedTo(idle.result) && idle.during?.moved === true && idle.during.old === true && !idle.left) {
+      pass('the scan job installed again on an idle store while the update waited: the new store\'s lock and the first store\'s are both held for the swap, and released after');
     } else fail(`scan job moved, idle: ${JSON.stringify({ moved: idle.moved, result: idle.result, during: idle.during, left: idle.left })}`);
+
+    // An interrupted scan install: the plist names one store, and the job
+    // launchd still has loaded ticks on another. That store's lock is taken
+    // too, read from the command launchd reports for the loaded job.
+    const loadedStore = join(base, 'loaded-data-root', 'data', 'scheduled-jobs.json');
+    mkdirSync(dirname(loadedStore), { recursive: true });
+    const withLoadedJob = (c) => {
+      const answering = c.run;
+      c.run = (command, args) => {
+        const out = answering(command, args);
+        if (command !== 'launchctl' || args[0] !== 'print' || !String(args[1]).endsWith('/io.career-ops.scheduled-scan')) return out;
+        return { status: 0, stdout: `\tstate = waiting\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\tcd '${repo}' && touch '${loadedStore}.tick' && 'node' 'web/scripts/scheduled-jobs-runner.mjs'\n\t}\n`, stderr: '' };
+      };
+    };
+    seed();
+    const loadedLock = tryAcquireDirLockSync(`${loadedStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
+    const loadedBusy = await txn({ scanPlist: plistFor(jobStore), prepare: withLoadedJob });
+    if (loadedLock) releaseOrWarn(loadedLock);
+    const loadedBusyOk = loadedBusy.result.status === 'deferred' && /scheduled scan is running/.test(loadedBusy.result.reason) && untouched();
+    seed();
+    let heldDuring = null;
+    const loadedIdle = await txn({
+      scanPlist: plistFor(jobStore),
+      prepare: withLoadedJob,
+      duringNpm: () => { heldDuring = heldDuring || { plist: existsSync(`${jobStore}.runner.lock`), loaded: existsSync(`${loadedStore}.runner.lock`) }; },
+    });
+    if (loadedBusyOk && updatedTo(loadedIdle.result) && heldDuring?.plist === true && heldDuring.loaded === true
+      && !existsSync(`${jobStore}.runner.lock`) && !existsSync(`${loadedStore}.runner.lock`)) {
+      pass('darwin: a loaded scan job on another store than its plist names (an interrupted install): that store\'s lock is taken too, and a scan running there defers the update');
+    } else fail(`loaded scan job on another store: ${JSON.stringify({ busy: loadedBusy.result, idle: loadedIdle.result, heldDuring })}`);
 
     seed();
     const odd = await txn({ service: 'running', scanPlist: '<string>a command this updater cannot read</string>' });
@@ -1812,6 +1874,56 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       } else fail(`in-place lock neither recorded nor removed: ${JSON.stringify({ journalRefused, lockRefused, result: stuck.result, lockLeft, kept: kept?.indexLock, then: then.result?.status ?? then.error })}`);
     }
 
+    // The record of the in-place lock cannot be written, and by then the lock
+    // is not the file this run opened (removed by hand, taken by another
+    // writer), or cannot be compared with it: it is not removed. Unchecked,
+    // it stays on record with the journal kept.
+    {
+      const [realRename, realFstat] = [fsCjs.renameSync, fsCjs.fstatSync];
+      const refuseRecord = async ({ swap, blindFstat }) => {
+        let refused = 0;
+        fsCjs.linkSync = function (from, to) {
+          if (/[\\/]index\.lock$/.test(String(to))) throw Object.assign(new Error('ENOTSUP: operation not supported, link'), { code: 'ENOTSUP' });
+          return realLink.apply(this, arguments);
+        };
+        fsCjs.renameSync = function (from, to) {
+          if (/[\\/]journal\.json$/.test(String(to)) && existsSync(indexLock) && refused === 0) {
+            refused++;
+            if (swap) {
+              fsCjs.unlinkSync(indexLock);
+              writeFileSync(indexLock, 'another writer');
+            }
+            throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+          }
+          return realRename.apply(this, arguments);
+        };
+        fsCjs.fstatSync = function () {
+          if (blindFstat && refused > 0) throw Object.assign(new Error('EIO: i/o error, fstat'), { code: 'EIO' });
+          return realFstat.apply(this, arguments);
+        };
+        syncBuiltinESMExports();
+        try {
+          seed();
+          const out = await txn();
+          return { result: out.result, refused, lock: existsSync(indexLock) ? read(indexLock) : null, record: webLib.readWebJournal(ctx)?.indexLock ?? null };
+        } finally {
+          [fsCjs.linkSync, fsCjs.renameSync, fsCjs.fstatSync] = [realLink, realRename, realFstat];
+          syncBuiltinESMExports();
+        }
+      };
+      const swapped = await refuseRecord({ swap: true, blindFstat: false });
+      rmSync(indexLock, { force: true });
+      const swappedThen = webLib.readWebJournal(ctx) === null ? 'settled' : (recoverWith().result?.status ?? 'threw');
+      const blind = await refuseRecord({ swap: false, blindFstat: true });
+      rmSync(indexLock, { force: true });
+      const blindThen = recoverWith();
+      if (swapped.refused === 1 && swapped.lock === 'another writer' && ['settled', 'restored'].includes(swappedThen)
+        && blind.refused === 1 && blind.result.status === 'unrecovered' && /could be neither recorded .* nor checked before it was released \(EIO/.test(blind.result.reason)
+        && blind.lock !== null && blind.record?.path === indexLock && restoredWell(blindThen)) {
+        pass('an in-place index.lock whose record fails: another writer\'s lock in its place is left, and one that cannot be compared stays on record with the journal kept');
+      } else fail(`in-place lock, record failing: ${JSON.stringify({ swapped, swappedThen, blind, blindThen: blindThen.result?.status ?? blindThen.error })}`);
+    }
+
     // Killed holding such a lock: nothing proves it is the update's, so
     // recover-web never removes it. It keeps the journal and stops on the lock
     // instead of reporting a recovery that leaves git unable to write the
@@ -2421,6 +2533,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (restoredWell(resumed) && resumed.state() === 'running') pass('the next recover-web restores web/ first, then starts the dashboard it owed');
     else fail(`after the refused recovery: ${JSON.stringify({ status: resumed.result?.status, error: resumed.error, state: resumed.state() })}`);
     rmSync(join(repo, 'data'), { recursive: true, force: true });
+  }
+  {
+    // Killed while carrying the user's files out of web/: web/ is the old
+    // tree without them. A recovery that stops the dashboard and is then
+    // refused leaves it stopped, as past the swap, until web/ is restored.
+    // Killed before that (staging), web/ is whole, and the dashboard is
+    // started again on the refusal.
+    const refusedAt = (rename) => {
+      seed();
+      rmSync(reachedFile, { force: true });
+      const crash = spawnSync(process.execPath, ['-e', crashScript({ rename })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+      const phase = webLib.readWebJournal(ctx)?.phase;
+      const r = recoverWith({ service: 'running', processDirs: () => { throw new Error('ps table unreadable'); } });
+      const refused = { killed: crash.status !== 0, phase, error: r.error ?? '', state: r.state(), started: r.events.includes('launchctl bootstrap') };
+      const resumed = recoverWith({ service: refused.state });
+      return { ...refused, resumed: restoredWell(resumed) && resumed.state() === 'running' };
+    };
+    const carrying = refusedAt(journalRenamesBefore('carrying') + 2);
+    const staging = refusedAt(journalRenamesBefore('carrying'));
+    rmSync(join(repo, 'data'), { recursive: true, force: true });
+    if (carrying.killed && carrying.phase === 'carrying' && carrying.state === 'stopped' && !carrying.started
+      && /No file was changed\. The dashboard service was stopped for the recovery and stays stopped/.test(carrying.error) && carrying.resumed
+      && staging.killed && staging.phase === 'staging' && staging.state === 'running' && staging.started && /Nothing was changed/.test(staging.error) && staging.resumed) {
+      pass('recover-web refused after stopping the dashboard: left stopped once files were being carried out of web/, started again when web/ was still whole; the next run restores and starts it');
+    } else fail(`refused recovery by phase: ${JSON.stringify({ carrying, staging })}`);
   }
   {
     // The update went through but its journal could not be removed: not

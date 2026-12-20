@@ -104,7 +104,10 @@ try {
         pass(`the running dashboard service (${process.platform}) is stopped before the swap and started after the build`);
       } else fail(`service sequence ${JSON.stringify(seq)}, state ${read(svcState)}`);
     }
-    if (!calls().some((c) => JSON.stringify(c.args || []).includes('scheduled-scan') || JSON.stringify(c.args || []).includes('recurring scan'))) {
+    // launchd is asked what the loaded scan job runs (`launchctl print`, a
+    // read): that is the only call that may name it.
+    const readOnly = (c) => (c.args || [])[0] === 'print';
+    if (!calls().some((c) => !readOnly(c) && (JSON.stringify(c.args || []).includes('scheduled-scan') || JSON.stringify(c.args || []).includes('recurring scan')))) {
       pass('the scheduled-scan job is never installed, stopped or started');
     } else fail('a scheduled-scan service was touched');
     const c = cli(['check']);
