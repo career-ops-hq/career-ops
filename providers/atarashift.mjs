@@ -2,11 +2,12 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { sleep } from './_http.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
-import { workplaceField } from './_workplace-type.mjs';
+import { normalizeWorkplaceType, workplaceField } from './_workplace-type.mjs';
 
 const SITE_ORIGIN = 'https://atarashift.com';
 const TRUSTED_HOST = 'atarashift.com';
@@ -15,6 +16,7 @@ const DEFAULT_MAX_PAGES = 100;
 const MAX_PAGES_CAP = 300;
 const DEFAULT_DETAIL_LIMIT = 80;
 const PAGE_DELAY_MS = 180;
+const JOB_LINK_RE = /<a[^>]+href="\/jobs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/i;
 
 /**
  * Enforce HTTPS and host pinned to atarashift.com to prevent SSRF.
@@ -72,7 +74,6 @@ function parseSlashDate(ddmmyyyy) {
  *   title: string;
  *   company: string;
  *   location: string;
- *   salary: string;
  *   postedAt?: number;
  *   workplaceType: string;
  *   visaText: string;
@@ -104,9 +105,6 @@ export function parseAtarashiftCards(html) {
     const dateMatch = fullText.match(/\b(\d{2}\/\d{2}\/\d{4})\b/);
     const postedAt = dateMatch ? parseSlashDate(dateMatch[1]) : undefined;
 
-    const salMatch = fullText.match(/¥\s*[\d.]+\s*[MK]\s*-\s*¥\s*[\d.]+\s*[MK]/i);
-    const salary = salMatch ? salMatch[0].replace(/\s+/g, ' ').trim() : '';
-
     let location = 'Japan';
     if (dateMatch) {
       const dateIdx = segments.findIndex((s) => s === dateMatch[1]);
@@ -115,10 +113,15 @@ export function parseAtarashiftCards(html) {
       }
     }
 
+    // Read workplaceType only from dedicated badge segments (never company/location text)
     let workplaceType = '';
-    if (/\bRemote\b/i.test(fullText)) workplaceType = 'remote';
-    else if (/\bHybrid\b/i.test(fullText)) workplaceType = 'hybrid';
-    else if (/\bOn-?site\b/i.test(fullText)) workplaceType = 'onsite';
+    for (const seg of segments.slice(1)) {
+      const normalized = normalizeWorkplaceType(seg);
+      if (normalized) {
+        workplaceType = normalized;
+        break;
+      }
+    }
 
     const visaParts = [];
     const enM = fullText.match(/EN:\s*([^|]+)/i);
@@ -134,7 +137,6 @@ export function parseAtarashiftCards(html) {
       title,
       company,
       location,
-      salary,
       postedAt,
       workplaceType,
       visaText: visaParts.join(' | '),
@@ -183,7 +185,7 @@ export default {
 
   detect(entry) {
     if (entry?.provider === 'atarashift') {
-      return { url: entry.careers_url || DEFAULT_BOARD_URL };
+      return { url: entry.careers_url || entry.api || DEFAULT_BOARD_URL };
     }
     const raw = String(entry?.careers_url || entry?.api || '');
     if (/^https?:\/\/(?:www\.)?atarashift\.com(?:\/|$)/i.test(raw)) {
@@ -193,18 +195,24 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const baseUrl = entry?.careers_url || DEFAULT_BOARD_URL;
+    const baseUrl = entry?.careers_url || entry?.api || DEFAULT_BOARD_URL;
     assertAtarashiftUrl(baseUrl);
 
     const maxPages = resolveMaxPages(entry, ctx);
     const seen = new Set();
     const collected = [];
+    let stoppedByCap = false;
 
     for (let page = 1; page <= maxPages; page++) {
       const pageUrl = buildPageUrl(baseUrl, page);
-      const html = await ctx.fetchText(pageUrl, { redirect: 'error' });
+      const html = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' });
       const cards = parseAtarashiftCards(html);
-      if (cards.length === 0) break;
+      if (cards.length === 0) {
+        if (page === 1 && JOB_LINK_RE.test(String(html ?? ''))) {
+          throw new Error('atarashift: posting links present on page 1 but 0 cards parsed (markup may have changed)');
+        }
+        break;
+      }
 
       let addedOnPage = 0;
       for (const c of cards) {
@@ -214,15 +222,20 @@ export default {
         addedOnPage++;
       }
       if (addedOnPage === 0) break;
-      if (page < maxPages) {
-        await (ctx.sleep ? ctx.sleep(PAGE_DELAY_MS) : sleep(PAGE_DELAY_MS));
+
+      if (page === maxPages) {
+        stoppedByCap = true;
+        break;
       }
+      await (ctx.sleep ? ctx.sleep(PAGE_DELAY_MS) : sleep(PAGE_DELAY_MS));
     }
 
-    const detailLimit = Number.isInteger(entry?.detail_limit) && entry.detail_limit > 0
-      ? entry.detail_limit
+    const fetchDetailsEnabled = entry?.atarashift?.fetchDetails === true;
+    const isProbe = ctx?.maxPages != null && ctx.maxPages <= 2;
+    const rawDetailLimit = entry?.atarashift?.detailLimit ?? entry?.detail_limit;
+    const detailLimit = Number.isInteger(rawDetailLimit) && rawDetailLimit >= 0
+      ? rawDetailLimit
       : DEFAULT_DETAIL_LIMIT;
-    const skipDetails = Boolean(ctx?.maxPages && ctx.maxPages <= 2);
 
     let detailFetched = 0;
     /** @type {Job[]} */
@@ -235,14 +248,14 @@ export default {
       let location = c.location;
 
       const wanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted(c.title) : true;
-      if (!skipDetails && wanted && detailFetched < detailLimit) {
+      if (fetchDetailsEnabled && !isProbe && wanted && detailFetched < detailLimit) {
         detailFetched++;
         try {
-          const detailHtml = await ctx.fetchText(c.url, { redirect: 'error' });
+          const detailHtml = await fetchTextWithRetry(ctx, c.url, { redirect: 'error' });
           const ld = parseAtarashiftJsonLd(detailHtml);
           if (ld) {
             if (ld.description) {
-              description = htmlToText(decodeEntities(String(ld.description)));
+              description = htmlToText(decodeEntities(String(ld.description)), { cap: Infinity });
             }
             if (ld.datePosted) {
               const ts = Date.parse(String(ld.datePosted));
@@ -259,7 +272,7 @@ export default {
           }
           await (ctx.sleep ? ctx.sleep(100) : sleep(100));
         } catch {
-          // Keep list-level metadata if detail page fetch fails
+          // Keep list-level metadata if detail page fetch fails after retries
         }
       }
 
@@ -275,6 +288,11 @@ export default {
         ...workplaceField(c.workplaceType),
       };
       jobs.push(job);
+    }
+
+    if (stoppedByCap) {
+      console.warn(`[atarashift] Reached page cap (${maxPages}); results may be incomplete.`);
+      markTruncated(jobs, 'page-cap');
     }
 
     return jobs;

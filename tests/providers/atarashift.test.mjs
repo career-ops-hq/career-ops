@@ -18,23 +18,23 @@ try {
   if (d1?.url === 'https://atarashift.com/jobs') pass('detect() resolves explicit provider: "atarashift"');
   else fail(`detect explicit failed: ${JSON.stringify(d1)}`);
 
-  const d2 = atarashift.detect({ careers_url: 'https://atarashift.com/jobs?lang=en' });
-  if (d2?.url === 'https://atarashift.com/jobs?lang=en') pass('detect() claims atarashift.com URL');
-  else fail(`detect URL failed: ${JSON.stringify(d2)}`);
+  const d2 = atarashift.detect({ api: 'https://atarashift.com/jobs?lang=en' });
+  if (d2?.url === 'https://atarashift.com/jobs?lang=en') pass('detect() claims api-only atarashift.com URL');
+  else fail(`detect api-only failed: ${JSON.stringify(d2)}`);
 
   const d3 = atarashift.detect({ careers_url: 'https://example.com/jobs' });
   if (d3 === null) pass('detect() rejects non-atarashift URLs');
   else fail(`detect should return null for other hosts, got: ${JSON.stringify(d3)}`);
 
-  // parseAtarashiftCards()
+  // parseAtarashiftCards() — company named "Remote Labs" with "Onsite" badge must resolve to "onsite"
   const sampleHtml = `
     <a href="/jobs/11111111-2222-3333-4444-555555555555">
       <h3>Senior Frontend Engineer &amp; Architect</h3>
-      <span>Acme Japan KK</span>
+      <span>Remote Labs KK</span>
       <span>15/12/2026</span>
       <span>Tokyo, Japan</span>
       <span>¥8.0M - ¥12.0M</span>
-      <span>Hybrid</span>
+      <span>On-site</span>
       <span>EN: Fluent</span>
       <span>JP: Conversational</span>
       <span>Visa: Sponsored</span>
@@ -43,7 +43,7 @@ try {
       <h3>Staff Platform Engineer</h3>
       <span>Beta Corp</span>
       <span>10/12/2026</span>
-      <span>Remote</span>
+      <span>Tokyo</span>
     </a>
   `;
   const cards = parseAtarashiftCards(sampleHtml);
@@ -52,22 +52,23 @@ try {
 
   if (
     cards[0]?.title === 'Senior Frontend Engineer & Architect' &&
-    cards[0]?.company === 'Acme Japan KK' &&
+    cards[0]?.company === 'Remote Labs KK' &&
     cards[0]?.location === 'Tokyo, Japan' &&
-    cards[0]?.workplaceType === 'hybrid' &&
+    cards[0]?.workplaceType === 'onsite' &&
     cards[0]?.visaText === 'EN: Fluent | JP: Conversational | Visa: Sponsored' &&
-    cards[0]?.postedAt === Date.UTC(2026, 11, 15)
+    cards[0]?.postedAt === Date.UTC(2026, 11, 15) &&
+    cards[1]?.workplaceType === ''
   ) {
-    pass('parseAtarashiftCards() normalizes title, company, location, workplaceType, visaText, and postedAt');
+    pass('parseAtarashiftCards() reads workplaceType only from dedicated badge segments');
   } else {
-    fail(`parseAtarashiftCards() row 0 mismatch: ${JSON.stringify(cards[0])}`);
+    fail(`parseAtarashiftCards() mismatch: ${JSON.stringify(cards)}`);
   }
 
   // parseAtarashiftJsonLd()
   const detailHtml = `
     <html><head>
     <script type="application/ld+json">
-      {"@type":"JobPosting","title":"Senior Frontend Engineer","datePosted":"2026-12-16T00:00:00Z","description":"<p>Build web apps in Tokyo.</p>","hiringOrganization":{"name":"Acme Japan KK"},"jobLocation":{"address":{"addressRegion":"Tokyo","addressCountry":"JP"}}}
+      {"@type":"JobPosting","title":"Senior Frontend Engineer","datePosted":"2026-12-16T00:00:00Z","description":"<p>${'A'.repeat(4500)}</p>","hiringOrganization":{"name":"Remote Labs KK"},"jobLocation":{"address":{"addressRegion":"Tokyo","addressCountry":"JP"}}}
     </script>
     </head></html>
   `;
@@ -75,15 +76,39 @@ try {
   if (ld && ld.title === 'Senior Frontend Engineer') pass('parseAtarashiftJsonLd() extracts JobPosting JSON-LD');
   else fail(`parseAtarashiftJsonLd() failed: ${JSON.stringify(ld)}`);
 
-  // fetch() with mock ctx + SSRF redirect guard check
-  const calls = [];
-  const jobs = await atarashift.fetch(
-    { careers_url: 'https://atarashift.com/jobs' },
+  // Default entry (no fetchDetails) skips detail calls; api-only URL is respected
+  const listOnlyCalls = [];
+  const listOnlyJobs = await atarashift.fetch(
+    { api: 'https://atarashift.com/jobs?lang=en' },
     {
-      maxPages: 3,
       sleep: async () => {},
       fetchText: async (url, opts) => {
-        calls.push({ url, opts });
+        listOnlyCalls.push({ url, opts });
+        if (url.includes('page=1')) return sampleHtml;
+        return '';
+      },
+    },
+  );
+  if (
+    listOnlyCalls.length === 2 &&
+    listOnlyCalls[0].url.includes('lang=en') &&
+    listOnlyCalls.every((c) => c.opts?.redirect === 'error') &&
+    listOnlyJobs.length === 2 &&
+    !listOnlyJobs[0].description
+  ) {
+    pass('fetch() uses entry.api, skips detail requests without opt-in, and passes redirect:"error"');
+  } else {
+    fail(`list-only fetch mismatch: calls=${JSON.stringify(listOnlyCalls)}, jobs=${JSON.stringify(listOnlyJobs)}`);
+  }
+
+  // Opted-in detail enrichment outside probe preserves >4000 char description
+  const enrichedCalls = [];
+  const enrichedJobs = await atarashift.fetch(
+    { careers_url: 'https://atarashift.com/jobs', atarashift: { fetchDetails: true } },
+    {
+      sleep: async () => {},
+      fetchText: async (url, opts) => {
+        enrichedCalls.push({ url, opts });
         if (url.includes('page=1')) return sampleHtml;
         if (url.includes('page=2')) return '';
         if (url.includes('11111111-2222-3333-4444-555555555555')) return detailHtml;
@@ -91,28 +116,67 @@ try {
       },
     },
   );
-
-  if (calls.every((c) => c.opts?.redirect === 'error')) {
-    pass('fetch() passes redirect:"error" to fetchText (SSRF guard)');
+  if (
+    enrichedCalls.every((c) => c.opts?.redirect === 'error') &&
+    enrichedJobs[0]?.description?.length === 4500 &&
+    enrichedJobs[0]?.location === 'Tokyo, JP'
+  ) {
+    pass('fetch() enriches opted-in entries outside probe without truncating long descriptions');
   } else {
-    fail(`fetch() missing redirect:"error" on some calls: ${JSON.stringify(calls)}`);
+    fail(`enriched fetch mismatch: len=${enrichedJobs[0]?.description?.length}, loc=${enrichedJobs[0]?.location}`);
   }
 
-  if (jobs.length === 2 && jobs[0].description === 'Build web apps in Tokyo.' && jobs[0].location === 'Tokyo, JP' && jobs[0].workplaceType === 'hybrid') {
-    pass('fetch() enriches jobs with detail JSON-LD and normalized Job fields');
+  // Page cap marks results as truncated
+  const cappedJobs = await atarashift.fetch(
+    { careers_url: 'https://atarashift.com/jobs', max_pages: 1 },
+    {
+      sleep: async () => {},
+      fetchText: async () => sampleHtml,
+    },
+  );
+  if (cappedJobs.truncated?.reason === 'page-cap') {
+    pass('fetch() marks returned jobs truncated when page cap stops pagination');
   } else {
-    fail(`fetch() returned unexpected jobs: ${JSON.stringify(jobs)}`);
+    fail(`fetch() did not mark page-cap truncation: ${JSON.stringify({ truncated: cappedJobs.truncated })}`);
   }
 
-  // Rejects untrusted URLs (SSRF check)
-  let rejected = false;
+  // Markup change on page 1 throws instead of returning []
+  let markupThrew = false;
   try {
-    await atarashift.fetch({ careers_url: 'https://evil.example.com/jobs' }, { fetchText: async () => '' });
-  } catch {
-    rejected = true;
+    await atarashift.fetch(
+      { careers_url: 'https://atarashift.com/jobs' },
+      {
+        sleep: async () => {},
+        fetchText: async () => '<a href="/jobs/11111111-2222-3333-4444-555555555555"><h2>Changed</h2></a>',
+      },
+    );
+  } catch (err) {
+    markupThrew = /markup may have changed/i.test(err.message);
   }
-  if (rejected) pass('fetch() rejects untrusted hostnames');
-  else fail('fetch() did not reject untrusted hostname');
+  if (markupThrew) pass('fetch() throws on page 1 when posting links exist but 0 cards parse');
+  else fail('fetch() did not throw on broken page-1 markup');
+
+  // Rejects untrusted hostnames BEFORE making any request
+  const evilCalls = [];
+  let rejectedMsg = '';
+  try {
+    await atarashift.fetch(
+      { careers_url: 'https://evil.example.com/jobs' },
+      {
+        fetchText: async (url) => {
+          evilCalls.push(url);
+          return '';
+        },
+      },
+    );
+  } catch (err) {
+    rejectedMsg = err.message;
+  }
+  if (evilCalls.length === 0 && /untrusted hostname/i.test(rejectedMsg)) {
+    pass('fetch() rejects untrusted hostnames with zero network calls');
+  } else {
+    fail(`untrusted hostname test failed: calls=${evilCalls.length}, msg=${rejectedMsg}`);
+  }
 } catch (err) {
   fail(`atarashift test threw: ${err.stack || err.message}`);
 }
