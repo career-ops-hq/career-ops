@@ -67,3 +67,28 @@ test('a sign-in wall on a lost-ID landing page stays uncertain', () => {
   });
   assert.equal(result, 'uncertain');
 });
+
+// CodeRabbit on #8339: the pattern accepts the one break between "closed on" and
+// its date, but the clause test stopped at it, so a wrapped conditional notice
+// expired the posting while the same notice on one line stayed live.
+test('a wrapped conditional closure notice stays live', () => {
+  assert.equal(classify('Apply now\nIf this posting was closed on\n2026-11-30, contact support.'), 'active');
+  assert.equal(classify('Apply now\nIf this posting was closed on 2026-11-30, contact support.'), 'active');
+});
+
+test('a wrapped standalone closure notice still expires', () => {
+  assert.equal(classify('This posting was closed on\n2026-11-30.', { applyControls: [] }), 'expired');
+  assert.equal(classify('This posting was closed on 2026-11-30.', { applyControls: [] }), 'expired');
+});
+
+// CodeRabbit on #8339: folding every break inside a match let page chrome above a
+// banner suppress it. The filled-role pattern starts at the "job" of "this job"
+// and runs into the banner on the next line, so the break between them has to
+// stay a clause boundary; only the break between "closed on" and its date is the
+// one the closure patterns accept.
+test('a filled-role banner under a sign-in line is still a closure', () => {
+  assert.equal(classify('Sign in if you want this job\nThis position has been filled.'), 'expired');
+  // The same copy on one line stays live: there the "if" clause does reach the
+  // banner, which is the guard working as designed.
+  assert.equal(classify('Sign in if you want this job This position has been filled.'), 'active');
+});

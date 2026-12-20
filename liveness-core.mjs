@@ -621,15 +621,29 @@ const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the
 const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
 const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
+// The one line break a closure pattern accepts is the one between "closed on"
+// and its date, in any of the spellings the closed-on patterns take.
+const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
+
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
-  if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
-  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
-  if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
+  // The closure patterns accept one break: the one between "closed on" and its
+  // date. The clause test stops at a line break, so that break is read as a space
+  // here. Every other break inside a match stays a clause boundary, which keeps a
+  // banner on its own line a closure even when the match starts in the line above
+  // it: the filled-role pattern begins at the "job" of "Sign in if you want this
+  // job" and runs into "This position has been filled." (CodeRabbit on #8339).
+  const before = lines.slice(0, match.index);
+  const raw = lines.slice(match.index, end);
+  const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
+  const clauseText = before + within;
+  if (TIME_OR_CONDITION_CLAUSE.test(clauseText)) return true;
+  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText)) return true;
+  if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(clauseText)) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
-    const prefix = lines.slice(0, match.index).replace(/\n/g, ' ');
+    const prefix = before.replace(/\n/g, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
   return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
@@ -793,15 +807,25 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   }
 
   // A dead permalink that 301s to a sign-in wall lost its jobId on redirect
-  // because the request hit authentication, not a closure notice; check that
-  // before hard closure patterns so a sign-in page's copy cannot trigger a false
-  // expired verdict (#8427).
+  // because the request hit authentication, not a closure notice. The closure
+  // patterns are read first, so a page that states the posting closed keeps that
+  // verdict; the sign-in checks sit in the redirect guard below, where main
+  // (#9186) reads a reissued id for sign-in text but not for a sign-in URL
+  // (#8427).
   const jobId = jobIdToken(requestedUrl);
   const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
-  // Sign-in copy alone does not override a closure notice on the page; a sign-in
-  // URL still does.
-  if (lostJobId && (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl)
-    || (firstMatch(SIGN_IN_BODY_PATTERNS, bodyText) && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
+  const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
+  // A redirect that left the posting for a sign-in wall lost the id to
+  // authentication, not to a closure, so the copy on that page is not this
+  // posting's: a sign-in URL wins over the closure patterns (#8427). Sign-in
+  // copy alone does not: a landing page that states the posting closed keeps
+  // that verdict. A reissued id is read the same way through reissuedPostingId,
+  // which answers false for a sign-in path or hash route and true when only a
+  // query names one.
+  const signInUrl = firstMatch(SIGN_IN_URL_PATTERNS, finalUrl);
+  const signInCopy = firstMatch(SIGN_IN_BODY_PATTERNS, bodyText);
+  if (lostJobId && !reissued && (signInUrl
+    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
@@ -823,7 +847,6 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // not the posting, so apply controls are not evidence of liveness. Uncertain,
   // not expired: a portal migration can 301 live postings too, and a false
   // "expired" permanently filters a real job out of scans.
-  const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
   if (lostJobId && !reissued) {
     // With the role title in hand the landing page can be judged: a generic
     // careers page that never names the role is the dead posting's redirect
