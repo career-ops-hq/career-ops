@@ -176,3 +176,43 @@ test('a bracketed period after the band belongs to it', () => {
   const parsed = parseCompText('₹50,000 - ₹70,000 (per month), equivalent to 6-8.4 LPA');
   assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period, parsed.bands], [600000, 840000, 'INR', 'year', 2]);
 });
+
+// CodeRabbit on #8957: a range can carry an ISO code on each bound. Only the
+// second "USD" was a mark, so the lower figure was never scaled and the range
+// collapsed to its top.
+test('an ISO code on each bound scales both figures', () => {
+  assert.equal(expandIndianUnits('USD 18-USD 24 lakh'), 'USD 1800000 - USD 2400000 per year');
+  const parsed = parseCompText('USD 18-USD 24 lakh');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'USD', 'year']);
+  const inr = parseCompText('INR 18 - INR 24 lakh');
+  assert.deepEqual([inr.min, inr.max, inr.currency], [1800000, 2400000, 'INR']);
+});
+
+// CodeRabbit on #8957: the bonus filter runs before the notation is expanded, so
+// a lakh bonus has to be read as a bonus figure there. It was left in place,
+// expanded, and lowered the salary floor to the bonus's own rupees.
+test('a bonus written in lakh is not read as salary', () => {
+  const parsed = parseCompText('Salary ₹1,800,000-₹2,400,000 plus ₹2-₹3 lakh joining bonus');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'INR', 'year']);
+  const lpa = parseCompText('Salary: ₹18-24 LPA plus ₹2-3 lakh joining bonus');
+  assert.deepEqual([lpa.min, lpa.max, lpa.currency], [1800000, 2400000, 'INR']);
+});
+
+// CodeRabbit on #8957: the period a figure is written in belongs to the band, so
+// a band that states "per year" is not reported as the payroll word's monthly.
+test('the stated period comes from the band, not the payroll word', () => {
+  const parsed = parseCompText('Monthly payroll: £60,000-£70,000 per year');
+  assert.deepEqual([parsed.min, parsed.max, parsed.statedPeriod], [60000, 70000, 'year']);
+  const monthly = parseCompText('Monthly payroll: £5,000-£6,000');
+  assert.deepEqual([monthly.min, monthly.max, monthly.statedPeriod], [60000, 72000, 'month']);
+});
+
+// CodeRabbit on #8957: an hourly band and a monthly one are not comparable, and
+// annualising the second beside the first reported 30-72000 an hour. The bands on
+// the first band's basis are the ones reported.
+test('an hourly band and a monthly band are not mixed', () => {
+  const parsed = parseCompText('$30-$35 per hour, or $5,000-$6,000 per month');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [30, 35, 'USD', 'hour']);
+  const monthlyFirst = parseCompText('$5,000-$6,000 per month, or $30-$35 per hour');
+  assert.deepEqual([monthlyFirst.min, monthlyFirst.max, monthlyFirst.period], [60000, 72000, 'year']);
+});
