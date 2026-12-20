@@ -101,6 +101,9 @@ check(englishRule8.length === 0, `no mode's rule 8 asks for English only${englis
 const baseShared = readFileSync(join(modesDir, '_shared.md'), 'utf-8');
 check(/^8\. .*\{language\.output\}.*rule 6/m.test(baseShared), "modes/_shared.md rule 8 defers to rule 6's {language.output}");
 const emailMode = readFileSync(join(modesDir, 'email.md'), 'utf-8');
+check(emailMode.includes('labels and preference line into `language.output`'), 'localize contact labels and preference');
+const trEmail = readFileSync(join(modesDir, 'tr', 'email.md'), 'utf-8');
+check(trEmail.includes('etiketleri ve tercih satırını `language.output`'), 'localize Turkish contact labels and preference');
 check(emailMode.includes('`language.output` from `config/profile.yml`'), 'modes/email.md writes the email in language.output');
 check(!/Match the JD\/report language|use Simplified Chinese/.test(emailMode), 'modes/email.md no longer follows the JD/report language for the email');
 
