@@ -221,6 +221,9 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
   return key;
 }
 
+// The trailing run of two or more single letters after a non-empty stem.
+const DOTTED_FORM_TAIL_RE = /(?<=\S)\s((?:\p{L}\s)+\p{L})$/u;
+
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
   const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(foldLatin1Accents(name));
@@ -276,6 +279,15 @@ function stripEdgeFormsAndCollect(name) {
         key = key.replace(re, '').trim();
         changed = true;
       }
+    }
+    // A dotted form ("S.A.", "N.V.", "L.L.C.") reaches here as single letters
+    // ("acme s a"), since every dot became a space above. Join the trailing run
+    // of single letters and strip it when it spells a legal form, the rule
+    // companiesMatchIgnoringCorporateForm() applies through collapseInitialisms().
+    const dotted = DOTTED_FORM_TAIL_RE.exec(key);
+    if (dotted && LEGAL_SUFFIXES.includes(dotted[1].replace(/\s/g, ''))) {
+      key = key.slice(0, dotted.index).trim();
+      changed = true;
     }
     // A legal form can expose "N.A." (already punctuation-folded to "n a").
     const afterNa = key.replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
