@@ -117,13 +117,15 @@ git init -b main
 # Keep referee details out of Git, including private remote history.
 printf '\n/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
 git check-ignore -q -- data/references.md || exit 1
-if git ls-files -- data | grep -iq 'references'; then
+tracked=$(git ls-files) || exit 1
+if echo "$tracked" | grep -i 'references' >/dev/null; then
   echo 'Stop: a reference list or copy is already tracked; resolve this before pushing.' >&2
   exit 1
 fi
 git add -A
 # A nested .gitignore can re-include a copy, so re-check what is staged.
-if git diff --cached --name-only | grep -iq 'references'; then
+staged=$(git diff --cached --name-only --diff-filter=d) || exit 1
+if echo "$staged" | grep -i 'references' >/dev/null; then
   git reset -q
   echo 'Stop: a reference list or copy is staged; remove it from the data folder before pushing.' >&2
   exit 1
@@ -145,7 +147,7 @@ second repository over the checkout, the project's `.gitignore` silently skips `
 To back up later:
 
 ```bash
-cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -m "backup $(date +%F)" && git push
+cd ~/career-data && git add -A && staged=$(git diff --cached --name-only --diff-filter=d) && ! echo "$staged" | grep -i 'references' >/dev/null && git commit -m "backup $(date +%F)" && git push
 ```
 
 To schedule that, use the same tools as [scheduled scans](AUTOMATION.md) (cron, launchd,
@@ -153,7 +155,7 @@ Task Scheduler) with the command above. In a crontab, `%` has a special meaning,
 it as `\%`:
 
 ```bash
-0 20 * * * cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -q -m "backup $(date +\%F)" && git push -q
+0 20 * * * cd ~/career-data && git add -A && staged=$(git diff --cached --name-only --diff-filter=d) && ! echo "$staged" | grep -i 'references' >/dev/null && git commit -q -m "backup $(date +\%F)" && git push -q
 ```
 
 **On a new machine** (or at the start of a cloud session):
@@ -177,7 +179,7 @@ Keep secrets out of it: API keys belong in `.env` / `.career-ops.env` in the che
 not in the data folder. The `git grep --cached` line in the first block checks what you
 staged before anything is committed or pushed. Run it again after `git add -A` whenever
 you add files you did not write yourself. The later backup commands stop without committing
-if any staged path contains `references`, anywhere in the repository (the check is deliberately
+if any staged path that still exists contains `references` (deleting a file is allowed), anywhere in the repository (the check is deliberately
 broad, so a harmless file with that word in its name also stops it); if that happens, run
 `git status`, then move a referee copy out of the folder, or rename a harmless file, and unstage it.
 
