@@ -168,14 +168,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`${platform} service commands: ${JSON.stringify(seen[platform])}`);
   }
   recorded.length = 0;
-  const bare = webLib.dashboardServiceState(ctxFor('darwin', join(base, 'no-such-home')));
+  // launchd answers for the job itself: 113 when it has none loaded.
+  const noPlist = (print) => {
+    const c = ctxFor('darwin', join(base, 'no-such-home'));
+    const run = c.run;
+    return { ...c, run: (command, args) => { const out = run(command, args); return command === 'launchctl' && args[0] === 'print' ? print : out; } };
+  };
+  const bare = webLib.dashboardServiceState(noPlist({ status: 113, stdout: '', stderr: 'Could not find service' }));
   const bareLinux = webLib.dashboardServiceState(ctxFor('linux', join(base, 'no-such-home')));
-  // systemd: the user manager is asked once, read-only, and says it has no
-  // such unit; nothing is stopped or started.
-  if (!bare.installed && !bareLinux.installed && JSON.stringify(recorded) === JSON.stringify(['systemctl --user show -p LoadState -p FragmentPath -p WorkingDirectory career-ops-web.service'])) {
-    pass('no service definition: reported not installed (launchd without asking; systemd after one read-only query to the user manager)');
+  // Each manager is asked once, read-only, and says it has no such job or
+  // unit; nothing is stopped or started.
+  if (!bare.installed && !bareLinux.installed && JSON.stringify(recorded) === JSON.stringify([
+    'launchctl print gui/501/io.career-ops.web', 'systemctl --user show -p LoadState -p FragmentPath -p WorkingDirectory career-ops-web.service'])) {
+    pass('no service definition: reported not installed, after one read-only query to launchd or the systemd user manager');
   }
   else fail(`missing definition: ${JSON.stringify({ bare, bareLinux, recorded })}`);
+  // The plist was deleted but launchd still has the job loaded: a dashboard
+  // may be running on web/, and it is not taken for an absent one.
+  recorded.length = 0;
+  const orphan = (() => { try { webLib.dashboardServiceState(noPlist({ status: 0, stdout: '\tstate = running\n', stderr: '' })); return 'answered'; } catch (err) { return err.message; } })();
+  // A launchd that cannot be asked (no such command, no GUI session) says nothing: still absent.
+  const mute = webLib.dashboardServiceState(noPlist({ status: 1, stdout: '', stderr: 'launchctl: not found', missing: true }));
+  if (/launchd still has the dashboard job io\.career-ops\.web loaded, but its plist is gone/.test(orphan) && /launchctl bootout gui\/501\/io\.career-ops\.web/.test(orphan)
+    && !mute.installed && recorded.every((call) => call.startsWith('launchctl print '))) {
+    pass('darwin: a job launchd still has loaded after its plist was deleted throws (the update defers) instead of reading as not installed');
+  } else fail(`loaded job without a plist: ${JSON.stringify({ orphan, mute, recorded })}`);
 
   // Another checkout's dashboard (one service name per user): seen, left alone,
   // never started from here; a definition that names no folder cannot be judged.
@@ -283,6 +300,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     try { state = webLib.windowsTaskState(real, `career-ops no such task ${process.pid}`); } catch (err) { state = err.message; }
     if (state === null) pass('win32 (real PowerShell): a task that does not exist reads as absent');
     else fail(`win32 real task query for a missing task: ${JSON.stringify(state)}`);
+  }
+  {
+    // The query itself, run by PowerShell against a stand-in Get-ScheduledTask
+    // defined in front of it, so the outcome does not depend on this machine's
+    // Task Scheduler: only an ObjectNotFound error reads as "no such task".
+    const shell = process.platform === 'win32' ? 'powershell.exe'
+      : spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', '1'], { encoding: 'utf-8', timeout: 120_000 }).status === 0 ? 'pwsh' : '';
+    if (!shell) console.log('  (no PowerShell on this machine: the task query is not run against a stand-in Get-ScheduledTask)');
+    else {
+      const standIn = (body) => `function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) ${body} }; `;
+      const failing = (category) => standIn("$PSCmdlet.WriteError((New-Object System.Management.Automation.ErrorRecord (New-Object System.Exception 'stand-in failure'), 'StandIn', "
+        + `([System.Management.Automation.ErrorCategory]::${category}), $TaskName))`);
+      const found = standIn("[pscustomobject]@{ State = 4; Actions = @([pscustomobject]@{ WorkingDirectory = 'C:/co/web' }) }");
+      const ask = (prefix) => {
+        const run = (command, args) => {
+          const r = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', prefix + args[args.length - 1]], { encoding: 'utf-8', windowsHide: true, timeout: 120_000 });
+          return { status: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' };
+        };
+        try { return webLib.windowsTaskState({ run }, 'career-ops web'); } catch (err) { return `throws: ${err.message}`; }
+      };
+      const answers = { denied: ask(failing('PermissionDenied')), missing: ask(failing('ObjectNotFound')), running: ask(found) };
+      if (/^throws: could not read the state of the task "career-ops web" \(.*stand-in failure/.test(String(answers.denied)) && answers.missing === null && answers.running === 4) {
+        pass(`the task query run by ${shell}: a PermissionDenied error fails it, an ObjectNotFound error reads as absent, a task found gives its state`);
+      } else fail(`task query against a stand-in (${shell}): ${JSON.stringify(answers)}`);
+    }
   }
   {
     // The unit file is not under this shell's XDG_CONFIG_HOME, but the user
@@ -484,8 +526,19 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // Killed at the index lock's link: just before it (the run's own name for
     // the file recorded, no index.lock yet) or just after (index.lock held).
     const realLink = fs.linkSync;
+    const realOpen = fs.openSync;
+    fs.openSync = function (path, flags) {
+      const out = realOpen.apply(this, arguments);
+      if (point.afterOpen && flags === 'wx' && require('path').basename(String(path)) === point.afterOpen) {
+        reached({ opened: point.afterOpen });
+        process.kill(process.pid, 'SIGKILL');
+      }
+      return out;
+    };
     fs.linkSync = function (from, to) {
       const lock = require('path').basename(String(to)) === 'index.lock';
+      // A filesystem without hard links: the lock is then created in place.
+      if (lock && point.noLinks) throw Object.assign(new Error('ENOTSUP: operation not supported, link'), { code: 'ENOTSUP' });
       if (lock && point.link === 'before') { reached({ link: 'before', from: String(from) }); process.kill(process.pid, 'SIGKILL'); }
       const out = realLink.apply(this, arguments);
       if (lock && point.link === 'after') { reached({ link: 'after', from: String(from) }); process.kill(process.pid, 'SIGKILL'); }
@@ -656,8 +709,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   {
     seed();
     const { result, events } = await txn();
-    if (updatedTo(result) && !events.some((e) => e.startsWith('launchctl')) && readdirSync(withoutPlist).length === 0) {
-      pass('no service configured: the manager is not asked, nothing is installed or started');
+    if (updatedTo(result) && events.filter((e) => e.startsWith('launchctl')).every((e) => e === 'launchctl print') && readdirSync(withoutPlist).length === 0) {
+      pass('no service configured: the manager is only asked whether it has the job loaded, nothing is installed, stopped or started');
     } else fail(`no service: ${JSON.stringify({ result, events })}`);
   }
   {
@@ -1020,6 +1073,48 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       && git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt && entriesAt.includes('web/staged-meanwhile.ts') && webLib.readWebJournal(ctx) === null) {
       pass('a file staged under web/ while the update runs: no commit, the update undone, and the staged entry kept as it was');
     } else fail(`staged during the update: ${JSON.stringify({ result: during.result, head: repoHead() === v1Sha, entries: git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt })}`);
+    git(repo, 'rm', '-q', '--cached', '--ignore-unmatch', 'web/staged-meanwhile.ts');
+  }
+  {
+    // The same refusal, and index.lock cannot be removed as the handoff gives
+    // up (a scanner holds it, say): the run's second name for the lock stays
+    // with it, so the undo that follows can still prove the lock is the
+    // update's and remove it. (Needs hard links: without them there is no
+    // second name.)
+    const lockFile = join(repo, '.git', 'index.lock');
+    const secondNames = () => readdirSync(join(repo, '.git')).filter((name) => name.startsWith('career-ops-index-lock-'));
+    const realRm = fsCjs.rmSync;
+    let refusals = 0;
+    let namesAtRetry = -1;
+    fsCjs.rmSync = function (path) {
+      if (/[\\/]index\.lock$/.test(String(path)) && existsSync(String(path))) {
+        if (refusals++ === 0) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' });
+        if (namesAtRetry < 0) namesAtRetry = secondNames().length;
+      }
+      return realRm.apply(this, arguments);
+    };
+    syncBuiltinESMExports();
+    let during;
+    try {
+      seed();
+      during = await txn({
+        service: 'running',
+        onStop: () => {
+          write('web/staged-meanwhile.ts', 'mine\n');
+          git(repo, 'add', 'web/staged-meanwhile.ts');
+        },
+      });
+    } finally {
+      fsCjs.rmSync = realRm;
+      syncBuiltinESMExports();
+    }
+    const linked = namesAtRetry >= 0;
+    if (!linked && refusals === 0) console.log('  (no hard links in the fixture folder: the kept second name is not checked)');
+    else if (during.result.status === 'rolled-back' && refusals >= 2 && namesAtRetry === 1 && !existsSync(lockFile) && secondNames().length === 0
+      && repoHead() === v1Sha && git(repo, 'ls-files', '--', 'web/staged-meanwhile.ts') !== '' && webLib.readWebJournal(ctx) === null) {
+      pass('an index.lock that could not be removed as the handoff gave up: its second name is kept, and the undo removes both');
+    } else fail(`index.lock cleanup failure: ${JSON.stringify({ result: during.result, refusals, namesAtRetry, lock: existsSync(lockFile), names: secondNames() })}`);
+    rmSync(lockFile, { force: true });
     git(repo, 'rm', '-q', '--cached', '--ignore-unmatch', 'web/staged-meanwhile.ts');
   }
   {
@@ -1430,67 +1525,170 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('recover-web with the dashboard service running: stopped before the restore, started again after it');
     } else fail(`recover with a running service: ${JSON.stringify({ ...r, now: snapshot() })}`);
   }
-  {
+  // Whether this fixture's filesystem makes hard links: the update proves its
+  // index lock by one, and takes the lock in place where it cannot.
+  const hardLinks = (() => {
+    const [a, b] = [join(repo, '.git', 'link-probe-a'), join(repo, '.git', 'link-probe-b')];
+    try {
+      writeFileSync(a, '');
+      fsCjs.linkSync(a, b);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rmSync(a, { force: true });
+      rmSync(b, { force: true });
+    }
+  })();
+  const indexLock = join(repo, '.git', 'index.lock');
+  const ownNames = () => readdirSync(join(repo, '.git')).filter((name) => name.startsWith('career-ops-index-lock-'));
+  const unresolved = (r) => /index\.lock exists and cannot be shown to be the lock the interrupted update held/.test(r.error) && /Nothing else was changed/.test(r.error);
+  if (!hardLinks) console.log('  (no hard links in the fixture folder: the cases that prove the index lock by its second name are skipped)');
+  if (hardLinks) {
     // Killed as HEAD moved, inside the index handoff: the run died holding
     // index.lock. recover-web removes that lock (the very file it took) and
     // leaves one another git command has taken since.
     interrupted();
-    const indexLock = join(repo, '.git', 'index.lock');
     const heldByRun = existsSync(indexLock);
     const r = recoverWith();
     const released = !existsSync(indexLock);
-    interrupted();
+    const { before, snapshot } = interrupted();
     rmSync(indexLock, { force: true });
     writeFileSync(indexLock, '');
-    // Another git command's lock: left, and the index is not touched under
-    // it; the journal stays, and the next run, with the lock gone, finishes.
+    // Another lock at that path, with the run's record still in the journal:
+    // not the run's (not the same file as its second name), so it is left and
+    // recovery stops on it before anything else; with the lock gone, it finishes.
     const other = recoverWith();
     const otherKept = existsSync(indexLock);
-    const waited = /index's web\/ entries could not be reset \(another git command is writing the index/.test(other.error) && webLib.readWebJournal(ctx) !== null;
+    // Only the run's own second name is gone; HEAD, web/ and the journal's phase are as they were.
+    const waited = unresolved(other) && JSON.parse(before)[0] === JSON.parse(snapshot())[0] && JSON.parse(before)[3] === JSON.parse(snapshot())[3] && webLib.readWebJournal(ctx) !== null;
     rmSync(indexLock, { force: true });
     const after = recoverWith();
-    const ownNames = () => readdirSync(join(repo, '.git')).filter((name) => name.startsWith('career-ops-index-lock-'));
-    if (heldByRun && restoredWell(r) && released && otherKept && waited && /that lock is stale: remove it/.test(other.error) && restoredWell(after) && ownNames().length === 0) {
-      pass('an index.lock the interrupted run held is removed by recover-web; one another git command holds is left, and recovery waits for it');
-    } else fail(`index.lock after a crash: ${JSON.stringify({ heldByRun, released, r: r.result ?? r.error, other: other.result ?? other.error, otherKept, after: after.result ?? after.error, own: ownNames() })}`);
-
-    // The lock is the run's only while the run's own name for it is the same
-    // file. A journal that names no such file (taken where no hard link could
-    // be made) proves nothing, whatever the inode number says: the lock is
-    // left, with a note to remove it by hand, and recovery waits.
-    const { journal } = interrupted();
-    for (const name of ownNames()) rmSync(join(repo, '.git', name), { force: true });
-    const { own, ...unproved } = journal.indexLock;
-    writeFileSync(journalPath(), `${JSON.stringify({ ...journal, indexLock: unproved })}\n`);
-    const kept = recoverWith();
-    const stillThere = existsSync(indexLock);
-    const told = kept.warnings.some((w) => /may be the index lock the interrupted update held/.test(w) && w.includes(indexLock));
-    rmSync(indexLock, { force: true });
-    const then = recoverWith();
-    if (own && unproved.ino && stillThere && told && /another git command is writing the index/.test(kept.error) && webLib.readWebJournal(ctx) === null && restoredWell(then)) {
-      pass('an index.lock that cannot be proved to be the run\'s (no second name for it) is never removed: it is reported, and recovery finishes once it is gone');
-    } else fail(`unprovable index.lock: ${JSON.stringify({ own, unproved, stillThere, told, kept: kept.result ?? kept.error, then: then.result ?? then.error })}`);
+    if (heldByRun && restoredWell(r) && released && otherKept && waited && restoredWell(after) && ownNames().length === 0) {
+      pass('an index.lock the interrupted run held is removed by recover-web; another one at that path is left, and recovery stops on it until it is gone');
+    } else fail(`index.lock after a crash: ${JSON.stringify({ heldByRun, released, r: r.result?.status ?? r.error, other: other.result?.status ?? other.error, otherKept, waited, after: after.result?.status ?? after.error, own: ownNames() })}`);
   }
-  for (const link of ['before', 'after']) {
-    // Killed at the index handoff's lock, before git could see it or right
-    // after: the journal records the lock under the run's own name first, so
-    // recover-web removes both names and git can write the index again.
-    seed();
-    const crash = spawnSync(process.execPath, ['-e', crashScript({ link })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
-    let landed = null;
-    try { landed = JSON.parse(read(join(base, 'crash-reached.json'))); } catch { /* not reached */ }
-    rmSync(join(base, 'crash-reached.json'), { force: true });
-    const journal = webLib.readWebJournal(ctx);
-    const lockFile = join(repo, '.git', 'index.lock');
-    const leftBehind = () => readdirSync(join(repo, '.git')).filter((name) => name.startsWith('career-ops-index-lock-'));
-    const heldAtCrash = existsSync(lockFile);
-    const ownAtCrash = leftBehind().length;
-    const r = recoverWith();
-    const add = spawnSync('git', ['add', '--', 'web/package.json'], { cwd: repo, env: gitEnv, encoding: 'utf-8' });
-    if (crash.status !== 0 && landed?.link === link && journal?.indexLock?.own && heldAtCrash === (link === 'after') && ownAtCrash === 1
-      && restoredWell(r) && !existsSync(lockFile) && leftBehind().length === 0 && add.status === 0) {
-      pass(`killed ${link} the index lock was linked: recorded first, so recover-web removes it and git writes the index again`);
-    } else fail(`killed ${link} the lock link: ${JSON.stringify({ status: crash.status, landed, lock: journal?.indexLock, heldAtCrash, ownAtCrash, r: r.result?.status ?? r.error, left: leftBehind(), add: add.stderr })}`);
+  if (hardLinks) {
+    for (const link of ['before', 'after']) {
+      // Killed at the index handoff's lock, before git could see it or right
+      // after: the journal records the lock under the run's own name first, so
+      // recover-web removes both names and git can write the index again.
+      seed();
+      const crash = spawnSync(process.execPath, ['-e', crashScript({ link })], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+      let landed = null;
+      try { landed = JSON.parse(read(join(base, 'crash-reached.json'))); } catch { /* not reached */ }
+      rmSync(join(base, 'crash-reached.json'), { force: true });
+      const journal = webLib.readWebJournal(ctx);
+      const heldAtCrash = existsSync(indexLock);
+      const ownAtCrash = ownNames().length;
+      const r = recoverWith();
+      const add = spawnSync('git', ['add', '--', 'web/package.json'], { cwd: repo, env: gitEnv, encoding: 'utf-8' });
+      if (crash.status !== 0 && landed?.link === link && journal?.indexLock?.own && heldAtCrash === (link === 'after') && ownAtCrash === 1
+        && restoredWell(r) && !existsSync(indexLock) && ownNames().length === 0 && add.status === 0) {
+        pass(`killed ${link} the index lock was linked: recorded first, so recover-web removes it and git writes the index again`);
+      } else fail(`killed ${link} the lock link: ${JSON.stringify({ status: crash.status, landed, lock: journal?.indexLock, heldAtCrash, ownAtCrash, r: r.result?.status ?? r.error, left: ownNames(), add: add.stderr })}`);
+    }
+  }
+  {
+    // No hard links (the link is refused): the lock is taken in place, with no
+    // second name to prove it by. The update itself works as before.
+    const realLink = fsCjs.linkSync;
+    fsCjs.linkSync = function (from, to) {
+      if (/[\\/]index\.lock$/.test(String(to))) throw Object.assign(new Error('ENOTSUP: operation not supported, link'), { code: 'ENOTSUP' });
+      return realLink.apply(this, arguments);
+    };
+    syncBuiltinESMExports();
+    let direct;
+    try {
+      seed();
+      direct = await txn();
+    } finally {
+      fsCjs.linkSync = realLink;
+      syncBuiltinESMExports();
+    }
+    if (updatedTo(direct.result) && indexWebVs(repoHead()) === '' && !existsSync(indexLock) && ownNames().length === 0 && webLib.readWebJournal(ctx) === null) {
+      pass('without hard links the index lock is taken in place: the update completes, and neither the lock nor a second name is left');
+    } else fail(`update without hard links: ${JSON.stringify({ result: direct.result, lock: existsSync(indexLock), own: ownNames() })}`);
+
+    // Killed holding such a lock: nothing proves it is the update's, so
+    // recover-web never removes it. It keeps the journal and stops on the lock
+    // instead of reporting a recovery that leaves git unable to write the
+    // index; once the lock is removed by hand, it finishes. Two kills: right
+    // after the lock is created (before it is recorded, and before the index
+    // write is marked), and later, as HEAD moved.
+    for (const [when, point, at] of [
+      ['right after it was created', { noLinks: true, afterOpen: 'index.lock' }, (landed) => landed?.opened === 'index.lock'],
+      ['as HEAD moved', { noLinks: true, afterGit: 'update-ref' }, (landed) => landed?.git === 'update-ref'],
+    ]) {
+      seed();
+      rmSync(reachedFile, { force: true });
+      let landed = null;
+      let journal = null;
+      let lockAtCrash = false;
+      let refused = null;
+      let add = null;
+      let then = null;
+      try {
+        const crash = spawnSync(process.execPath, ['-e', crashScript(point)], { cwd: repo, env: gitEnv, encoding: 'utf-8', timeout: 60_000 });
+        try { landed = JSON.parse(read(reachedFile)); } catch { /* not reached */ }
+        journal = webLib.readWebJournal(ctx);
+        lockAtCrash = crash.status !== 0 && existsSync(indexLock);
+        refused = recoverWith();
+        add = spawnSync('git', ['add', '--', 'web/package.json'], { cwd: repo, env: gitEnv, encoding: 'utf-8' });
+      } finally {
+        const kept = existsSync(indexLock) && webLib.readWebJournal(ctx) !== null;
+        rmSync(indexLock, { force: true });
+        rmSync(reachedFile, { force: true });
+        then = recoverWith();
+        if (at(landed) && lockAtCrash && journal?.indexLock && unresolved(refused) && add?.status !== 0 && kept && restoredWell(then) && ownNames().length === 0) {
+          pass(`an index.lock taken in place, killed ${when}: recover-web leaves it, keeps the journal and says so; it finishes once the lock is removed`);
+        } else fail(`direct index.lock, killed ${when}: ${JSON.stringify({ landed, lock: journal?.indexLock, lockAtCrash, refused: refused?.result?.status ?? refused?.error, add: add?.status, kept, then: then.result?.status ?? then.error })}`);
+      }
+    }
+  }
+  {
+    // The journal's lock record becomes two paths recovery removes: it is held
+    // to an index.lock and, beside it, a name the updater makes for it; and
+    // the lock must be this checkout's.
+    const journal = { version: 1, run: runName, phase: 'committing', source: target, headBefore: v1Sha, hadWeb: true, carried: [], ignoredCollisions: [], service: { running: false } };
+    const gitDir = join(repo, '.git');
+    const lockRecord = (indexLockRecord) => webLib.journalProblem({ ...journal, indexLock: indexLockRecord });
+    const good = [
+      { path: join(gitDir, 'index.lock'), ino: '1' },
+      { path: join(gitDir, 'index.lock'), ino: '1', own: join(gitDir, 'career-ops-index-lock-123-0a1b2c') },
+    ].map(lockRecord);
+    const bad = [
+      'index.lock',
+      { path: join(gitDir, 'config') },
+      { path: 'index.lock' },
+      { path: join(gitDir, 'index.lock'), own: join(gitDir, 'config') },
+      { path: join(gitDir, 'index.lock'), own: join(repo, 'career-ops-index-lock-123-0a1b2c') },
+      { path: join(gitDir, 'index.lock'), own: join(gitDir, 'career-ops-index-lock-123-0a1b2c.bak') },
+      { path: join(gitDir, 'index.lock'), own: 'career-ops-index-lock-123-0a1b2c' },
+    ].map(lockRecord);
+    // A well-formed record that names another folder's index.lock: nothing
+    // there is removed, and recovery stops with the journal kept.
+    interrupted();
+    for (const name of ownNames()) rmSync(join(gitDir, name), { force: true });
+    rmSync(indexLock, { force: true });
+    const elsewhere = join(base, 'elsewhere-git');
+    mkdirSync(elsewhere, { recursive: true });
+    const strayLock = join(elsewhere, 'index.lock');
+    const strayOwn = join(elsewhere, 'career-ops-index-lock-123-0a1b2c');
+    writeFileSync(strayLock, '');
+    if (hardLinks) fsCjs.linkSync(strayLock, strayOwn);
+    else writeFileSync(strayOwn, '');
+    const crashed = JSON.parse(read(journalPath()));
+    writeFileSync(journalPath(), `${JSON.stringify({ ...crashed, indexLock: { path: strayLock, ino: '1', own: strayOwn } })}\n`);
+    const misdirected = recoverWith();
+    const untouchedElsewhere = existsSync(strayLock) && existsSync(strayOwn);
+    writeFileSync(journalPath(), `${JSON.stringify({ ...crashed, indexLock: undefined })}\n`);
+    const then = recoverWith();
+    rmSync(elsewhere, { recursive: true, force: true });
+    if (good.every((problem) => problem === '') && bad.every((problem) => /index lock record/.test(problem))
+      && /which is not this checkout's/.test(misdirected.error) && untouchedElsewhere && restoredWell(then)) {
+      pass('a journal whose lock record names anything but this checkout\'s index.lock and an updater-made name beside it is refused, with nothing removed');
+    } else fail(`lock record validation: ${JSON.stringify({ good, bad, misdirected: misdirected.result?.status ?? misdirected.error, untouchedElsewhere, then: then.result?.status ?? then.error })}`);
   }
   {
     // win32: the dashboard task's state cannot be read.
@@ -1892,11 +2090,17 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (crash.status === 0 || !crashed) throw new Error(`the update was not interrupted: ${crash.stderr.slice(-300)}`);
     const runDir = join(webLib.webUpdateDir(ctx), crashed.run);
     const indexLock = join(repo, '.git', 'index.lock');
-    writeFileSync(indexLock, '');
-    const r = recoverWith();
+    // Taken by a git command once the undo has moved HEAD back.
+    const r = recoverWith({ git: (real) => (...args) => {
+      const out = real(...args);
+      if (args[0] === 'update-ref') writeFileSync(indexLock, '');
+      return out;
+    } });
+    const lockLeft = existsSync(indexLock);
     rmSync(indexLock, { force: true });
     const kept = webLib.readWebJournal(ctx);
-    const midway = /index's web\/ entries could not be reset/.test(r.error) && kept?.indexRestore === true && repoHead() === v1Sha && repoDiskIs(v1Web);
+    const midway = lockLeft && /index's web\/ entries could not be reset \(another git command is writing the index .*that lock is stale: remove it/.test(r.error)
+      && kept?.indexRestore === true && kept.indexLock === undefined && repoHead() === v1Sha && repoDiskIs(v1Web);
     const after = recoverWith();
     const indexClean = spawnSync('git', ['diff', '--cached', '--quiet', 'HEAD', '--', 'web/'], { cwd: repo, env: gitEnv }).status === 0;
     if (midway && restoredWell(after) && indexClean && !existsSync(runDir)) {
