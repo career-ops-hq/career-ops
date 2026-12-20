@@ -412,16 +412,28 @@ const ENGLISH_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june',
   'july', 'august', 'september', 'october', 'november', 'december',
 ];
-const ENGLISH_MONTH_PATTERN = ENGLISH_MONTHS.join('|');
+// A full month name or its short form, with an optional dot: "December",
+// "Dec", "Dec.", "Sept". The same spellings closing-soon.mjs reads.
+const ENGLISH_MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember|t)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const ENGLISH_MONTH_PATTERN = String.raw`${ENGLISH_MONTH_NAME}\.?`;
+const ORDINAL_DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
 const NAMED_INVITE_DATE_RE = new RegExp(
-  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+(\d{1,2}),?|(\d{1,2})\s+(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+${ORDINAL_DAY},?|${ORDINAL_DAY}\s+(?:of\s+)?(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  'gi',
+);
+// "Dec. 16, 2026" and "16th of Dec. 2026": the dot ends the abbreviation, not
+// the sentence. Only inside a complete date, month first (a day and a year
+// follow) or day first (a day before, a year after), so "... in May.
+// 2026-05-01 is the deadline" still ends at "May.".
+const MONTH_ABBREVIATION_DOT_RE = new RegExp(
+  String.raw`\b(${ENGLISH_MONTH_NAME})\.(?:(?=[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}\b(?!-\d))|(?<=\b\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_NAME}\.)(?=[ \t]+\d{4}\b(?!-\d)))`,
   'gi',
 );
 
 /**
  * Best-effort extraction of a date mentioned in the invite (interview date
- * or email send date). Matches ISO dates and English dates with a full
- * month name in either order.
+ * or email send date). Matches ISO dates and English dates with a full or
+ * short month name in either order, with or without an ordinal day ("16th").
  *
  * A date that does not exist on the calendar ("February 31, 2026",
  * "2026-13-45") is skipped rather than reported: it is a typo or not a date,
@@ -437,8 +449,8 @@ export function extractDate(text) {
   }
 
   for (const [, leadingMonth, trailingDay, leadingDay, trailingMonth, year] of text.matchAll(NAMED_INVITE_DATE_RE)) {
-    const monthName = (leadingMonth ?? trailingMonth).toLowerCase();
-    const month = String(ENGLISH_MONTHS.indexOf(monthName) + 1).padStart(2, '0');
+    const monthName = (leadingMonth ?? trailingMonth).toLowerCase().slice(0, 3);
+    const month = String(ENGLISH_MONTHS.findIndex((name) => name.startsWith(monthName)) + 1).padStart(2, '0');
     const day = (trailingDay ?? leadingDay).padStart(2, '0');
     const date = `${year}-${month}-${day}`;
     if (parseDate(date)) return date;
@@ -460,7 +472,7 @@ const SCHEDULE_DATE_PATTERNS = [
 ].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'i'));
 
 const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
-  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}[ \t]+(?:${ENGLISH_MONTH_PATTERN})[ \t]+\d{4}\b))`,
+  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|${ENGLISH_MONTH_PATTERN}[ \t]+\d|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_PATTERN}[ \t]+\d{4}\b))`,
   'gi',
 );
 
@@ -471,7 +483,8 @@ export function extractInterviewDate(text) {
   // The first match of each cue, in cue order.
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
     const match = body.match(pattern);
-    const date = match && scheduleDate(match[1]);
+    // A mention the email calls off is not the interview date here either.
+    const date = match && !calledOff(body, match.index) && scheduleDate(match[1]);
     if (date) return date;
   }
   // A vague first cue ("an interview on a weekday") can be followed by a dated
@@ -496,37 +509,72 @@ export function extractInterviewDate(text) {
 // (Wednesday,) December 16" moves the date away, while "... to accommodate the
 // panel" does not.
 const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d))))\b/i;
-const NOT_CALLED_OFF = /(?:\bnot|n't|\bnever)\s+(?:been\s+)?(?:cancell?ed|postponed|called\s+off|rescheduled)\b/gi;
+// The negation covers a whole list: "not postponed or cancelled".
+const CALL_OFF_TERM = String.raw`(?:cancell?ed|postponed|called\s+off|rescheduled)`;
+const NOT_CALLED_OFF = new RegExp(
+  String.raw`(?:\bnot|n't|\bnever)\s+(?:been\s+)?${CALL_OFF_TERM}(?:(?:\s*,\s*|\s+)(?:(?:or|nor|and)\s+)?${CALL_OFF_TERM})*\b`,
+  'gi',
+);
+const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
+// "... on December 3 to December 5": the date at the cue is the old one. The
+// target has to be a date, so a move to another time ("from 9 a.m. to 10 a.m.")
+// keeps the date.
+const MOVED_TO_DATE = new RegExp(
+  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)(?=\s*(?:[.,;!?)]|$)|\s+(?:at|from|between|in|by|@)\b|\s+\d)|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
+  'i',
+);
 // A contrast can start a clause about another appointment: "We cancelled the
 // old appointment, but your interview on ... is confirmed."
-const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet)\b/gi;
+const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet|and)\b/gi;
 // A later clause is about another appointment only if it has its own subject
 // ("but the old appointment was cancelled", "but we cancelled the old one") and
 // does not point back with "it". "but has been cancelled" and "but we
 // cancelled it" are still about this one.
 const OWN_SUBJECT = /^\W*\w+[\s,]+(?:the|that|this|our|your|their|an?|another|other|we|they|i|he|she)\b/i;
 const REFERS_BACK = /\b(?:it|this\s+one)\b/i;
+// Before the cue, "and" starts an independent clause only if a subject and a
+// verb follow it ("and your interview is on ..."). "and your interview on ..."
+// is a second object of the verb before it.
+const AND_CLAUSE = /^and\s+(?:the|that|this|our|your|their|an?|another|we|they|i|he|she|it)\b[^;]*?\b(?:is|are|was|were|will|has|have|had|remains?|stays?|starts?|takes?|\w+ed)\b/i;
 
 // Whether the clause holding the cue at `index` calls the interview off. The
 // whole clause is read, so "We cancelled your interview on ..." counts, and
 // "a.m." and "p.m." do not end it.
 function calledOff(body, index) {
-  const text = body.replace(/\b([ap])\.m\./gi, '$1m  ');
+  // Same length, so the offsets into body stay valid.
+  const text = body.replace(/\b([ap])\.m\./gi, '$1m  ').replace(MONTH_ABBREVIATION_DOT_RE, '$1 ');
   const sentenceStart = text.slice(0, index).search(/[^.!?;\n]*$/);
   let start = sentenceStart;
   let end = text.slice(index).search(/[.!?](?=\s|$)|[;\n]/);
   end = end === -1 ? text.length : index + end;
   for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
     const at = sentenceStart + contrast.index;
-    if (at < index) start = at;
+    // Before the cue, "and" starts a new clause ("We cancelled the old
+    // appointment and your interview is on ...") unless it joins a call-off
+    // to the cue ("...and cancelled your interview on ...") or adds a second
+    // object ("We cancelled your screening and your interview on ...").
+    if (at < index) {
+      const between = text.slice(at, index);
+      if (!/^and$/i.test(contrast[0]) || (AND_CLAUSE.test(text.slice(at, end)) && !CALLED_OFF.test(between))) start = at;
+    }
     else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
   }
-  return CALLED_OFF.test(text.slice(start, end).replace(NOT_CALLED_OFF, ''));
+  // Blanked rather than removed, so offsets in the clause still match body.
+  const clause = text.slice(start, end).replace(NOT_CALLED_OFF, (m) => ' '.repeat(m.length));
+  for (const term of clause.matchAll(CALLED_OFF_ALL)) {
+    // "We rescheduled your interview for December 16": a "rescheduled" before
+    // the cue introduces the new date rather than withdrawing it.
+    if (/^rescheduled/i.test(term[0]) && start + term.index < index
+      && !MOVED_TO_DATE.test(text.slice(index, end))) continue;
+    return true;
+  }
+  return false;
 }
 
 function scheduleDate(candidate) {
   // Keep a time abbreviation intact when it leads into a date.
   const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
+    .replace(MONTH_ABBREVIATION_DOT_RE, '$1')
     .split(/[.!?](?=\s|$)/, 1)[0];
   return extractDate(schedule.split(/\breply[ \t]+by\b/i, 1)[0]);
 }
