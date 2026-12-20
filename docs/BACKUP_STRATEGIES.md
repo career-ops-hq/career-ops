@@ -122,6 +122,12 @@ if git ls-files -- data | grep -iq 'references'; then
   exit 1
 fi
 git add -A
+# A nested .gitignore can re-include a copy, so re-check what is staged.
+if git diff --cached --name-only | grep -iq 'references'; then
+  git reset -q
+  echo 'Stop: a reference list or copy is staged; remove it from the data folder before pushing.' >&2
+  exit 1
+fi
 # Check what you staged for API keys and tokens. No output means nothing was found.
 git grep --cached -nE 'sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|PRIVATE KEY-----'
 git commit -m "career-ops data"
@@ -139,7 +145,7 @@ second repository over the checkout, the project's `.gitignore` silently skips `
 To back up later:
 
 ```bash
-cd ~/career-data && git add -A && git commit -m "backup $(date +%F)" && git push
+cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -m "backup $(date +%F)" && git push
 ```
 
 To schedule that, use the same tools as [scheduled scans](AUTOMATION.md) (cron, launchd,
@@ -147,7 +153,7 @@ Task Scheduler) with the command above. In a crontab, `%` has a special meaning,
 it as `\%`:
 
 ```bash
-0 20 * * * cd ~/career-data && git add -A && git commit -q -m "backup $(date +\%F)" && git push -q
+0 20 * * * cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -q -m "backup $(date +\%F)" && git push -q
 ```
 
 **On a new machine** (or at the start of a cloud session):
@@ -170,7 +176,9 @@ session's GitHub access must include the data repository.
 Keep secrets out of it: API keys belong in `.env` / `.career-ops.env` in the checkout,
 not in the data folder. The `git grep --cached` line in the first block checks what you
 staged before anything is committed or pushed. Run it again after `git add -A` whenever
-you add files you did not write yourself.
+you add files you did not write yourself. The later backup commands stop without committing
+if any staged path contains `references`; if that happens, run `git status`, move the copy out
+of the data folder and unstage it.
 
 ---
 
@@ -182,7 +190,7 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --exclude '/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --progress
+rclone sync ~/career-data gdrive:career-data --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --progress
 ```
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
