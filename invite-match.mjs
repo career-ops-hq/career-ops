@@ -516,8 +516,13 @@ const NOT_CALLED_OFF = new RegExp(
   'gi',
 );
 const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
-// "... on December 3 to December 5": the date at the cue is the old one.
-const MOVED_TO_DATE = /\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)/i;
+// "... on December 3 to December 5": the date at the cue is the old one. The
+// target has to be a date, so a move to another time ("from 9 a.m. to 10 a.m.")
+// keeps the date.
+const MOVED_TO_DATE = new RegExp(
+  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|the\s+\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
+  'i',
+);
 // A contrast can start a clause about another appointment: "We cancelled the
 // old appointment, but your interview on ... is confirmed."
 const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet|and)\b/gi;

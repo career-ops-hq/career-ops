@@ -69,6 +69,12 @@ eq('"and we cancelled it" still cancels the date',
   extractInterviewDate('Your interview is on December 16, 2026, and we cancelled it.'), null);
 eq('a date rescheduled to another date is the old one, not the interview date',
   extractInterviewDate('Interview on a weekday.\nWe rescheduled your interview on December 3, 2026 to December 5, 2026.'), null);
+eq('a move to another time keeps the date',
+  extractInterviewDate('We rescheduled your interview for December 16, 2026 from 9 a.m. to 10 a.m.'), '2026-12-16');
+eq('a move on the same day to another time keeps the date',
+  extractInterviewDate('We rescheduled your interview on December 16, 2026 to 2 p.m.'), '2026-12-16');
+eq('a date rescheduled to a day-first date is the old one',
+  extractInterviewDate('Interview on a weekday.\nWe rescheduled your interview on December 3, 2026 to 5 December 2026.'), null);
 {
   const started = Date.now();
   const date = extractInterviewDate(`Your interview on December 3, 2026 is not postponed${' '.repeat(5000)}really.`);
