@@ -1,0 +1,157 @@
+// @ts-check
+/** @typedef {import('./_types.js').Provider} Provider */
+/** @typedef {import('./_types.js').Job} Job */
+
+import { normalizeEmploymentType } from './_employment-type.mjs';
+import { htmlToText } from './_html-to-text.mjs';
+import { sleep } from './_http.mjs';
+import { workplaceField } from './_workplace-type.mjs';
+
+const SITE_ORIGIN = 'https://www.remotenow.tech';
+const TRUSTED_HOST = 'remotenow.tech';
+const API_BASE = `${SITE_ORIGIN}/api/jobs`;
+const DEFAULT_MAX_PAGES = 50;
+const MAX_PAGES_CAP = 200;
+const PAGE_DELAY_MS = 180;
+
+/**
+ * Enforce HTTPS and host pinned to remotenow.tech to prevent SSRF.
+ * @param {string} url
+ * @returns {URL}
+ */
+function assertRemotenowUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`remotenow: invalid URL: ${url}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`remotenow: URL must use HTTPS: ${url}`);
+  }
+  const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+  if (host !== TRUSTED_HOST) {
+    throw new Error(`remotenow: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
+  }
+  return parsed;
+}
+
+/**
+ * Resolve page cap from ctx.maxPages or entry.max_pages.
+ * @param {any} entry
+ * @param {any} ctx
+ * @returns {number}
+ */
+function resolveMaxPages(entry, ctx) {
+  const raw = ctx?.maxPages ?? entry?.max_pages;
+  if (Number.isInteger(raw) && raw > 0) return Math.min(raw, MAX_PAGES_CAP);
+  return DEFAULT_MAX_PAGES;
+}
+
+/**
+ * Map one remotenow.tech API record to a normalized Job.
+ * Exported for unit tests.
+ * @param {any} item
+ * @returns {Job | null}
+ */
+export function normalizeRemotenowJob(item) {
+  if (!item || item.id == null || item.isDemo) return null;
+  if (item.status && item.status !== 'ACTIVE') return null;
+
+  const title = String(item.title || item.titleZh || '').trim();
+  const company = String(item.companyName || '').trim();
+  if (!title || !company) return null;
+
+  const url = `${SITE_ORIGIN}/jobs/${item.id}`;
+  const location = String(item.location || 'Remote').trim();
+
+  let postedAt;
+  if (item.publishedAt) {
+    const ts = Date.parse(String(item.publishedAt));
+    if (!Number.isNaN(ts)) postedAt = ts;
+  }
+
+  const rawDesc = item.descriptionOriginal || item.descriptionZh || item.summary || '';
+  const description = htmlToText(String(rawDesc)).trim();
+
+  const eligibilityParts = [];
+  if (item.eligibility) eligibilityParts.push(String(item.eligibility).trim());
+  if (item.timezoneNote) eligibilityParts.push(String(item.timezoneNote).trim());
+  const eligibilityText = eligibilityParts.filter(Boolean).join(' | ');
+
+  const employmentType = normalizeEmploymentType(item.employmentType);
+
+  /** @type {Job} */
+  const job = {
+    title,
+    url,
+    company,
+    location,
+    ...(postedAt ? { postedAt } : {}),
+    ...(description ? { description } : {}),
+    ...(eligibilityText ? { eligibilityText } : {}),
+    ...(employmentType ? { employmentType } : {}),
+    ...workplaceField(/remote/i.test(location) ? 'remote' : ''),
+  };
+  return job;
+}
+
+/** @type {Provider} */
+export default {
+  id: 'remotenow',
+
+  detect(entry) {
+    if (entry?.provider === 'remotenow') {
+      return { url: entry.careers_url || `${SITE_ORIGIN}/jobs` };
+    }
+    const raw = String(entry?.careers_url || entry?.api || '');
+    if (/^https?:\/\/(?:www\.)?remotenow\.tech(?:\/|$)/i.test(raw)) {
+      return { url: raw };
+    }
+    return null;
+  },
+
+  async fetch(entry, ctx) {
+    if (entry?.careers_url) assertRemotenowUrl(entry.careers_url);
+    const maxPages = resolveMaxPages(entry, ctx);
+    const maxAgeDays = Number.isInteger(entry?.max_age_days) && entry.max_age_days > 0
+      ? entry.max_age_days
+      : 90;
+    const cutoffTs = Date.now() - maxAgeDays * 86_400_000;
+
+    const seen = new Set();
+    /** @type {Job[]} */
+    const jobs = [];
+
+    for (let page = 1; page <= maxPages; page++) {
+      const apiUrl = new URL(API_BASE);
+      apiUrl.searchParams.set('sort', 'newest');
+      apiUrl.searchParams.set('page', String(page));
+      if (entry?.remotenow?.free_only) apiUrl.searchParams.set('free', 'true');
+
+      const payload = await ctx.fetchJson(apiUrl.toString(), { redirect: 'error' });
+      const items = payload?.data?.items;
+      if (!Array.isArray(items) || items.length === 0) break;
+
+      let reachedCutoff = false;
+      for (const item of items) {
+        const job = normalizeRemotenowJob(item);
+        if (!job) continue;
+        if (job.postedAt && job.postedAt < cutoffTs) {
+          reachedCutoff = true;
+          continue;
+        }
+        if (seen.has(job.url)) continue;
+        seen.add(job.url);
+        jobs.push(job);
+      }
+
+      if (reachedCutoff || payload?.data?.gated) break;
+      if (page < maxPages) {
+        await (ctx.sleep ? ctx.sleep(PAGE_DELAY_MS) : sleep(PAGE_DELAY_MS));
+      }
+    }
+
+    return jobs;
+  },
+};
