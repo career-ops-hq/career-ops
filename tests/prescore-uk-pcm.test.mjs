@@ -4,7 +4,7 @@
 // not a cadence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractJdComp } from '../prescore.mjs';
+import { extractJdComp, profileFloor, scoreComp } from '../prescore.mjs';
 import { compensationPeriod } from '../providers/_salary-text.mjs';
 
 test('a "pcm" or "per calendar month" figure is not annual pay', () => {
@@ -84,5 +84,34 @@ test('a code outside prescore\'s own list still marks the figure for "pcm", as i
     const comp = extractJdComp(text);
     assert.deepEqual(comp.annual, [], text);
     assert.equal(comp.nonAnnual?.raw, '£2,500', text);
+  }
+});
+
+test('a "pcm" wrapped onto the next line stays with its figure', () => {
+  const floor = profileFloor({ compensation: { minimum: '£30,000', currency: 'GBP' } });
+  for (const [text, raw] of [
+    ['£10,000\npcm', '£10,000'],
+    ['£2,000 - £2,500\npcm', '£2,000 - £2,500'],
+    ['£2,500 /\npcm', '£2,500'],
+    ['Salary: £2,500\r\npcm.', '£2,500'],
+  ]) {
+    assert.equal(compensationPeriod(text), 'monthly', text);
+    const comp = extractJdComp(text);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(comp.nonAnnual?.raw, raw, text);
+    assert.equal(scoreComp(comp, floor).unknown, true, text);
+  }
+});
+
+test('a "PCM" that opens the next line of text, or follows a blank line, is not the figure\'s', () => {
+  for (const text of [
+    'Salary: £45,000\nPCM Engineer role in Leeds',
+    'Salary: £45,000\npcm team, Leeds',
+    'Salary: £45,000\n\npcm',
+  ]) {
+    assert.equal(compensationPeriod(text), null, text);
+    const comp = extractJdComp(text);
+    assert.equal(comp.nonAnnual, null, text);
+    assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[45000, 45000, 'GBP']], text);
   }
 });

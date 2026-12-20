@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyAt, pcmAfterMoneyIndex, unifyRangeDashes } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyAt, pcmAfterMoneyIndex, pcmGapStart, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1152,11 +1152,19 @@ function nonAnnualFigureLookup(text, matches) {
     }
   }
   const events = [...groups];
+  // Line breaks inside the gap of a wrapped "pcm" ("£10,000\npcm"), which
+  // pcmAfterMoneyAt() accepts as part of the figure's line.
+  const joinedBreaks = new Set();
   for (const marker of text.matchAll(CADENCE_RE)) {
     if (/[\r\n]/.test(marker[0])) continue;
     // "pcm" counts only after a money figure, which the marker alone does not show.
     const pcm = PCM_WORD_RE.test(marker[0]);
     if (pcm && !pcmAfterMoneyAt(text, marker.index)) continue;
+    if (pcm) {
+      for (let i = pcmGapStart(text, marker.index); i < marker.index; i++) {
+        if (text[i] === '\r' || text[i] === '\n') joinedBreaks.add(i);
+      }
+    }
     const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
     events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), type: 'cadence' });
   }
@@ -1174,7 +1182,9 @@ function nonAnnualFigureLookup(text, matches) {
   // the outer gap, avoiding full suffix rescans for every salary on a long line.
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
-    if (char === '\r' || char === '\n') {
+    if (joinedBreaks.has(i)) {
+      current.chars.push(' ');
+    } else if (char === '\r' || char === '\n') {
       stack.length = 0;
       current = makeContext();
     } else if (char === '(') {

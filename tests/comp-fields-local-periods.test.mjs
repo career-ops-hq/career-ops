@@ -248,6 +248,14 @@ test('a "PCM" in a title stays in the text, so the number before it is not joine
   assert.deepEqual(range('Role 2024 PCM - £2,000 - £2,500 pcm'), [24000, 30000, 'GBP', 'year']);
 });
 
+test('a "pcm" on the next line counts only when it ends that line', () => {
+  assert.deepEqual(range('£2,500\npcm'), [30000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 - £2,500\r\npcm'), [24000, 30000, 'GBP', 'year']);
+  // A line that goes on after "PCM" is other text, here a job title.
+  assert.deepEqual(range('Salary: £45,000\nPCM Engineer role in Leeds'), [45000, 45000, 'GBP', 'year']);
+  assert.equal(compensationPeriod('Salary: £45,000\nPCM Engineer role in Leeds'), null);
+});
+
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
   const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
   const r = compFromReport(md);
