@@ -246,3 +246,11 @@ test('remote title fallback: a negation of something else does not cancel the lo
     assert.equal(titleSignalsRemote(t), false, t);
   }
 });
+
+test('remote title fallback: Spanish authorization can deny remote work', () => {
+  for (const word of ['autorizado', 'autorizada', 'autorizados', 'autorizadas']) {
+    assert.equal(titleSignalsRemote(`Teletrabajo: no ${word}`), false, word);
+  }
+  assert.equal(titleSignalsRemote('Teletrabajo: autorizado'), true);
+  assert.equal(titleSignalsRemote('Ingeniero (Teletrabajo) - no autorizado para firmar contratos'), true);
+});
