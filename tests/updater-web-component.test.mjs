@@ -712,6 +712,16 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const withoutPlist = join(base, 'tx-home-empty');
   mkdirSync(withoutPlist, { recursive: true });
   const scanJobQuery = (command, args) => command === 'launchctl' && args[0] === 'print' && String(args[1]).endsWith('/io.career-ops.scheduled-scan');
+  // The data root path-resolver gives a scan runner started with `env` (the
+  // fixture checkout holds no core files): what the job pins, else what the
+  // checkout's own `.career-ops-data` marker names (`markerRoot`, when a test
+  // sets one), else the checkout. `resolverFails` stands for a resolver that
+  // cannot be run.
+  let markerRoot = '';
+  let resolverFails = false;
+  const resolverAnswer = (opts) => (resolverFails
+    ? { status: 1, stdout: '', stderr: 'Cannot find module path-resolver.mjs' }
+    : { status: 0, stdout: opts?.env?.CAREER_OPS_ROOT || opts?.env?.CAREER_OPS_DATA_DIR || markerRoot || repo, stderr: '' });
   const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null, prepare = null } = {}) => {
     const warnings = [];
     const c = webLib.createWebUpdateContext({
@@ -728,10 +738,11 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     }
     Object.assign(c, { platform: 'darwin', uid: 501, home, sleep: () => {} });
     if (!hookRun) c.gitHookRunSupported = () => false;
-    c.run = (command, args) => {
+    c.run = (command, args, opts) => {
       // launchd has no scheduled-scan job loaded unless a test says so; the
       // events are the dashboard's.
       if (scanJobQuery(command, args)) return { status: 113, stdout: '', stderr: 'Could not find service' };
+      if (command === c.execPath) return resolverAnswer(opts);
       events.push(`${command} ${args[0]}`);
       if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; if (onStop) onStop(); return { status: 0, stdout: '', stderr: '' }; }
@@ -900,8 +911,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     mkdirSync(dirname(loadedStore), { recursive: true });
     const withLoadedJob = (c) => {
       const answering = c.run;
-      c.run = (command, args) => {
-        const out = answering(command, args);
+      c.run = (command, args, opts) => {
+        const out = answering(command, args, opts);
         if (command !== 'launchctl' || args[0] !== 'print' || !String(args[1]).endsWith('/io.career-ops.scheduled-scan')) return out;
         return { status: 0, stdout: `\tstate = waiting\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\tcd '${repo}' && touch '${loadedStore}.tick' && 'node' 'web/scripts/scheduled-jobs-runner.mjs'\n\t}\n`, stderr: '' };
       };
@@ -923,12 +934,54 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('darwin: a loaded scan job on another store than its plist names (an interrupted install): that store\'s lock is taken too, and a scan running there defers the update');
     } else fail(`loaded scan job on another store: ${JSON.stringify({ busy: loadedBusy.result, idle: loadedIdle.result, heldDuring })}`);
 
+    // The job was installed with no data root pinned into its command: its
+    // tick file names the store resolved then, but the runner resolves its
+    // store again on every start. With the checkout's `.career-ops-data`
+    // marker changed since, a tick runs on a third store, which neither the
+    // tick's lock nor this process's own covers. That store's lock is taken
+    // too.
+    const unpinned = (store, root = repo) => `<string>cd '${root}' &amp;&amp; touch '${store}.tick' &amp;&amp; 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string>`;
+    const markerData = join(base, 'marker-data-root');
+    const markerStore = join(markerData, 'data', 'scheduled-jobs.json');
+    mkdirSync(dirname(markerStore), { recursive: true });
+    let live;
+    try {
+      markerRoot = markerData;
+      seed();
+      const scan = tryAcquireDirLockSync(`${markerStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
+      const busyNow = await txn({ service: 'running', scanPlist: unpinned(jobStore) });
+      if (scan) releaseOrWarn(scan);
+      const busyOk = busyNow.result.status === 'deferred' && /scheduled scan is running/.test(busyNow.result.reason) && untouched() && busyNow.events.length === 0;
+      seed();
+      let held = null;
+      const idleNow = await txn({
+        scanPlist: unpinned(jobStore),
+        duringNpm: () => { held = held || { tick: existsSync(`${jobStore}.runner.lock`), now: existsSync(`${markerStore}.runner.lock`) }; },
+      });
+      const idleOk = updatedTo(idleNow.result) && held?.tick === true && held.now === true && !existsSync(`${jobStore}.runner.lock`) && !existsSync(`${markerStore}.runner.lock`);
+      // The store cannot be resolved: not assumed to be the tick's.
+      seed();
+      resolverFails = true;
+      const unresolved = await txn({ service: 'running', scanPlist: unpinned(jobStore) });
+      const unresolvedOk = unresolved.result.status === 'deferred' && /store its runner would use now could not be resolved/.test(unresolved.result.reason) && untouched() && unresolved.events.length === 0;
+      // Another checkout's job runs that checkout's web/: nothing to resolve here.
+      seed();
+      const foreign = await txn({ scanPlist: unpinned(jobStore, join(base, 'other-checkout')) });
+      live = { busyOk, idleOk, unresolvedOk, foreignOk: updatedTo(foreign.result), busy: busyNow.result, idle: idleNow.result, held, unresolved: unresolved.result, foreign: foreign.result };
+    } finally {
+      markerRoot = '';
+      resolverFails = false;
+    }
+    if (live.busyOk && live.idleOk && live.unresolvedOk && live.foreignOk) {
+      pass('a scan job with no data root pinned: the store its runner would resolve now is locked too (a scan running there defers), one that cannot be resolved defers, and another checkout\'s job is not resolved here');
+    } else fail(`scan runner's store now: ${JSON.stringify(live)}`);
+
     // What launchd has loaded cannot be told (the query fails, or the loaded
     // job's command names no store): not read as "no scan job". The update
     // defers and recovery refuses, before anything is stopped or moved.
     const scanAnswer = (answer) => (c) => {
       const answering = c.run;
-      c.run = (command, args) => (scanJobQuery(command, args) ? answer : answering(command, args));
+      c.run = (command, args, opts) => (scanJobQuery(command, args) ? answer : answering(command, args, opts));
     };
     const timedOut = { status: 1, stdout: '', stderr: 'launchctl did not finish within 180s' };
     const noStore = { status: 0, stdout: '\tstate = waiting\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\techo something else\n\t}\n', stderr: '' };
@@ -1668,7 +1721,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       return { status: 0, stdout: '', stderr: '' };
     });
     // launchd has no scheduled-scan job loaded unless a test's own `scanJob` answers for it.
-    c.run = (command, args) => (scanJobQuery(command, args) ? (scanJob || { status: 113, stdout: '', stderr: 'Could not find service' }) : answer(command, args));
+    c.run = (command, args, opts) => {
+      if (scanJobQuery(command, args)) return scanJob || { status: 113, stdout: '', stderr: 'Could not find service' };
+      return command === c.execPath ? resolverAnswer(opts) : answer(command, args, opts);
+    };
     if (processDirs) c.processDirs = processDirs;
     if (gitRaw) c.gitRaw = gitRaw(c.gitRaw);
     if (git) c.git = git(c.git);
@@ -2653,8 +2709,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // What launchd answers about the loaded dashboard job, in place of the stand-in's.
     const launchdSays = (print) => (c) => {
       const answering = c.run;
-      c.run = (command, args) => {
-        const out = answering(command, args);
+      c.run = (command, args, opts) => {
+        const out = answering(command, args, opts);
         return command === 'launchctl' && args[0] === 'print' && !scanJobQuery(command, args) ? print : out;
       };
     };
