@@ -512,13 +512,15 @@ const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from
 // The negation covers a whole list: "not postponed or cancelled".
 const CALL_OFF_TERM = String.raw`(?:cancell?ed|postponed|called\s+off|rescheduled)`;
 const NOT_CALLED_OFF = new RegExp(
-  String.raw`(?:\bnot|n't|\bnever)\s+(?:been\s+)?${CALL_OFF_TERM}(?:\s*,?\s*(?:or|nor|and)?\s+${CALL_OFF_TERM})*\b`,
+  String.raw`(?:\bnot|n't|\bnever)\s+(?:been\s+)?${CALL_OFF_TERM}(?:(?:\s*,\s*|\s+)(?:(?:or|nor|and)\s+)?${CALL_OFF_TERM})*\b`,
   'gi',
 );
 const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
+// "... on December 3 to December 5": the date at the cue is the old one.
+const MOVED_TO_DATE = /\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)/i;
 // A contrast can start a clause about another appointment: "We cancelled the
 // old appointment, but your interview on ... is confirmed."
-const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet)\b/gi;
+const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet|and)\b/gi;
 // A later clause is about another appointment only if it has its own subject
 // ("but the old appointment was cancelled", "but we cancelled the old one") and
 // does not point back with "it". "but has been cancelled" and "but we
@@ -538,7 +540,9 @@ function calledOff(body, index) {
   end = end === -1 ? text.length : index + end;
   for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
     const at = sentenceStart + contrast.index;
-    if (at < index) start = at;
+    // "and" only ends a later clause; before the cue it joins one ("...and
+    // cancelled your interview on ...").
+    if (at < index) { if (!/^and$/i.test(contrast[0])) start = at; }
     else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
   }
   // Blanked rather than removed, so offsets in the clause still match body.
@@ -546,7 +550,8 @@ function calledOff(body, index) {
   for (const term of clause.matchAll(CALLED_OFF_ALL)) {
     // "We rescheduled your interview for December 16": a "rescheduled" before
     // the cue introduces the new date rather than withdrawing it.
-    if (/^rescheduled/i.test(term[0]) && start + term.index < index) continue;
+    if (/^rescheduled/i.test(term[0]) && start + term.index < index
+      && !MOVED_TO_DATE.test(text.slice(index, end))) continue;
     return true;
   }
   return false;
