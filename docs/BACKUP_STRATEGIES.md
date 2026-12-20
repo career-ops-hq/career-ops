@@ -190,7 +190,7 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --progress
+rclone sync ~/career-data gdrive:career-data --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*/**' --progress
 ```
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
@@ -212,7 +212,7 @@ any earlier day.
 
 ```bash
 restic -r /Volumes/Backup/career-data init         # choose a password and store it safely
-restic -r /Volumes/Backup/career-data backup ~/career-data --exclude '**/data/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*'
+restic -r /Volumes/Backup/career-data backup ~/career-data --exclude '**/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*'
 restic -r /Volumes/Backup/career-data snapshots
 restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 ```
