@@ -112,3 +112,8 @@ test('dedup-tracker merges one opening noted on two days', (t) => {
   const rows = runTracker(t, 'dedup-tracker.mjs', [row(1, 'Evaluated', '4.2', 'Posting 3 days old'), row(2, 'Evaluated', '4.5', 'Posting 10 days old')]);
   assert.equal(rows.length, 1, rows.join('\n'));
 });
+
+test('merge-tracker keeps two openings apart when an explicit id is followed by a count noun', (t) => {
+  const rows = runTracker(t, 'merge-tracker.mjs', [row(1, 'Evaluated', '4.2', 'Req ID: 1311')], 'Req ID: 1312 contacts: recruiter');
+  assert.equal(rows.length, 2, rows.join('\n'));
+});
