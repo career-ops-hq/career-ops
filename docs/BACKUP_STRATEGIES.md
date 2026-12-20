@@ -123,7 +123,7 @@ if git ls-files -- data | grep -iq 'references'; then
 fi
 git add -A
 # A nested .gitignore can re-include a copy, so re-check what is staged.
-if git diff --cached --name-only | grep -iq 'references'; then
+if git diff --cached --name-only -- data | grep -iq 'references'; then
   git reset -q
   echo 'Stop: a reference list or copy is staged; remove it from the data folder before pushing.' >&2
   exit 1
@@ -145,7 +145,7 @@ second repository over the checkout, the project's `.gitignore` silently skips `
 To back up later:
 
 ```bash
-cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -m "backup $(date +%F)" && git push
+cd ~/career-data && git add -A && ! git diff --cached --name-only -- data | grep -iq 'references' && git commit -m "backup $(date +%F)" && git push
 ```
 
 To schedule that, use the same tools as [scheduled scans](AUTOMATION.md) (cron, launchd,
@@ -153,7 +153,7 @@ Task Scheduler) with the command above. In a crontab, `%` has a special meaning,
 it as `\%`:
 
 ```bash
-0 20 * * * cd ~/career-data && git add -A && ! git diff --cached --name-only | grep -iq 'references' && git commit -q -m "backup $(date +\%F)" && git push -q
+0 20 * * * cd ~/career-data && git add -A && ! git diff --cached --name-only -- data | grep -iq 'references' && git commit -q -m "backup $(date +\%F)" && git push -q
 ```
 
 **On a new machine** (or at the start of a cloud session):
