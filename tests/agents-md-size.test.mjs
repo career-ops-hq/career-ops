@@ -94,7 +94,7 @@ test('the router stops on dataRootError before it reads the onboarding steps', (
 });
 
 test('every quoted AGENTS.md section a mode file cites is an AGENTS.md heading', () => {
-  // Citations drop heading suffixes such as "(IMPORTANT)" or "-- MANDATORY", so a
+  // Citations drop heading suffixes such as "(#4121)" or "(the Hired Wall)", so a
   // name matches a heading it equals or starts, up to a word boundary.
   const headings = [...agents.matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) => title.trim());
   const isHeading = (name) => headings.some((h) => h === name || h.startsWith(`${name} `));
