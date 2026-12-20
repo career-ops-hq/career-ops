@@ -1717,6 +1717,56 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('an index.lock taken in place: the cleanup compares it with the open descriptor, removes it while it is that file, and leaves another writer\'s lock that replaced it');
     } else fail(`in-place lock cleanup: ${JSON.stringify({ heldInPlace, released: released.result, lockLeft: released.lockLeft, swapped, replaced: replaced.result, othersLock })}`);
 
+    {
+      // The same undo with nothing to write to the index (the staged entries
+      // are the user's), its lock taken in place, and that lock impossible to
+      // compare with the descriptor as it is released: the lock is left, and so
+      // are its record and the journal, instead of a recovery reported as done
+      // with index.lock still in the way.
+      const { ok, detail } = crashAfterReset();
+      if (!ok) fail(`crash after reset, in-place lock that cannot be checked: ${detail}`);
+      else {
+        git(repo, 'update-ref', 'HEAD', v1Sha);
+        write('web/mine.ts', 'mine\n');
+        git(repo, 'add', 'web/mine.ts');
+        const lockFile = join(repo, '.git', 'index.lock');
+        const [realLink, realFstat] = [fsCjs.linkSync, fsCjs.fstatSync];
+        let underLock = false;
+        let refused = 0;
+        fsCjs.linkSync = function (from, to) {
+          if (/[\\/]index\.lock$/.test(String(to))) throw Object.assign(new Error('ENOTSUP: operation not supported, link'), { code: 'ENOTSUP' });
+          return realLink.apply(this, arguments);
+        };
+        fsCjs.fstatSync = function () {
+          if (underLock && refused === 0) {
+            refused++;
+            throw Object.assign(new Error('EIO: i/o error, fstat'), { code: 'EIO' });
+          }
+          return realFstat.apply(this, arguments);
+        };
+        syncBuiltinESMExports();
+        let r;
+        try {
+          r = recoverWith({ gitRaw: (real) => (...args) => {
+            if (args[0] === 'diff' && existsSync(lockFile)) underLock = true;
+            return real(...args);
+          } });
+        } finally {
+          [fsCjs.linkSync, fsCjs.fstatSync] = [realLink, realFstat];
+          syncBuiltinESMExports();
+        }
+        const kept = webLib.readWebJournal(ctx);
+        const lockLeft = existsSync(lockFile);
+        rmSync(lockFile, { force: true });
+        const after = recoverWith();
+        const mineStaged = indexWebVs(v1Sha).includes('web/mine.ts');
+        if (refused === 1 && /index\.lock was taken for the update and could not be checked before it was released \(EIO/.test(r.error ?? '') && lockLeft
+          && kept?.indexLock?.path === lockFile && after.result?.status === 'restored' && mineStaged && webLib.readWebJournal(ctx) === null) {
+          pass('an undo that writes no index, its in-place lock impossible to check on release: the lock, its record and the journal are kept; recover-web finishes once the lock is removed');
+        } else fail(`in-place lock unchecked on a no-write undo: ${JSON.stringify({ refused, error: r.error, status: r.result?.status, lockLeft, kept: kept?.indexLock ?? null, after: after.result?.status ?? after.error, mineStaged })}`);
+        git(repo, 'rm', '-q', '--cached', 'web/mine.ts');
+      }
+    }
     // The in-place lock is created, then its record cannot be written and the
     // lock cannot be removed either: the update is not reported as undone
     // with git unable to write the index. The journal and the lock stay, and
