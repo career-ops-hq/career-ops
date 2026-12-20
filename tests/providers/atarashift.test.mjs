@@ -178,6 +178,15 @@ try {
     fail(`untrusted hostname test failed: calls=${evilCalls.length}, msg=${rejectedMsg}`);
   }
 
+  let portRejected = false;
+  try {
+    await atarashift.fetch({ careers_url: 'https://atarashift.com:8080/jobs' }, { fetchText: async () => '' });
+  } catch (err) {
+    portRejected = /non-default port/i.test(err.message);
+  }
+  if (portRejected) pass('fetch() rejects non-default port on trusted host');
+  else fail('fetch() did not reject non-default port');
+
   // Root URL normalizes to /jobs, epoch 0 postedAt is preserved, and sleep runs after failed detail fetch
   const rootCalls = [];
   const sleepCalls = [];

@@ -33,6 +33,9 @@ function assertAtarashiftUrl(url) {
   if (parsed.protocol !== 'https:') {
     throw new Error(`atarashift: URL must use HTTPS: ${url}`);
   }
+  if (parsed.port !== '') {
+    throw new Error(`atarashift: non-default port "${parsed.port}" is not allowed: ${url}`);
+  }
   const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
   if (host !== TRUSTED_HOST) {
     throw new Error(`atarashift: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
@@ -88,12 +91,13 @@ export function parseAtarashiftCards(html) {
     const url = `${SITE_ORIGIN}${relPath}`;
     const h3Match = bodyHtml.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
     if (!h3Match) continue;
-    const title = decodeEntities(h3Match[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    const titleText = h3Match[1].replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag));
+    const title = decodeEntities(titleText).replace(/\s+/g, ' ').trim();
     if (!title) continue;
 
     const afterH3 = bodyHtml.slice(h3Match.index + h3Match[0].length);
     const segments = afterH3
-      .replace(/<[^>]+>/g, '\n')
+      .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? '\n' : tag))
       .split(/\r?\n/)
       .map((s) => decodeEntities(s).replace(/\s+/g, ' ').trim())
       .filter(Boolean);
