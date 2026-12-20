@@ -39,3 +39,19 @@ eq('a cancelled "Dec. 7" mention is not the interview date',
   extractInterviewDate('Interview on a weekday.\nYour interview on Dec. 7, 2026 was cancelled.'), null);
 eq('a cancelled "December 7" mention is not the interview date',
   extractInterviewDate('Interview on a weekday.\nYour interview on December 7, 2026 was cancelled.'), null);
+
+// A dotted month in a day-first date keeps its year.
+eq('reads a dotted short month after an ordinal day',
+  extractInterviewDate('Interview scheduled for 16th of Dec. 2026'), '2026-12-16');
+eq('reads a dotted short month after a bare day',
+  extractInterviewDate('Interview scheduled for 16 Dec. 2026.'), '2026-12-16');
+eq('a day-first month period before an ISO date still ends the sentence',
+  extractInterviewDate('Interview scheduled for 5 May. 2026-05-01 is the reply deadline.'), null);
+
+// The first cue is checked for a cancellation too, as the later ones are.
+eq('a cancelled "Dec. 3" first mention is not the interview date',
+  extractInterviewDate('Your interview on Dec. 3, 2026 was cancelled. Please expect a new invite.'), null);
+eq('a cancelled "December 3" first mention is not the interview date',
+  extractInterviewDate('Your interview on December 3, 2026 was cancelled. Please expect a new invite.'), null);
+eq('a later confirmed date wins over a cancelled first mention',
+  extractInterviewDate('Your interview on Dec. 3, 2026 was cancelled. Your interview is on Dec. 5, 2026 at 2 p.m.'), '2026-12-05');

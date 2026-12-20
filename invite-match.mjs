@@ -421,11 +421,12 @@ const NAMED_INVITE_DATE_RE = new RegExp(
   String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+${ORDINAL_DAY},?|${ORDINAL_DAY}\s+(?:of\s+)?(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
   'gi',
 );
-// "Dec. 16, 2026": the dot ends the abbreviation, not the sentence. Only
-// before a day and a year, so "... in May. 2026-05-01 is the deadline" still
-// ends at "May.".
+// "Dec. 16, 2026" and "16th of Dec. 2026": the dot ends the abbreviation, not
+// the sentence. Only inside a complete date, month first (a day and a year
+// follow) or day first (a day before, a year after), so "... in May.
+// 2026-05-01 is the deadline" still ends at "May.".
 const MONTH_ABBREVIATION_DOT_RE = new RegExp(
-  String.raw`\b(${ENGLISH_MONTH_NAME})\.(?=[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}\b)`,
+  String.raw`\b(${ENGLISH_MONTH_NAME})\.(?:(?=[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}\b(?!-\d))|(?<=\b\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_NAME}\.)(?=[ \t]+\d{4}\b(?!-\d)))`,
   'gi',
 );
 
@@ -482,7 +483,8 @@ export function extractInterviewDate(text) {
   // The first match of each cue, in cue order.
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
     const match = body.match(pattern);
-    const date = match && scheduleDate(match[1]);
+    // A mention the email calls off is not the interview date here either.
+    const date = match && !calledOff(body, match.index) && scheduleDate(match[1]);
     if (date) return date;
   }
   // A vague first cue ("an interview on a weekday") can be followed by a dated
