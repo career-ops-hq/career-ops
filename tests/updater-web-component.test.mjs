@@ -493,6 +493,21 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       + "<string>cd '/repo' &amp;&amp; touch '/elsewhere/scheduled-jobs.json.tick' &amp;&amp; CAREER_OPS_ROOT='/pinned/root' 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string></dict>");
     const macInherited = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
     const sameEnv = (a, b) => JSON.stringify(Object.entries(a || {}).sort()) === JSON.stringify(Object.entries(b).sort());
+    // Only what launchd reads counts: a key in a comment or in another
+    // dictionary is not handed to the job, and a command left in a comment is
+    // not the job's.
+    writeFileSync(plist, "<dict><!-- <string>cd '/old' &amp;&amp; touch '/commented/scheduled-jobs.json.tick' &amp;&amp; 'node' 'x'</string>\n<key>EnvironmentVariables</key><dict><key>CAREER_OPS_DATA_DIR</key><string>/commented</string></dict> -->"
+      + "<key>Other</key><dict><key>CAREER_OPS_ROOT</key><string>/unrelated</string></dict>"
+      + "<key>EnvironmentVariables</key>\n<dict><!-- <key>CAREER_OPS_SCHEDULED_JOBS_PATH</key><string>commented.json</string> --><key>PATH</key><string>/bin</string><key>CAREER_OPS_DATA_DIR</key><string>/real</string></dict>"
+      + "<key>After</key><dict><key>CAREER_OPS_SCHEDULED_JOBS_PATH</key><string>after.json</string></dict>"
+      + "<string>cd '/repo' &amp;&amp; touch '/real/scheduled-jobs.json.tick' &amp;&amp; 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string></dict>");
+    const macScoped = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    writeFileSync(plist, "<dict><key>Other</key><dict><key>CAREER_OPS_DATA_DIR</key><string>/unrelated</string></dict>"
+      + "<string>cd '/repo' &amp;&amp; touch '/real/scheduled-jobs.json.tick' &amp;&amp; 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string></dict>");
+    const macNoEnv = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    if (macScoped.store === '/real/scheduled-jobs.json' && sameEnv(macScoped.runs?.env, { CAREER_OPS_DATA_DIR: '/real' }) && sameEnv(macNoEnv.runs?.env, {})) {
+      pass('plist path variables: read from the EnvironmentVariables dictionary only, never from a comment or another dictionary');
+    } else fail(`plist variable scope: ${JSON.stringify({ macScoped, macNoEnv })}`);
     if (sameEnv(inherited.runs?.env, { CAREER_OPS_DATA_DIR: '/with space/data', CAREER_OPS_ROOT: '/root one', CAREER_OPS_SCHEDULED_JOBS_PATH: 'pinned.json' }) && inherited.runs.root === '/r'
       && sameEnv(macInherited.runs?.env, { CAREER_OPS_DATA_DIR: '/plist/A&B', CAREER_OPS_ROOT: '/pinned/root' })
       && sameEnv(linux.runs?.env, { CAREER_OPS_DATA_DIR: '/data/50%' }) && sameEnv(mac.runs?.env, { CAREER_OPS_ROOT: '/elsewhere/A&B' })) {
