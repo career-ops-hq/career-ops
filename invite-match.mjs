@@ -520,7 +520,7 @@ const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
 // target has to be a date, so a move to another time ("from 9 a.m. to 10 a.m.")
 // keeps the date.
 const MOVED_TO_DATE = new RegExp(
-  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|the\s+\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
+  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
   'i',
 );
 // A contrast can start a clause about another appointment: "We cancelled the
@@ -545,9 +545,10 @@ function calledOff(body, index) {
   end = end === -1 ? text.length : index + end;
   for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
     const at = sentenceStart + contrast.index;
-    // "and" only ends a later clause; before the cue it joins one ("...and
-    // cancelled your interview on ...").
-    if (at < index) { if (!/^and$/i.test(contrast[0])) start = at; }
+    // Before the cue, "and" starts a new clause ("We cancelled the old
+    // appointment and your interview is on ...") unless it joins a call-off
+    // to the cue ("...and cancelled your interview on ...").
+    if (at < index) { if (!/^and$/i.test(contrast[0]) || !CALLED_OFF.test(text.slice(at, index))) start = at; }
     else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
   }
   // Blanked rather than removed, so offsets in the clause still match body.
