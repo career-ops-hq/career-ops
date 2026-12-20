@@ -244,6 +244,8 @@ export function createUpstreamFixture(fb) {
       const dir = (/^WorkingDirectory=-?(.*)$/m.exec(text) || [])[1] || '';
       return result(0, 'LoadState=loaded\\nFragmentPath=' + unit + '\\nWorkingDirectory=' + dir.trim().replace(/%%/g, '%') + '\\n');
     }
+    // launchd has no scheduled-scan job loaded: only the dashboard job answers from the state file.
+    if (command === 'launchctl' && verb === 'print' && String(argv[1] || '').endsWith('/io.career-ops.scheduled-scan')) return result(113, '', 'Could not find service');
     if (['print', 'is-active', '/Query'].includes(verb)) {
       if (command === 'schtasks') return state() ? result(0, 'Status: ' + (state() === 'running' ? 'Running' : 'Ready') + '\\n') : result(1, '', 'ERROR: not found');
       if (command === 'systemctl') return state() === 'running' ? result(0, 'active\\n') : result(3, 'inactive\\n');

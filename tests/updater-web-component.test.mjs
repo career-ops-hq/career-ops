@@ -125,6 +125,13 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       if (command === 'systemctl' && args[1] === 'show') return shownUnit(home);
       if (command === 'systemctl' && args[1] === 'is-active') return { status: 0, stdout: 'active\n', stderr: '' };
       if (command === 'powershell.exe') return { status: 0, stdout: `4\r\n${taskWorkDir}\r\n`, stderr: '' };
+      // launchd reports the job as it loaded it: the folder the plist under
+      // the given home names, when there is one.
+      if (command === 'launchctl' && args[0] === 'print') {
+        const file = join(home, 'Library', 'LaunchAgents', 'io.career-ops.web.plist');
+        const dir = existsSync(file) ? (/<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(file, 'utf-8')) || [])[1] || '' : '';
+        return { status: 0, stdout: dir ? `\tworking directory = ${dir.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')}\n` : '', stderr: '' };
+      }
       return { status: 0, stdout: '', stderr: '' };
     },
   });
@@ -704,6 +711,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     `<dict><key>WorkingDirectory</key><string>${xmlEscape(join(repo, 'web'))}</string></dict>\n`);
   const withoutPlist = join(base, 'tx-home-empty');
   mkdirSync(withoutPlist, { recursive: true });
+  const scanJobQuery = (command, args) => command === 'launchctl' && args[0] === 'print' && String(args[1]).endsWith('/io.career-ops.scheduled-scan');
   const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null, prepare = null } = {}) => {
     const warnings = [];
     const c = webLib.createWebUpdateContext({
@@ -721,6 +729,9 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     Object.assign(c, { platform: 'darwin', uid: 501, home, sleep: () => {} });
     if (!hookRun) c.gitHookRunSupported = () => false;
     c.run = (command, args) => {
+      // launchd has no scheduled-scan job loaded unless a test says so; the
+      // events are the dashboard's.
+      if (scanJobQuery(command, args)) return { status: 113, stdout: '', stderr: 'Could not find service' };
       events.push(`${command} ${args[0]}`);
       if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; if (onStop) onStop(); return { status: 0, stdout: '', stderr: '' }; }
@@ -760,10 +771,8 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
 
   {
     seed();
-    // The first two queries are for the loaded scan job (before and after its
-    // locks are taken), the third for the dashboard.
     const { result, events, state } = await txn({ service: 'running' });
-    if (updatedTo(result) && JSON.stringify(events) === JSON.stringify(['launchctl print', 'launchctl print', 'launchctl print', 'launchctl bootout', 'npm ci', 'npm run', 'launchctl bootstrap', 'launchctl print']) && state() === 'running') {
+    if (updatedTo(result) && JSON.stringify(events) === JSON.stringify(['launchctl print', 'launchctl bootout', 'npm ci', 'npm run', 'launchctl bootstrap', 'launchctl print']) && state() === 'running') {
       pass('running service: stopped before the swap, started after install and build; web/ committed in one commit on top');
     } else fail(`running service: ${JSON.stringify({ result, events, state: state() })}`);
   }
@@ -835,7 +844,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const lock = tryAcquireDirLockSync(`${jobStore}.runner.lock`, { staleMs: 60_000, owner: { holder: 'scan' } });
     const busy = await txn({ service: 'running', scanPlist: plistFor(jobStore) });
     if (lock) releaseOrWarn(lock);
-    if (busy.result.status === 'deferred' && /scheduled scan is running/.test(busy.result.reason) && untouched() && busy.events.every((e) => e === 'launchctl print')) {
+    if (busy.result.status === 'deferred' && /scheduled scan is running/.test(busy.result.reason) && untouched() && busy.events.length === 0) {
       pass('a scan running on the store its job was installed with (another data directory): found and deferred to');
     } else fail(`scan on another store: ${JSON.stringify(busy)}`);
 
@@ -913,6 +922,25 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       && !existsSync(`${jobStore}.runner.lock`) && !existsSync(`${loadedStore}.runner.lock`)) {
       pass('darwin: a loaded scan job on another store than its plist names (an interrupted install): that store\'s lock is taken too, and a scan running there defers the update');
     } else fail(`loaded scan job on another store: ${JSON.stringify({ busy: loadedBusy.result, idle: loadedIdle.result, heldDuring })}`);
+
+    // What launchd has loaded cannot be told (the query fails, or the loaded
+    // job's command names no store): not read as "no scan job". The update
+    // defers and recovery refuses, before anything is stopped or moved.
+    const scanAnswer = (answer) => (c) => {
+      const answering = c.run;
+      c.run = (command, args) => (scanJobQuery(command, args) ? answer : answering(command, args));
+    };
+    const timedOut = { status: 1, stdout: '', stderr: 'launchctl did not finish within 180s' };
+    const noStore = { status: 0, stdout: '\tstate = waiting\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\techo something else\n\t}\n', stderr: '' };
+    seed();
+    const unanswered = await txn({ service: 'running', scanPlist: plistFor(jobStore), prepare: scanAnswer(timedOut) });
+    const unansweredOk = unanswered.result.status === 'deferred' && /did not say whether the scheduled-scan job io\.career-ops\.scheduled-scan is loaded/.test(unanswered.result.reason) && untouched() && unanswered.events.length === 0;
+    seed();
+    const storeless = await txn({ service: 'running', prepare: scanAnswer(noStore) });
+    const storelessOk = storeless.result.status === 'deferred' && /loaded, but its command does not name the store it runs on/.test(storeless.result.reason) && untouched() && storeless.events.length === 0;
+    if (unansweredOk && storelessOk) {
+      pass('darwin: a loaded scan job that cannot be told (the query fails, or its command names no store) defers the update before anything is stopped');
+    } else fail(`loaded scan job unknown: ${JSON.stringify({ unanswered: unanswered.result, storeless: storeless.result })}`);
 
     seed();
     const odd = await txn({ service: 'running', scanPlist: '<string>a command this updater cannot read</string>' });
@@ -1624,7 +1652,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const files = () => { const [head, , dir, pkg] = JSON.parse(snapshot()); return JSON.stringify([head, dir, pkg]); };
     return { journal, runDir, before: snapshot(), snapshot, filesBefore: files(), files };
   };
-  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null, git = null, home = null, env = gitEnv } = {}) => {
+  const recoverWith = ({ platform = 'darwin', service = null, run = null, processDirs = null, gitRaw = null, git = null, home = null, env = gitEnv, scanJob = null } = {}) => {
     const warnings = [];
     const events = [];
     let state = service;
@@ -1632,13 +1660,15 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       root: repo, dataRoot: repo, env, locallyModified: () => [], lockWaitMs: 100, log: () => {}, warn: (line) => warnings.push(line),
     });
     Object.assign(c, { platform, uid: 501, home: home || (service ? withPlist : withoutPlist), sleep: () => {} });
-    c.run = run || ((command, args) => {
+    const answer = run || ((command, args) => {
       events.push(`${command} ${args[0]}`);
       if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'bootstrap') { state = 'running'; return { status: 0, stdout: '', stderr: '' }; }
       return { status: 0, stdout: '', stderr: '' };
     });
+    // launchd has no scheduled-scan job loaded unless a test's own `scanJob` answers for it.
+    c.run = (command, args) => (scanJobQuery(command, args) ? (scanJob || { status: 113, stdout: '', stderr: 'Could not find service' }) : answer(command, args));
     if (processDirs) c.processDirs = processDirs;
     if (gitRaw) c.gitRaw = gitRaw(c.gitRaw);
     if (git) c.git = git(c.git);
@@ -2535,6 +2565,19 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     rmSync(join(repo, 'data'), { recursive: true, force: true });
   }
   {
+    // What launchd has loaded for the scan job cannot be told: recovery
+    // refuses before it stops or moves anything, and restores once launchd
+    // answers.
+    const { before, snapshot } = interrupted();
+    const r = recoverWith({ service: 'running', scanJob: { status: 1, stdout: '', stderr: 'launchctl did not finish within 180s' } });
+    const refusedOk = /Recovery waits: launchctl print did not say whether the scheduled-scan job .* is loaded.*Nothing was changed/.test(r.error ?? '')
+      && snapshot() === before && r.state() === 'running' && !r.events.some((e) => /bootout|bootstrap/.test(e));
+    const after = recoverWith({ service: 'running' });
+    if (refusedOk && restoredWell(after)) pass('recover-web when launchd does not answer about the loaded scan job: refused with nothing stopped or moved, restored once it answers');
+    else fail(`recovery with an unknown loaded scan job: ${JSON.stringify({ error: r.error, state: r.state(), events: r.events, after: after.result?.status ?? after.error })}`);
+    rmSync(join(repo, 'data'), { recursive: true, force: true });
+  }
+  {
     // Killed while carrying the user's files out of web/: web/ is the old
     // tree without them. A recovery that stops the dashboard and is then
     // refused leaves it stopped, as past the swap, until web/ is restored.
@@ -2607,11 +2650,33 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const mine = read(plist);
     writeFileSync(plist, `<dict><key>WorkingDirectory</key><string>${xmlEscape(join(base, 'elsewhere', 'web'))}</string></dict>\n`);
     const logged = [];
-    const { result, events, state } = await txn({ service: 'running' });
+    // What launchd answers about the loaded dashboard job, in place of the stand-in's.
+    const launchdSays = (print) => (c) => {
+      const answering = c.run;
+      c.run = (command, args) => {
+        const out = answering(command, args);
+        return command === 'launchctl' && args[0] === 'print' && !scanJobQuery(command, args) ? print : out;
+      };
+    };
+    const elsewhereJob = { status: 0, stdout: `\tstate = running\n\tworking directory = ${join(base, 'elsewhere', 'web')}\n`, stderr: '' };
+    const { result, events, state } = await txn({ service: 'running', prepare: launchdSays(elsewhereJob) });
+    const leftAlone = updatedTo(result) && !events.some((e) => /bootout|bootstrap/.test(e)) && state() === 'running';
+    // The loaded job may be this checkout's all the same (an install writes
+    // the plist before it unloads the job), and only launchd can say: a query
+    // that fails, or a loaded job whose folder it does not give, defers.
+    seed();
+    const failed = await txn({ service: 'running', prepare: launchdSays({ status: 1, stdout: '', stderr: 'launchctl did not finish within 180s' }) });
+    const failedOk = failed.result.status === 'deferred' && /launchctl print failed/.test(failed.result.reason) && untouched();
+    seed();
+    const folderless = await txn({ service: 'running', prepare: launchdSays({ status: 0, stdout: '\tstate = running\n', stderr: '' }) });
+    const folderlessOk = folderless.result.status === 'deferred' && /loaded but does not say which folder it runs in/.test(folderless.result.reason) && untouched();
     writeFileSync(plist, mine);
-    if (updatedTo(result) && !events.some((e) => /bootout|bootstrap/.test(e)) && state() === 'running') {
+    if (leftAlone) {
       pass('a dashboard service that runs another checkout\'s web/: neither stopped nor started by this update');
     } else fail(`other checkout's service in a run: ${JSON.stringify({ result, events, logged })}`);
+    if (failedOk && folderlessOk && ![...failed.events, ...folderless.events].some((e) => /bootout|bootstrap/.test(e))) {
+      pass('another checkout\'s plist, and launchd does not answer or does not give the loaded job\'s folder: deferred, since the loaded job may be this checkout\'s');
+    } else fail(`other checkout's plist, loaded job unknown: ${JSON.stringify({ failed: failed.result, folderless: folderless.result })}`);
   }
 }
 
