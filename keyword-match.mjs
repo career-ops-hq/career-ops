@@ -75,6 +75,17 @@ export function normalizeText(s) {
 }
 
 /**
+ * The boundary-delimited pattern for one normalized term: see countOccurrences().
+ *
+ * @param {string} t - A term already passed through normalizeText().
+ * @returns {RegExp} A global pattern.
+ */
+function termPattern(t) {
+  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
+}
+
+/**
  * Count boundary-delimited occurrences of `term` in `text`, case-insensitively.
  * A boundary means the term is not flanked by an alphanumeric character, so
  * "java" does not match inside "javascript" yet "c++", "ci/cd" and "node.js"
@@ -88,9 +99,7 @@ export function countOccurrences(term, text) {
   const t = normalizeText(term);
   if (!t) return 0;
   const hay = normalizeText(text);
-  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
-  const matches = hay.match(re);
+  const matches = hay.match(termPattern(t));
   return matches ? matches.length : 0;
 }
 
@@ -189,9 +198,7 @@ export function keywordCount(keyword, text) {
   for (const term of expandTerms(keyword)) {
     const t = normalizeText(term);
     if (!t) continue;
-    const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
-    for (const m of hay.matchAll(re)) spans.push([m.index, m.index + m[0].length]);
+    for (const m of hay.matchAll(termPattern(t))) spans.push([m.index, m.index + m[0].length]);
   }
   spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   let total = 0;
