@@ -1407,7 +1407,10 @@ const COUNTED_NOUN_RE = /^\s*(?:of\s+)?(?:users?|customers?|people|employees|mem
 function statedIndianCurrency(before, after) {
   const prefix = new RegExp('\\b(' + ISO_CODES.join('|') + ')[^\\S\\r\\n]*$', 'i').exec(before)?.[1];
   if (prefix) return toCurrencyCode(prefix);
-  const suffix = new RegExp('^[^\\S\\r\\n]*(euros?|dollars?|rupees?|' + ISO_CODES.join('|') + ')\\b', 'i').exec(after)?.[1];
+  // "yen" is spelled out like the other currency words but was left out of this
+  // list, so "2 lakh yen" fell back to the scale word's rupee default (CodeRabbit
+  // on #8992).
+  const suffix = new RegExp('^[^\\S\\r\\n]*(euros?|dollars?|rupees?|yen|' + ISO_CODES.join('|') + ')\\b', 'i').exec(after)?.[1];
   return suffix ? toCurrencyCode(suffix) : null;
 }
 
@@ -1808,8 +1811,14 @@ export function extractJdComp(jdText) {
     // (#8922).
     const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
     // A scale word can count people or things instead of money: "we serve 50
-    // lakh users" states no pay (#8922).
-    if (COUNTED_NOUN_RE.test(after)) continue;
+    // lakh users" states no pay (#8922). A figure that names its own pay is not
+    // a count, whatever noun follows it: "24 LPA Customer Success Manager" is the
+    // role title after the figure, and "₹24 lakh client-facing role" carries its
+    // mark (CodeRabbit on #8992).
+    const statesOwnPay = INDIAN_CURRENCY_PREFIX_RE.test(m[0])
+      || /^lpa$/i.test(String(m.hiUnit ?? m.loUnit))
+      || statedIndianCurrency(before, after) !== null;
+    if (COUNTED_NOUN_RE.test(after) && !statesOwnPay) continue;
     // LPA is per annum by definition, so "18-24 LPA, paid monthly" describes
     // the payroll and stays annual. A bare lakh or crore states a magnitude,
     // not a cadence: "₹6 lakh per month" is monthly pay, and reading it as
