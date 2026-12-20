@@ -99,10 +99,16 @@ try {
     fail('normalizeRemotenowJob() did not drop non-ACTIVE item');
   }
 
+  if (normalizeRemotenowJob({ id: 3, freeApply: false, canApply: false, title: 'Paid', companyName: 'X' }) === null) {
+    pass('normalizeRemotenowJob() drops paywalled (non-freeApply) listings');
+  } else {
+    fail('normalizeRemotenowJob() did not drop paywalled item');
+  }
+
   // fetch() with mock ctx + SSRF redirect guard + gated truncation
   const calls = [];
   const fetched = await remotenow.fetch(
-    { provider: 'remotenow', remotenow: { free_only: true } },
+    { provider: 'remotenow' },
     {
       maxPages: 5,
       sleep: async () => {},
@@ -121,11 +127,12 @@ try {
     calls.every((c) => c.opts?.redirect === 'error') &&
     calls[0]?.url.includes('free=true') &&
     fetched.length === 1 &&
+    fetched[0]?.url === 'https://www.remotenow.tech/jobs/3706' &&
     fetched.truncated?.reason === 'gated'
   ) {
-    pass('fetch() passes redirect:"error", forwards free_only, and marks gated walk truncated');
+    pass('fetch() passes redirect:"error", always requests free=true, returns normalized URL, and marks gated walk truncated');
   } else {
-    fail(`fetch() gated trace unexpected: calls=${JSON.stringify(calls)}, truncated=${JSON.stringify(fetched.truncated)}`);
+    fail(`fetch() gated trace unexpected: calls=${JSON.stringify(calls)}, fetched=${JSON.stringify(fetched)}, truncated=${JSON.stringify(fetched.truncated)}`);
   }
 
   // Epoch 0 posting is filtered by max_age_days (not treated as undated)

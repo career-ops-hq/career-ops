@@ -58,6 +58,7 @@ function resolveMaxPages(entry, ctx) {
 export function normalizeRemotenowJob(item) {
   if (!item || item.id == null || item.isDemo) return null;
   if (item.status && item.status !== 'ACTIVE') return null;
+  if (item.freeApply === false || item.canApply === false) return null;
 
   const title = String(item.title || item.titleZh || '').trim();
   const company = String(item.companyName || '').trim();
@@ -131,7 +132,7 @@ export default {
       const apiUrl = new URL(API_BASE);
       apiUrl.searchParams.set('sort', 'newest');
       apiUrl.searchParams.set('page', String(page));
-      if (entry?.remotenow?.free_only) apiUrl.searchParams.set('free', 'true');
+      apiUrl.searchParams.set('free', 'true');
 
       const payload = await fetchJsonWithRetry(ctx, apiUrl.toString(), { redirect: 'error' });
       const items = payload?.data?.items;
