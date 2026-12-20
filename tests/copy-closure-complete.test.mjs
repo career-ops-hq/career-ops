@@ -20,9 +20,10 @@
 //       (this file reports through pass/fail and exits 0 on its own; the
 //       runner reads those counters and exits 1 when one failed)
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
+import { listTree } from '../lib/walk-tree.mjs';
 
 console.log('\ncopy-closure-complete — hand-picked copy lists cover their imports');
 
@@ -295,13 +296,10 @@ function copiedDirs(src) {
 
 /** Every suite under `tests/`, at any depth, the way the runner discovers them. */
 function testSuites(dir) {
-  const out = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const abs = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...testSuites(abs));
-    else if (entry.name.endsWith('.test.mjs')) out.push(rel(abs));
-  }
-  return out.sort();
+  // The walk goes through lib/walk-tree.mjs: a hand-rolled recursion here tripped
+  // the ban in tests/walk-tree.test.mjs, which keeps every descent on the
+  // nested-checkout guard (#3818).
+  return listTree(dir, { match: /\.test\.mjs$/ }).map(rel).sort();
 }
 
 const suites = testSuites(TESTS_DIR);
