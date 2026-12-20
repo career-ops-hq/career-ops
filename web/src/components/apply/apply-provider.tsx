@@ -128,6 +128,10 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     generation.current += 1;
     dropFill();
     sessionId.current = null;
+    setFields([]);
+    setAnswers({});
+    editedRef.current = new Set();
+    setMeta({});
     setBlockedAts({ message: refusal.message, postingUrl: refusal.postingUrl, checklistHref: refusal.checklistHref });
     if (refusal.postingUrl) setUrl(refusal.postingUrl);
     setError(refusal.message);

@@ -317,7 +317,7 @@ async function delayedEditFixture(t) {
   }));
 
   async function readForm(value) {
-    await page.getByPlaceholder("Paste an application form URL").fill("https://example.com/application");
+    await page.getByPlaceholder("Paste an application form URL").filter({ visible: true }).fill("https://example.com/application");
     await button("Read form").click();
     await contact.fill(value);
   }
@@ -368,19 +368,32 @@ test("a delayed assistant edit stays with the original application form", editOp
   assert.ok(!reply.includes('Updated "contact".'));
 });
 
-test("a fill refusal invalidates a pending field edit", editOptions, async (t) => {
-  const { page, button, editContact } = await delayedEditFixture(t);
+async function refuseFill(page, button) {
   const { unsupportedSessionJson } = await import("../../src/lib/apply/unsupported-ats.mjs");
   const refusal = unsupportedSessionJson({
     vendor: "workday", label: "Workday", postingUrl: "https://example.com/application",
   }, null, true);
   await page.route("**/api/apply/fill", (route) => route.fulfill({ json: refusal }));
-  const reply = await editContact(async () => {
-    await page.keyboard.press("Escape");
-    await button("Fill the real form & review").click();
-    await page.getByText(refusal.message, { exact: true }).waitFor();
-    await button("Ask the assistant").click();
-  });
+  await page.keyboard.press("Escape");
+  await button("Fill the real form & review").click();
+  await page.getByText(refusal.message, { exact: true }).waitFor();
+  await button("Ask the assistant").click();
+}
+
+test("a fill refusal invalidates a pending field edit", editOptions, async (t) => {
+  const { page, button, editContact } = await delayedEditFixture(t);
+  const reply = await editContact(() => refuseFill(page, button));
+  assert.ok(!reply.includes('Updated "contact".'));
+  assert.match(reply, /No edit was made\./);
+});
+
+test("a new request after a fill refusal cannot see or edit the closed draft", editOptions, async (t) => {
+  const { page, button, editContact } = await delayedEditFixture(t);
+  await refuseFill(page, button);
+  const request = page.waitForRequest("**/api/assistant");
+  const reply = await editContact();
+  const { pageContext } = (await request).postDataJSON();
+  assert.doesNotMatch(pageContext, /APPLY FORM|Contact: "original"/);
   assert.ok(!reply.includes('Updated "contact".'));
   assert.match(reply, /No edit was made\./);
 });
