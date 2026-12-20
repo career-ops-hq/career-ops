@@ -175,6 +175,9 @@ export function parseAtarashiftJsonLd(html) {
  */
 function buildPageUrl(baseUrl, page) {
   const u = assertAtarashiftUrl(baseUrl);
+  if (u.pathname === '' || u.pathname === '/') {
+    u.pathname = '/jobs';
+  }
   u.searchParams.set('page', String(page));
   return u.toString();
 }
@@ -270,9 +273,10 @@ export default {
               location = [region, country].filter(Boolean).join(', ');
             }
           }
-          await (ctx.sleep ? ctx.sleep(100) : sleep(100));
         } catch {
           // Keep list-level metadata if detail page fetch fails after retries
+        } finally {
+          await (ctx.sleep ? ctx.sleep(100) : sleep(100));
         }
       }
 
@@ -282,7 +286,7 @@ export default {
         url: c.url,
         company,
         location,
-        ...(postedAt ? { postedAt } : {}),
+        ...(postedAt !== undefined ? { postedAt } : {}),
         ...(description ? { description } : {}),
         ...(c.visaText ? { visaText: c.visaText } : {}),
         ...workplaceField(c.workplaceType),

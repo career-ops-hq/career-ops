@@ -177,6 +177,40 @@ try {
   } else {
     fail(`untrusted hostname test failed: calls=${evilCalls.length}, msg=${rejectedMsg}`);
   }
+
+  // Root URL normalizes to /jobs, epoch 0 postedAt is preserved, and sleep runs after failed detail fetch
+  const rootCalls = [];
+  const sleepCalls = [];
+  const rootHtml = `
+    <a href="/jobs/11111111-2222-3333-4444-555555555555">
+      <h3>Epoch Zero Role</h3>
+      <span>Acme KK</span>
+      <span>01/01/1970</span>
+      <span>Tokyo</span>
+    </a>
+  `;
+  const rootJobs = await atarashift.fetch(
+    { api: 'https://atarashift.com', atarashift: { fetchDetails: true } },
+    {
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      fetchText: async (url) => {
+        rootCalls.push(url);
+        if (url.includes('/jobs?page=1')) return rootHtml;
+        if (url.includes('/jobs?page=2')) return '';
+        if (url.includes('11111111-2222-3333-4444-555555555555')) throw new Error('detail failed');
+        return '';
+      },
+    },
+  );
+  if (
+    rootCalls[0] === 'https://atarashift.com/jobs?page=1' &&
+    rootJobs[0]?.postedAt === 0 &&
+    sleepCalls.includes(100)
+  ) {
+    pass('fetch() normalizes root URL to /jobs, preserves epoch 0 postedAt, and paces after failed detail fetch');
+  } else {
+    fail(`root/epoch0/sleep mismatch: calls=${JSON.stringify(rootCalls)}, postedAt=${rootJobs[0]?.postedAt}, sleeps=${JSON.stringify(sleepCalls)}`);
+  }
 } catch (err) {
   fail(`atarashift test threw: ${err.stack || err.message}`);
 }
