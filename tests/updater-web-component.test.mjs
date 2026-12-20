@@ -1610,6 +1610,55 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('without hard links the index lock is taken in place: the update completes, and neither the lock nor a second name is left');
     } else fail(`update without hard links: ${JSON.stringify({ result: direct.result, lock: existsSync(indexLock), own: ownNames() })}`);
 
+    // Such a lock removed by hand and taken by a git command while the update
+    // still holds its descriptor: the cleanup compares index.lock with that
+    // open descriptor (which no other file's inode can match), finds another
+    // file, and leaves it.
+    fsCjs.linkSync = function (from, to) {
+      if (/[\\/]index\.lock$/.test(String(to))) throw Object.assign(new Error('ENOTSUP: operation not supported, link'), { code: 'ENOTSUP' });
+      return realLink.apply(this, arguments);
+    };
+    syncBuiltinESMExports();
+    let replaced;
+    let released;
+    let swapped = false;
+    let heldInPlace = false;
+    // The handoff gives up while it holds the lock (its index reading fails),
+    // with the lock replaced first or left as it is.
+    const failingUnderLock = (swap) => (c) => {
+      const real = c.gitRaw;
+      let failed = false;
+      c.gitRaw = (...args) => {
+        if (args[0] === 'ls-files' && existsSync(indexLock) && !failed) {
+          failed = true;
+          if (swap) {
+            swapped = true;
+            fsCjs.unlinkSync(indexLock);
+            writeFileSync(indexLock, 'another writer');
+          } else heldInPlace = true;
+          throw new Error('git ls-files failed');
+        }
+        return real(...args);
+      };
+    };
+    try {
+      seed();
+      released = await txn({ prepare: failingUnderLock(false) });
+      released.lockLeft = existsSync(indexLock);
+      seed();
+      replaced = await txn({ prepare: failingUnderLock(true) });
+    } finally {
+      fsCjs.linkSync = realLink;
+      syncBuiltinESMExports();
+    }
+    const othersLock = existsSync(indexLock) ? read(indexLock) : '';
+    rmSync(indexLock, { force: true });
+    if (heldInPlace && released.result.status === 'rolled-back' && !released.lockLeft
+      && swapped && replaced.result.status === 'rolled-back' && /could not be read, so the web\/ commit was not made/.test(replaced.result.reason)
+      && othersLock === 'another writer' && repoHead() === v1Sha && webLib.readWebJournal(ctx) === null) {
+      pass('an index.lock taken in place: the cleanup compares it with the open descriptor, removes it while it is that file, and leaves another writer\'s lock that replaced it');
+    } else fail(`in-place lock cleanup: ${JSON.stringify({ heldInPlace, released: released.result, lockLeft: released.lockLeft, swapped, replaced: replaced.result, othersLock })}`);
+
     // Killed holding such a lock: nothing proves it is the update's, so
     // recover-web never removes it. It keeps the journal and stops on the lock
     // instead of reporting a recovery that leaves git unable to write the
