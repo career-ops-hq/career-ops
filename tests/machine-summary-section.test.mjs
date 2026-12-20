@@ -100,6 +100,7 @@ const READ = {
   'a ```yml fence': summaryWith({ open: '```yml' }),
   'an untagged fence': summaryWith({ open: '```' }),
   'an upper-case tag with trailing spaces': summaryWith({ open: '```YAML  ' }),
+  'an untagged fence with trailing spaces': summaryWith({ open: '```   ' }),
   'a four-backtick fence': summaryWith({ open: '````yaml', close: '````' }),
   'no blank line after the heading': summaryWith({ gap: '' }),
   'CRLF line endings': summaryWith().replace(/\n/g, '\r\n'),
@@ -162,6 +163,15 @@ test('machineSummaryFence gives the body and its offsets', () => {
   const empty = machineSummaryFence('## Machine Summary\n\n```yaml\n```\n');
   assert.deepEqual(empty, { body: '', start: 28, end: 28 });
   assert.equal(loadMachineSummary('## Machine Summary\n\n```yaml\n```\n'), null);
+});
+
+test('an opening line of backticks, a long run of spaces and a stray word is refused in linear time', () => {
+  // 32,000 spaces took about a second when two space runs could split them.
+  const start = performance.now();
+  const fence = machineSummaryFence(`## Machine Summary\n\n\`\`\`${' '.repeat(64000)}x\ncompany: Acme\n\`\`\`\n`);
+  const ms = performance.now() - start;
+  assert.equal(fence, null);
+  assert.ok(ms < 500, `finding the fence took ${Math.round(ms)} ms`);
 });
 
 test('loadMachineSummary is null for YAML that is not a mapping or does not parse', () => {

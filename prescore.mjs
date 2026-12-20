@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -990,7 +990,14 @@ const CUR = `[$€£¥₹]|(?<![A-Za-z])Rs\\.?(?![A-Za-z])|(?:${ISO_CODES.join('
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*(?:[kK]|[万萬])?`;
+const NUM_DIGITS = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?`;
+const NUM = String.raw`${NUM_DIGITS}\s*(?:[kK]|[万萬])?`;
+// The same number taking blanks only before its k. A pattern with more optional
+// parts after the number gives each part the blanks in front of it: with a free
+// blank run at the end of the number and before every optional part, a figure
+// followed by a long run of blanks and no currency was retried at every split of
+// the run (a "1" and 4,000 spaces took about 24 seconds).
+const NUM_TIGHT = String.raw`${NUM_DIGITS}(?:\s*(?:[kK]|[万萬]))?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
@@ -1003,7 +1010,7 @@ const RANGE_CONNECTOR = '(?:[-–—~〜～]|à|至|到|\\b(?:to|et|bis|a|tot|ti
 // 40.000 y 50.000 €", "tussen €3.500 en €4.500": "and" joins the bounds of one
 // band when "between" opens it.
 const BETWEEN_AND_RE = new RegExp(
-  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM}\\s*(?:(?:${CUR}|euros?|zł)\\s*)?(and|und|y|e|en|och)(?=\\s)`,
+  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM_TIGHT}(?:\\s*(?:${CUR}|euros?|zł))?\\s*(and|und|y|e|en|och)(?=\\s)`,
   'gi',
 );
 /**
@@ -1030,7 +1037,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}|euros?|dollars?|rupees?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?|dollars?|rupees?)\\b|[€£]|zł)`,
+  `\\b(${NUM_TIGHT})(?:\\s*(${ISO_CODES.join('|')}|euros?|dollars?|rupees?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM_TIGHT}))?\\s*((?:${ISO_CODES.join('|')}|euros?|dollars?|rupees?)\\b|[€£]|zł)`,
   'gi',
 );
 
@@ -1360,8 +1367,18 @@ function nonAnnualFigureLookup(text, matches) {
   return (match) => excluded.has(match);
 }
 
+// "$100k+" leaves the top open; "$80k + equity" adds a component to a figure
+// that is still the whole stated salary. A "+" read as open turned a band below
+// the floor into one with "no top to compare". Only an add-on noun right after
+// the "+" closes it, so "$100k+ DOE" stays open.
+function opensUpperBound(after) {
+  const plus = /^\s*\+\s*(?:an?\s+)?(?:annual\s+)?([\p{L}]+)/u.exec(after);
+  if (plus && ADD_ON_NOUNS.has(plus[1].toLowerCase())) return false;
+  return /^\s*\+/.test(after);
+}
+
 function isOpenLowerBound(before, after, hi) {
-  return /^\s*\+/.test(after)
+  return opensUpperBound(after)
     || (!hi && /\b(?:from|starting\s+at|starts?\s+at|at\s+least)\s*$/i.test(before.trimEnd()));
 }
 
@@ -1420,6 +1437,8 @@ const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|un
 const PREPOSITION_OPENER = /^(?:after|before)$/i;
 const PAY_MODIFIERS = new Set(['annual', 'yearly', 'quarterly', 'monthly', 'performance', 'midyear', 'mid-year', 'year-end', 'first', 'second', 'final', 'formal', 'salary', 'compensation', 'pay', 'probation', 'six-month', 'three-month']);
 const PAY_NOUNS = new Set(['tax', 'taxes', 'deduction', 'deductions', 'bonus', 'bonuses', 'commission', 'commissions', 'relocation', 'probation', 'review', 'reviews', 'appraisal', 'appraisals', 'incentive', 'incentives', 'benefits', 'allowances', 'allowance', 'pf', 'epf', 'esop', 'esops', 'equity', 'stock', 'rsu', 'rsus', 'overtime', 'onboarding', 'joining', 'training', 'confirmation']);
+// Pay components a posting adds after a "+" (see opensUpperBound).
+const ADD_ON_NOUNS = new Set([...PAY_NOUNS, 'super', 'superannuation', 'pension', 'options', 'shares', 'perks']);
 const PAY_DETERMINERS = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'his', 'her', 'this', 'each', 'every']);
 // A pay noun phrase: optional qualifiers, then a pay noun ("annual review",
 // "tax", "performance appraisal"). Anything else is the start of a clause.
@@ -1520,7 +1539,8 @@ function isNonSalaryFigure(text, index, length) {
 const LPA_NUM = String.raw`(?<![\d.,])\d(?:[\d,]*\d)?(?:\.\d+)?`;
 const LPA_UNIT = String.raw`(?:lpa|lakhs?|lacs?|crores?|cr)`;
 const LPA_CURRENCY = String.raw`(?:(?:₹|Rs\.?|INR)\s*)?`;
-const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
+// The optional unit takes the blanks in front of it, as with NUM_TIGHT.
+const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})(?:\\s*(${LPA_UNIT}))?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_MULTIPLIER = 100_000;
 const CRORE_MULTIPLIER = 10_000_000;
@@ -1674,7 +1694,7 @@ function parseWithWan(text) {
  */
 export function extractJdComp(jdText) {
   const original = String(jdText ?? '');
-  const text = joinBetweenBounds(original);
+  const text = joinBetweenBounds(unifyRangeDashes(original));
   // Matches are read on the joined text; the figure shows the words as written.
   const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
@@ -1759,7 +1779,7 @@ export function extractJdComp(jdText) {
       max: parsed.max,
       open,
       currency: currency || null,
-      raw: rawOf(match) + (/^\s*\+/.test(after) ? '+' : ''),
+      raw: rawOf(match) + (opensUpperBound(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, match.index, match[0].length),
     });
   };
@@ -1812,8 +1832,8 @@ export function extractJdComp(jdText) {
       max: Math.max(lo, hi),
       open: isOpenLowerBound(before, after, m.hi),
       currency: statedIndianCurrency(before, after) ?? 'INR',
-      raw: rawOf(m) + (/^\s*\+/.test(after) ? '+' : ''),
-      nonSalary: flagged,
+      raw: rawOf(m) + (opensUpperBound(after) ? '+' : ''),
+      nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
     });
   }
 

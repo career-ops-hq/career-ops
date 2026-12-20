@@ -11,8 +11,9 @@
 //   browser-like ClientHello: BROWSER_LIKE_TLS below, with ALPN `h2, http/1.1`.
 //   undici reads the protocol the server picked from the socket, so such a
 //   connection runs HTTP/2 when the server chooses it.
-// - Every other host gets Node's default TLS options with no ALPN list, as
-//   node:https sends it.
+// - Every other host gets Node's default TLS options with ALPN `http/1.1`,
+//   what undici 7 sent by default (v1.40.0). Some hosts, www.jobbank.gc.ca
+//   for one, reset a handshake that offers no ALPN at all (#9558).
 //
 // Zero npm dependencies: built solely on node:net, node:tls and node:crypto so
 // callers that run without undici never fail to import this helper.
@@ -113,7 +114,7 @@ function resolveServerName(servername, configuredServername, host, hostname) {
 /**
  * Create an undici-compatible `connect(opts, callback)` function. A caller's
  * `ALPNProtocols` is always dropped: a Workday host gets BROWSER_LIKE_TLS, and
- * every other host sends no ALPN list. Other TLS options the caller passes
+ * every other host offers `http/1.1`. Other TLS options the caller passes
  * (`ca`, `ciphers`, …) override BROWSER_LIKE_TLS.
  *
  * @param {Record<string, any>} [connectOpts]
@@ -171,7 +172,7 @@ export function createDirectConnect(connectOpts = {}) {
         const resolvedServername = resolveServerName(servername, configuredServername, host, hostname);
         const tlsOpts = {
           highWaterMark: 16384,
-          ...(isWorkdayHost(resolvedServername ?? hostname) ? BROWSER_LIKE_TLS : {}),
+          ...(isWorkdayHost(resolvedServername ?? hostname) ? BROWSER_LIKE_TLS : { ALPNProtocols: ['http/1.1'] }),
           ...tlsBaseOpts,
           ...(ipcPath !== undefined ? { path: ipcPath } : { host: hostname, port: portNum }),
           ...(resolvedServername ? { servername: resolvedServername } : {}),
