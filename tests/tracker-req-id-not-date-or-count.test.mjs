@@ -49,6 +49,20 @@ cases('ids that look like dates or counts but are not stay ids', [
   ['Posting ID 5340', '5340'],
 ]);
 
+// A count noun after an explicit id label (`Job ID`, `Req No.`, `Req #`) or an
+// id that carries its own prefix (`JR`, `R_`) is just the next word: the label
+// already says the number is an id, so only a bare label (`Posting 3 days old`)
+// is read as a count.
+cases('a count noun after an explicit id label keeps the id', [
+  ['R_1494379 interviews scheduled', '1494379'],
+  ['Job ID 65136 of the Berlin team', '65136'],
+  ['Req ID: 1312 contacts: recruiter', '1312'],
+  ['Requisition Number 1311 days to close', '1311'],
+  ['Req No. 1311 rounds done', '1311'],
+  ['Req #1311 interviews', '1311'],
+  ['JR25919 weeks open', '25919'],
+]);
+
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
 const SEP = '|---|---|---|---|---|---|---|---|---|';
 const row = (num, status, score, notes) =>

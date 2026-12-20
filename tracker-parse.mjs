@@ -488,6 +488,11 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
 const REQ_NUMBER_RE_ALL = new RegExp(REQ_NUMBER_RE.source, 'gi');
 const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const COUNT_NOUN_RE = /^\s+(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?|of)\b/i;
+// A label that already says the number is an id: `Job ID`, `Requisition Number`,
+// `Req No.`, `Req #`, a named id parameter (`gh_jid`, `job_id`), or an id with a
+// prefix of its own (`JR`, `R_`). A count noun after such a number is the next
+// word of the note (`R_1494379 interviews scheduled`), not what it counts.
+const EXPLICIT_ID_LABEL_RE = /id\b|number\b|\bno\b|#|^(?:jr|r_)/i;
 
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
@@ -508,7 +513,8 @@ export function extractReqNumber(notes) {
   if (!notes) return null;
   const text = String(notes);
   for (const m of text.matchAll(REQ_NUMBER_RE_ALL)) {
-    if (!isDateOrCount(m[1], text.slice(m.index + m[0].length))) return m[1].toUpperCase();
+    const label = m[0].slice(0, m[0].length - m[1].length).trim();
+    if (!isDateOrCount(m[1], text.slice(m.index + m[0].length), label)) return m[1].toUpperCase();
   }
   return null;
 }
@@ -517,11 +523,15 @@ export function extractReqNumber(notes) {
  * Whether what REQ_NUMBER_RE read as an id is a date (`Posting 2026-11-30`) or
  * a count (`Posting 3 days old`, `job 2 of 3`). Two notes written on two days
  * would otherwise carry two "ids" and keep one opening's rows apart.
+ * A count is read only behind a bare label (`Posting`, `Req`, `Ref`): behind
+ * an explicit id label the number stays the id.
  * @param {string} id - the captured id.
  * @param {string} after - the text that follows it.
+ * @param {string} label - the matched text ahead of the id.
  */
-function isDateOrCount(id, after) {
+function isDateOrCount(id, after, label) {
   if (CALENDAR_DATE_RE.test(id)) return true;
+  if (EXPLICIT_ID_LABEL_RE.test(label)) return false;
   return /^\d+$/.test(id) && COUNT_NOUN_RE.test(after);
 }
 
