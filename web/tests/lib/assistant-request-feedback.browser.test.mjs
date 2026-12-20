@@ -221,6 +221,29 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   await until(async () => (await page.getByRole("button", { name: "Review pending actions", exact: true }).count()) === 0);
   assert.deepEqual(writes, []);
 
+  // A setting saved in another tab can change while the reply is streaming.
+  let enabled = true;
+  const reads = [];
+  await page.route("**/api/followups/cadence**", (route) => {
+    reads.push(enabled);
+    return route.fulfill({ json: { enabled } });
+  });
+  for (const [name, action] of [
+    ["navigate", '<<act:navigate {"path":"/followups?tab=due#today"}>>'],
+    ["legacy", "<<go:/followups>>"],
+  ]) {
+    enabled = true;
+    await send(name);
+    replies.get(name).write("Checking " + name);
+    await until(async () => (await latest.innerText()).includes("Checking " + name));
+    enabled = false;
+    replies.get(name).end("\n" + action);
+    await until(async () => (await status.innerText()) === "Reply ready.");
+    assert.match(await latest.innerText(), /blocked navigation/);
+    assert.equal(new URL(page.url()).pathname, "/pipeline");
+  }
+  assert.deepEqual(reads, [false, false], "each action reads the setting when it arrives");
+
   await send("closed");
   await page.keyboard.press("Escape");
   await until(() => focused(open));

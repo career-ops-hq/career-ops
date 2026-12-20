@@ -119,7 +119,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             of them (#9377). Phones already get it from PageFrame's max-sm:pb-24. */}
         <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed ? "sm:pb-12 md-tall:pb-32" : "sm:max-md:pb-12")}>{children}</main>
         <div className="print:hidden">
-          <AssistantConsole followupsEnabled={followupsEnabled} />
+          <AssistantConsole />
           <BackToTop />
           <FirstScoreView />
           <BetaBanner />

@@ -11,7 +11,7 @@
 import type { Application, InboxJob } from "@/lib/career-ops";
 import type { Job } from "@/components/jobs/job-store";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
-import { visibleDestinations } from "@/lib/nav-destinations.mjs";
+import { isAllowedPath } from "@/lib/nav-destinations.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
 import { formatBatchSpendConfirmation, requiresBatchSpendConfirmation } from "@/lib/run-cost-estimate.mjs";
@@ -112,15 +112,6 @@ export type DispatchResult =
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 // Same shape as core normalizeTextKey(s, " ") — keeps accents/CJK, strips punct (#2666).
 const normCompany = (s: string) => normalizeTextKey(s, " ");
-
-function isAllowedPath(p: string, followupsEnabled: boolean): boolean {
-  const path = p.split(/[?#]/)[0];
-  if (visibleDestinations(followupsEnabled).some(({ href }) => href === path)) return true;
-  // Only actual detail routes may add segments to a sidebar destination.
-  return path === "/apply" || path === "/pipeline/compare"
-    || /^\/pipeline\/\d+(?:\/(?:apply|cv-studio))?$/.test(path)
-    || /^\/jobs(?:\/[^/\\]+)?$/.test(path);
-}
 
 function genBatchId(): string {
   return `batch-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
