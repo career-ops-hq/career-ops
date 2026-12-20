@@ -16,7 +16,8 @@ const USAGE = `Add LinkedIn job alerts from saved email. No Google account.
   node linkedin-watch.mjs --json
 
 Save each alert as .eml, .txt, or .mbox in the folder. The 15-minute scan
-schedule reads that folder for you.
+schedule reads that folder for you. For public job watch events, save
+.tensorust.ndjson files in the same folder. See docs/LINKEDIN_ALERTS.md.
 `;
 
 async function main() {
