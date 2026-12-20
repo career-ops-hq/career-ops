@@ -22,6 +22,7 @@ import {
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { parseAppliedDate } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 // System Layer files (templates/, modes/, scripts) live in the codebase and are
@@ -216,7 +217,7 @@ for (let i = 0; i < lines.length; i++) {
   // A dated cell (`Applied 2026-01-02`, `… 2026-01-02 via referral`) moves to
   // Notes. A layout without a Notes column has nowhere to put it, and the bare
   // state would drop the date, so the row stays as it is.
-  if (COLS.notes == null && result.moveToNotes && statusDateInCell(rawStatus)) {
+  if (COLS.notes == null && statusDateInCell(rawStatus)) {
     noNotes.push({ num, rawStatus, line: i + 1 });
     continue;
   }
@@ -228,10 +229,15 @@ for (let i = 0; i < lines.length; i++) {
   // Move DUPLICADO info to notes if needed. A layout without a Notes column
   // has nowhere to put it — dropping the provenance beats appending a cell the
   // table has no header for.
+  // The moved cell goes first, unless Notes already holds an apply date:
+  // parseAppliedDate() takes the first one, and the date the user wrote in
+  // Notes outranks one copied from the Status cell.
   if (result.moveToNotes && COLS.notes != null) {
     const existing = parts[COLS.notes] || '';
     if (!hasNoteEntry(existing, result.moveToNotes)) {
-      parts[COLS.notes] = prependNote(existing, result.moveToNotes);
+      parts[COLS.notes] = parseAppliedDate(existing)
+        ? `${existing}; ${result.moveToNotes}`
+        : prependNote(existing, result.moveToNotes);
     }
   }
 
