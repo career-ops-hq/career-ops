@@ -292,7 +292,7 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   assert.deepEqual(unexpected, []);
 });
 
-test("a delayed assistant edit stays with the original application form", { skip: liveServerSkip("ASSISTANT_FEEDBACK_TEST_URL"), timeout: 60_000 }, async (t) => {
+async function delayedEditFixture(t) {
   const origin = new URL(url);
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
   const { chromium } = await import("playwright-core");
@@ -325,7 +325,8 @@ test("a delayed assistant edit stays with the original application form", { skip
   await page.goto(`${origin.origin}/apply`);
   await readForm("original");
   await button("Ask the assistant").click();
-  for (const replace of [false, true]) {
+
+  async function editContact(whilePending) {
     const cadence = "**/api/followups/cadence?only=enabled";
     let release;
     const hold = new Promise((resolve) => { release = resolve; });
@@ -337,20 +338,49 @@ test("a delayed assistant edit stays with the original application form", { skip
     await page.getByRole("textbox", { name: "Message to assistant" }).fill("Edit contact");
     await button("Send").click();
     await check;
-    if (replace) {
-      // Reopen the very same URL and field id while the first action is waiting.
-      await page.keyboard.press("Escape");
-      await button("new").click();
-      await readForm("replacement");
-      await button("Ask the assistant").click();
-    }
+    if (whilePending) await whilePending();
     const response = page.waitForResponse(cadence);
     release();
     assert.equal((await response).ok(), true);
     await page.getByRole("status", { name: "Assistant request status" }).filter({ hasText: "Reply ready." }).waitFor({ state: "attached" });
-    assert.equal(await contact.inputValue(), replace ? "replacement" : "suggested");
-    const reply = await page.getByRole("group", { name: "Latest assistant reply" }).innerText();
-    assert.equal(reply.includes('Updated "contact".'), !replace);
+    return page.getByRole("group", { name: "Latest assistant reply" }).innerText();
   }
-  assert.equal(session, 2);
+
+  return { page, button, contact, readForm, editContact, sessionCount: () => session };
+}
+
+const editOptions = { skip: liveServerSkip("ASSISTANT_FEEDBACK_TEST_URL"), timeout: 60_000 };
+test("a delayed assistant edit stays with the original application form", editOptions, async (t) => {
+  const { page, button, contact, readForm, editContact, sessionCount } = await delayedEditFixture(t);
+  const original = await editContact();
+  assert.equal(await contact.inputValue(), "suggested");
+  assert.ok(original.includes('Updated "contact".'));
+
+  const reply = await editContact(async () => {
+    // Reopen the very same URL and field id while the first action is waiting.
+    await page.keyboard.press("Escape");
+    await button("new").click();
+    await readForm("replacement");
+    await button("Ask the assistant").click();
+  });
+  assert.equal(sessionCount(), 2);
+  assert.equal(await contact.inputValue(), "replacement");
+  assert.ok(!reply.includes('Updated "contact".'));
+});
+
+test("a fill refusal invalidates a pending field edit", editOptions, async (t) => {
+  const { page, button, editContact } = await delayedEditFixture(t);
+  const { unsupportedSessionJson } = await import("../../src/lib/apply/unsupported-ats.mjs");
+  const refusal = unsupportedSessionJson({
+    vendor: "workday", label: "Workday", postingUrl: "https://example.com/application",
+  }, null, true);
+  await page.route("**/api/apply/fill", (route) => route.fulfill({ json: refusal }));
+  const reply = await editContact(async () => {
+    await page.keyboard.press("Escape");
+    await button("Fill the real form & review").click();
+    await page.getByText(refusal.message, { exact: true }).waitFor();
+    await button("Ask the assistant").click();
+  });
+  assert.ok(!reply.includes('Updated "contact".'));
+  assert.match(reply, /No edit was made\./);
 });

@@ -125,6 +125,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   // session open or from a drive that reached one of them. Its window is closed
   // by then, so the session is dropped too.
   const showRefusal = useCallback((refusal: { message: string; postingUrl: string; checklistHref: string }) => {
+    generation.current += 1;
+    dropFill();
     sessionId.current = null;
     setBlockedAts({ message: refusal.message, postingUrl: refusal.postingUrl, checklistHref: refusal.checklistHref });
     if (refusal.postingUrl) setUrl(refusal.postingUrl);
