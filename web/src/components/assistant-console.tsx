@@ -607,7 +607,7 @@ export function AssistantConsole() {
     if (parts.length) appendParts(parts);
   }
 
-  function buildCtx(followupsEnabled: boolean): ActionCtx {
+  function buildCtx(followupsEnabled: boolean, setApplyField: ActionCtx["setApplyField"]): ActionCtx {
     return {
       followupsEnabled,
       t,
@@ -632,7 +632,7 @@ export function AssistantConsole() {
         router.refresh();
         pipelineRef.current.refetch();
       },
-      setApplyField: (idOrLabel, value) => applyRef.current.setAnswer(idOrLabel, value),
+      setApplyField,
       startApply: (u) => {
         router.push("/apply");
         setTimeout(() => applyRef.current.open(u), 60);
@@ -660,9 +660,9 @@ export function AssistantConsole() {
     };
   }
 
-  async function runDispatch(id: string, args: Record<string, unknown>) {
+  async function runDispatch(id: string, args: Record<string, unknown>, setApplyField: ActionCtx["setApplyField"]) {
     const followupsEnabled = id === "navigate" && await canOpenFollowups(args?.path);
-    const res = dispatch(id, args, buildCtx(followupsEnabled));
+    const res = dispatch(id, args, buildCtx(followupsEnabled, setApplyField));
     if (res.status === "done") appendCards(res);
     else if (res.status === "ignored") {
       if (res.note) appendParts([{ type: "note", text: res.note }]);
@@ -788,12 +788,15 @@ export function AssistantConsole() {
     handledRef.current = new Set();
     const shimsDone = new Set<string>();
     try {
+      // Capture the form and its editor together, before saving or streaming can yield.
+      const form = applyContext();
+      const setApplyField = form ? applyRef.current.bindAnswerEditor() : () => false;
       await flushChat();
       reachedAssistant = true;
       const res = await fetch("/api/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, cliId, history, pageContext: describePage(pathname) + pipelineContext() + applyContext() }),
+        body: JSON.stringify({ message: text, cliId, history, pageContext: describePage(pathname) + pipelineContext() + form }),
       });
       if (!res.ok || !res.body) {
         failed = true;
@@ -839,20 +842,20 @@ export function AssistantConsole() {
           } catch {
             continue;
           }
-          hasActionOutput = await runDispatch(e.id, args) || hasActionOutput;
+          hasActionOutput = await runDispatch(e.id, args, setApplyField) || hasActionOutput;
         }
         for (const p of shimNavs) {
           const k = `go:${p}`;
           if (!shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = await runDispatch("navigate", { path: p }) || hasActionOutput;
+            hasActionOutput = await runDispatch("navigate", { path: p }, setApplyField) || hasActionOutput;
           }
         }
         for (const f of shimRems) {
           const k = `rem:${f}`;
           if (f && !shimsDone.has(k)) {
             shimsDone.add(k);
-            hasActionOutput = await runDispatch("remember", { fact: f }) || hasActionOutput;
+            hasActionOutput = await runDispatch("remember", { fact: f }, setApplyField) || hasActionOutput;
           }
         }
       }
