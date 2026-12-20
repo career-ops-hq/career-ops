@@ -221,11 +221,12 @@ function sectionValue(block, name) {
   return m ? m[1] : '';
 }
 
-// location_filter reads a country code after a comma as a US state: ", DE" is
-// Delaware and ", IN" is Indiana unless that country is the user's home. So a
-// country code becomes the English country name ("Germany"). Only an
-// upper-case code is read as ISO: tenants also write their own short forms in
-// mixed case ("Ir" for Ireland, "Ge" for Germany). "NA" means "not available".
+// With "United States" in always_allow, location_filter can still read a
+// 2-letter code after a comma as a US state ("Tübingen, DE" as Delaware), while
+// a country name is never a state code. So a country code becomes the English
+// country name ("Germany"). Only an upper-case code is read as ISO: tenants
+// also write their own short forms in mixed case ("Ir" for Ireland, "Ge" for
+// Germany). "NA" means "not available".
 //   - A country field holds only a country, so a code there becomes a name
 //     (countryFieldName).
 //   - A place the tenant renders has its country last, before a postal code:

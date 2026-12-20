@@ -708,8 +708,9 @@ const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 const US_STATE_ZIP_RE = /^\p{L}{2}\s+\d{5}(?:-\d{4})?$/u;
 const US_IN_PLACE_RE = /,\s*\p{L}{2}\s*,\s*(?:usa|us|u\.s\.(?:a\.)?|united states)\s*,/u;
 
-// canonicalCountryName walks the whole country list, and every state code
-// checks the same parts again, so each part is looked up once.
+// canonicalCountryName walks the whole country list, and the same parts come
+// back in many locations, so each part is looked up once. The cache is cleared
+// when it passes 10,000 parts, so a long scan does not keep every part it has seen.
 const countryNameCache = new Map();
 function countryNameOf(part) {
   if (!countryNameCache.has(part)) {
@@ -719,7 +720,8 @@ function countryNameOf(part) {
   return countryNameCache.get(part);
 }
 
-// Every US state code calls this with the same text, so the last result is kept.
+// The 50 state-code matchers call this one after another, usually with the
+// same text, so the last result is kept.
 let lastPlacesInput;
 let lastPlacesOutput;
 function placesWithoutCountryCode(lower) {

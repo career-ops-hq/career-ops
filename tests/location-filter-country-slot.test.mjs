@@ -42,7 +42,7 @@ test('each place in a joined location gets its own country-code check', () => {
   assert.equal(filter('Brooklyn, NY, NY · Toronto, Canada'), true, 'a state code written twice is still a state');
 });
 
-test('a country name or a postal code in the country slot keeps a foreign place blocked', () => {
+test('a country name or a postal code in the country slot keeps a foreign place blocked and a US place allowed', () => {
   const block = buildLocationFilter({ always_allow: ['united states'], block: ['perth', 'chennai', 'milano', 'sydney', 'dresden', 'toronto'] });
   for (const location of [
     'Perth, WA, Australia',
