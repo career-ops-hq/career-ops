@@ -480,6 +480,24 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const ok = mac.store === '/elsewhere/A&B/scheduled-jobs.json' && 'error' in macOdd && !macNone.installed
       && linux.store === '/data/50%/scheduled-jobs.json' && !linuxNone.installed && !linuxOther.installed && 'error' in linuxBroken
       && win.store === absolute && !winNone.installed && 'error' in winBroken && 'error' in winOld;
+    // The path variables the runner is started with: the command's pins, over
+    // what the scheduler hands it (crontab lines above the job, where a later
+    // one replaces an earlier one and a line below the job does not count; a
+    // plist's EnvironmentVariables).
+    const cronJob = "*/15 * * * * cd '/r' && touch '/data/scheduled-jobs.json.tick' && CAREER_OPS_SCHEDULED_JOBS_PATH='pinned.json' 'node' 'web/scripts/scheduled-jobs-runner.mjs' # career-ops recurring scan";
+    const inherited = cron(0, [
+      'SHELL=/bin/sh', 'CAREER_OPS_DATA_DIR=/first', 'CAREER_OPS_DATA_DIR = "/with space/data" ', "CAREER_OPS_ROOT='/root one'",
+      'CAREER_OPS_SCHEDULED_JOBS_PATH=inherited.json', 'NOT_CAREER_OPS_DATA_DIR=/x', cronJob, 'CAREER_OPS_DATA_DIR=/after-the-job', '',
+    ].join('\n'));
+    writeFileSync(plist, "<dict><key>EnvironmentVariables</key><dict><key>CAREER_OPS_DATA_DIR</key><string>/plist/A&amp;B</string><key>CAREER_OPS_ROOT</key><string>/plist/root</string></dict>"
+      + "<string>cd '/repo' &amp;&amp; touch '/elsewhere/scheduled-jobs.json.tick' &amp;&amp; CAREER_OPS_ROOT='/pinned/root' 'node' 'web/scripts/scheduled-jobs-runner.mjs'</string></dict>");
+    const macInherited = webLib.scheduledScanJob({ platform: 'darwin', home, env: {}, run: () => ({ status: 1 }) });
+    const sameEnv = (a, b) => JSON.stringify(Object.entries(a || {}).sort()) === JSON.stringify(Object.entries(b).sort());
+    if (sameEnv(inherited.runs?.env, { CAREER_OPS_DATA_DIR: '/with space/data', CAREER_OPS_ROOT: '/root one', CAREER_OPS_SCHEDULED_JOBS_PATH: 'pinned.json' }) && inherited.runs.root === '/r'
+      && sameEnv(macInherited.runs?.env, { CAREER_OPS_DATA_DIR: '/plist/A&B', CAREER_OPS_ROOT: '/pinned/root' })
+      && sameEnv(linux.runs?.env, { CAREER_OPS_DATA_DIR: '/data/50%' }) && sameEnv(mac.runs?.env, { CAREER_OPS_ROOT: '/elsewhere/A&B' })) {
+      pass('the path variables a scan runner starts with: the command\'s pins, over crontab lines above the job or the plist\'s EnvironmentVariables');
+    } else fail(`scan runner path variables: ${JSON.stringify({ inherited: inherited.runs, macInherited: macInherited.runs, linux: linux.runs, mac: mac.runs })}`);
     if (ok) pass('the scan job\'s store is read from its launchd plist, crontab line or task arguments; one that cannot be read is reported, not guessed');
     else fail(`scan job store: ${JSON.stringify({ mac, macOdd, macNone, linux, linuxNone, linuxOther, linuxBroken, win, winNone, winBroken, winOld })}`);
   }
@@ -975,6 +993,27 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     if (live.busyOk && live.idleOk && live.unresolvedOk && live.foreignOk) {
       pass('a scan job with no data root pinned: the store its runner would resolve now is locked too (a scan running there defers), one that cannot be resolved defers, and another checkout\'s job is not resolved here');
     } else fail(`scan runner's store now: ${JSON.stringify(live)}`);
+
+    // A path variable the scheduler hands the runner, not pinned in the
+    // command (here the loaded job's environment, as launchd reports it): the
+    // runner's store is resolved with it, and locked.
+    const inheritedData = join(base, 'inherited-data-root');
+    const inheritedStore = join(inheritedData, 'data', 'scheduled-jobs.json');
+    mkdirSync(dirname(inheritedStore), { recursive: true });
+    seed();
+    let inheritedHeld = null;
+    const withInherited = await txn({
+      prepare: (c) => {
+        const answering = c.run;
+        c.run = (command, args, opts) => (scanJobQuery(command, args)
+          ? { status: 0, stdout: `\tstate = waiting\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\tcd '${repo}' && touch '${jobStore}.tick' && 'node' 'web/scripts/scheduled-jobs-runner.mjs'\n\t}\n\n\tinherited environment = {\n\t\tCAREER_OPS_DATA_DIR => ${inheritedData}\n\t}\n`, stderr: '' }
+          : answering(command, args, opts));
+      },
+      duringNpm: () => { inheritedHeld = inheritedHeld ?? existsSync(`${inheritedStore}.runner.lock`); },
+    });
+    if (updatedTo(withInherited.result) && inheritedHeld === true && !existsSync(`${inheritedStore}.runner.lock`)) {
+      pass('a path variable the scheduler hands the scan runner (not pinned in its command): the store it gives is the one resolved and locked');
+    } else fail(`inherited path variable: ${JSON.stringify({ result: withInherited.result, inheritedHeld })}`);
 
     // What launchd has loaded cannot be told (the query fails, or the loaded
     // job's command names no store): not read as "no scan job". The update
