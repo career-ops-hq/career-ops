@@ -14,6 +14,6 @@ The agent never invents a referee, never reuses one person's details for another
 
 | Name | Relationship | Organization and dates | Contact | Consent | Notes |
 |------|--------------|------------------------|---------|---------|-------|
-| Dana Whitfield | Former manager | Example Co, 2022-2024 | dana.whitfield@example.com, 555-0100 | ask-first | example: can speak to reporting and process work; prefers email |
-| Marcus Oyelaran | Course instructor | Example University, 2025 | m.oyelaran@example.edu | ask-first | example: asked once, said "maybe in January" |
-| Priya Raman | Project collaborator | Example Open Source Project, 2025-present | priya@example.org | no | example: declined, do not list |
+| Referee Name 1 | Former manager | Example Co, 2022-2024 | referee1@example.com, 555-0100 | ask-first | example: placeholder row, replace with a real referee |
+| Referee Name 2 | Course instructor | Example University, 2025 | referee2@example.edu | ask-first | example: placeholder row, asked once and not yet confirmed |
+| Referee Name 3 | Project collaborator | Example Open Source Project, 2025-present | referee3@example.org | no | example: placeholder row, declined, do not list |
