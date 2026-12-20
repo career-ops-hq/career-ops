@@ -98,7 +98,9 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
 
   rmSync(join(dir, 'portals.yml'), { recursive: true, force: true });
 
-  // Oversized (> 32 MiB) scan-history.tsv
+  // A scan history past 32 MiB is aggregated line by line, not refused: a
+  // lifetime history grows to hundreds of megabytes, and rejecting it left the
+  // user with no stats at all (CodeRabbit on #8671).
   const scanHist = join(dir, 'data', 'scan-history.tsv');
   writeFileSync(scanHist, Buffer.alloc(32 * 1024 * 1024 + 1, 0x20));
   const rHuge = spawnSync(process.execPath, [CLI], {
@@ -107,9 +109,23 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
     timeout: 30_000,
     env: cleanEnv(dir),
   });
-  assert.equal(rHuge.status, 1, rHuge.stdout + rHuge.stderr);
-  assert.match(rHuge.stderr, /exceeds maximum size/);
+  assert.equal(rHuge.status, 0, rHuge.stdout + rHuge.stderr);
+  assert.match(rHuge.stdout, /"scan":/);
   rmSync(scanHist, { force: true });
+
+  // The cap still holds for the sources that are read whole: an oversized
+  // portals.yml is refused rather than parsed.
+  const portalsBig = join(dir, 'portals.yml');
+  writeFileSync(portalsBig, Buffer.alloc(32 * 1024 * 1024 + 1, 0x20));
+  const rBigPortals = spawnSync(process.execPath, [CLI], {
+    cwd: dir,
+    encoding: 'utf-8',
+    timeout: 30_000,
+    env: cleanEnv(dir),
+  });
+  assert.equal(rBigPortals.status, 1, rBigPortals.stdout + rBigPortals.stderr);
+  assert.match(rBigPortals.stderr, /exceeds maximum size/);
+  rmSync(portalsBig, { force: true });
 
   // A symlinked CAREER_OPS_TRACKER is followed, like the linked tracker the
   // other scripts read.

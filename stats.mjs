@@ -37,6 +37,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseStatusLogStages, recoverFunnelStages } from './funnel-stages.mjs';
 export { parseStatusLogStages } from './funnel-stages.mjs';
+import { StringDecoder } from 'node:string_decoder';
 import { parseScanHistoryLine, OBSERVATIONAL_SCAN_HISTORY_STATUSES } from './lib/scan-history-columns.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -97,6 +98,51 @@ function readOptionalRegularFileUtf8Bounded(filePath, maxBytes, label = 'stats f
     closeSync(fd);
   }
 }
+// scan-history.tsv is appended to for the life of the install and grows to
+// hundreds of megabytes (lib/scan-history-columns.mjs), so it is read a line at a
+// time: the whole history is aggregated, and the memory held is one line's
+// (CodeRabbit on #8671). The guards are the ones the text reader keeps - a link
+// is followed, a non-regular file is refused, and the open cannot hang on a FIFO.
+// Returns false when the file is missing.
+function forEachScanHistoryLine(filePath, onLine, label = 'scan-history.tsv') {
+  const lst = statOrNull(filePath);
+  if (!lst) return false;
+  if (!lst.isFile()) {
+    throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+  }
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular ${label}: ${filePath}`);
+    }
+    const decoder = new StringDecoder('utf8');
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let pending = '';
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      pending += decoder.write(buf.subarray(0, bytesRead));
+      let index;
+      while ((index = pending.indexOf('\n')) >= 0) {
+        onLine(pending.slice(0, index).replace(/\r$/, ''));
+        pending = pending.slice(index + 1);
+      }
+    }
+    pending += decoder.end();
+    if (pending) onLine(pending.replace(/\r$/, ''));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
 const SCAN_HISTORY_FILE = join(DATA_ROOT, 'data', 'scan-history.tsv');
 const FOLLOWUPS_FILE = join(DATA_ROOT, 'data', 'follow-ups.md');
 const SCAN_RUNS_FILE = join(DATA_ROOT, 'data', 'scan-runs.tsv');
@@ -305,36 +351,51 @@ export function isoWeek(dateStr) {
  * @param {string} content - Raw scan-history.tsv text.
  * @param {{weeks?: number}} [opts] - How many trailing weeks of addedPerWeek to keep.
  */
-export function computeScanStats(content, { weeks = 8 } = {}) {
-  const lines = String(content ?? '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
+/** Incremental scan-history aggregate: one line in, the same totals out. */
+function scanStatsAccumulator({ weeks = 8 } = {}) {
   const byPortal = {}, byStatus = {};
   const companies = new Set();
   const weekCounts = new Map();
   let totalRecorded = 0, added = 0, firstSeen = null, lastSeen = null;
-  for (const line of lines) {
-    const { url, first_seen: date, portal, company, status: statusRaw } = parseScanHistoryLine(line);
-    if (url === 'url') continue; // header
-    if (!/^https?:\/\//.test(url)) continue; // torn/malformed row
-    totalRecorded++;
-    const status = (statusRaw || 'added').trim() || 'added';
-    byStatus[status] = (byStatus[status] || 0) + 1;
-    if (portal) byPortal[portal] = (byPortal[portal] || 0) + 1;
-    if (company) companies.add(company.toLowerCase());
-    if (status === 'added') {
-      added++;
-      const wk = isoWeek(date);
-      if (wk) weekCounts.set(wk, (weekCounts.get(wk) || 0) + 1);
-    }
-    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      if (!firstSeen || date < firstSeen) firstSeen = date;
-      if (!lastSeen || date > lastSeen) lastSeen = date;
-    }
-  }
-  const addedPerWeek = [...weekCounts.entries()]
-    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
-    .slice(-weeks)
-    .map(([week, count]) => ({ week, count }));
-  return { totalRecorded, added, byStatus, byPortal, distinctCompanies: companies.size, firstSeen, lastSeen, addedPerWeek };
+  return {
+    add(line) {
+      const { url, first_seen: date, portal, company, status: statusRaw } = parseScanHistoryLine(line);
+      if (url === 'url') return; // header
+      if (!/^https?:\/\//.test(url)) return; // torn/malformed row
+      totalRecorded++;
+      const status = (statusRaw || 'added').trim() || 'added';
+      byStatus[status] = (byStatus[status] || 0) + 1;
+      if (portal) byPortal[portal] = (byPortal[portal] || 0) + 1;
+      if (company) companies.add(company.toLowerCase());
+      if (status === 'added') {
+        added++;
+        const wk = isoWeek(date);
+        if (wk) weekCounts.set(wk, (weekCounts.get(wk) || 0) + 1);
+      }
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        if (!firstSeen || date < firstSeen) firstSeen = date;
+        if (!lastSeen || date > lastSeen) lastSeen = date;
+      }
+    },
+    finish() {
+      const addedPerWeek = [...weekCounts.entries()]
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+        .slice(-weeks)
+        .map(([week, count]) => ({ week, count }));
+      return { totalRecorded, added, byStatus, byPortal, distinctCompanies: companies.size, firstSeen, lastSeen, addedPerWeek };
+    },
+  };
+}
+
+/** The scan-history aggregate over lines, so a streamed history needs no whole copy. */
+export function computeScanStatsFromLines(lines, options = {}) {
+  const acc = scanStatsAccumulator(options);
+  for (const line of lines) if (String(line).trim()) acc.add(line);
+  return acc.finish();
+}
+
+export function computeScanStats(content, options = {}) {
+  return computeScanStatsFromLines(String(content ?? '').replace(/\r/g, '').split('\n'), options);
 }
 
 // Rows a scanner recorded only so a drop stays visible (modes/scan.md): the
@@ -357,6 +418,32 @@ export function scanCompanyNames(content) {
     if (company) names.add(company.toLowerCase());
   }
   return [...names];
+}
+
+/**
+ * The company names a scan history produced, and the last date each was seen,
+ * accumulated a line at a time so a streamed history needs no whole copy.
+ */
+function scanCompanyIndex(now = Date.now()) {
+  const names = new Set();
+  const lastMatch = new Map();
+  const validDate = (value) => /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(value || '')
+    && Number.isFinite(Date.parse(value)) && Date.parse(value) <= now;
+  return {
+    add(line) {
+      const row = parseScanHistoryLine(line);
+      if (!/^https?:\/\//.test(row.url)) return;
+      const company = String(row.company ?? '').trim();
+      if (!company) return;
+      const key = company.toLowerCase();
+      if (!FILTER_REJECTED_STATUSES.has(row.status.trim())) names.add(key);
+      const seen = row.first_seen;
+      if (validDate(seen) && (!lastMatch.has(key) || seen > lastMatch.get(key))) lastMatch.set(key, seen);
+    },
+    finish() {
+      return { names: [...names], lastMatch };
+    },
+  };
 }
 
 // ── Portal coverage ─────────────────────────────────────────────────
@@ -471,7 +558,7 @@ export function computePortalStats(portalsYmlContent, scanStats, producingCompan
  * Company identity deliberately uses the same exact-lowercase contract as
  * computePortalStats. Missing evidence never proves a board is dead.
  */
-export function computePortalRecommendations(portalsContent, scanContent, healthContent, now = Date.now()) {
+export function computePortalRecommendations(portalsContent, scanContent, healthContent, now = Date.now(), preScanned = null) {
   let cfg;
   try { cfg = loadYaml(String(portalsContent ?? '')) || {}; } catch { return null; }
   const positive = (n, fallback) => Number.isInteger(n) && n > 0 ? n : fallback;
@@ -479,13 +566,19 @@ export function computePortalRecommendations(portalsContent, scanContent, health
   const threshold = positive(cfg.portal_health_threshold, 3);
   const cutoff = now - days * 86400000;
   const validDate = (s) => /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(s || '') && Number.isFinite(Date.parse(s)) && Date.parse(s) <= now;
-  const produced = new Set(scanCompanyNames(scanContent));
-  const lastMatch = new Map();
-  for (const line of String(scanContent ?? '').split('\n')) {
-    const { url, first_seen: seen, company, status } = parseScanHistoryLine(line.trimEnd());
-    if (!/^https?:\/\//.test(url) || !validDate(seen) || !company || FILTER_REJECTED_STATUSES.has(status.trim())) continue;
-    const key = company.trim().toLowerCase();
-    if (!lastMatch.has(key) || seen > lastMatch.get(key)) lastMatch.set(key, seen);
+  // The scan history can be read once, a line at a time, by the caller: a
+  // lifetime history is too large to hold twice (CodeRabbit on #8671).
+  let produced;
+  let lastMatch;
+  if (preScanned) {
+    produced = preScanned.produced;
+    lastMatch = preScanned.lastMatch;
+  } else {
+    const index = scanCompanyIndex(now);
+    for (const line of String(scanContent ?? '').split('\n')) index.add(line.trimEnd());
+    const scanned = index.finish();
+    produced = new Set(scanned.names);
+    lastMatch = scanned.lastMatch;
   }
   const health = new Map();
   const healthRows = [];
@@ -712,14 +805,21 @@ export function computeAllStats({
 } = {}) {
   const read = (f, label = 'stats file') => readOptionalRegularFileUtf8Bounded(f, MAX_STATS_FILE_BYTES, label);
   const apps = read(appsFile, 'tracker file');
-  const scanHist = read(scanHistoryFile, 'scan-history.tsv');
+  const scanStats = scanStatsAccumulator();
+  const scanIndex = scanCompanyIndex();
+  const hasScanHistory = forEachScanHistoryLine(scanHistoryFile, (line) => {
+    if (!line.trim()) return;
+    scanStats.add(line);
+    scanIndex.add(line);
+  });
+  const scannedHistory = scanIndex.finish();
   const fups = read(followupsFile, 'follow-ups.md');
   const portals = read(portalsFile, 'portals.yml');
   const runs = read(scanRunsFile, 'scan-runs.tsv');
   const portalHealth = read(portalHealthFile, 'portal-health.tsv');
   const statusLog = read(statusLogFile, 'status-log.tsv');
   const trackerBase = apps ? computeTrackerStats(apps) : null;
-  const scan = scanHist ? computeScanStats(scanHist) : null;
+  const scan = hasScanHistory ? scanStats.finish() : null;
 
   // Cold-classification wiring (#2123): activeApps is purely status-based and
   // stays untouched for backward compatibility. activeAppsLive subtracts rows
@@ -750,7 +850,7 @@ export function computeAllStats({
       generatedAt: localToday(),
       sources: {
         tracker: !!apps,
-        scanHistory: !!scanHist,
+        scanHistory: hasScanHistory,
         followups: !!fups,
         portals: !!portals,
         scanRuns: !!runs,
@@ -767,8 +867,8 @@ export function computeAllStats({
         ? computeFunnelWithHistory(trackerStatusByNum(apps), parseStatusLogStages(statusLog))
         : computeFunnel(tracker.byStatus),
     scan,
-    portals: portals ? computePortalStats(portals, scan, scanHist ? scanCompanyNames(scanHist) : [], portalHealth) : null,
-    ...(prune ? { portalRecommendations: portals ? computePortalRecommendations(portals, scanHist, portalHealth) : null } : {}),
+    portals: portals ? computePortalStats(portals, scan, scannedHistory.names, portalHealth) : null,
+    ...(prune ? { portalRecommendations: portals ? computePortalRecommendations(portals, null, portalHealth, Date.now(), { produced: new Set(scannedHistory.names), lastMatch: scannedHistory.lastMatch }) : null } : {}),
     followups: fups && apps ? computeFollowupStats(fups, trackerStatusByNum(apps)) : null,
     runs: runs ? computeRunStats(runs) : null,
   };
