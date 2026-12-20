@@ -698,14 +698,15 @@ function compileUsStateAbbrev(abbr) {
 // code after the US ("Chicago, USA, IL 60606") is not a postal part. The FL in
 // "Coconut Creek, FL 33073" stays a state too. A state name after its own code
 // is the state, not a country: "Atlanta, GA, Georgia, 30303". A list joined by
-// commas that names the US before a foreign country, by name or by code, keeps
-// its US places: "Austin, TX, USA, Waterloo, ON, Canada", "Austin, TX, U.S.,
-// Toronto, ON, CA".
+// commas that names the US right after a state code, before a foreign country
+// written by name or by code, keeps its US places: "Austin, TX, USA, Waterloo,
+// ON, Canada", "Austin, TX, U.S., Toronto, ON, CA". Without the state code the
+// word can be a city: Usa is a city in Japan ("Usa, Oita, JP").
 const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
 const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 const US_ZIP_RE = /^\d{5}(?:-\d{4})?$/;
 const US_STATE_ZIP_RE = /^\p{L}{2}\s+\d{5}(?:-\d{4})?$/u;
-const US_IN_PLACE_RE = /,\s*(?:usa|us|u\.s\.(?:a\.)?|united states)\s*,/;
+const US_IN_PLACE_RE = /,\s*\p{L}{2}\s*,\s*(?:usa|us|u\.s\.(?:a\.)?|united states)\s*,/u;
 
 // canonicalCountryName walks the whole country list, and every state code
 // checks the same parts again, so each part is looked up once.

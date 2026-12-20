@@ -56,6 +56,7 @@ test('a country name or a postal code in the country slot keeps a foreign place 
     'Perth, WA, Australia / Milano',
     'Dresden, SN, Germany, DE 01067',
     'Toronto, ON, CA',
+    'Remote, Usa, Oita, JP, Toronto, ON, CA',
   ]) {
     assert.equal(block(location), false, `${location} stays blocked`);
   }
