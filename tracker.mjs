@@ -166,9 +166,9 @@ const SCHEMA_FIELDS = {
 // are filled from each report; an index a release without them re-synced is
 // stamped 3 with the columns present but empty. 5: the shared Machine Summary
 // reader (#8734) reads four-backtick and indented fences the old one skipped,
-// so an index stamped 4 can hold null pay for a report that states it. 6: each
-// row records its own # cell in `num_cell`, which tells a duplicate row from
-// the one whose id it takes over (#9101).
+// so an index stamped 4 can hold null pay for a report that states it. 6: a
+// dated Status cell (`Applied 2026-08-03`) is read as the state it names, so an
+// index stamped 5 can hold it as Evaluated.
 const SCHEMA_VERSION = '6';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the

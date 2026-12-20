@@ -4,7 +4,7 @@
 // tracker-utils.mjs does (#9264).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -109,4 +109,22 @@ test('tracker sync keeps a dated cell in Notes, so export does not lose the date
   const exported = run(root, ['export']);
   assert.equal(exported.status, 0, describeSpawn(exported));
   assert.match(exported.stdout, /\| 5 \|.*Applied - 2026-08-03/);
+});
+
+test('an index synced before dated cells were read is rebuilt, not served stale', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { root, byId } = indexedRows(t);
+  assert.equal(byId.get('3').status, 'Applied');
+  // Put the index back in the state an older release left it: row 3 held as
+  // Evaluated and stamped with the previous schema version.
+  const dbName = readdirSync(join(root, 'data')).find((name) => name.endsWith('.db'));
+  assert.ok(dbName, 'sync wrote no index under data/');
+  const db = new DatabaseSync(join(root, 'data', dbName));
+  db.prepare("UPDATE applications SET status = 'Evaluated' WHERE id = 3").run();
+  db.prepare("UPDATE meta SET value = '5' WHERE key = 'schema_version'").run();
+  db.close();
+  const query = run(root, ['query', '--json']);
+  assert.equal(query.status, 0, describeSpawn(query));
+  const row = JSON.parse(query.stdout).find((r) => String(r.id) === '3');
+  assert.equal(row.status, 'Applied');
 });
