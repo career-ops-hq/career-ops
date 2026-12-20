@@ -19,14 +19,18 @@ try {
   else fail(`detect explicit failed: ${JSON.stringify(d1)}`);
 
   const d2 = remotenow.detect({ api: 'https://www.remotenow.tech/api/jobs' });
-  if (d2?.url === 'https://www.remotenow.tech/api/jobs') pass('detect() claims api-only remotenow.tech URL');
+  if (d2?.url === 'https://www.remotenow.tech/api/jobs') pass('detect() claims api-only https remotenow.tech URL');
   else fail(`detect api-only failed: ${JSON.stringify(d2)}`);
+
+  const dHttp = remotenow.detect({ careers_url: 'http://www.remotenow.tech/jobs' });
+  if (dHttp === null) pass('detect() ignores non-HTTPS remotenow.tech URLs');
+  else fail(`detect should reject http:// URLs, got: ${JSON.stringify(dHttp)}`);
 
   const d3 = remotenow.detect({ careers_url: 'https://example.com/jobs' });
   if (d3 === null) pass('detect() rejects non-remotenow URLs');
   else fail(`detect should return null for other hosts, got: ${JSON.stringify(d3)}`);
 
-  // normalizeRemotenowJob() filtering & mapping (no location-based workplaceType inference; preserves >4000 chars)
+  // normalizeRemotenowJob() filtering & mapping
   const nowIso = new Date().toISOString();
   const validItem = {
     id: 3706,
@@ -58,6 +62,24 @@ try {
     fail(`normalizeRemotenowJob() mismatch: ${JSON.stringify(job)}`);
   }
 
+  // Does not promote summary teaser into description
+  const summaryOnly = normalizeRemotenowJob({ id: 8, title: 'Role', companyName: 'Acme', summary: 'Short summary' });
+  if (summaryOnly && !('description' in summaryOnly)) {
+    pass('normalizeRemotenowJob() omits description when only summary is present');
+  } else {
+    fail(`normalizeRemotenowJob() promoted summary to description: ${JSON.stringify(summaryOnly)}`);
+  }
+
+  // Preserves epoch 0 timestamp
+  const epochZero = normalizeRemotenowJob({
+    id: 7,
+    title: 'Old Role',
+    companyName: 'Acme',
+    publishedAt: '1970-01-01T00:00:00Z',
+  });
+  if (epochZero?.postedAt === 0) pass('normalizeRemotenowJob() preserves valid epoch 0 timestamp');
+  else fail(`normalizeRemotenowJob() dropped epoch 0: ${JSON.stringify(epochZero)}`);
+
   const noWorkplace = normalizeRemotenowJob({ id: 9, title: 'Role', companyName: 'Remote Co', location: 'Remote' });
   if (noWorkplace && !('workplaceType' in noWorkplace)) {
     pass('normalizeRemotenowJob() omits workplaceType when dedicated field is absent');
@@ -77,7 +99,7 @@ try {
     fail('normalizeRemotenowJob() did not drop non-ACTIVE item');
   }
 
-  // fetch() with mock ctx + SSRF redirect guard check + gated stop
+  // fetch() with mock ctx + SSRF redirect guard + gated truncation
   const calls = [];
   const fetched = await remotenow.fetch(
     { provider: 'remotenow', remotenow: { free_only: true } },
@@ -94,23 +116,33 @@ try {
     },
   );
 
-  if (calls.length === 2 && calls.every((c) => c.opts?.redirect === 'error')) {
-    pass('fetch() passes redirect:"error" to fetchJson (SSRF guard) and stops on gated/empty page');
+  if (
+    calls.length === 2 &&
+    calls.every((c) => c.opts?.redirect === 'error') &&
+    calls[0]?.url.includes('free=true') &&
+    fetched.length === 1 &&
+    fetched.truncated?.reason === 'gated'
+  ) {
+    pass('fetch() passes redirect:"error", forwards free_only, and marks gated walk truncated');
   } else {
-    fail(`fetch() call trace unexpected: ${JSON.stringify(calls)}`);
+    fail(`fetch() gated trace unexpected: calls=${JSON.stringify(calls)}, truncated=${JSON.stringify(fetched.truncated)}`);
   }
 
-  if (calls[0]?.url.includes('free=true')) {
-    pass('fetch() passes free=true when entry.remotenow.free_only is set');
-  } else {
-    fail(`fetch() did not forward free_only: ${calls[0]?.url}`);
-  }
-
-  if (fetched.length === 1 && fetched[0].url === 'https://www.remotenow.tech/jobs/3706') {
-    pass('fetch() returns deduplicated normalized jobs');
-  } else {
-    fail(`fetch() returned unexpected jobs: ${JSON.stringify(fetched)}`);
-  }
+  // Epoch 0 posting is filtered by max_age_days (not treated as undated)
+  const epochFiltered = await remotenow.fetch(
+    { provider: 'remotenow', max_age_days: 90 },
+    {
+      sleep: async () => {},
+      fetchJson: async () => ({
+        data: {
+          gated: false,
+          items: [{ id: 77, title: 'Ancient', companyName: 'Acme', publishedAt: '1970-01-01T00:00:00Z' }],
+        },
+      }),
+    },
+  );
+  if (epochFiltered.length === 0) pass('fetch() filters epoch 0 posting against max_age_days');
+  else fail(`fetch() let epoch 0 bypass max_age_days: ${JSON.stringify(epochFiltered)}`);
 
   // Page cap marks results as truncated
   const capped = await remotenow.fetch(
@@ -125,6 +157,16 @@ try {
   } else {
     fail(`fetch() did not mark page-cap truncation: ${JSON.stringify(capped.truncated)}`);
   }
+
+  // Throws on malformed response container instead of returning []
+  let malformedThrew = false;
+  try {
+    await remotenow.fetch({ provider: 'remotenow' }, { sleep: async () => {}, fetchJson: async () => ({ data: { items: {} } }) });
+  } catch (err) {
+    malformedThrew = /missing data\.items array/i.test(err.message);
+  }
+  if (malformedThrew) pass('fetch() throws on malformed API response container');
+  else fail('fetch() did not throw on malformed response container');
 
   // Rejects untrusted hostnames BEFORE making any request
   const evilCalls = [];

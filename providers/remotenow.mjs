@@ -66,13 +66,15 @@ export function normalizeRemotenowJob(item) {
   const url = `${SITE_ORIGIN}/jobs/${item.id}`;
   const location = String(item.location || '').trim();
 
+  /** @type {number | undefined} */
   let postedAt;
-  if (item.publishedAt) {
+  if (item.publishedAt != null) {
     const ts = Date.parse(String(item.publishedAt));
     if (!Number.isNaN(ts)) postedAt = ts;
   }
 
-  const rawDesc = item.descriptionOriginal || item.descriptionZh || item.summary || '';
+  // Only read full-description fields; never fall back to short `summary` teasers
+  const rawDesc = item.descriptionOriginal || item.descriptionZh || '';
   const description = htmlToText(String(rawDesc), { cap: Infinity }).trim();
 
   const eligibilityParts = [];
@@ -87,7 +89,7 @@ export function normalizeRemotenowJob(item) {
     url,
     company,
     location,
-    ...(postedAt ? { postedAt } : {}),
+    ...(postedAt !== undefined ? { postedAt } : {}),
     ...(description ? { description } : {}),
     ...(eligibilityText ? { eligibilityText } : {}),
     ...(employmentType ? { employmentType } : {}),
@@ -105,7 +107,7 @@ export default {
       return { url: entry.careers_url || entry.api || `${SITE_ORIGIN}/jobs` };
     }
     const raw = String(entry?.careers_url || entry?.api || '');
-    if (/^https?:\/\/(?:www\.)?remotenow\.tech(?:\/|$)/i.test(raw)) {
+    if (/^https:\/\/(?:www\.)?remotenow\.tech(?:\/|$)/i.test(raw)) {
       return { url: raw };
     }
     return null;
@@ -123,7 +125,7 @@ export default {
     const seen = new Set();
     /** @type {Job[]} */
     const jobs = [];
-    let stoppedByCap = false;
+    let stopReason = '';
 
     for (let page = 1; page <= maxPages; page++) {
       const apiUrl = new URL(API_BASE);
@@ -133,13 +135,19 @@ export default {
 
       const payload = await fetchJsonWithRetry(ctx, apiUrl.toString(), { redirect: 'error' });
       const items = payload?.data?.items;
-      if (!Array.isArray(items) || items.length === 0) break;
+      if (!Array.isArray(items)) {
+        throw new Error(`remotenow: unexpected API response on page ${page} (missing data.items array)`);
+      }
+      if (items.length === 0) {
+        if (payload?.data?.gated) stopReason = 'gated';
+        break;
+      }
 
       let reachedCutoff = false;
       for (const item of items) {
         const job = normalizeRemotenowJob(item);
         if (!job) continue;
-        if (job.postedAt && job.postedAt < cutoffTs) {
+        if (job.postedAt !== undefined && job.postedAt < cutoffTs) {
           reachedCutoff = true;
           continue;
         }
@@ -148,17 +156,24 @@ export default {
         jobs.push(job);
       }
 
-      if (reachedCutoff || payload?.data?.gated) break;
+      if (reachedCutoff) break;
+      if (payload?.data?.gated) {
+        stopReason = 'gated';
+        break;
+      }
       if (page === maxPages) {
-        stoppedByCap = true;
+        stopReason = 'page-cap';
         break;
       }
       await (ctx.sleep ? ctx.sleep(PAGE_DELAY_MS) : sleep(PAGE_DELAY_MS));
     }
 
-    if (stoppedByCap) {
+    if (stopReason === 'page-cap') {
       console.warn(`[remotenow] Reached page cap (${maxPages}); results may be incomplete.`);
       markTruncated(jobs, 'page-cap');
+    } else if (stopReason === 'gated') {
+      console.warn('[remotenow] API returned data.gated=true; unauthenticated listing walk is incomplete.');
+      markTruncated(jobs, 'gated');
     }
 
     return jobs;
