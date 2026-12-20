@@ -129,6 +129,16 @@ const HARD_EXPIRED_PATTERNS = [
   /ce poste n'est plus (disponible|a pourvoir|ouvert)/i,
   /recrutement (termine|cloture)/i,
   /candidatures (closes|cloturees)/i,
+  // The same notices written as sentences, verb included: "Cette offre a
+  // expiré", "Le poste a été pourvu", "Les candidatures sont closes". "Le poste
+  // est à pourvoir" (still to fill) and "L'offre expire le 31 janvier" (a date
+  // ahead) never match. A closing word followed by a date or a condition ("sont
+  // closes le 15 janvier", "dès que nous avons trouvé") announces a deadline.
+  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:a expire|est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b/i,
+  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) (?:a (?:deja )?ete|est(?: deja)?) pourvue?\b/i,
+  /\b(?:cette |l')(?:offre|annonce) (?:a ete|est) (?:cloturee|fermee|desactivee|retiree)\b/i,
+  /\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b(?!\s+(?:le|au|a|des|jusqu|lorsque|quand|apres|une fois|si)\b)/i,
+  /\ble recrutement (?:est|a ete) (?:termine|cloture|clos)\b(?!\s+(?:le|au|a|des|jusqu|lorsque|quand|apres|une fois|si|pour)\b)/i,
   // Polish (pracuj.pl and boards on the same layout keep an archived offer
   // online, "Aplikuj" button included, and say it is closed only in a banner).
   // Spelled in the normalized alphabet: normalizeForMatch() folds ą/ń/ż but
