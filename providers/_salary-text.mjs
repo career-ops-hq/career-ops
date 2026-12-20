@@ -319,7 +319,7 @@ export function withoutReviewTiming(raw) {
 }
 
 // "pcm" and "per calendar month" count only right after a money figure: one
-// with a currency sign, a k or an upper-case ISO code, or the top of a range
+// with a currency sign, a magnitude unit or an upper-case ISO code, or the top of a range
 // that opens with one. "PCM Audio Engineer", "Band 3 PCM Engineer" and "Band 3
 // AND PCM Engineer" are titles, and in "£45,000 p.a. (paid per calendar
 // month)" the words describe the payroll, not the figure. Group 1 is a code
@@ -327,9 +327,13 @@ export function withoutReviewTiming(raw) {
 // opens with one, which may be written in any case ("£2,500 gbp pcm", "£2,000 -
 // 2,500 gbp pcm"); groups 2 and 3 are the code of an unsigned figure ("GBP
 // 2,500", "2.5k GBP"), which has to be upper case.
-const PCM_FIGURE = String.raw`\d[\d,.]*\s?[kK]?`;
+// Lakh and crore express magnitude. LPA already specifies an annual period.
+const PCM_MAGNITUDE = String.raw`(?:\s?[kK]|[^\S\r\n]*(?:lakhs?|lacs?|crores?|cr)\b)`;
+const PCM_FIGURE = String.raw`\d[\d,.]*(?:${PCM_MAGNITUDE})?`;
+// A three-letter "lac" is a magnitude suffix, even after a signed amount.
+const PCM_CODE = String.raw`(?!lac\b)[A-Za-z]{3}`;
 const PCM_JOIN = String.raw`\s*(?:-|–|—|to)\s*`;
-const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*([A-Za-z]{3}))?|\d[\d,.]*\s?[kK]|(?<![A-Za-z])([A-Za-z]{3})\s?${PCM_FIGURE}|${PCM_FIGURE}\s*([A-Za-z]{3}))`;
+const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*(${PCM_CODE}))?|\d[\d,.]*${PCM_MAGNITUDE}|(?<![A-Za-z])(${PCM_CODE})\s?${PCM_FIGURE}|${PCM_FIGURE}\s*(${PCM_CODE}))`;
 const PCM_RANGE_TOP = String.raw`(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?`;
 const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=${PCM_MONEY}${PCM_RANGE_TOP}\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)(?![\p{L}\p{N}])`, 'giu');
 
