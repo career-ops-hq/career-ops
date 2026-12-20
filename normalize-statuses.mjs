@@ -67,7 +67,7 @@ function normalizeStatus(raw) {
 
   // CERRADA / Cancelada / Descartada → Discarded
   if (/^cerrada$/i.test(s)) return { status: 'Discarded' };
-  if (/^cancelada/i.test(s)) return { status: 'Discarded' };
+  if (/^cancelada/i.test(s)) return statusDateInCell(raw) ? dated('Discarded') : { status: 'Discarded' };
   if (/^descartada$/i.test(s)) return { status: 'Discarded' };
   if (/^descartado$/i.test(s)) return { status: 'Discarded' };
 
@@ -89,7 +89,7 @@ function normalizeStatus(raw) {
   if (/^monitor$/i.test(s)) return { status: 'SKIP' };
 
   // GEO BLOCKER → SKIP
-  if (/geo.?blocker/i.test(s)) return { status: 'SKIP' };
+  if (/geo.?blocker/i.test(s)) return statusDateInCell(raw) ? dated('SKIP') : { status: 'SKIP' };
 
   // Repost #NNN → Discarded. Whole word: `Repostulado` is Spanish for "re-applied".
   if (/^repost(?:ed)?(?![\p{L}\p{M}\p{N}_])/iu.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };

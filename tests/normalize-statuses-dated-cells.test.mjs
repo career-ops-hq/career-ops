@@ -85,6 +85,14 @@ ok('a bare dated cell is kept in Notes, not dropped with the date', () => {
   }
 });
 
+ok('a dated Cancelada or GEO BLOCKER cell is kept in Notes too', () => {
+  for (const [cell, status] of [['Cancelada 2026-01-02 por empresa', 'Discarded'], ['GEO BLOCKER 2026-01-02', 'SKIP']]) {
+    assert.deepStrictEqual(normalizeStatus(cell), { status, moveToNotes: cell });
+  }
+  assert.deepStrictEqual(normalizeStatus('Cancelada'), { status: 'Discarded' });
+  assert.deepStrictEqual(normalizeStatus('GEO BLOCKER'), { status: 'SKIP' });
+});
+
 ok('text after a date joined some other way is kept in Notes too', () => {
   for (const cell of ['Applied (2026-01-02) via referral', 'Applied - 2026-01-02 via referral', 'Applied on 2026-01-02 via referral']) {
     assert.deepStrictEqual(normalizeStatus(cell), { status: 'Applied', moveToNotes: cell });
