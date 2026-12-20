@@ -7,7 +7,7 @@
 // with no Latin letters both gave "--{role}-cover.pdf", so the second letter
 // was written over the first.
 import { defaultCoverName } from '../generate-cover-letter.mjs';
-import { pass, fail } from './helpers.mjs';
+import { pass, fail, results } from './helpers.mjs';
 
 console.log('\nCover letter default file name folds company and role (#9546)');
 
@@ -52,3 +52,6 @@ checkEqual('plain ASCII name is unchanged', name('Acme', 'Data Engineer'), 'acme
 
 // A missing company falls back to company, as before.
 checkEqual('missing company falls back to company', name(undefined), 'company-senior-data-engineer-cover.pdf');
+
+checkEqual('non-string fields fall back', name({ toString: null }, 123), 'company-role-cover.pdf');
+if (results().failed) process.exitCode = 1;

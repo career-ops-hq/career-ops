@@ -735,8 +735,8 @@ export function defaultCoverName(payload, report) {
   // to orsted, Telefónica to telefonica) plus single dashes, no edge dashes.
   // A name that folds to nothing (a CJK company) falls back, so two such
   // letters no longer share the path `--{role}-cover.pdf` (#9546).
-  const company = kebab(payload.letter?.company) || "company";
-  const role = kebab(payload.letter?.role_title).slice(0, 30).replace(/-+$/, "") || "role";
+  const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
+  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "").slice(0, 30).replace(/-+$/, "") || "role";
   return `${company}-${role}-cover.pdf`;
 }
 
