@@ -53,6 +53,6 @@ test('reference privacy exclusions cover persistence and hosted reads', () => {
 test('sample referees are never pre-consented', () => {
   assert.doesNotMatch(read('templates/references.example.md'), /\| yes \|/);
   assert.match(read('templates/references.example.md'), /do not let the assistant resume page inspection/);
-  assert.match(read('DATA_CONTRACT.md'), /git check-ignore -v/);
+  assert.match(read('DATA_CONTRACT.md'), /git check-ignore -q -- <path>/);
   assert.match(read('backup.mjs'), /'data\/references.md'/);
 });
