@@ -46,7 +46,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -924,63 +924,35 @@ const INVITE_PHRASES_WEAK = [
   'book a time',
 ];
 
-// An invite phrase the email negates is a refusal, not an invite: "we have
-// decided not to invite you to interview", "we won't be able to schedule your
-// interview", "there will be no invitation to interview". Only the words a
-// refusal puts between the negation and the phrase may sit in between, so
-// "Don't forget to schedule your interview" and "If you have not yet, please
-// schedule your interview" stay invites. A condition ("If you are unable to
-// schedule your interview online, call us") is not a refusal.
-const REFUSAL_FILLER = 'be|been|able|selected|to|going|in|a|an|position|currently|presently|now|yet|still|longer|'
-  + 'unfortunately|sadly|at|this|the|that|time|stage|point|moment|plan|planning|intend|intending|extend|extending|offer|offering|'
-  + 'proceed|scheduling';
-const INVITE_NEGATION = new RegExp(`(?:\\b(?:not|never|no|unable|cannot)|n['\u2019]t)(?:[\\s,]+(?:${REFUSAL_FILLER}))*[\\s,]+$`, 'i');
-const CONDITION = /\b(?:if|unless|in case|whether)\b/i;
-// A wish that did not happen: "We would have liked to invite you to interview,
-// but the role was filled", "We had hoped to invite you to interview".
-const COUNTERFACTUAL = /(?:\bwould have (?:liked|loved|wanted)|\bhad hoped|['\u2019]d hoped)\s+to\s+$/i;
+/** Every invite-phrase match in `text`, with its span. */
+const invitePhraseHits = (text) => [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_WEAK].flatMap(phrase =>
+  [...text.matchAll(new RegExp(`\\b${phrase}\\b`, 'gi'))].map(m => ({ phrase, start: m.index, end: m.index + m[0].length })));
 
-// An invite put off to some later role is a courtesy in a rejection. Either
-// the deferral follows the phrase ("invite you to interview in the future",
-// "... for future openings"), or a "may" before it meets a future cue in the
-// same sentence ("Should a future opening arise, we may invite you to
-// interview"). "In the future, please schedule your interview" and "... and
-// we'll keep you in mind for future roles" stay invites.
-const DEFERRED_AFTER = /^[\s,]*(?:in the future|for (?:any |similar |a )?(?:future|upcoming|later) (?:roles?|openings?|positions?|opportunit(?:y|ies)|vacanc(?:y|ies)))\b/i;
-const MAY_BEFORE = /\b(?:may|might|could)(?:\s+(?:also|still|then|later|be able to))*\s+$/i;
-// "Should another position become available, we would like to invite you to
-// interview": a would-like invite is deferred only by such a condition.
-const WOULD_BEFORE = /(?:\bwould|['\u2019]d) (?:like|love|be happy|be glad) to\s+$/i;
-const OPENING_CONDITION = /\b(?:should|if)\b[^.!?]{0,60}\b(?:opens?|arises?|becomes? available|comes? up)\b/i;
-const FUTURE_CUE = /\bin the future\b|\b(?:future|upcoming|later|suitable) (?:roles?|openings?|positions?|opportunit(?:y|ies)|vacanc(?:y|ies))\b|\bshould\b[^.!?]{0,60}\b(?:opens?|arises?|become available|comes? up)\b/i;
+// A reply keeps the thread's "Subject: Invitation to interview" after the body
+// refuses it, so a phrase only in the subject does not outvote that refusal.
+const subjectSpan = (text) => {
+  const m = /^[ \t]*(?:subject|betreff|тема)[ \t]*:.*$/im.exec(text);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+};
+const within = (span, h) => Boolean(span) && h.start >= span.start && h.end <= span.end;
 
-/** True when the invite phrase at text[start, end) is negated or deferred to a future role. */
-function isRefusedInvite(text, start, end) {
-  // Bounded windows keep a long email linear in the number of phrase hits.
-  const before = text.slice(Math.max(0, start - 300), start);
-  const after = text.slice(end, end + 300);
-  const sentenceBefore = before.slice(Math.max(...['.', '!', '?'].map(c => before.lastIndexOf(c))) + 1);
-  const stop = after.search(/[.!?]/);
-  const sentence = sentenceBefore + text.slice(start, end) + (stop < 0 ? after : after.slice(0, stop));
-  if (INVITE_NEGATION.test(sentenceBefore.slice(-80)) && !CONDITION.test(sentenceBefore)) return true;
-  if (COUNTERFACTUAL.test(sentenceBefore.slice(-80))) return true;
-  if (DEFERRED_AFTER.test(after.slice(0, 120))) return true;
-  if (WOULD_BEFORE.test(sentenceBefore.slice(-80)) && OPENING_CONDITION.test(sentence)) return true;
-  return MAY_BEFORE.test(sentenceBefore.slice(-80)) && FUTURE_CUE.test(sentence);
+/** True when the body (not the subject) refuses an invitation. */
+function bodyRefusesInvite(text) {
+  const subject = subjectSpan(text);
+  return refusedInviteSpans(text, invitePhraseHits(text)).some(r => !within(subject, r));
 }
 
 /** The invite phrases that occur in `text` at least once as an actual invite. */
 function invitePhrasesIn(text) {
-  const hits = [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_WEAK].flatMap(phrase =>
-    [...text.matchAll(new RegExp(`\\b${phrase}\\b`, 'gi'))].map(m => ({
-      phrase, start: m.index, end: m.index + m[0].length, refused: isRefusedInvite(text, m.index, m.index + m[0].length),
-    })));
-  // A phrase that overlaps a refused one is refused with it: "not able to
-  // invite you to a phone screen" also contains "phone screen", and "not to
-  // invite you to interview with the team" contains "interview with".
-  const refused = hits.filter(h => h.refused);
+  const hits = invitePhraseHits(text);
+  // A phrase inside a refusal's clause is refused with it: "not able to invite
+  // you to a phone screen" also contains "phone screen".
+  const refused = refusedInviteSpans(text, hits);
+  const subject = subjectSpan(text);
+  const bodyRefuses = refused.some(r => !within(subject, r));
   return new Set(hits
-    .filter(h => !h.refused && !refused.some(r => h.start < r.end && h.end > r.start))
+    .filter(h => !refused.some(r => h.start < r.end && h.end > r.start))
+    .filter(h => !(bodyRefuses && within(subject, h)))
     .map(h => h.phrase));
 }
 
@@ -1391,8 +1363,12 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
   const evidence = inviteEvidence({ subject: subject.trim(), text });
   let classification = phrases.classification;
+  // A body that refuses the interview and invites nowhere else stays a refusal,
+  // whatever the subject or calendar markers promote: "Subject: Invitation to
+  // interview" over "we have decided not to move you forward to the next round".
+  const refusedOnly = classification === 'unknown' && !evidence.direct && bodyRefusesInvite(String(text || ''));
   if (classification !== 'rejection') {
-    if (evidence.invite) classification = 'invite';
+    if (evidence.invite && !refusedOnly) classification = 'invite';
     else if (classification === 'invite' && evidence.receipt) classification = 'unknown';
   }
   // Additive (#5732): top-level so every existing key keeps its shape. Read after

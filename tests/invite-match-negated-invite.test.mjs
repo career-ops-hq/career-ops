@@ -13,7 +13,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
-import { classifyEmail } from '../invite-match.mjs';
+import { classifyEmail, analyzeInvite } from '../invite-match.mjs';
 import { pass, fail, rmSync } from './helpers.mjs';
 
 console.log('\ninvite-match.mjs — negated and future invite phrases');
@@ -47,6 +47,8 @@ for (const text of [
   'We will not proceed to invite you to interview.',
   'We would have liked to invite you to interview, but the role was filled.',
   "We'd hoped to invite you to interview later in the year.",
+  'We have decided not to invite you to schedule a call.',
+  'We are not going to invite you to book a time with the team.',
 ]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
 
 // An invite deferred to a future role.
@@ -79,32 +81,39 @@ for (const [text, strength] of [
   ['In the future, recruiters might reach out directly. For now, schedule your interview using this link.', 'strong'],
   ['Your interview is scheduled for Tuesday, a chance to discuss future opportunities at Fabrikam.', 'strong'],
   ["I'd like to set up a time to chat about the role and future opportunities on the team.", 'weak'],
+  ['If you are in the U.S. and unable to schedule your interview online, please call us.', 'strong'],
+  ['If you are in the US and unable to schedule your interview online, please call us.', 'strong'],
+  ['We would like to invite you to interview for our current opening; if another role opens, we can discuss that too.', 'strong'],
+  ['Unfortunately we cannot invite you to our office, so we would like to invite you to interview by video.', 'strong'],
 ]) {
   const r = classifyEmail(text);
   if (r.classification === 'invite' && r.phraseStrength === strength) pass(`invite kept (${strength}): ${text}`);
   else fail(`invite kept (${strength}): ${text}: got ${r.classification}/${r.phraseStrength}`);
 }
 
-// End to end: --apply on the rejection must leave the Applied row alone.
-{
+// End to end: --apply on a refusal must refuse to write and leave the Applied
+// row alone. The second email's subject reads as an invite, so the evidence
+// pass must not count the refused phrase as a direct invitation either, even
+// when the row is named with --id.
+const ROW = '| 1 | 2026-06-01 | Fabrikam | Customer Success Manager | 4.2/5 | Applied | ❌ | — | — |';
+const REFUSAL = 'Thank you for applying for the Customer Success Manager role at Fabrikam. We regret to inform you that we have decided not to invite you to interview for this role.';
+for (const [label, subject, args] of [
+  ['--apply', 'Your application to Fabrikam', ['--apply']],
+  ['--apply --id 1 with an invite-like subject', 'Your application to Fabrikam - interview request', ['--apply', '--id', '1']],
+]) {
+  const email = ['From: Fabrikam Talent <talent@fabrikam.example>', `Subject: ${subject}`, '', REFUSAL].join('\n');
   const dir = mkdtempSync(join(tmpdir(), 'co-invitematch-negated-'));
   const tracker = join(dir, 'applications.md');
-  const row = '| 1 | 2026-06-01 | Fabrikam | Customer Success Manager | 4.2/5 | Applied | ❌ | — | — |';
   writeFileSync(tracker, [
     '# Applications Tracker', '',
     '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
     '|---|------|---------|------|-------|--------|-----|--------|-------|',
-    row, '',
+    ROW, '',
   ].join('\n'));
-  const email = [
-    'From: Fabrikam Talent <talent@fabrikam.example>',
-    'Subject: Your application to Fabrikam',
-    '',
-    'Thank you for applying for the Customer Success Manager role at Fabrikam. We regret to inform you that we have decided not to invite you to interview for this role.',
-  ].join('\n');
   let status = 0;
+  let stderr = '';
   try {
-    execFileSync(process.execPath, [SCRIPT_PATH, '--apply'], {
+    execFileSync(process.execPath, [SCRIPT_PATH, ...args], {
       encoding: 'utf-8',
       cwd: dirname(SCRIPT_PATH),
       env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_FOLLOWUPS: '' },
@@ -113,9 +122,37 @@ for (const [text, strength] of [
     });
   } catch (err) {
     status = err.status;
+    stderr = String(err.stderr || '');
   }
   const after = readFileSync(tracker, 'utf-8');
-  if (status !== 0 && after.includes(row)) pass('CLI: --apply on a "decided not to invite you" email leaves the Applied row unchanged');
-  else fail(`CLI: --apply on a "decided not to invite you" email changed the tracker (exit ${status}): ${after.split('\n').find((l) => l.startsWith('| 1 '))}`);
+  if (status === 1 && stderr.includes('classified as "unknown"') && after.includes(ROW)) {
+    pass(`CLI: ${label} on a "decided not to invite you" email refuses and leaves the Applied row unchanged`);
+  } else {
+    fail(`CLI: ${label} on a "decided not to invite you" email: exit ${status}, stderr ${JSON.stringify(stderr.slice(0, 160))}, row ${after.split('\n').find((l) => l.startsWith('| 1 '))}`);
+  }
   rmSync(dir, { recursive: true, force: true });
+  const analyzed = analyzeInvite(email, [{ num: 1, company: 'Fabrikam', role: 'Customer Success Manager', status: 'Applied', date: '2026-06-01', notes: '' }]);
+  if (analyzed.classification === 'unknown' && analyzed.clarificationDraft === null) pass(`analyzeInvite: ${label} email is not an invite and drafts nothing`);
+  else fail(`analyzeInvite: ${label} email: ${analyzed.classification}, draft ${analyzed.clarificationDraft ? 'present' : 'none'}, evidence ${JSON.stringify(analyzed.inviteEvidence?.reasons)}`);
+}
+
+// The evidence pass reads the refusal's whole clause, and a refusal with no
+// live invitation outweighs an invite-like subject (both found by a property
+// test).
+for (const [subject, body] of [
+  ['Interview request', 'We have decided not to invite you to schedule a call.'],
+  ['Invitation to interview', 'We have decided not to invite you to interview.'],
+  ['Invitation to interview', 'We have decided not to schedule your interview.'],
+  ['Invitation to interview', 'We have decided not to move you forward to the next round.'],
+  ['Re: Invitation to interview', 'Thank you for your patience. Unfortunately we will not be able to schedule your interview.'],
+]) {
+  const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: ${subject}\n\n${body}`, [], { clarificationDraft: false });
+  if (r.classification !== 'invite') pass(`analyzeInvite: "${body}" under "${subject}" is not an invite`);
+  else fail(`analyzeInvite: "${body}" under "${subject}" read as an invite: ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+// A real invite that declines one format and offers another keeps the evidence.
+{
+  const r = analyzeInvite('From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nUnfortunately we cannot invite you to our office, so please pick a time for a video interview.', [], { clarificationDraft: false });
+  if (r.classification === 'invite') pass('analyzeInvite: declining one format and offering another stays an invite');
+  else fail(`analyzeInvite: declining one format and offering another: ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
 }
