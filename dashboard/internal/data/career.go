@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -746,7 +747,10 @@ func NormalizeStatus(raw string) string {
 	// Node reader saw Offer or Hired.
 	s = reLeadingStatusDate.ReplaceAllString(strings.TrimSpace(s), "")
 	s = reTrailingStatusDate.ReplaceAllString(s, "")
-	s = strings.TrimSpace(strings.ToLower(s))
+	// Compose before matching so a decomposed accent (NFD, what macOS writes)
+	// lands on the same literal as the composed one states.yml spells, the way
+	// foldStatusInput() and the web reader NFKC the same cell.
+	s = strings.TrimSpace(strings.ToLower(norm.NFKC.String(s)))
 	// Strip trailing date (e.g., "aplicado 2026-03-12")
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
@@ -767,7 +771,7 @@ func NormalizeStatus(raw string) string {
 		return "hired"
 	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過" || s == "ne pas postuler":
 		return "skip"
-	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試" || strings.Contains(s, "entretien"):
+	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試" || s == "entretien":
 		return "interview"
 	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評" || s == "test technique":
 		return "assessment"
