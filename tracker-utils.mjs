@@ -301,7 +301,9 @@ export const LEGAL_SUFFIXES = [
   // DE / AT / CH
   'gmbh', 'ag', 'kgaa', 'mbh', 'ug',
   // FR / BE / CH / LU
-  'sas', 'sarl', 'eurl', 'snc', 'scs', 'sca', 'sa',
+  'sas', 'sasu', 'sarl', 'eurl', 'snc', 'scs', 'sca', 'sa',
+  // OHADA (West and Central Africa): the single-member SARL.
+  'suarl',
   // IT / ES / PT / LATAM
   'spa', 'srl', 'ltda', 'saa', 'sl', 'sll', 'slu',
   // NL / BE
