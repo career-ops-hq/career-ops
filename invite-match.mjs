@@ -924,6 +924,66 @@ const INVITE_PHRASES_WEAK = [
   'book a time',
 ];
 
+// An invite phrase the email negates is a refusal, not an invite: "we have
+// decided not to invite you to interview", "we won't be able to schedule your
+// interview", "there will be no invitation to interview". Only the words a
+// refusal puts between the negation and the phrase may sit in between, so
+// "Don't forget to schedule your interview" and "If you have not yet, please
+// schedule your interview" stay invites. A condition ("If you are unable to
+// schedule your interview online, call us") is not a refusal.
+const REFUSAL_FILLER = 'be|been|able|selected|to|going|in|a|an|position|currently|presently|now|yet|still|longer|'
+  + 'unfortunately|sadly|at|this|the|that|time|stage|point|moment|plan|planning|intend|intending|extend|extending|offer|offering|'
+  + 'proceed|scheduling';
+const INVITE_NEGATION = new RegExp(`(?:\\b(?:not|never|no|unable|cannot)|n['\u2019]t)(?:[\\s,]+(?:${REFUSAL_FILLER}))*[\\s,]+$`, 'i');
+const CONDITION = /\b(?:if|unless|in case|whether)\b/i;
+// A wish that did not happen: "We would have liked to invite you to interview,
+// but the role was filled", "We had hoped to invite you to interview".
+const COUNTERFACTUAL = /(?:\bwould have (?:liked|loved|wanted)|\bhad hoped|['\u2019]d hoped)\s+to\s+$/i;
+
+// An invite put off to some later role is a courtesy in a rejection. Either
+// the deferral follows the phrase ("invite you to interview in the future",
+// "... for future openings"), or a "may" before it meets a future cue in the
+// same sentence ("Should a future opening arise, we may invite you to
+// interview"). "In the future, please schedule your interview" and "... and
+// we'll keep you in mind for future roles" stay invites.
+const DEFERRED_AFTER = /^[\s,]*(?:in the future|for (?:any |similar |a )?(?:future|upcoming|later) (?:roles?|openings?|positions?|opportunit(?:y|ies)|vacanc(?:y|ies)))\b/i;
+const MAY_BEFORE = /\b(?:may|might|could)(?:\s+(?:also|still|then|later|be able to))*\s+$/i;
+// "Should another position become available, we would like to invite you to
+// interview": a would-like invite is deferred only by such a condition.
+const WOULD_BEFORE = /(?:\bwould|['\u2019]d) (?:like|love|be happy|be glad) to\s+$/i;
+const OPENING_CONDITION = /\b(?:should|if)\b[^.!?]{0,60}\b(?:opens?|arises?|becomes? available|comes? up)\b/i;
+const FUTURE_CUE = /\bin the future\b|\b(?:future|upcoming|later|suitable) (?:roles?|openings?|positions?|opportunit(?:y|ies)|vacanc(?:y|ies))\b|\bshould\b[^.!?]{0,60}\b(?:opens?|arises?|become available|comes? up)\b/i;
+
+/** True when the invite phrase at text[start, end) is negated or deferred to a future role. */
+function isRefusedInvite(text, start, end) {
+  // Bounded windows keep a long email linear in the number of phrase hits.
+  const before = text.slice(Math.max(0, start - 300), start);
+  const after = text.slice(end, end + 300);
+  const sentenceBefore = before.slice(Math.max(...['.', '!', '?'].map(c => before.lastIndexOf(c))) + 1);
+  const stop = after.search(/[.!?]/);
+  const sentence = sentenceBefore + text.slice(start, end) + (stop < 0 ? after : after.slice(0, stop));
+  if (INVITE_NEGATION.test(sentenceBefore.slice(-80)) && !CONDITION.test(sentenceBefore)) return true;
+  if (COUNTERFACTUAL.test(sentenceBefore.slice(-80))) return true;
+  if (DEFERRED_AFTER.test(after.slice(0, 120))) return true;
+  if (WOULD_BEFORE.test(sentenceBefore.slice(-80)) && OPENING_CONDITION.test(sentence)) return true;
+  return MAY_BEFORE.test(sentenceBefore.slice(-80)) && FUTURE_CUE.test(sentence);
+}
+
+/** The invite phrases that occur in `text` at least once as an actual invite. */
+function invitePhrasesIn(text) {
+  const hits = [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_WEAK].flatMap(phrase =>
+    [...text.matchAll(new RegExp(`\\b${phrase}\\b`, 'gi'))].map(m => ({
+      phrase, start: m.index, end: m.index + m[0].length, refused: isRefusedInvite(text, m.index, m.index + m[0].length),
+    })));
+  // A phrase that overlaps a refused one is refused with it: "not able to
+  // invite you to a phone screen" also contains "phone screen", and "not to
+  // invite you to interview with the team" contains "interview with".
+  const refused = hits.filter(h => h.refused);
+  return new Set(hits
+    .filter(h => !h.refused && !refused.some(r => h.start < r.end && h.end > r.start))
+    .map(h => h.phrase));
+}
+
 /**
  * Classify pasted email text as `invite`, `rejection`, or `unknown`, and
  * report which phrase(s) drove the call — so a human/agent can sanity-check
@@ -965,8 +1025,9 @@ export function classifyEmail(text) {
     };
   }
 
-  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
-  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
+  const invitePhrases = invitePhrasesIn(text);
+  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => invitePhrases.has(p));
+  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => invitePhrases.has(p));
   const isStrongInvite = strongInviteMatches.length > 0;
   const isInvite = isStrongInvite || weakInviteMatches.length > 0;
   if (isInvite) {
