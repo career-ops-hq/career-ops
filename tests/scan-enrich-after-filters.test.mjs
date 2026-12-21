@@ -115,6 +115,27 @@ test('a posting that moved is filtered and stored by the place its page names no
   const [blockCanada, blockFrance] = ['Canada', 'France'].map((c) => ['location_filter:', `  block: [${c}]`]);
   const moved = scan(blockCanada, [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', 'Berlin, Germany'] })], [blockFrance]);
   assert.match(moved.pipeline, /role\/1\b.*Berlin/);
-  const movedToBlocked = scan(blockCanada, [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', 'Paris, France'] })], [blockFrance]);
-  assert.doesNotMatch(movedToBlocked.pipeline, /role\/1\b/);
+  // The new place replaces the old one: the third scan needs no read, and blocking Canada again allows Paris.
+  const movedToBlocked = scan(blockCanada, [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', 'Paris, France'] })], [blockFrance, blockFrance, blockCanada]);
+  assert.equal(movedToBlocked.status, 0, movedToBlocked.stderr);
+  assert.deepEqual(movedToBlocked.reads, [1, 1, 0, 1]);
+  assert.equal(movedToBlocked.history.match(/role\/1\b.*skipped_location/g)?.length, 2);
+  assert.match(movedToBlocked.pipeline, /role\/1\b.*Paris/);
+});
+
+test('a place learned after a rejection without one is stored, so the page is read once', () => {
+  const strict = ['location_filter:', '  allow: [Germany]', '  strict: true'];
+  const blockCanada = ['location_filter:', '  block: [Canada]'];
+  const r = scan(strict, [job(1, { location: '', pageLocation: 'Toronto, ON, Canada' })], [blockCanada, blockCanada]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [0, 1, 0]);
+  assert.doesNotMatch(r.pipeline, /role\/1\b/);
+});
+
+test('a page that names no place now leaves the location empty, not the remembered one', () => {
+  const [blockCanada, blockFrance] = ['Canada', 'France'].map((c) => ['location_filter:', `  block: [${c}]`]);
+  const r = scan(blockCanada, [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', ''] })], [blockFrance]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.pipeline, /role\/1\b/);
+  assert.doesNotMatch(r.pipeline, /Toronto/);
 });

@@ -2280,9 +2280,10 @@ const RECHECKABLE_SCAN_HISTORY_STATUSES = new Set(['added', 'skipped_expired', '
  * appended the same rows again. A URL already carrying a row with the same
  * status is skipped, and so is a second listing of one URL within this scan.
  * A different status still writes, so a posting whose verdict changes is
- * recorded again.
+ * recorded again. So does an offer with `placeLearned`: its page named a place
+ * the earlier row does not have, and the next scan filters on the latest row.
  *
- * @param {Array<{url: string}>} offers
+ * @param {Array<{url: string, placeLearned?: boolean}>} offers
  * @param {string} status
  * @param {string} [scanHistoryText] - Full scan-history.tsv contents.
  */
@@ -2317,10 +2318,10 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (keys.has(key)) recorded.get(rowStatus).add(key);
   });
   return buckets.map(([status, offers]) => {
-    const seenHere = new Set(recorded.get(status));
+    const seenHere = new Set();
     return offers.filter((offer) => {
       const key = seenJobKey(offer.url);
-      if (seenHere.has(key)) return false;
+      if (seenHere.has(key) || (recorded.get(status).has(key) && !offer.placeLearned)) return false;
       seenHere.add(key);
       return true;
     });
@@ -4533,12 +4534,14 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
 
 function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const candidates = new Set(offers.map(offerWriteKey).filter(Boolean));
-  const keys = keysInScanHistory(eachLine, status, policy, candidates);
+  const recorded = keysInScanHistory(eachLine, status, policy, candidates);
+  const written = new Set();
   const fresh = [];
   for (const offer of offers) {
     const key = offerWriteKey(offer);
-    if (!key || keys.has(key)) continue;
-    keys.add(key);
+    // `placeLearned`: see unrecordedOffers.
+    if (!key || written.has(key) || (recorded.has(key) && !offer.placeLearned)) continue;
+    written.add(key);
     fresh.push(offer);
   }
   return fresh;
@@ -6407,9 +6410,11 @@ async function main() {
           await enrichUndatedPosting(provider, job, ctx, detailReads);
           // The page can also fill an empty list location (iCIMS), so the filter
           // that let the posting through has to see the place it found.
-          if (job.location !== listedLocation) locationKept = locationFilter(job.location, job.url, job.title, job);
+          if (job.location !== listedLocation) {
+            locationKept = locationFilter(job.location, job.url, job.title, job);
+            job.placeLearned = job.location !== knownPlace;
+          }
         }
-        if (knownPlace && !String(job.location ?? '').trim()) job.location = knownPlace;
         if (!locationKept) {
           if (!company._isBoard) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
