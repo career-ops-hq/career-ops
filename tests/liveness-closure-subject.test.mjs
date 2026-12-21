@@ -113,6 +113,9 @@ test('a filled role described by what fills it is live copy', () => {
   // A person noun further down a descriptive phrase is not what fills the role.
   assert.equal(classify('This role is filled with opportunities for candidates to learn.'), 'active');
   assert.equal(classify('This role is filled with a passion for mentoring candidates.'), 'active');
+  // A sentence end inside the phrase is not a phrase: the next sentence's
+  // "Candidates" is not what filled this role.
+  assert.equal(classify('This role is filled with challenges. Candidates should apply.'), 'active');
 });
 
 test('the opener scan stays linear on a long body', () => {
