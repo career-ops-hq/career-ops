@@ -161,10 +161,15 @@ function makeDate(y, m, d) {
   return parseDate(`${y}-${pad(m)}-${pad(d)}`);
 }
 
-// "extended to", "postponed until", "new closing date:", "now closes". "from"
-// is not one of the joiners: "extended from Oct 21" names the old date, and the
-// date the note already stated is the new one.
-const EXTENSION_CUE_RE = /\b(?:extended|extension|postponed|pushed(?:\s+back)?|rescheduled|moved|now\s+closes|new\s+(?:closing\s+date|deadline))\b[^.;()]{0,24}?\b(?:to|until|through|till|:)\s*/i;
+// "extended to", "postponed until", "new closing date:", "now closes".
+// "from" is not one of the joiners: "extended from Oct 21" names the old date,
+// and the date the note already stated is the new one. "rescheduled" and
+// "moved" are left out on purpose: a note can reschedule an interview on the
+// next sentence, and that date is not this posting's deadline.
+const EXTENSION_CUE_RE = /\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
+// The announcement belongs to the deadline only: "start date extended to",
+// "interview postponed to" and the like keep the date the note stated.
+const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort)\b[^.;()]{0,20}$/i;
 
 /**
  * The date a note announces as the new deadline, when it says the deadline
@@ -179,6 +184,13 @@ const EXTENSION_CUE_RE = /\b(?:extended|extension|postponed|pushed(?:\s+back)?|r
 function extensionDate(text, today) {
   const cue = EXTENSION_CUE_RE.exec(text);
   if (!cue) return null;
+  const before = text.slice(0, cue.index);
+  // A sentence break between the stated date and the announcement means the
+  // announcement is about something else ("closes 2026-10-22. The interview
+  // moved to 2026-11-05."). The supported "; deadline extended to ..." form
+  // carries a semicolon, not a stop.
+  if (/[.!?]/.test(before)) return null;
+  if (EXTENSION_OTHER_SUBJECT.test(before)) return null;
   const read = readDate(text.slice(cue.index + cue[0].length), today);
   return read && read.date ? read : null;
 }

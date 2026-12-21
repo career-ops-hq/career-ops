@@ -72,3 +72,15 @@ test('the extended date is the one the closing-soon report shows', () => {
   assert.equal(r.closingSoon[0].closes, '2026-11-05');
   assert.equal(r.closingSoon[0].daysLeft, 4);
 });
+
+test('"now closes" is the same announcement as "extended to"', () => {
+  assert.deepEqual(dates('closes 2026-10-22, now closes 2026-11-05'), ['2026-11-05']);
+  assert.deepEqual(dates('closes 2026-10-22, now closes on Nov 5'), ['2026-11-05']);
+});
+
+test('an announcement about something else does not move the deadline', () => {
+  // CodeRabbit on #9676: a rescheduled interview in the next sentence is not
+  // this posting's closing date, and neither is a start date.
+  assert.deepEqual(dates('closes 2026-10-22. Interview rescheduled to 2026-11-05'), ['2026-10-22']);
+  assert.deepEqual(dates('closes 2026-10-22 (start date extended to 2026-11-05)'), ['2026-10-22']);
+});
