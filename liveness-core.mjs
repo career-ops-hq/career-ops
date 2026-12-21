@@ -60,7 +60,35 @@ const JA_PAST_YEARS = (() => {
 // into か and a bare か cannot be told from が.
 const JA_CLOSURE_BODY = '(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら|か[?？]|[?？])';
 
+// ── English closure subject ──────────────────────────────────────────
+// The noun a closure sentence names the posting by: "this job", "this
+// posting", "the job listing", "that vacancy". Boards use all of them, so the
+// subject is one grammar and every closure predicate reads it, instead of each
+// pattern spelling out the two or three nouns it happened to meet.
+const CLOSURE_NOUN = String.raw`(?:job|position|role|posting|listing|opening|vacancy|advert(?:isement)?|requisition|req)`;
+const CLOSURE_SUBJECT = String.raw`\b(?:(?:this|the|that)\s+)?${CLOSURE_NOUN}(?:\s+(?:posting|listing|advert(?:isement)?|opening|vacancy))?(?:\s+you(?:'re| are)?\s+(?:looking|searching)\s+for)?`;
+// "closed from 1 January", "removed from Indeed": a channel or date qualifier,
+// not the posting's own closure. "expired on <date>" still matches, and a dated
+// closure is read by CLOSED_ON_DATE_PATTERNS below.
+const CLOSURE_CHANNEL_GUARD = String.raw`(?!\s+(?:from|on|via|through)\b)`;
+// Live copy about where the role sits: "no longer available in your region",
+// "not available for remote work in the EU", "offered remotely".
+const CLOSURE_SCOPE_GUARD = String.raw`(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:on|via|through|near|remotely|on[- ]?site|hybrid|in[- ]?office|in[- ]person)\b)(?!\s+at\s+(?!this\s+time\b))`;
+// Live copy about who may apply: "closed to external candidates", "no longer
+// available to applicants based in the EU", "not available for agencies". A
+// group the guard's own allow-list names ("to new applicants") stays a closure.
+const CLOSURE_GROUP_GUARD = String.raw`(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|anyone|everyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))(?!\s+for\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|anyone|everyone|the\s+public)\b))`;
+// The tail every "no longer ..." closure shares. "accepting applications" takes
+// its object with it so the channel guard sees the "via LinkedIn Easy Apply"
+// that makes that sentence live copy, and "taking on ad hoc duties" never
+// matches at all.
+const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|offered(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:remotely|on[- ]?site|hybrid|full[- ]?time|part[- ]?time|at\s+this)\b)|(?:posted|listed|advertised)(?!\s+(?:on|via|through|by)\b)|vacant|hiring|exists?|(?:accepting|taking)\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)))|being\s+(?:accepted|considered|advertised))`;
+const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?)${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
+const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
+
 const HARD_EXPIRED_PATTERNS = [
+  CLOSURE_SENTENCE,
   /(?<!\bthis\s+)job (?:is )?no longer available(?!\s+(?:in\b|on\b|via\b|through\b|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|at\s+(?!this\s+time\b)|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b)))/i,
   // "is no longer open" must stay on one sentence of the job copy. "no longer
   // open to relocation only" is prose about who may apply, not a closed posting,
@@ -143,7 +171,10 @@ const HARD_EXPIRED_PATTERNS = [
   // A trailing "?" makes it a question, not a statement about this posting:
   // Phenom career sites (Truist) put "Applications closed? Don't see what you're
   // looking for?" on every search page, so the question form is boilerplate.
-  /applications?\s+(?:(?:have|are|is)\s+)?closed(?!\s*\?)/i,
+  // "Applications closed" with the posting named in between: "Applications for
+  // this job are now closed" is the same notice as "Applications closed". A
+  // "to <group>" qualifier keeps it live copy, as the closure sentences do.
+  /applications?\s+(?:for\s+(?:this|the)\s+(?:job|position|role|posting|listing|opening|vacancy)\s+)?(?:(?:have|are|is|were)\s+)?(?:now\s+)?closed(?!\s*\?)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|anyone|everyone|the\s+public)\b))/i,
   // "Was closed on 15 December" is a closure; standalone/metadata lines and
   // posting-subjected closures are checked via CLOSED_ON_DATE_PATTERNS on
   // line-preserving text so unrelated sentences ("Our Series B funding round
