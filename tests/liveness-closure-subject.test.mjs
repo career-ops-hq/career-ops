@@ -137,3 +137,22 @@ test('a notice that does stand on its own line is still read', () => {
   assert.equal(classify('Job details\nPosting no longer available.'), 'expired');
   assert.equal(classify('Applications are reviewed weekly.\nPosting no longer available.'), 'expired');
 });
+
+test('a wrapped former subject stays active', () => {
+  // CodeRabbit on #9675: `former` continues the subject the way `previous` does.
+  assert.equal(classify('The former\nposting has expired.'), 'active');
+  assert.equal(classify('The former posting has expired.'), 'active');
+});
+
+test('a blank line before the notice makes it stand alone', () => {
+  // CodeRabbit on #9675: a paragraph break is not a wrapped line, and the
+  // normalizer collapsed it to one.
+  assert.equal(classify('Find your next opportunity with our engineering team\n\nPosting no longer available.'), 'expired');
+});
+
+test('a long title does not read as wrapped prose', () => {
+  // CodeRabbit on #9675: a title is longer than six words and still no sentence.
+  assert.equal(classify('Senior Platform Engineer, Distributed Systems, Remote United States (Hybrid)\nPosting no longer available.'), 'expired');
+  // A long wrapped sentence is still a wrapped sentence.
+  assert.equal(classify('Our team is growing and we have been hiring for this role since last year\nposting has expired.'), 'active');
+});

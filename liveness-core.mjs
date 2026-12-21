@@ -23,7 +23,10 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
     // the kana dakuten/handakuten NFD splits off a voiced kana, and the
     // Japanese closure patterns are spelled in the unvoiced base kana.
     .replace(/[̀-゙゚ͯ]/g, '')
-    .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
+    // A run of two or more line breaks is a paragraph break, and a notice under
+    // one stands on its own line; collapsing it to a single break made it read
+    // as a wrapped sentence (#9675 review).
+    .replace(/\s+/g, (run) => (keepLineBreaks ? (run.replace(/[^\n]/g, '').length > 1 ? '\n\n' : (run.includes('\n') ? '\n' : ' ')) : ' '));
 }
 
 // What follows a present-tense French closure word when it announces a
@@ -109,11 +112,29 @@ const CONTINUING_WORDS = new Set([
   'without', 'via', 'through', 'near', 'per', 'as',
   'if', 'when', 'whenever', 'while', 'unless', 'since', 'because', 'after', 'before', 'until', 'till',
   'whether', 'once', 'and', 'or', 'but', 'nor', 'so', 'yet',
-  'previous', 'same', 'following', 'above', 'below', 'original', 'current', 'last', 'next', 'new',
+  'previous', 'former', 'same', 'following', 'above', 'below', 'original', 'current', 'last', 'next', 'new',
 ]);
 // A heading is a short line whose last word can end a phrase; it does not
 // continue into the line below it.
 const HEADING_MAX_WORDS = 6;
+// A title is longer than that and still no sentence: "Senior Platform Engineer,
+// Distributed Systems, Remote United States (Hybrid)" is a heading over the
+// notice below it, not the sentence the notice continues. Its words are mostly
+// capitalised, where a wrapped sentence's are not.
+const TITLE_CAPITALISED_SHARE = 0.6;
+
+/**
+ * Whether a line reads as a title or heading rather than a sentence.
+ *
+ * @param {string} line - One line of the body, trimmed.
+ * @returns {boolean}
+ */
+function looksLikeTitle(line) {
+  const words = line.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+  if (words.length === 0) return false;
+  const capitalised = words.filter((w) => /^\P{L}*\p{Lu}/u.test(w)).length;
+  return capitalised / words.length >= TITLE_CAPITALISED_SHARE;
+}
 
 /**
  * Whether the line starting at `index` continues the sentence above it.
@@ -130,6 +151,7 @@ function continuesPreviousLine(text, index) {
   const prev = text.slice(prevLineStart, prevLineEnd).trim();
   if (!prev) return false;
   if (LINE_ENDS_SENTENCE.test(prev)) return false;
+  if (looksLikeTitle(prev)) return false;
   const words = prev.split(/\s+/);
   const lastWord = words[words.length - 1].toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '');
   if (words.length <= HEADING_MAX_WORDS && !CONTINUING_WORDS.has(lastWord)) return false;
@@ -848,7 +870,7 @@ const SIGN_IN_BODY_PATTERNS = [
 
 export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = null, expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
-  const bodyText = bodyLines.replace(/\n/g, ' ');
+  const bodyText = bodyLines.replace(/\n+/g, ' ');
   // An omitted `applyControls` means the caller never read the page's controls
   // (a text-only fetch such as lib/jd-page-fetch.mjs:771), which is a different
   // claim from `[]`: a page that was read and offered none. Only a confirmed
