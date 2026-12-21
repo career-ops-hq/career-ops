@@ -12,7 +12,7 @@ import { resolveTemplate } from './cv-templates.mjs';
 import { stripEmptySections } from './cv-sections-core.mjs';
 import { hasRequiredFields, hasText, validatePayload } from './lib/cv-payload-schema.mjs';
 import { latexPayloadFactHtml } from './lib/cv-payload-facts.mjs';
-import { definesTexCommand } from './lib/tex-macros.mjs';
+import { definesTexCommand, texMask } from './lib/tex-macros.mjs';
 import { resolvePageFormat } from './lib/page-format.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 
@@ -163,11 +163,18 @@ function withLegacyAwardMacros(template) {
     .map(([, def]) => def);
   if (missing.length === 0) return template;
   // Preamble, ahead of \begin{document}: \providecommand is legal there and
-  // lands before the awards list can call the names.
+  // lands before the awards list can call the names. The boundary is the one
+  // TeX actually runs: a commented `% Body starts at \begin{document}` is not
+  // it, and inserting there would comment out the first definition and turn
+  // the comment into a second, live document boundary. The fallbacks get a
+  // line of their own, so a boundary that follows preamble text on the same
+  // line keeps its line.
   const head = `${missing.join('\n')}\n`;
-  const at = template.indexOf('\\begin{document}');
+  const at = texMask(template).indexOf('\\begin{document}');
   if (at === -1) return `${head}${template}`;
-  return `${template.slice(0, at)}${head}${template.slice(at)}`;
+  const before = template.slice(0, at);
+  const lead = before === '' || before.endsWith('\n') ? before : `${before}\n`;
+  return `${lead}${head}${template.slice(at)}`;
 }
 
 // The portfolio link in the header. Email, LinkedIn and GitHub each have a

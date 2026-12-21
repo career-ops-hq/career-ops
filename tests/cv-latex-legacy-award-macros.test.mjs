@@ -158,6 +158,66 @@ try {
         ? pass('a template that defines the award macros gets no fallback injected')
         : fail('the fallback was injected into the bundled template that already defines \\resumeAwardHeading');
     }
+
+    // Definitions TeX would never run are not definitions: a \iffalse branch,
+    // a line break followed by the word (\\newcommand), and a definition
+    // nested inside another macro's body. Each one was read as a live
+    // definition, so no fallback was injected and the awards body called a
+    // name the preamble never defined.
+    const dormantDefinitions = [
+      ['iffalse', '\\iffalse\n\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\fi\n'],
+      ['escaped', '\\\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n'],
+      ['nested', '\\newcommand{\\unusedBody}{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n'],
+    ];
+    for (const [name, snippet] of dormantDefinitions) {
+      const variant = legacy.replace('\\begin{document}', `${snippet}\\begin{document}`);
+      writeFileSync(join(templates, `cv-template.${name}.tex`), variant);
+      const variantOut = join(dir, `${name}.tex`);
+      const variantStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, variantOut, `--template=${name}`], {
+        env: { ...process.env, CAREER_OPS_ROOT: dir },
+      });
+      if (variantStatus === null || !existsSync(variantOut)) {
+        const f = lastRunFailure();
+        fail(`build-cv-latex.mjs produced no .tex for the ${name} template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+      } else {
+        const tex = readFileSync(variantOut, 'utf-8');
+        tex.includes('\\providecommand{\\resumeAwardHeading}')
+          ? pass(`a ${name} definition of \\resumeAwardHeading still gets the fallback`)
+          : fail(`a ${name} definition was read as live, so no fallback was injected`);
+        const { issues } = validateLatexContent(tex, false, null);
+        issues.length === 0
+          ? pass(`the ${name}-template .tex validates clean`)
+          : fail(`the ${name}-template .tex validates with issues: ${JSON.stringify(issues)}`);
+      }
+    }
+
+    // A commented \begin{document} is not the boundary. Inserting there
+    // commented out the first fallback and turned the comment into a second,
+    // live document boundary.
+    const commentedBoundary = legacy.replace('\\begin{document}', '% Body starts at \\begin{document}\n\\begin{document}');
+    writeFileSync(join(templates, 'cv-template.commentedboundary.tex'), commentedBoundary);
+    const boundaryOut = join(dir, 'commentedboundary.tex');
+    const boundaryStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, boundaryOut, '--template=commentedboundary'], {
+      env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    if (boundaryStatus === null || !existsSync(boundaryOut)) {
+      const f = lastRunFailure();
+      fail(`build-cv-latex.mjs produced no .tex for the commented-boundary template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+    } else {
+      const tex = readFileSync(boundaryOut, 'utf-8');
+      const lines = tex.split('\n');
+      const activeBoundaries = lines.filter((l) => l.includes('\\begin{document}') && !l.trimStart().startsWith('%'));
+      activeBoundaries.length === 1
+        ? pass('a commented \\begin{document} does not become a second document boundary')
+        : fail(`expected 1 active \\begin{document}, found ${activeBoundaries.length}`);
+      const activeFallbacks = lines.filter((l) => /^\s*\\providecommand\{\\resumeAward(Heading|ListStart|ListEnd)\}/.test(l)).length;
+      activeFallbacks === 3
+        ? pass('all three fallbacks stay active when a commented boundary sits above the real one')
+        : fail(`expected ${3} active fallbacks, found ${activeFallbacks}`);
+      tex.includes('% Body starts at \\begin{document}')
+        ? pass('the commented boundary is left as written')
+        : fail('the comment text around \\begin{document} was rewritten');
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
@@ -209,4 +269,12 @@ function minimalTex(body) {
   commentOnly.issues.length === 0
     ? pass('a comment naming the award heading is neither a call nor a definition')
     : fail(`a comment mentioning \\resumeAwardHeading was read as a call: ${JSON.stringify(commentOnly.issues)}`);
+
+  // \verb**\resumeAwardHeading* is valid TeX: the first * is the starred form,
+  // the second * is the delimiter. Reading it as code reported a missing
+  // definition for a call that never happens.
+  const verbStar = validateLatexContent(minimalTex('\\verb**\\resumeAwardHeading*'), false, null);
+  verbStar.issues.length === 0
+    ? pass('a \\verb* with the * delimiter is verbatim, not a call')
+    : fail(`a \\verb**\\resumeAwardHeading* was read as a call: ${JSON.stringify(verbStar.issues)}`);
 }
