@@ -101,3 +101,18 @@ test('a period inside the date, or a new sentence, does not hide a real extensio
   // The announcement as its own sentence is the same announcement.
   assert.deepEqual(dates('closes 2026-10-22. Deadline extended to 2026-11-05.'), ['2026-11-05']);
 });
+
+test('a confirmed extension made as requested still moves the deadline', () => {
+  // CodeRabbit on #9676: "as requested" reports the move that was asked for; it
+  // does not ask for one.
+  assert.deepEqual(dates('closes 2026-10-22 (as requested, deadline extended to 2026-11-05)'), ['2026-11-05']);
+  assert.deepEqual(dates('closes 2026-10-22 (as requested)'), ['2026-10-22']);
+});
+
+test('a cross-sentence announcement has to name what it moved', () => {
+  // CodeRabbit on #9676: "Training extended to" in the next sentence is not this
+  // posting's closing date.
+  assert.deepEqual(dates('closes 2026-10-22. Training extended to 2026-11-05'), ['2026-10-22']);
+  assert.deepEqual(dates('closes 2026-10-22. Deadline extended to 2026-11-05'), ['2026-11-05']);
+  assert.deepEqual(dates('closes 2026-10-22. It has been extended to 2026-11-05'), ['2026-11-05']);
+});

@@ -169,7 +169,19 @@ function makeDate(y, m, d) {
 const EXTENSION_CUE_RE = /(?<!\b(?:no|not|without|never|any)\s+)\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
 // The announcement belongs to the deadline only: "start date extended to",
 // "interview postponed to" and the like keep the date the note stated.
-const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort|request(?:ed|ing)?)\b[^.;()]{0,20}$/i;
+const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort)\b[^.;()]{0,20}$/i;
+// A request for a move is not the move: "extension requested to Nov 5" and
+// "requested an extension to Nov 5" keep the stated date, while "as requested,
+// deadline extended to Nov 5" reports the move that was asked for (#9676).
+const PENDING_REQUEST_RE = /\b(?:extension\s+requested|request(?:ed|ing)?\s+(?:an?\s+)?(?:extension|delay|more\s+time|new\s+(?:deadline|closing\s+date))|request(?:ed|ing)?\s+to\s+(?:extend|move|postpone|push))\b/i;
+// A cue in a later sentence has to say what it moved: "closes 2026-10-22.
+// Deadline extended to 2026-11-05" is this posting's deadline, while "closes
+// 2026-10-22. Training extended to 2026-11-05" is some other date (#9676).
+const CROSS_SENTENCE_SUBJECT_RE = /\b(?:deadline|closing|closes?|close|application|applications|posting|apply|window|it|this)\b[^.;()]{0,24}$/i;
+// A sentence break between the stated date and the cue. A period inside a date
+// ("Nov. 5", "Jan. 2, 2027") is not one, and a semicolon joins two clauses of
+// the same statement ("closing date 2026-10-22; extension to 2026-11-05").
+const SENTENCE_BREAK_RE = /[.!?](?!\s*\d)(?=\s)/g;
 
 /**
  * The date a note announces as the new deadline, when it says the deadline
@@ -192,7 +204,14 @@ function extensionDate(text, today) {
   // sentence is the same announcement.
   if (EXTENSION_OTHER_SUBJECT.test(before)) return null;
   // "extension requested to Nov 5" asks for a move; it does not make one.
-  if (/\brequest(?:ed|ing)?\b/i.test(cue[0])) return null;
+  if (PENDING_REQUEST_RE.test(before + cue[0])) return null;
+  // Across a sentence break the announcement has to name the deadline it moved.
+  const breaks = [...before.matchAll(SENTENCE_BREAK_RE)];
+  if (breaks.length > 0) {
+    const last = breaks[breaks.length - 1];
+    const sentence = before.slice(last.index + last[0].length);
+    if (!CROSS_SENTENCE_SUBJECT_RE.test(sentence)) return null;
+  }
   const read = readDate(text.slice(cue.index + cue[0].length), today);
   return read && read.date ? read : null;
 }
