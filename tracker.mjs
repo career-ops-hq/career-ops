@@ -613,7 +613,7 @@ function parseMarkdownRows(text, diag) {
     // in URL, and sync still called the file clean. The legacy headerless
     // layout has no column after Notes, so its extra cells all land in Notes,
     // which is what the old notes-last-only guard did.
-    if (diag && colmap.notes != null && parts.length > width) {
+    if (colmap.notes != null && parts.length > width) {
       const trailing = (width - 2) - colmap.notes; // real cells right of Notes
       const tailStart = parts.length - 1 - trailing;
       if (trailing >= 0 && tailStart > colmap.notes) {
@@ -622,7 +622,9 @@ function parseMarkdownRows(text, diag) {
           parts.slice(colmap.notes, tailStart).join(' | '),
           ...parts.slice(tailStart),
         ];
-        diag.strayPipes++;
+        // The fold is not conditional on diagnostics being collected; only the
+        // count of folded rows is (CodeRabbit review on #9704).
+        if (diag) diag.strayPipes++;
       }
     }
     const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
