@@ -55,3 +55,9 @@ test('inverse: a dateModified-only page is rejected, never dated from it', () =>
 test('inverse: a provider that throws never rejects out of enrichUndatedPosting', async () => {
   await assert.doesNotReject(enrichUndatedPosting({ enrichDate: async () => { throw new Error('x'); } }, {}, {}));
 });
+
+test('postedAtFromJsonLd takes datePosted only from a JobPosting node', () => {
+  assert.equal(postedAtFromJsonLd(ld({ '@type': 'Article', datePosted: '2026-01-01' })), undefined);
+  assert.equal(postedAtFromJsonLd(ld([{ '@type': 'Article', datePosted: '2026-01-01' }, { '@type': 'JobPosting', datePosted: '2026-12-01' }])), Date.parse('2026-12-01'));
+  assert.equal(postedAtFromJsonLd(ld({ '@type': 'https://schema.org/JobPosting', datePosted: '2026-12-02' })), Date.parse('2026-12-02'));
+});
