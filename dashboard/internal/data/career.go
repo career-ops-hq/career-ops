@@ -39,6 +39,13 @@ var (
 	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*[ \t]*([^\n]+)`)
 	// A status cell whose date is joined by a hyphen, `Contestada-2026-01-02`.
 	reJoinedStatusDate = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
+	// The date decoration stripStatusDecoration() in tracker-utils.mjs removes:
+	// one written ahead of the state (`2026-01-02 Applied`) and one after it,
+	// with or without a separator (`Offer (2026-01-02)`, `Hired, 2026-01-02`,
+	// `Offer on 2026-01-02`). Keep both in step with STATUS_DATE_RE and
+	// LEADING_STATUS_DATE_RE there.
+	reLeadingStatusDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\b[\s,:–—-]*`)
+	reTrailingStatusDate = regexp.MustCompile(`(?i)\s*(?:[-–—,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?.*$`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -732,6 +739,13 @@ func ComputeMetrics(apps []model.CareerApplication) model.PipelineMetrics {
 func NormalizeStatus(raw string) string {
 	// Strip markdown bold and trailing dates
 	s := strings.ReplaceAll(raw, "**", "")
+	// A date before or after the state, as stripStatusDecoration() in
+	// tracker-utils.mjs removes it. Only a bare ` 2026-…` was cut before, so
+	// `Offer (2026-09-03)` or `Hired, 2026-09-03` reached the exact-match
+	// aliases below with the date still on and came back unknown, where every
+	// Node reader saw Offer or Hired.
+	s = reLeadingStatusDate.ReplaceAllString(strings.TrimSpace(s), "")
+	s = reTrailingStatusDate.ReplaceAllString(s, "")
 	s = strings.TrimSpace(strings.ToLower(s))
 	// Strip trailing date (e.g., "aplicado 2026-03-12")
 	if idx := strings.Index(s, " 202"); idx > 0 {

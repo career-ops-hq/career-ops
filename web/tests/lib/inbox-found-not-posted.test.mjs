@@ -15,7 +15,7 @@ test("an inbox job that borrows its scan date as postedAt is flagged", () => {
 });
 
 test("the age chip is built by ageChipText from the scan flag", () => {
-  assert.match(row, /ageChipText\(t, ago, job\.postedFromScan\)/);
+  assert.match(row, /ageChipText\(t, ago, job\.postedFromScan, postingAge\?\.foundDays != null\)/);
 });
 
 test("the age chip never prints a scan date bare", () => {

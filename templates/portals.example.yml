@@ -2788,12 +2788,6 @@ search_queries:
 #   provider: senjob                      # listings only; robots.txt keeps CVs off-limits
 #   enabled: true                         # ~40 postings/page, tech roles are a thin slice
 #
-# - name: ITviec                          # Vietnam's largest IT board (English UI)
-#   provider: itviec                      # server-rendered listing; no auth, no JS
-#   searchKeywords: backend               # optional — narrows via the URL path
-#   searchLocation: Ho Chi Minh           # optional — Ho Chi Minh / Hanoi / Da Nang
-#   enabled: true                         # 20 postings/page; 750ms pacing between pages
-#
 # - name: CareerViet                      # broad-coverage VN board, robots.txt allows ClaudeBot/GPTBot
 #   provider: careerviet                  # server-rendered listing; no auth, no JS
 #   searchKeywords: backend               # optional — narrows via the URL slug
@@ -4785,6 +4779,25 @@ job_boards:
     enabled: false
     notes: "VC portfolio board (Getro)"
 
+  - name: TLV Partners (portfolio)     # Tel Aviv. Early-stage VC; Israeli startups, many hiring in Israel and remote.
+    careers_url: https://jobs.tlv.partners/jobs
+    provider: getro
+    enabled: false
+    notes: "Israeli VC portfolio board (Getro)"
+
+  - name: Grove Ventures (portfolio)   # Israel. Early-stage deep-tech VC (semiconductors, infrastructure, AI).
+    careers_url: https://careers.grovevc.com/jobs
+    provider: getro
+    enabled: false
+    notes: "Israeli deep-tech VC portfolio board (Getro)"
+
+  - name: Innovation Endeavors (portfolio)  # Palo Alto / Tel Aviv. Early-stage VC; US and Israeli portfolio.
+    careers_url: https://jobs.innovationendeavors.com/jobs
+    provider: getro
+    getro_max_pages: 150   # ~2,500 jobs (2026-12); the default 40 pages reads about 800
+    enabled: false
+    notes: "US/Israel VC portfolio board (Getro)"
+
   # ── Getro — regional / economic-development "tech ecosystem" boards ─
   # Getro doesn't only power VC portfolio boards above -- city and regional
   # economic-development orgs run their own Getro-backed "tech ecosystem" job
@@ -4817,6 +4830,19 @@ job_boards:
     provider: consider
     enabled: false
     notes: "Swiss VC portfolio board (Consider)"
+
+  - name: JVP (portfolio)              # Jerusalem. Jerusalem Venture Partners; Israeli portfolio.
+    careers_url: https://jobs.jvpvc.com/jobs
+    provider: consider
+    enabled: false
+    notes: "Israeli VC portfolio board (Consider)"
+
+  - name: Bessemer Venture Partners (portfolio)  # US / Europe / Israel / India. Large global board.
+    careers_url: https://jobs.bvp.com/jobs
+    provider: consider
+    max_pages: 16          # ~7,200 jobs (2026-12); the default 10 requests read 5,000
+    enabled: false
+    notes: "Global VC portfolio board (Consider)"
 
   # ── Swiss startup job boards ───────────────────────────────────────
   # Aggregators of Swiss startup roles. No extra config — auto-detected from

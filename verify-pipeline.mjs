@@ -21,6 +21,7 @@
  * 16. No invisible control characters in tracker cells (error — see #3892)
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
  * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
+ * 19. Row URL matches its linked report: verify-tracker-url-match.mjs's findings (error, see #6061)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -49,6 +50,7 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { checkOutputNames } from './check-output-names.mjs';
+import { runCheck as checkTrackerUrlMatch } from './verify-tracker-url-match.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { summaryText } from './lib/machine-summary-section.mjs';
 
@@ -196,7 +198,7 @@ for (const e of entries) {
   // Check for dates in status
   if (/\d{4}-\d{2}-\d{2}/.test(e.status)) {
     error(`#${e.num}: Status contains date: "${e.status}" — dates go in date column`,
-      "run node normalize-statuses.mjs to strip the date from the status cell (add --dry-run to preview); put the date in the Date column by hand if it matters");
+      "run node normalize-statuses.mjs to leave the state in the status cell and move the dated cell to Notes (add --dry-run to preview)");
     badStatuses++;
   }
 }
@@ -897,6 +899,23 @@ if (outputNamesResult.findings.length === 0) {
   ok(outputNamesResult.checked === 0
     ? 'No report-numbered artifacts in output/ — nothing to check for the filename standard'
     : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
+}
+
+// --- Check 19: row URL matches its linked report (#6061) ---
+// verify-tracker-url-match.mjs compares each row's URL cell with the **URL:**
+// header of the report it links; Check 3 only proves that report exists and
+// Check 9 only compares reports with each other. Error, as the script's own
+// exit 1 is: it flags only two distinct employer-controlled postings, and
+// skips aggregators, one-sided ?language=, missing URLs and a row that agrees
+// with one of its reports.
+const urlMatchResult = checkTrackerUrlMatch();
+for (const m of urlMatchResult.mismatches) error(
+  `#${m.num}: row URL names a different posting than its linked report ${m.reportFile}: row ${m.rowUrl}, report ${m.reportUrl}`,
+  'open both and correct the row URL cell or the report header (node verify-tracker-url-match.mjs --summary lists every mismatch)');
+if (urlMatchResult.mismatches.length === 0) {
+  ok(urlMatchResult.checked === 0
+    ? 'No rows with both a URL and a report link, nothing to compare'
+    : `No row URL disagrees with its linked report (${urlMatchResult.checked} row(s) checked)`);
 }
 
 // --- Summary ---

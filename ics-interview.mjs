@@ -660,7 +660,9 @@ function printSummary(r) {
   if (!e) {
     console.log('  No event could be read.');
   } else {
-    const line = (k, v) => console.log(`  ${k.padEnd(22)}${v ?? DASH}`);
+    // A label as wide as the column ("In America/Los_Angeles:") still gets one
+    // space before its value, so the two never run together.
+    const line = (k, v) => console.log(`  ${k.padEnd(Math.max(22, k.length + 1))}${v ?? DASH}`);
     line('Summary:', e.summary);
     line('Starts (as sent):', e.start ? `${e.start.local}${e.start.utc ? ' = ' + e.start.utc : ''}${e.start.tzid ? ' [' + e.start.tzid + ']' : ''} (${e.start.kind})` : null);
     line('Ends (as sent):', e.end ? `${e.end.local ?? DASH}${e.end.utc ? ' = ' + e.end.utc : ''}` : null);

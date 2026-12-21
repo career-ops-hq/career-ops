@@ -387,8 +387,8 @@ surface instead of reading as `0` jobs forever. Three outcomes:
   that only a populated board carries: posting-shaped links (an `href` to a
   detail-page path) present in the HTML but zero cards parsed ⇒ a markup
   change → `throw`; neither the links nor the cards present ⇒ a genuinely
-  empty board → `[]`. Reference: `providers/itviec.mjs`
-  (`assertParsedSomething` — detail-page hrefs matched by shape but no row
+  empty board → `[]`. Reference: `providers/avature.mjs`
+  (`assertParsedSomething` — `JobDetail` hrefs matched by shape but no row
   built ⇒ throw), called on the first page only. `icims.mjs` does not draw
   this line at all (zero cards on a page is read as "past the last page");
   don't carry that into a new scraper.
@@ -602,8 +602,8 @@ per-posting detail fetches:
   of `fetch()` — the whole target lost. The imported `sleep(ms, ctx)` uses
   the ctx clock when there is one and a real timer otherwise. 150–250 ms is
   the norm; raise it
-  only where throttling was actually observed (`careerviet`, `itviec` at
-  750 ms) or a published rate limit dictates it (`agentic-jobs` at 2100 ms
+  only where throttling was actually observed or a published rate limit
+  dictates it (`agentic-jobs` at 2100 ms
   for 30 req/60 s). Don't gold-plate a feed that never complained. A
   `robots.txt` `Crawl-delay` (rule 6), when the source states one, is a
   reasonable floor for `INTER_PAGE_DELAY_MS` directly, no need to observe
@@ -765,7 +765,7 @@ went through them. Must cover:
   returns `[]` (`ashby.mjs`'s embed source). For a regex scraper with no
   container to type-check, the throwing fixture must carry the listing
   signal (a detail-page href in the HTML) with zero rows parsed, and the
-  `[]` fixture must carry neither (`itviec.mjs`).
+  `[]` fixture must carry neither (`avature.mjs`).
 - `listingIdentity` (if the provider sets it): `fetch()` returns the exact
   triple from the fixture's payload id (as `tests/providers/lever.test.mjs`
   asserts it), a row whose id is missing or unusable carries no
@@ -869,7 +869,7 @@ Notes:
 | SSR JSON inside HTML (`__NEXT_DATA__`) | `providers/joinup.mjs` |
 | Board id read from the careers page, jobs from the API that page uses | `providers/join.mjs`, `providers/getro.mjs` |
 | Rate-limit error in a 200 body, retried through the shared helper | `providers/join.mjs` (`rateLimitAware`) |
-| Empty board vs a broken selector, told apart | `providers/ashby.mjs` (array shape), `providers/itviec.mjs` (regex scraper) |
+| Empty board vs a broken selector, told apart | `providers/ashby.mjs` (array shape), `providers/avature.mjs` (regex scraper) |
 | Wildcard-tenant host allowlisting (anchored, not a `Set`) | `providers/bamboohr.mjs`, `providers/workday.mjs` |
 | RSS parsed in-process | `providers/larajobs.mjs` |
 | `job.url` from a host-controlled `id` / `slug` via `safeEncodeURIComponent` | `providers/phenom.mjs`, `providers/bamboohr.mjs` |
