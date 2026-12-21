@@ -169,12 +169,20 @@ export function parseCvExperience(cvText) {
       // company, the bold dates line as the title and the first bullet as the
       // dates, so the entry could never pair with its payload counterpart.
       // The bold line says which order this is: a title line never carries a
-      // date range. Only then is the heading read the other way round.
-      if (title && dates && otherPart && looksLikeDates(title)) {
-        const employer = toPlainText(stripMarkdownLinks(otherPart));
+      // date range. Only then is the heading read the other way round. The
+      // entry needs no line after the bold one: it may end at EOF or at the
+      // next heading, with `dates` still null. A following line that is itself
+      // a date line keeps the canonical reading.
+      if (title && otherPart && looksLikeDates(title) && !(dates && looksLikeDates(dates))) {
         const datePart = datesInBoldLine(title);
+        // Two dated halves on the bold line ("Paris 2020 | 2021 – 2025") read
+        // both ways: skip the entry rather than fall through to the canonical
+        // push, which would name the job title as the company and the next
+        // line as the dates.
+        if (!datePart) continue;
+        const employer = toPlainText(stripMarkdownLinks(otherPart));
         const role = toPlainText(stripMarkdownLinks(companyPart));
-        if (employer && role && datePart) {
+        if (employer && role) {
           entries.push({ company: employer, title: role, dates: datePart });
           continue;
         }
@@ -188,14 +196,25 @@ export function parseCvExperience(cvText) {
 }
 
 // Whether the bold line under a heading reads as a date range rather than a
-// job title: two years, or one year next to a "present" word or a month name.
-// "**Senior ML Engineer**" has neither and stays a title.
+// job title. A range needs the shape of one: a year, a dash, and a second end
+// (another year, "present", a month). Two year tokens with no range between
+// them belong to the title ("Windows Server 2019/2022 Engineer"), and one year
+// with no month or "present" word beside it does too: "**Senior ML Engineer**"
+// stays a title. "aujourd'hui" and "à ce jour" spell the present with an
+// apostrophe or a space, so neither is one word in PRESENT_WORDS.
 function looksLikeDates(text) {
   const folded = foldAccents(String(text ?? '').toLowerCase());
   const years = folded.match(/\b(?:19|20)\d{2}\b/g) ?? [];
-  if (years.length >= 2) return true;
   if (years.length === 0) return false;
-  const words = folded.split(/[^\p{L}]+/u).filter(Boolean);
+  const spelled = folded
+    .replace(/aujourd['’]hui/g, 'present')
+    .replace(/\ba ce jour\b/g, 'present');
+  // normalizeDates folds month names to m01..m12 and every dash spell to "-":
+  // "January 2021 – December 2025" is "m01 2021-m12 2025" by then.
+  const range = /(?:19|20)\d{2}\s*-\s*(?:(?:m\d\d|\d{1,2}[/.])\s*)?(?:(?:19|20)\d{2}\b|present\b)/;
+  if (range.test(normalizeDates(spelled))) return true;
+  if (years.length >= 2) return false;
+  const words = spelled.split(/[^\p{L}]+/u).filter(Boolean);
   return words.some(word => PRESENT_WORDS.has(word) || MONTH_TOKENS.has(word));
 }
 
