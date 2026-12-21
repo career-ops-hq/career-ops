@@ -21,6 +21,11 @@ test('a dotted legal form strips like its undotted spelling', () => {
   for (const name of DOTTED) assert.equal(normalizeCompanyName(name), 'acme', name);
   assert.equal(normalizeCompanyName('Globex Holdings S.A.'), normalizeCompanyName('Globex Holdings SA'));
   assert.equal(normalizeCompanyName('Acme S.A., Inc.'), 'acme');
+  // A single-letter word before the form stays in the stem: the longest run
+  // that spells a form is tried first, then shorter ones.
+  assert.equal(normalizeCompanyName('Plan B S.A.'), 'plan b');
+  assert.equal(normalizeCompanyName('Plan B S.A.S.'), 'plan b');
+  assert.equal(normalizeCompanyName('Acme S.A.S.'), 'acme');
 });
 
 test('an invite signed with a dotted form is an exact match for the tracker row', () => {
@@ -35,6 +40,9 @@ test('initials that are not a legal form, or that are the whole name, stay', () 
   assert.equal(normalizeCompanyName('Acme X.Y.'), 'acme x y');
   assert.equal(normalizeCompanyName('J.P. Morgan'), 'j p morgan');
   assert.equal(normalizeCompanyName('S.A.'), 's a');
+  assert.equal(normalizeCompanyName('S.A.S.'), 's a s');
+  assert.equal(normalizeCompanyName('G.m.b.H.'), 'g m b h');
+  assert.equal(normalizeCompanyName('A.B.C.D.'), 'a b c d');
   assert.equal(normalizeCompanyName('A.B.C. Studios'), 'a b c studios');
   assert.notEqual(normalizeCompanyName('Acme S.A.'), normalizeCompanyName('Globex S.A.'));
 });

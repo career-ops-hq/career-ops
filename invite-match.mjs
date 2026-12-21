@@ -221,8 +221,23 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
   return key;
 }
 
-// The trailing run of two or more single letters after a non-empty stem.
-const DOTTED_FORM_TAIL_RE = /(?<=\S)\s((?:\p{L}\s)+\p{L})$/u;
+// The key without a dotted legal form at its end, or the key itself. A dotted
+// form ("S.A.", "N.V.", "L.L.C.") reaches the strip loop as single letters
+// ("acme s a"), since every dot became a space. The trailing run of single
+// letters is tried from its longest tail to its shortest, two letters at
+// least: "Plan B S.A." keeps its "b" (no "bsa" form, then "sa" is one), and
+// "Acme S.A.S." strips "sas" whole rather than "as" first. A name made only of
+// initials ("S.A.S.", "G.m.b.H.") is a name, not a form, and stays.
+function stripDottedForm(key) {
+  const tokens = key.split(' ');
+  if (tokens.every((token) => [...token].length === 1)) return key;
+  let run = 0;
+  while (run < tokens.length && [...tokens[tokens.length - 1 - run]].length === 1) run++;
+  for (let length = run; length >= 2; length--) {
+    if (LEGAL_SUFFIXES.includes(tokens.slice(-length).join(''))) return tokens.slice(0, -length).join(' ');
+  }
+  return key;
+}
 
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
@@ -280,13 +295,11 @@ function stripEdgeFormsAndCollect(name) {
         changed = true;
       }
     }
-    // A dotted form ("S.A.", "N.V.", "L.L.C.") reaches here as single letters
-    // ("acme s a"), since every dot became a space above. Join the trailing run
-    // of single letters and strip it when it spells a legal form, the rule
-    // companiesMatchIgnoringCorporateForm() applies through collapseInitialisms().
-    const dotted = DOTTED_FORM_TAIL_RE.exec(key);
-    if (dotted && LEGAL_SUFFIXES.includes(dotted[1].replace(/\s/g, ''))) {
-      key = key.slice(0, dotted.index).trim();
+    // The dotted spelling of a form, the rule companiesMatchIgnoringCorporateForm()
+    // applies through collapseInitialisms().
+    const undotted = stripDottedForm(key);
+    if (undotted !== key) {
+      key = undotted;
       changed = true;
     }
     // A legal form can expose "N.A." (already punctuation-folded to "n a").
