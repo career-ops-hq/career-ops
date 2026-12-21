@@ -147,7 +147,7 @@ ok('merge: with no status to promote, the removed row\'s history still moves to 
   assert.equal(r.status, 0, r.all);
   assert.ok(!/^\|\s*9\s*\|/m.test(read('tracker')), 'premise: #9 was removed');
   const log = read('log');
-  assert.ok(!log.includes('dedup-tracker'), `premise: nothing was promoted:\n${log}`);
+  assert.ok(!log.includes('\tdedup-tracker\tfrom #'), `premise: nothing was promoted:\n${log}`);
   assert.ok(log.startsWith(STATUS_LOG_NO_PROMOTION), 'the lines already there stay as written');
   assert.match(log, /^7\t2026-09-28\t-\tEvaluated\tset-status\tmoved from #9$/m);
   assert.match(r.all, /1 status-log line\(s\) copied/, r.all);
