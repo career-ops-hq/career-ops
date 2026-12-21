@@ -183,3 +183,8 @@ test('a notice split over a paragraph break is still one sentence', () => {
   assert.equal(classify('Job\n\nnot found.'), 'expired');
   assert.equal(classify('Stillingen er\n\nbesatt.'), 'expired');
 });
+
+test('a French condition set off by a paragraph break still guards the notice', () => {
+  // CodeRabbit on #9675: the condition could not cross the line break.
+  assert.equal(classify('Si le poste\n\nest pourvu, cette annonce sera retirée.'), 'active');
+});

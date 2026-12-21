@@ -773,7 +773,11 @@ function opensTimeOrConditionClause(lines, match) {
   const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
   const clauseText = before + within;
   if (TIME_OR_CONDITION_CLAUSE.test(clauseText)) return true;
-  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText)) return true;
+  // A French condition can be set off by a paragraph break ("Si le poste" /
+  // blank line / "est pourvu, cette annonce sera retiree"), and the clause text
+  // keeps its line breaks: the condition reads the same text with them closed up
+  // (CodeRabbit on #9675).
+  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText.replace(/\n+/g, ' '))) return true;
   if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(clauseText)) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
