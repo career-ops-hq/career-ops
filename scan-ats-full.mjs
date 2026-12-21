@@ -2316,7 +2316,21 @@ async function main() {
   let totalRetiringBoards = cc.totalRetiringBoards || 0;
   // What this run itself did, apart from a resumed checkpoint's totals.
   const runStart = { companiesScanned: totalCompaniesScanned, errors: totalErrors };
-  const unreachableBoards = loadUnreachableBoards(UNREACHABLE_BOARDS_PATH);
+  // The report is diagnostics only: a file that cannot be read must not stop
+  // the scan, and an empty stand-in must not be written over it, so the run
+  // goes without a report instead.
+  let unreachableBoards;
+  let reportReadable = true;
+  try {
+    unreachableBoards = loadUnreachableBoards(UNREACHABLE_BOARDS_PATH);
+  } catch (err) {
+    console.error(`\n⚠ unreachable-board report unreadable (${err.message}) — this run records none`);
+    unreachableBoards = new Map();
+    reportReadable = false;
+  }
+  // Whether the latest report write landed; the pointer to the file is printed
+  // only when it did.
+  let reportSaved = reportReadable;
   let droppedNoDate = cc.droppedNoDate || 0;
   let droppedContent = cc.droppedContent || 0;
   let capHit = false;
@@ -2715,7 +2729,7 @@ async function main() {
     flushBoardStores = () => {
       saveDeadBoardsBestEffort(asParked(deadBoards));
       if (emptyBoards) saveEmptyBoardsBestEffort(asParked(emptyBoards));
-      saveUnreachableBoardsBestEffort(unreachableBoards);
+      if (reportReadable) reportSaved = saveUnreachableBoardsBestEffort(unreachableBoards);
     };
     // Per-source tally for the `done` line.
     const causeCounts = {};
@@ -3196,7 +3210,7 @@ async function main() {
   // The report holds directory-scan failures only; a seed pass (--seeds yc)
   // counts its failures in the headline but records none, so it gets no pointer.
   const reportedFailures = Object.values(unreachableByCause).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
-  if (reportedFailures && !opts.dryRun) log(`  each board, with its cause (directory scans): ${path.relative(process.cwd(), UNREACHABLE_BOARDS_PATH) || UNREACHABLE_BOARDS_PATH}`);
+  if (reportedFailures && reportSaved && !opts.dryRun) log(`  each board, with its cause (directory scans): ${path.relative(process.cwd(), UNREACHABLE_BOARDS_PATH) || UNREACHABLE_BOARDS_PATH}`);
   if (checkpoint) {
     log(`This run:           ${Math.max(0, totalCompaniesScanned - runStart.companiesScanned)} companies scanned, ${Math.max(0, totalErrors - runStart.errors)} boards failed (totals above include the resumed checkpoint)`);
   }

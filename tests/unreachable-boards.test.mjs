@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { platform, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -296,6 +296,42 @@ provider.fetch = async (entry) => {
     assert.equal(summary.unreachableBoards, 2, run.stdout);
     assert.deepEqual(summary.unreachableByCause, { timeout: 1, truncated: 1 });
     assert.deepEqual([...sweep.rows().values()].map((row) => row.cause).sort(), ['timeout', 'truncated']);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
+  }
+});
+
+const FAILING_BOARD = `
+provider.fetch = async () => { throw Object.assign(new Error('HTTP 503'), { status: 503 }); };`;
+
+test('a report that cannot be read does not stop the scan or get overwritten', () => {
+  const sweep = stubbedSweep('lever', ['down-a'], FAILING_BOARD);
+  try {
+    // A directory where the file should be: existsSync passes, readFileSync throws.
+    mkdirSync(join(sweep.dir, 'data', 'unreachable-boards.tsv'));
+    const run = spawnSync(process.execPath, sweep.argv.filter((a) => a !== '--json'), { cwd: ROOT, env: sweep.env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const out = run.stdout + run.stderr;
+    assert.match(out, /unreachable-board report unreadable/, out);
+    assert.match(out, /Unreachable boards: 1/, out);
+    assert.doesNotMatch(out, /each board, with its cause/, out);
+    assert.equal(statSync(join(sweep.dir, 'data', 'unreachable-boards.tsv')).isDirectory(), true);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
+  }
+});
+
+test('the report pointer is not printed when the report write failed', () => {
+  const sweep = stubbedSweep('lever', ['down-a'], FAILING_BOARD);
+  try {
+    // A directory where the temp file goes: the write fails, the sweep goes on.
+    mkdirSync(join(sweep.dir, 'data', 'unreachable-boards.tsv.tmp'));
+    const run = spawnSync(process.execPath, sweep.argv.filter((a) => a !== '--json'), { cwd: ROOT, env: sweep.env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const out = run.stdout + run.stderr;
+    assert.match(out, /unreachable-board report write failed/, out);
+    assert.match(out, /Unreachable boards: 1/, out);
+    assert.doesNotMatch(out, /each board, with its cause/, out);
   } finally {
     rmSync(sweep.dir, { recursive: true, force: true });
   }
