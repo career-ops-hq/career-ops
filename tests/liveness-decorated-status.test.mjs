@@ -48,6 +48,44 @@ test('a decorated terminal status is still not a sweep target', () => {
   assert.deepEqual(planExpiredDiscards(text, ['https://jobs.example.com/1', 'https://jobs.example.com/2']), []);
 });
 
+// The canonical states, as loadCanonicalStates() shapes them. A hand-edited cell
+// can name a second state behind its date; the caller that holds the states
+// passes them so the sweep can read it.
+const STATES = [
+  { id: 'evaluated', label: 'Evaluated', aliases: [] },
+  { id: 'applied', label: 'Applied', aliases: [] },
+  { id: 'interview', label: 'Interview', aliases: ['Interviewing'] },
+  { id: 'rejected', label: 'Rejected', aliases: ['Rejected by employer'] },
+  { id: 'discarded', label: 'Discarded', aliases: [] },
+];
+
+test('a state named after the date wins over the one in front of it', () => {
+  const text = tracker(
+    row(1, 'Evaluated 2026-12-01, Rejected', 'https://jobs.example.com/1'),
+    row(2, 'Applied 2026-01-02, Interview', 'https://jobs.example.com/2'),
+    row(3, 'Evaluated 2026-12-01', 'https://jobs.example.com/3'),
+  );
+  const urls = [1, 2, 3].map(n => `https://jobs.example.com/${n}`);
+
+  const { targets, superseded } = trackerLivenessTargets(text, { states: STATES });
+  assert.deepEqual(targets.map(t => t.num), [3]);
+  assert.deepEqual(superseded, [1, 2]);
+
+  // Row 1 is the one that mattered: reading only the state in front of the date
+  // planned a discard for a row the tracker already shows as Rejected.
+  assert.deepEqual(planExpiredDiscards(text, urls, { states: STATES }).map(r => r.num), [3]);
+});
+
+test('text after a date that names no state leaves the row alone', () => {
+  const text = tracker(
+    row(1, 'Evaluated 2026-12-01 via referral', 'https://jobs.example.com/1'),
+    row(2, 'Applied 2026-01-02, waiting on them', 'https://jobs.example.com/2'),
+  );
+  const { targets, superseded } = trackerLivenessTargets(text, { states: STATES });
+  assert.deepEqual(targets.map(t => t.num), [1, 2]);
+  assert.deepEqual(superseded, []);
+});
+
 test('a decorated row with no URL still lands in noUrl', () => {
   const text = tracker('| 1 | 2026-12-01 | Acme | Engineer | 4/5 | **Evaluated** 2026-12-01 | - | - | | |');
   const { targets, noUrl } = trackerLivenessTargets(text);
