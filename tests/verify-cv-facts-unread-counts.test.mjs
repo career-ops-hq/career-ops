@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { verifyFacts, unreadCountClaims } from '../verify-cv-facts.mjs';
+import { verifyFacts, unreadCountClaims, printFactWarnings, newFactWarnings } from '../verify-cv-facts.mjs';
 
 const SOURCE = [
   '# Jane Doe',
@@ -100,11 +100,12 @@ test('a document the coverage diagnostic flagged keeps its warning, not a block'
   assert.deepEqual(r.invented, []);
 });
 
-test('a count-shaped span no source counts is left alone', (t) => {
+test('a count-shaped span no source counts is reported as a note, never a block (#9684)', (t) => {
   // The lexicon-free reading cannot tell a counted noun from any other word
-  // after a number, so it compares only a phrase a source counts too. A
-  // version ("GPT-4 so writers …"), a ratio, or "across 3 regions" against a
-  // cv.md that never counts regions stays a clean pass, as before.
+  // after a number, so it compares only a phrase a source counts too — and
+  // says out loud that the rest went unchecked. "across 3 regions" against a
+  // cv.md that never counts regions is no longer silent: it is a note, the
+  // invented list stays empty and the exit code does not change.
   const dir = mkdtempSync(join(tmpdir(), 'cv-unread-counts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = join(dir, 'cv.md');
@@ -112,8 +113,41 @@ test('a count-shaped span no source counts is left alone', (t) => {
   const r = verifyFacts('<p>Grew pipeline using Salesforce across 3 regions.</p>', {
     sourcePaths: [source], configPath: join(dir, 'cv-facts.json'),
   });
-  assert.equal(r.verdict, 'pass');
+  assert.equal(r.verdict, 'warn');
   assert.deepEqual(r.invented, []);
+  assert.deepEqual(r.unverifiableCounts, ['3 regions']);
+});
+
+test('#9684: an invented count whose noun no source counts is reported, not blocked', (t) => {
+  // The repro from the issue: two bullets the source backs, one bullet backed
+  // by nothing. "40 warehouses" shares no noun with the sources, so it is not
+  // compared and not blocked — but it is printed, which is the whole ask.
+  const html = `<!DOCTYPE html><html lang="en"><body>
+<h1>Jane Doe</h1>
+<ul>
+<li>Author and publisher of 25 open source plugins for an e-commerce framework.</li>
+<li>Led a team of 25 developers across four simultaneous projects.</li>
+<li>Operated 40 warehouses across the region.</li>
+</ul>
+</body></html>`;
+  const r = verifyFacts(html, sourceDir(t));
+  assert.equal(r.verdict, 'warn');
+  assert.deepEqual(r.invented, []);
+  assert.deepEqual(r.unverifiableCounts, ['40 warehouses']);
+  const printed = [];
+  printFactWarnings(r, (line) => printed.push(line));
+  assert.ok(
+    printed.some((line) => line.includes('this CV states "40 warehouses"; no source counts warehouses')),
+    `the note names the claim and its noun: ${JSON.stringify(printed)}`,
+  );
+});
+
+test('#9684: the second check reports only the counts it adds', (t) => {
+  const first = verifyFacts(CV(25), sourceDir(t));
+  const second = verifyFacts(CV(25).replace('</ul>', '<li>Operated 40 warehouses across the region.</li></ul>'), sourceDir(t));
+  const fresh = newFactWarnings(first, second);
+  assert.equal(fresh?.unverifiableCounts?.includes('40 warehouses'), true);
+  assert.equal(newFactWarnings(second, second), null, 'the same document adds nothing');
 });
 
 // --- Review of #9672: what the lexicon-free reading had to fix before entry ---

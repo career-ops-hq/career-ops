@@ -4763,7 +4763,7 @@ function sourceSpellsFact(sourceText, value) {
  *   for a cover letter. They support only a number the document states as a
  *   plan, never an employer, title, tool, or past experience. The rendered
  *   letter is not passed here, or every claim in it would support itself.
- * @returns {{ verdict: 'pass'|'warn'|'block', invented: string[], unsupportedFacts: object[], advisoryFacts: object[], forbidden: string[], warnings: string[] }}
+ * @returns {{ verdict: 'pass'|'warn'|'block', invented: string[], unverifiableCounts: string[], unsupportedFacts: object[], advisoryFacts: object[], forbidden: string[], warnings: string[] }}
  * @throws when the config is invalid
  */
 /**
@@ -5253,11 +5253,24 @@ export function verifyFacts(targetText, {
   const unreadSourceBacks = (span) => unreadSource.some(source => unreadBacks(source, span));
   // Only a phrase a source counts too is compared. A count-shaped span no
   // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
-  // regions" in a document whose cv.md never counts regions — is left alone:
+  // regions" in a document whose cv.md never counts regions — is not compared:
   // without the lexicon this reading cannot say what noun the number counts,
-  // and blocking on that guess would turn every unlisted noun into a wall.
+  // and blocking on that guess would turn every unlisted noun into a wall. It
+  // is reported as a note instead (#9684).
+  const sharesSourceNoun = (span) => unreadSource.some(source => sharesWord(span, source));
   const unreadInvented = unreadTarget
-    .filter(span => unreadSource.some(source => sharesWord(span, source)))
+    .filter(sharesSourceNoun)
+    .filter(span => !unreadSourceBacks(span))
+    .map(span => span.claim)
+    .filter(claim => !allowed.has(claim) && !planned.has(claim));
+  // A count whose noun no source counts is neither compared nor blocked (see
+  // above) — but it must not pass in silence either (#9684). "40 warehouses"
+  // against a cv.md that never counts warehouses is an assertion with no
+  // basis in the sources, which is what the Source-of-Truth Boundary exists to
+  // stop. Reported as a note, never a block: without the lexicon this reading
+  // cannot say what the noun means.
+  const unverifiableCounts = unreadTarget
+    .filter(span => !sharesSourceNoun(span))
     .filter(span => !unreadSourceBacks(span))
     .map(span => span.claim)
     .filter(claim => !allowed.has(claim) && !planned.has(claim));
@@ -5384,8 +5397,9 @@ export function verifyFacts(targetText, {
     ),
   } : {};
   return {
-    verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage) ? 'warn' : 'pass',
+    verdict: blocked ? 'block' : (warnings.length || advisoryFacts.length || coverage || unverifiableCounts.length) ? 'warn' : 'pass',
     invented,
+    unverifiableCounts,
     unsupportedFacts,
     advisoryFacts,
     forbidden,
@@ -6397,12 +6411,16 @@ export function printAdvisoryFacts(facts = [], print = console.warn) {
  * coverage note, so a document the gate could not read showed a warning header
  * with no reason under it (#5348).
  *
- * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: {message: string, spans: string[]}|null}} result
+ * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: {message: string, spans: string[]}|null}} result
  * @param {(line: string) => void} [print]
  */
 export function printFactWarnings(result, print = console.warn) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
   printAdvisoryFacts(result.advisoryFacts, print);
+  for (const claim of result.unverifiableCounts ?? []) {
+    const noun = claim.trim().split(/\s+/).pop();
+    print(`  - count not checked: this CV states "${claim}"; no source counts ${noun}`);
+  }
   if (result.coverage) {
     print(`  - not checked: ${result.coverage.message}`);
     for (const span of result.coverage.spans.slice(0, 8)) print(`      ${span}`);
@@ -6413,9 +6431,9 @@ export function printFactWarnings(result, print = console.warn) {
  * What a second check of a document found that the first did not, ready for
  * printFactWarnings(): a caller that checks twice has already reported the rest.
  *
- * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: object}} first
- * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: object}} second
- * @returns {{warnings: string[], advisoryFacts: object[], coverage: object|null}|null}
+ * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: object}} first
+ * @param {{warnings?: string[], advisoryFacts?: object[], unverifiableCounts?: string[], coverage?: object}} second
+ * @returns {{warnings: string[], advisoryFacts: object[], unverifiableCounts?: string[], coverage: object|null}|null}
  *   null when there is nothing new.
  */
 export function newFactWarnings(first, second) {
@@ -6424,8 +6442,13 @@ export function newFactWarnings(first, second) {
   const seenPhrases = new Set(first.warnings ?? []);
   const warnings = (second.warnings ?? []).filter((phrase) => !seenPhrases.has(phrase));
   const advisoryFacts = (second.advisoryFacts ?? []).filter((fact) => !seenFacts.has(factKey(fact)));
+  const seenCounts = new Set(first.unverifiableCounts ?? []);
+  const unverifiableCounts = (second.unverifiableCounts ?? []).filter((claim) => !seenCounts.has(claim));
   const coverage = first.coverage ? null : (second.coverage ?? null);
-  return warnings.length || advisoryFacts.length || coverage ? { warnings, advisoryFacts, coverage } : null;
+  if (!warnings.length && !advisoryFacts.length && !unverifiableCounts.length && !coverage) return null;
+  // Only present when this check added one, so callers that compare the
+  // object keep their shape.
+  return { warnings, advisoryFacts, ...(unverifiableCounts.length ? { unverifiableCounts } : {}), coverage };
 }
 
 /** Run the fact validator CLI and return its process exit code. */
@@ -6525,7 +6548,7 @@ export function runCli(args = process.argv.slice(2)) {
     return 1;
   } catch (err) {
     if (parsed.json) {
-      console.log(JSON.stringify({ verdict: 'block', invented: [], unsupportedFacts: [], advisoryFacts: [], forbidden: [], warnings: [], coverage: null, evidence: [], errors: [err.message] }));
+      console.log(JSON.stringify({ verdict: 'block', invented: [], unsupportedFacts: [], advisoryFacts: [], unverifiableCounts: [], forbidden: [], warnings: [], coverage: null, evidence: [], errors: [err.message] }));
       return 1;
     }
     console.error(`ERROR: ${err.message}`);
