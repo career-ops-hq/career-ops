@@ -67,7 +67,7 @@ import {
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
-  resolveCanonicalState, stripStatusDecoration,
+  resolveCanonicalState, stripStatusDecoration, statusDateInCell, statusTextAfterDate,
 } from './tracker-utils.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -739,8 +739,10 @@ function parseTracker(states, content) {
     } else {
       // A date (`Applied - 2026-08-03`) or text after it (`Applied 2026-08-03
       // via referral`) is no part of the state. Keep the cell in Notes, as for
-      // an unknown status, so export does not drop the date or the text.
-      if (status.trim() !== canonical) {
+      // an unknown status, so export does not drop the date or the text. A
+      // cell with neither (`applied`, an alias, `**Applied**`) loses nothing,
+      // and its Notes stay as the user wrote them.
+      if (statusDateInCell(status) || statusTextAfterDate(status)) {
         notes = notes ? `${notes} [sync: original status "${status}"]` : `[sync: original status "${status}"]`;
       }
       status = canonical;

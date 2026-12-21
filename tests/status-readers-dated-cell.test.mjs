@@ -38,6 +38,9 @@ const ROWS = [
   ['10', '2026-10-01 Rejected', 'leading'],
   ['12', '(2026-10-01) Rejected', 'leading in parentheses'],
   ['11', 'Maybe 2026-08-03', 'unknown'],
+  ['13', 'applied', 'lower case'],
+  ['14', 'Entrevista', 'alias'],
+  ['15', '**Applied**', 'bold'],
 ];
 
 function trackerRoot(t) {
@@ -105,7 +108,9 @@ test('tracker sync keeps a dated cell in Notes, so export does not lose the date
   for (const [id, status] of ROWS.filter(([id]) => ['3', '5', '6', '7', '9', '10', '12'].includes(id))) {
     assert.ok(byId.get(id).notes.includes(`[sync: original status "${status}"]`), `row ${id}: ${byId.get(id).notes}`);
   }
-  assert.doesNotMatch(byId.get('1').notes, /\[sync:/);
+  // A cell with no date and no text after its state loses nothing to export,
+  // so its Notes stay as the user wrote them.
+  for (const id of ['1', '13', '14', '15']) assert.doesNotMatch(byId.get(id).notes, /\[sync:/, `row ${id}`);
   const exported = run(root, ['export']);
   assert.equal(exported.status, 0, describeSpawn(exported));
   assert.match(exported.stdout, /\| 5 \|.*Applied - 2026-08-03/);
