@@ -213,4 +213,8 @@ test('a currency code flush against its figure keeps the sign in front of it', (
   assert.deepEqual(range('Grade NEUR5 120 000 €'), [120000, 120000, 'EUR', 'year']);
   assert.deepEqual(range('Grade NEUR5 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
   assert.deepEqual(range('REF ABC12 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
+  // A code inside a non-Latin word is the same: "编号EUR1500" is an identifier,
+  // and the figure after it is the one that counts (CodeRabbit on #8815).
+  assert.deepEqual(range('编号EUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('CHF120000'), [120000, 120000, 'CHF', 'year']);
 });
