@@ -169,7 +169,7 @@ function makeDate(y, m, d) {
 const EXTENSION_CUE_RE = /(?<!\b(?:no|not|without|never|any)\s+)\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
 // The announcement belongs to the deadline only: "start date extended to",
 // "interview postponed to" and the like keep the date the note stated.
-const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort)\b[^.;()]{0,20}$/i;
+const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort|request(?:ed|ing)?)\b[^.;()]{0,20}$/i;
 
 /**
  * The date a note announces as the new deadline, when it says the deadline
@@ -185,12 +185,14 @@ function extensionDate(text, today) {
   const cue = EXTENSION_CUE_RE.exec(text);
   if (!cue) return null;
   const before = text.slice(0, cue.index);
-  // A sentence break between the stated date and the announcement means the
-  // announcement is about something else ("closes 2026-10-22. The interview
-  // moved to 2026-11-05."). The supported "; deadline extended to ..." form
-  // carries a semicolon, not a stop.
-  if (/[.!?]/.test(before)) return null;
+  // An announcement about something other than the deadline ("start date
+  // extended to", "interview postponed to", "extension requested to") keeps
+  // the date the note stated. A sentence break is no guard of its own: "Nov. 5"
+  // carries a period inside the date, and "Deadline extended to ..." as its own
+  // sentence is the same announcement.
   if (EXTENSION_OTHER_SUBJECT.test(before)) return null;
+  // "extension requested to Nov 5" asks for a move; it does not make one.
+  if (/\brequest(?:ed|ing)?\b/i.test(cue[0])) return null;
   const read = readDate(text.slice(cue.index + cue[0].length), today);
   return read && read.date ? read : null;
 }

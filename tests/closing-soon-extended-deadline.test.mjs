@@ -90,3 +90,14 @@ test('a note that denies an extension keeps the stated date', () => {
   assert.deepEqual(dates('closes 2026-10-22 (no extension to 2026-11-05)'), ['2026-10-22']);
   assert.deepEqual(dates('closes 2026-10-22 (not extended to 2026-11-05)'), ['2026-10-22']);
 });
+
+test('a requested extension is not a granted one', () => {
+  assert.deepEqual(dates('closes 2026-10-22 (extension requested to 2026-11-05)'), ['2026-10-22']);
+});
+
+test('a period inside the date, or a new sentence, does not hide a real extension', () => {
+  // "Nov." carries a period inside the date itself.
+  assert.deepEqual(dates('closes Nov. 5, extended to Dec. 3'), ['2026-12-03']);
+  // The announcement as its own sentence is the same announcement.
+  assert.deepEqual(dates('closes 2026-10-22. Deadline extended to 2026-11-05.'), ['2026-11-05']);
+});
