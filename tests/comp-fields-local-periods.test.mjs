@@ -196,3 +196,12 @@ test('a band that states its own period reports that basis, whatever the label s
   assert.deepEqual(range('Monthly payroll: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
   assert.deepEqual(range('Annual salary: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
 });
+
+// CodeRabbit on #8957: a figure's own period decides its minimum and its floor, so a
+// daily label does not reject an hourly figure and an hourly label does not let a
+// yearly figure through.
+test('a single figure is judged by the period it states', () => {
+  assert.deepEqual(range('Daily payroll: $30 per hour'), [30, 30, 'USD', 'hour']);
+  assert.equal(parseCompText('Daily payroll: $30'), null);
+  assert.equal(parseCompText('Hourly payroll: $30 per year'), null);
+});
