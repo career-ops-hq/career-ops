@@ -35,7 +35,7 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPathFor, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, resolvePdfIndexPathFor, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
@@ -2913,7 +2913,10 @@ export async function mergeTracker(options = {}) {
         const code = await syncTrackerPdfFlags({
           appsFile: APPS_FILE,
           pdfManifest: PDF_INDEX_FILE,
-          dataRoot: DATA_ROOT,
+          // The manifest's own workspace, the one resolvePdfIndexPathFor() picked it
+          // from: DATA_ROOT is CAREER_OPS_ROOT and can name another workspace, so the
+          // rows would be measured beside the wrong output/ (CodeRabbit on #8898).
+          dataRoot: resolveWorkspaceRootFor(DATA_ROOT),
           lockDir: TRACKER_LOCK_DIR,
           lock: options.lock,
           logger: console,
