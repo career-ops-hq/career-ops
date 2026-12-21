@@ -68,7 +68,9 @@ test('the inbox writer and the history record the mode relies on still exist', (
 });
 
 test('a report-backed row is re-read before its discard, and an unattended approval names its items', () => {
-  assert.match(MODE, /read the report's `\*\*URL:\*\*` line again/);
+  assert.match(MODE, /read the report's `\*\*URL:\*\*` header again/);
+  assert.ok(MODE.includes("grep -m1 -o '\\*\\*URL:\\*\\*[[:space:]]*[^[:space:]]*'"), 'the recheck is not anchored to the start of the line');
+  assert.doesNotMatch(MODE, /grep -m1 '\^/, 'an anchored grep misses `**Score:** 4.1/5 | **URL:** …`');
   assert.match(MODE, /the approval covers only those items/);
   assert.match(MODE, /^needs_confirmation: liveness inbox \{url\} \{url\}; rows #\{num\} #\{num\} read as closed/m);
 });

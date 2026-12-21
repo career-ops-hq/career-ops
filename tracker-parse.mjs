@@ -1021,16 +1021,23 @@ export function statusTextAfterDate(input) {
  * @returns {string}
  */
 export function stateTextAfterDate(input) {
-  return statusTextAfterDate(input)
-    .replace(/\*\*/g, '')
+  let text = statusTextAfterDate(input).replace(/\*\*/g, '');
+  // More dates can sit between the first one and the state, each joined the way
+  // the first is (`Evaluated 2026-12-01 on 2026-12-02, Rejected`).
+  for (let next = text.replace(LEADING_EXTRA_DATE_RE, ''); next !== text; next = text.replace(LEADING_EXTRA_DATE_RE, '')) text = next;
+  return text
     // Whatever separates the date from the state is no part of it: `, Rejected`,
-    // `→ Discarded`, `- Rejected`. The state can also carry a date of its own
-    // (`Rejected (2026-12-02)`).
+    // `→ Discarded`, `- Rejected`.
     .replace(/^[^\p{L}\p{N}]+/u, '')
-    .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
+    // The state can also carry a date of its own: `Rejected (2026-12-02)`,
+    // `Rejected on 2026-12-02`, `Rejected (on 2026-12-02)`.
+    .replace(TRAILING_STATE_DATE_RE, '')
     .replace(/^[^\p{L}\p{N}]+/u, '')
     .trim();
 }
+
+const LEADING_EXTRA_DATE_RE = /^\s*(?:[-–—,:/(]\s*)?(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?/i;
+const TRAILING_STATE_DATE_RE = /\s*\(?\s*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?\s*$/i;
 
 /** Not checked as a real calendar day. That is the caller's job. */
 export function statusDateInCell(input) {

@@ -821,11 +821,14 @@ if (flags.expectStatus !== null
 }
 // A hand edit can put a second state behind the date: `Evaluated 2026-12-01,
 // Rejected` strips to `Evaluated`, so the comparison above would let a write
-// through over a row whose real state is terminal.
+// through over a row whose real state is terminal. Both sides are read the same
+// way, so the dashboard, which sends the displayed cell, passes for an
+// unchanged row and a plain `Evaluated` expectation does not.
+const effectiveState = value => resolveCanonicalState(stateTextAfterDate(value), states) ?? statusKey(value);
 if (flags.expectStatus !== null
     && (flags.keepStatus || statusKey(oldStatus) !== newStatus)) {
   const later = resolveCanonicalState(stateTextAfterDate(oldStatus), states);
-  if (later && later !== statusKey(flags.expectStatus)) {
+  if (later && later !== effectiveState(flags.expectStatus)) {
     failWith(EXIT_AMBIGUOUS, 'status-changed',
       `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
       { currentStatus: oldStatus });

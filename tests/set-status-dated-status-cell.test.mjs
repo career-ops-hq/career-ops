@@ -120,3 +120,25 @@ test('--expect-status still accepts a dated cell with a remark behind its date',
   assert.equal(r.status, 0, describeSpawn(r));
   assert.equal(statusCell(f), 'Discarded');
 });
+
+// The Go dashboard sends the status it displayed as --expect-status, so an
+// unchanged row whose cell names a second state must pass with that same cell.
+test('--expect-status accepts the displayed cell of a row that names a second state, as the dashboard sends it', t => {
+  const f = fixture(t, 'Evaluated 2026-12-01, Rejected');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--json', '--expect-status', 'Evaluated 2026-12-01, Rejected']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.equal(statusCell(f), 'Interview');
+});
+
+for (const cell of [
+  'Evaluated 2026-12-01, Rejected on 2026-12-02',
+  'Evaluated 2026-12-01, Rejected (on 2026-12-02)',
+  'Evaluated 2026-12-01 on 2026-12-02, Rejected',
+]) {
+  test(`--expect-status refuses a second state with a joining "on": ${cell}`, t => {
+    const f = fixture(t, cell);
+    const r = setStatus(f, ['--row', '42', 'Discarded', '--json', '--expect-status', 'Evaluated']);
+    assert.ok(exitedNonZero(r), describeSpawn(r));
+    assert.match(r.stdout, /status-changed/);
+  });
+}
