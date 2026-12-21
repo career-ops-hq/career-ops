@@ -1788,6 +1788,13 @@ export default {
       for (const job of jobs) {
         if (isUnresolvedMultiLocation(job.location)) job.locationUnresolved = true;
       }
+      // Date-only rows the cap or the time budget never reached stay undated:
+      // lost coverage, so it prints even on a board with no placeholders.
+      const dateUnrequested = undatedPending.length - Math.max(0, attempted - placeholderPending.length);
+      if (dateUnrequested > 0 && !abortLogged && (stoppedByTime || requests >= MAX_DETAIL_REQUESTS)) {
+        const cause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
+        console.error(`⚠️  workday: ${entry.name} left ${dateUnrequested} single-location "30+ Days Ago" posting(s) undated by the ${cause}`);
+      }
       if (allPlaceholders.length > 0) {
         const stopCause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
         // The deadline can also cut off the last pending request, which leaves

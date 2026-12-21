@@ -220,3 +220,22 @@ test('inverse: a placeholder 404 is still reported as removed', async () => {
   assert.match(lines.find((l) => /multi-location placeholder/.test(l)) ?? '', /1 posting\(s\) no longer listed \(404\)/);
 });
 
+
+test('a cap that leaves date-only rows unrequested is warned about, on a board with no placeholders', async () => {
+  const rows = Array.from({ length: 205 }, (_, i) => oldRow(300000 + i));
+  const pages = Array.from({ length: 11 }, (_, p) => ({ total: 205, jobPostings: rows.slice(p * 20, p * 20 + 20) }));
+  const { ctx } = pagedCtx(pages, {});
+  ctx.sinceMs = WIDE();
+  const lines = collectInfo(ctx);
+  await workday.fetch(entry, ctx);
+  assert.ok(lines.some((l) => /5 .*undated.*200-request cap/.test(l) && l.startsWith('⚠️')), lines.join('\n'));
+});
+
+test('inverse: date-only rows all read inside the cap print no warning', async () => {
+  const { ctx } = makeCtx(page(many(3)), {});
+  ctx.sinceMs = WIDE();
+  const lines = collectInfo(ctx);
+  await workday.fetch(entry, ctx);
+  assert.ok(!lines.some((l) => l.startsWith('⚠️') && /undated/.test(l)), lines.join('\n'));
+});
+
