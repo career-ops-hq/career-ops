@@ -115,3 +115,131 @@ test('a count-shaped span no source counts is left alone', (t) => {
   assert.equal(r.verdict, 'pass');
   assert.deepEqual(r.invented, []);
 });
+
+// --- Review of #9672: what the lexicon-free reading had to fix before entry ---
+
+/** Write one source per entry and return the options that read them. */
+function fileSources(t, files) {
+  const dir = mkdtempSync(join(tmpdir(), 'cv-unread-review-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sourcePaths = Object.entries(files).map(([name, text]) => {
+    const path = join(dir, name);
+    writeFileSync(path, text);
+    return path;
+  });
+  return { sourcePaths, configPath: join(dir, 'cv-facts.json') };
+}
+
+test('an unread source count is read per file, not on the joined source text', (t) => {
+  // unreadCountClaims() strips markup, and stripMarkup() runs latexBody on the
+  // text it is given. On the join of every source, a "\documentclass" left by
+  // one file (a preamble with no \begin{document} — per-file latexBody returns
+  // it whole) turned the others into LaTeX text and cut each line at "%":
+  // cv.md's "grew 60% and shipped 25 plugins" lost the plugins count, so the
+  // inflated restatement passed for want of a phrase to compare with.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Grew 60% and shipped 25 plugins.\n- Led a team of 25 developers.\n',
+    'preamble.tex': '\\documentclass{article}\n\\usepackage{geometry}\n',
+  });
+  assert.equal(verifyFacts('<p>Shipped 25 plugins.</p><p>Led a team of 25 developers.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Shipped 33 plugins.</p><p>Led a team of 25 developers.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+});
+
+test('a Markdown link around the counted noun is read as its label', (t) => {
+  // "Published 25 [plugins](https://…)." puts brackets between the number and
+  // its noun, so the source yielded no count while the same sentence without
+  // the link did: the inflated target passed.
+  assert.deepEqual(unreadCountClaims('Published 25 [plugins](https://example.invalid/plugins).').map(({ claim }) => claim),
+    ['25 plugins']);
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Published 25 [plugins](https://example.invalid/plugins).\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Published 25 plugins.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Published 33 plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+});
+
+test('unread counts keep the assertion filters the lexicon path applies', (t) => {
+  // "Your team maintains 33 plugins" is a figure about the addressed employer
+  // and "this role requires 7 dashboards" cites the posting: neither asserts
+  // anything about the candidate. A personal claim still needs its source.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Maintains 25 plugins for good.\n- Built 25 dashboards for good.\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Your team maintains 33 plugins.</p><p>Led a team of 25 developers.</p>', opts).verdict, 'pass');
+  assert.equal(verifyFacts('<p>This role requires 7 dashboards.</p><p>Led a team of 25 developers.</p>', opts).verdict, 'pass');
+  const personal = verifyFacts('<p>I maintain 33 plugins.</p><p>Led a team of 25 developers.</p>', opts);
+  assert.equal(personal.verdict, 'block');
+  assert.deepEqual(personal.invented, ['33 plugins']);
+});
+
+test('a shared modifier does not back an unread count; the counted noun does', (t) => {
+  // cv.md "Hired 25 open roles" backed "Built 25 open source plugins" on the
+  // word "open" alone. The counted noun has to agree — singular and plural
+  // count as the same noun — and the same noun still backs a shortened phrase.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Hired 25 open roles.\n- Led a team of 25 developers.\n',
+  });
+  const inflated = verifyFacts('<p>Built 25 open source plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['25 open source plugins']);
+  assert.equal(verifyFacts('<p>Built 25 roles.</p>', opts).verdict, 'pass');
+
+  const plural = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Shipped 25 legacy plugins.\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Shipped 25 legacy plugin.</p>', plural).verdict, 'pass');
+});
+
+test('a plan in the answers supports its unread count, and a past claim does not', (t) => {
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Maintains 25 plugins for good.\n- Led a team of 25 developers.\n',
+  });
+  const letter = (sentence) => `<p>Led a team of 25 developers.</p><p>${sentence}</p>`;
+  const planTexts = ['I will publish 3 plugins.'];
+  assert.equal(verifyFacts(letter('I will publish 3 plugins.'), { ...opts, planTexts }).verdict, 'pass');
+  const absent = verifyFacts(letter('I will publish 3 plugins.'), opts);
+  assert.equal(absent.verdict, 'block');
+  assert.deepEqual(absent.invented, ['3 plugins']);
+  const wrongNumber = verifyFacts(letter('I will publish 4 plugins.'), { ...opts, planTexts });
+  assert.equal(wrongNumber.verdict, 'block');
+  assert.deepEqual(wrongNumber.invented, ['4 plugins']);
+  // Answers never support past experience, whatever they state.
+  const past = verifyFacts(letter('I published 3 plugins.'), { ...opts, planTexts: ['I published 3 plugins.'] });
+  assert.equal(past.verdict, 'block');
+  assert.deepEqual(past.invented, ['3 plugins']);
+});
+
+test('a spelled-out count is normalized on the unread path too', (t) => {
+  assert.deepEqual(unreadCountClaims('Published twenty-five plugins.').map(({ claim }) => claim), ['25 plugins']);
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Published twenty-five plugins.\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Published 25 plugins.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Published 33 plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+});
+
+test('a grouping period is a separator, not a decimal, as in normalizeClaim', (t) => {
+  assert.deepEqual(unreadCountClaims('Published 1.200 widgets.').map(({ claim }) => claim), ['1200 widgets']);
+  assert.deepEqual(unreadCountClaims('Published 1.5 widgets.').map(({ claim }) => claim), ['1.5 widgets']);
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Published 1,200 widgets.\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Published 1.200 widgets.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Published 1.300 widgets.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['1300 widgets']);
+});
+
+test('a hyphenated digit-word count reads as the words a source writes', (t) => {
+  assert.deepEqual(unreadCountClaims('Ran 2-week sprints.').map(({ claim }) => claim), ['2 week sprints']);
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Ran 2-week sprints.\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Ran 2 week sprints.</p>', opts).verdict, 'pass');
+});

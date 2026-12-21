@@ -4083,6 +4083,31 @@ const GENERIC_COUNT_RE = new RegExp(
 );
 
 /**
+ * The text the unread count reader sees, normalized the way metricText
+ * normalizes for the metric patterns: markup stripped, links reduced to their
+ * label, spelled numbers as digits, and a hyphen between a number and a word
+ * read as the space it stands for.
+ *
+ * Every step here is one a claim can be written two ways in:
+ *   - `Published 25 [plugins](https://…)` puts brackets between the number and
+ *     its noun, so the phrase read as nothing and the source backed no count
+ *     while the same sentence without a link did;
+ *   - `Published twenty-five plugins` spelled the number out (spellNumbers);
+ *   - `2-week sprints` hyphenates the counted noun, which GENERIC_COUNT_RE
+ *     reads as the claim `2 week`, not the `2 week sprints` a source writes.
+ *
+ * The same string feeds both scans in unreadCountClaims() and the spans in
+ * countShapedMatches(), so their indexes stay aligned: one reader, one text.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function unreadCountText(text) {
+  return spellNumbers(collapseMarkdownLinks(stripMarkup(String(text ?? ''))))
+    .replace(/(\d)-(?=\p{L})/gu, '$1 ');
+}
+
+/**
  * Count-shaped matches in `text`: the span as written, where it starts, and the
  * number the span begins with.
  *
@@ -4090,7 +4115,7 @@ const GENERIC_COUNT_RE = new RegExp(
  * @returns {{span: string, index: number, number: string}[]}
  */
 function countShapedMatches(text) {
-  const clean = stripMarkup(String(text ?? ''));
+  const clean = unreadCountText(text);
 
   // Ranges the language-neutral patterns already own. "$120k and closed a
   // $90,000 deal" is currency followed by prose, and reads as two counts to a
@@ -4178,7 +4203,9 @@ export function diagnoseCoverage(targetText) {
   // horizons report "none matched the metric extractor, whose noun list is
   // English-only" -- a false warn blaming the lexicon for counts it had read fine.
   COUNT_CLAIM_RE.lastIndex = 0;
-  const plain = stripMarkup(String(targetText ?? ''));
+  // The same normalized text the spans were read from, so the two readings
+  // cannot disagree: "twenty widgets" is count-shaped and recognized, or neither.
+  const plain = unreadCountText(targetText);
   const recognized = [...plain.matchAll(COUNT_CLAIM_RE)];
   // A Chinese count the extractor read ("8 年", "30 人团队") was checked.
   // Raw here too: a plan horizon ("未来 3 个月") was read, not missed.
@@ -4208,27 +4235,53 @@ export function diagnoseCoverage(targetText) {
  * This is the lexicon-free reading for exactly those spans. It cannot say what
  * the noun means, so it keeps the words of the counting phrase as written: the
  * claim is `33 open source plugins`, and a source backs it only when it states
- * the same number beside one of the same words (`25 open source plugins` does
- * not: the number differs; `25 plugins` and `25 open source plugins` do).
+ * the same number beside the same counted noun (`25 open source plugins` does
+ * not: the number differs; `25 plugins` and `25 open source plugins` do —
+ * both count plugins). A modifier the two phrases happen to share (`open
+ * roles` / `open source plugins`) backs nothing.
  *
  * @param {string} text
- * @returns {{claim: string, number: string, words: string[]}[]}
+ * @returns {{claim: string, number: string, words: string[], nouns: string[]}[]}
  */
 export function unreadCountClaims(text) {
-  const clean = stripMarkup(String(text ?? ''));
+  const clean = unreadCountText(text);
   // Spans the lexicon read are claims of their own already; reading them again
   // here would report one count twice.
-  const read = [];
-  for (const m of clean.matchAll(COUNT_CLAIM_RE)) read.push([m.index, m.index + m[0].length]);
+  const readMatches = [...clean.matchAll(COUNT_CLAIM_RE)];
+  const read = readMatches.map((m) => [m.index, m.index + m[0].length]);
   const isRead = (i) => read.some(([from, to]) => i >= from && i < to);
+  const shaped = countShapedMatches(text);
+  // Every number the document states, in the shape isDisclosedRequirement()
+  // wants: it binds a requirement citation to ONE number among the others in
+  // its clause, so the lexicon's own matches belong in the list too.
+  const matchLike = (span, index) => Object.assign([span], { index });
+  const allMatches = [
+    ...readMatches,
+    ...shaped.map(({ span, index }) => matchLike(span, index)),
+  ].sort((a, b) => a.index - b.index);
   const out = [];
-  for (const { index, number, span } of countShapedMatches(text)) {
+  for (const { index, number, span } of shaped) {
     if (isRead(index)) continue;
     // A word glued to the number is a unit or a LaTeX length, not a noun:
     // "\vspace{-7pt}" reaches the stripper as "7pt itemize" (the brace and the
     // backslash go, the letters stay). Nothing counts "7 pt".
     if (/^[\d.,]+\p{L}/u.test(span)) continue;
-    const digits = number.replace(/[,\s]/g, '').replace(/\.$/, '');
+    // The assertion filters the lexicon path applies, so a count that asserts
+    // nothing about the candidate stays exempt here too: "your team maintains
+    // 33 plugins" is a figure about the addressed employer, and "this role
+    // requires 7 years" cites the posting. A personal claim ("I maintain 33
+    // plugins") still has to be in the sources.
+    const match = matchLike(span, index);
+    if (isDisclosedRequirement(clean, match, allMatches)) continue;
+    if (isEmployerFigure(clean, match)) continue;
+    // Grouping separators are punctuation, not value, the reading
+    // normalizeClaim already gives a claim: "1,200", "1.200" and "1 200" are
+    // one number, so a source writing 1,200 backs a CV that writes 1.200.
+    // Only a separator between digit groups counts, so "1.5" stays a decimal.
+    const digits = number
+      .replace(/(\d)[,.\s\u00a0\u202f](?=\d{3}(?!\d))/g, '$1')
+      .replace(/[,\s]/g, '')
+      .replace(/\.$/, '');
     if (!digits) continue;
     const head = countPhraseWords(span);
     if (!head.length) continue; // a CJK counter has no space to cut on
@@ -4240,6 +4293,7 @@ export function unreadCountClaims(text) {
       claim: `${digits} ${head.join(' ')}`,
       number: digits,
       words: head.filter(word => word.length > 2 && !COUNT_PHRASE_STOPS.has(word)),
+      nouns: countedNouns(head),
     });
   }
   return out;
@@ -4255,6 +4309,42 @@ const COUNT_PHRASE_STOPS = new Set([
   'before', 'during', 'against', 'about', 'plus', 'using', 'including', 'among', 'without',
   'that', 'which', 'who', 'whose', 'where', 'when', 'while',
 ]);
+
+/**
+ * A word that can follow the counted noun inside the greedy window without
+ * being it: "25 open source plugins written in Go" reads the words [open,
+ * source, plugins, written]. A phrase therefore offers its last word as the
+ * noun, and the word before it when that last one is a participle.
+ */
+const TRAILING_PARTICIPLE_RE = /(?:ed|built|made|written|done|run|led|grown|known|seen|shown|given|taken|sold|told|found|held|kept|won|sent|spent|drawn|chosen|broken|driven|spoken|worn|torn|sworn|begun|struck|taught|caught|bought|brought|fought|sought|thought)$/;
+
+/** The singular of an English count noun, so "25 plugins" and "25 plugin" agree. */
+function singularNoun(word) {
+  if (/ies$/.test(word) && word.length > 4) return `${word.slice(0, -3)}y`;
+  if (/(?:ch|sh|ss|x|z)es$/.test(word)) return word.slice(0, -2);
+  if (/s$/.test(word) && !/(?:ss|us)$/.test(word)) return word.slice(0, -1);
+  return word;
+}
+
+/** The counted-noun candidates of a counting phrase, plural folded. */
+function countedNouns(head) {
+  const last = head.at(-1);
+  if (!last) return [];
+  const nouns = [singularNoun(last)];
+  if (head.length > 1 && TRAILING_PARTICIPLE_RE.test(last)) nouns.push(singularNoun(head.at(-2)));
+  return nouns;
+}
+
+/**
+ * Whether one unread count states the same count as another: the same number
+ * and the same counted noun. A shared modifier is not a shared noun — source
+ * "Hired 25 open roles" backed target "Built 25 open source plugins" on the
+ * word "open" alone, so a count the source never stated passed.
+ */
+function unreadBacks(source, target) {
+  return source.number === target.number
+    && source.nouns.some(noun => target.nouns.includes(noun));
+}
 
 /** The words a count-shaped span counts with: those after the number, up to the first stop word. */
 function countPhraseWords(span) {
@@ -5141,10 +5231,15 @@ export function verifyFacts(targetText, {
   // not a count missing from the sources.
   const unreadReadable = !countGap && scopeTargetLanguage === 'en';
   const unreadTarget = unreadReadable ? unreadCountClaims(targetText) : [];
-  const unreadSource = unreadReadable ? unreadCountClaims(sourceText) : [];
+  // Per file, never on the joined source text: unreadCountClaims() strips
+  // markup, and stripMarkup applies latexBody to what it is given. Joined, one
+  // source holding "\documentclass" turns the other sources into LaTeX bodies
+  // and comments ("%" to end of line) — cv.md's "Grew 60% and shipped 25
+  // plugins" lost the plugins count, and with it the evidence for a claim the
+  // target restates. The other checks already map latexBody per file.
+  const unreadSource = unreadReadable ? sourceTexts.flatMap(text => unreadCountClaims(text)) : [];
   const sharesWord = (a, b) => a.words.some(word => b.words.includes(word));
-  const unreadSourceBacks = ({ number, words }) => unreadSource
-    .some(source => source.number === number && source.words.some(word => words.includes(word)));
+  const unreadSourceBacks = (span) => unreadSource.some(source => unreadBacks(source, span));
   // Only a phrase a source counts too is compared. A count-shaped span no
   // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
   // regions" in a document whose cv.md never counts regions — is left alone:
@@ -5454,6 +5549,12 @@ function plannedClaims(targetText, planTexts, options = {}) {
   // target-side horizon rule still drops those from invented claims, but the
   // plan evidence must retain the number so the letter can restate it.
   const inPlans = sourceMetricClaims(planText, { ...options, keepPlanHorizons: true });
+  // The lexicon-free counts of the same answers, for a plan whose noun the
+  // lexicon does not name: "I will publish 3 plugins" is a plan the answers
+  // state in the letter's own words, and planned.has() has to accept it.
+  const unreadInPlans = unreadCountClaims(planText);
+  const forwardUnread = [];
+  const pastUnread = new Set();
   const clean = spellNumbers(stripMarkup(targetText, { keepLineBreaks: true }));
   const forward = new Set();
   const past = new Set();
@@ -5476,9 +5577,25 @@ function plannedClaims(targetText, planTexts, options = {}) {
       else if (planAssertion) forward.add(claim);
       else past.add(claim);
     }
+    // The same clause read without the lexicon. Forward-looking only, as
+    // above: "I will publish 3 plugins" is a plan, "I published 3 plugins" is
+    // past experience the answers cannot support.
+    for (const claim of unreadCountClaims(remaining)) {
+      if (planAssertion) forwardUnread.push(claim);
+      else pastUnread.add(claim.claim);
+    }
     i = end + 1;
   }
-  return new Set([...forward].filter(claim => inPlans.has(claim) && !past.has(claim)));
+  // A plan backs a claim in the letter when the two state the same count: the
+  // same number and the same counted noun, exactly as a source does.
+  const plannedUnread = forwardUnread
+    .filter(claim => !pastUnread.has(claim.claim))
+    .filter(claim => unreadInPlans.some(plan => unreadBacks(plan, claim)))
+    .map(claim => claim.claim);
+  return new Set([
+    ...[...forward].filter(claim => inPlans.has(claim) && !past.has(claim)),
+    ...plannedUnread,
+  ]);
 }
 
 /** Say which sources the gate read, so nobody looks for evidence it never checked. */
