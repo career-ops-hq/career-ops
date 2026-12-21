@@ -5131,9 +5131,10 @@ export function verifyFacts(targetText, {
   // document holding one recognised count silenced the coverage warning for
   // the rest (#9641: "33 plugins" passed against a cv.md saying 25). Read those
   // spans without the lexicon and compare them with the same reading of the
-  // sources. A document the coverage diagnostic already flagged is left to it:
-  // there every count is unread and the warning says so, and blocking on a
-  // guess would trade a reported gap for a wall.
+  // sources, for the phrases a source counts too. A document the coverage
+  // diagnostic already flagged is left to it: there every count is unread and
+  // the warning says so, and blocking on a guess would trade a reported gap
+  // for a wall.
   // English documents only. In a language whose nouns inflect (Turkish "90
   // günde") or that the lexicon reads through its own word list, a count-shaped
   // phrase the lexicon does not name is usually a form of a noun it does read,
@@ -5141,9 +5142,16 @@ export function verifyFacts(targetText, {
   const unreadReadable = !countGap && scopeTargetLanguage === 'en';
   const unreadTarget = unreadReadable ? unreadCountClaims(targetText) : [];
   const unreadSource = unreadReadable ? unreadCountClaims(sourceText) : [];
+  const sharesWord = (a, b) => a.words.some(word => b.words.includes(word));
   const unreadSourceBacks = ({ number, words }) => unreadSource
     .some(source => source.number === number && source.words.some(word => words.includes(word)));
+  // Only a phrase a source counts too is compared. A count-shaped span no
+  // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
+  // regions" in a document whose cv.md never counts regions — is left alone:
+  // without the lexicon this reading cannot say what noun the number counts,
+  // and blocking on that guess would turn every unlisted noun into a wall.
   const unreadInvented = unreadTarget
+    .filter(span => unreadSource.some(source => sharesWord(span, source)))
     .filter(span => !unreadSourceBacks(span))
     .map(span => span.claim)
     .filter(claim => !allowed.has(claim) && !planned.has(claim));

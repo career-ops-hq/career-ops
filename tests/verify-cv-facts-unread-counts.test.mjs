@@ -99,3 +99,19 @@ test('a document the coverage diagnostic flagged keeps its warning, not a block'
   assert.equal(r.coverage?.reason, 'no-count-claims-recognized');
   assert.deepEqual(r.invented, []);
 });
+
+test('a count-shaped span no source counts is left alone', (t) => {
+  // The lexicon-free reading cannot tell a counted noun from any other word
+  // after a number, so it compares only a phrase a source counts too. A
+  // version ("GPT-4 so writers …"), a ratio, or "across 3 regions" against a
+  // cv.md that never counts regions stays a clean pass, as before.
+  const dir = mkdtempSync(join(tmpdir(), 'cv-unread-counts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'cv.md');
+  writeFileSync(source, '# Jane Doe\n\n- Ran campaigns using Salesforce.\n');
+  const r = verifyFacts('<p>Grew pipeline using Salesforce across 3 regions.</p>', {
+    sourcePaths: [source], configPath: join(dir, 'cv-facts.json'),
+  });
+  assert.equal(r.verdict, 'pass');
+  assert.deepEqual(r.invented, []);
+});
