@@ -8,6 +8,7 @@ username of whoever contributes, and the name of whoever grants the license
 (`contributor` and `signed_by`, see [the manifest](#the-contribution-manifest)).
 Postings are always read from the employer's own board, on your machine.
 
+- [Share a company you know](#share-a-company-you-know)
 - [What a row looks like](#a-row)
 - [Files](#files)
 - [Contributing boards](#contributing-boards)
@@ -15,6 +16,32 @@ Postings are always read from the employer's own board, on your machine.
 - [Validation](#validation)
 - [Removal at an employer's request](#removal-at-an-employers-request)
 - [License](#license)
+
+## Share a company you know
+
+Ask your agent: "I want to share a company with career-ops" and give it the
+link to the company's job page, or let it look for the boards in your own files
+that the registry does not have (`node employers-gap.mjs`). It writes the line
+for each board and checks it (`seeds/employers-import.mjs`, then
+`seeds/employers-validate.mjs`). You need a GitHub account; you do not need git.
+
+1. Open [`employers/`](https://github.com/career-ops-hq/career-ops/tree/main/employers)
+   on GitHub, choose **Add file**, then **Create new file**. GitHub makes a copy
+   of the repository in your account for the change.
+2. Name the file `inbox/<YYYY-MM-DD>-<github-username>.ndjson` and paste the
+   lines your agent wrote.
+3. Choose **Commit changes**, then **Propose changes**, then
+   **Create pull request**.
+
+Only the board's address and the company's name are shared (and its website,
+if you give one). The pull request is public: anyone can see your GitHub
+username next to the companies you added, and the commit carries the name and
+email your GitHub account uses for web commits. Your username is credited, and
+the lines are licensed under CC BY 4.0 (see [License](#license)). A maintainer
+reviews the pull request. Once it is merged and folded into the registry, the
+boards ship to everyone with the next career-ops release. When the Map starts
+reading them is a separate step, with no fixed date. The details are in
+[Contributing boards](#contributing-boards).
 
 ## A row
 
@@ -66,9 +93,10 @@ employers/
 Every release carries the registry to existing installs: the updater copies
 `boards/`, `contributions/` (the manifests, with the attribution some sources
 require), `LICENSE` and `THIRD_PARTY_NOTICES.md`. `inbox/` stays in this
-repository. An install uses its copy only to compare (see
-[Boards your install knows](#boards-your-install-knows)); the scanner does not
-read boards from it. CI warns when `boards/` passes 25 MB, so a maintainer can
+repository. An install uses its copy to compare (see
+[Boards your install knows](#boards-your-install-knows)) and to pick boards
+into `portals.yml` (see [Picking boards](#picking-boards)); the scanner does
+not read boards from it. CI warns when `boards/` passes 25 MB, so a maintainer can
 look at how the data is stored; past that size the release could carry only the
 sorted `careers_url` keys, or a compressed copy.
 
@@ -97,7 +125,30 @@ set aside with their reason.
 
 What it would share is the board address only (`careers_url`), never a
 posting, a title, your tracker or which file it came from. `--out <file>`
-writes that list, one URL per line; the script itself sends nothing.
+writes that list, one URL per line. Only `--send <file>`, run after you say
+yes, sends that list to career-ops.org. The checks above ask each board's own
+system for its jobs and send nothing to career-ops.org.
+
+## Picking boards
+
+```
+node employers-pick.mjs --name telefonica
+node employers-pick.mjs --name telefonica --write
+```
+
+adds boards from the registry to your `portals.yml`, where the scanner reads
+them as any other `tracked_companies` entry. It uses no network and no AI.
+Choose with names, `--name`, `--website` or `--ats`; at least one is needed,
+and several must all match. Without `--write` it only shows what it
+would add. With `--write` it keeps a copy of the file next to it
+(`portals.yml.bak-<time>`) and adds the entries at the end of
+`tracked_companies`, leaving the rest of the file as it was.
+
+It never picks a retired board, nor a board on Rippling, whose terms of use do
+not allow automated access, or on iCIMS, UKG or BambooHR. A board `portals.yml` already
+has, by name or by board, is skipped. It adds at most 25 boards a run
+(`--max`, up to 100): when more would be added, `--write` adds none and asks
+for a narrower filter.
 
 ## Contributing boards
 
@@ -325,7 +376,7 @@ not act on it.
 
 An employer can ask for its row to be removed, either with the
 [employer removal issue form](https://github.com/career-ops-hq/career-ops/issues/new?template=employer-removal.yml)
-or by email to **hi@santifer.io**. Within 7 days a maintainer marks the row
+or by email to **hi@santifer.io**. Within 72 hours a maintainer marks the row
 `retired: true` with `retired_reason: owner_request`. The row stays in the
 file, retired, so the board is not added again by a later contribution, and
 tools that read the registry stop reading that board.

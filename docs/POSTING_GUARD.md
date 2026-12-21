@@ -22,6 +22,7 @@ cat posting.md | node posting-guard.mjs --text --out clean.md # clean text to a 
 | `--in FILE` | Read the posting from a file (default: stdin). A relative path resolves against the data root, as the modes write `jds/{slug}.md`; one starting with `./` or `../` names the working directory instead |
 | `--html` / `--text` | Force the input mode; omitted = auto-detect from the first 2000 chars |
 | `--json` | Emit findings only (no cleaned text), for machine consumption |
+| `--verdict` | Emit the `**Integrity:**` line alone. Use it wherever an agent reads the output: the findings quote the hidden text the guard removed. Not with `--json` |
 | `--out FILE` | Write the cleaned text to a file. Same path resolution as `--in`, and it is refused when it names the `--in` file |
 
 Exit `0` when the run completed; `2` when the input could not be read, when `--out` could not be
@@ -60,6 +61,26 @@ gate or a report. `--out` is what produces the text the evaluation step reads.
 
 Record the verdict in the report's Block G as `**Integrity:** clean` or `**Integrity:** flagged` so the
 judgment is citable later instead of implicit.
+
+### Where code runs it (#46)
+
+Every code path that hands posting text to a model runs the guard first and fails rather than send raw
+text when it cannot:
+
+| Path | How |
+|---|---|
+| `gemini-eval.mjs`, `openai-eval.mjs`, `ollama-eval.mjs`, `batch-evaluate-gemini.mjs`, `openrouter-runner.mjs` | `guardPosting()`: the model reads the cleaned text, `blockG` (the verdict line and its class names, never finding text) goes ahead of the untrusted envelope as Block G input, and `withIntegrityLine()` pins the saved report's Block G line to the guard's verdict |
+| `openai-tailor.mjs` | `guardPosting()`: the model reads the cleaned text (tailoring has no Block G) |
+| `batch/batch-runner.sh` | `guard_jd_file` replaces the prefetched JD file with the cleaned text and passes its verdict line to the worker as `Posting guard verdict: **Integrity:** ...` (`--verdict`, never the findings); a guard failure fails the offer |
+| `capture-server.mjs` | guards the extension's text and returns `integrity` in the response; the capture itself stays verbatim |
+
+Agent-driven reads (`auto-pipeline` Step 0, `oferta`'s **Integrity gate**, a batch worker's WebFetch
+fallback) run the CLI above with `--verdict`. A fetch through an agent tool reaches the model before the
+guard can run, so for those reads the guard governs what is evaluated and archived, not what the model
+first saw; the instruction-level rule in `AGENTS.md` covers that first read. A batch run that must guard
+every posting before any model reads it uses `--thin-action browser-extract` (or `skip`) instead of the
+default `webfetch`, so no worker fetches a posting itself. The gate judges a JD by its guarded text, so a page made only of invisible characters counts as empty. When a worker writes a pointer instead of pasting the JD, the runner saves the guarded text it evaluated as `jds/{report}-{company-slug}-batch-jd.md`. `tests/posting-guard-coverage.test.mjs` fails when a new LLM call site or
+agent spawner appears without a guard call or a stated exclusion.
 
 ## Non-goals
 

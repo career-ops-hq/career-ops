@@ -19,8 +19,8 @@ import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget } from './tracker-parse.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, trackerLinkDirsFor, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -327,21 +327,11 @@ function normalizeScalar(value) {
 }
 
 export function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([key]) => MACHINE_SUMMARY_FIELDS.has(key))
-    );
-  } catch {
-    return null;
-  }
+  const parsed = loadMachineSummary(content);
+  if (!parsed) return null;
+  return Object.fromEntries(
+    Object.entries(parsed).filter(([key]) => MACHINE_SUMMARY_FIELDS.has(key))
+  );
 }
 
 // --- Via channel analysis (#1596 follow-up) ---
@@ -437,7 +427,8 @@ const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Golang|R
 const ci = (w) => w.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
 // "Go-based" is the language; "Go-to-market" and friends are prose compounds.
 const GO_COMPOUND_PROSE = `(?!-(?:${ci('to')}-|${['getter', 'between', 'live', 'ahead', 'around', 'kart'].map(ci).join('|')})\\b)`;
-const GO_PROSE_NEXT = ['live', 'ahead', 'beyond', 'deeper', 'back', 'forward', 'through', 'on-?site'].map(ci).join('|');
+// Words after which "Go" is the verb: "Go live", "Go above and beyond".
+const GO_PROSE_NEXT = ['live', 'ahead', 'above', 'beyond', 'deeper', 'back', 'forward', 'through', 'on-?site'].map(ci).join('|');
 const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${ci('to')}|${GO_PROSE_NEXT})\b)`, 'g');
 // "using Go to build ..." names the language even though "Go to" alone is
 // imperative prose ("Go to production ownership"): a language-use word before
@@ -446,10 +437,11 @@ const GO_USE_WORDS = [['using'], ['in'], ['with'], ['of'], ['writing'], ['write'
   .map(ws => ws.map(ci).join('\\s+')).join('|');
 const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:${GO_USE_WORDS})\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${GO_PROSE_NEXT})\b)(?!\s+${ci('to')}\s+${ci('market')}\b)`, 'g');
 // Words that are also ordinary English. They count as a technology only in the
-// spelling the technology uses (REST, Swift) and not before a prose noun that
-// makes them an adjective ("Swift turnaround"); "the rest of the week" and
-// "swift turnaround" must never read as a stack requirement.
-const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift'], ['rails', 'Rails'], ['ruby', 'Ruby'], ['java', 'Java']]);
+// spelling the technology uses (REST, Swift, React) and not before a prose noun
+// that makes them an adjective ("Swift turnaround"); "the rest of the week",
+// "swift turnaround" and "react quickly to incidents" must never read as a
+// stack requirement.
+const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift'], ['rails', 'Rails'], ['ruby', 'Ruby'], ['java', 'Java'], ['react', 'React']]);
 // A lowercase "rest" or "swift" is still the technology when the next word
 // says so ("rest API", "swift programming").
 const AMBIGUOUS_TECH_CONTEXT = {
@@ -460,6 +452,11 @@ const AMBIGUOUS_TECH_CONTEXT = {
   rails: /^\s+(?:framework|developers?|development|engineers?|engineering|apps?|applications?|code|api|backends?|web|projects?|experience|\d+)\b/i,
   ruby: /^\s+(?:on\s+rails\b|developers?|development|engineers?|engineering|programming|gems?|code|backends?|experience)/i,
   java: /^\s+(?:developers?|development|engineers?|engineering|programming|code|backends?|spring(?:boot)?|jdk|jvm|ee|se|experience|\d+)\b/i,
+  // "react quickly" and "react to feedback" are the verb; a lowercase react
+  // names the library when the next word says so ("react developer",
+  // "react js", "react 18"); joined forms like "react/hooks" and the
+  // existing "react-native" spelling count too.
+  react: /^(?:-native|(?:\s+|[/-])(?:js|developers?|development|engineers?|engineering|components?|hooks?|apps?|applications?|code|front-?ends?|experience|\d+))\b/i,
   // "swift programming" names the language outright. "swift development",
   // "swift engineers" and the like name it too, unless the phrase goes on as an
   // adjective ("swift development cycles", "swift code reviews").
@@ -475,11 +472,14 @@ const RUBY_ON_RAILS_RE = /(?<=\bruby\s+on\s+)rails(?!\w)/gi;
 // The one exception is the data structure: "Ruby red-black tree" is not the colour.
 // Any other "red-..." (red-colored, red-hot) and any "red" word stays prose.
 const RUBY_PROSE_NEXT = /^\s+red\b(?!-black(?:-tree)?\b)/i;
-// An all-caps JAVA / RUBY / RAILS is a deliberate spelling, not lowercase prose.
-const SHOUTED_TECH = new Set(['java', 'ruby', 'rails']);
-// A lowercase java / ruby / rails also names the stack in a skills phrase
-// ("lack of java", "experience with rails") or in a list next to another
-// technology ("java, spring", "python, java", "ruby/rails").
+// A skills lead-in or neighboring technology can also precede a verb:
+// "strong and react quickly", "Python and react promptly".
+const REACT_PROSE_NEXT = /^(?:[/-]to|(?:\s+|[/-])(?:quickly|calmly|appropriately|effectively|promptly|rapidly|immediately|accordingly|as\s+needed|and\s+remain))\b/i;
+// An all-caps JAVA / RUBY / RAILS / REACT is a deliberate spelling, not lowercase prose.
+const SHOUTED_TECH = new Set(['java', 'ruby', 'rails', 'react']);
+// A lowercase java / ruby / rails / react also names the stack in a skills
+// phrase ("lack of java", "experience with rails") or in a list next to another
+// technology ("java, spring", "python, java", "ruby/rails", "react, angular").
 const STACK_LEAD_IN = /(?:\b(?:lack\s+of|knowledge\s+of|experience\s+(?:with|in)|proficien(?:t|cy)\s+(?:in|with)|skills?\s+(?:in|with)|expertise\s+(?:in|with)|familiar(?:ity)?\s+with|background\s+in|strong|missing|without))\s+(?:(?:and|or)\s+)?$/i;
 const LIST_SEP = String.raw`\s*(?:,|/|&|\+|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?`;
 const LIST_AFTER = new RegExp(`^${LIST_SEP}(${TECH_MENTION_RE.source}|spring(?:\\s*boot)?)`, 'i');
@@ -487,8 +487,8 @@ const LIST_BEFORE = new RegExp(`(${TECH_MENTION_RE.source})${LIST_SEP}$`, 'i');
 /** Is the tech word a plain, unambiguous technology (not itself a lowercase ambiguous word)? */
 function isPlainTech(word) {
   const lower = word.toLowerCase();
-  // java / ruby / rails vouch for one another in a list ("ruby/rails"); rest and
-  // swift do not, since they are ordinary words more often than not.
+  // java / ruby / rails / react vouch for one another in a list ("ruby/rails");
+  // rest and swift do not, since they are ordinary words more often than not.
   return !AMBIGUOUS_TECH.has(lower) || word === AMBIGUOUS_TECH.get(lower) || SHOUTED_TECH.has(lower);
 }
 /** Does a lowercase ambiguous word sit in a skills phrase or a list of technologies? */
@@ -536,8 +536,11 @@ export function extractTechMentions(description) {
     if (exact) {
       const tail = text.slice(m.index + m[0].length);
       const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
-      if (m[0] !== exact && !shouted && !AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
-        && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
+      if (m[0] !== exact && !shouted) {
+        if (lower === 'react' && REACT_PROSE_NEXT.test(tail)) continue;
+        if (!AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
+          && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
+      }
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
       if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }
@@ -1706,8 +1709,10 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
       }
     }
     const outcome = classifyOutcome(e.status);
-    const trackerScore = parseFloat(e.score);
-    const score = Number.isFinite(trackerScore)
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(e.score);
+    const score = trackerScore > 0
       ? trackerScore
       : (Number.isFinite(reportData?.scores?.global) ? reportData.scores.global : 0);
 

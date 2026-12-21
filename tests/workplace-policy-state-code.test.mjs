@@ -306,3 +306,53 @@ test('a workplace suffix after a country keeps it with its place', () => {
   });
   assert.deepEqual(germany('Berlin - Germany (Hybrid)'), { eligible: true, reason: 'onsite_location_allowed' });
 });
+
+// #8986: a US town can share a country's name. The state after the comma puts
+// it in the US, so the country word is the town's and the place is home.
+test('a US town named like a country is read by its state, not as the country', () => {
+  const us = buildWorkplacePolicy({
+    remote_countries: ['United States'],
+    onsite_locations: ['Jersey City', 'New Jersey', 'NJ', 'Lebanon', 'Peru', 'Mexico', 'Poland', 'St Helier', 'Beirut', 'Germany', 'Tbilisi'],
+  });
+  for (const location of [
+    'Jersey City, NJ',
+    'Jersey City, New Jersey',
+    'Jersey City, NJ (Hybrid)',
+    'Lebanon, PA',
+    'Lebanon, Pennsylvania',
+    'Peru, IN',
+    'Mexico, MO',
+    'Poland, OH',
+  ]) {
+    assert.deepEqual(us(location), { eligible: true, reason: 'onsite_location_allowed' }, location);
+  }
+  // The country itself, a city in it, and a country written with its own ISO
+  // code stay foreign. Georgia is a state and a country, so it is not read as US.
+  for (const location of ['St Helier, Jersey', 'Beirut, Lebanon', 'Germany, DE', 'Tbilisi, Georgia']) {
+    assert.equal(us(location).reason, 'onsite_country_restricted', location);
+  }
+
+  // A policy for the country does not claim the US town.
+  const lebanon = buildWorkplacePolicy({
+    remote_countries: ['Lebanon'],
+    onsite_locations: ['Lebanon'],
+  });
+  assert.equal(lebanon('Lebanon, PA').reason, 'onsite_country_restricted');
+});
+
+// A full state name can itself carry a country word ("New Jersey", "New
+// Mexico"). It is read before the town's country words, so the state's own
+// words do not make the place foreign.
+test('a full state name with a country word in it keeps the place in the US', () => {
+  const us = buildWorkplacePolicy({
+    remote_countries: ['United States'],
+    onsite_locations: ['Newark', 'Albuquerque', 'Lebanon', 'St Helier', 'Mexico City'],
+  });
+  for (const location of ['Newark, New Jersey', 'Albuquerque, New Mexico', 'Lebanon, New Jersey']) {
+    assert.deepEqual(us(location), { eligible: true, reason: 'onsite_location_allowed' }, location);
+  }
+  // The bare country word is not a state name: these stay foreign.
+  for (const location of ['St Helier, Jersey', 'Mexico City, Mexico']) {
+    assert.equal(us(location).reason, 'onsite_country_restricted', location);
+  }
+});

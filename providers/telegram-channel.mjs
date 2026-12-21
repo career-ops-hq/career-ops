@@ -31,7 +31,7 @@
 // A private channel, one with the preview switched off, or a page whose
 // markup no longer parses is reported as an error — never as an empty board.
 
-import { htmlToText, DESCRIPTION_CAP } from './_html-to-text.mjs';
+import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 
@@ -577,7 +577,7 @@ export function postToJob(post) {
     url: link.url,
     company,
     location: '',
-    description: post.description.slice(0, DESCRIPTION_CAP - source.length) + source,
+    description: post.description + source,
     ...(post.postedAt !== undefined ? { postedAt: post.postedAt } : {}),
   };
 }
