@@ -47,6 +47,13 @@ import {
 } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import {
+  loadCandidateExperience,
+  segregateByExperience,
+  appendExperienceMismatches,
+  resolveMismatchPath,
+  founditExperienceLabels,
+} from './lib/experience-filter.mjs';
 
 // ── Constants ──────────────────────────────────────────────────────────
 
@@ -281,7 +288,7 @@ async function scrapeDom(page, baseUrl, verbose) {
  * Mimics human behavior: goes to homepage, types in search bar, presses Enter,
  * clicks UI filters (best-effort), and paginates via the Next button.
  */
-async function scrapeFoundit(page, keyword, sinceDays, maxPages, verbose) {
+async function scrapeFoundit(page, keyword, sinceDays, maxPages, verbose, expLabels = ['Fresher', '< 1 Year', '1-2 Years']) {
   const rawJobs = [];
 
   const captured = [];
@@ -327,11 +334,14 @@ async function scrapeFoundit(page, keyword, sinceDays, maxPages, verbose) {
     // 2. Best-effort Filters
     // Since UI changes frequently, we use very broad text selectors.
     try {
-      // Experience: fresher or 1-2 years
-      const fresherLabel = page.locator('label:has-text("Fresher"), label:has-text("< 1 Year"), label:has-text("1-2 Years")').first();
-      if (await fresherLabel.isVisible({ timeout: 2000 })) {
-        await fresherLabel.click();
-        await page.waitForTimeout(1_000);
+      // Experience labels derived from config/profile.yml when set
+      for (const label of expLabels) {
+        const chk = page.locator(`label:has-text("${label}")`).first();
+        if (await chk.isVisible({ timeout: 1000 }).catch(() => false)) {
+          await chk.click();
+          await page.waitForTimeout(500);
+          break;
+        }
       }
     } catch { /* ignore */ }
 
@@ -421,7 +431,10 @@ async function main() {
   const date   = localToday();
   const cutoff = Date.now() - opts.sinceDays * 86_400_000;
 
-  console.log(`Foundit scan — keywords: ${keywords.length} | since: ${opts.sinceDays}d | exp: 0–2 yrs${opts.dryRun ? ' | DRY RUN' : ''}`);
+  const candidateExperience = loadCandidateExperience();
+  const expLabels = founditExperienceLabels(candidateExperience);
+  const expBanner = candidateExperience ? candidateExperience.label : '0–2 yrs (default)';
+  console.log(`Foundit scan — keywords: ${keywords.length} | since: ${opts.sinceDays}d | exp: ${expBanner}${opts.dryRun ? ' | DRY RUN' : ''}`);
 
   const browser = await chromium.launch({ headless: !opts.headed });
   const context = await browser.newContext({
@@ -441,7 +454,7 @@ async function main() {
     for (let i = 0; i < keywords.length; i++) {
       const kw = keywords[i];
       if (opts.verbose) console.log(`  [foundit] keyword: "${kw}"`);
-      const kwJobs = await scrapeFoundit(page, kw, opts.sinceDays, opts.pages, opts.verbose);
+      const kwJobs = await scrapeFoundit(page, kw, opts.sinceDays, opts.pages, opts.verbose, expLabels);
       allRaw.push(...kwJobs);
       if (opts.verbose) console.log(`    → ${kwJobs.length} raw (${allRaw.length} merged so far)`);
       if (i < keywords.length - 1) await page.waitForTimeout(1_000 + Math.random() * 1_500);
@@ -481,6 +494,10 @@ async function main() {
     newOffers.push(offer);
   }
 
+  const expSeg = segregateByExperience(newOffers, candidateExperience);
+  const passingOffers = expSeg.passing;
+  const experienceMismatches = expSeg.mismatched;
+
   // Summary
   console.log(`\n${'━'.repeat(45)}`);
   console.log(`Foundit Scan — ${date}`);
@@ -491,27 +508,42 @@ async function main() {
   console.log(`Dropped (location): ${droppedLocation}`);
   console.log(`Dropped (date):     ${droppedDate}`);
   console.log(`Duplicates:         ${droppedDupe}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  if (candidateExperience) {
+    console.log(`Experience (${candidateExperience.label}): ${expSeg.matched.length} matched, ${expSeg.unstated.length} unstated (kept), ${experienceMismatches.length} segregated`);
+  }
+  console.log(`New offers:         ${passingOffers.length}`);
 
-  if (newOffers.length > 0) {
+  if (passingOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of passingOffers) {
       const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
       console.log(`  + ${posted} | ${o.company} | ${o.title} | ${o.location || 'N/A'}\n    ${o.url}`);
     }
   }
+  if (experienceMismatches.length > 0) {
+    console.log(`\nExperience-mismatch links (${experienceMismatches.length}):`);
+    for (const o of experienceMismatches) {
+      console.log(`  - ${o.company} | ${o.title} | ${o.note}\n    ${o.url}`);
+    }
+  }
 
-  if (!opts.dryRun && newOffers.length > 0) {
-    await appendToPipeline(newOffers);
-    await appendToScanHistory(newOffers, date, 'added');
-    console.log(`\nSaved to data/pipeline.md and data/scan-history.tsv`);
+  if (!opts.dryRun && (passingOffers.length > 0 || experienceMismatches.length > 0)) {
+    if (passingOffers.length > 0) {
+      await appendToPipeline(passingOffers);
+      await appendToScanHistory(passingOffers, date, 'added');
+      console.log(`\nSaved to data/pipeline.md and data/scan-history.tsv`);
+    }
+    if (experienceMismatches.length > 0) {
+      await appendExperienceMismatches(experienceMismatches, { date });
+      console.log(`Segregated links saved to ${resolveMismatchPath()}`);
+    }
   } else if (opts.dryRun) {
     console.log('\n(dry run — not saved)');
   } else {
     console.log('\nNothing new.');
   }
 
-  if (newOffers.length > 0) console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
+  if (passingOffers.length > 0) console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
 }
 
 if (isMainModule(import.meta.url)) {

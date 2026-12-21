@@ -50,6 +50,13 @@ import workday from './providers/workday.mjs';
 import icims from './providers/icims.mjs';
 import { buildTitleFilter, buildLocationFilter, buildContentFilter, matchedTitleKeywords, loadSeenUrls, normalizeUrlForDedup, appendToPipeline, appendToScanHistory, loadBlacklist, parseSinceDays, PORTALS_PATH, PIPELINE_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
+import {
+  loadCandidateExperience,
+  segregateByExperience,
+  applyOllamaExperienceTieBreaker,
+  appendExperienceMismatches,
+  resolveMismatchPath,
+} from './lib/experience-filter.mjs';
 import { SEED_SOURCES, toPortalEntry } from './seeds/vc-portfolios.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -1062,7 +1069,11 @@ async function main() {
   }
 
   const blacklistResult = filterBlacklistedOffers(newOffers, blacklist, { includeBlacklisted: opts.includeBlacklisted });
-  let offers = blacklistResult.offers;
+  const candidateExperience = loadCandidateExperience();
+  const expStage1 = segregateByExperience(blacklistResult.offers, candidateExperience);
+  const expSeg = await applyOllamaExperienceTieBreaker(expStage1, candidateExperience);
+  const experienceMismatches = expSeg.mismatched;
+  let offers = expSeg.passing;
   if (offers.length && opts.liveness) offers = await filterLive(offers);
   offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
 
@@ -1096,6 +1107,13 @@ async function main() {
     }
   }
   if (droppedContent) log(`Content-filtered:   ${droppedContent}`);
+  if (candidateExperience) {
+    const stretchPart = expSeg.stretch?.length ? `, ${expSeg.stretch.length} stretch (kept)` : '';
+    const ollamaPart = expSeg.ollama?.segregated
+      ? ` [ollama: ${expSeg.ollama.segregated}/${expSeg.ollama.checked} segregated]`
+      : '';
+    log(`Experience (${candidateExperience.label}): ${expSeg.matched.length} matched${stretchPart}, ${expSeg.unstated.length} unstated (kept), ${experienceMismatches.length} segregated${ollamaPart}`);
+  }
   log(`New matches:        ${offers.length}`);
 
   if (offers.length) {
@@ -1138,6 +1156,15 @@ async function main() {
       } catch (err) {
         console.error(`⚠️  Could not write markdown digest: ${err.message}`);
       }
+    }
+  }
+  if (experienceMismatches.length > 0 && !opts.dryRun) {
+    await appendExperienceMismatches(experienceMismatches, { date });
+    log(`Segregated experience-mismatch links saved to ${resolveMismatchPath()}`);
+  } else if (experienceMismatches.length > 0) {
+    log(`\nExperience-mismatch links (${experienceMismatches.length}):`);
+    for (const o of experienceMismatches) {
+      log(`  - ${o.company} | ${o.title} | ${o.note}\n    ${o.url}`);
     }
   }
 

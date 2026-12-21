@@ -182,3 +182,6 @@ documents/*
 data/intake-state.json
 
 .venv/
+# Python bytecode cache
+__pycache__/
+*.py[cod]

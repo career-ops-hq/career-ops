@@ -39,6 +39,12 @@ import {
 } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import {
+  loadCandidateExperience,
+  segregateByExperience,
+  appendExperienceMismatches,
+  resolveMismatchPath,
+} from './lib/experience-filter.mjs';
 
 // ── Constants ──────────────────────────────────────────────────────────
 
@@ -330,10 +336,11 @@ async function main() {
   // the allowed cities per-result, so there is no need to search per-city and
   // inflate request volume (and ban risk on a site whose ToS forbids scraping).
   const keywords = opts.query ? [opts.query] : allKeywords(config);
-  // Experience filter: CLI flag > portals.yml > DEFAULT_EXPERIENCE (0).
+  // Experience filter: CLI flag > portals.yml > config/profile.yml > DEFAULT_EXPERIENCE (0).
+  const candidateExperience = loadCandidateExperience();
   const minExperience = opts.experience !== null
     ? opts.experience
-    : (config?.instahyre?.min_experience ?? DEFAULT_EXPERIENCE);
+    : (config?.instahyre?.min_experience ?? candidateExperience?.minYears ?? DEFAULT_EXPERIENCE);
 
   const titleFilter    = buildTitleFilter(config?.title_filter);
   const locationFilter = buildLocationFilter(config?.location_filter);
@@ -396,6 +403,10 @@ async function main() {
     newOffers.push(offer);
   }
 
+  const expSeg = segregateByExperience(newOffers, candidateExperience);
+  const passingOffers = expSeg.passing;
+  const experienceMismatches = expSeg.mismatched;
+
   // Summary
   console.log(`\n${'━'.repeat(45)}`);
   console.log(`Instahyre Scan — ${date}`);
@@ -406,27 +417,42 @@ async function main() {
   console.log(`Dropped (location): ${droppedLocation}`);
   console.log(`Dropped (date):     ${droppedDate}`);
   console.log(`Duplicates:         ${droppedDupe}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  if (candidateExperience) {
+    console.log(`Experience (${candidateExperience.label}): ${expSeg.matched.length} matched, ${expSeg.unstated.length} unstated (kept), ${experienceMismatches.length} segregated`);
+  }
+  console.log(`New offers:         ${passingOffers.length}`);
 
-  if (newOffers.length > 0) {
+  if (passingOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of passingOffers) {
       const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
       console.log(`  + ${posted} | ${o.company} | ${o.title} | ${o.location || 'N/A'}\n    ${o.url}`);
     }
   }
+  if (experienceMismatches.length > 0) {
+    console.log(`\nExperience-mismatch links (${experienceMismatches.length}):`);
+    for (const o of experienceMismatches) {
+      console.log(`  - ${o.company} | ${o.title} | ${o.note}\n    ${o.url}`);
+    }
+  }
 
-  if (!opts.dryRun && newOffers.length > 0) {
-    await appendToPipeline(newOffers);
-    await appendToScanHistory(newOffers, date, 'added');
-    console.log(`\nSaved to data/pipeline.md and data/scan-history.tsv`);
+  if (!opts.dryRun && (passingOffers.length > 0 || experienceMismatches.length > 0)) {
+    if (passingOffers.length > 0) {
+      await appendToPipeline(passingOffers);
+      await appendToScanHistory(passingOffers, date, 'added');
+      console.log(`\nSaved to data/pipeline.md and data/scan-history.tsv`);
+    }
+    if (experienceMismatches.length > 0) {
+      await appendExperienceMismatches(experienceMismatches, { date });
+      console.log(`Segregated links saved to ${resolveMismatchPath()}`);
+    }
   } else if (opts.dryRun) {
     console.log('\n(dry run — not saved)');
   } else {
     console.log('\nNothing new.');
   }
 
-  if (newOffers.length > 0) console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
+  if (passingOffers.length > 0) console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
 }
 
 if (isMainModule(import.meta.url)) {

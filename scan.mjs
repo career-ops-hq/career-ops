@@ -74,6 +74,13 @@ import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { promoteKnownFragmentIdentity } from './url-key.mjs';
+import {
+  loadCandidateExperience,
+  segregateByExperience,
+  applyOllamaExperienceTieBreaker,
+  appendExperienceMismatches,
+  resolveMismatchPath,
+} from './lib/experience-filter.mjs';
 
 try {
   const { config } = await import('dotenv');
@@ -2735,6 +2742,7 @@ async function main() {
   const cooldownOffers = [];
   let totalFound = 0;
   let totalFilteredTitle = 0;
+  const rejectedTitleCounts = new Map();
   let totalFilteredTier = 0;
   let totalFilteredLocation = 0;
   let totalFilteredPostingAge = 0;
@@ -2847,6 +2855,13 @@ async function main() {
 
         if (!titleFilter(job.title)) {
           totalFilteredTitle++;
+          const normTitle = String(job.title || '').replace(/\s+/g, ' ').trim();
+          if (normTitle.length >= 4 && normTitle.length <= 80) {
+            const key = normTitle.toLowerCase();
+            const cur = rejectedTitleCounts.get(key);
+            if (cur) cur.count++;
+            else rejectedTitleCounts.set(key, { title: normTitle, count: 1 });
+          }
           continue;
         }
         if (classifyTier && skipTiers.includes(classifyTier(job.title))) {
@@ -2927,15 +2942,25 @@ async function main() {
 
   await parallelFetch(tasks, CONCURRENCY);
 
+  // 5.4. Segregate by candidate experience level from config/profile.yml.
+  // Matches AND postings with NO experience requirement mentioned stay in
+  // the passing list so the user can review them. Explicit mismatches are
+  // segregated into data/experience-mismatch.md (never silently lost).
+  const candidateExperience = loadCandidateExperience(PROFILE_PATH);
+  const expStage1 = segregateByExperience(newOffers, candidateExperience);
+  const expSeg = await applyOllamaExperienceTieBreaker(expStage1, candidateExperience, { profilePath: PROFILE_PATH });
+  const passingOffers = expSeg.passing;
+  const experienceMismatches = expSeg.mismatched;
+
   // 5.5. Optional liveness verification — drop expired and guard-rejected postings
-  let verifiedOffers = newOffers;
+  let verifiedOffers = passingOffers;
   let expiredOffers = [];
   let droppedOffers = [];
   let invalidOffers = [];
   let migratedOffers = [];
-  if (verify && newOffers.length > 0) {
-    console.log(`\nVerifying liveness of ${newOffers.length} new offer(s) with Playwright (sequential)...`);
-    const result = await verifyOffers(newOffers, { headedFallback, throttleBaseMs, rediscover });
+  if (verify && passingOffers.length > 0) {
+    console.log(`\nVerifying liveness of ${passingOffers.length} new offer(s) with Playwright (sequential)...`);
+    const result = await verifyOffers(passingOffers, { headedFallback, throttleBaseMs, rediscover });
     verifiedOffers = result.verified;
     expiredOffers = result.expired;
     droppedOffers = result.dropped;
@@ -2964,6 +2989,31 @@ async function main() {
   if (!dryRun && verifiedOffers.length > 0) {
     await appendToPipeline(verifiedOffers);
     await appendToScanHistory(verifiedOffers, date);
+  }
+  if (!dryRun && experienceMismatches.length > 0) {
+    await appendExperienceMismatches(experienceMismatches, { date });
+  }
+  const frequentRejectedTitles = [...rejectedTitleCounts.values()]
+    .filter(item => item.count >= 3)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 60);
+  if (!dryRun && frequentRejectedTitles.length > 0) {
+    const sugPath = process.env.CAREER_OPS_TITLE_SUGGESTIONS || path.join(DATA_ROOT, 'data/title-suggestions.md');
+    try {
+      mkdirSync(path.dirname(sugPath), { recursive: true });
+      const lines = [
+        `# Frequent Unmatched Job Titles — Review Queue (${date})`,
+        '',
+        'Titles rejected by `title_filter` that appeared **3+ times** in the latest scan.',
+        'Add any you want to `title_filter.positive` in `portals.yml`, or ignore the rest.',
+        '',
+        '| Count | Title |',
+        '|---:|---|',
+        ...frequentRejectedTitles.map(item => `| ${item.count} | ${item.title.replace(/\|/g, '/')} |`),
+        '',
+      ];
+      atomicWriteFile(sugPath, lines.join('\n'));
+    } catch { /* non-fatal advisory queue */ }
   }
   if (!dryRun && cooldownOffers.length > 0) {
     const cooldownGroups = {};
@@ -3044,6 +3094,13 @@ async function main() {
   }
   if (visaEnabled) {
     console.log(`Filtered by visa:      ${totalFilteredVisa} removed`);
+  }
+  if (candidateExperience) {
+    const stretchPart = expSeg.stretch?.length ? `, ${expSeg.stretch.length} stretch (kept)` : '';
+    const ollamaPart = expSeg.ollama?.segregated
+      ? ` [ollama: ${expSeg.ollama.segregated}/${expSeg.ollama.checked} segregated]`
+      : '';
+    console.log(`Experience (${candidateExperience.label}): ${expSeg.matched.length} matched${stretchPart}, ${expSeg.unstated.length} unstated (kept), ${experienceMismatches.length} segregated${ollamaPart}`);
   }
   if (Object.keys(windows).length > 0 || totalFilteredCooldown > 0) {
     console.log(`Filtered by cooldown:  ${totalFilteredCooldown} removed`);
@@ -3194,6 +3251,16 @@ async function main() {
       console.log('\n(dry run — run without --dry-run to save results)');
     } else {
       console.log(`\nResults saved to ${PIPELINE_PATH} and ${SCAN_HISTORY_PATH}`);
+    }
+  }
+  if (experienceMismatches.length > 0) {
+    console.log(`\nExperience-mismatch links (${experienceMismatches.length}):`);
+    for (const o of experienceMismatches) {
+      console.log(`  - ${o.company} | ${o.title} | ${o.note}`);
+      console.log(`    ${o.url}`);
+    }
+    if (!dryRun) {
+      console.log(`Segregated links saved to ${resolveMismatchPath()}`);
     }
   }
 

@@ -90,6 +90,26 @@ location:
   # For remote roles outside your country:
   # onsite_availability: "1 week/month in any city"
 
+# ── Experience Level (scanner segregation) ───────────────────────────────────
+# Used by scan.mjs, scan-ats-full.mjs, and all standalone scrapers to segregate
+# links whose JD explicitly mentions required experience:
+#   - matches your range OR no experience mentioned -> kept in data/pipeline.md
+#   - within tolerance_years above max_years        -> kept in data/pipeline.md (tagged stretch)
+#   - explicitly above max_years + tolerance_years  -> segregated to data/experience-mismatch.md
+#     (never deleted; includes verbatim quote and source: structured|regex|ollama)
+# Provide min_years/max_years, a single years value, or a level
+# (fresher | intern | entry | junior | mid | senior | lead | staff | principal).
+# Omit or leave commented to disable experience segregation.
+# experience:
+#   min_years: 0
+#   max_years: 2
+#   # tolerance_years: 1     # optional buffer: keep borderline roles tagged "(stretch)"
+#   # years: 1
+#   # level: "entry"
+#   # ollama_fallback: true  # optional Stage 2 snippet-only tie-breaker (fails open if Ollama is down)
+#   # ollama_model: "qwen2.5:3b"
+#   # ollama_url: "http://localhost:11434"
+
 language:
   # Human-facing output language for reports, tracker notes, PDFs, cover
   # letters, outreach, and form answers. Use an ISO language code such as

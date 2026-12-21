@@ -147,12 +147,23 @@ function normalizeParserJob(job, entry) {
   );
   if (!title || !url) return null;
 
-  return {
+  /** @type {import('./_types.js').Job & { description?: string, experience?: unknown }} */
+  const normalized = {
     title,
     url,
     company: String(job.company || entry.name || '').trim(),
     location: normalizeLocation(job.location || job.locations),
   };
+  if (typeof job.description === 'string' && job.description.trim()) {
+    normalized.description = job.description;
+  }
+  if (job.experience != null && job.experience !== '') {
+    normalized.experience = job.experience;
+  }
+  if (typeof job.postedAt === 'number' && Number.isFinite(job.postedAt) && job.postedAt > 0) {
+    normalized.postedAt = job.postedAt;
+  }
+  return normalized;
 }
 
 async function runLocalParser(entry) {

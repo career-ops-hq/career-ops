@@ -37,6 +37,12 @@ import {
 } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import {
+  loadCandidateExperience,
+  segregateByExperience,
+  appendExperienceMismatches,
+  resolveMismatchPath,
+} from './lib/experience-filter.mjs';
 
 // ── Constants ──────────────────────────────────────────────────────────
 
@@ -59,6 +65,7 @@ function printUsage() {
   node cutshort-scraper.mjs --query "sde"
   node cutshort-scraper.mjs --location "Pune"
   node cutshort-scraper.mjs --pages 5          # max result pages (default: 3)
+  node cutshort-scraper.mjs --json             # emit normalized JSON array to stdout (local_parser contract)
   node cutshort-scraper.mjs --dry-run
   node cutshort-scraper.mjs --headed
   node cutshort-scraper.mjs --help`);
@@ -81,6 +88,7 @@ function parseArgs(argv) {
     query:    valueOf('--query')    || null,
     location: valueOf('--location') || null,
     pages:    Number(valueOf('--pages') || 3) || 3,
+    json:     args.includes('--json'),
     dryRun:   args.includes('--dry-run'),
     headed:   args.includes('--headed'),
     verbose:  args.includes('--verbose'),
@@ -313,7 +321,11 @@ async function main() {
   // at the search-URL level) — buildLocationFilter() below already restricts to
   // the allowed cities per-result, so there is no need to search per-city and
   // inflate request volume.
-  const keywords = opts.query ? [opts.query] : allKeywords(config);
+  const log = opts.json ? (...a) => console.error(...a) : (...a) => console.log(...a);
+  // In --json (local_parser) mode, keep request volume conservative and let
+  // scan.mjs own all filtering, dedup, health, and experience segregation.
+  const rawKeywords = opts.query ? [opts.query] : allKeywords(config);
+  const keywords = opts.json && !opts.query ? rawKeywords.slice(0, 3) : rawKeywords;
   // Omit a city-level location from the search URL; --location override is
   // still respected if the user passes one explicitly.
   const searchLocation = opts.location || '';
@@ -321,11 +333,11 @@ async function main() {
   const titleFilter    = buildTitleFilter(config?.title_filter);
   const locationFilter = buildLocationFilter(config?.location_filter);
 
-  const { seen: seenUrls } = loadSeenUrls();
+  const { seen: seenUrls } = opts.json ? { seen: new Set() } : loadSeenUrls();
   const date   = localToday();
   const cutoff = Date.now() - opts.sinceDays * 86_400_000;
 
-  console.log(`Cutshort scan — keywords: ${keywords.length} | since: ${opts.sinceDays}d${opts.dryRun ? ' | DRY RUN' : ''}`);
+  log(`Cutshort scan — keywords: ${keywords.length} | since: ${opts.sinceDays}d${opts.dryRun ? ' | DRY RUN' : ''}${opts.json ? ' | JSON' : ''}`);
 
   const browser = await chromium.launch({ headless: !opts.headed });
   const context = await browser.newContext({
@@ -338,11 +350,13 @@ async function main() {
   // Run one search per keyword and merge raw results before deduping.
   const allRaw = [];
   try {
-    for (const kw of keywords) {
-      if (opts.verbose) console.log(`  [cutshort] keyword: "${kw}"`);
+    for (let i = 0; i < keywords.length; i++) {
+      const kw = keywords[i];
+      if (i > 0) await new Promise(r => setTimeout(r, 1500 + Math.floor(Math.random() * 1000)));
+      if (opts.verbose) log(`  [cutshort] keyword: "${kw}"`);
       const kwJobs = await scrapeCutshort(page, kw, searchLocation, opts.pages, opts.verbose);
       allRaw.push(...kwJobs);
-      if (opts.verbose) console.log(`    → ${kwJobs.length} raw (${allRaw.length} merged so far)`);
+      if (opts.verbose) log(`    → ${kwJobs.length} raw (${allRaw.length} merged so far)`);
     }
   } finally {
     await context.close();
@@ -350,7 +364,26 @@ async function main() {
   }
 
   let rawJobs = dedupeByUrl(allRaw);
-  console.log(`  → ${rawJobs.length} unique raw results (${keywords.length} keyword search${keywords.length > 1 ? 'es' : ''})`,);
+  log(`  → ${rawJobs.length} unique raw results (${keywords.length} keyword search${keywords.length > 1 ? 'es' : ''})`);
+
+  if (opts.json) {
+    const normalized = rawJobs
+      .filter(r => r && r.url && r.title)
+      .map(r => {
+        const out = {
+          title: String(r.title).trim(),
+          url: String(r.url).trim(),
+          company: String(r.company || '').trim(),
+          location: String(r.location || '').trim(),
+        };
+        if (typeof r.description === 'string' && r.description.trim()) out.description = r.description;
+        if (r.experience != null && r.experience !== '') out.experience = r.experience;
+        if (typeof r.postedAt === 'number' && Number.isFinite(r.postedAt)) out.postedAt = r.postedAt;
+        return out;
+      });
+    process.stdout.write(`${JSON.stringify(normalized)}\n`);
+    return;
+  }
 
   const newOffers = [];
   let droppedTitle = 0, droppedLocation = 0, droppedDate = 0, droppedDupe = 0, droppedNoUrl = 0;
@@ -379,6 +412,11 @@ async function main() {
     newOffers.push(offer);
   }
 
+  const candidateExperience = loadCandidateExperience();
+  const expSeg = segregateByExperience(newOffers, candidateExperience);
+  const passingOffers = expSeg.passing;
+  const experienceMismatches = expSeg.mismatched;
+
   // Summary
   console.log(`\n${'━'.repeat(45)}`);
   console.log(`Cutshort Scan — ${date}`);
@@ -389,27 +427,42 @@ async function main() {
   console.log(`Dropped (location): ${droppedLocation}`);
   console.log(`Dropped (date):     ${droppedDate}`);
   console.log(`Duplicates:         ${droppedDupe}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  if (candidateExperience) {
+    console.log(`Experience (${candidateExperience.label}): ${expSeg.matched.length} matched, ${expSeg.unstated.length} unstated (kept), ${experienceMismatches.length} segregated`);
+  }
+  console.log(`New offers:         ${passingOffers.length}`);
 
-  if (newOffers.length > 0) {
+  if (passingOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of newOffers) {
+    for (const o of passingOffers) {
       const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
       console.log(`  + ${posted} | ${o.company} | ${o.title} | ${o.location || 'N/A'}\n    ${o.url}`);
     }
   }
+  if (experienceMismatches.length > 0) {
+    console.log(`\nExperience-mismatch links (${experienceMismatches.length}):`);
+    for (const o of experienceMismatches) {
+      console.log(`  - ${o.company} | ${o.title} | ${o.note}\n    ${o.url}`);
+    }
+  }
 
-  if (!opts.dryRun && newOffers.length > 0) {
-    await appendToPipeline(newOffers);
-    await appendToScanHistory(newOffers, date, 'added');
-    console.log(`\nSaved to data/pipeline.md and data/scan-history.tsv`);
+  if (!opts.dryRun && (passingOffers.length > 0 || experienceMismatches.length > 0)) {
+    if (passingOffers.length > 0) {
+      await appendToPipeline(passingOffers);
+      await appendToScanHistory(passingOffers, date, 'added');
+      console.log(`\nSaved to data/pipeline.md and data/scan-history.tsv`);
+    }
+    if (experienceMismatches.length > 0) {
+      await appendExperienceMismatches(experienceMismatches, { date });
+      console.log(`Segregated links saved to ${resolveMismatchPath()}`);
+    }
   } else if (opts.dryRun) {
     console.log('\n(dry run — not saved)');
   } else {
     console.log('\nNothing new.');
   }
 
-  if (newOffers.length > 0) console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
+  if (passingOffers.length > 0) console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
 }
 
 if (isMainModule(import.meta.url)) {
