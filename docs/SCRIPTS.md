@@ -101,7 +101,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 
 ## doctor
 
-Validates that all prerequisites are in place: Node.js >= 22.13, dependencies installed, Playwright chromium, required files (`cv.md`, `config/profile.yml`, `modes/_profile.md`, `portals.yml`), fonts directory, and auto-creates `data/`, `output/`, `reports/` if missing.
+Validates that all prerequisites are in place: Node.js >= 22.19, dependencies installed, Playwright chromium, required files (`cv.md`, `config/profile.yml`, `modes/_profile.md`, `portals.yml`), fonts directory, and auto-creates `data/`, `output/`, `reports/` if missing.
 
 ```bash
 npm run doctor
@@ -113,7 +113,7 @@ npm run doctor
 
 ## verify
 
-Health check for pipeline data integrity. Runs 17 checks over `data/applications.md` and the files around it, numbered as in `verify-pipeline.mjs`. Checks marked *warning* are reported but never fail the run; the rest are errors.
+Health check for pipeline data integrity. Runs 19 checks over `data/applications.md` and the files around it, numbered as in `verify-pipeline.mjs`. Checks marked *warning* are reported but never fail the run; the rest are errors.
 
 1. Statuses are canonical (a `templates/states.yml` id or alias), with no markdown bold and no date in the cell.
 2. No two rows share a company+role pair (*warning*).
@@ -132,6 +132,8 @@ Health check for pipeline data integrity. Runs 17 checks over `data/applications
 15. Every enabled `portals.yml` entry is claimed by a provider, checked offline. An entry that sets `scan_method` is handed off to the agent instead and is not flagged; an unclaimed or unnamed entry without one is a *warning*, an unknown `provider` is an error.
 16. No invisible control characters in tracker cells.
 17. Every report has an archived JD, via `check-jd-archive.mjs` (a missing archive is an error, review-due findings are *warnings*).
+18. Report-numbered files in `output/` follow the filename standard, via `check-output-names.mjs` (*warning*).
+19. Each row's URL cell names the same posting as the `**URL:**` header of the report it links, via `verify-tracker-url-match.mjs` (#6061). Only two distinct employer-controlled URLs are flagged; aggregator URLs, a one-sided `?language=` and a missing URL on either side are skipped.
 
 ```bash
 npm run verify
@@ -418,6 +420,8 @@ npm run cv:verify-ats -- output/cv.html --keywords "python,kubernetes" --role "S
 npm run cv:verify-ats -- output/cv.html --min-score 80 --json
 npm run cv:verify-ats -- --self-test
 ```
+
+Mixed date ranges (`date-format-consistency`) and decorative icons beside contact details (`contact-glyphs`) produce advisory warnings in `issues`. Neither affects the score, grade, or exit code.
 
 Exit `0` when the structural score is at least `--min-score` (default 70) and there is no critical issue; `1` otherwise.
 
@@ -1061,12 +1065,14 @@ Possible JSON responses:
 | `status` | Meaning |
 |----------|---------|
 | `up-to-date` | Local version matches remote |
-| `update-available` | Newer version exists (includes `local`, `remote`, `changelog`). With `--channel main`, also reported when system files differ from `main`, when the comparison with `main` fails, or when main's commit cannot be resolved, and it carries `reason` |
+| `update-available` | Newer version exists (includes `local`, `remote`, `target_ref`, `changelog`). With `--channel main`, also reported when system files differ from `main`, when the comparison with `main` fails, or when main's commit cannot be resolved, and it carries `reason` |
 | `dismissed` | User said no to this release (`update-system.mjs dismiss --version X.Y.Z`); a newer release reports again |
 | `offline` | Could not reach GitHub (carries `detail`: what failed and why). With `--channel main`, both curl sources and a `git ls-remote` fallback failed |
 | `no-remote-version` | GitHub answered without a usable `career-ops-vX.Y.Z` release (with `--channel main`, may carry `detail` when the git fallback reached upstream but found no release tag) |
 | `worktree-without-main` | Run from a linked git worktree while no checkout has `main` checked out (see **update** below) |
 | `checkout-unreadable` | A git checkout whose commit git cannot read (git missing, no commit yet, or git refusing the directory, e.g. "detected dubious ownership"). Carries `detail`: the first line of the error. No version verdict, on either channel |
+
+For `update-available`, `target_ref` names the offered release tag (`career-ops-v{remote}`) or `main`. The session prompt uses `changelog` only for the matching release tag. On `main`, the excerpt can describe a separate release, even one for `web/`.
 
 `check --force` ignores a dismissal. `check --channel main` keeps the previous behaviour for installs that follow `main`: main's `VERSION` plus system-file drift. Its `reason` is the first that applies: `system-files-changed` when system files differ from `main` or when fetching `main` or comparing the trees fails, `version-changed` when the remote version is newer, and `main-commit-unresolved` when the lookup of main's commit failed in a git checkout, since `check` then cannot tell whether the install matches `main`.
 
@@ -1133,6 +1139,8 @@ A system file this install has changed is not replaced. `update` lists it, tries
 ```bash
 npm run update
 ```
+
+When confirming a session offer, pass the `target_ref` returned by `check`, for example `node update-system.mjs apply --confirm --expect-ref career-ops-v2.0.0`. The updater resolves the configured channel as usual. If it now points to a different release tag or the channel changed, it stops before creating a backup. Run `check` again and ask for fresh confirmation. The optional `--expect-ref` compares only the release tag or branch name (`main`). Use `--expect-sha` to verify a specific commit.
 
 **From a linked git worktree** (the default session layout of agents such as Claude Code), `check`, `update`, `rollback` and `dismiss` re-run themselves in the checkout that has `main` checked out, so the update is committed to `main` rather than the worktree's throwaway branch. Afterwards, `git merge main` inside the worktree picks it up. If no checkout has `main`, or that checkout has uncommitted changes to tracked files, `update` and `rollback` refuse without changing anything. Set `CAREER_OPS_UPDATE_IN_WORKTREE=1` to update the worktree's own branch instead.
 
@@ -1242,12 +1250,14 @@ node scan.mjs --include-blacklisted   # audit: let blacklisted companies through
 
 **Host pacing and rate-limited boards:** a board whose request meets a 429 or a Cloudflare challenge (`cf-mitigated: challenge`) is not dropped: it is re-queued and retried after the sweep in up to `rate_limit_retry.rounds` rounds (default 3), each waiting Retry-After or an exponential backoff measured from when the board failed (`base_delay_s` 60, doubling, capped at `max_delay_s` 300), with `concurrency` boards (default 2) in flight. A round that reads none of its boards ends the retries, since the refusal is evidently not wearing off with time. A board still refused is listed in the summary's ❌ block of boards NOT read this run (a failed board is never reported like an empty one) and counted in `scan-runs.tsv` `boards_failed`; boards rescued by any retry are counted in `boards_recovered`, and the `--json` receipt carries `failed_boards` and `recovered_boards`.
 
-`host_pacing` (opt-in) gives a whole host family ONE request budget (`providers/_host-pacing.mjs`): for Workday, every `*.myworkdayjobs.com` / `*.myworkdaysite.com` tenant shares it, because they share one edge and per-hostname limits never see the sum. Request starts are spaced to `requests_per_minute`; a 429 or challenge anywhere in the family doubles the spacing (up to 8x) and holds the family for Retry-After or 30 s; 20 successes in a row halve it back. It is off by default because on 2026-11-20 pacing Workday to 60/min did not reduce its challenges (83 of 90 boards either way): those challenges were not rate-triggered. Pacing only ever waits; it never solves a challenge or changes headers. `CAREER_OPS_HOST_PACING=0` turns it off for one run.
+`host_pacing` gives a whole host family ONE request budget (`providers/_host-pacing.mjs`): for Workday, every `*.myworkdayjobs.com` / `*.myworkdaysite.com` tenant shares it, because they share one edge and per-hostname limits never see the sum; for Greenhouse, every board read from `boards-api.greenhouse.io`. Request starts are spaced to `requests_per_minute`; a 429 or challenge anywhere in the family (for Greenhouse also a 403) doubles the spacing (up to 8x) and holds the family for Retry-After or 30 s; 20 successes in a row halve it back. Greenhouse is paced at 360/min unless you set another rate: its API limits each client by request rate, and about 10 requests/s gets a 429. Workday is opt-in because on 2026-11-20 pacing Workday to 60/min did not reduce its challenges (83 of 90 boards either way): those challenges were not rate-triggered. Pacing only ever waits; it never solves a challenge or changes headers. `scan:full` reads only the `greenhouse` entry of this block. `CAREER_OPS_HOST_PACING=0` turns it off for one run.
 
 ```yaml
-host_pacing:          # opt-in
-  workday:
+host_pacing:
+  workday:            # opt-in
     requests_per_minute: 60
+  greenhouse:         # default shown
+    requests_per_minute: 360
 rate_limit_retry:     # defaults shown
   rounds: 3
   base_delay_s: 60
@@ -1397,6 +1407,14 @@ source.
 When it does not, the command warns and starts a fresh sweep. A scheduled full
 scan passes this flag so a leftover checkpoint cannot exit 1 on every later run.
 
+The sweep reads Greenhouse boards at 360 requests per minute across all
+workers: the `greenhouse` family of `host_pacing` (see [`scan`](#scan)). After a
+429 or a rate-limit 403, every Greenhouse request waits until the limit has
+ended, so a board does not use all its retries inside the limit. To change the
+rate, set `host_pacing.greenhouse.requests_per_minute` in `portals.yml`. The
+summary line `Host pacing:` shows the requests, the rate-limited answers and the
+time spent waiting.
+
 ### DNS pacing
 
 A full sweep resolves one hostname per Workday, iCIMS and BambooHR tenant — 25,205 distinct hostnames across the current datasets (3,781 Workday + 10,108 iCIMS + 11,316 BambooHR). Greenhouse, Lever, Ashby, Paylocity, join.com and Workable serve every board from a single hostname each, so they add only 6 more. Those per-tenant lookups are irreducible (nothing to cache: every hostname is distinct), and issued unpaced they trip the per-client rate limit on a resolver like Pi-hole, which then refuses queries for the whole machine — the scan reports thousands of misleading `fetch failed` lines while the boards themselves are fine (#2229).
@@ -1505,7 +1523,7 @@ npm run harvest:buildlist -- --self-test
 
 **Why it reads the page instead of guessing the slug.** BuildList's URL slug is frequently not the ATS board id: `altos-labs` is Greenhouse `altoslabs`, `altana` is `altanaai`, `agility-robotics` is a Greenhouse embed. Feeding guessed slugs to `discover-ats.mjs` resolved 6 of 20 in testing. Each Apply link is read back to its board by `parseBoardUrl` (`seeds/employers-import.mjs`), the reverse of the `lib/ats-board-url.mjs` builders that `discover-ats.mjs` and the employer registry use, so a board comes out in the same canonical form: EU Greenhouse and Lever boards keep their region, Ashby ids keep their case, Workday boards keep their three coordinates, and a vendor's own pages (`www.greenhouse.io/…`, `jobs.ashbyhq.com/api/…`) are not boards. One exception to that shared rule: an Ashby board whose id holds a space (`jobs.ashbyhq.com/Hippocratic%20AI`) is live and answers only in that spelling, so it is kept, with the space encoded; the shared slug rule has no space in it.
 
-Boards it emits: Greenhouse (including links to the `boards-api` host and `?for=` embeds), Ashby, Lever, Rippling, Workable, SmartRecruiters, Join, Recruitee, Breezy, BambooHR, Pinpoint and Workday, plus Gem, iCIMS, Personio and Teamtailor, which `scan.mjs` reads but the registry does not cover. Comeet is listed as **manual follow-up**: its provider needs a careers-api URL carrying a secret `?token=` the public page never exposes.
+Boards it emits: Greenhouse (including links to the `boards-api` host and `?for=` embeds), Ashby, Lever, Rippling, Workable, SmartRecruiters, Join, Recruitee, Breezy, BambooHR, Pinpoint and Workday, plus Gem, iCIMS, Personio, Teamtailor and Comeet (the tenant's `www.comeet.com/jobs/<slug>/<uid>` page, whose careers-api token the provider reads), which `scan.mjs` reads but the registry does not cover.
 
 It skips companies `portals.yml` already tracks, by name **or** by board (`dedupeAgainstPortals` from `discover-ats.mjs`, with each existing `careers_url` read back to its canonical board, so an entry on a legacy host still matches), because a duplicate entry silently double-scans. A `portals.yml` that does not parse is reported on screen and in the output, not treated as empty. `--include-tracked` turns the skip off; `--portals-file` points at a different file (default: `portals.yml` in the data root, so a `CAREER_OPS_ROOT` override is honoured); `--disabled` stages entries as `enabled: false` so you can widen the scan gradually. When two BuildList companies link the same board (a parent and a subsidiary), it is emitted once and the other name is listed in a comment.
 
@@ -2068,6 +2086,7 @@ These have no `npm run` binding — modes and agents call them with
 | Invocation | Purpose |
 |------------|---------|
 | `node onboard-write.mjs --answers <file.json\|-> [--target <dir>] [--force] [--only profile\|portals]` | Onboarding writer: copies `config/profile.example.yml` and `templates/portals.example.yml` line for line and changes only the answered fields (contact, targets, archetypes, narrative, title keywords, extra negatives, location allow-list, 45-day posting age). Keeps existing files unless `--force`, and `--only` limits a run to one file; prints `{"written":[],"kept":[]}` |
+| `node verify-tracker-url-match.mjs [--summary]` | Compare each tracker row's URL cell with the `**URL:**` header of the report it links. Read-only; JSON by default, `--summary` for a readable list. Exit 1 on any mismatch. `verify-pipeline.mjs` runs it as check 19 |
 | `node set-status.mjs <tracker#\|company> <State> [--note]` | Canonical tracker write path: strict states.yml validation, shared lock, atomic write. Modes call this instead of hand-editing `applications.md` |
 | `node mark-pdf-ready.mjs <report#> [--dry-run] [--json]` | Mark the matched tracker's PDF cell ready after the web PDF render path finishes; resolves the report number, uses the shared tracker lock, and writes atomically |
 | `node sync-pdf-flags.mjs [--dry-run] [--prune [--write]] [--json]` | Reconcile tracker PDF column against data/pdf-index.tsv; `--prune` drops manifest rows whose PDF is gone from disk (dry run by default, `--write` to commit) |
@@ -2291,7 +2310,7 @@ A bare number or company name is convenient, but becomes ambiguous when multiple
 
 ### Undo a status change
 
-`--undo` takes the place of `<state>`. It reads the row's last surviving change from `status-log.tsv`, writes that change's prior status back to the tracker, and appends a retraction line (`to` = `-`). Every ledger reader then drops the change, so a mis-clicked Applied leaves no trace in the funnel, and none in `tracker.mjs history` once its next sync rebuilds history from the ledger. Run it again to step back one more change. It refuses, and writes nothing, when the row has no logged change (`nothing-to-undo`, exit 2), when the tracker no longer shows the status of that change because someone edited it since (`undo-stale`, exit 3), or when the change has no known prior status (`undo-unknown-prior`, exit 1). If the retraction line cannot be written, it puts the old status back and fails (`undo-not-logged`, exit 1). It does not seed a follow-up or start a JD archive.
+`--undo` takes the place of `<state>`. It reads the row's last surviving change from `status-log.tsv`, writes that change's prior status back to the tracker, and appends a retraction line (`to` = `-`). Every ledger reader then drops the change, so a mis-clicked Applied leaves no trace in the funnel, and none in `tracker.mjs history` once its next sync rebuilds history from the ledger. Run it again to step back one more change. It refuses, and writes nothing, when the row has no logged change (`nothing-to-undo`, exit 2), when the tracker no longer shows the status of that change because someone edited it since (`undo-stale`, exit 3), or when the change has no known prior status (`undo-unknown-prior`, exit 1). If the retraction line cannot be written, it puts the old status back and fails (`undo-not-logged`, exit 1). It does not seed a follow-up or start a JD archive. Undoing a move into Applied removes the follow-up pin that move seeded (`followupRetracted` in `--json`), so applying again later seeds a fresh one. It removes only a pin the seeder wrote for that move: no note, set on or after the day of the move, and due on the cadence default from it. Logged follow-ups, pins with a note, dates you chose, and a pin a concurrent move back into Applied relies on all stay. A failed removal is a warning and the undo still succeeds.
 
 `--row` and `--report` are mutually exclusive. Because an explicit selector answers the report-mismatch guard rather than overriding it, `--row` bypasses that guard without needing `--force` (which silences the check while the ambiguity is still real).
 

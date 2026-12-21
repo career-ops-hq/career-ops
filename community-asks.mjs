@@ -250,17 +250,28 @@ function openInBrowser(url) {
 
 function parseArgs(argv) {
   const flags = { root: null, now: null, help: false };
+  // Value flags given with no operand (nothing follows, another flag follows, or
+  // the operand is empty). Recorded rather than defaulted: see main().
+  const missing = [];
   const positional = [];
+  const operand = (name, value) => {
+    if (value === undefined || value === '' || value.startsWith('--')) { missing.push(name); return null; }
+    return value;
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') flags.help = true;
-    else if (arg === '--root') flags.root = argv[++i] ?? null;
-    else if (arg.startsWith('--root=')) flags.root = arg.slice('--root='.length);
-    else if (arg === '--now') flags.now = argv[++i] ?? null;
-    else if (arg.startsWith('--now=')) flags.now = arg.slice('--now='.length);
+    else if (arg === '--root' || arg === '--now') {
+      const next = argv[i + 1];
+      const value = operand(arg, next);
+      if (value !== null) i++;
+      flags[arg.slice(2)] = value;
+    }
+    else if (arg.startsWith('--root=')) flags.root = operand('--root', arg.slice('--root='.length));
+    else if (arg.startsWith('--now=')) flags.now = operand('--now', arg.slice('--now='.length));
     else positional.push(arg);
   }
-  return { flags, positional };
+  return { flags, positional, missing };
 }
 
 async function defaultRoot() {
@@ -277,11 +288,22 @@ async function defaultRoot() {
  * @returns {Promise<number>} exit code
  */
 export async function main(argv = process.argv.slice(2), env = process.env) {
-  const { flags, positional } = parseArgs(argv);
+  const { flags, positional, missing } = parseArgs(argv);
   const [command = 'next', target] = positional;
   if (flags.help) { process.stdout.write(`${USAGE}\n`); return 0; }
   const parsedNow = flags.now ? new Date(flags.now) : new Date();
   const now = Number.isFinite(parsedNow.getTime()) ? parsedNow : new Date();
+
+  // `next` stays silent and exits 0 whatever the arguments are. Every other command
+  // is something a person or an agent asked for by name, so a --root or --now that
+  // silently fell back would act on a different root than the one named
+  // (`off --root` wrote the opt-out marker under the default root, exit 0).
+  if (command !== 'next') {
+    const problem = missing.length ? `${missing[0]} requires a value`
+      : (flags.now && !Number.isFinite(parsedNow.getTime())) ? `--now is not a date: ${flags.now}`
+      : null;
+    if (problem) { process.stderr.write(`community-asks: ${problem}\n${USAGE}\n`); return 1; }
+  }
 
   if (command === 'next') {
     try {

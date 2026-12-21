@@ -631,6 +631,33 @@ test('a Phenom page that ships a hidden expiry view is not closed by that banner
   assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null);
 });
 
+test('the job-expired-view spelling of the hidden expiry view is skipped too', () => {
+  const tpl = '<div ph-page-state="expired" class="phw-d-none job-expired-view"><h2>the job you are trying to apply for has been filled.</h2></div>';
+  assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null);
+});
+
+test('either script-toggle marker is enough for the job-expired-view spelling', () => {
+  for (const attrs of ['ph-page-state="expired" class="job-expired-view"', 'class="phw-d-none job-expired-view phw-pt-4"']) {
+    const tpl = `<div ${attrs}><h2>the job you are trying to apply for has been filled.</h2></div>`;
+    assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null, attrs);
+  }
+});
+
+test('a visible job-expired-view banner still closes the page', () => {
+  const tpl = '<div class="job-expired-view"><h2>This job is no longer available.</h2></div>';
+  assert.ok(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'));
+});
+
+test('a real banner beside a hidden job-expired-view panel, or one only a script names, still closes the page', () => {
+  const panel = '<div ph-page-state="expired" class="phw-d-none job-expired-view"><h2>the job you are trying to apply for has been filled.</h2></div>';
+  for (const body of [
+    `${panel}<h2>This job is no longer available.</h2>`,
+    `<script>var t = '${panel}';</script><h2>This job is no longer available.</h2>`,
+  ]) {
+    assert.ok(pageClosureEvidence(page(`<p>${BODY}</p>`, { body }), 'https://careers.example.com/job/1'), body);
+  }
+});
+
 test('a real closure banner next to a hidden expiry view still closes the page', () => {
   const tpl = '<section view="x-job-expire-view"><div class="expire-job-view"><h2>the job you are trying to apply for has been filled.</h2></div></section>';
   const out = pageClosureEvidence(page(`<p>${BODY}</p>`, { body: `${tpl}<h2>This job is no longer available.</h2>` }), 'https://careers.example.com/job/1');
