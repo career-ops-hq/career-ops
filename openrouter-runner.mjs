@@ -901,9 +901,10 @@ function keepPreformattedLines(html) {
   // "<pre " opener is consumed once instead of rescanning the rest of the body
   // from every opener, which took 9.7 s on a 200 KB body (CodeRabbit on #8956).
   // A match that never closed is text, not a tag, so it changes nothing. The
-  // closer takes optional whitespace: a valid "</pre >" used to leave inPre set
-  // and turned the rest of the page's newlines into breaks (CodeRabbit on #8956).
-  const tags = /<pre\b[^>]*(>?)|<\/pre[ \t]*(>?)/gi;
+  // closer takes any whitespace before its ">": a valid "</pre >" or a
+  // source-wrapped "</pre" + newline + ">" used to leave inPre set and turned
+  // the rest of the page's newlines into breaks (CodeRabbit on #8956).
+  const tags = /<pre\b[^>]*(>?)|<\/pre\s*(>?)/gi;
   let out = '';
   let last = 0;
   let inPre = false;

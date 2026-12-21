@@ -151,6 +151,14 @@ test('a closing pre tag with whitespace still ends the block', async () => {
   await assert.rejects(fetchedPage(html), /no job description \(bot_challenge/);
 });
 
+// The same closer wrapped at the end of a source line: "</pre" + LF + ">".
+test('a closing pre tag wrapped onto its own line still ends the block', async () => {
+  const html = `<html><body><pre>notice</pre
+><p>Sucuri Website Firewall
+- Access Denied</p><p>${PADDING} ${PADDING}</p></body></html>`;
+  await assert.rejects(fetchedPage(html), /no job description \(bot_challenge/);
+});
+
 test('a DataDome wall whose denial is on the vendor line is still caught', async () => {
   await assert.rejects(fetchedPage(WALL_HTML), /no job description \(bot_challenge/);
 });
