@@ -61,7 +61,11 @@ function joinDeclarations(src) {
       // next line was appended to a complete declaration and the anchored
       // import pattern then read only the first specifier (#8903 review).
       line = stripComments(line);
-      while (!/['"][^'"]*['"]\s*;?\s*$/.test(line) && i + 1 < lines.length) {
+      // A declaration also ends at a semicolon: a local `export { a };` has no
+      // quoted specifier, and joining the next line onto it left a following
+      // `import './side.mjs';` off a line start, so the side-effect import was
+      // never read (CodeRabbit on #8903).
+      while (!/(['"][^'"]*['"]|;)\s*$/.test(line) && i + 1 < lines.length) {
         i += 1;
         line = `${line} ${stripComments(lines[i]).trim()}`;
       }
