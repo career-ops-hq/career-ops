@@ -97,3 +97,22 @@ test('"annual" before a pay descriptor stays an annual cue; only a separate cycl
   assert.deepEqual(range('$120,000/year'), [120000, 120000, 'USD', 'year']);
   assert.deepEqual(range('Paid monthly: $8,000 (annual reviews)'), [96000, 96000, 'USD', 'year']);
 });
+
+test('a qualifier between "annual" and the cycle noun still names a cycle', () => {
+  assert.deepEqual(range('Paid monthly: $8,000 with annual performance reviews'), [96000, 96000, 'USD', 'year']);
+  assert.deepEqual(range('$8,000 per month, annual salary reviews in December'), [96000, 96000, 'USD', 'year']);
+  // the qualifier alone does not make "annual" a cycle word
+  assert.deepEqual(range('$150,000 annual performance-based salary, paid monthly'), [150000, 150000, 'USD', 'year']);
+});
+
+test('"a day" beside a payroll cadence keeps the stated daily period', () => {
+  assert.deepEqual(range('$500 a day, paid biweekly'), [130000, 130000, 'USD', 'year']);
+  // no stated amount period: the payroll cadence is the period
+  assert.deepEqual(range('$4,000 biweekly'), [104000, 104000, 'USD', 'year']);
+});
+
+test('an ISO code before a space-grouped range groups both bounds', () => {
+  assert.deepEqual(range('EUR 120 000 - 150 000'), [120000, 150000, 'EUR', 'year']);
+  assert.deepEqual(range('CHF 110 000 - 130 000'), [110000, 130000, 'CHF', 'year']);
+  assert.deepEqual(range('USD 90 000 - 110 000'), [90000, 110000, 'USD', 'year']);
+});
