@@ -700,7 +700,7 @@ function opensTimeOrConditionClause(clauseText, match) {
   const end = match.index + match[0].length;
   // The closure patterns accept one break: the one between "closed on" and its
   // date, in any of the spellings the closed-on patterns take (CodeRabbit on #8339).
-  const window = clauseText.slice(Math.max(0, end - CLAUSE_LOOKBACK), end).replace(CLOSED_ON_BREAK, (m) => m.replace('\n', ' '));
+  const window = clauseText.slice(Math.max(0, end - CLAUSE_LOOKBACK), end).replace(CLOSED_ON_BREAK, (m) => m.replace(/\n/g, ' '));
   if (TIME_OR_CONDITION_CLAUSE.test(window)) return true;
   if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(window)) return true;
   if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(window)) return true;
