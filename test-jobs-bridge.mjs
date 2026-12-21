@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { collapseDuplicates, buildTitleFilter, htmlToText, findPayInText, detectApi, locationVerdict, payVerdict } from './jobs-bridge.mjs';
+import { collapseDuplicates, buildTitleFilter, htmlToText, findPayInText, detectApi, locationVerdict, payVerdict, withRemote, greenhousePay, mergeJobs } from './jobs-bridge.mjs';
 const f = buildTitleFilter({ positive: ['AI Enablement', 'Chief of Staff', 'Data & AI Governance'], negative: ['Intern', 'Software Engineer', 'Associate'] });
 assert(f('Director, AI Enablement & Delivery'));
 assert(f('AI-Enablement Lead'), 'hyphen');
@@ -44,3 +44,23 @@ for (const p of ['$100,000 - $120,000', '$90K - $120K', '$120,000 - $149,999'])
   assert.equal(pk(p), false, 'should hide pay: ' + p);
 assert.equal(payVerdict('$10,000 - $20,000', 0).keep, true);
 console.log('location and pay filter tests passed');
+
+// remote flag applies to every listed city
+assert.equal(withRemote('San Francisco, CA; London', true), 'San Francisco, CA (Remote); London (Remote)');
+assert.equal(lk(withRemote('San Francisco, CA; London', true)), true);
+assert.equal(lk(withRemote('Toronto', true)), false);
+// two-letter codes outside the US
+for (const l of ['London, UK (Remote)', 'Remote, UK', 'Berlin, DE (Remote)', 'Toronto, ON (Remote)', 'Bengaluru, IN (Remote)', 'Toronto, CA (Remote)'])
+  assert.equal(lk(l), false, 'should hide: ' + l);
+for (const l of ['Wilmington, DE (Remote)', 'Dublin, OH (Remote)', 'Vancouver, WA (Remote)', 'Ontario, CA (Remote)', 'Indianapolis, IN (Remote)'])
+  assert.equal(lk(l), true, 'should keep: ' + l);
+// pay in text: budgets are not salaries, and every pay range counts
+assert.equal(findPayInText('You will own accounts spending $25K to $100K a year. Base salary $160,000 - $190,000.'), '$160,000 - $190,000');
+assert.equal(findPayInText('Manage budgets of $50K to $100K.'), '');
+assert.equal(findPayInText('Salary Range:\n$120,000 - $145,000 (Austin)\n$155,000 - $185,000 (NYC)'), '$120,000 - $145,000; $155,000 - $185,000');
+const gh = greenhousePay([{ min_cents: 12000000, max_cents: 14500000 }, { min_cents: 15500000, max_cents: 18500000 }]);
+assert.equal(gh, '$120,000 - $145,000; $155,000 - $185,000');
+assert.equal(pk(gh), true);
+// same-day second run
+assert.deepEqual(mergeJobs([{ url: 'a' }, { url: 'b', v: 1 }], [{ url: 'b', v: 2 }, { url: 'c' }]), [{ url: 'a' }, { url: 'b', v: 2 }, { url: 'c' }]);
+console.log('regression tests passed');

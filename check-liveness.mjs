@@ -18,7 +18,7 @@ import { chromium } from 'playwright';
 import { readFile } from 'fs/promises';
 import { classifyLiveness } from './liveness-core.mjs';
 
-async function checkUrl(page, url) {
+async function checkUrl(page, url, retries = 1) {
   try {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
 
@@ -65,7 +65,9 @@ async function checkUrl(page, url) {
     return classifyLiveness({ status, finalUrl, bodyText, applyControls });
 
   } catch (err) {
-    return { result: 'expired', reason: `navigation error: ${err.message.split('\n')[0]}` };
+    // A network problem says nothing about the job itself. Retry once, then leave it open.
+    if (retries > 0) return checkUrl(page, url, retries - 1);
+    return { result: 'uncertain', reason: `navigation error: ${err.message.split('\n')[0]}` };
   }
 }
 

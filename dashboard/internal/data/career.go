@@ -563,7 +563,11 @@ func UpdateApplicationStatus(careerOpsPath string, app model.CareerApplication, 
 		// Match by report number
 		if app.ReportNumber != "" && strings.Contains(line, fmt.Sprintf("[%s]", app.ReportNumber)) {
 			// Replace the status field
-			lines[i] = replaceStatusInLine(line, app.Status, newStatus)
+			updated, ok := replaceStatusInLine(line, newStatus)
+			if !ok {
+				return fmt.Errorf("no status column in row for report %s", app.ReportNumber)
+			}
+			lines[i] = updated
 			found = true
 			break
 		}
@@ -576,10 +580,23 @@ func UpdateApplicationStatus(careerOpsPath string, app model.CareerApplication, 
 	return os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0644)
 }
 
-// replaceStatusInLine replaces the old status with new status in a table line.
-func replaceStatusInLine(line, oldStatus, newStatus string) string {
-	// Case-insensitive replacement of the status field
-	return strings.Replace(line, oldStatus, newStatus, 1)
+// replaceStatusInLine sets the status cell of a tracker row and leaves every other cell alone.
+// It uses the same two row formats as ParseApplications. It returns false if there is no status cell.
+func replaceStatusInLine(line, newStatus string) (string, bool) {
+	sep, statusCell := "|", 6 // "| # | date | company | role | score | status |": cell 0 is empty
+	if strings.Contains(line, "\t") {
+		sep, statusCell = "\t", 5
+	}
+	cells := strings.Split(line, sep)
+	if len(cells) <= statusCell {
+		return line, false
+	}
+	if sep == "|" {
+		cells[statusCell] = " " + newStatus + " "
+	} else {
+		cells[statusCell] = newStatus
+	}
+	return strings.Join(cells, sep), true
 }
 
 // cleanTableCell removes trailing pipes and whitespace from a table cell value.

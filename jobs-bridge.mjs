@@ -91,13 +91,46 @@ export function htmlToText(html) {
 
 const PAY_RE = /\$\s?\d{2,3}(?:,\d{3}|\.\d+)?(?:[kK](?![A-Za-z]))?\s*(?:-|\u2013|\u2014|to)\s*\$?\s?\d{2,3}(?:,\d{3}|\.\d+)?(?:[kK](?![A-Za-z]))?/;
 
+// A dollar range only counts as pay when the words around it fit. Budgets, deal sizes and
+// bonuses are skipped; ranges near pay words win. Several pay ranges are all returned.
+const PAY_WORDS = /\b(salary|salaries|base|compensation|pay|wage|ote|on-target earnings|hiring range|per year|per hour|annual(ly| base)?)\b/i;
+const NOT_PAY_WORDS = /\b(accounts?|budgets?|deals?|spend(ing)?|quotas?|revenue|arr|acv|funding|grants?|contracts? (worth|valued)|bonus(es)?|equity|savings|portfolio|customers?|clients?)\b/i;
+
 export function findPayInText(text) {
-  const m = text.match(PAY_RE);
-  return m ? m[0].replace(/\s+/g, ' ').trim() : '';
+  const near = [];
+  const plain = [];
+  for (const m of String(text || '').matchAll(new RegExp(PAY_RE.source, 'g'))) {
+    const after = text.slice(m.index + m[0].length).split(/[.!?\n](?:\s|$)/)[0].slice(0, 40);
+    if (/^\s?(m|mm|b|bn|million|billion)\b/i.test(after)) continue;
+    const before = text.slice(Math.max(0, m.index - 120), m.index);
+    const sentence = before.split(/[.!?\n](?:\s|$)/).pop();
+    const value = m[0].replace(/\s+/g, ' ').trim();
+    const payInSentence = PAY_WORDS.test(sentence);
+    if (NOT_PAY_WORDS.test(payInSentence ? sentence.slice(-25) : sentence)) continue;
+    const list = payInSentence || PAY_WORDS.test(before) || PAY_WORDS.test(after) ? near : plain;
+    const same = (v) => v.replace(/[\s\u2013\u2014-]+/g, '-');
+    if (!list.some((v) => same(v) === same(value))) list.push(value);
+  }
+  return near.length ? near.slice(0, 6).join('; ') : plain[0] || '';
 }
 
-function withRemote(loc, isRemote) {
-  return isRemote && !/remote/i.test(loc) ? `${loc} (Remote)` : loc;
+// Tag every listed place, since each one is judged on its own later.
+export function withRemote(loc, isRemote) {
+  if (!isRemote) return loc;
+  if (!loc) return 'Remote';
+  return loc.split('; ').map((l) => (/remote/i.test(l) ? l : `${l} (Remote)`)).join('; ');
+}
+
+// Greenhouse can post one range per location or level. Show them all.
+export function greenhousePay(ranges) {
+  const all = (ranges || []).map((r) => `${money(r.min_cents / 100, r.currency_type)} - ${money(r.max_cents / 100, r.currency_type)}`);
+  return [...new Set(all)].join('; ');
+}
+
+// A second run on the same day adds to that day's file instead of replacing it.
+export function mergeJobs(existing, fresh) {
+  const urls = new Set(fresh.map((j) => j.url));
+  return [...existing.filter((j) => !urls.has(j.url)), ...fresh];
 }
 
 function cleanPay(p) {
@@ -117,7 +150,11 @@ function money(n, cur) {
 
 const NON_US = /\b(canada|toronto|montreal|vancouver|ontario|quebec|united kingdom|uk|london|ireland|dublin|germany|berlin|munich|france|paris|spain|madrid|barcelona|netherlands|amsterdam|sweden|stockholm|poland|warsaw|portugal|lisbon|italy|milan|switzerland|zurich|israel|tel aviv|india|bangalore|bengaluru|mumbai|hyderabad|pune|singapore|hong kong|japan|tokyo|korea|seoul|china|beijing|shanghai|australia|sydney|melbourne|new zealand|brazil|sao paulo|mexico|argentina|colombia|dubai|uae|emea|apac|latam|europe)\b/i;
 const US_WORD = /\b(united states|usa|u\.s\.a?|us)\b/i;
-const US_PLACE = /,\s?[A-Z]{2}\b|\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|san francisco|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas|houston|philadelphia|san diego|san jose|palo alto|portland|minneapolis|detroit|nyc)\b/i;
+// Real state codes only, so ", UK" and ", ON" do not pass as US.
+const US_STATE = /,\s?(A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b/;
+// Codes that are both a state and a country: the city decides ("Berlin, DE", "Bengaluru, IN").
+const COUNTRY_CODE = /\b(berlin|munich|germany)\b.*,\s?DE\b|\b(bangalore|bengaluru|mumbai|hyderabad|pune|india)\b.*,\s?IN\b|\b(toronto|montreal|vancouver|canada)\b.*,\s?CA\b|\btel aviv\b.*,\s?IL\b|\bcolombia\b.*,\s?CO\b/i;
+const US_PLACE = /\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|san francisco|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas|houston|philadelphia|san diego|san jose|palo alto|portland|minneapolis|detroit|nyc)\b/i;
 
 export function locationVerdict(location, cfg = {}) {
   const loc = String(location || '').trim();
@@ -130,7 +167,7 @@ export function locationVerdict(location, cfg = {}) {
     if (hybrid.some((c) => lower.includes(c))) return { keep: true };
     const remote = lower.includes('remote');
     const usWord = US_WORD.test(place);
-    const usPlace = US_PLACE.test(place);
+    const usPlace = !COUNTRY_CODE.test(place) && (US_STATE.test(place) || US_PLACE.test(place));
     if (NON_US.test(place) && !usWord && !usPlace) { reason = reason || `outside the US (${place})`; continue; }
     if (remote) return { keep: true };
     if (usPlace) { reason = reason || `on-site elsewhere (${place})`; continue; }
@@ -197,9 +234,7 @@ const ADAPTERS = {
     async detail(job) {
       const j = await fetchJson(`https://boards-api.greenhouse.io/v1/boards/${job.slug}/jobs/${job.id}?pay_transparency=true`);
       const text = htmlToText(j.content);
-      const r = (j.pay_input_ranges || [])[0];
-      const pay = r ? `${money(r.min_cents / 100, r.currency_type)} - ${money(r.max_cents / 100, r.currency_type)}` : '';
-      return { text, pay };
+      return { text, pay: greenhousePay(j.pay_input_ranges) };
     },
   },
   ashby: {
@@ -336,11 +371,18 @@ async function main() {
   if (jobs.length === 0) { console.log('\nNothing new, no file written.'); return; }
 
   mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, JSON.stringify({ format: 'jfe-import', version: 1, generatedAt: new Date().toISOString(), jobs }, null, 2));
+  let fileJobs = jobs;
+  if (existsSync(outPath)) {
+    let existing;
+    try { existing = JSON.parse(readFileSync(outPath, 'utf-8')).jobs; } catch { /* handled below */ }
+    if (!Array.isArray(existing)) throw new Error(`${outPath} exists but is not an import file. Move it or use --out. Nothing was written.`);
+    fileJobs = mergeJobs(existing, jobs);
+  }
+  writeFileSync(outPath, JSON.stringify({ format: 'jfe-import', version: 1, generatedAt: new Date().toISOString(), jobs: fileJobs }, null, 2));
   mkdirSync('data', { recursive: true });
   for (const o of out) seen[o.url] = { firstSeen: date, company: o.company, title: o.title };
   writeFileSync(SEEN_PATH, JSON.stringify(seen, null, 1));
-  console.log(`\nWrote ${outPath} (${jobs.length} jobs). Seen list updated: ${SEEN_PATH}`);
+  console.log(`\nWrote ${outPath} (${jobs.length} new, ${fileJobs.length} in the file). Seen list updated: ${SEEN_PATH}`);
 }
 
 import { fileURLToPath } from 'url';
