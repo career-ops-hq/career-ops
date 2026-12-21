@@ -51,7 +51,7 @@ const SAFE_COMPANY_NAME = /^[\p{L}\p{N} .,&'()+/-]+$/u;
  * inline instead of writing it), and a guard that greps route.ts for the marker
  * text matched the route's own comments instead. See test-all.mjs §55.6.
  *
- * @param {{kind: string, input: string, memory: string, today: string, postedAt?: string, lang?: {output: string, modesDir: string, evalModeFile: string}}} args
+ * @param {{kind: string, input: string, memory: string, today: string, postedAt?: string, lang?: {output: string, modesDir: string, modesDirs?: string[], evalModeFile: string, sharedFiles: string[], evaluationFiles: string[]}}} args
  * @returns {string}
  */
 /** ISO calendar date, the only form the dashboard's POSTED column parses. */
@@ -222,6 +222,33 @@ ${JSON.stringify({ posting_text: jd.text })}`;
 }
 
 /**
+ * What the user is told when a posting could not be read (#7507). Built from the posting's site
+ * only, never from posting content, so it is our own fixed text. It names no tools, hooks or tool
+ * discovery: the person needs what happened, whether it is a known problem, and what to do next.
+ *
+ * @param {string} input the posting URL
+ * @returns {string}
+ */
+export function unreadablePostingMessage(input) {
+  let host = "";
+  try { host = new URL(String(input)).hostname.toLowerCase(); } catch { /* not a URL: generic message */ }
+  let why = "The page could not be downloaded in a form the app can read.";
+  if (/(^|\.)(myworkdayjobs|myworkdaysite)\.com$/.test(host)) {
+    why = "This employer posts jobs on Workday, which blocks the way this app downloads pages (a Cloudflare check). This is a known issue in the career-ops project (#7182).";
+  }
+  // Name the site so the person knows which posting page failed. A host is capped so a hostile
+  // or very long one cannot push the message past the gate's length limit.
+  const site = host.replace(/^www\./, "").slice(0, 80);
+  const on = site ? ` on ${site}` : "";
+  return `The app could not read this job posting${on}, so nothing was scored. ${why}\n\nWhat you can do:\n- Option 1: If you were evaluating several postings at once, try this one on its own.\n- Option 2: Evaluate it from your command-line tool instead (for example /career-ops, then paste the job text).\n- Option 3: If your AI tool has a plugin or hook that blocks web fetches, turn it off for this run.`;
+}
+
+/** The worker's instruction for a posting it could not read, with the exact message to give. */
+function unreadablePostingStep(input) {
+  return `If you cannot read the posting at all (the fetch is denied, blocked or fails), stop before scoring and use this as the message of your stop, translated into the user's output language and otherwise unchanged. Do not add internal tool names or tool-discovery details (which tools you tried, searched for or could not find) to that message; the message's own mention of a plugin or hook stays:${JSON.stringify(unreadablePostingMessage(input))}`;
+}
+
+/**
  * The posting-access step when the page's own JobPosting data says the posting
  * closed (validThrough in the past). The worker would otherwise WebFetch the
  * URL and could score a stale posting whose visible page still shows the JD.
@@ -244,7 +271,14 @@ export function buildPrompt({ kind, input, memory, today, postedAt, lang, cvTemp
   // readLanguageConfig() touches the filesystem, so callers that cannot supply
   // it (tests, future callers) keep working instead of this module reaching for
   // fs itself and losing its "plain module, testable as a value" property.
-  const resolvedLang = lang ?? { output: "en", modesDir: "modes", modesDirs: ["modes"], evalModeFile: "modes/oferta.md" };
+  const resolvedLang = lang ?? {
+    output: "en",
+    modesDir: "modes",
+    modesDirs: ["modes"],
+    evalModeFile: "modes/oferta.md",
+    sharedFiles: ["modes/_shared.md"],
+    evaluationFiles: ["modes/oferta.md"],
+  };
   // language.modes_dir may declare MULTIPLE simultaneous candidate markets
   // (#3793 — e.g. an immigrant candidate applying in both Canada and China at
   // once). `modesDirs` carries every declared market (primary first);
@@ -258,11 +292,15 @@ export function buildPrompt({ kind, input, memory, today, postedAt, lang, cvTemp
   const declaredMarkets = allDeclaredMarkets.filter(Boolean);
   const isMultiMarket = declaredMarkets.length > 1;
   const sharedMarketDirs = declaredMarkets.filter((dir) => dir !== "modes");
-  const sharedMarketNote = sharedMarketDirs.length
-    ? ` Also read ${sharedMarketDirs.map((dir) => fromCheckout(`${dir}/_shared.md`, codeRoot)).join(" and ")} for ${
-        isMultiMarket ? "these markets'" : "this market's"
-      } vocabulary, benefits and legal concepts, and keep those terms (explained in the output language) where relevant.`
-    : "";
+  // The evaluate prompt already names these files in its ordered read list, so
+  // there the note only says what to keep from them.
+  const sharedMarketFiles = sharedMarketDirs.map((dir) => fromCheckout(`${dir}/_shared.md`, codeRoot)).join(" and ");
+  const marketsOwn = isMultiMarket ? "these markets'" : "this market's";
+  const sharedMarketNote = !sharedMarketDirs.length
+    ? ""
+    : kind === "evaluate"
+      ? ` Keep ${marketsOwn} vocabulary, benefits and legal concepts from ${sharedMarketFiles} (explained in the output language) where relevant.`
+      : ` Also read ${sharedMarketFiles} for ${marketsOwn} vocabulary, benefits and legal concepts, and keep those terms (explained in the output language) where relevant.`;
   // Market selection affects evaluation persistence. Research is read-only and
   // may use the shared context without receiving evaluation-only stop rules.
   const marketSelectionNote = kind === "evaluate" && isMultiMarket
@@ -364,7 +402,7 @@ ${JSON.stringify({ url: input })}`;
 ${evaluationInstructions}
 
 POSTING INPUT
-${localJd ? localJdStep(localJd) : prefetchedJd ? prefetchedJdStep(prefetchedJd) : closedEvidence ? closedPostingStep(closedEvidence) : `Use WebFetch to read the posting (you are headless — Playwright is unavailable), and mark the report header "Verification: unconfirmed (batch mode)". If it returns a login/consent wall, a partial page shell, a 404, an expired ad, a paywall, a bot challenge, or a different job, stop before scoring and ask for the job text. Do not emit a report envelope for inaccessible postings.`}
+${localJd ? localJdStep(localJd) : prefetchedJd ? prefetchedJdStep(prefetchedJd) : closedEvidence ? closedPostingStep(closedEvidence) : `Use WebFetch to read the posting (you are headless — Playwright is unavailable), and mark the report header "Verification: unconfirmed (batch mode)". If it returns a login/consent wall, a partial page shell, a 404, an expired ad, a paywall, a bot challenge, or a different job, stop before scoring and ask for the job text. Do not emit a report envelope for inaccessible postings. ${unreadablePostingStep(input)}`}
 
 ${mem}${unattendedAmbiguityStep}
 OUTPUT: Do NOT save or edit any file, run scripts, or allocate report numbers. Output exactly one complete selected report between a line containing only \`<<report-md>>\` and a line containing only \`<</report-md>>\`. The platform saves it. Include the canonical Machine Summary and full verbatim JD archive. Never submit an application, fill forms, or contact anyone.
@@ -378,11 +416,13 @@ ${postingInput}`;
   }
   return `${profileLine}You are running the OFFICIAL career-ops job evaluation, HEADLESS, on the user's own machine. Today is ${today}. Run the REAL career-ops evaluation — do NOT improvise your own scoring.
 
-1. Read ${fromCheckout(resolvedLang.evalModeFile, codeRoot)} and follow it EXACTLY — EVERY section its report template specifies, in its order, including the Machine Summary. Do not treat any list of sections in THIS prompt as the set to produce; that file is the only source of truth for which sections exist. Ground the fit in THIS person: read cv.md, ${profile} and modes/_profile.md.
+1. Read these mode files in this order: ${[...resolvedLang.sharedFiles, ...resolvedLang.evaluationFiles].map((rel) => fromCheckout(rel, codeRoot)).join(", ")}. Then follow ${fromCheckout(resolvedLang.evalModeFile, codeRoot)} EXACTLY — EVERY section its report template specifies, in its order, including the Machine Summary. Do not treat any list of sections in THIS prompt as the set to produce; that file is the only source of truth for which sections exist. Ground the fit in THIS person: read cv.md, ${profile} and modes/_profile.md.
 
    ${localJd ? localJdStep(localJd) : prefetchedJd ? prefetchedJdStep(prefetchedJd) : closedEvidence ? closedPostingStep(closedEvidence) : `Use WebFetch to read the posting (you are headless — Playwright is unavailable), and mark the report header "Verification: unconfirmed (batch mode)".
 
-   **If WebFetch does not return the posting itself — a login/consent wall, a partial page shell with no job description, a 404 or expired ad, a paywall, a bot challenge, or a page whose text is not this job — this is the mode file's "posting appears closed" case: STOP BEFORE BLOCK A and do not generate an evaluation, a report or a CV.** That rule is the mode's, not this prompt's; modes/pipeline.md states the same thing for extraction — never treat a login wall or partial shell as a verified JD. Instead, say which URL you fetched and what came back, so the user can paste the job text themselves. A scored report about a login screen looks exactly like a scored report about the job, and a run that reports it could not read the posting is a correct outcome.`}
+   **If WebFetch does not return the posting itself — a login/consent wall, a partial page shell with no job description, a 404 or expired ad, a paywall, a bot challenge, or a page whose text is not this job — this is the mode file's "posting appears closed" case: STOP BEFORE BLOCK A and do not generate an evaluation, a report or a CV.** That rule is the mode's, not this prompt's; modes/pipeline.md states the same thing for extraction — never treat a login wall or partial shell as a verified JD. Instead, say which URL you fetched and what came back, so the user can paste the job text themselves. A scored report about a login screen looks exactly like a scored report about the job, and a run that reports it could not read the posting is a correct outcome.
+
+   ${unreadablePostingStep(input)}`}
 
 ${mem}${unattendedAmbiguityStep}2. ${REPORT_ENVELOPE_INSTRUCTION}
 

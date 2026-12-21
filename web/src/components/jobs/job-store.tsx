@@ -2,9 +2,11 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { scoreTone } from "@/lib/format";
+import { useT } from "@/components/i18n-provider";
 import { resolveCliId } from "@/lib/saved-cli";
 import { createWorkerFeedback } from "@/lib/worker-feedback.mjs";
 import { readJobStream } from "@/lib/job-stream.mjs";
+import { recordWorkerStreamFailure } from "@/lib/report/logbuf";
 import { isClearableJob } from "@/lib/job-gate.mjs";
 import { createJobsPersister, restoreStoredJobs, saveJobsAfterOpen } from "@/lib/jobs-persist.mjs";
 import type { EVALUATION_GATE_REASONS } from "@/lib/evaluation-gate.mjs";
@@ -82,6 +84,7 @@ function parseVerdict(text: string): JobResult {
 }
 
 export function JobsProvider({ children }: { children: React.ReactNode }) {
+  const t = useT();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [ready, setReady] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -186,6 +189,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           // A stale saved id is replaced silently otherwise — name the switch in
           // the job log so a transient "not installed" can't rewrite the user's
           // choice without a record.
+          let cliError = "";
           const cliId = await resolveCliId((stale, replacement) => {
             const label = replacement
               ? `Saved CLI '${stale}' is not installed — using '${replacement}'`
@@ -193,6 +197,12 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             const step: JobStep = { kind: "status", label, ts: Date.now() };
             steps.push(step);
             patch(id, (j) => ({ ...j, steps: [...j.steps, step] }));
+          }, (reason) => {
+            cliError = reason === "missing"
+              ? t("No AI CLI found on the server. Open Config for installation links.")
+              : reason === "choose"
+                ? t("Choose an installed CLI in Config, then try again.")
+                : t("Could not check which CLIs are installed. Open Config to try again.");
           });
           if (!cliId) {
             feedback.current?.push({ ...job, status: "error" });
@@ -200,7 +210,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               ...j,
               status: "error",
               endedAt: Date.now(),
-              steps: [...j.steps, { kind: "status", label: "No CLI configured — open Config and click Save config", ts: Date.now() }],
+              steps: [...j.steps, { kind: "status", label: cliError, ts: Date.now() }],
             }));
             return;
           }
@@ -266,7 +276,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 text = full.slice(-8000);
                 patch(id, (j) => ({ ...j, text }));
               }
-            });
+            }, recordWorkerStreamFailure);
             if (completion.status === "error") {
               finish("error", completion.message);
               return;
@@ -293,7 +303,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
 
       return id;
     },
-    [patch],
+    [patch, t],
   );
 
   const removeJob = useCallback((id: string) => {

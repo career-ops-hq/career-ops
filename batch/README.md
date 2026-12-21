@@ -12,7 +12,7 @@ Process multiple job offers via headless workers. By default (`--mode full`) eac
    2	https://greenhouse.io/company/role-b	Greenhouse	priority
    ```
 
-   Or fill it from the Pending section of `data/pipeline.md`: `node sync-batch-input.mjs` adds every Pending row, and `node sync-batch-input.mjs --url <url>` adds only that one (the dashboard's Inbox `e` key runs this). Both skip URLs already in `batch-input.tsv` or `batch-state.tsv`. With `--url`, exit status 3 means there was nothing to queue and 4 means the URL is not an unchecked Pending row the script can read (the URL must be the first cell after `- [ ] `).
+   Or fill it from the Pending section of `data/pipeline.md`: `node sync-batch-input.mjs` adds every Pending row, and `node sync-batch-input.mjs --url <url>` adds only that one (the dashboard's Inbox `e` key runs this). Both skip URLs already in `batch-input.tsv` or `batch-state.tsv`. With `--url`, exit status 3 means there was nothing to queue and 4 means the URL is not an unchecked Pending row the script can read (the URL must be the first cell after `- [ ] `). A row's compensation cell (the 5th, from a provider's structured salary) rides in the notes as `ats_comp=<cell>`, and `batch-runner.sh` writes it into the report's `comp_*` fields when the posting text states no pay.
 
 2. **Dry run** to preview what will be processed:
 
@@ -47,7 +47,7 @@ Process multiple job offers via headless workers. By default (`--mode full`) eac
 | `--worker-timeout N` | `1800` | Stop a worker that runs longer than N seconds and mark the offer failed (0 = no limit) |
 | `--mode NAME` | `full` | Evaluation mode: `full` (A-G report + PDF + tracker line) or `match` (condensed single-pass CV match: report + tracker line, no PDF; implies `--skip-pdf`) |
 | `--single-pass` | off | Alias for `--mode match` |
-| `--thin-action MODE` | `webfetch` | What to do when no usable JD text could be fetched (JS-rendered page, empty shell). `webfetch`: the worker tries WebFetch. `skip`: record the offer as skipped (`needs-playwright`), spawn no worker. `browser-extract`: render the page with `browser-extract.mjs` (headless Chromium, no model tokens) and give the text to the worker. Retryable outcomes are recorded as `failed` and picked up again by `--retry-failed` (each spends one of `--max-retries`): no HTTP response from the fetch (DNS, refused, timeout, TLS), and for `browser-extract` a missing Playwright, `empty_text` or `navigation_error`. Anything else is terminal `skipped` |
+| `--thin-action MODE` | `webfetch` | What to do when no usable JD text could be fetched (JS-rendered page, empty shell). `webfetch`: the worker tries WebFetch. `skip`: record the offer as skipped (`needs-playwright`), spawn no worker. `browser-extract`: render the page with `browser-extract.mjs` (headless Chromium, no model tokens) and give the text to the worker. Retryable outcomes are recorded as `failed` and picked up again by `--retry-failed` (each spends one of `--max-retries`): no HTTP response from the fetch (DNS, refused, timeout, TLS), and for `browser-extract` a missing Playwright, `empty_text` or `navigation_error`. Anything else is terminal `skipped`; for a sign-in wall served in place of the posting (`sign_in_required`, LinkedIn's when logged out) the note asks for the JD text or the employer's posting URL |
 | `--liveness-gate` | off | Before each worker, run `check-liveness.mjs` (no model tokens, `--no-record`, no headed fallback). A posting it reports expired is recorded as `skipped` (`posting closed (liveness): ...`), spawns no worker, and is listed under "Dead postings" in the run summary. Any other outcome (active, uncertain, network error, timeout, no browser) lets the worker run |
 | `--rate-limit-sleep N` | `300` | Maximum adaptive retry delay in seconds (0–2147483647); use `0` to pause the batch immediately |
 
@@ -140,5 +140,5 @@ A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a 
 ## Prerequisites
 
 - Your CLI in PATH (see the headless command table in `modes/_headless.md`)
-- Node.js >= 22.13, Playwright chromium installed (`npm run doctor` to verify)
+- Node.js >= 22.19, Playwright chromium installed (`npm run doctor` to verify)
 - `batch-input.tsv` with at least one offer

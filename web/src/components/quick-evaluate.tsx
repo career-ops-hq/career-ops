@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import { Loader2, Plus, Sparkles } from "lucide-react";
+import { AlertTriangle, Loader2, Plus, Sparkles } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { CostBadge } from "@/components/cost/cost-badge";
 import { EvaluationOptions, useEvaluationOptions } from "@/components/evaluation-options";
@@ -40,21 +40,23 @@ export function QuickEvaluate() {
   const [jdText, setJdText] = useState("");
   const [hint, setHint] = useState("");
   const [hintLink, setHintLink] = useState(false);
+  const [hintKind, setHintKind] = useState<"info" | "error">("info");
   const [capturing, setCapturing] = useState(false);
   const { sections, setSections } = useEvaluationOptions();
   const [tab, setTab] = useState<AddJobTab>("link");
   const tabRefs = useRef<Record<AddJobTab, HTMLButtonElement | null>>({ link: null, paste: null });
   const tabsId = useId();
 
-  function say(text: string, link = false) {
+  function say(text: string, link = false, kind: "info" | "error" = "info") {
     setHint(text);
     setHintLink(link);
+    setHintKind(kind);
   }
 
   function run() {
     const u = url.trim();
     if (!/^https?:\/\//i.test(u)) {
-      say(t("Paste a full job-posting URL (https://…)."));
+      say(t("Paste a full job-posting URL (https://…)."), false, "error");
       return;
     }
     startJob({ title: t("Evaluate · pasted URL"), subtitle: u, kind: "evaluate", input: u, page: "/", evaluationSections: sections });
@@ -65,7 +67,7 @@ export function QuickEvaluate() {
   async function capture() {
     const u = url.trim();
     if (!/^https?:\/\//i.test(u)) {
-      say(t("Paste a full job-posting URL (https://…)."));
+      say(t("Paste a full job-posting URL (https://…)."), false, "error");
       return;
     }
     setCapturing(true);
@@ -80,7 +82,7 @@ export function QuickEvaluate() {
         | { ok: false; error?: string }
         | null;
       if (!data || !data.ok) {
-        say((data && !data.ok && data.error) || t("Could not add it to the pipeline."));
+        say((data && !data.ok && data.error) || t("Could not add it to the pipeline."), false, "error");
         return;
       }
       setUrl("");
@@ -88,7 +90,7 @@ export function QuickEvaluate() {
       if (data.duplicate) say(t("Already in your pipeline — nothing changed."), true);
       else say(data.hasText ? t("Added to pipeline — not evaluated, job description saved.") : t("Added to pipeline — not evaluated."), true);
     } catch {
-      say(t("Could not reach career-ops to add it to the pipeline."));
+      say(t("Could not reach career-ops to add it to the pipeline."), false, "error");
     } finally {
       setCapturing(false);
     }
@@ -166,7 +168,11 @@ export function QuickEvaluate() {
           {t("Evaluate")}
         </button>
       </div>
-      {hint && (
+      {hint && hintKind === "error" ? (
+        <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-red-700 dark:text-red-400" role="alert">
+          <AlertTriangle className="size-3.5 shrink-0" /> {hint}
+        </p>
+      ) : hint && (
         <p className="mt-1 text-xs text-faint" role="status">
           {hint}
           {hintLink && (

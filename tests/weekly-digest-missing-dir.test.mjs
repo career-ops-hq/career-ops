@@ -8,7 +8,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,5 +63,17 @@ test('control: an existing empty --dir, and the absent default, still print the 
     const r = run(...args);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.match(r.stdout, /No interviews recorded in this range/);
+  }
+});
+
+test('a file passed to --dir is rejected even in self-test mode', () => {
+  const file = join(root, 'session.md');
+  writeFileSync(file, '# Interview session');
+  for (const args of [['--self-test'], []]) {
+    const result = run(...args, '--dir', file);
+    assert.equal(result.status, 1, describeSpawn(result));
+    assert.match(result.stderr, /--dir is not a directory/);
+    assert.ok(result.stderr.includes(file));
+    assert.equal(result.stdout, '');
   }
 });

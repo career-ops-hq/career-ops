@@ -17,6 +17,8 @@ import { validateProfile, loadValidatedProfile } from './lib/career-profile.mjs'
 import { prepareCvSelection, verifyCvSelection } from './lib/profile-cv-selection.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
+import { headingText, normalizePandocLine, unwrapPandocLine } from './lib/cv-markdown.mjs';
+import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 
 const root = getCareerOpsRoot();
 const profilePath = join(root, 'data', 'career-profile.yml');
@@ -59,6 +61,9 @@ function entityEvidenceKey(entry) {
 }
 
 function classifyHeading(heading) {
+  // A trailing colon ("## Experience:") is punctuation, not part of the name,
+  // as lib/cv-markdown.mjs's isExperienceHeading() reads it.
+  heading = heading.trim().replace(/\s*[:\uFF1A]$/, '');
   const text = heading.toLowerCase();
   if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';
@@ -66,7 +71,12 @@ function classifyHeading(heading) {
   if (/^(skills?|technical skills|core competencies|keahlian|keterampilan)$/.test(text)) return 'skills';
   if (/^(certifications?|certificates?|licenses?|sertifikasi|sertifikat)$/.test(text)) return 'certifications';
   if (/^(summary|profile|about|professional summary|ringkasan|profil)$/.test(text)) return 'summary';
-  return null;
+  // Any other name the section table reads (`Berufserfahrung`, `Kenntnisse`),
+  // as the PDF build and the cv.md checks do. Its keys with no collection here
+  // (competencies, awards, interests) stay unrecognized.
+  const key = aliasSectionKey(heading);
+  if (key === 'experience') return 'experiences';
+  return ['projects', 'education', 'skills', 'certifications', 'summary'].includes(key) ? key : null;
 }
 
 // Splits a skills line on `,` `;` and `|`, except inside (), [] or {}.
@@ -134,14 +144,27 @@ function parseCv(text, source) {
     }
   };
 
+  // Indentation in columns, with a tab advancing to the next 4-column stop
+  // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
+  const columns = (raw) => [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+  const BULLET = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/;
+
   lines.forEach((raw, index) => {
     const lineNo = index + 1;
-    const line = raw.trim();
+    // Pandoc's hard break (a trailing `\`) and `[text]{.class}` spans come off,
+    // so `**Title**\` reads as a title. Its `--` stays as written: a plain cv.md
+    // uses it too, and the ids built from that text must not change.
+    let line = unwrapPandocLine(raw).trim();
     if (!line) return;
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    // The `#` prefix is read from the line as written, so a body span that
+    // wraps it (`[## Honors]{.smallcaps}`) stays text.
+    const heading = /^#{1,6}\s/.test(raw.trim()) ? line.match(/^(#{1,6})\s+(.+?)\s*#*$/) : null;
     if (heading) {
       const title = heading[2].trim();
-      const found = classifyHeading(title);
+      // A section is named by the heading's plain text, as the other cv.md
+      // readers see it (lib/cv-markdown.mjs): `## **[Experience]{.smallcaps}**`
+      // and `## Skills {#skills}` open Experience and Skills.
+      const found = classifyHeading(headingText(normalizePandocLine(line), heading[1].length) ?? title);
       if (found) { section = found; sectionDepth = heading[1].length; entity = null; entityOrigin = null; return; }
       if (section && heading[1].length <= sectionDepth) { section = null; entity = null; entityOrigin = null; return; }
       if (section && ['experiences', 'projects', 'education'].includes(section)) {
@@ -153,6 +176,20 @@ function parseCv(text, source) {
       return;
     }
     if (!section) return;
+    if (['experiences', 'projects', 'education'].includes(section) && BULLET.test(raw)) {
+      // A bullet soft-wrapped onto indented lines is one item: each line under
+      // it that sits deeper and opens no bullet or heading joins it with a
+      // space, and is then skipped as a line of its own.
+      const bulletIndent = columns(raw);
+      for (let next = index + 1; next < lines.length; next++) {
+        const cont = lines[next];
+        if (!cont.trim() || columns(cont) <= bulletIndent || BULLET.test(cont) || /^#{1,6}\s/.test(cont.trim())) break;
+        line = `${line} ${unwrapPandocLine(cont).trim()}`.trim();
+        raw = `${lines[index].trimEnd()} ${cont.trim()}`;
+        lines[index] = raw;
+        lines[next] = '';
+      }
+    }
     const unbulleted = line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '');
     // A line that is one bold span from end to end (`**Senior ML Engineer**`) is
     // a title, not a `**Label:** value` pair, so it gets no trailing colon. A
@@ -173,10 +210,8 @@ function parseCv(text, source) {
       else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
-      const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
-      // Indentation in columns, with a tab advancing to the next 4-column stop
-      // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
-      const indent = [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+      const isBullet = BULLET.test(raw);
+      const indent = columns(raw);
       // An entry opened by a heading owns every line under it: the title and
       // dates lines become its facts, not entries of their own (#6782). A
       // bullet never adopts the bullets after it, so a section with no entry

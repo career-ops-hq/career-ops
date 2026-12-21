@@ -99,6 +99,25 @@ test('a status changed since review is refused and named', (t) => {
   assert.equal(readFileSync(f.file, 'utf8'), tracker([moved, ROW_2]));
 });
 
+test('keeping the status still requires it to match the reviewed status', (t) => {
+  const f = fixture(t);
+  const moved = ROW_1.replace('| Applied |', '| Rejected |');
+  writeFileSync(f.file, tracker([moved, ROW_2]));
+  const args = ['--row', '1', '--keep-status', '--note', 'screen complete', '--expect-status'];
+  const stale = run(f, ...args, 'Applied');
+  assert.equal(stale.status, 3, describeSpawn(stale));
+  assert.equal(stale.json.code, 'status-changed');
+  assert.equal(stale.json.currentStatus, 'Rejected');
+  assert.equal(readFileSync(f.file, 'utf8'), tracker([moved, ROW_2]));
+
+  const matched = run(f, ...args, 'Rejected');
+  assert.equal(matched.status, 0, describeSpawn(matched));
+  const result = readFileSync(f.file, 'utf8');
+  assert.match(result, /\| Rejected \|/);
+  assert.match(result, /screen complete/);
+  assert.equal(existsSync(join(f.data, 'status-log.tsv')), false);
+});
+
 test('a row already at the new status is a no-op, not a status conflict', (t) => {
   const f = fixture(t);
   const current = ROW_1.replace('| Applied |', '| Interview |');
