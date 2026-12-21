@@ -94,7 +94,14 @@ const CLOSURE_GROUP_GUARD = String.raw`(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\
 // that makes that sentence live copy, and "taking on ad hoc duties" never
 // matches at all.
 const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|offered(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:remotely|on[- ]?site|hybrid|full[- ]?time|part[- ]?time|at\s+this|on|via|through|by)\b)|(?:posted|listed|advertised)(?!\s+(?:on|via|through|by)\b)|vacant|hiring|exists?|(?:accepting|taking)\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)))|being\s+(?:accepted|considered|advertised)(?!\s+(?:on|via|through|by)\b))`;
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled(?!\s+with\b(?!\s+(?:\S+\s+){0,3}(?:candidates?|applicants?|hires?)\b))|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// A completed hire can say who filled the role ("filled with an internal
+// candidate", "filled with a highly experienced internal candidate"), and that
+// closes the posting. Live copy describes the work instead ("filled with
+// opportunities for candidates to learn"), so the person noun has to be the head
+// of a phrase that starts with a determiner or a hire adjective, not a noun
+// buried a few words later (CodeRabbit on #9675).
+const FILLED_WITH_GUARD = String.raw`(?!\s+with\b(?!\s+(?:(?:a|an|the|another|one|our|their|his|her|this)\s+(?:\S+\s+){0,4}|(?:internal|external|successful|new|selected|chosen|preferred|experienced)\s+(?:\S+\s+){0,4})(?:candidates?|applicants?|hires?)\b))`;
+const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
