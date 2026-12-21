@@ -177,6 +177,15 @@ test('a bracketed period after the band belongs to it', () => {
   assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period, parsed.bands], [600000, 840000, 'INR', 'year', 2]);
 });
 
+// CodeRabbit on #8957: the same code written straight onto the figure, with no
+// space. The boundary form needs a boundary after the code and a digit does not
+// make one, so only the top bound scaled and the range read as a single figure.
+test('an ISO code attached to each bound scales both figures', () => {
+  assert.equal(expandIndianUnits('INR18-INR24 lakh'), '₹1800000 - ₹2400000 per year');
+  const parsed = parseCompText('INR18-INR24 lakh');
+  assert.deepEqual([parsed.min, parsed.max, parsed.currency, parsed.period], [1800000, 2400000, 'INR', 'year']);
+});
+
 // CodeRabbit on #8957: a range can carry an ISO code on each bound. Only the
 // second "USD" was a mark, so the lower figure was never scaled and the range
 // collapsed to its top.
