@@ -116,3 +116,21 @@ test('an ISO code before a space-grouped range groups both bounds', () => {
   assert.deepEqual(range('CHF 110 000 - 130 000'), [110000, 130000, 'CHF', 'year']);
   assert.deepEqual(range('USD 90 000 - 110 000'), [90000, 110000, 'USD', 'year']);
 });
+
+test('a bonus named after the salary keeps the annual cue', () => {
+  // CodeRabbit on #8815: the qualifier scan ran through "salary plus" to reach
+  // "bonus", so "annual" was dropped and a yearly figure read as monthly.
+  assert.deepEqual(range('$120,000 annual salary plus bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual salary and bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
+  // A cycle phrase still names the cycle, not the figure's period.
+  assert.deepEqual(range('Paid monthly: $8,000 (annual reviews)'), [96000, 96000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual performance-based salary, paid monthly'), [120000, 120000, 'USD', 'year']);
+});
+
+test('"a week" beside a payroll cadence keeps the stated weekly period', () => {
+  // CodeRabbit on #8815: "a week" was not a period word, so the payroll cadence
+  // won and a weekly figure was read as fortnightly.
+  assert.deepEqual(range('$1,000 a week, paid biweekly'), [52000, 52000, 'USD', 'year']);
+  // The cadence still decides when the figure states no period.
+  assert.deepEqual(range('$4,000 biweekly'), [104000, 104000, 'USD', 'year']);
+});
