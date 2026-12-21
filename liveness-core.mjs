@@ -94,7 +94,7 @@ const CLOSURE_GROUP_GUARD = String.raw`(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\
 // that makes that sentence live copy, and "taking on ad hoc duties" never
 // matches at all.
 const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|offered(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:remotely|on[- ]?site|hybrid|full[- ]?time|part[- ]?time|at\s+this|on|via|through|by)\b)|(?:posted|listed|advertised)(?!\s+(?:on|via|through|by)\b)|vacant|hiring|exists?|(?:accepting|taking)\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)))|being\s+(?:accepted|considered|advertised)(?!\s+(?:on|via|through|by)\b))`;
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled(?!\s+with\b)|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
@@ -742,7 +742,7 @@ const SPANISH_CONDITION_CLAUSE = new RegExp(
 );
 const SPANISH_MATCH_START = /^(?:(?:esta|la) )?(?:oferta|vacante|convocatoria|publicacion|posicion)\b/i;
 const FRENCH_CONDITION_CLAUSE = new RegExp(
-  String.raw`\b(?:si|s'il|lorsque|lorsqu'\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+  String.raw`\b(?:si|s'il|lorsque|lorsqu'\s*\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
 );
 const FRENCH_MATCH_START = /^(?:(?:cette|ce|le|les) |l')?(?:offre|poste|annonce|candidatures|recrutement)\b/i;
 const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the |this )?$`, 'iu');
@@ -771,14 +771,18 @@ const CLAUSE_SENTENCE_BREAK = /[.!?;\u2026](?=\s|$)|\n/gu;
 // next one ("Si" / "le poste est pourvu, cette annonce sera retiree"), so that
 // break is not a clause boundary.
 const FRENCH_OPENER_AT_LINE_END = new RegExp(
-  String.raw`(?:^|\n)[ \t]*(?:si|s'il|lorsque|lorsqu'|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que)[ \t]*$`, 'iu',
+  String.raw`^[ \t]*(?:si|s'il|lorsque|lorsqu'|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que)[ \t]*$`, 'iu',
 );
 
 function clauseTail(before) {
   let start = 0;
+  // The line the last break ended, so each break tests one line and the scan
+  // stays linear on a long body (CodeRabbit on #9675).
+  let lineStart = 0;
   for (const boundary of before.matchAll(CLAUSE_SENTENCE_BREAK)) {
-    if (boundary[0] === '\n' && FRENCH_OPENER_AT_LINE_END.test(before.slice(0, boundary.index))) continue;
+    if (boundary[0] === '\n' && FRENCH_OPENER_AT_LINE_END.test(before.slice(lineStart, boundary.index))) continue;
     start = boundary.index + boundary[0].length;
+    lineStart = start;
   }
   return before.slice(start);
 }
@@ -1000,8 +1004,11 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // paragraph breaks kept, joining them left two spaces and a notice set under a
   // break ("Job" / blank line / "not found.") missed, so the page read as a
   // sign-in wall instead of a closed posting (CodeRabbit on #9675).
+  const structuralText = cutAtRelatedRail(bodyLines);
   if (lostJobId && !reissued && (signInUrl
-    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines).replace(/\n+/g, '\n'))))) {
+    || (signInCopy
+      && !firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText.replace(/\n+/g, '\n'))
+      && !firstStandaloneLineNotice(structuralText)))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
@@ -1014,7 +1021,6 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // Two readings of the same page: the bare-notice check needs the paragraph
   // break it stands under, and a sentence pattern needs one space where a
   // paragraph break sits ("Job" / blank line / "not found." is one notice).
-  const structuralText = cutAtRelatedRail(bodyLines);
   const sentenceText = structuralText.replace(/\n+/g, '\n');
   const bareNotice = firstStandaloneLineNotice(structuralText);
   if (bareNotice) {

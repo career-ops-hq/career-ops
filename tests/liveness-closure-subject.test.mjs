@@ -93,6 +93,34 @@ test('applications closed for this posting is the same notice as applications cl
   assert.equal(classify('Applications closed? Try another search.'), 'active');
 });
 
+test('a filled role described by what fills it is live copy', () => {
+  // CodeRabbit on #9675: the shared predicate took "is filled" and the guards
+  // saw nothing wrong with "with opportunities", so live copy expired.
+  for (const body of [
+    'This role is filled with opportunities to learn.',
+    'The position is filled with people who care about the product.',
+  ]) {
+    assert.equal(classify(body), 'active', body);
+  }
+  // The closure itself still reads as one.
+  assert.equal(classify('This posting has been filled.'), 'expired');
+  assert.equal(classify('The position has been filled.'), 'expired');
+});
+
+test('the opener scan stays linear on a long body', () => {
+  // CodeRabbit on #9675: each line break tested the whole prefix before it.
+  const time = (lines) => {
+    const body = 'Une ligne de description du poste.\n'.repeat(lines) + 'Cette offre a expiré.';
+    const started = performance.now();
+    classify(body);
+    return performance.now() - started;
+  };
+  const small = Math.max(time(4000), 1);
+  const large = time(16000);
+  // Four times the lines may take four times as long, not sixteen.
+  assert.ok(large / small < 10, `opener scan scaled superlinearly: ${Math.round(small)} ms for 4000 lines, ${Math.round(large)} ms for 16000`);
+});
+
 test('a closure noun inside another subject is not a posting notice', () => {
   // CodeRabbit on #9675: the bare subject matched "requisition" inside a
   // procurement duty, and a closure about another posting closed this one.
@@ -212,6 +240,7 @@ test('a condition opener that ends its line still opens the condition', () => {
   assert.equal(classify('Si\nle poste est pourvu, cette annonce sera retirée.'), 'active');
   assert.equal(classify('Une fois que\nle poste est pourvu, cette annonce sera retirée.'), 'active');
   assert.equal(classify('Lorsque\nle poste est pourvu, cette annonce sera retirée.'), 'active');
+  assert.equal(classify("Lorsqu'\nle poste est pourvu, cette annonce sera retirée."), 'active');
   // A line that ends with the condition's own words is still a boundary.
   assert.equal(classify('Contactez-nous si besoin\n\nCette offre a expiré.'), 'expired');
 });
@@ -231,6 +260,9 @@ test('a sign-in redirect still reads a notice set under a paragraph break', () =
   assert.equal(wall('Please sign in to continue.\nJob\n\nnot found.'), 'expired');
   assert.equal(wall('Please sign in to continue.\nCette offre\n\na expiré.'), 'expired');
   assert.equal(wall('Please sign in to continue.\nThis posting has expired.'), 'expired');
+  // The bare notice the same PR adds is read here too, not only the sentence.
+  assert.equal(wall('Please sign in to continue.\nPosting no longer available.'), 'expired');
+  assert.equal(wall('Please sign in to continue.\nThis posting is no longer available.'), 'expired');
   // A sign-in page that states no closure is still a sign-in page.
   assert.equal(wall('Please sign in to continue.\nSign in to view your saved jobs.'), 'uncertain');
 });
