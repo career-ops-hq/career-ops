@@ -100,7 +100,7 @@ const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUAR
 // opportunities for candidates to learn"), so the person noun has to be the head
 // of a phrase that starts with a determiner or a hire adjective, not a noun
 // buried a few words later (CodeRabbit on #9675).
-const FILLED_WORD = String.raw`(?!(?:for|of|to|in|on|with|at|from|by|who|which|that|about)\b)(?![^\s]*[.!?;:,])\S+\s+`;
+const FILLED_WORD = String.raw`(?!(?:for|of|to|in|on|with|at|from|by|who|which|that|about)\b)(?![^\s]*[.!?;:\u2026])\S+\s+`;
 const FILLED_WITH_GUARD = String.raw`(?!\s+with\b(?!\s+(?:(?:a|an|the|another|one|our|their|his|her|this)\s+)?(?:${FILLED_WORD}){0,4}(?:candidates?|applicants?|hires?)\b))`;
 const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
