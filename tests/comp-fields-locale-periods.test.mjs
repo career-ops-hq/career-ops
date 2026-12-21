@@ -208,4 +208,6 @@ test('a currency code flush against its figure keeps the sign in front of it', (
   assert.deepEqual(range('EUR80 000 €'), [80000, 80000, 'EUR', 'year']);
   assert.deepEqual(range('EUR 80 000 €'), [80000, 80000, 'EUR', 'year']);
   assert.deepEqual(range('CHF120 000 CHF'), [120000, 120000, 'CHF', 'year']);
+  // A code inside a word is part of that word, not a currency to keep.
+  assert.deepEqual(range('Grade NEUR5 120 000 €'), [120000, 120000, 'EUR', 'year']);
 });
