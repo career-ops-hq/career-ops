@@ -101,6 +101,7 @@ test("parseAllowedHosts returns an empty set for blank/undefined", () => {
 // which requests reach checkRequest at all, and a guard that never runs is
 // indistinguishable from one that always allows. The matcher is a plain regex
 // path, so it is extracted and exercised rather than pattern-matched as text.
+// proxy-gate.browser.test.mjs checks the same against the built app.
 test("the guard runs on page routes, not only on /api", () => {
   // Given the matcher proxy.ts exports
   const source = readFileSync(join(WEB_ROOT, "src", "proxy.ts"), "utf8");

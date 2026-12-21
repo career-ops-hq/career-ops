@@ -56,7 +56,8 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { normalizeTextKey } from './tracker-parse.mjs';
 import { replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
-import { boldLineText, headingText, normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
+import { boldLineText, headingText, isExperienceHeading, normalizePandocLine, parseCompanyHeading, toPlainText } from './lib/cv-markdown.mjs';
+import { aliasSectionKey } from './lib/cv-section-aliases.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -100,23 +101,35 @@ export function normalizeKey(s) {
 // indented up to three spaces both starts and ends a section.
 const levelTwoHeading = (line) => headingText(normalizePandocLine(line), 2);
 
+// The canonical section a heading names ('experience', 'projects', …), or
+// null. "## Work Experience", "## Professional Experience" and "## Experience"
+// are one section to the rest of the CV tooling, so they are one here too.
+function sectionKind(text) {
+  const title = String(text ?? '').trim().replace(/\s*[:\uFF1A]$/, '');
+  if (isExperienceHeading(title)) return 'experience';
+  return aliasSectionKey(title);
+}
+
+// A heading with the same name wins; failing that, the first heading that names
+// the same section. modes/add.md sends a role to `Work Experience`, and a CV
+// whose section is `## Experience` got a second experience section at the end
+// of the file, with the role dedup never seeing the roles already there.
 export function locateSection(md, section) {
   const target = normalizeKey(section);
+  const kind = sectionKind(section);
   const lines = md.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const heading = levelTwoHeading(lines[i]);
-    if (heading !== null && normalizeKey(heading) === target) {
-      let end = i + 1;
-      while (end < lines.length && levelTwoHeading(lines[end]) === null) end++;
-      return {
-        before: lines.slice(0, i).join('\n'),
-        heading: lines[i],
-        body: lines.slice(i + 1, end).join('\n'),
-        after: lines.slice(end).join('\n'),
-      };
-    }
-  }
-  return null;
+  const headings = lines.map(levelTwoHeading);
+  let i = headings.findIndex(h => h !== null && normalizeKey(h) === target);
+  if (i === -1 && kind) i = headings.findIndex(h => h !== null && sectionKind(h) === kind);
+  if (i === -1) return null;
+  let end = i + 1;
+  while (end < lines.length && headings[end] === null) end++;
+  return {
+    before: lines.slice(0, i).join('\n'),
+    heading: lines[i],
+    body: lines.slice(i + 1, end).join('\n'),
+    after: lines.slice(end).join('\n'),
+  };
 }
 
 // The identifiers an entry can be recognized by within a section: bold spans

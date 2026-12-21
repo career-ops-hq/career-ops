@@ -202,6 +202,10 @@ const METRIC_NOUNS = [
   'graduates', 'alumni', 'teachers', 'instructors', 'educators', 'faculty',
   'schools', 'districts', 'campuses', 'classrooms', 'programs', 'programmes',
   'workshops', 'assessments', 'exams',
+  // Sales and account management. "Grew pipeline from 40 to 400 deals"
+  // produced no claim, so a tenfold inflation of the one figure a sales CV
+  // leads with passed the gate (#9137).
+  'deals', 'accounts', 'contracts', 'opportunities', 'subscribers',
   // Singular English forms, plus one plural that had no entry (#5406 review).
   // A count of one is not a plural: a German "1 Standort" read as "1 locations"
   // while an English source saying "1 location" produced no claim at all, so a
@@ -308,6 +312,15 @@ const SPELLED_MAGNITUDES = new Map([
   ['thousand', 'k'],
   ['million', 'm'],
   ['billion', 'b'],
+  // Indian magnitudes, kept as their own suffixes rather than converted: "5
+  // crore" and "50 million" are the same amount, but folding one onto the
+  // other would make the key depend on arithmetic the rest of this file never
+  // does. Two spellings of one figure in two systems still compare unequal,
+  // which blocks rather than passes.
+  ['lakh', 'l'],
+  ['lakhs', 'l'],
+  ['crore', 'cr'],
+  ['crores', 'cr'],
 ]);
 const SPELLED_MAGNITUDE_ALT = [...SPELLED_MAGNITUDES.keys()].join('|');
 
@@ -457,7 +470,18 @@ const NOUN_SYNONYMS = new Map([
 //
 // Currency codes are matched case-sensitively: lowercase "eur" or "gbp" in prose
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
-const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion)\b|\s?[kKmMbB](?![\p{L}]))`;
+const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+// ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
+// crore" produced no claim, so a salary or budget in any other currency was
+// never checked (#9137). USD, EUR, GBP and INR fold onto their
+// symbol; the rest key on the lowercase code.
+const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED'];
+const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
+// Units a performance or infrastructure claim is stated in: latency, storage
+// and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
+// Case-sensitive, so "MS" (a degree) and "tb" are not read; a magnitude before
+// the throughput units ("10k QPS") is part of the number.
+const UNIT_ALT = String.raw`ms|µs|μs|ns|[KMGTPE]B|[KMGT]iB|[kMGT]bps|QPS|qps|RPS|rps|TPS|tps|req/s`;
 const PERCENT_CLAIM_PATTERNS = [
   /\b\d+(?:[.,]\d+)?[^\S\n]?(?:%|(?:percent|per\s?cent|pct)\b)/gi,
   /(?<![\p{L}\p{N}])%\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu,
@@ -465,18 +489,28 @@ const PERCENT_CLAIM_PATTERNS = [
 
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
-  new RegExp(String.raw`(?<![\w$€£])[$€£]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion)\b|\s?[kKmMbB])?`, 'gu'),
-  new RegExp(String.raw`(?:\b(?:USD|EUR|GBP)|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:USD|EUR|GBP)\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
-  /\b\d+(?:\.\d+)?\s?x\b/gi,
+  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
+  new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
+  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
+  // "3×" is the same multiplier as "3x". The sign is not a word character,
+  // so the x branch's \b cannot end it; a letter after it, or a number after
+  // it on the same line ("1920×1080", "1920 × 1080"), makes it a dimension,
+  // not a multiplier. A grouped figure ("3,000x") is read whole, or the claim
+  // starts after the comma.
+  /(?:(?<![\p{L}\p{N}_,.])\d{1,3}(?:,\d{3})+|\b\d+)(?:\.\d+)?\s?(?:x\b|×(?!\p{L})(?![^\S\r\n]*\p{N}))/giu,
   /\b\d+(?:\.\d+)?\s?-?\s?fold\b/gi,
 ];
 
 const CURRENCY_SYMBOLS = new Map([
+  ...CURRENCY_CODES.map((code) => [code.toLowerCase(), code.toLowerCase()]),
   ['$', '$'], ['us$', '$'], ['usd', '$'], ['dollar', '$'], ['dollars', '$'],
   ['€', '€'], ['eur', '€'], ['euro', '€'], ['euros', '€'],
   ['£', '£'], ['gbp', '£'],
+  ['₹', '₹'], ['inr', '₹'],
+  ['¥', '¥'],
 ]);
+const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b.length - a.length)).join('|');
 
 /**
  * Fold one SIMPLE_CLAIM_PATTERNS match onto the key its other spellings share.
@@ -492,11 +526,13 @@ function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
   const claim = normalizeClaim(raw);
-  const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|-? ?fold)$/.exec(claim);
+  const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
-  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|[kmb]))?`;
-  const lead = new RegExp(String.raw`^(\$|€|£|us\$|usd|eur|gbp) ?${amount}$`).exec(claim);
-  const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(usd|eur|gbp|dollars?|euros?)$`).exec(claim);
+  const unit = new RegExp(String.raw`^(\d[\d.]*)(?: ?([kmb]))? ?(${UNIT_ALT.toLowerCase()})$`).exec(claim);
+  if (unit) return `${unit[1]}${unit[2] ?? ''} ${unit[3].replace('μ', 'µ')}`;
+  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|cr|[kmbl]))?`;
+  const lead = new RegExp(String.raw`^(${CURRENCY_KEY_ALT}) ?${amount}$`).exec(claim);
+  const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(${CURRENCY_KEY_ALT})$`).exec(claim);
   if (!lead && !trail) return claim;
   const [symbol, number, magnitude] = lead ? [lead[1], lead[2], lead[3]] : [trail[3], trail[1], trail[2]];
   const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude) : '';
@@ -653,7 +689,7 @@ const LATEX_COMMENT_RE = /(?<!\\)%.*$/gm;
 const LATEX_BODY_RE = /\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/;
 
 /** The body of a LaTeX document without its comments; any other text unchanged. */
-function latexBody(text) {
+export function latexBody(text) {
   const raw = String(text);
   if (!LATEX_DOCUMENT_RE.test(raw)) return raw;
   const uncommented = raw.replace(LATEX_COMMENT_RE, '');
@@ -1498,11 +1534,25 @@ function skillTokens(text) {
   const tokens = [];
   for (const piece of String(text).split(/[,;|•·]/)) {
     for (const part of piece.split(/\s+\b(?:and|or)\b\s+/i)) {
-      const trimmed = part.replace(/^(?:and|or)\b\s+/i, '').trim();
+      const trimmed = withoutUnopenedClosers(part.replace(/^(?:and|or)\b\s+/i, '').trim());
       if (trimmed) tokens.push(trimmed);
     }
   }
   return tokens;
+}
+
+const BRACKET_OPENERS = { ')': '(', ']': '[', '}': '{' };
+
+// The comma split leaves a group's closing bracket on its last item:
+// "Cloud (AWS, Azure)" gives "Azure)", a claim no source contains. Drop a
+// closer the token never opened; "Kubernetes (EKS)" keeps its own.
+function withoutUnopenedClosers(token) {
+  let text = token;
+  for (let close = text.at(-1); close in BRACKET_OPENERS; close = text.at(-1)) {
+    if (text.split(close).length <= text.split(BRACKET_OPENERS[close]).length) break;
+    text = text.slice(0, -1).trimEnd();
+  }
+  return text;
 }
 
 function plainLatexSkillText(value) {
@@ -1581,7 +1631,9 @@ function sourceEducation(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = normalizePandocLine(raw);
     const heading = headingText(line, 2);
-    if (heading !== null) { inEducation = aliasSectionKey(heading) === 'education'; continue; }
+    // A trailing colon ("## Education:") is punctuation, not part of the
+    // name, as isExperienceHeading() reads the Experience heading.
+    if (heading !== null) { inEducation = aliasSectionKey(heading.trim().replace(/[:\uFF1A]$/, '').trimEnd()) === 'education'; continue; }
     if (!inEducation || !line.trim() || /^\s*[-*_]{3,}\s*$/.test(line)) continue;
     // The flat convention used in examples/cv-example.md. A multiline or
     // table convention needs its own parser; don't infer a tuple from prose.
@@ -2257,6 +2309,26 @@ function isEmployerFigure(clean, match) {
   const first = firsts.at(-1);
   if (!first || !BARE_SECOND_PERSON_RE.test(second[0])) return true;
   return COMPLEMENTIZER_RE.test(before.slice(first.index + first[0].length, second.index));
+}
+
+/**
+ * Whether `match` is an employer figure whose second-person word is the
+ * clause's subject: "Your team cut latency to 80 ms", "You grew ARR to 30M".
+ * The unit and bare-number claims use this stricter form, because in "Reduced
+ * your costs by 40%" the "your" is the object of the candidate's own verb and
+ * the figure is theirs to back.
+ *
+ * @param {string} clean
+ * @param {{index: number}} match
+ * @returns {boolean}
+ */
+function isEmployerSubjectFigure(clean, match) {
+  if (!isEmployerFigure(clean, match)) return false;
+  const { start } = clauseBounds(clean, match.index, { extendCoordinated: false });
+  const before = clean.slice(start, match.index);
+  const second = [...before.matchAll(SECOND_PERSON_RE)].at(-1);
+  const lead = before.slice(0, second.index);
+  return /^[\s•‣◦⁃∙*+-]*(?:(?:and|but|so|then)\s+)?$/iu.test(lead) || COMPLEMENTIZER_RE.test(lead);
 }
 
 /**
@@ -3863,11 +3935,39 @@ function canonicalNoun(noun) {
   return NOUN_SYNONYMS.get(base) ?? base;
 }
 
-/** Extract metric-like claims that require source evidence. */
-export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
+// A number with no unit to read it by. Two shapes make one a claim on its own:
+// a magnitude ("30M ARR", "2.5 billion") and an end of a range or a change
+// ("from 30 to 60", "40 → 400"). Before, both produced nothing, so "grew ARR
+// to 30M" and "grew the team from 30 to 60" passed whatever the sources said,
+// and in "40 → 400 deals" only the second figure was read (#53 on the fork
+// audit). The key is the bare number, and any number the sources state backs
+// it: with no unit there is nothing else to compare.
+const BARE_NUMBER = String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*`;
+const BARE_MAGNITUDE = String.raw`(?:\s?(?:${SPELLED_MAGNITUDE_ALT})\b|[kKmMbB](?![\p{L}\p{N}]))`;
+const NUMBER_TOKEN_RE = new RegExp(String.raw`${BARE_NUMBER}(${BARE_MAGNITUDE})?`, 'giu');
+const RANGE_END = String.raw`${BARE_NUMBER}${BARE_MAGNITUDE}?`;
+// "from A to B" needs its "from": "3 to 5 years" is a span the CV and the
+// source often hyphenate instead ("3-5 years"), and reading the lower end of
+// one spelling and not the other would fail a truthful restatement. An arrow
+// always marks a change. The unit may sit after either end: "from 20 engineers
+// to 40" is the same claim as "from 20 to 40 engineers", so the words between
+// the low end and "to" are captured for the high end to borrow.
+const RANGE_GAP = String.raw`(?:\s*%|\s*[\p{L}][\p{L}\p{M}'’/-]*(?:\s+[\p{L}][\p{L}\p{M}'’/-]*){0,3}?)`;
+const RANGE_RE = new RegExp(
+  String.raw`\bfrom\s+(${RANGE_END})(${RANGE_GAP})?\s+to\s+(${RANGE_END})|(${RANGE_END})(${RANGE_GAP})?\s*(?:→|->|⟶|➔|➜|=>)\s*(${RANGE_END})`,
+  'dgiu',
+);
+
+/** The claim key of a bare number token: "30M" -> "30m", "1,200." -> "1200". */
+function bareNumberKey(raw) {
+  return normalizeClaim(compactMagnitude(raw.replace(/[.,]+$/, '')));
+}
+
+/** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
+function metricText(text) {
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
-  const clean = spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
+  return spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
     /(?<![\p{L}\p{N}-])(\d[\d,.]*)[-‑–]([\p{L}]+)(?![\p{L}])/gu,
     (whole, number, rawNoun) => {
       const noun = rawNoun.toLowerCase();
@@ -3875,12 +3975,20 @@ export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
       return plural ? `${number} ${plural}` : whole;
     },
   );
-  const claims = new Set();
+}
+
+/** Unit-bearing claims in `clean`, with where each one starts. */
+function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
+  const found = [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) claims.add(canonicalMetric(match[0]));
+    for (const match of clean.matchAll(pattern)) {
+      // A figure about the addressed employer asserts nothing about the
+      // candidate, the same exemption countMatches gives a count.
+      if (isEmployerSubjectFigure(clean, match)) continue;
+      found.push({ index: match.index, claim: canonicalMetric(match[0]) });
+    }
   }
-  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
-  for (const match of countMatches(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) {
+  for (const match of countMatches(clean, { keepPlanHorizons, zhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
     // exactly one pair participates in any match.
     const number = match[1] ?? match[3];
@@ -3889,9 +3997,65 @@ export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
     // the duration concept so an ordinary count that happens to be four digits
     // ("2019 users") is still checked.
     if (match[3] !== undefined && canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
-    claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
+    found.push({ index: match.index, claim: normalizeClaim(`${compactMagnitude(number)} ${canonical}`) });
   }
-  for (const claim of zhCountClaims(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) claims.add(claim);
+  return found;
+}
+
+/**
+ * Bare-number claims: magnitudes and range ends no unit pattern read.
+ *
+ * A number some pattern already matched, including a count the filters then
+ * set aside as a plan or an employer figure, is that pattern's to judge. A
+ * range end takes the unit of its other end when that one has one: "from 30
+ * to 60%" claims 30% as well as 60%, and "40 → 400 deals" claims 40 deals.
+ */
+function bareClaims(clean, options) {
+  const spans = [];
+  for (const pattern of SIMPLE_CLAIM_PATTERNS) {
+    for (const match of clean.matchAll(pattern)) spans.push([match.index, match.index + match[0].length]);
+  }
+  for (const match of clean.matchAll(COUNT_CLAIM_RE)) spans.push([match.index, match.index + match[0].length]);
+  const covered = (index) => spans.some(([from, to]) => index >= from && index < to);
+  const assertsNothing = (index) => NEGATION_LEAD_RE.test(clean.slice(Math.max(0, index - 40), index))
+    || isEmployerSubjectFigure(clean, { index });
+  const claims = new Set();
+  const addBare = (raw, index) => {
+    const key = bareNumberKey(raw);
+    if (!YEAR_LIKE.test(key) && !assertsNothing(index)) claims.add(key);
+  };
+  // A claim for `number` read with the unit words that follow it elsewhere.
+  const borrow = (number, unitText) => unitClaims(`${number.replace(/[.,]+$/, '')}${unitText}`, options).filter(({ index }) => index === 0);
+  for (const match of clean.matchAll(RANGE_RE)) {
+    const [lowGroup, gapGroup, highGroup] = match[1] === undefined ? [4, 5, 6] : [1, 2, 3];
+    const end = (group) => ({ raw: match[group], index: match.indices[group][0], end: match.indices[group][1] });
+    const low = end(lowGroup);
+    const high = end(highGroup);
+    if (assertsNothing(low.index)) continue;
+    const lineEnd = clean.indexOf('\n', high.end);
+    const tail = clean.slice(high.end, lineEnd === -1 ? clean.length : lineEnd);
+    const gap = match[gapGroup] ?? '';
+    for (const [point, unitText] of [[low, tail], [high, gap]]) {
+      if (covered(point.index)) continue;
+      const borrowed = unitText ? borrow(point.raw, unitText) : [];
+      for (const { claim } of borrowed) claims.add(claim);
+      if (!borrowed.length) addBare(point.raw, point.index);
+    }
+  }
+  for (const match of clean.matchAll(NUMBER_TOKEN_RE)) {
+    if (match[1] !== undefined && !covered(match.index)) addBare(match[0], match.index);
+  }
+  return claims;
+}
+
+/** Extract metric-like claims that require source evidence. */
+export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
+  const clean = metricText(text);
+  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
+  const options = { keepPlanHorizons, zhOwned: resolvedZhOwned };
+  const claims = new Set(unitClaims(clean, options).map(({ claim }) => claim));
+  for (const claim of bareClaims(clean, options)) claims.add(claim);
+  for (const claim of zhCountClaims(clean, options)) claims.add(claim);
   return claims;
 }
 
@@ -3919,13 +4083,39 @@ const GENERIC_COUNT_RE = new RegExp(
 );
 
 /**
- * Count-shaped spans in `text`, whatever language it is written in.
+ * The text the unread count reader sees, normalized the way metricText
+ * normalizes for the metric patterns: markup stripped, links reduced to their
+ * label, spelled numbers as digits, and a hyphen between a number and a word
+ * read as the space it stands for.
+ *
+ * Every step here is one a claim can be written two ways in:
+ *   - `Published 25 [plugins](https://…)` puts brackets between the number and
+ *     its noun, so the phrase read as nothing and the source backed no count
+ *     while the same sentence without a link did;
+ *   - `Published twenty-five plugins` spelled the number out (spellNumbers);
+ *   - `2-week sprints` hyphenates the counted noun, which GENERIC_COUNT_RE
+ *     reads as the claim `2 week`, not the `2 week sprints` a source writes.
+ *
+ * The same string feeds both scans in unreadCountClaims() and the spans in
+ * countShapedMatches(), so their indexes stay aligned: one reader, one text.
  *
  * @param {string} text
- * @returns {string[]}
+ * @returns {string}
  */
-function countShapedSpans(text) {
-  const clean = stripMarkup(String(text ?? ''));
+function unreadCountText(text) {
+  return spellNumbers(collapseMarkdownLinks(stripMarkup(String(text ?? ''))))
+    .replace(/(\d)-(?=\p{L})/gu, '$1 ');
+}
+
+/**
+ * Count-shaped matches in `text`: the span as written, where it starts, and the
+ * number the span begins with.
+ *
+ * @param {string} text
+ * @returns {{span: string, index: number, number: string}[]}
+ */
+function countShapedMatches(text) {
+  const clean = unreadCountText(text);
 
   // Ranges the language-neutral patterns already own. "$120k and closed a
   // $90,000 deal" is currency followed by prose, and reads as two counts to a
@@ -3948,9 +4138,19 @@ function countShapedSpans(text) {
     // position, not the span's — the span starts at the number either way, but
     // a currency match starts one character earlier, at the symbol.
     if (alreadyChecked(m.index) || alreadyChecked(m.index + m[0].indexOf(number))) continue;
-    out.push(m[0].trim());
+    out.push({ span: m[0].trim(), index: m.index, number });
   }
   return out;
+}
+
+/**
+ * Count-shaped spans in `text`, whatever language it is written in.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function countShapedSpans(text) {
+  return countShapedMatches(text).map(({ span }) => span);
 }
 
 /**
@@ -3986,7 +4186,10 @@ function countShapedSpans(text) {
  * uncovered language that happens to share one noun with a covered one (or with
  * English) reports nothing about its remaining counts. The lexicon shrank how
  * often that matters — it no longer describes every non-English CV — but the
- * shape of the limitation is unchanged.
+ * shape of the limitation is unchanged. Those remaining counts are read by
+ * unreadCountClaims() instead, without the lexicon: where this diagnostic says
+ * nothing, a count the extractor did not claim is compared with the sources by
+ * number and the words of its own phrase (#9641).
  *
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
@@ -4000,7 +4203,9 @@ export function diagnoseCoverage(targetText) {
   // horizons report "none matched the metric extractor, whose noun list is
   // English-only" -- a false warn blaming the lexicon for counts it had read fine.
   COUNT_CLAIM_RE.lastIndex = 0;
-  const plain = stripMarkup(String(targetText ?? ''));
+  // The same normalized text the spans were read from, so the two readings
+  // cannot disagree: "twenty widgets" is count-shaped and recognized, or neither.
+  const plain = unreadCountText(targetText);
   const recognized = [...plain.matchAll(COUNT_CLAIM_RE)];
   // A Chinese count the extractor read ("8 年", "30 人团队") was checked.
   // Raw here too: a plan horizon ("未来 3 个月") was read, not missed.
@@ -4016,6 +4221,145 @@ export function diagnoseCoverage(targetText) {
       'config/cv-facts.json once confirmed.',
     spans,
   };
+}
+
+/**
+ * Count claims the noun lexicon could not read.
+ *
+ * diagnoseCoverage answers "could the extractor read this document at all?"
+ * and falls silent as soon as ONE count is recognised — its documented blind
+ * spot. Inside that silence a count whose noun cv-lexicons.mjs does not name
+ * produced no claim of any kind: a tailored CV saying `33 plugins` passed the
+ * gate against a cv.md saying `25 open source plugins` (#9641).
+ *
+ * This is the lexicon-free reading for exactly those spans. It cannot say what
+ * the noun means, so it keeps the words of the counting phrase as written: the
+ * claim is `33 open source plugins`, and a source backs it only when it states
+ * the same number beside the same counted noun (`25 open source plugins` does
+ * not: the number differs; `25 plugins` and `25 open source plugins` do —
+ * both count plugins). A modifier the two phrases happen to share (`open
+ * roles` / `open source plugins`) backs nothing.
+ *
+ * @param {string} text
+ * @returns {{claim: string, number: string, index: number, words: string[], nouns: string[]}[]}
+ */
+export function unreadCountClaims(text) {
+  const clean = unreadCountText(text);
+  // Spans the lexicon read are claims of their own already; reading them again
+  // here would report one count twice.
+  const readMatches = [...clean.matchAll(COUNT_CLAIM_RE)];
+  const read = readMatches.map((m) => [m.index, m.index + m[0].length]);
+  const isRead = (i) => read.some(([from, to]) => i >= from && i < to);
+  const shaped = countShapedMatches(text);
+  // Every number the document states, in the shape isDisclosedRequirement()
+  // wants: it binds a requirement citation to ONE number among the others in
+  // its clause, so the lexicon's own matches belong in the list too.
+  const matchLike = (span, index) => Object.assign([span], { index });
+  const allMatches = [
+    ...readMatches,
+    ...shaped.map(({ span, index }) => matchLike(span, index)),
+  ].sort((a, b) => a.index - b.index);
+  const out = [];
+  for (const { index, number, span } of shaped) {
+    if (isRead(index)) continue;
+    // A word glued to the number is a unit or a LaTeX length, not a noun:
+    // "\vspace{-7pt}" reaches the stripper as "7pt itemize" (the brace and the
+    // backslash go, the letters stay). Nothing counts "7 pt".
+    if (/^[\d.,]+\p{L}/u.test(span)) continue;
+    // The assertion filters the lexicon path applies, so a count that asserts
+    // nothing about the candidate stays exempt here too: "your team maintains
+    // 33 plugins" is a figure about the addressed employer, and "this role
+    // requires 7 years" cites the posting. A personal claim ("I maintain 33
+    // plugins") still has to be in the sources.
+    const match = matchLike(span, index);
+    if (isDisclosedRequirement(clean, match, allMatches)) continue;
+    if (isEmployerFigure(clean, match)) continue;
+    // Grouping separators are punctuation, not value, the reading
+    // normalizeClaim already gives a claim: "1,200", "1.200" and "1 200" are
+    // one number, so a source writing 1,200 backs a CV that writes 1.200.
+    // Only a separator between digit groups counts, so "1.5" stays a decimal.
+    const digits = number
+      .replace(/(\d)[,.\s\u00a0\u202f](?=\d{3}(?!\d))/g, '$1')
+      .replace(/[,\s]/g, '')
+      .replace(/\.$/, '');
+    if (!digits) continue;
+    const head = countPhraseWords(span);
+    if (!head.length) continue; // a CJK counter has no space to cut on
+    // A phrase holding a non-English word is not read: a Turkish "90 günde" sits
+    // inside an English letter as often as a Turkish CV, and a suffixed form the
+    // lexicon does not know is not a count missing from the sources.
+    if (!head.every(word => /^[a-z][a-z-]*$/.test(word))) continue;
+    out.push({
+      claim: `${digits} ${head.join(' ')}`,
+      number: digits,
+      index,
+      words: head.filter(word => word.length > 2 && !COUNT_PHRASE_STOPS.has(word)),
+      nouns: countedNouns(head),
+    });
+  }
+  return out;
+}
+
+// A word that opens the phrase AFTER the counted noun. The count window is
+// greedy and stops wherever it runs out, so it reads "33 open source plugins
+// for an e-commerce framework" as counting "for". Everything from the first
+// preposition on describes what the count was for, not what was counted.
+const COUNT_PHRASE_STOPS = new Set([
+  'for', 'of', 'with', 'in', 'on', 'at', 'to', 'from', 'by', 'and', 'or', 'across', 'per',
+  'over', 'into', 'via', 'as', 'than', 'through', 'within', 'under', 'between', 'after',
+  'before', 'during', 'against', 'about', 'plus', 'using', 'including', 'among', 'without',
+  'that', 'which', 'who', 'whose', 'where', 'when', 'while',
+]);
+
+/**
+ * Words that can follow the counted noun inside the greedy window without
+ * being it: "25 open source plugins written in Go" reads the words [open,
+ * source, plugins, written], "Shipped 25 plugins successfully" reads [plugins,
+ * successfully]. A phrase therefore steps over trailing adverbs and a trailing
+ * participle from the end, and the word it lands on is the noun.
+ */
+const TRAILING_PARTICIPLE_RE = /(?:ed|built|made|written|done|run|led|grown|known|seen|shown|given|taken|sold|told|found|held|kept|won|sent|spent|drawn|chosen|broken|driven|spoken|worn|torn|sworn|begun|struck|taught|caught|bought|brought|fought|sought|thought)$/;
+const TRAILING_ADVERB_RE = /ly$/;
+
+/** The singular of an English count noun, so "25 plugins" and "25 plugin" agree. */
+function singularNoun(word) {
+  if (/ies$/.test(word) && word.length > 4) return `${word.slice(0, -3)}y`;
+  if (/(?:ch|sh|ss|x|z)es$/.test(word)) return word.slice(0, -2);
+  if (/s$/.test(word) && !/(?:ss|us)$/.test(word)) return word.slice(0, -1);
+  return word;
+}
+
+/**
+ * The counted noun of a counting phrase, plural folded — exactly one, so a
+ * word the two phrases merely share ("25 services built" / "25 scripts built"
+ * both ending in the participle "built") can never stand in for it.
+ */
+function countedNouns(head) {
+  if (!head.length) return [];
+  let at = head.length - 1;
+  while (at > 0 && TRAILING_ADVERB_RE.test(head[at])) at -= 1;
+  if (at > 0 && TRAILING_PARTICIPLE_RE.test(head[at])) at -= 1;
+  return [singularNoun(head[at])];
+}
+
+/**
+ * Whether one unread count states the same count as another: the same number
+ * and the same counted noun. A shared modifier is not a shared noun — source
+ * "Hired 25 open roles" backed target "Built 25 open source plugins" on the
+ * word "open" alone, so a count the source never stated passed.
+ */
+function unreadBacks(source, target) {
+  return source.number === target.number
+    && source.nouns.some(noun => target.nouns.includes(noun));
+}
+
+/** The words a count-shaped span counts with: those after the number, up to the first stop word. */
+function countPhraseWords(span) {
+  const words = span.trim().split(/\s+/).slice(1); // drop the number token ("33", "15+", "1,200")
+  const stop = words.findIndex(word => COUNT_PHRASE_STOPS.has(word.toLowerCase()));
+  return (stop === -1 ? words : words.slice(0, stop))
+    .map(word => word.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '').toLowerCase())
+    .filter(Boolean);
 }
 
 /**
@@ -4052,10 +4396,24 @@ function spellAtsCurrency(text) {
   return text.replace(/€/g, 'EUR ').replace(/£/g, 'GBP ');
 }
 
-/** Metric claims a source supports, read as written and as the text pass prints it. */
-function sourceMetricClaims(text, options) {
+/** "3-5 engineers" as "from 3 to 5 engineers", so each end takes the noun. */
+function spellRanges(text) {
+  return text.replace(/(?<![\p{L}\p{N}.,-])(\d[\d,.]*)\s?[-‑–—]\s?(?=\d)/gu, 'from $1 to ');
+}
+
+/**
+ * Metric claims a source supports, read as written and as the text pass prints
+ * it. Every number the source states backs a bare-number claim, the only check
+ * a number with no unit can get.
+ */
+export function sourceMetricClaims(text, options) {
   const claims = metricClaims(text, options);
   for (const claim of metricClaims(spellAtsCurrency(text), options)) claims.add(claim);
+  // A source's "3-5 engineers" backs a document's "from 3 to 5 engineers". The
+  // gate reads no hyphenated range as two claims, so only the source side
+  // spells it out; the document side is left as it was.
+  for (const claim of metricClaims(spellRanges(text), options)) claims.add(claim);
+  for (const match of metricText(text).matchAll(NUMBER_TOKEN_RE)) claims.add(bareNumberKey(match[0]));
   return claims;
 }
 
@@ -4854,7 +5212,59 @@ export function verifyFacts(targetText, {
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
   const targetClaims = metricClaims(targetText, metricOptions);
   const planned = plannedClaims(targetText, planTexts, metricOptions);
-  const invented = [...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim));
+  // The language is read on text that keeps its line breaks: a heading, a
+  // paragraph or a list item is a boundary, so a capitalised French function
+  // word opening one ("Chez Acme, ...") is a sentence start, not part of a name.
+  // A line the source wrapped mid-sentence is joined first (joinSoftWraps): "Des"
+  // opening a continuation line is part of a name, as on one line. A heading, a
+  // blank line and a list item stay boundaries, and so do a label alone on its line in
+  // bold or italic and a hard break, which stripMarkup would otherwise erase first.
+  const languageText = text => joinSoftWraps(stripMarkup(markEmphasisBoundaries(text), { keepLineBreaks: true, keepBlankLines: true }));
+  const scopeTargetLanguage = scopeLanguage(languageText(targetText));
+  // The count gap this document would be flagged with, read here because it
+  // decides whether the lexicon-free count claims below are read at all.
+  const countGap = diagnoseCoverage(targetText);
+  // Counts whose noun cv-lexicons.mjs does not name produced no claim, and a
+  // document holding one recognised count silenced the coverage warning for
+  // the rest (#9641: "33 plugins" passed against a cv.md saying 25). Read those
+  // spans without the lexicon and compare them with the same reading of the
+  // sources, for the phrases a source counts too. A document the coverage
+  // diagnostic already flagged is left to it: there every count is unread and
+  // the warning says so, and blocking on a guess would trade a reported gap
+  // for a wall.
+  // English documents only. In a language whose nouns inflect (Turkish "90
+  // günde") or that the lexicon reads through its own word list, a count-shaped
+  // phrase the lexicon does not name is usually a form of a noun it does read,
+  // not a count missing from the sources.
+  const unreadReadable = !countGap && scopeTargetLanguage === 'en';
+  const unreadTarget = unreadReadable ? unreadCountClaims(targetText) : [];
+  // Per file, never on the joined source text: unreadCountClaims() strips
+  // markup, and stripMarkup applies latexBody to what it is given. Joined, one
+  // source holding "\documentclass" turns the other sources into LaTeX bodies
+  // and comments ("%" to end of line) — cv.md's "Grew 60% and shipped 25
+  // plugins" lost the plugins count, and with it the evidence for a claim the
+  // target restates. The other checks already map latexBody per file.
+  const unreadSource = unreadReadable ? sourceTexts.flatMap(text => unreadCountClaims(text)) : [];
+  // Singular and plural are the same word here, as they are for the counted
+  // noun: "Built 1 plugin" and "Built 33 plugins" are the same phrase, so a
+  // source that counts plugins brings the target's count into comparison.
+  const sharesWord = (a, b) => a.words
+    .some(word => b.words.some(other => singularNoun(word) === singularNoun(other)));
+  const unreadSourceBacks = (span) => unreadSource.some(source => unreadBacks(source, span));
+  // Only a phrase a source counts too is compared. A count-shaped span no
+  // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
+  // regions" in a document whose cv.md never counts regions — is left alone:
+  // without the lexicon this reading cannot say what noun the number counts,
+  // and blocking on that guess would turn every unlisted noun into a wall.
+  const unreadInvented = unreadTarget
+    .filter(span => unreadSource.some(source => sharesWord(span, source)))
+    .filter(span => !unreadSourceBacks(span))
+    .map(span => span.claim)
+    .filter(claim => !allowed.has(claim) && !planned.has(claim));
+  const invented = [
+    ...[...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim)),
+    ...unreadInvented,
+  ];
   // A markdown link keeps its target in the stripped source: "[Fabrikam](https://…) (Director)"
   // reads as "[fabrikam](https://…) (director)", so a claim that spans a link, such as
   // a "Previous Experience" line of linked employers and titles, never found its own
@@ -4893,8 +5303,8 @@ export function verifyFacts(targetText, {
   // opening a continuation line is part of a name, as on one line. A heading, a
   // blank line and a list item stay boundaries, and so do a label alone on its line in
   // bold or italic and a hard break, which stripMarkup would otherwise erase first.
-  const languageText = text => joinSoftWraps(stripMarkup(markEmphasisBoundaries(text), { keepLineBreaks: true, keepBlankLines: true }));
-  const scopeTargetLanguage = scopeLanguage(languageText(targetText));
+  // (languageText and scopeTargetLanguage are read above, before the count
+  // claims, because the lexicon-free count reading is English only.)
   // Each source decides for itself whether a hard break is Markdown or HTML
   // whitespace: joined first, one HTML source would turn the hard breaks off in
   // every Markdown source. sourceText itself stays joined for the other checks.
@@ -4948,7 +5358,6 @@ export function verifyFacts(targetText, {
   // 'pass' into 'warn' so the caller is told the gate could not read it.
   // One coverage object, so callers that read `coverage.reason` keep working.
   // A count gap keeps its reason and gains the scope sentence.
-  const countGap = diagnoseCoverage(targetText);
   const priorCoverage = !languageGap ? countGap
     : countGap ? { ...countGap, message: `${countGap.message} ${languageGap}` }
       : { reason: 'scope-not-checked', message: languageGap, spans: [] };
@@ -5151,6 +5560,12 @@ function plannedClaims(targetText, planTexts, options = {}) {
   // target-side horizon rule still drops those from invented claims, but the
   // plan evidence must retain the number so the letter can restate it.
   const inPlans = sourceMetricClaims(planText, { ...options, keepPlanHorizons: true });
+  // The lexicon-free counts of the same answers, for a plan whose noun the
+  // lexicon does not name: "I will publish 3 plugins" is a plan the answers
+  // state in the letter's own words, and planned.has() has to accept it.
+  const unreadInPlans = unreadCountClaims(planText);
+  const forwardUnread = [];
+  const pastUnread = new Set();
   const clean = spellNumbers(stripMarkup(targetText, { keepLineBreaks: true }));
   const forward = new Set();
   const past = new Set();
@@ -5173,9 +5588,30 @@ function plannedClaims(targetText, planTexts, options = {}) {
       else if (planAssertion) forward.add(claim);
       else past.add(claim);
     }
+    // The same clause read without the lexicon. Forward-looking only, as
+    // above: "I will publish 3 plugins" is a plan, "I published 3 plugins" is
+    // past experience the answers cannot support.
+    for (const claim of unreadCountClaims(remaining)) {
+      // A forward marker licenses what comes AFTER it: "I published 3 plugins
+      // and will publish more" states the 3 plugins in the past, and the
+      // answers cannot support it. The clause is one span because
+      // clauseBounds() does not split at a bare "and", so the marker is read
+      // against the part of the clause before the count.
+      if (planAssertion && FORWARD_MARKER_RE.test(remaining.slice(0, claim.index))) forwardUnread.push(claim);
+      else pastUnread.add(claim.claim);
+    }
     i = end + 1;
   }
-  return new Set([...forward].filter(claim => inPlans.has(claim) && !past.has(claim)));
+  // A plan backs a claim in the letter when the two state the same count: the
+  // same number and the same counted noun, exactly as a source does.
+  const plannedUnread = forwardUnread
+    .filter(claim => !pastUnread.has(claim.claim))
+    .filter(claim => unreadInPlans.some(plan => unreadBacks(plan, claim)))
+    .map(claim => claim.claim);
+  return new Set([
+    ...[...forward].filter(claim => inPlans.has(claim) && !past.has(claim)),
+    ...plannedUnread,
+  ]);
 }
 
 /** Say which sources the gate read, so nobody looks for evidence it never checked. */

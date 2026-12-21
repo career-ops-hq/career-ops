@@ -42,6 +42,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { captureJd } from './capture-jd.mjs';
+import { guardPosting, integrityLine } from './posting-guard.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { AGENT_CLIS } from './lib/agent-cli.mjs';
 
@@ -54,7 +55,7 @@ const HEADERS_TIMEOUT_MS = 10_000;
 const KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
 function parseArgs(argv) {
-  const flags = { port: 7788, host: '127.0.0.1', eval: true };
+  const flags = { port: 7788, host: '127.0.0.1', eval: true, quiet: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--port') flags.port = Number(argv[++i]);
@@ -62,6 +63,7 @@ function parseArgs(argv) {
     else if (arg === '--host') flags.host = String(argv[++i]);
     else if (arg.startsWith('--host=')) flags.host = arg.slice(7);
     else if (arg === '--no-eval') flags.eval = false;
+    else if (arg === '--quiet') flags.quiet = true;
     else if (arg === '--help' || arg === '-h') flags.help = true;
   }
   return flags;
@@ -238,9 +240,16 @@ async function handleCapture(req, res, ctx) {
     return send(res, 400, { ok: false, error: 'request body must be a JSON object' }, corsHeaders(req));
   }
 
+  const text = typeof body.text === 'string' ? body.text : '';
+  // Posting integrity gate (#46). The capture keeps the posting verbatim, as the
+  // JD archive requires; the verdict goes back to the extension now, and the
+  // evaluation this may start guards the capture again at auto-pipeline Step 0
+  // before any model reads it.
+  const integrity = text.trim() ? integrityLine(guardPosting(text).findings) : null;
+
   const result = await captureJd({
     url: body.url,
-    text: typeof body.text === 'string' ? body.text : '',
+    text,
     title: typeof body.title === 'string' ? body.title : '',
     company: typeof body.company === 'string' ? body.company : '',
     role: typeof body.role === 'string' ? body.role : '',
@@ -258,10 +267,11 @@ async function handleCapture(req, res, ctx) {
   console.log(
     `[capture] ${result.company || '?'} — ${result.role || '?'} · ` +
     `${result.duplicate ? 'duplicate' : 'new'}${result.capture ? ' · text' : ' · url only'}` +
+    `${integrity ? ` · ${integrity.replace(/\*\*/g, '')}` : ''}` +
     `${result.committed ? ` · ${result.sha}` : ''}${evaluation ? (evaluation.started ? ' · eval started' : ' · eval failed') : ''}`,
   );
 
-  return send(res, 200, { ...result, evaluation }, corsHeaders(req));
+  return send(res, 200, { ...result, integrity, evaluation }, corsHeaders(req));
 }
 
 /**
@@ -339,6 +349,8 @@ Usage: node capture-server.mjs [options]
   --port <n>     Port to listen on (default: 7788)
   --host <addr>  Interface to bind (default: 127.0.0.1)
   --no-eval      Ignore evaluate:true; captures never start an evaluation
+  --quiet        Do not print the capture token at startup (read it from
+                 data/.capture-token instead)
   --help
 
 Environment:
@@ -375,7 +387,15 @@ into the extension's options page.`);
     console.log(`  listening   http://${flags.host}:${flags.port}`);
     console.log(`  data root   ${dataRoot}`);
     console.log(`  evaluation  ${evalEnabled ? 'enabled (one detached session per capture)' : 'disabled'}`);
-    console.log(`  token       ${token}`);
+    if (flags.quiet) {
+      // --quiet: keep the bearer token out of stdout (terminal logs, tmux
+      // capture, journald). It still lives in the 0600 token file; point at
+      // that path instead of printing the secret. Default output is unchanged
+      // so the documented paste-into-extension setup flow keeps working.
+      console.log(`  token       (quiet: read ${path.join(dataRoot, 'data', '.capture-token')})`);
+    } else {
+      console.log(`  token       ${token}`);
+    }
     console.log('');
     console.log('  Paste the token into the extension options page');
     console.log('  (chrome-extension://<id>/options.html).');

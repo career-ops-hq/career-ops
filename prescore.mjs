@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -249,6 +249,9 @@ export function foldForCompare(value) {
 export function normalizeRoleTitle(title) {
   let text = foldForCompare(title);
   if (!text) return { text: '', tokens: [] };
+  // A plural occupation noun compares as its singular ("Platform Engineers" is
+  // the "Platform Engineer" target; "SWEs"/"SREs" match "SWE"/"SRE"). Display text is never rewritten.
+  text = text.replace(/\b(engineer|developer|programmer|architect|scientist|analyst|designer|manager|director|specialist|consultant|coordinator|administrator|technician|researcher|recruiter|sre|swe)s\b/g, '$1');
 
   for (const [from, to] of TITLE_ALIASES) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
@@ -289,7 +292,7 @@ const MD_HEADING_RE = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/;
  * detection into a search for the most flattering reading of the posting, which
  * is the one thing a gate must never do.
  */
-const ROLE_NOUN_RE = /\b(?:engineer|engineering|developer|programmer|architect|scientist|analyst|designer|manager|director|lead|head|principal|specialist|consultant|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|nurse|physician|surgeon|dentist|pharmacist|practitioner|therapist|counselor|teacher|professor|driver|chef|cook|cashier|barista|accountant|bookkeeper|paralegal|attorney|lawyer|receptionist|janitor|electrician|plumber|welder|carpenter|mechanic|machinist|recruiter|writer|editor|marketer|strategist|advisor|auditor|controller|supervisor|operator|clerk|steward|guard|agent|sre|swe)\b/i;
+const ROLE_NOUN_RE = /\b(?:(?:engineer|engineering|developer|programmer|architect|scientist|analyst|designer|manager|director|lead|head|principal|specialist|consultant|coordinator|administrator|technician|researcher|officer|representative|associate|assistant|intern|apprentice|nurse|physician|surgeon|dentist|pharmacist|practitioner|therapist|counselor|teacher|professor|driver|chef|cook|cashier|barista|accountant|bookkeeper|paralegal|attorney|lawyer|receptionist|janitor|electrician|plumber|welder|carpenter|mechanic|machinist|recruiter|writer|editor|marketer|strategist|advisor|auditor|controller|supervisor|operator|clerk|steward|guard|agent|sre|swe|waiter)s?|waitress(?:es)?|notar(?:y|ies))\b/i;
 
 /** Headings that structure a posting rather than name the job. */
 const SECTION_HEADING_RE = /^\s*(?:about|overview|summary|benefits?|perks?|compensation|salary|requirements?|qualifications?|responsibilities|what\s+we|what\s+you|who\s+we|who\s+you|why\s+|our\s+|the\s+team|the\s+role|how\s+we|how\s+to\s+apply|to\s+apply|equal\s+opportunity|job\s+description|role\s+description)\b/i;
@@ -302,7 +305,11 @@ const SECTION_HEADING_RE = /^\s*(?:about|overview|summary|benefits?|perks?|compe
  * reject that title outright. The fallback has no such risk, because it never
  * runs while a title-shaped heading exists.
  */
-const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule)\b/i;
+// Salary/compensation/benefits/perks label lines are metadata too: left out,
+// one above the Title: label closed the preamble scan and the labelled title
+// was never read — the residual first-line fallback then returned the salary
+// line itself as the title. Same four words SECTION_HEADING_RE lists.
+const POSTING_METADATA_HEADING_RE = /^\s*(?:location|department|employment\s+type|job\s+type|seniority(?:\s+level)?|reports\s+to|start\s+date|contract\s+type|work\s+arrangement|schedule|benefits?|perks?|compensation|salary)\b/i;
 // These values describe how the job is worked, not its occupation.
 const WORK_ARRANGEMENT_VALUE_RE = /^(?:(?:fully|100%)\s+)?(?:remote|hybrid|on[- ]?site|full[- ]?time|part[- ]?time|contract|permanent|temporary)$/i;
 const GLOBAL_LOCATION_VALUE_RE = /^(?:worldwide|anywhere)$/i;
@@ -322,9 +329,14 @@ const MAX_TITLE_WORDS = 12;
  */
 const isTitleLength = (line) => line.trim().split(/\s+/).length <= MAX_TITLE_WORDS;
 
+// "Hiring Manager(s)" heads a note about who is hiring, never the role
+// itself; a real manager title says what is managed ("Engineering Managers").
+const HIRING_MANAGER_HEADING_RE = /^(?:(?:our|the)\s+)?hiring\s+managers?$/i;
+
 function looksLikeTitle(line) {
   return isTitleLength(line)
     && !SECTION_HEADING_RE.test(line)
+    && !HIRING_MANAGER_HEADING_RE.test(line.trim())
     && ROLE_NOUN_RE.test(line);
 }
 
@@ -809,7 +821,7 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
  * Entry Clerk", "Security Guard"), and letting them bypass the denylist would
  * hand the sales and guard postings a free pass past it.
  */
-const TECH_ROLE_RE = /\b(?:engineer|engineering|developer|programmer|architect|scientist|devops|sre|sdet|mlops)\b/i;
+const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)s?|engineering|(?:devops|sre|swe|sdet|mlops)s?)\b/i;
 
 /**
  * Classify the posting as software-adjacent or clearly not, from the title.
@@ -825,25 +837,127 @@ export function scoreDomain(title) {
   if (!title) {
     return { score: UNKNOWN_SCORE, evidence: 'no title to classify', unknown: true };
   }
-  if (TECH_ROLE_RE.test(title)) {
-    return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
-  }
-  const { text } = normalizeRoleTitle(title);
-  for (const term of NON_SOFTWARE_TITLE_TERMS) {
-    if (text.includes(` ${term} `)) {
-      return {
-        score: 1,
-        evidence: `title names a non-software occupation ("${term}")`,
-        unknown: false,
-      };
+  const findTerm = (padded) => {
+    for (const term of NON_SOFTWARE_TITLE_TERMS) {
+      const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+      if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+      if (forms.some((f) => padded.includes(f))) return term;
     }
+    return null;
+  };
+  const { text } = normalizeRoleTitle(title);
+  const nonSoftwareTerm = findTerm(text);
+  if (TECH_ROLE_RE.test(title)) {
+    // A denylisted occupation enumerated alongside the generic "engineer(s)",
+    // in either order and with qualifiers, is a trade posting, not a software
+    // one ("HVAC Technician and Engineers", "Engineers and HVAC Technician",
+    // "HVAC Technician and Electrical Engineers"). A modifier stays software
+    // ("Nurse Scheduling Platform Engineer"), and so does a title with no
+    // denylisted occupation at all ("Platform Engineers").
+    // Only a top-level conjunction enumerates occupations: inside a bracketed
+    // modifier ("Software Engineer (Nurse and Engineer Scheduling)") it does
+    // not, so both the occupation and the conjunction are read with bracketed
+    // text removed, and stripping a modifier never creates a pairing.
+    // Remove bracketed modifiers and trailing location/shift tags (" - Remote").
+    // A leading tag ("Remote - Nurses and Engineers") is metadata too: skip
+    // it and read the segment that carries the title.
+    // Runs of whitespace collapse first: a pasted board's title carries double
+    // spaces or a tab, and the term and list matching below only knows single
+    // spaces ("Nurses  and   Engineers" reads as "Nurses and Engineers").
+    const dashParts = bracketText(title).replace(/\s+/g, ' ').trim().split(/\s+[-–—]\s+/).map((p) => p.trim());
+    const META_TAG_RE = /^(?:remote|hybrid|on-?site|full[- ]time|part[- ]time|contract|temporary|urgent|hiring)$/i;
+    const bare = (dashParts.length > 1 && META_TAG_RE.test(dashParts[0]) ? dashParts[1] : dashParts[0]) || '';
+    // An enumeration pairs a generic "engineer(s)" role with a denylisted
+    // occupation as separate list items, in either order, of any length, with
+    // commas, "&", "/" or "and" between them ("Nurses, Plumbers and
+    // Engineers", "Notaries and Engineers", "Engineers and HVAC Technician").
+    // When the opening segment already names a tech role ("Software Engineer
+    // for Hospitals and Nurses"), stop before the domain preposition so its
+    // "and" never splits the role; otherwise ("Director of Nurses and
+    // Engineers") evaluate the post-preposition occupation list as well.
+    const prepMatch = /\s+\b(for|of|in|to|at|on|with)\b\s+/i.exec(bare);
+    const headPhrase = prepMatch ? bare.slice(0, prepMatch.index) : bare;
+    // A domain phrase after a tech role in the tail ("Director of Software
+    // Engineers for Hospitals and Nurses") belongs to that role: cut it before
+    // splitting on the conjunction. A location tail ("... in London") is not
+    // cut here; the occupation match drops it per item.
+    let tailPhrase = prepMatch ? bare.slice(prepMatch.index + prepMatch[0].length) : '';
+    const domainPrep = /\s+\b(?:for|of|to|with|at|on)\b\s+/i.exec(tailPhrase);
+    if (domainPrep) {
+      const beforeDomain = tailPhrase.slice(0, domainPrep.index);
+      const lastItem = beforeDomain.split(/\s*(?:\band\b|[,&/])\s*/i).pop() ?? '';
+      if (TECH_ROLE_RE.test(lastItem)) tailPhrase = beforeDomain;
+    }
+    const splitItems = (text) => text
+      .split(/\s*(?:\band\b|[,&/])\s*/i)
+      .map((item) => item.trim())
+      .filter((item) => item !== '');
+    let items;
+    let rebuiltCore = null;
+    if (tailPhrase && !TECH_ROLE_RE.test(headPhrase)) {
+      // The preposition belongs to the last head item ("Nurses and Director
+      // of Engineers"): keep the items before it and rejoin that one.
+      const headItems = splitItems(headPhrase);
+      const tailItems = splitItems(tailPhrase);
+      const lastHead = headItems.pop();
+      const first = tailItems.shift();
+      items = [...headItems];
+      items.push(lastHead && first ? `${lastHead} ${prepMatch[1].toLowerCase()} ${first}` : (first ?? lastHead));
+      items.push(...tailItems);
+      items = items.filter(Boolean);
+      // The rebuilt item ("Director of Senior Electrical Engineers") is a
+      // leadership prefix plus an occupation: match the occupation apart from
+      // the prefix so the prefix never counts against the word limit.
+      if (lastHead && first) rebuiltCore = first;
+    } else {
+      items = splitItems(headPhrase);
+    }
+    // Fold each item the way occupations fold ("HVAC-Technician", double
+    // spaces): the padded forms only match one consistent spelling.
+    // A trailing location or domain phrase ("Engineers in London") is not part
+    // of the occupation, so it is cut before the word-limit match.
+    const occupationCore = (item) => {
+      const core = rebuiltCore !== null && item.endsWith(` ${rebuiltCore}`) ? rebuiltCore : item;
+      return foldForCompare(core.replace(/\s+(?:for|of|in|to|at|on|with)\s+.*$/i, ''));
+    };
+    const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(occupationCore(item));
+    const tradeItem = (item) => {
+      const padded = ` ${foldForCompare(item)} `;
+      return NON_SOFTWARE_TITLE_TERMS.some((term) => {
+        const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
+        if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
+        return forms.some((f) => padded.includes(f));
+      });
+    };
+    const tradeAlongside = items.some((item) => engineerItem(item) && !tradeItem(item))
+      && items.some((item) => tradeItem(item) && !engineerItem(item));
+    if (!tradeAlongside) {
+      return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
+    }
+  }
+  if (nonSoftwareTerm !== null) {
+    return {
+      score: 1,
+      evidence: `title names a non-software occupation ("${nonSoftwareTerm}")`,
+      unknown: false,
+    };
   }
   return { score: UNKNOWN_SCORE, evidence: 'title names no non-software occupation', unknown: false };
 }
 
 // ── Compensation ─────────────────────────────────────────────────────
 
-const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR', euro: 'EUR', euros: 'EUR', 'zł': 'PLN' });
+const SYMBOL_CURRENCY = Object.freeze({ '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₹': 'INR', 'Rs.': 'INR', 'Rs': 'INR', euro: 'EUR', euros: 'EUR', 'zł': 'PLN' });
+
+// A currency named as a word after the figure: "80k - 100k euros" carried no
+// marker the patterns recognized, so the band was dropped entirely (#8817).
+// Only words that name exactly one currency, so nothing here has to guess.
+// "pound" is left out on purpose: "must lift 50 pounds" is a weight, and a
+// GBP figure invented from it turns a real comparison into "unknown" (#8922).
+const CURRENCY_WORDS = Object.freeze({
+  euro: 'EUR', euros: 'EUR', dollar: 'USD', dollars: 'USD',
+  rupee: 'INR', rupees: 'INR', yen: 'JPY',
+});
 
 // "A$140,000", "C$150,000", "NZ$": a dollar sign with the country letters glued
 // to it names that country's dollar, not the US one. "US$" stays USD.
@@ -859,7 +973,10 @@ const ISO_CODES = [
   'CNY', 'HKD', 'KRW', 'AED', 'THB', 'MYR', 'IDR', 'HUF',
 ];
 
-const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
+// "Rs. 18 lakh" and "Salary: rs. 1800000" are how Indian postings write the
+// rupee; without it the figure had no currency marker at all and was not read
+// (#8817). Case-insensitive through the flag on every pattern that uses CUR.
+const CUR = `[$€£¥₹]|(?<![A-Za-z])Rs\\.?(?![A-Za-z])|(?:${ISO_CODES.join('|')})`;
 // A number with optional grouping/decimal separators and an optional k suffix.
 // `parseAmount` from providers/_salary-text.mjs owns what the separators MEAN (a period is
 // thousands grouping in half of Europe); this pattern only has to find the run.
@@ -873,7 +990,14 @@ const CUR = `[$€£¥₹]|(?:${ISO_CODES.join('|')})`;
 // Cap grouped runs: without this bound the trailing-currency scan retries
 // every suffix of a long grouped number with no currency, taking quadratic time.
 // Five groups already exceed any plausible salary in supported currencies.
-const NUM = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?\s*(?:[kK]|[万萬])?`;
+const NUM_DIGITS = String.raw`(?:\d{1,2}(?:,\d{2})+,\d{3}|\d+(?:[ ,.'’]\d{3}){0,5})(?:[.,]\d+)?`;
+const NUM = String.raw`${NUM_DIGITS}\s*(?:[kK]|[万萬])?`;
+// The same number taking blanks only before its k. A pattern with more optional
+// parts after the number gives each part the blanks in front of it: with a free
+// blank run at the end of the number and before every optional part, a figure
+// followed by a long run of blanks and no currency was retried at every split of
+// the run (a "1" and 4,000 spaces took about 24 seconds).
+const NUM_TIGHT = String.raw`${NUM_DIGITS}(?:\s*(?:[kK]|[万萬]))?`;
 
 // Range connectors between the two bounds: "-"/"to" in English, "et"/"à" in
 // French ("entre 75 000 EUR et 90 000 EUR", "de 50 000 EUR à 70 000 EUR"),
@@ -886,7 +1010,7 @@ const RANGE_CONNECTOR = '(?:[-–—~〜～]|à|至|到|\\b(?:to|et|bis|a|tot|ti
 // 40.000 y 50.000 €", "tussen €3.500 en €4.500": "and" joins the bounds of one
 // band when "between" opens it.
 const BETWEEN_AND_RE = new RegExp(
-  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM}\\s*(?:(?:${CUR}|euros?|zł)\\s*)?(and|und|y|e|en|och)(?=\\s)`,
+  `\\b(?:between|zwischen|entre|tussen|tra|mellan|między)\\s+(?:(?:${CUR})\\s*)?${NUM_TIGHT}(?:\\s*(?:${CUR}|euros?|zł))?\\s*(and|und|y|e|en|och)(?=\\s)`,
   'gi',
 );
 /**
@@ -913,7 +1037,7 @@ const COMP_LEAD_RE = new RegExp(
 // EUR et 90 000 EUR"). Capture groups: 1 = lo, 2 = the code repeated after lo
 // (ignored), 3 = hi, 4 = the code that closes the match.
 const COMP_TRAIL_RE = new RegExp(
-  `\\b(${NUM})\\s*(?:(${ISO_CODES.join('|')}|euros?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM}))?\\s*((?:${ISO_CODES.join('|')}|euros?)\\b|[€£]|zł)`,
+  `\\b(${NUM_TIGHT})(?:\\s*(${ISO_CODES.join('|')}|euros?|dollars?|rupees?|[€£]|zł))?(?:\\s*${RANGE_CONNECTOR}\\s*(${NUM_TIGHT}))?\\s*((?:${ISO_CODES.join('|')}|euros?|dollars?|rupees?)\\b|[€£]|zł)`,
   'gi',
 );
 
@@ -1243,26 +1367,149 @@ function nonAnnualFigureLookup(text, matches) {
   return (match) => excluded.has(match);
 }
 
+// "$100k+" leaves the top open; "$80k + equity" adds a component to a figure
+// that is still the whole stated salary. A "+" read as open turned a band below
+// the floor into one with "no top to compare". Only an add-on noun right after
+// the "+" closes it, so "$100k+ DOE" stays open.
+function opensUpperBound(after) {
+  const plus = /^\s*\+\s*(?:an?\s+)?(?:annual\s+)?([\p{L}]+)/u.exec(after);
+  if (plus && ADD_ON_NOUNS.has(plus[1].toLowerCase())) return false;
+  return /^\s*\+/.test(after);
+}
+
 function isOpenLowerBound(before, after, hi) {
-  return /^\s*\+/.test(after)
+  return opensUpperBound(after)
     || (!hi && /\b(?:from|starting\s+at|starts?\s+at|at\s+least)\s*$/i.test(before.trimEnd()));
 }
 
-// An explicit bonus, stipend or budget is not an annual pay band, even when
+// An explicit bonus, stipend, budget or company funding/revenue figure is not an annual pay band, even when
 // it exceeds the magnitude heuristic below. Choose the nearest label within
 // the same short clause so "Base $150k, bonus $50k" keeps its actual salary.
 // Unlabelled bands and localized salary wording remain accepted: requiring an
 // English salary keyword would turn ordinary non-English disclosures unknown.
-const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on)|salary|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+const COMP_KIND_RE = /\b(?:(bonus|stipend|allowance|budget|sign[- ]on|raised|funding|funded|valuation|investment|series\s+[a-f]|revenue|arr)|salary|compensation|base(?:\s+pay)?|wages?|annual\s+pay|ctc|ote)\b/gi;
+// A scale word can count people or things instead of money: "we serve 50 lakh
+// users" is a headcount, and reading it as pay invents a salary (#8922). A
+// closed list, and only consulted for a figure with no currency marker.
+const COUNTED_NOUN_RE = /^\s*(?:of\s+)?(?:users?|customers?|people|employees|members|subscribers?|downloads?|installs?|transactions?|orders?|merchants?|sellers?|buyers?|drivers?|riders?|households?|students?|learners?|businesses|companies|visits?|visitors?|calls?|records?|articles?|listings?|partners?|clients?|followers?|views?)\b/i;
+
+/**
+ * The currency a lakh/crore figure states for itself, if it states one.
+ *
+ * "USD 2 lakh" and "2 lakh USD" are dollars: the scale word's INR default
+ * applies only when the figure names no currency at all, and overriding a
+ * stated one flipped a currency mismatch into a below-floor verdict (#8922).
+ *
+ * @param {string} before
+ * @param {string} after
+ * @returns {string|null}
+ */
+function statedIndianCurrency(before, after) {
+  const prefix = new RegExp('\\b(' + ISO_CODES.join('|') + ')[^\\S\\r\\n]*$', 'i').exec(before)?.[1];
+  if (prefix) return toCurrencyCode(prefix);
+  // "yen" is spelled out like the other currency words but was left out of this
+  // list, so "2 lakh yen" fell back to the scale word's rupee default (CodeRabbit
+  // on #8992).
+  const suffix = new RegExp('^[^\\S\\r\\n]*(euros?|dollars?|rupees?|yen|' + ISO_CODES.join('|') + ')\\b', 'i').exec(after)?.[1];
+  return suffix ? toCurrencyCode(suffix) : null;
+}
+
+// A dollar sign can carry the country letters glued to it ("US$90,000"), the
+// same spellings DOLLAR_PREFIX_RE reads elsewhere, so a revision written that
+// way is a revision and not a funding round.
+const REVISION_DOLLAR = String.raw`(?:(?:A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$|[$₹€£¥])`;
+// The country letters may also sit right before the figure the revision test
+// stops at, because the "$" itself belongs to the figure being classified:
+// "raised to US$90,000" leaves " to US" between "raised" and the "$".
+const REVISION_CURRENCY_TAIL = String.raw`(?:(?:A|AU|C|CA|NZ|S|SG|HK|MX|R|NT|US)\$?|[$₹€£¥])?`;
+const REVISION_AMOUNT = String.raw`(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?${REVISION_DOLLAR}?\s*\d[\d.,]*(?:\s*(?:-|–|to)\s*\d[\d.,]*)?\s*(?:lpa|lakhs?|crores?|cr|k|m|l)?`;
+const REVISION_TO_RE = new RegExp(String.raw`^\s+(?:from\s+${REVISION_AMOUNT}\s+)?to\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?${REVISION_CURRENCY_TAIL}\s*$`, 'iu');
+const REVISION_FROM_RE = new RegExp(String.raw`^\s+from\s*(?:(?:inr|rs\.?|usd|eur|gbp|cad|aud|sgd|aed|rupees?)\s*)?${REVISION_CURRENCY_TAIL}\s*$`, 'i');
+const REVISION_AMOUNT_RE = new RegExp(REVISION_AMOUNT, 'giu');
+// A clause that raises pay has no subject of its own. Aspect and voice words
+// ("was", "has been") and adverbs ("sharply", "hereby", "now") may stand
+// between the pay and "raised"; any other word before the verb is a subject.
+// Pay modifiers count as auxiliaries: "after tax raised to ..." is a revision.
+const REVISION_AUX = new Set(['after', 'tax', 'taxes', 'gross', 'net', 'pre', 'post', 'base', 'was', 'is', 'were', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'shall', 'would', 'got', 'gets', 'get', 'to', 'not', 'then', 'now', 'also', 'just', 'again', 'further', 'later', 'soon', 'still', 'already', 'hereby', 'thus', 'therefore', 'hence', 'once', 'twice', 'recently', 'currently', 'effectively']);
+const REVISION_PRONOUN = new Set(['we', 'they', 'i', 'he', 'she', 'it', 'you', 'who', 'which']);
+// A subordinator opens a new clause that must bring its own subject.
+const CLAUSE_OPENER = /^(?:when|whenever|while|since|because|that|as|if|where|until|though|although|once)$/i;
+// "after" and "before" are salary modifiers only before a pay noun ("after
+// tax", "before deductions"). Anything else after them is a clause of its own
+// ("after Acme raised", "after the round raised", "after we raised").
+const PREPOSITION_OPENER = /^(?:after|before)$/i;
+const PAY_MODIFIERS = new Set(['annual', 'yearly', 'quarterly', 'monthly', 'performance', 'midyear', 'mid-year', 'year-end', 'first', 'second', 'final', 'formal', 'salary', 'compensation', 'pay', 'probation', 'six-month', 'three-month']);
+const PAY_NOUNS = new Set(['tax', 'taxes', 'deduction', 'deductions', 'bonus', 'bonuses', 'commission', 'commissions', 'relocation', 'probation', 'review', 'reviews', 'appraisal', 'appraisals', 'incentive', 'incentives', 'benefits', 'allowances', 'allowance', 'pf', 'epf', 'esop', 'esops', 'equity', 'stock', 'rsu', 'rsus', 'overtime', 'onboarding', 'joining', 'training', 'confirmation']);
+// Pay components a posting adds after a "+" (see opensUpperBound).
+const ADD_ON_NOUNS = new Set([...PAY_NOUNS, 'super', 'superannuation', 'pension', 'options', 'shares', 'perks']);
+const PAY_DETERMINERS = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'his', 'her', 'this', 'each', 'every']);
+// A pay noun phrase: optional qualifiers, then a pay noun ("annual review",
+// "tax", "performance appraisal"). Anything else is the start of a clause.
+function followsPayNounPhrase(tokens, from) {
+  for (let i = from; i < tokens.length; i += 1) {
+    const t = tokens[i].toLowerCase();
+    if (PAY_NOUNS.has(t)) return true;
+    if (!PAY_MODIFIERS.has(t) && !PAY_DETERMINERS.has(t)) return false;
+  }
+  return false;
+}
+/**
+ * The text between a pay label and "raised". Inside the label's own noun
+ * phrase ("Salary for our team raised to") the label governs. After a comma, a
+ * previous amount or a subordinator, "raised" is a revision only when that
+ * clause is subjectless: tokens are dropped when they are adverbs or aspect
+ * words, and any word left over is a subject ("we", "our team", "investors").
+ * Without a boundary, a subject pronoun still rejects.
+ */
+function isPayRevisionLead(gap) {
+  const amounts = gap.match(REVISION_AMOUNT_RE) || [];
+  if (amounts.filter((x) => /\d/.test(x)).length > 1) return false;
+  const marked = gap.replace(REVISION_AMOUNT_RE, ' , ');
+  // A colon is the label's own punctuation ("Salary: raised to ...") and
+  // reads as the same clause boundary as the comma.
+  if (!/^[\p{L}\s,:,'’-]*$/u.test(marked.replace(/:/g, ' , '))) return false;
+  const tokens = marked.replace(/[:,]/g, ' , ').split(/\s+/).filter(Boolean);
+  let start = 0;
+  let boundary = false;
+  tokens.forEach((tok, i) => {
+    const opens = CLAUSE_OPENER.test(tok)
+      || (PREPOSITION_OPENER.test(tok) && !followsPayNounPhrase(tokens, i + 1));
+    if (tok === ',' || opens) { start = i + 1; boundary = true; }
+  });
+  const clause = tokens.slice(start).map((t) => t.toLowerCase().replace(/['’]s$/, ''));
+  if (boundary) {
+    return clause.every((t) => REVISION_AUX.has(t) || /^[a-z]+ly$/.test(t));
+  }
+  return !clause.some((t) => REVISION_PRONOUN.has(t));
+}
+// A pay label can sit a determiner and a pay noun phrase before "raised"
+// ("Salary before the annual review raised to"), past CONTEXT_CHARS.
+const REVISION_REACH = 24;
 function isNonSalaryFigure(text, index, length) {
-  const before = text.slice(Math.max(0, index - CONTEXT_CHARS), index).split(/\n|[;!?]|\.\s/).at(-1);
+  const before = text.slice(Math.max(0, index - CONTEXT_CHARS - REVISION_REACH), index).split(/\n|[;!?]|\.\s/).at(-1);
   const after = text.slice(index + length, index + length + CONTEXT_CHARS).split(/\n|[;!?]|\.\s/, 1)[0];
   const context = before + ' '.repeat(length) + after;
   let closest = Infinity;
   let nonSalary = false;
+  // End of the pay label that directly governs the next match, or -1.
+  let payLabelEnd = -1;
   for (const match of context.matchAll(COMP_KIND_RE)) {
     if (match.index >= before.length + length
       && /\b(?:plus|and|with)\b/i.test(context.slice(before.length + length, match.index))) continue;
+    // "Salary raised to ₹8 LPA" is a pay revision, not company capital. A
+    // "raised" is a revision when a pay label governs it: the text between them
+    // is words, plus at most the previous amount ("Salary ₹8 LPA was raised to
+    // ₹18 LPA", "Base ₹8 LPA, raised to ₹10 LPA"), with no company subject
+    // ("Base ₹8 LPA, we raised to INR 10 crore" is funding). Its "to" must lead
+    // straight into the figure, optionally after "from <amount>". "We raised
+    // to date $10M" and "We raised to $10M" keep the funding label.
+    const raisedGoverned = match[1] && /^raised$/i.test(match[1]) && payLabelEnd >= 0
+      && isPayRevisionLead(context.slice(payLabelEnd, match.index));
+    if (!match[1]) payLabelEnd = match.index + match[0].length;
+    else if (!raisedGoverned) payLabelEnd = -1;
+    if (match[1] && raisedGoverned && match.index + match[0].length <= before.length
+      && (REVISION_TO_RE.test(context.slice(match.index + match[0].length, before.length))
+        || REVISION_FROM_RE.test(context.slice(match.index + match[0].length, before.length)))) continue;
     const distance = match.index < before.length
       ? before.length - match.index - match[0].length
       : match.index - before.length - length;
@@ -1289,10 +1536,14 @@ function isNonSalaryFigure(text, index, length) {
  * reached only through a connector, so a long digit run cannot make the two
  * number groups backtrack against each other.
  */
-const LPA_NUM = String.raw`\d{1,4}(?:\.\d+)?`;
+// A grouped figure is one number: "1,000 lakhs" is a thousand lakhs, so the
+// commas stay inside the run and the match cannot start after one of them
+// (#8922).
+const LPA_NUM = String.raw`(?<![\d.,])\d(?:[\d,]*\d)?(?:\.\d+)?`;
 const LPA_UNIT = String.raw`(?:lpa|lakhs?|lacs?|crores?|cr)`;
 const LPA_CURRENCY = String.raw`(?:(?:₹|Rs\.?|INR)\s*)?`;
-const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
+// The optional unit takes the blanks in front of it, as with NUM_TIGHT.
+const LPA_RANGE_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})(?:\\s*(${LPA_UNIT}))?\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_RE = new RegExp(`${LPA_CURRENCY}(${LPA_NUM})\\s*(${LPA_UNIT})\\b`, 'gi');
 const LPA_MULTIPLIER = 100_000;
 const CRORE_MULTIPLIER = 10_000_000;
@@ -1300,6 +1551,29 @@ const CRORE_MULTIPLIER = 10_000_000;
 /** Rupee value of one lakh or one crore figure. */
 function lpaMultiplier(unit) {
   return /^cr/i.test(String(unit ?? '')) ? CRORE_MULTIPLIER : LPA_MULTIPLIER;
+}
+
+/**
+ * A bare lakh or crore figure ("15 lakh users", "10 crore downloads") states a
+ * magnitude, not pay. The unit reader takes one that has neither a currency in
+ * front nor an annual marker behind it, because "Compensation: 12 Lacs" is
+ * real pay, so a figure is dropped only when a quantity noun follows its unit.
+ */
+const QUANTITY_NOUN_RE = /^\s*(?:users?|downloads?|installs?|customers?|clients?|members?|subscribers?|followers?|visitors?|visits?|people|employees?|companies|records?|listings?|jobs?|roles?|applicants?|candidates?|orders?|transactions?|shipments?|devices?|vehicles?|hours?|acres?|sq\.?\s*ft)\b/i;
+const INDIAN_CURRENCY_PREFIX_RE = /^\s*(?:₹|Rs\.?|INR)/i;
+const ANNUAL_MARKER_AFTER_RE = /^\s*(?:per\s+annum|p\.?\s*a\.?|per\s+year|annually|yearly|\/\s*(?:yr|year))/i;
+
+function isBareMagnitude(match, text) {
+  if (INDIAN_CURRENCY_PREFIX_RE.test(match[0])) return false;
+  // "LPA" already says per annum, so a figure written with it is pay whatever
+  // word follows on the same line ("12 LPA role", "12 LPA backend engineer").
+  if (/^lpa$/i.test(String(match.loUnit ?? ''))) return false;
+  // A quantity noun has to follow the unit in the same clause: the lookahead
+  // stops at the end of the line, so "CTC: 12 LPA" with "Role: Backend
+  // Engineer" on the next line keeps its salary.
+  const after = text.slice(match.index + match[0].length, match.index + match[0].length + 24).split(/\r?\n/, 1)[0];
+  if (ANNUAL_MARKER_AFTER_RE.test(after)) return false;
+  return QUANTITY_NOUN_RE.test(after);
 }
 
 /**
@@ -1356,7 +1630,12 @@ const PLAUSIBLE_FLOOR_FRACTION = 0.25;
 function toCurrencyCode(token) {
   if (!token) return null;
   const trimmed = String(token).trim();
-  return SYMBOL_CURRENCY[trimmed] ?? SYMBOL_CURRENCY[trimmed.toLowerCase()] ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
+  // Postings write the rupee marker as Rs., rs. and RS. The table holds one
+  // spelling, and the patterns find all of them, so resolve it here (#8922).
+  if (/^rs\.?$/i.test(trimmed)) return 'INR';
+  return SYMBOL_CURRENCY[trimmed]
+    ?? CURRENCY_WORDS[trimmed.toLowerCase()]
+    ?? (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : null);
 }
 
 /**
@@ -1418,12 +1697,12 @@ function parseWithWan(text) {
  */
 export function extractJdComp(jdText) {
   const original = String(jdText ?? '');
-  const text = joinBetweenBounds(original);
+  const text = joinBetweenBounds(unifyRangeDashes(original));
   // Matches are read on the joined text; the figure shows the words as written.
   const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
   const trailingAll = [...text.matchAll(COMP_TRAIL_RE)];
-  const lpa = indianUnitMatches(text);
+  const lpa = indianUnitMatches(text).filter((m) => !isBareMagnitude(m, text));
   // "from US$120,000 to US$150,000": the second bound carries its own glued
   // country letters, which the range pattern cannot consume, so read it as the
   // top of the same range instead of a separate figure below an open "from".
@@ -1474,6 +1753,8 @@ export function extractJdComp(jdText) {
     const parsed = parseCapturedRange(lo, hi);
     if (!parsed) return;
     const { before, after } = figureContext(text, match.index, match[0].trimEnd().length);
+    // Company money with a currency marker of its own: "we raised ₹50 crore" is
+    // a funding round, not pay (#8922).
     if (hasNonAnnualCadence(match)) {
       nonAnnual ??= { raw: rawOf(match) };
       return;
@@ -1501,7 +1782,7 @@ export function extractJdComp(jdText) {
       max: parsed.max,
       open,
       currency: currency || null,
-      raw: rawOf(match) + (/^\s*\+/.test(after) ? '+' : ''),
+      raw: rawOf(match) + (opensUpperBound(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, match.index, match[0].length),
     });
   };
@@ -1520,26 +1801,47 @@ export function extractJdComp(jdText) {
     if (!overlapsIndian(m)) consider(m, m[4], m[1], m[3]);
   }
   for (const m of lpa) {
+    // A currency or a scale word on another line belongs to another figure:
+    // "Compensation: 24" then "lakhs per month" is a cadence the per-figure
+    // lookup never sees, and reading it as 2,400,000 a year compared a monthly
+    // rate with an annual floor (#8922).
+    if (/[\r\n]/.test(m[0].trim())) continue;
+    // The company's money is excluded before the cadence is read: "Revenue: 1
+    // crore per month" must add neither an annual figure nor a non-annual one
+    // (#8922).
+    const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
+    // A scale word can count people or things instead of money: "we serve 50
+    // lakh users" states no pay (#8922). A figure that names its own pay is not
+    // a count, whatever noun follows it: "24 LPA Customer Success Manager" is the
+    // role title after the figure, and "₹24 lakh client-facing role" carries its
+    // mark (CodeRabbit on #8992).
+    const statesOwnPay = INDIAN_CURRENCY_PREFIX_RE.test(m[0])
+      || /^lpa$/i.test(String(m.hiUnit ?? m.loUnit))
+      || statedIndianCurrency(before, after) !== null;
+    if (COUNTED_NOUN_RE.test(after) && !statesOwnPay) continue;
     // LPA is per annum by definition, so "18-24 LPA, paid monthly" describes
     // the payroll and stays annual. A bare lakh or crore states a magnitude,
     // not a cadence: "₹6 lakh per month" is monthly pay, and reading it as
     // 600000 a year would compare it with an annual floor it never stated.
     const unit = m.hiUnit ?? m.loUnit;
-    if (!/^lpa$/i.test(String(unit)) && hasNonAnnualCadence(m)) {
+    // The company's money is never the posting's rate: "Revenue: 1 crore per
+    // month" is a flagged figure, not a monthly salary, so the cadence read
+    // does not claim it (#8922).
+    const flagged = isNonSalaryFigure(text, m.index, m[0].length);
+    if (!flagged && !/^lpa$/i.test(String(unit)) && hasNonAnnualCadence(m)) {
       nonAnnual ??= { raw: rawOf(m) };
       continue;
     }
-    const lo = Number(m.lo) * lpaMultiplier(m.loUnit);
-    const hi = (m.hi !== undefined ? Number(m.hi) : Number(m.lo)) * lpaMultiplier(m.hiUnit);
+    const lo = Number(String(m.lo).replace(/,/g, '')) * lpaMultiplier(m.loUnit);
+    const hi = (m.hi !== undefined ? Number(String(m.hi).replace(/,/g, '')) : Number(String(m.lo).replace(/,/g, ''))) * lpaMultiplier(m.hiUnit);
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
-    const { before, after } = figureContext(text, m.index, m[0].trimEnd().length);
     annual.push({
       index: m.index,
       min: Math.min(lo, hi),
       max: Math.max(lo, hi),
       open: isOpenLowerBound(before, after, m.hi),
-      currency: 'INR',
-      raw: rawOf(m) + (/^\s*\+/.test(after) ? '+' : ''),
+      currency: statedIndianCurrency(before, after) ?? 'INR',
+      raw: rawOf(m) + (opensUpperBound(after) ? '+' : ''),
       nonSalary: isNonSalaryFigure(text, m.index, m[0].length),
     });
   }

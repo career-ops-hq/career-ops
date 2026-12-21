@@ -2,7 +2,7 @@
 // whose candidate.email is still the example's own email (read from
 // config/profile.example.yml, never hardcoded) is a copy of the example, not
 // the user's profile. The name alone decides nothing, as in doctor.
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 /**
  * @param {string} profileSource  config/profile.yml text
@@ -12,8 +12,8 @@ import * as yaml from "js-yaml";
 export function carriesSampleEmail(profileSource, exampleSource) {
   try {
     const text = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
-    const sample = text(yaml.load(exampleSource)?.candidate?.email);
-    const email = text(yaml.load(profileSource)?.candidate?.email);
+    const sample = text(loadYaml(exampleSource)?.candidate?.email);
+    const email = text(loadYaml(profileSource)?.candidate?.email);
     return Boolean(sample) && email === sample;
   } catch {
     return false; // invalid YAML is the other checks' job

@@ -51,7 +51,7 @@ import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-res
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
-import { checkGh, defaultGhRunner, normalizeGithubUser, readPrivateAllowlist } from './github-evidence.mjs';
+import { OWN_REPOS_QUERY, checkGh, defaultGhRunner, jsonOrNull, normalizeGithubUser, readPrivateAllowlist } from './github-evidence.mjs';
 import { extractSkills } from './skill-extract.mjs';
 import { extractJdSkills } from './jd-skill-gap.mjs';
 import {
@@ -81,13 +81,6 @@ const REPO_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})\/[\w.-]{1,100}$/i;
 const RATE_LIMIT_RE = /rate limit|HTTP 429|secondary rate/i;
 const sleepSync = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
-const OWN_REPOS_QUERY = 'query($login: String!, $first: Int!) { repositoryOwner(login: $login) { '
-  + 'repositories(first: $first, ownerAffiliations: OWNER, isFork: false, orderBy: {field: PUSHED_AT, direction: DESC}) { '
-  + 'totalCount nodes { nameWithOwner isPrivate isFork isEmpty defaultBranchRef { name } } } } }';
-
-const jsonOrNull = (s) => {
-  try { return JSON.parse(s); } catch { return null; }
-};
 const firstLine = (s) => String(s ?? '').trim().split('\n')[0].slice(0, 200);
 
 /** Error class for a failed gh call, without echoing stderr from a hidden repo. */

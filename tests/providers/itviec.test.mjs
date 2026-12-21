@@ -299,145 +299,25 @@ try {
     fail('skill-tag/category links were mistaken for job cards');
   }
 
-  // ── fetch(): pagination, dedup, and the stop condition ──
-  const pages = new Map([
-    ['https://itviec.com/it-jobs', PAGE],
-    ['https://itviec.com/it-jobs?page=2', CARD_MINIMAL], // only a repeat
-  ]);
-  /** @type {string[]} */
-  const requested = [];
-  let slept = 0;
-  const ctx = {
-    maxPages: 5,
-    sleep: async (ms) => { slept += ms; },
-    fetchText: async (url) => {
-      requested.push(url);
-      return pages.get(url) ?? '<html><body>No jobs match your search.</body></html>';
-    },
-  };
-
-  const fetched = await itviec.fetch({}, ctx);
-  if (fetched.length === 2) {
-    pass('fetch() stops once a page contributes no new posting');
-  } else {
-    fail(`fetch() returned ${fetched.length}: ${JSON.stringify(fetched.map((j) => j.url))}`);
-  }
-  if (requested.length === 2) {
-    pass('fetch() dedups a posting repeated on the next page');
-  } else {
-    fail(`fetch() requested ${requested.length} pages: ${JSON.stringify(requested)}`);
-  }
-  if (slept >= 750) pass('fetch() paces between pages of the same board (429-measured 750ms)');
-  else fail(`fetch() slept ${slept}ms between pages`);
-
-  // ── fetch(): entry.max_pages configures the run, ctx.maxPages only caps it ──
-  {
-    /** @type {string[]} */
-    const asked = [];
-    const mkCard = (slug) => CARD_MINIMAL.replace(/middle-java-developer-mb-bank-0508/g, slug);
-    const wide = new Map([
-      ['https://itviec.com/it-jobs', PAGE],
-      ['https://itviec.com/it-jobs?page=2', mkCard('page-two-job-a-0001')],
-      ['https://itviec.com/it-jobs?page=3', mkCard('page-three-job-b-0002')],
-    ]);
-    const cappedCtx = {
-      sleep: async () => {},
-      fetchText: async (url) => { asked.push(url); return wide.get(url) ?? '<html>No jobs.</html>'; },
-    };
-    await itviec.fetch({ max_pages: 2 }, cappedCtx);
-    if (asked.length === 2) {
-      pass('fetch() honours entry.max_pages when ctx carries no hint');
-    } else {
-      fail(`entry.max_pages ignored: requested ${JSON.stringify(asked)}`);
-    }
-
-    asked.length = 0;
-    await itviec.fetch({ max_pages: 3 }, { ...cappedCtx, maxPages: 1 });
-    if (asked.length === 1) {
-      pass('ctx.maxPages caps entry.max_pages — a health probe still reads one page');
-    } else {
-      fail(`probe not capped: requested ${JSON.stringify(asked)}`);
-    }
-  }
-
-  // The MAX_PAGES_CAP boundary: a configured max_pages above the ceiling is
-  // clamped, so one misconfigured entry cannot sweep the board forever. Every
-  // page below yields a NEW posting, so nothing but the cap can stop the run.
-  {
-    /** @type {string[]} */
-    const asked = [];
-    const endlessCtx = {
-      sleep: async () => {},
-      fetchText: async (url) => {
-        asked.push(url);
-        const page = Number(new URL(url).searchParams.get('page') || '1');
-        return CARD_MINIMAL.replace(/mb-bank-0508/g, String(700000 + page));
-      },
-    };
-    await itviec.fetch({ max_pages: 999 }, endlessCtx);
-    if (asked.length === 50) {
-      pass('fetch() clamps an over-large max_pages to the 50-page cap');
-    } else {
-      fail(`MAX_PAGES_CAP not enforced: requested ${asked.length} pages`);
-    }
-  }
-
-  // ── fetch(): searchKeywords/searchLocation shape the request ──
-  {
-    /** @type {string[]} */
-    const asked = [];
-    const searchCtx = {
-      sleep: async () => {},
-      fetchText: async (url) => { asked.push(url); return url.includes('backend/ha-noi') ? PAGE : '<html>No jobs.</html>'; },
-    };
-    await itviec.fetch({ searchKeywords: 'Backend', searchLocation: 'Ha Noi' }, searchCtx);
-    if (asked[0] === 'https://itviec.com/it-jobs/backend/ha-noi') {
-      pass('fetch() narrows by entry.searchKeywords/searchLocation path segments');
-    } else {
-      fail(`search drift: ${JSON.stringify(asked)}`);
-    }
-  }
-
-  // ── fetch(): the request is pinned against SSRF ──
-  // redirect:'error' plus the host check is what keeps the sweep on itviec.com;
-  // a refactor dropping either would leave the pin looking present but inert.
-  {
-    /** @type {any[]} */
-    const opts = [];
-    const optCtx = {
-      sleep: async () => {},
-      fetchText: async (url, o) => { opts.push(o); return url.includes('page=') ? '<html>No jobs.</html>' : PAGE; },
-    };
-    await itviec.fetch({}, optCtx);
-    const pinned = opts.length > 0 && opts.every((o) => o
-      && o.redirect === 'error'
-      && typeof o.headers?.['User-Agent'] === 'string'
-      && o.headers['User-Agent'].length > 0);
-    if (pinned) {
-      pass('fetch() sends redirect:error and a browser-like User-Agent on every request');
-    } else {
-      fail(`request options drift: ${JSON.stringify(opts)}`);
-    }
-  }
-
-  // ── fetch(): a broken page 1 is an error, never an empty board ──
-  const brokenCtx = {
+  // ── fetch() is retired (#8434) ──
+  // itviec.com answers every page with a Cloudflare 403, so the provider fails
+  // fast with an explanation and makes no request.
+  let networkCalls = 0;
+  const blockedCtx = {
+    fetchText: async () => { networkCalls++; throw new Error('HTTP 403'); },
+    fetchJson: async () => { networkCalls++; throw new Error('HTTP 403'); },
     sleep: async () => {},
-    // The realistic markup change: postings still on the page (the URL shape is
-    // intact) but the slug attribute the parser keys on was renamed. The parser
-    // finds nothing; the page is clearly still a listing.
-    fetchText: async () => '<a href="/it-jobs/senior-dev-1234">Senior Dev</a>',
   };
-  let fetchThrew = false;
+  let fetchErr = null;
   try {
-    await itviec.fetch({}, brokenCtx);
+    await itviec.fetch({ name: 'ITviec', provider: 'itviec' }, blockedCtx);
   } catch (err) {
-    fetchThrew = /markup changed/.test(String(err && err.message));
+    fetchErr = err;
   }
-  if (fetchThrew) {
-    pass('fetch() throws when page 1 has job cards it cannot parse');
+  if (networkCalls === 0 && fetchErr && /Cloudflare block/.test(fetchErr.message) && /#8434/.test(fetchErr.message)) {
+    pass('fetch() throws a retirement message (#8434) without touching the network');
   } else {
-    fail('a markup change must surface as an error, not as a board with no jobs');
+    fail(`fetch() should throw a retirement message with zero requests, got: networkCalls=${networkCalls}, error=${fetchErr ? fetchErr.message : '(did not throw)'}`);
   }
 } catch (error) {
   fail(`itviec provider tests could not run: ${error.message}`);

@@ -251,7 +251,11 @@
 #
 # Example below targets US-based remote + a couple of US metros, blocking
 # common foreign hubs. Customize to your geography. Keywords match whole words
-# and take no `word:`/`stem:` prefix. A Chinese or Japanese keyword matches
+# and take no `word:`/`stem:` prefix. One prefix exists: `exact:` matches the
+# WHOLE location and nothing inside it, so `allow: ["exact:United States"]`
+# accepts an employer that writes only the country while "San Francisco, CA,
+# United States" still has to pass on its own (case and trailing punctuation
+# are ignored; the URL hint is never compared). A Chinese or Japanese keyword matches
 # anywhere in the location (北京 matches "北京市海淀区"), because those scripts
 # put no space between words. Some providers mark remote roles in their
 # own words: arbeitsagentur writes "Deutschlandweit (Homeoffice)", so a German
@@ -604,6 +608,13 @@
 #     with no description included. Use this to only weed out explicit rejections.
 #   - require_mention: true → keep only jobs whose description advertises
 #     sponsorship (contains a `positive` keyword); missing description → reject.
+#   - location_pass (optional, with require_mention: true) → a job whose ATS
+#     LOCATION field matches one of these keywords also passes, even when its
+#     description never mentions sponsorship. For places where you need no
+#     sponsorship (citizen, resident, or an open work permit for that region).
+#     A `negative` keyword in the description still rejects. Matched like
+#     location_filter: whole words, case-insensitive; a two-letter uppercase
+#     entry ("ON") matches only uppercase.
 #   - `positive`/`negative` default to a curated sponsorship vocabulary (US,
 #     Singapore, EU, UK work-visa wording) when
 #     omitted, so `visa_filter: { enabled: true }` works out of the box.
@@ -628,6 +639,17 @@
 #   negative:
 #     - "no sponsorship"
 #     - "unable to sponsor"
+#
+# Strict, except where you need no sponsorship: postings located in Ontario
+# pass on their location alone
+# visa_filter:
+#   enabled: true
+#   require_mention: true
+#   location_pass:
+#     - "ontario"
+#     - "toronto"
+#     - "ottawa"
+#     - "waterloo"
 
 # -- Experience filter (optional, off unless set) --
 # Reads the years of experience each NEW posting's JD asks for, after every
@@ -664,6 +686,24 @@
 # `action: drop`).
 
 # -- Title filter --
+# career-ops index (optional). A public, read-only catalog of job postings
+# read from employers' job boards. When it is on, `node scan.mjs` also asks
+# it for postings and puts them through the same filters and the same dedup as
+# your portals; a posting one of your portals already brings is kept from the
+# portal. Absent means ask.
+#
+#   index: on    # use it on every scan
+#   index: off   # never
+#   index: ask   # ask once on the first scan, and remember the answer (the default)
+#
+# What is sent: your title_filter positive keywords (as search words), the
+# workplace and employment types you allow (only when include_unknown is
+# false), one country code when location_filter allows exactly one country,
+# and the date of your last read. Never your CV or your profile. To see the
+# exact requests without sending them: node scan.mjs --index-debug
+#
+# index: ask
+
 # The scanner uses these keywords to decide if a title is relevant.
 # At least 1 positive must match AND 0 negatives must match (case-insensitive).
 #
@@ -903,14 +943,6 @@ title_filter:
     # excluded and the shorter negative bought nothing for them.
     - "Customer Care Agent"
     - "Kundenbetreuung"
-  seniority_boost:
-    # These prefixes add relevance but are not required
-    - "Senior"
-    - "Staff"
-    - "Principal"
-    - "Lead"
-    - "Head"
-    - "Director"
 
 # -- Title filter overrides (optional, scan-ats-full.mjs only) --
 # The reverse ATS sweep (scan-ats-full.mjs) applies ONE global title_filter
@@ -1464,7 +1496,7 @@ search_queries:
 #   easycruit       <tenant>.easycruit.com              (any link on it; the vacancy export /export/xml/vacancy/list.xml is read; Norwegian ATS)
 #   careerpuck      app.careerpuck.com/job-board/<permalink>   (CareerPuck board, any path under it; the list is read from api.careerpuck.com)
 #   solidjobs       solid.jobs/public-api/offers/<division>
-#   comeet          api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>
+#   comeet          www.comeet.com/jobs/<slug>/<uid>   (the careers-api token is read off that page; or api: https://www.comeet.co/careers-api/2.0/company/<uid>/positions?token=<token>)
 #   personio        <slug>.jobs.personio.(de|com)
 #   pinpoint        <slug>.pinpointhq.com
 #   polymer         jobs.polymer.co/<slug>  (or api: https://api.polymer.co/v1/hire/organizations/<slug>/jobs)
@@ -1480,6 +1512,7 @@ search_queries:
 #   meituan         zhaopin.meituan.com  (zh-CN board; each keywords: entry queried server-side, results deduped)
 #   alibaba         talent.alibaba.com   (zh-CN board; each keywords: entry queried server-side, results deduped)
 #   aldi-nord       www.aldi-nord.de, www.aldi.(nl|be|lu|fr|es|pt|pl)  (ALDI Nord's own country sites; optional aldi_nord: block, see below)
+#   atlassian       www.atlassian.com/company/careers/...  (Atlassian's own careers site, any careers path; the whole board is read from /company/careers/all-jobs)
 #   gupy            portal.gupy.io       (pt-BR board-wide Gupy search; each gupy.keywords entry swept separately, results
 #                   deduped. A single tenant's <slug>.gupy.io career page is NOT claimed)
 #   kariyer         www.kariyer.net/is-ilanlari[/<city>|/<position>|?kw=...]  (TR board-wide; the
@@ -1491,7 +1524,8 @@ search_queries:
 #   amazon          amazon.jobs           (global board; provider: amazon + an amazon: filter block, see below)
 #   goldman         higher.gs.com         (Goldman Sachs careers; optional goldman: { experiences: [...] }, see below)
 #   tiktok          lifeattiktok.com, careers.tiktok.com  (TikTok careers; the whole board, see below)
-#   successfactors  *.successfactors.(eu|com) / *.jobs2web.com  (SAP SF Recruiting Marketing / RMK boards;
+#   successfactors  *.successfactors.(eu|com) / *.jobs2web.com / <tenant>.jobs.hr.cloud.sap
+#                   (SAP SF Recruiting Marketing / RMK boards;
 #                   branded hosts like jobs.<company>.com need provider: successfactors + api: <board origin>)
 #   successfactors-classic  career<N>.successfactors.(eu|com)/career?company=<ID>  (SAP's own hosted
 #                   job board, no RMK tiles or CSB API; the same host family as above, told apart by
@@ -1542,6 +1576,8 @@ search_queries:
 #   ultipro         {host}/<tenant>/JobBoard/<boardId>/  (UKG Pro / UltiPro Recruiting; host is one of several
 #                   recruiting.ultipro.(ca|com) / recruiting2/3.ultipro.com variants, matched by pattern —
 #                   whichever host the tenant's own board URL uses is preserved, not normalized)
+#   ukg-ready       secure<N>.saashr.com/ta/<company>.careers  (UKG Ready, formerly Kronos Workforce Ready;
+#                   the JSON the careers page reads is on the same host, so a secure6 link stays secure6)
 #   adp-workforcenow  workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=...&ccId=...
 #   adp-myjobs      myjobs.adp.com/<site>/cx/...  (ADP Recruiting Management career site; <site> is the first path segment, e.g. apply or wwtexternalcareersite)
 #   zoho-recruit    <tenant>.zohorecruit.<com|ca|eu|in|com.au|jp|sa|com.cn>  (any path; the board is always read from /jobs/Careers)
@@ -1553,6 +1589,7 @@ search_queries:
 #   magneto         www.magneto365.com/co/<search path>       (Colombia board; e.g. /co/trabajos/buscar/tecnologia)
 #   bulldogjob      bulldogjob.pl/companies/jobs[/s/<filters>]  (Polish tech board; filters live in the path, e.g. /s/role,devops/city,Remote)
 #   jobindex        www.jobindex.dk/jobsoegning?<query>  (Danish board; filters as query parameters, e.g. ?q=python&geoareaid=15182)
+#   itjobbank       www.it-jobbank.dk/jobsoegning?<query>  (Danish IT board; the same query parameters as jobindex)
 #   paycom          www.paycomonline.net/v4/ats/web.php/portal/<client-key>/career-page  (or a posting link under the
 #                   same /portal/<client-key>/ path; or provider: paycom with client_key:)
 #   paylocity       recruiting.paylocity.com/Recruiting/Jobs/All/<board-guid>  (or api: field; a posting's
@@ -2276,6 +2313,17 @@ search_queries:
 #     detailLimit: 25       # optional: max detail calls per sweep when fetchDetails is true
 #   enabled: true
 #
+# - name: Example UKG Ready Co
+#   # UKG Ready (formerly Kronos Workforce Ready) careers page. Auto-detects
+#   # https://secure<N>.saashr.com/ta/<company>.careers and reads the public JSON
+#   # the page uses, 100 postings per page. The list has no description or date.
+#   careers_url: https://secure6.saashr.com/ta/0000000.careers?CareersSearch
+#   max_pages: 20           # optional page cap (100 jobs/page, default 20, max 100)
+#   ukg_ready:
+#     fetchDetails: true    # optional: read each posting's full text (off by default)
+#     detailLimit: 25       # optional: max detail calls per sweep when fetchDetails is true
+#   enabled: true
+#
 # - name: Example join.com Co
 #   # join.com career page. Auto-detects any join.com/companies/<slug> URL,
 #   # reads the company id from the page and the job list from the public
@@ -2308,6 +2356,11 @@ search_queries:
 #   max_pages: 500                        # optional, 10 postings/page (default 500, max 1000); a whole list is
 #                                         # 2 requests per locale, since the API returns pages cumulatively
 #   enabled: true
+#
+# - name: Atlassian                      # single-company; every posting is embedded in the server-rendered jobs page
+#   careers_url: https://www.atlassian.com/company/careers/all-jobs   # auto-detects any www.atlassian.com careers path
+#   provider: atlassian                   # optional — the careers URL also auto-detects; one request for the whole board
+#   enabled: true                         # the whole worldwide board; location is left to location_filter
 #
 # - name: Bolt                           # single-company; Next.js careers page, every position in one HTML response
 #   careers_url: https://bolt.eu/en/careers/positions/   # a branded domain: never auto-detected
@@ -2479,8 +2532,16 @@ search_queries:
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: Example Jobindex                # Danish general board, many employers
-#   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters
+#   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters; q matches any word: quote a phrase
 #   max_pages: 25                         # optional page cap (20 jobs/page, default 25, max 250)
+#   jobindex:                             # optional: link the employer's own posting where the ad has one
+#     fetchDetails: true                  # one request per title-matched posting
+#     detailLimit: 25                     # default 25, max 100
+#   enabled: true                         # 250ms pacing between pages
+#
+# - name: Example it-jobbank              # Danish IT board, many employers
+#   careers_url: https://www.it-jobbank.dk/jobsoegning?geoareaid=15182  # auto-detected; filters as query parameters
+#   max_pages: 20                         # optional page cap (25 jobs/page, default 20, max 250)
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: The Hub                         # Nordic/EU startup board
@@ -2751,12 +2812,6 @@ search_queries:
 #   provider: senjob                      # listings only; robots.txt keeps CVs off-limits
 #   enabled: true                         # ~40 postings/page, tech roles are a thin slice
 #
-# - name: ITviec                          # Vietnam's largest IT board (English UI)
-#   provider: itviec                      # server-rendered listing; no auth, no JS
-#   searchKeywords: backend               # optional — narrows via the URL path
-#   searchLocation: Ho Chi Minh           # optional — Ho Chi Minh / Hanoi / Da Nang
-#   enabled: true                         # 20 postings/page; 750ms pacing between pages
-#
 # - name: CareerViet                      # broad-coverage VN board, robots.txt allows ClaudeBot/GPTBot
 #   provider: careerviet                  # server-rendered listing; no auth, no JS
 #   searchKeywords: backend               # optional — narrows via the URL slug
@@ -2866,16 +2921,22 @@ search_queries:
 #     detailLimit: 25                     # 1..100, default 25
 #   enabled: true
 #
-# Comeet needs the full careers-api URL (it carries a per-tenant token that a
-# branded careers page does not expose), so set it via the api: field — e.g.:
+# Comeet auto-detects from its hosted careers page. The careers API needs a
+# per-tenant token; the provider reads it off that public page (one request,
+# kept for 30 days), so careers_url alone is enough — e.g.:
 #
 #   - name: Spark Hire
 #     careers_url: https://www.comeet.com/jobs/spark-hire/30.005
-#     api: https://www.comeet.co/careers-api/2.0/company/30.005/positions?token=YOUR_TOKEN
 #     enabled: true
 #
-# Find <uid> and <token> in Comeet under Settings → Sourcing → Careers Website →
-# Integrated website → Careers API.
+# A company whose careers page lives on its own domain links to its Comeet
+# page or postings (www.comeet.com/jobs/<slug>/<uid>/...); use that link. An
+# api: URL still wins when set:
+#
+#     api: https://www.comeet.co/careers-api/2.0/company/30.005/positions?token=YOUR_TOKEN
+#
+# A Comeet customer finds <uid> and <token> under Settings → Sourcing → Careers
+# Website → Integrated website → Careers API.
 #
 # Personio (common across DACH/EU) auto-detects from its careers host and
 # reads the public no-auth careers page (XML feed at /xml as the fallback).
@@ -3036,6 +3097,11 @@ tracked_companies:
   - name: YMCA of Greater Toronto
     careers_url: https://recruiting.ultipro.ca/YMC5001YMGT/JobBoard/7fde8f3e-7920-4d9d-8394-87bd44cc2330/
     provider: ultipro
+    enabled: false
+
+  - name: 4G Clinical
+    careers_url: https://secure6.saashr.com/ta/6182998.careers?CareersSearch
+    provider: ukg-ready
     enabled: false
 
   - name: ADP
@@ -4001,6 +4067,11 @@ tracked_companies:
     notes: "Remote, distributed team. AI-powered test management platform for QA and engineering teams."
     enabled: false
 
+  - name: Atlassian
+    careers_url: https://www.atlassian.com/company/careers/all-jobs
+    notes: "Sydney HQ. Team collaboration and developer tools: Jira, Confluence, Loom."
+    enabled: true
+
   # -- Dev Tools / AI Infra (DevRel, SA, FDE focus) --
 
   - name: Supabase
@@ -4732,6 +4803,25 @@ job_boards:
     enabled: false
     notes: "VC portfolio board (Getro)"
 
+  - name: TLV Partners (portfolio)     # Tel Aviv. Early-stage VC; Israeli startups, many hiring in Israel and remote.
+    careers_url: https://jobs.tlv.partners/jobs
+    provider: getro
+    enabled: false
+    notes: "Israeli VC portfolio board (Getro)"
+
+  - name: Grove Ventures (portfolio)   # Israel. Early-stage deep-tech VC (semiconductors, infrastructure, AI).
+    careers_url: https://careers.grovevc.com/jobs
+    provider: getro
+    enabled: false
+    notes: "Israeli deep-tech VC portfolio board (Getro)"
+
+  - name: Innovation Endeavors (portfolio)  # Palo Alto / Tel Aviv. Early-stage VC; US and Israeli portfolio.
+    careers_url: https://jobs.innovationendeavors.com/jobs
+    provider: getro
+    getro_max_pages: 150   # ~2,500 jobs (2026-12); the default 40 pages reads about 800
+    enabled: false
+    notes: "US/Israel VC portfolio board (Getro)"
+
   # ── Getro — regional / economic-development "tech ecosystem" boards ─
   # Getro doesn't only power VC portfolio boards above -- city and regional
   # economic-development orgs run their own Getro-backed "tech ecosystem" job
@@ -4764,6 +4854,19 @@ job_boards:
     provider: consider
     enabled: false
     notes: "Swiss VC portfolio board (Consider)"
+
+  - name: JVP (portfolio)              # Jerusalem. Jerusalem Venture Partners; Israeli portfolio.
+    careers_url: https://jobs.jvpvc.com/jobs
+    provider: consider
+    enabled: false
+    notes: "Israeli VC portfolio board (Consider)"
+
+  - name: Bessemer Venture Partners (portfolio)  # US / Europe / Israel / India. Large global board.
+    careers_url: https://jobs.bvp.com/jobs
+    provider: consider
+    max_pages: 16          # ~7,200 jobs (2026-12); the default 10 requests read 5,000
+    enabled: false
+    notes: "Global VC portfolio board (Consider)"
 
   # ── Swiss startup job boards ───────────────────────────────────────
   # Aggregators of Swiss startup roles. No extra config — auto-detected from

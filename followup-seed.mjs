@@ -56,14 +56,18 @@
  *   CAREER_OPS_OWNERLESS_GRACE_MS          ownerless-lock floor (lib/dir-lock.mjs; shared, not per-script)
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, realpathSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, realpathSync, statSync } from 'fs';
 import { join, dirname, basename, resolve, isAbsolute, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 // The lock protocol is lib/dir-lock.mjs, shared with every other core lock;
 // this module only picks the follow-ups lock directory, timing and error.
 import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
-import { makeCliFailWith, renameSyncWithRetry } from './tracker-utils.mjs';
+// The canonical atomic write: one durability contract (fsync before rename,
+// mode preserved) shared by every user-layer writer. A local mirror here
+// drifted — no flush, no mode — so the copy is gone and this imports the one
+// implementation (tests/followup-seed-atomic-write.test.mjs pins that).
+import { makeCliFailWith, writeFileAtomic } from './tracker-utils.mjs';
 import { tmpdir } from 'os';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -300,16 +304,25 @@ function acquireFollowupsLock(lockDir, followupsPath, options = {}) {
   });
 }
 
-// --- Atomic write (mirrors writeFileAtomic in tracker.mjs / merge-tracker.mjs) --
-
-function writeFileAtomic(filePath, content) {
-  const tmpPath = join(dirname(filePath), `.${basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+/**
+ * The mode an existing follow-ups file carries, or undefined when it does not
+ * exist yet.
+ *
+ * writeFileAtomic applies a mode only when one is passed, and creates the
+ * temp file with the umask default otherwise. Without this, replacing a
+ * user's 0600 follow-ups.md with a fresh write would relax it to 0644 under
+ * umask 022 and expose the follow-up history to other local users. A file
+ * that does not exist yet keeps the umask default, which is right for a new
+ * user file.
+ *
+ * @param {string} filePath
+ * @returns {number|undefined}
+ */
+function existingMode(filePath) {
   try {
-    writeFileSync(tmpPath, content);
-    renameSyncWithRetry(tmpPath, filePath);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
+    return statSync(filePath).mode & 0o7777;
+  } catch {
+    return undefined;
   }
 }
 
@@ -463,7 +476,7 @@ export async function replaceNextPin(appNum, options = {}) {
       return { changed: false, date: options.date, setDate: current.setDate };
     }
     mkdirSync(dirname(followupsPath), { recursive: true });
-    writeFileAtomic(followupsPath, appendPinLine(existing, appNum, pinText(appNum, options.date, setDate, why)));
+    writeFileAtomic(followupsPath, appendPinLine(existing, appNum, pinText(appNum, options.date, setDate, why)), { mode: existingMode(followupsPath) });
     return { changed: true, date: options.date, setDate };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -529,7 +542,7 @@ export async function recordFollowupRedirects(moves, options = {}) {
       added.push(`- moved #${from} → #${to} (${setDate})`);
     }
     if (added.length === 0) return { moved: 0 };
-    writeFileAtomic(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`);
+    writeFileAtomic(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`, { mode: existingMode(followupsPath) });
     return { moved: added.length };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -544,8 +557,76 @@ export async function clearNextPin(appNum, options = {}) {
     const existing = readFileSync(followupsPath, 'utf8');
     const next = withoutPins(existing, appNum);
     if (next === existing) return { cleared: false };
-    writeFileAtomic(followupsPath, next);
+    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
     return { cleared: true };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
+/**
+ * Take back the pin seedFollowup wrote for a move into Applied that was undone.
+ *
+ * Removes only a pin that matches what the seeder writes for that move: no
+ * note, a recorded set date on or after the day of the move, and a due date
+ * that is the cadence default from an apply date the seeder could have used
+ * (the day of the move, or an "Applied YYYY-MM-DD" in the notes). The dashboard
+ * override and debrief-sync also write pins without a note, so the due date is
+ * what tells a seeded pin from a chosen one. Logged follow-ups are never
+ * touched. Without this, a later move into Applied finds the old pin, reports
+ * `already-seeded`, and keeps its date.
+ *
+ * Under the followups lock it re-reads the row and keeps the pin when the row
+ * is Applied again: a concurrent move back into Applied may already have
+ * counted on it. A dry run skips that check, since the tracker still shows the
+ * status the undo has not written.
+ *
+ * @param {number} appNum
+ * @param {object} options
+ * @param {string} options.since - YYYY-MM-DD the undone move into Applied was logged.
+ * @param {string} [options.authoredNotes] - The row's notes, read for an Applied date.
+ * @param {string} [options.trackerPath]
+ * @param {string} [options.followupsPath]
+ * @param {string} [options.profilePath] - profile.yml with cadence overrides.
+ * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
+ * @param {number} [options.lockTimeoutMs]
+ * @param {string} [options.lockDir]
+ * @returns {Promise<{retracted: boolean, pins: string[], reason?: string}>}
+ */
+export async function retractSeededPin(appNum, options = {}) {
+  if (!Number.isInteger(appNum) || appNum <= 0) {
+    throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);
+  }
+  if (!isRealCalendarDate(options.since)) {
+    throw new SeedError('INVALID_DATE', `since must be a real calendar date in YYYY-MM-DD form: ${options.since}`);
+  }
+  const trackerPath = resolveTrackerPath(options.trackerPath);
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  const { applied_first: appliedFirst } = resolveCadenceConfig({ profilePath: options.profilePath });
+  const appliedDates = [options.since, parseAppliedDate(options.authoredNotes)].filter(isRealCalendarDate);
+  const seededDue = new Set(appliedDates.map((date) => addDays(parseDate(date), appliedFirst)));
+  const plan = (content) => {
+    const pins = [];
+    const kept = content.split('\n').filter((line) => {
+      const text = line.replace(/\r$/, '');
+      const match = text.match(PIN_LINE);
+      const seeded = match && Number(match[1]) === appNum && !match[4]
+        && match[3] && match[3] >= options.since && seededDue.has(match[2]);
+      if (seeded) pins.push(text);
+      return !seeded;
+    });
+    return { pins, next: kept.join('\n') };
+  };
+  if (options.dryRun) {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const { pins } = plan(readFileSync(followupsPath, 'utf8'));
+    return { retracted: pins.length > 0, pins };
+  }
+  return withFollowupsLock(followupsPath, () => {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const row = readTrackerRows(trackerPath).find((r) => r.num === appNum);
+    if (row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
+    const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
+    if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    return { retracted: pins.length > 0, pins };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
@@ -610,7 +691,7 @@ export async function seedFollowup(appNum, options = {}) {
     }
 
     mkdirSync(dirname(followupsPath), { recursive: true });
-    writeFileAtomic(followupsPath, appendPins(existingContent, [pin]));
+    writeFileAtomic(followupsPath, appendPins(existingContent, [pin]), { mode: existingMode(followupsPath) });
     return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate };
   } finally {
     releaseOrWarn(lock);
@@ -702,7 +783,7 @@ export async function seedBackfill(options = {}) {
 
     if (newPins.length > 0) {
       mkdirSync(dirname(followupsPath), { recursive: true });
-      writeFileAtomic(followupsPath, appendPins(existingContent, newPins));
+      writeFileAtomic(followupsPath, appendPins(existingContent, newPins), { mode: existingMode(followupsPath) });
     }
 
     return { seeded, skipped };

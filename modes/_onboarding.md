@@ -9,8 +9,10 @@ node doctor.mjs --json --init-templates
 ```
 
 This copies `modes/_profile.md`, `modes/_custom.md`, `modes/_brief.md`, and
-`voice-dna.md` from their corresponding `.template.md` files when absent;
-existing files are preserved. `autoCopied` lists files created on this run.
+`voice-dna.md` from their corresponding `.template.md` files when absent, and
+creates an empty tracker (`data/applications.md`, or the `CAREER_OPS_TRACKER`
+path) when there is none; existing files are preserved. `autoCopied` lists
+files created on this run.
 Use the returned `missing` and `unpersonalized` fields to guide the user step by step.
 
 **Speak to the user, not about the files.** Before Step 1, tell them in one short message what is about to happen, in plain words, for example:
@@ -59,7 +61,9 @@ Keep the answers for the writer in Step 3. Archetypes and targeting narrative go
 
 #### Step 3: Portals (recommended)
 If `portals.yml` is missing or doctor lists it in `unpersonalized` with no settings:
-> "I'll set up the job scanner with 180+ pre-configured companies. Want me to customize the search keywords for your target roles?"
+> "career-ops comes with a registry of 50,000+ companies. If you turn on the career-ops Map, it searches job postings from them for you (it receives your job-title searches, plus your country if you name just one; never your CV), and I can add any of them to your own list so the scan reads their job board straight from your machine. Want me to customize the search keywords for your target roles?"
+
+Then ask where they can work, as one question: "Which country (or cities) can you work in, and would you take remote roles open to people in your region?" Their answer fills `countries`, `cities` and `remote_regions` below. If they want anywhere, or would rather not filter, leave all three empty and the writer adds no `location_filter`.
 
 When the profile already has settings and only portals need setup, read the configured profile. Take the candidate's full name, email and location from `candidate`, salary target and currency from `compensation`, country and timezone from `location`, and the target roles from `target_roles.primary`. Ask only for required values that are missing. Combine those values with the portal answers in the JSON below. Use `--only portals` for a missing portal file. For an existing one, the automatic repair uses `--force --only portals` only after confirming the file still has no settings; a redo the user asked for and confirmed (see **Redoing setup**) uses it too.
 
@@ -87,6 +91,7 @@ JSON
   - When they name cities, pass the cities and leave `countries` empty, since a country in `always_allow` admits every city in it.
   - "Remote" and "Hybrid" are not places, and the writer refuses them, because an allow-list entry like that admits every country.
   - A posting labeled only "Remote" (no country) will not match a US `always_allow` / `allow` list. Tell the candidate that limitation during onboarding; do not add "Remote" as an unconditional country match. Titles that themselves signal remote work can still match on the title filter.
+- `remote_regions` is for a yes to remote roles: the region names a remote posting uses when it admits people where they live. The writer adds them to `allow`, so "Remote - EMEA" passes while "Berlin, Germany" still does not, since it does not name the region. In a European country pass `"Europe", "EMEA", "EU", "European Union", "Worldwide", "Global"`. Elsewhere pass `"Worldwide", "Global"` and the region names postings there use ("APAC", "LATAM", "North America") only if the user confirms they can be hired across that region. Leave it empty when they want on-site or hybrid only. Postings that state no place still pass: the writer never sets `strict`.
 - `candidate.years_of_experience` is optional. When they give it, also ask whether the scanner should check postings whose JD states a minimum above it, by how much they would stretch (default 1 year), and whether to mark those rows (the default) or drop them. A yes becomes `portals.experience_filter: { "stretch_years": 1 }` (add `"action": "drop"` only if they want those rows removed: a wrong drop silently costs a real job, a wrong label costs one glance). It reads each new posting's JD, marks (or with `drop`, removes) only a clearly stated minimum above the band, and keeps unclear or unread ones unmarked; it is independent of `skip_tiers`, which reads the title.
 - When `candidate.years_of_experience` is under 2 (or, when they gave none, `cv.md` shows under 2 years of work), or the archetypes they target are entry level (`level` Entry, Junior or Graduate), also ask whether every CV should fit on one page. A yes becomes `"cv": { "max_pages": 1 }`. Add `"strict_pages": true` only if they want a CV that runs over to fail rather than warn. Never set it without asking: with no answer, a CV may run to two pages.
 - `max_posting_age_days` defaults to 45. Tell them it also hides long-open roles on a company's own board. Set 0 only when they ask for older postings.
@@ -109,13 +114,7 @@ max_posting_age_days: 45
 ```
 
 #### Step 4: Tracker
-If `data/applications.md` doesn't exist, create it:
-```markdown
-# Applications Tracker
-
-| # | Date | Company | Role | Score | Status | PDF | Report | Notes |
-|---|------|---------|------|-------|--------|-----|--------|-------|
-```
+Do not write the tracker by hand. `node doctor.mjs --json --init-templates` created it at the start when it was missing, with the header `merge-tracker.mjs` and `import-tracker.mjs` also write, `URL` column included: posting-URL dedup matches on that column first (`modes/_tracker-tsv.md`). If the user already has a tracker whose header has no `URL` column, offer `node merge-tracker.mjs --backfill-urls --dry-run`, then the same command without `--dry-run` once they agree.
 
 #### Step 5: Get to know the user (important for quality)
 
@@ -129,11 +128,32 @@ After the basics, proactively ask for more context:
 >
 > The more context you give me, the better I filter. Think of it as onboarding a recruiter — the first week I need to learn about you, then I become invaluable."
 
-Store insights in `config/profile.yml` (narrative), `modes/_profile.md`, or `article-digest.md` (proof points) — never in `modes/_shared.md`.
+Store insights in `config/profile.yml` (narrative) or `article-digest.md` (proof points); Step 6 writes the ones that belong in `modes/_profile.md`. Never write them to `modes/_shared.md`.
 
 **Learn through `retro`.** When the user corrects you ("this score is too high", "stop writing my summary in third person"), propose the rule through the `retro` mode, which writes only what the user accepts. A missed fact ("you missed my experience in X") goes through `add` or `expand`, which confirm before writing `cv.md` or `article-digest.md`. Personalization stays out of system-layer files.
 
-#### Step 6: Ready
+#### Step 6: Your profile (`modes/_profile.md`)
+If doctor lists `modes/_profile.md` in `unpersonalized`, the sections its `reason` names still hold the template author's archetypes and targeting, or are missing, and every evaluation scores against them. Rewrite those sections and only those: the others are the user's own text, so leave them byte for byte. The `reason` names sections by the ids in the table below. When it says the file is empty, write every section; when it names unfilled placeholders instead, fill those placeholders and change nothing else.
+
+Write from `cv.md`, `config/profile.yml` and `portals.yml`, plus whatever the user said in this session. Read both YAML files first: when a file already existed, its step was skipped and the answers are there, not in the chat. `target_roles` has the roles and archetypes, `compensation` the range and currency, `location` the country and timezone, and `portals.yml` → `location_filter` the places they ruled in.
+
+| Id | Section | Write it from |
+|---|---|---|
+| `targetRoles` | `## Your Target Roles` | `target_roles` in `config/profile.yml`, read against `cv.md`: one row per archetype, its name in bold in the first column. `modes/_shared.md` and the dashboard read the archetypes from the first column of this table, so keep it a table. |
+| `adaptiveFraming` | `## Your Adaptive Framing` | For each archetype, what in `cv.md` to lead with and the file that backs it. |
+| `naturalLevel` | `## Your Natural Level & Company-Stage Calibration` | `candidate.years_of_experience` and the level of their recent roles in `cv.md`. |
+| `exitNarrative` | `## Your Exit Narrative` | Why they are moving, in their words. |
+| `crossCuttingAdvantage` | `## Your Cross-cutting Advantage` | The superpower from Step 5, or the thread that runs through `cv.md`. |
+| `portfolio` | `## Your Portfolio / Demo` | Projects, demos or articles they named or `cv.md` lists. |
+| `compTargets` | `## Your Comp Targets` | `compensation`: the target range, currency and minimum. |
+| `negotiationScripts` | `## Your Negotiation Scripts` | The template's scripts with their range and currency in place of the placeholders. |
+| `locationPolicy` | `## Your Location Policy` | `location` and the places `portals.yml` rules in or out. |
+
+Write only what these files or the user back (AGENTS.md → "Source-of-Truth Boundary"). When nothing backs a section, say so in it, for example "No public portfolio yet.", rather than keeping the template's text or inventing one. Leave the `## Gambit Playbook` placeholders for the `gambit` mode. Show the user any new `## Your Target Roles` table before you write the file, then rerun `node doctor.mjs --json` and check that `modes/_profile.md` is gone from `unpersonalized`.
+
+**After a profile redo.** When the user redid `config/profile.yml` (see **Redoing setup**) and its target roles changed, doctor no longer lists `modes/_profile.md`, yet `## Your Target Roles` still holds the old roles. Build the table from the new `target_roles`, show it to the user next to the current one, and replace that section only after they confirm. Offer the same for `## Your Comp Targets` and `## Your Location Policy` when their answers changed. Leave every other section as it is.
+
+#### Step 7: Ready
 Once all files exist, record the agent CLI you are running in, so `doctor.mjs`, `rank-pipeline.mjs` and the web UI use it instead of guessing:
 
 ```bash

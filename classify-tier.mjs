@@ -95,6 +95,11 @@ export function classifyTier(title) {
     { pattern: /\bearly[\s-]+career\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b[a-z]{2,}[\s-](i)\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b(l1|l2)\b/i, tier: 'entry', weight: 2 },
+    // New-grad hiring labels that main's "new grad" pattern above misses ("New College Grad -
+    // Process Engineer", "Recent Graduate", "University Grad"). Without them these titles
+    // fell through to the 'mid' default and skip_tiers: [mid] dropped them.
+    { pattern: /\bnew\s+college\s+grad(?:uate)?s?\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\b(?:recent|university)\s+grad(?:uate)?s?\b/i, tier: 'entry', weight: 2 },
 
     // Intern Tier (weight 1)
     { pattern: /\binternship\b/i, tier: 'intern', weight: 1 },
@@ -177,7 +182,7 @@ export function classifyTier(title) {
   // lift it, because a "Pleno Program Director" is a mid-level title rather
   // than a director's (#8990 review). It stays out of this list for that
   // reason, and the position rule below reads it as mid.
-  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduate|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-]grad(?:uate)?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
+  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduates?|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-](?:college[\\s-])?grad(?:uate)?s?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
   const programBridge = new RegExp(`\\b${levelMarkers}\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
   // An earlier level marker in its own clause ("Intern, Apprenticeship
   // Programme Director") is the role's level and stays; the guard then does not
@@ -279,7 +284,7 @@ if (isDirect) {
   if (args.includes('--test')) {
     runTests();
   } else if (args.length > 0) {
-    console.log(classifyTier(args[0]));
+    console.log(classifyTier(args.join(' ')));
   } else {
     console.log(USAGE);
   }

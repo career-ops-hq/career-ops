@@ -61,6 +61,9 @@ function entityEvidenceKey(entry) {
 }
 
 function classifyHeading(heading) {
+  // A trailing colon ("## Experience:") is punctuation, not part of the name,
+  // as lib/cv-markdown.mjs's isExperienceHeading() reads it.
+  heading = heading.trim().replace(/\s*[:\uFF1A]$/, '');
   const text = heading.toLowerCase();
   if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';

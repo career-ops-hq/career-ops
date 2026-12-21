@@ -85,7 +85,9 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { findCaptureForReport, companyNameFromReport } from './jd-capture.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from './tracker-parse.mjs';
-import { loadCanonicalStates, resolveCanonicalState, resolveTrackerPath } from './tracker-utils.mjs';
+import {
+  loadCanonicalStates, resolveCanonicalState, resolveTrackerPath, stripStatusDecoration,
+} from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { JD_ARCHIVE_HEADING, JD_HEADING_RE, NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
 
@@ -499,7 +501,10 @@ export function classifyReportsByTrackerState(trackerPath, statesPath) {
     // case, same as "no row at all": leave it OUT of the map so the caller
     // defaults it to 'live' rather than guessing which row is authoritative.
     if (matches.length !== 1) continue;
-    const canonicalLabel = resolveCanonicalState(matches[0].status, states);
+    // A legacy cell keeps a date beside its state (`Rejected 2026-06-01`).
+    // Every other reader strips that decoration first; without it a closed
+    // application read as unresolved and its report as still live.
+    const canonicalLabel = resolveCanonicalState(stripStatusDecoration(matches[0].status), states);
     if (canonicalLabel && RETROACTIVE_TERMINAL_LABELS.has(canonicalLabel)) {
       classification.set(num, 'terminal');
     }
@@ -740,7 +745,7 @@ export function findUnarchivedApplications(trackerPath, reportsDir, jdsDir, stat
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
     if (!row) continue;
-    const label = resolveCanonicalState(row.status, states);
+    const label = resolveCanonicalState(stripStatusDecoration(row.status), states);
     if (!label || !SUBMITTED_LABELS.has(label)) continue;
 
     // Same fallback as mapTrackerCaptureLinks: a Report cell pointing straight
