@@ -16,7 +16,7 @@ const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([n
 
 // One scan per entry of `laterFilters` follows in the same folder; `reads` counts each scan's page reads.
 // `brokenParser` scans one iCIMS company through a local parser that always fails.
-function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false } = {}) {
+function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false, args = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'enrich-after-filters-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -47,7 +47,7 @@ function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false } = {}
       '',
     ].join('\n'));
     let scanNo = 0;
-    const run = () => spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs')], {
+    const run = () => spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs'), ...(args[scanNo] ?? [])], {
       cwd: dir, encoding: 'utf-8', timeout: 30000,
       env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: portals, CAREER_OPS_PROFILE: profile, CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '', TEST_SCAN_NO: String(++scanNo) },
     });
@@ -210,6 +210,12 @@ test('a new place is remembered when another filter drops the posting', () => {
   assert.equal(aged.status, 0, aged.stderr);
   assert.equal(historyRows(aged, 'skipped_age'), 1, aged.history);
   assert.match(aged.pipeline, /role\/1\b.*Paris/);
+  // So does a date window from the command line.
+  const since = ['--since', '7'];
+  const window = scan(block('Canada'), [{ ...moved[0], pagePosted: '2026-01-15' }], [[], [], block('Canada')], { args: [[], since, since] });
+  assert.equal(window.status, 0, window.stderr);
+  assert.equal(historyRows(window, 'skipped_age'), 1, window.history);
+  assert.match(window.pipeline, /role\/1\b.*Paris/);
 });
 
 test('a place with odd spacing is recorded once', () => {

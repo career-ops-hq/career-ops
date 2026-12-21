@@ -6436,7 +6436,7 @@ async function main() {
           if (!company._isBoard) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;
           st.location++;
-          if (!dryRun) locationFilteredOffers.push({ ...job, source: sourceName, placeLearned });
+          if (!dryRun) locationFilteredOffers.push({ ...job, location: job.location || knownPlace, source: sourceName, placeLearned });
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
@@ -6450,6 +6450,7 @@ async function main() {
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
           st.age++;
+          if (movedPlace) movedOffers.push(['skipped_age', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!salaryFilter(job.salary)) {
