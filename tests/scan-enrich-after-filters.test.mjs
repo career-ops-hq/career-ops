@@ -34,7 +34,7 @@ function scan(filterYaml, jobs, laterFilters = []) {
       `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
       'provider.fetch = async () => jobs.map((j) => ({ ...j }));',
-      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && !job.location) job.location = place[Math.min(reads, place.length) - 1]; job.postedAt = Date.now(); };",
+      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
@@ -138,4 +138,36 @@ test('a page that names no place now leaves the location empty, not the remember
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.pipeline, /role\/1\b/);
   assert.doesNotMatch(r.pipeline, /Toronto/);
+});
+
+const block = (country) => ['location_filter:', `  block: [${country}]`];
+const historyRows = (r, status) => (r.history.match(new RegExp(`^.*\\t${status}(?:\\t|$)`, 'gm')) ?? []).length;
+
+test('an allowed posting that is too old is recorded once, not on every scan', () => {
+  const old = ['max_posting_age_days: 30'];
+  const r = scan(old, [job(1, { location: '', pageLocation: 'Austin, TX, United States', pagePosted: '2026-01-15' })], [old, old]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_age'), 1, r.history);
+});
+
+test('"N/A" in the list counts as no location', () => {
+  const r = scan(block('Canada'), [job(1, { location: 'N/A', pageLocation: 'Toronto, ON, Canada' })], [block('Canada'), block('Canada')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1, 0, 0]);
+  assert.equal(historyRows(r, 'skipped_location'), 1);
+});
+
+test('a strict filter judges the page that names no place, not the remembered one', () => {
+  const strict = ['location_filter:', '  allow: [Canada, Remote]', '  strict: true'];
+  const r = scan(block('Canada'), [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', ''] })], [strict]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.pipeline, /role\/1\b/);
+});
+
+test('a posting listed twice in one scan is read once', () => {
+  const twice = job(1, { location: '', pageLocation: 'Toronto, ON, Canada' });
+  const r = scan(block('Canada'), [twice, twice]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1]);
+  assert.equal(historyRows(r, 'skipped_location'), 1);
 });
