@@ -127,7 +127,24 @@ export function parsePdfIndex(text) {
  * @returns {Map<string,string>} The rows whose file exists.
  */
 export function livePdfIndex(pdfIndex, dataRoot, warn = () => {}) {
-  const workspaceRoot = resolveWorkspaceRootFor(dataRoot);
+  return livePdfIndexForRoot(pdfIndex, resolveWorkspaceRootFor(dataRoot), warn);
+}
+
+/**
+ * livePdfIndex() against a workspace root the caller already resolved.
+ *
+ * A caller that was handed an explicit root must not have it re-resolved through
+ * CAREER_OPS_TRACKER: sync-pdf-flags documents `dataRoot` as the workspace the
+ * manifest's paths resolve against, and an inherited tracker from another
+ * workspace then left every live row looking absent while --prune measured the
+ * same rows from the root it was given (CodeRabbit on #8898).
+ *
+ * @param {Map<string,string>} pdfIndex - parsePdfIndex() output.
+ * @param {string} workspaceRoot - The workspace the manifest's paths resolve against.
+ * @param {(message: string) => void} [warn]
+ * @returns {Map<string,string>} The rows whose file exists.
+ */
+export function livePdfIndexForRoot(pdfIndex, workspaceRoot, warn = () => {}) {
   const live = new Map();
   for (const [report, pdf] of pdfIndex) {
     const relPath = pdf.trim();

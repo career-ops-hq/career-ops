@@ -30,7 +30,7 @@ import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTran
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
-import { parsePdfIndex, livePdfIndex } from './find.mjs';
+import { parsePdfIndex, livePdfIndexForRoot } from './find.mjs';
 
 const USAGE = 'Usage: node sync-pdf-flags.mjs [--dry-run] [--json]\n       node sync-pdf-flags.mjs --prune [--write] [--json]';
 
@@ -249,7 +249,10 @@ export async function syncTrackerPdfFlags(options = {}) {
     }
     // A manifest row only means PDF-ready when a CV PDF it names is still on
     // disk. merge-tracker.mjs asks the same question the same way (#4777).
-    const live = livePdfIndex(parsePdfIndex(content), DATA_ROOT, (message) => console.warn(`⚠️  ${message}`));
+    // The caller's base, the same one prune measures: resolving it through
+    // CAREER_OPS_TRACKER here left a live row unset whenever the environment named
+    // another workspace (CodeRabbit on #8898).
+    const live = livePdfIndexForRoot(parsePdfIndex(content), resolve(DATA_ROOT), (message) => console.warn(`⚠️  ${message}`));
     for (const report of live.keys()) {
       if (/^\d+$/.test(report) && Number(report) > 0) manifestReports.add(Number(report));
     }
