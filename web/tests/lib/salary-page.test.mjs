@@ -5,7 +5,7 @@ import { test } from "node:test";
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
 test("the sidebar has no Salary item; Analytics is the way in", () => {
-  const nav = read("../../src/lib/nav-items.ts");
+  const nav = read("../../src/lib/nav-destinations.mjs");
   assert.doesNotMatch(nav, /\/salary/);
   assert.match(nav, /href: "\/analytics"/);
 });
