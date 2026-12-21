@@ -185,6 +185,33 @@ function firstStandaloneLineNotice(text) {
   return null;
 }
 
+// The same notices written as sentences, verb included: "Cette offre a
+// expiré", "Le poste a été pourvu", "Les candidatures sont closes". A past
+// tense states a closure, its date included ("Le recrutement a été clôturé le
+// 15 novembre"). A present tense followed by a date or a condition announces
+// a deadline instead ("sont closes le 15 janvier", "est pourvu dès que le
+// candidat signe"), so FRENCH_NOT_DEADLINE rules those out. "Le poste est à
+// pourvoir" (still to fill) and "L'offre expire le 31 janvier" never match. A
+// condition in front ("Si le poste est pourvu, ...") is FRENCH_CONDITION_CLAUSE.
+//
+// They are their own array because a notice can be set as its own paragraph
+// ("Cette offre" / blank line / "a expiré."), and these are spelled with a
+// space: they are read a second time with paragraph breaks flattened, while
+// every other hard pattern keeps the line boundaries it was written against
+// (CodeRabbit on #9675).
+const FRENCH_SENTENCE_PATTERNS = [
+  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? a expire\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) a (?:deja )?ete pourvue?\b/i,
+  new RegExp(String.raw`\b(?:ce |le |cette |l')(?:poste|offre|annonce) est(?: deja)? pourvue?\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:cette |l')(?:offre|annonce) a ete (?:cloturee|fermee|desactivee|retiree)\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce) est (?:cloturee|fermee|desactivee|retiree)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\bles candidatures ont ete (?:closes|cloturees|fermees)\b/i,
+  new RegExp(String.raw`\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\ble recrutement a ete (?:termine|cloture|clos)\b/i,
+  new RegExp(String.raw`\ble recrutement est (?:termine|cloture|clos)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+];
+
 const HARD_EXPIRED_PATTERNS = [
   CLOSURE_SENTENCE,
   /(?<!\bthis\s+)job (?:is )?no longer available(?!\s+(?:in\b|on\b|via\b|through\b|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|at\s+(?!this\s+time\b)|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b)))/i,
@@ -303,16 +330,7 @@ const HARD_EXPIRED_PATTERNS = [
   // candidat signe"), so FRENCH_NOT_DEADLINE rules those out. "Le poste est à
   // pourvoir" (still to fill) and "L'offre expire le 31 janvier" never match. A
   // condition in front ("Si le poste est pourvu, ...") is FRENCH_CONDITION_CLAUSE.
-  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? a expire\b/i,
-  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) a (?:deja )?ete pourvue?\b/i,
-  new RegExp(String.raw`\b(?:ce |le |cette |l')(?:poste|offre|annonce) est(?: deja)? pourvue?\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\b(?:cette |l')(?:offre|annonce) a ete (?:cloturee|fermee|desactivee|retiree)\b/i,
-  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce) est (?:cloturee|fermee|desactivee|retiree)\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\bles candidatures ont ete (?:closes|cloturees|fermees)\b/i,
-  new RegExp(String.raw`\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\ble recrutement a ete (?:termine|cloture|clos)\b/i,
-  new RegExp(String.raw`\ble recrutement est (?:termine|cloture|clos)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  ...FRENCH_SENTENCE_PATTERNS,
   // Polish (pracuj.pl and boards on the same layout keep an archived offer
   // online, "Aplikuj" button included, and say it is closed only in a banner).
   // Spelled in the normalized alphabet: normalizeForMatch() folds ą/ń/ż but
@@ -523,7 +541,7 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // itself is still open, and an impossible date (31/02) says nothing, so it is
 // not read as a closure: a false `expired` costs the posting every later scan.
 function deadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const railFreeLines = flattenParagraphs(cutAtRelatedRail(bodyLines));
+  const railFreeLines = cutAtRelatedRail(bodyLines);
   const railFreeText = railFreeLines.replace(/\n/g, ' ');
   const match = DEADLINE_PATTERN.exec(railFreeText);
   if (!match) return null;
@@ -603,7 +621,7 @@ function cutAtRelatedRail(text) {
 const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?(?:\s+[a-z-]+){0,2}\s*[:,-]?\s*$/i;
 
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const scan = flattenParagraphs(cutAtRelatedRail(bodyLines));
+  const scan = cutAtRelatedRail(bodyLines);
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
     // "Last year's application deadline: ..." names a past window, not this
@@ -793,7 +811,7 @@ const CLOSED_ON_DATE_RE = new RegExp(
 // patterns match on the joined text, as every other check here does, so a
 // banner broken over two lines still matches; only the clause test sees the
 // breaks.
-function firstStatedMatch(patterns, lines = '') {
+function firstStatedMatch(patterns, lines = '', { datedClosure = true } = {}) {
   const text = lines.replace(/\n/g, ' ');
   const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
@@ -802,6 +820,10 @@ function firstStatedMatch(patterns, lines = '') {
     return false;
   });
   if (hard) return hard;
+  // The dated closure is checked once, against the text with its line breaks:
+  // it reads a job noun up to 40 characters from "closed on", and a heading on
+  // its own line above the copy is not that subject (CodeRabbit on #9675).
+  if (!datedClosure) return undefined;
   for (const match of lines.matchAll(CLOSED_ON_DATE_RE)) {
     if (!opensTimeOrConditionClause(lines, match)) return CLOSED_ON_DATE_RE;
   }
@@ -954,7 +976,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   const signInUrl = firstMatch(SIGN_IN_URL_PATTERNS, finalUrl);
   const signInCopy = firstMatch(SIGN_IN_BODY_PATTERNS, bodyText);
   if (lostJobId && !reissued && (signInUrl
-    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, flattenParagraphs(cutAtRelatedRail(bodyLines)))))) {
+    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
@@ -972,7 +994,10 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   if (bareNotice) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${bareNotice[0].trim()}` };
   }
-  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, closureText);
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText)
+    // A French notice set as its own paragraph is one sentence; the patterns are
+    // spelled with a space, so they are read again with the breaks flattened.
+    ?? firstStatedMatch(FRENCH_SENTENCE_PATTERNS, closureText, { datedClosure: false });
   if (expiredBody) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }

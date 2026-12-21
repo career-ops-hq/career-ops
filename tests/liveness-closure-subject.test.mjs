@@ -168,3 +168,11 @@ test('an upper-case condition above the noun still continues into it', () => {
   // continuing-word rule and the conditional read as a notice.
   assert.equal(classify('IF THE\nPOSTING IS UNAVAILABLE, CONTACT RECRUITING.'), 'active');
 });
+
+test('a heading above the closure copy is no closure subject', () => {
+  // CodeRabbit on #9675: flattening paragraph breaks joined "Job details" to the
+  // next paragraph, so the dated closure read "Job ... closed on Nov 26".
+  assert.equal(classify('Senior Engineer\nJob details\n\nOur warehouse was closed on Nov 26.'), 'active');
+  // The French notice set as its own paragraph is still read.
+  assert.equal(classify('Cette offre\n\na expiré.'), 'expired');
+});
