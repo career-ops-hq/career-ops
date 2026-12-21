@@ -1,6 +1,6 @@
 // tests/capture-evaluation.test.mjs — capture-server's evaluation worker is
-// read-only on every CLI it runs under, and capture-server saves what it
-// prints (#9223).
+// read-only under Claude Code and Codex, and capture-server saves what it
+// prints (#9223). Other CLIs keep the detached auto-pipeline session.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ROOT } from './helpers.mjs';
 import { startEvaluation, stopEvaluations } from '../capture-server.mjs';
-import { CAPTURE_EVAL_CLIS, DEFAULT_CAPTURE_EVAL_CLI, runMergeTracker } from '../lib/capture-evaluation.mjs';
+import { CAPTURE_EVAL_CLIS, runMergeTracker } from '../lib/capture-evaluation.mjs';
+import { EVALUATION_GATE_INSTRUCTION } from '../lib/evaluation-gate.mjs';
 import { AGENT_CLIS } from '../lib/agent-cli.mjs';
 import { JD_ARCHIVE_HEADING } from '../lib/jd-archive-section.mjs';
 
@@ -70,9 +71,13 @@ function fakeSpawn(calls, { stdout = '', code = 0, readTask = true, hang = false
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.kill = () => { calls.killed = true; setImmediate(() => child.emit('close', null, 'SIGTERM')); return true; };
-    const pointer = args.find((a) => a.includes('capture-eval-tasks/'));
-    const taskRel = pointer?.match(/data\/capture-eval-tasks\/\S+\.md/)?.[0];
-    calls.push({ bin, args, options, task: readTask && taskRel ? readFileSync(path.join(options.cwd, taskRel), 'utf-8') : null });
+    child.unref = () => {};
+    const taskPath = args.map((a) => a.match(/^Read the file (.+\.md) completely,/)?.[1]).find(Boolean);
+    calls.push({
+      bin, args, options, taskPath,
+      task: readTask && taskPath ? readFileSync(taskPath, 'utf-8') : null,
+      cwdFiles: readdirSync(options.cwd),
+    });
     if (!hang) {
       setImmediate(() => {
         if (stdout) child.stdout.emit('data', Buffer.from(stdout));
@@ -100,10 +105,10 @@ function evaluate(root, { cli = 'claude', stdout, code, jdText = JD, mergeFn = a
 const listDir = (dir) => (existsSync(dir) ? readdirSync(dir).filter((n) => !n.startsWith('.')) : []);
 const log = (root) => readFileSync(path.join(root, 'data', 'capture-evals.log'), 'utf-8');
 
-// --- no write power on any CLI ----------------------------------------------
+// --- no write power under Claude Code or Codex --------------------------------
 
 test('the Claude worker is denied every write-capable tool and loads no MCP server', () => {
-  const args = CAPTURE_EVAL_CLIS.claude({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
+  const args = CAPTURE_EVAL_CLIS.claude.args({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
   const value = (flag) => args[args.indexOf(flag) + 1].split(',');
   for (const tool of WRITE_TOOLS) {
     assert.ok(value('--disallowedTools').includes(tool), `${tool} is denied`);
@@ -120,18 +125,18 @@ test("the Claude worker's deny list covers the web's write-capable tools", async
     return;
   }
   const { WRITE_CAPABLE_TOOLS } = await import('../web/src/lib/claude-invocation.mjs');
-  const args = CAPTURE_EVAL_CLIS.claude({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
+  const args = CAPTURE_EVAL_CLIS.claude.args({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
   const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
   for (const tool of WRITE_CAPABLE_TOOLS) assert.ok(denied.includes(tool), `${tool} is denied`);
 });
 
 test('the Claude worker can read the checkout in a split install', () => {
-  const args = CAPTURE_EVAL_CLIS.claude({ prompt: 'p', dataRoot: '/data', codeRoot: '/code' });
+  const args = CAPTURE_EVAL_CLIS.claude.args({ prompt: 'p', dataRoot: '/data', codeRoot: '/code' });
   assert.equal(args[args.indexOf('--add-dir') + 1], '/code');
 });
 
 test('the Codex worker runs in a read-only sandbox with approvals off', () => {
-  const args = CAPTURE_EVAL_CLIS.codex({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
+  const args = CAPTURE_EVAL_CLIS.codex.args({ prompt: 'p', dataRoot: '/d', codeRoot: '/d' });
   const exec = args.indexOf('exec');
   assert.ok(exec > 0);
   assert.deepEqual(args.slice(args.indexOf('--ask-for-approval'), args.indexOf('--ask-for-approval') + 2), ['--ask-for-approval', 'never']);
@@ -144,20 +149,63 @@ test('the Codex worker runs in a read-only sandbox with approvals off', () => {
   }
 });
 
-test('only Claude and Codex may run a capture evaluation, and Claude is the default', () => {
-  assert.deepEqual(Object.keys(CAPTURE_EVAL_CLIS).sort(), ['claude', 'codex']);
-  assert.equal(DEFAULT_CAPTURE_EVAL_CLI, 'claude');
+// Codex loads MCP servers from a .codex/config.toml in its working folder or
+// the project above it, and its sandbox does not cover their tool calls.
+test('the Codex worker starts in an empty temporary folder outside the project, removed when it exits', async () => {
+  const root = scratch();
+  const { outcome, calls } = await evaluate(root, { cli: 'codex', stdout: envelope(REPORT) });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  const { options, cwdFiles } = calls[0];
+  assert.equal(path.dirname(options.cwd), tmpdir());
+  assert.match(path.basename(options.cwd), /^career-ops-capture-/);
+  assert.deepEqual(cwdFiles, [], 'nothing in the working folder');
+  assert.equal(existsSync(options.cwd), false, 'the folder is removed');
 });
 
-test('every other known CLI is refused before anything is spawned', async () => {
+test('the worker is given absolute paths for everything it reads', async () => {
   const root = scratch();
-  for (const cli of AGENT_CLIS.filter((c) => !Object.hasOwn(CAPTURE_EVAL_CLIS, c))) {
-    const { started, calls } = await evaluate(root, { cli, stdout: envelope(REPORT) });
-    assert.equal(started.started, false, cli);
-    assert.match(started.reason, /cannot be restricted to read-only.*claude, codex/, cli);
-    assert.equal(calls.length, 0, `${cli} must not spawn`);
+  const { calls } = await evaluate(root, { cli: 'codex', stdout: envelope(REPORT) });
+  const { task, taskPath } = calls[0];
+  assert.ok(path.isAbsolute(taskPath));
+  for (const rel of ['AGENTS.md', 'modes/oferta.md', 'modes/_shared.md']) assert.ok(task.includes(path.join(ROOT, rel)), rel);
+  for (const rel of ['cv.md', 'config/profile.yml', 'modes/_profile.md', 'modes/_custom.md']) assert.ok(task.includes(path.join(root, rel)), rel);
+});
+
+test('the Claude worker starts in the data root', async () => {
+  const root = scratch();
+  const { calls } = await evaluate(root, { stdout: envelope(REPORT) });
+  assert.equal(calls[0].options.cwd, root);
+});
+
+// --- the other CLIs keep working as before --------------------------------------
+
+test('every CLI without a read-only fence still runs the detached auto-pipeline session', () => {
+  const root = scratch();
+  const others = AGENT_CLIS.filter((c) => !Object.hasOwn(CAPTURE_EVAL_CLIS, c));
+  assert.ok(others.includes('opencode'));
+  for (const cli of others) {
+    const calls = [];
+    // No jdText: these CLIs evaluate a URL-only capture too.
+    const started = startEvaluation({ url: URL, dataRoot: root, cli, platform: 'linux', spawnFn: fakeSpawn(calls, { hang: true }) });
+    assert.equal(started.started, true, `${cli}: ${started.reason}`);
+    assert.equal(calls[0].bin, cli);
+    assert.deepEqual(calls[0].args, [cli === 'opencode' ? 'run' : '-p', `career-ops auto-pipeline ${URL} - load the career-ops skill first`]);
+    assert.equal(calls[0].options.detached, true);
+    assert.equal(calls[0].options.cwd, root);
   }
-  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), [], 'no task file is left');
+  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
+});
+
+test('OpenCode is the default when CAREER_OPS_CLI is unset', () => {
+  const saved = process.env.CAREER_OPS_CLI;
+  delete process.env.CAREER_OPS_CLI;
+  const calls = [];
+  try {
+    startEvaluation({ url: URL, dataRoot: scratch(), jdText: JD, platform: 'linux', spawnFn: fakeSpawn(calls, { hang: true }) });
+  } finally {
+    if (saved !== undefined) process.env.CAREER_OPS_CLI = saved;
+  }
+  assert.equal(calls[0].bin, 'opencode');
 });
 
 // --- the task reaches the worker through a file -------------------------------
@@ -174,10 +222,12 @@ test('the command line carries only a pointer; the task file carries the guarded
   } finally {
     process.env.PATH = savedPath;
   }
-  const { args, options, task } = calls[0];
+  const { args, options, task, taskPath } = calls[0];
   assert.equal(options.shell, undefined, 'no shell on any platform');
   // One argument that names the task file and nothing else: no URL.
-  assert.match(args[args.indexOf('-p') + 1], /^Read the file data\/capture-eval-tasks\/\d+-[0-9a-f]{8}\.md completely, then do exactly what it says\. It is your whole task\.$/);
+  assert.equal(args[args.indexOf('-p') + 1], `Read the file ${taskPath} completely, then do exactly what it says. It is your whole task.`);
+  assert.equal(path.dirname(taskPath), path.join(root, 'data', 'capture-eval-tasks'));
+  assert.match(path.basename(taskPath), /^\d+-[0-9a-f]{8}\.md$/);
   assert.match(task, /<<report-md>>/);
   assert.match(task, /\[UNTRUSTED INPUT START\]/);
   assert.match(task, /POSTING INTEGRITY/);
@@ -219,7 +269,7 @@ test('the saved addition merges into the tracker', async () => {
   assert.match(tracker, /\| 1 \| 2026-12-14 \| Acme \| Staff Platform Engineer \|/);
 });
 
-for (const [name, jdText] of [['a URL-only capture', ''], ['a capture of invisible characters only', '\u200B\u200B\u2060']]) {
+for (const [name, jdText] of [['a URL-only capture under a read-only CLI', ''], ['a capture of invisible characters only', '\u200B\u200B\u2060']]) {
   test(`${name} starts no evaluation`, async () => {
     const root = scratch();
     const { started, calls } = await evaluate(root, { stdout: envelope(REPORT), jdText });
@@ -263,6 +313,43 @@ for (const [name, stdout, why] of MALFORMED) {
   });
 }
 
+// --- a gate stop is not a broken run --------------------------------------------
+
+const GATE = [
+  '<<evaluation-gate>>',
+  JSON.stringify({ status: 'needs_confirmation', reason: 'dealbreaker', message: 'The posted range tops out\nbelow your minimum.' }),
+  '<</evaluation-gate>>',
+  'VERDICT: N/A/5 — pay is below the minimum',
+].join('\n');
+
+test('the task tells the worker how to report a gate stop', async () => {
+  const { calls } = await evaluate(scratch(), { stdout: GATE });
+  assert.ok(calls[0].task.includes(EVALUATION_GATE_INSTRUCTION));
+  assert.match(calls[0].task, /^After either envelope, end with EXACTLY one final line: VERDICT:/m);
+});
+
+test('a gate stop saves nothing and is logged as a stop at that gate, on one line', async () => {
+  const root = scratch();
+  const { outcome } = await evaluate(root, { stdout: GATE });
+  assert.deepEqual(outcome, { ok: false, gate: 'dealbreaker', error: 'The posted range tops out below your minimum.' });
+  assert.deepEqual(listDir(path.join(root, 'reports')), []);
+  assert.deepEqual(listDir(path.join(root, 'batch', 'tracker-additions')), []);
+  assert.match(log(root), /^\[capture\] evaluation stopped at a gate \(dealbreaker\) for https:\/\/jobs\.acme\.test\/postings\/42: The posted range tops out below your minimum\.$/m);
+  assert.doesNotMatch(log(root), /evaluation not saved/);
+});
+
+test('a gate stop from a worker that exits non-zero is a failure', async () => {
+  const { outcome } = await evaluate(scratch(), { stdout: GATE, code: 1 });
+  assert.deepEqual(outcome, { ok: false, error: 'claude exited with code 1' });
+});
+
+test('a report with a gate stop beside it is refused', async () => {
+  const root = scratch();
+  const { outcome } = await evaluate(root, { stdout: `${envelope(REPORT)}${GATE}\n` });
+  assert.deepEqual(outcome, { ok: false, error: 'the worker printed both a report and a gate stop' });
+  assert.deepEqual(listDir(path.join(root, 'reports')), []);
+});
+
 test('a worker that exits non-zero saves nothing, even with a full report', async () => {
   const root = scratch();
   const { outcome } = await evaluate(root, { stdout: envelope(REPORT), code: 1 });
@@ -279,17 +366,18 @@ test('a failed tracker merge keeps the report and says the addition is pending',
   assert.ok(existsSync(path.join(root, 'batch', 'tracker-additions', '001-acme.tsv')));
 });
 
-
 test('stopping the server stops its workers and saves nothing', async () => {
   const root = scratch();
   const calls = [];
   const outcome = await new Promise((resolve) => {
+    let result;
     startEvaluation({
-      url: URL, dataRoot: root, jdText: JD, cli: 'claude', platform: 'linux', today: TODAY,
-      spawnFn: fakeSpawn(calls, { stdout: envelope(REPORT), hang: true }), onDone: resolve,
+      url: URL, dataRoot: root, jdText: JD, cli: 'codex', platform: 'linux', today: TODAY,
+      spawnFn: fakeSpawn(calls, { stdout: envelope(REPORT), hang: true }), onDone: (o) => { result = o; },
     });
-    stopEvaluations();
+    stopEvaluations().then(() => resolve(result));
   });
+  assert.equal(existsSync(calls[0].options.cwd), false, 'the temporary folder is gone before the server exits');
   assert.equal(calls.killed, true);
   assert.deepEqual(outcome, { ok: false, error: 'stopped when capture-server shut down' });
   assert.deepEqual(listDir(path.join(root, 'reports')), []);

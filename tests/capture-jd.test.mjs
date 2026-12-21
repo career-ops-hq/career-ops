@@ -666,10 +666,52 @@ test('--flag=value keeps every = after the first one', () => {
   assert.equal(JSON.parse(run.stdout).url, 'https://acme.test/jobs?id=5');
 });
 
-// The URL goes to the worker in a task file, never on the command line, and no
-// shell runs on any platform, so a URL with a cmd.exe metacharacter needs no
-// refusal. tests/capture-evaluation.test.mjs covers the command line itself.
-test('startEvaluation keeps the posting URL off the command line on every platform', () => {
+test('startEvaluation on win32 keeps the URL on one quoted command-line argument', () => {
+  const root = scratch();
+  const calls = [];
+  const fakeSpawn = (bin, args, options) => {
+    calls.push({ bin, args, options });
+    return { on() { return this; }, unref() {} };
+  };
+  const url = 'https://acme.test/jobs/42?id=5';
+  const result = startEvaluation({ url, dataRoot: root, cli: 'opencode', platform: 'win32', spawnFn: fakeSpawn });
+  assert.equal(result.started, true, JSON.stringify(result));
+  assert.equal(calls.length, 1);
+  const { args, options } = calls[0];
+  assert.equal(options.shell, true);
+  assert.ok(args.every((arg) => !/[\r\n]/.test(arg)), 'no newline survives to cmd.exe');
+  const prompt = args[args.length - 1];
+  assert.ok(prompt.startsWith('"') && prompt.endsWith('"'), 'prompt is one quoted argument');
+  assert.ok(prompt.split(/[\s"]+/).some((token) => token === url), 'the URL reaches the spawned CLI as a whole token');
+});
+
+test('startEvaluation on win32 refuses a URL with cmd.exe metacharacters', () => {
+  const root = scratch();
+  for (const url of ['https://acme.test/jobs?a=1&b=2', 'https://acme.test/%PATH%', 'https://acme.test/a"b', 'https://acme.test/a^b', 'https://acme.test/<x>']) {
+    const calls = [];
+    const result = startEvaluation({ url, dataRoot: root, cli: 'opencode', platform: 'win32', spawnFn: (...a) => { calls.push(a); return { on() { return this; }, unref() {} }; } });
+    assert.equal(result.started, false, url);
+    assert.match(result.reason, /cmd\.exe|unsafe/i);
+    assert.equal(calls.length, 0, `${url} must not spawn`);
+  }
+});
+
+test('startEvaluation off win32 spawns without a shell and passes the URL unquoted', () => {
+  const root = scratch();
+  const calls = [];
+  const url = 'https://acme.test/jobs?a=1&b=2';
+  const result = startEvaluation({ url, dataRoot: root, cli: 'opencode', platform: 'linux', spawnFn: (bin, args, options) => { calls.push({ args, options }); return { on() { return this; }, unref() {} }; } });
+  assert.equal(result.started, true);
+  assert.notEqual(calls[0].options.shell, true);
+  assert.ok(calls[0].args[1].split(/\s+/).some((token) => token === url), 'the URL reaches the spawned CLI as a whole token');
+  assert.ok(!/\n/.test(calls[0].args[1]));
+});
+
+// Under a read-only CLI the URL goes to the worker in a task file, never on the
+// command line, and no shell runs on any platform, so a URL with a cmd.exe
+// metacharacter needs no refusal. tests/capture-evaluation.test.mjs covers the
+// command line itself.
+test('startEvaluation under a read-only CLI keeps the posting URL off the command line on every platform', () => {
   const root = scratch();
   for (const platform of ['win32', 'linux']) {
     for (const url of ['https://acme.test/jobs?a=1&b=2', 'https://acme.test/%PATH%', 'https://acme.test/a^b']) {
