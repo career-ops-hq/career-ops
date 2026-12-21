@@ -30,7 +30,7 @@ import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
-import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
+import { parsePdfIndex, livePdfIndexForRoot, normNum } from './find.mjs';
 import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
@@ -483,6 +483,12 @@ export async function mergeTracker(options = {}) {
   // cannot move the manifest out from under it (CodeRabbit on #8898). A linked data/ is
   // still honoured, because the CLI passes its own pdfIndexFile.
   const PDF_INDEX_FILE = options.pdfIndexFile ?? join(resolve(DATA_ROOT), 'data', 'pdf-index.tsv');
+  // The workspace those rows are measured against, captured once so the manifest, the two
+  // liveness checks and the post-merge sync cannot disagree (CodeRabbit on #8898). The CLI
+  // passes its own manifest, and its workspace is the tracker's; a manifest this function
+  // chose belongs to the workspace the caller handed it.
+  const PDF_WORKSPACE = options.pdfWorkspace
+    ?? (options.pdfIndexFile ? resolveWorkspaceRootFor(DATA_ROOT) : resolve(DATA_ROOT));
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
 
@@ -935,9 +941,9 @@ export async function mergeTracker(options = {}) {
    */
   function loadPdfIndex() {
     if (!existsSync(PDF_INDEX_FILE)) return new Map();
-    return livePdfIndex(
+    return livePdfIndexForRoot(
       parsePdfIndex(readFileSync(PDF_INDEX_FILE, 'utf-8')),
-      DATA_ROOT,
+      PDF_WORKSPACE,
       (message) => console.warn(`⚠️  ${message}`),
     );
   }
@@ -959,7 +965,7 @@ export async function mergeTracker(options = {}) {
         const contents = readFileSync(PDF_INDEX_FILE, 'utf-8');
         const currentPdf = parsePdfIndex(contents).get(newKey);
         // A render can publish the new report's CV after the initial index read.
-        if (currentPdf && livePdfIndex(new Map([[newKey, currentPdf]]), DATA_ROOT).has(newKey)) {
+        if (currentPdf && livePdfIndexForRoot(new Map([[newKey, currentPdf]]), PDF_WORKSPACE).has(newKey)) {
           pdfIndex.set(newKey, currentPdf);
           return false;
         }
@@ -2923,10 +2929,9 @@ export async function mergeTracker(options = {}) {
         const code = await syncTrackerPdfFlags({
           appsFile: APPS_FILE,
           pdfManifest: PDF_INDEX_FILE,
-          // The manifest's own workspace, the one resolvePdfIndexPathFor() picked it
-          // from: DATA_ROOT is CAREER_OPS_ROOT and can name another workspace, so the
-          // rows would be measured beside the wrong output/ (CodeRabbit on #8898).
-          dataRoot: resolveWorkspaceRootFor(DATA_ROOT),
+          // The same workspace the liveness checks used, so the sync and the merge cannot
+          // disagree about where the manifest's rows live (CodeRabbit on #8898).
+          dataRoot: PDF_WORKSPACE,
           lockDir: TRACKER_LOCK_DIR,
           lock: options.lock,
           logger: console,
