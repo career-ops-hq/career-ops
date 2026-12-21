@@ -35,7 +35,7 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, resolvePdfIndexPathFor, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, resolvePdfIndexPathFor, warnStaleLinkedPdfIndex, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
@@ -2909,6 +2909,10 @@ export async function mergeTracker(options = {}) {
     // child, one more node cold start per merge, resolving its tracker from the
     // env rather than being handed the one just merged.
     if (!DRY_RUN) {
+      // This merge reads the manifest beside the tracker link, not the legacy one beside
+      // its target, so rows left only in the old file look unmarked here: say so before
+      // the sync, the way the CLI does (CodeRabbit on #8898).
+      warnStaleLinkedPdfIndex(DATA_ROOT);
       try {
         const code = await syncTrackerPdfFlags({
           appsFile: APPS_FILE,
