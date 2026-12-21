@@ -212,6 +212,8 @@ test('a figure next to an identifier keeps its own digits', () => {
   // the figure after them is the one that counts (CodeRabbit on #8815).
   assert.deepEqual(range('编号EUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
   assert.deepEqual(range('कर्मचारीEUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('कर्मचारीEUR5 120 000 €'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('कर्मचारी5 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
 });
 
 test('a currency code flush against its figure keeps the sign in front of it', () => {
