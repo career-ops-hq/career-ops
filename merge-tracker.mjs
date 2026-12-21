@@ -2911,8 +2911,10 @@ export async function mergeTracker(options = {}) {
     if (!DRY_RUN) {
       // This merge reads the manifest beside the tracker link, not the legacy one beside
       // its target, so rows left only in the old file look unmarked here: say so before
-      // the sync, the way the CLI does (CodeRabbit on #8898).
-      warnStaleLinkedPdfIndex(DATA_ROOT);
+      // the sync, the way the CLI does (CodeRabbit on #8898). The warning names the
+      // default manifest as live, so it only holds when that is the one this run reads -
+      // an explicit options.pdfIndexFile can name another file entirely (CodeRabbit).
+      if (PDF_INDEX_FILE === resolvePdfIndexPathFor(DATA_ROOT)) warnStaleLinkedPdfIndex(DATA_ROOT);
       try {
         const code = await syncTrackerPdfFlags({
           appsFile: APPS_FILE,
