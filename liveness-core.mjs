@@ -1102,12 +1102,13 @@ export const DEFAULT_TRACKER_STATUSES = ['evaluated', 'applied'];
 function afterDateNamesState(cell, states) {
   if (!Array.isArray(states) || states.length === 0) return false;
   const text = statusTextAfterDate(cell)
-    .replace(/^[\s,;:–—-]+/, '')
     .replace(/\*\*/g, '')
-    // The state can carry a date of its own: `Rejected (2026-12-02)`,
-    // `Rejected 2026-12-02`.
+    // Whatever separates the date from the state is no part of it: `, Rejected`,
+    // `→ Discarded`, `- Rejected`. The state can also carry a date of its own
+    // (`Rejected (2026-12-02)`).
+    .replace(/^[^\p{L}\p{N}]+/u, '')
     .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
-    .replace(/^[\s,;:–—-]+/, '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
     .trim()
     .toLowerCase();
   if (!text) return false;
