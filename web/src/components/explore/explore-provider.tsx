@@ -24,6 +24,7 @@ import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
+import { queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
 import { intlLocale, type T, type Vars } from "@/lib/i18n";
 
 export type ExploreMsg =
@@ -82,6 +83,18 @@ export type SourceState = {
   unreachable?: number;
 };
 
+/** What one Explore Skip did, for the notice that offers "Move to Inbox".
+ *  `row` is the pipeline row URL the click closed, or null when the row was
+ *  already closed (nothing to reopen). */
+export type SkipNotice = {
+  url: string;
+  company: string;
+  title: string;
+  row: string | null;
+  busy?: boolean;
+  error?: string;
+};
+
 type ExploreCtx = {
   filters: ExploreFilters;
   setFilters: (f: ExploreFilters) => void;
@@ -111,6 +124,14 @@ type ExploreCtx = {
    *  fetched from /api/whats-new, straight into the results phase — no scan. */
   loadFresh: () => Promise<void>;
   addToPipeline: (offers: DiscoveredOffer[]) => Promise<number>;
+  /** Roles ruled out from Explore: their cards leave the list. */
+  skipped: Set<string>;
+  skipping: Set<string>;
+  /** The last Skip, kept so the notice can offer "Move to Inbox". */
+  skipNotice: SkipNotice | null;
+  skipOffer: (offer: DiscoveredOffer) => Promise<boolean>;
+  undoSkip: () => Promise<void>;
+  dismissSkipNotice: () => void;
   applyPatch: (raw: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => void;
   reset: () => void;
   // ── AI search (modes/discover.md) ──
@@ -150,6 +171,7 @@ type ResultSnapshot = {
   error: ExploreMsg | string | null;
   scannerMissing: boolean;
   added: string[];
+  skipped?: string[];
   aiTrace: AiTraceChunk[];
   aiCost: AiCost;
   aiIntent: string;
@@ -185,6 +207,11 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
   const [scannerMissing, setScannerMissing] = useState(false);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState<Set<string>>(new Set());
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  const [skipping, setSkipping] = useState<Set<string>>(new Set());
+  const [skipNotice, setSkipNotice] = useState<SkipNotice | null>(null);
+  // Serialize the undo for one posting the way the Inbox does.
+  const skipChains = useRef(new Map<string, Promise<void>>());
   const [mode, setModeState] = useState<ExploreMode>("scan");
   const [aiIntent, setAiIntent] = useState("");
   const [aiTrace, setAiTrace] = useState<AiTraceChunk[]>([]);
@@ -480,6 +507,72 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [added, router]);
 
+  // "Skip" is the third answer to a discovered role: it leaves the results and
+  // its pipeline row closes, so later scans leave it out. Only the click writes.
+  const skipOffer = useCallback(async (offer: DiscoveredOffer) => {
+    if (skipped.has(offer.url) || skipping.has(offer.url)) return false;
+    setSkipping((s) => new Set([...s, offer.url]));
+    try {
+      const r = await fetch("/api/explore/skip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ offers: [offer] }),
+      });
+      const d = (await r.json().catch(() => null)) as { skipped?: number; rows?: string[]; error?: string } | null;
+      if (!d || d.error || !r.ok) {
+        setError(d?.error ? rawMsg(d.error) : msg("Couldn't skip this role ({status}).", { status: r.status }));
+        return false;
+      }
+      if (!d.skipped) return false;
+      setError(null);
+      setSkipped((s) => new Set([...s, offer.url]));
+      const row = Array.isArray(d.rows) && typeof d.rows[0] === "string" ? d.rows[0] : null;
+      setSkipNotice({ url: offer.url, company: offer.company, title: offer.title, row });
+      // The closed row leaves the Inbox and the pipeline counts: refresh the
+      // server-rendered views the way an Add does.
+      router.refresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
+      }
+      return true;
+    } catch {
+      setError(msg("Couldn't skip this role."));
+      return false;
+    } finally {
+      setSkipping((s) => {
+        const next = new Set(s);
+        next.delete(offer.url);
+        return next;
+      });
+    }
+  }, [router, skipped, skipping]);
+
+  // "Move to Inbox" reopens the row this click closed, the same undo the Inbox
+  // Skip offers — its own API through the Inbox's own client (done:false).
+  const undoSkip = useCallback(async () => {
+    const notice = skipNotice;
+    if (!notice?.row || notice.busy) return;
+    setSkipNotice({ ...notice, busy: true, error: undefined });
+    try {
+      await queueInboxSkip(skipChains.current, notice.row, false);
+      setSkipped((s) => {
+        const next = new Set(s);
+        next.delete(notice.url);
+        return next;
+      });
+      setSkipNotice(null);
+      router.refresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
+      }
+    } catch (e) {
+      const error = e instanceof Error ? e.message : "Could not undo this skip. Please try again.";
+      setSkipNotice((current) => (current && current.url === notice.url ? { ...notice, busy: false, error } : current));
+    }
+  }, [router, skipNotice]);
+
+  const dismissSkipNotice = useCallback(() => setSkipNotice(null), []);
+
   const applyPatch = useCallback((raw: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => {
     const next = parseExplorePatch(raw, filtersRef.current, opts?.merge ?? false);
     setFilters(next);
@@ -678,6 +771,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setError(isExploreMsg(snap.error) ? snap.error : typeof snap.error === "string" ? rawMsg(snap.error) : null);
     setScannerMissing(!!snap.scannerMissing);
     setAdded(new Set(Array.isArray(snap.added) ? snap.added : []));
+    setSkipped(new Set(Array.isArray(snap.skipped) ? snap.skipped : []));
     setAiTrace(Array.isArray(snap.aiTrace) ? snap.aiTrace : []);
     setAiCost(snap.aiCost ?? { searches: 0, candidates: 0, fetches: 0 });
     if (typeof snap.aiIntent === "string") setAiIntent(snap.aiIntent);
@@ -699,23 +793,24 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     try {
       const snap: ResultSnapshot = {
         v: 1, mode, phase, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources,
-        partial, status, error, scannerMissing, added: [...added], aiTrace, aiCost, aiIntent,
+        partial, status, error, scannerMissing, added: [...added], skipped: [...skipped], aiTrace, aiCost, aiIntent,
       };
       sessionStorage.setItem(RESULTS_KEY, JSON.stringify(snap));
     } catch {
       /* sessionStorage full/unavailable — non-fatal */
     }
-  }, [phase, mode, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources, partial, status, employerOutcome, error, scannerMissing, added, aiTrace, aiCost, aiIntent]);
+  }, [phase, mode, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources, partial, status, employerOutcome, error, scannerMissing, added, skipped, aiTrace, aiCost, aiIntent]);
 
   const value = useMemo(
     () => ({
       filters, setFilters, initFilters, phase,
       running: phase === "casting" || phase === "scanning" || phase === "revealing" || phase === "hunting",
       offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding,
+      skipped, skipping, skipNotice, skipOffer, undoSkip, dismissSkipNotice,
       discover, loadFresh, addToPipeline, applyPatch, reset,
       mode, setMode, aiIntent, setAiIntent, discoverAI, aiTrace, aiCost,
     }),
-    [filters, setFilters, initFilters, phase, offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding, discover, loadFresh, addToPipeline, applyPatch, reset, mode, setMode, aiIntent, discoverAI, aiTrace, aiCost],
+    [filters, setFilters, initFilters, phase, offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding, skipped, skipping, skipNotice, skipOffer, undoSkip, dismissSkipNotice, discover, loadFresh, addToPipeline, applyPatch, reset, mode, setMode, aiIntent, discoverAI, aiTrace, aiCost],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
