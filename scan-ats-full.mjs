@@ -1252,6 +1252,13 @@ export function listingMayMatch(listing, { cutoff, titleFilter, companySlug }) {
     && titleFilter(job.title, companySlug));
 }
 
+// The fetch context for one board: the sweep's own title decision, for a
+// provider that pays extra per posting (Workday's detail GETs) and can skip a
+// title processJobs() drops anyway.
+export function entryFetchCtx(sourceCtx, entry, titleFilter) {
+  return { ...sourceCtx, titleWanted: (title) => titleFilter(title, entry.name) };
+}
+
 // Undated postings on a board the listing ruled out. processJobs() counts
 // these into "Undated dropped" before its title filter, so a skipped board
 // must report them too, or the pre-check would hide the degraded-scan signal.
@@ -2849,7 +2856,7 @@ async function main() {
               return;
             }
           }
-          const jobs = await source.provider.fetch(entry, sourceCtx);
+          const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
           undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
           if (emptyBoards) {
@@ -3004,7 +3011,7 @@ async function main() {
         try {
           await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
             retrySignal = signal;
-            const jobs = await source.provider.fetch(entry, sourceCtx);
+            const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one
