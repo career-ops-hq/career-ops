@@ -2700,10 +2700,16 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
     ...options,
     projectRoot: opts.workspaceRoot || getCareerOpsRoot(),
   }));
+  // The manifest target is snapshotted before the browser launches, not after:
+  // getCareerOpsRoot() re-reads the environment and the .career-ops-data marker
+  // on every call, and a workspace switch during the launch would file this
+  // render's row in one workspace's manifest with a path relative to another
+  // (CodeRabbit on #8898).
+  const manifestLocation = manifestTarget();
   let browser = null;
   try {
     browser = await launchBrowser({ headless: true });
-    return await renderInPage(browser, html, outputPath, opts);
+    return await renderInPage(browser, html, outputPath, { ...opts, manifestLocation });
   } finally {
     if (browser) {
       await browser.close().catch((err) => {
@@ -2835,8 +2841,9 @@ function configuredPhotoPath(profilePath) {
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const outputRoot = opts.workspaceRoot || workspaceRoot;
-  // Taken before the render awaits Chromium: see manifestTarget().
-  const manifestLocation = manifestTarget();
+  // Taken before the render awaits Chromium: see manifestTarget(). The single
+  // path snapshots it even earlier, before the browser launch, and passes it in.
+  const manifestLocation = opts.manifestLocation || manifestTarget();
   const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
   // Temporary HTML is an output too: never let an external input path or

@@ -94,3 +94,63 @@ try {
   rmSync(started, { recursive: true, force: true });
   rmSync(switched, { recursive: true, force: true });
 }
+
+// CodeRabbit on #8898: the same hazard one step earlier. The manifest target was
+// read inside the render, after the browser launch, so a workspace switch during
+// the launch (the app rewrites .career-ops-data, a profile changes the root) filed
+// the row in the new workspace. The target is snapshotted before the launch now.
+{
+  const started2 = realpathSync(mkdtempSync(join(tmpdir(), 'cops-manifest-launch-')));
+  const switched2 = realpathSync(mkdtempSync(join(tmpdir(), 'cops-manifest-launch-')));
+  const startIndex2 = join(started2, 'data', 'pdf-index.tsv');
+  const switchedIndex2 = join(switched2, 'data', 'pdf-index.tsv');
+  for (const dir of [started2, switched2]) {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'output'), { recursive: true });
+    writeFileSync(join(dir, 'data', 'applications.md'), '# Applications Tracker\n');
+  }
+  const previous2 = { root: process.env.CAREER_OPS_ROOT, index: process.env.CAREER_OPS_PDF_INDEX };
+  process.env.CAREER_OPS_ROOT = started2;
+  process.env.CAREER_OPS_PDF_INDEX = startIndex2;
+  // The data root moves while the browser is still launching, before any page exists.
+  const launchBrowserSwitching = async () => {
+    process.env.CAREER_OPS_ROOT = switched2;
+    process.env.CAREER_OPS_PDF_INDEX = switchedIndex2;
+    return {
+      async newPage() {
+        return { async goto() {}, async evaluate() {}, async pdf() { return PDF; } };
+      },
+      async close() {},
+    };
+  };
+  try {
+    let err = null;
+    try {
+      await renderHtmlToPdf('<!doctype html><html><body>cv</body></html>', join(started2, 'output', '10-globex-cv.pdf'), {
+        workspaceRoot: started2,
+        reportNum: '10',
+        format: 'letter',
+        launchBrowser: launchBrowserSwitching,
+      });
+    } catch (error) {
+      err = error;
+    }
+    if (err) {
+      fail(`the render failed when the root moved during the launch: ${err.message}`);
+    } else if (!existsSync(startIndex2)) {
+      fail('a workspace switch during the browser launch moved the manifest row');
+    } else {
+      const row = readFileSync(startIndex2, 'utf-8').split('\n').find((l) => l.startsWith('10\t')) || '';
+      if (/^10\toutput\/10-globex-cv\.pdf\t/.test(row)) {
+        pass('the manifest target is taken before the browser launches');
+      } else {
+        fail(`the row does not name the PDF relative to the launching workspace: ${row.slice(0, 140)}`);
+      }
+    }
+  } finally {
+    if (previous2.root === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = previous2.root;
+    if (previous2.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = previous2.index;
+    rmSync(started2, { recursive: true, force: true });
+    rmSync(switched2, { recursive: true, force: true });
+  }
+}
