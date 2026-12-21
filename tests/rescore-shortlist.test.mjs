@@ -339,7 +339,12 @@ test('scoreRow: returns the company flags it scored with, not the stored ones', 
   assert.equal(plain.preferred_employer, false);
 });
 
-test('build-features keeps the previous features.json when the new write fails', { skip: process.platform !== 'linux' && 'prlimit is Linux only' }, () => {
+// prlimit ships with util-linux; a host without it skips this test instead of failing on ENOENT.
+const prlimitSkip = process.platform !== 'linux'
+  ? 'prlimit is Linux only'
+  : (spawnSync('prlimit', ['--version']).error?.code === 'ENOENT' && 'prlimit is not installed');
+
+test('build-features keeps the previous features.json when the new write fails', { skip: prlimitSkip }, () => {
   withDataRoot((dataRoot) => {
     const out = join(dataRoot, 'data', 'features.json');
     mkdirSync(dirname(out), { recursive: true });
