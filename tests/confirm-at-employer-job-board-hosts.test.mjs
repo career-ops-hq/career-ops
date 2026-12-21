@@ -97,3 +97,25 @@ test('a job_boards entry whose provider is an ATS stays an employer board on a b
   assert.equal(r.verdict, 'employer_url');
   assert.equal(r.employerUrl, url);
 });
+
+test('a job_boards entry with an ATS provider but a job-board URL still counts as a board', async () => {
+  // A recognized board host is an aggregator whatever the entry's provider says,
+  // so the provider exclusion above cannot hide it. On an unrecognized host the
+  // provider is the only signal, which is the branded-tenant case.
+  const mislabeled = [
+    'job_boards:',
+    '  - name: LinkedIn search',
+    '    provider: greenhouse',
+    '    careers_url: https://www.linkedin.com/jobs/search?keywords=backend',
+    '  - name: Indeed search',
+    '    provider: lever',
+    '    careers_url: https://www.indeed.com/jobs?q=backend',
+    '',
+  ].join('\n');
+  for (const url of ['https://www.linkedin.com/jobs/view/123', 'https://www.indeed.com/viewjob?jk=abc']) {
+    let discoveries = 0;
+    const r = await confirmAtEmployer(posting(url), { ...noNetwork, portalsText: mislabeled, candidates: () => { discoveries++; return []; } });
+    assert.equal(r.verdict, 'no_board', url);
+    assert.equal(discoveries, 1, url);
+  }
+});

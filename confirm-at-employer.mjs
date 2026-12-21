@@ -292,7 +292,10 @@ function configuredBoardHosts(portalsText) {
         const host = url.hostname.toLowerCase().replace(/\.$/, '');
         // An employer ATS on a branded domain ("careers.example.com" for a
         // Teamtailor tenant) is unknown to atsVendorOf(), so the entry's
-        // provider is checked too.
+        // provider is checked too. Leaving out an entry here never hides a
+        // recognized board: isAggregator() matches a known aggregator, an
+        // EXTRA_AGGREGATORS host or a Built In host whatever its provider says.
+        // On any other host the provider is the only signal there is.
         if (entry.provider !== 'getro'
           && (KNOWN_ATS_VENDORS.includes(entry.provider) || atsVendorOf(url.href) !== host)) continue;
         hosts.add(host.replace(/^www\./, ''));
