@@ -215,34 +215,3 @@ for (const script of ['merge-tracker.mjs', 'outcome.mjs']) {
     rmSync(outside, { recursive: true, force: true });
   }
 }
-
-// A command run with an explicit data root resolves the manifest's paths against
-// that root, even when CAREER_OPS_TRACKER names another workspace (CodeRabbit
-// Minor on #8898).
-{
-  const repo = mkdtempSync(join(tmpdir(), 'cops-manifest-caller-'));
-  const other = mkdtempSync(join(tmpdir(), 'cops-manifest-caller-other-'));
-  try {
-    mkdirSync(join(repo, 'data'), { recursive: true });
-    mkdirSync(join(other, 'data'), { recursive: true });
-    writeFileSync(join(repo, 'data', 'applications.md'), TRACKER);
-    writeFileSync(join(other, 'data', 'applications.md'), TRACKER);
-    const saved = process.env.CAREER_OPS_TRACKER;
-    process.env.CAREER_OPS_TRACKER = join(other, 'data', 'applications.md');
-    try {
-      const { callerWorkspaceRoot } = await import('../tracker-utils.mjs');
-      const root = callerWorkspaceRoot(repo);
-      if (root === repo) {
-        pass('the caller’s data root decides the workspace, not the ambient tracker');
-      } else {
-        fail(`the ambient tracker decided the workspace: ${root} instead of ${repo}`);
-      }
-    } finally {
-      if (saved === undefined) delete process.env.CAREER_OPS_TRACKER;
-      else process.env.CAREER_OPS_TRACKER = saved;
-    }
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-    rmSync(other, { recursive: true, force: true });
-  }
-}

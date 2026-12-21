@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, callerWorkspaceRoot, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRootFor, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -120,7 +120,7 @@ export async function syncTrackerPdfFlags(options = {}) {
       // The manifest's own workspace, not the canonical tracker's: a symlinked
       // tracker file (#5374) keeps output/ in the checkout, so resolving the
       // stored paths beside the link's target would prune every live row.
-      const workspaceRoot = callerWorkspaceRoot(DATA_ROOT);
+      const workspaceRoot = resolveWorkspaceRootFor(DATA_ROOT);
       const outputDir = resolve(workspaceRoot, 'output');
 
       const inputLines = rawContent.split('\n');

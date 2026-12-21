@@ -557,21 +557,6 @@ export function resolveWorkspaceRootFor(rootDir) {
   return resolveWorkspaceRoot(resolve(rawTrackerPath(rootDir)));
 }
 
-/**
- * Resolve the workspace root for a data root the CALLER named, without letting
- * `CAREER_OPS_TRACKER` decide it. `resolveWorkspaceRootFor()` reads that
- * variable first, so a command run with `options.dataRoot` pointing at one
- * checkout while the environment names another workspace read its manifest from
- * one and resolved the manifest's paths against the other (CodeRabbit on
- * #8898).
- *
- * @param {string} rootDir - The career-ops data root directory.
- * @returns {string} Absolute workspace root for that data root.
- */
-export function callerWorkspaceRoot(rootDir) {
-  const local = join(rootDir, 'data', 'applications.md');
-  return resolveWorkspaceRoot(existsSync(local) ? local : join(rootDir, 'applications.md'));
-}
 
 /**
  * Directories a tracker's relative links can be resolved from, for
