@@ -124,7 +124,7 @@ export function acquireScanLock(env = process.env, spawnFn) {
   if (result.status === 0) return fd;
   fs.closeSync(fd);
   if (result.error) throw new Error(`Could not take the shared scan lock: ${result.error.message}`);
-  throw new Error(`Another scan held the shared scan lock for ${Math.round(waitSeconds / 60)} minutes.`);
+  throw Object.assign(new Error(`Another scan held the shared scan lock for ${Math.round(waitSeconds / 60)} minutes.`), { code: "SCAN_LOCK_TIMEOUT" });
 }
 
 export function releaseScanLock(fd) {
