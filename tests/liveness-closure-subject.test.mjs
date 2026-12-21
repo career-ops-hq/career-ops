@@ -102,9 +102,12 @@ test('a filled role described by what fills it is live copy', () => {
   ]) {
     assert.equal(classify(body), 'active', body);
   }
-  // The closure itself still reads as one.
+  // The closure itself still reads as one, including the completed hire that
+  // says who filled it (CodeRabbit on #9675: the first guard took that with it).
   assert.equal(classify('This posting has been filled.'), 'expired');
   assert.equal(classify('The position has been filled.'), 'expired');
+  assert.equal(classify('The vacancy was filled with an internal candidate.'), 'expired');
+  assert.equal(classify('The role was filled with an external hire.'), 'expired');
 });
 
 test('the opener scan stays linear on a long body', () => {
