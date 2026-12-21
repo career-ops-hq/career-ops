@@ -241,7 +241,8 @@ career-ops उम्मीदवारों के लिए हमेशा �
 
 ## यह कैसे काम करता है
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg"><img src="docs/how-it-works-light.svg" alt="How it works: you paste a job URL or description. Archetype Detection classifies it as LLMOps, Agentic, PM, SA, FDE or Transformation. The A-H Evaluation reads cv.md and covers match, gaps, comp research, STAR stories and legitimacy. It produces a report (reports/*.md), a PDF (output/*.pdf) and a tracker entry (data/applications.md)." width="760"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg"><img src="docs/how-it-works-light.svg" alt="How it works: you paste a job URL or description. Archetype Detection classifies it as LLMOps, Agentic, PM, SA, FDE or Transformation. The A-H Evaluation reads cv.md and covers match, gaps, comp research, STAR stories and legitimacy. It produces a report (reports/*.md), the tailored CV in the format set by cv.output_format — a PDF by default — and a tracker entry (data/applications.md)." width="760"></picture></p>
+
 
 ## Quick Start
 
@@ -316,7 +317,7 @@ npm i -g @santifer/career-ops
 
 ## Usage
 
-अपनी AI CLI में किसी नौकरी का URL या विवरण (JD) पेस्ट करें। career-ops पहले देखता है कि लिंक वाली पोस्टिंग अभी भी खुली है या नहीं (पेस्ट किए गए टेक्स्ट में जाँचने के लिए कोई लिंक नहीं होता), फिर उसे आपके CV से मिलाकर स्कोर करता है, रिपोर्ट लिखता है, आपका CV उस रोल के हिसाब से तैयार करता है (डिफ़ॉल्ट रूप से PDF) और आपके tracker में एक नई लाइन जोड़ देता है। ज़्यादातर दिनों में बस इतना ही काफ़ी है। बाकी हर चीज़ एक mode है, जिसे आप नाम लेकर माँगते हैं। अगर कोई पोस्टिंग पढ़ी नहीं जा सकती, तो pipeline वहीं रुक जाती है और आपसे टेक्स्ट पेस्ट करने को कहती है।
+अपनी AI CLI में किसी नौकरी का URL या विवरण (JD) पेस्ट करें। career-ops पहले देखता है कि लिंक वाली पोस्टिंग अभी भी खुली है या नहीं (पेस्ट किए गए टेक्स्ट में जाँचने के लिए कोई लिंक नहीं होता), फिर उसे आपके CV से मिलाकर स्कोर करता है, रिपोर्ट लिखता है, आपका CV उस रोल के हिसाब से तैयार करता है (डिफ़ॉल्ट रूप से PDF) और आपके tracker में एक नई लाइन जोड़ देता है। ज़्यादातर दिनों में बस इतना ही काफ़ी है। बाकी हर चीज़ एक mode है, जिसे आप नाम लेकर माँगते हैं। अगर कोई पोस्टिंग पढ़ी नहीं जा सकती, तो pipeline वहीं रुक जाती है और आपसे टेक्स्ट पेस्ट करने या स्क्रीनशॉट साझा करने को कहती है।
 
 ### Mode कैसे माँगें
 
@@ -328,7 +329,7 @@ npm i -g @santifer/career-ops
 
 जिन CLI में `/career-ops` चलता है, उनमें इसके आगे कुछ न लिखें तो कमांड मेन्यू खुल जाता है। आम भाषा में माँगना हर समर्थित CLI में चलता है। Claude Code plugin में कमांड `/career-ops:career-ops` है।
 
-सभी CLI एक ही router (`.agents/skills/career-ops/SKILL.md`) और एक जैसी `modes/*.md` फ़ाइलें इस्तेमाल करती हैं, इसलिए CLI कोई भी हो, mode हर जगह एक जैसा ही काम करता है। Codex में स्लैश कमांड चलेंगे, इसकी गारंटी नहीं है: वहाँ आम भाषा में माँगें, या `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` से कोई एक prompt headless चलाएँ ([docs/CODEX.md](docs/CODEX.md))। हर समर्थित CLI में इसे कैसे चलाएँ, जिन CLI में headless कमांड है उनके कमांड, और हर CLI के सेटअप नोट्स [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) में हैं।
+सभी CLI एक ही router (`.agents/skills/career-ops/SKILL.md`) और एक जैसी `modes/*.md` फ़ाइलें इस्तेमाल करती हैं, इसलिए CLI कोई भी हो, mode हर जगह एक जैसा ही काम करता है (browser वाले भारी mode के लिए Playwright tools भी चाहिए)। Codex में स्लैश कमांड चलेंगे, इसकी गारंटी नहीं है: वहाँ आम भाषा में माँगें, या `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` से कोई एक prompt headless चलाएँ ([docs/CODEX.md](docs/CODEX.md))। हर समर्थित CLI में इसे कैसे चलाएँ, जिन CLI में headless कमांड है उनके कमांड, और हर CLI के सेटअप नोट्स [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) में हैं।
 
 ### रोज़ काम आने वाले कमांड
 
@@ -336,7 +337,7 @@ npm i -g @santifer/career-ops
 | --- | --- |
 | *URL या JD पेस्ट करें* | पूरी pipeline: पोस्टिंग खुली है या नहीं (सिर्फ़ URL के लिए), A-G मूल्यांकन और ऊँचे स्कोर पर H भी, रिपोर्ट, रोल के हिसाब से तैयार CV (डिफ़ॉल्ट रूप से PDF), tracker में लाइन |
 | `scan` | आपके पोर्टल्स पर नई पोस्टिंग ढूँढता है और उन्हें इनबॉक्स (`data/pipeline.md`) में डाल देता है |
-| `pipeline` | इनबॉक्स में रुके हर URL का मूल्यांकन करता है |
+| `pipeline` | इनबॉक्स में रुके योग्य URL एक-एक करके निपटाता है (standard और premium tier साफ़ बेमेल पोस्टिंग छोड़ सकते हैं) |
 | `apply` | आपके साथ बैठकर आवेदन फ़ॉर्म फ़ील्ड-दर-फ़ील्ड भरता है। Submit से पहले रुक जाता है |
 | `tracker` | कौन सा आवेदन कहाँ तक पहुँचा |
 | `followup` | किन आवेदनों पर follow-up करने का समय आ गया है, ड्राफ़्ट के साथ |
@@ -351,8 +352,9 @@ npm i -g @santifer/career-ops
 | कमांड | यह क्या करता है |
 | --- | --- |
 | [`scan`](modes/scan.md) | पोर्टल्स स्कैन करके नए ऑफ़र ढूँढता है |
-| [`discover`](modes/discover.md) | कंपनियों के नामों की लिस्ट से उनके स्कैन होने लायक ATS बोर्ड ढूँढकर `portals.yml` में जोड़ता है (zero-token) |
-| [`pipeline`](modes/pipeline.md) | इनबॉक्स (`data/pipeline.md`) में बाकी पड़े URL प्रोसेस करता है |
+| [`discover`](modes/discover.md) | कंपनियों के नामों की लिस्ट से उनके स्कैन होने लायक ATS बोर्ड ढूँढता है। डिफ़ॉल्ट रूप से सिर्फ़ प्रीव्यू दिखाता है; `portals.yml` में तभी जोड़ता है जब `--write` दिया हो (zero-token) |
+| [`pipeline`](modes/pipeline.md) | इनबॉक्स (`data/pipeline.md`) में रुके योग्य URL एक-एक करके निपटाता है (standard और premium tier साफ़ बेमेल पोस्टिंग छोड़ सकते हैं) |
+| [`capture`](modes/capture.md) | किसी पोस्टिंग को बिना मूल्यांकन किए इनबॉक्स में दर्ज करता है (JD टेक्स्ट भी, अगर आपके पास हो)। "इसे बाद के लिए रखो" के लिए |
 | [`triage`](modes/triage.md) | पूरे मूल्यांकन से पहले `modes/_brief.md` के आधार पर एक तेज़ go/no-go स्कोर देता है (कोई फ़ाइल नहीं लिखता) |
 | [`batch`](modes/batch.md) | कई headless workers एक साथ चलाकर बहुत सारी पोस्टिंग का मूल्यांकन करता है |
 | [`titles`](modes/titles.md) | खोज का दायरा बढ़ाने के लिए आपके CV से मिलते-जुलते जॉब टाइटल सुझाता है |
@@ -378,7 +380,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | आपकी अपनी `resume.tex` में ही सीधे बदलाव करके उसे रोल के हिसाब से तैयार करता है (opt-in; डिफ़ॉल्ट `cv.md` ही रहता है) |
 | [`cover`](modes/cover.md) | कवर लेटर, पेस्ट किए गए JD से या पहले से बनी मूल्यांकन रिपोर्ट से (`cover {slug}`) |
 | [`email`](modes/email.md) | आवेदन के लिए फ़ॉर्मल ईमेल का ड्राफ़्ट। सिर्फ़ ड्राफ़्ट: न कभी भेजता है, न सबमिट करता है, न क्लिक करता है |
+| [`proposal`](modes/proposal.md) | Job/Upwork प्रपोज़ल, markdown में। सिर्फ़ ड्राफ़्ट: कभी submit नहीं करता |
 | [`contacto`](modes/contacto.md) | हायरिंग मैनेजर, रिक्रूटर या किसी साथी को ढूँढता है और LinkedIn मैसेज का ड्राफ़्ट लिखता है |
+| [`gambit`](modes/gambit.md) | ऐसा रोल पिच करता है जो कंपनी ने पोस्ट नहीं किया: किसी साबित ज़रूरत पर रिसर्च करके रोल, CV, कवर लेटर और पिच का ड्राफ़्ट बनाता है। सिर्फ़ ड्राफ़्ट: कभी नहीं भेजता |
 | [`apply`](modes/apply.md) | लाइव आवेदन असिस्टेंट (इसी checkout से Playwright)। सबमिट नहीं करता |
 
 **इंटरव्यू**
@@ -421,6 +425,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | आपकी सभी मूल्यांकन रिपोर्ट्स को मिलाकर स्किल-गैप एनालिसिस |
 | [`training`](modes/training.md) | किसी कोर्स या सर्टिफ़िकेशन को आपके North Star के हिसाब से परखता है |
 | [`project`](modes/project.md) | पोर्टफ़ोलियो प्रोजेक्ट के किसी आइडिया का मूल्यांकन करता है |
+| [`ideas`](modes/ideas.md) | JD की स्किल-गैप पूरी करने के लिए प्रोजेक्ट और सर्टिफ़िकेशन के आइडिया (फ़्री और पेड) |
 
 **सिस्टम**
 
