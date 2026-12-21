@@ -108,7 +108,8 @@ accepts only those displayed rows. `N`, any invalid selection, or EOF accepts
 nothing and leaves proposals and replies available for later review. A reply
 left out of an explicit row selection counts as reviewed. Conflicting
 recommendations are excluded from the batch and come back on the next run
-until the row is resolved by hand.
+until the row is resolved by hand. A recommendation that would move the row back
+is never offered, but it still conflicts with a forward one for the same row.
 
 Every accepted update is written by `set-status.mjs`, so it runs the same
 hooks as any other status change: the status-log row, the JD archive on a move

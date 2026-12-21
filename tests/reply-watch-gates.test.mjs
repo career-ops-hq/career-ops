@@ -161,3 +161,26 @@ test('a reply reviewed against one tracker is still new to another in the same f
   assert.match(res.stdout, /Today: 1 application updates need review/);
   assert.match(res.stdout, /#1 Acme \(Backend Engineer\): Applied → Interview/);
 });
+
+test('a backward reply still conflicts with a forward one for the same row', t => {
+  const ws = workspace(t, [[1, 'Acme', 'Interview']]);
+  writeFileSync(ws.candidates, JSON.stringify([
+    { message_id: 'acme-chat', from: 'hr@acme.com', subject: 'Acme — Backend Engineer', body_snippet: 'The hiring manager would like to chat.' },
+    { message_id: 'acme-no', from: 'hr@acme.com', subject: 'Acme — Backend Engineer', body_snippet: 'We have decided to move forward with other candidates.' },
+  ]));
+
+  const res = run(ws, 'y\n');
+  assert.match(res.stderr, /#1: Responded \(1 reply\) vs Rejected \(1 reply\) — no automatic update/);
+  assert.match(readFileSync(ws.tracker, 'utf-8'), /\| 1 \|.+?\| Interview \|/);
+});
+
+test('adding a received date makes a reviewed reply new again', t => {
+  const ws = workspace(t, [[1, 'Acme', 'Applied']]);
+  const reply = { message_id: 'acme-ack', from: 'hr@acme.com', subject: 'Acme', body_snippet: 'Thank you for applying.' };
+  writeFileSync(ws.candidates, JSON.stringify([reply]));
+  run(ws);
+  assert.match(run(ws).stdout, /Today: 0 application updates need review/);
+
+  writeFileSync(ws.candidates, JSON.stringify([{ ...reply, received_at: '2026-06-10' }]));
+  assert.match(run(ws).stdout, /Today: 1 application updates need review/);
+});

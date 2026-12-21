@@ -145,10 +145,13 @@ function loadFollowups() {
 // A digest of the tracker and the fields that identify the email, so the seen
 // file holds no sender or subject text, a hand-written candidate without a
 // message_id still gets a stable key, and a reply reviewed against one tracker
-// is still new to another tracker in the same folder.
+// is still new to another tracker in the same folder. The received date is part
+// of it because matching depends on it: a company-wide rejection without one
+// proposes nothing, and adding the date has to make the reply new again.
 function messageKey(cand) {
   const identity = [canonicalizeTrackerPath(APPS_FILE), cand.message_id ?? null,
-    cand.from ?? '', cand.subject ?? '', cand.body_snippet ?? ''];
+    cand.from ?? '', cand.subject ?? '', cand.body_snippet ?? '',
+    cand.received_at ?? cand.receivedAt ?? cand.email_date ?? cand.date ?? null];
   return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -191,6 +194,9 @@ function printReplies(replies, indent) {
 // Apply an approved batch in one locked read/modify/write transaction. Reading
 // after lock acquisition matters because the review prompt can remain open
 // while another process merges or updates tracker rows.
+//
+// A backward transition is never an update, but it still counts as evidence
+// that disagrees with a forward one for the same row, which makes a conflict.
 function groupStatusRecommendations(recommendations) {
   const byApplication = new Map();
   for (const recommendation of recommendations) {
@@ -216,6 +222,7 @@ function groupStatusRecommendations(recommendations) {
   const conflicts = [];
   for (const [num, transitions] of byApplication) {
     const choices = [...transitions.values()];
+    if (!choices.some(choice => isForwardMove(choice.oldStatus, choice.newStatus))) continue;
     if (choices.length === 1) updates.push(choices[0]);
     else conflicts.push({ num, choices });
   }
@@ -422,7 +429,6 @@ async function main() {
           if (!app || app.status === newStatus) continue;
           if (!isForwardMove(app.status, newStatus)) {
             console.log(`   Not proposed: #${app.num} is ${app.status}, and ${newStatus} would move it back`);
-            continue;
           }
           recommendations.push({
             num: app.num,
@@ -445,6 +451,7 @@ async function main() {
   for (const recommendation of proposals.recommendations) {
     if (!isForwardMove(recommendation.oldStatus, recommendation.newStatus)) {
       console.warn(`Skipped proposal for #${recommendation.num}: ${recommendation.oldStatus} → ${recommendation.newStatus} moves it back`);
+      recommendations.push(recommendation);
       continue;
     }
     const proposal = recommendation.proposals[0];
