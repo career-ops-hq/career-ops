@@ -11,6 +11,8 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { parseISODate, daysBetween, parseStatusLog, computeWaiting } from '../funnel-velocity.mjs';
+import { parseStatusLogStages } from '../funnel-stages.mjs';
+import { computeFunnelWithHistory } from '../stats.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 import { pass, fail, ROOT } from './helpers.mjs';
 
@@ -59,6 +61,16 @@ check('a status-log row with an impossible date lands in unparseable, like 2026-
     [1, 'bad date "2026-02-30"'],
     [2, 'bad date "2026-13-01"'],
   ]);
+});
+
+check('a status-log row with an impossible date does not reach the funnel calibration reads', () => {
+  const ledger = parseStatusLogStages([
+    '1\t2026-02-30\tApplied\tInterview\tset-status\t',
+    '2\t2026-02-13\tApplied\tInterview\tset-status\t',
+  ].join('\n'));
+  assert.deepEqual(ledger.map((o) => o.num), [2], 'only the row with a real date stays in the ledger');
+  const funnel = computeFunnelWithHistory(new Map([[1, 'Applied'], [2, 'Applied']]), ledger);
+  assert.equal(funnel.everInterview, 1, '2026-02-30 does not count as an Interview');
 });
 
 check('an "Applied 2026-02-30" note is unknown, not an elapsed count from March 2', () => {
