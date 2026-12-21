@@ -593,6 +593,11 @@ function parseMarkdownRows(text, diag) {
     if (!t.startsWith('|')) continue;
     let parts = t.split('|').map(c => c.trim());
     if (parts.length < 3) continue; // needs at least one real cell
+    // A hand-edited row need not end with a pipe. The stray-pipe fold below and
+    // the extras loop both count the trailing empty part a closed row carries,
+    // so give an unclosed row the same shape instead of reading it one cell
+    // short (CodeRabbit review on #9704).
+    if (!t.endsWith('|')) parts.push('');
     const isStructure = index === layout?.headerIndex || isHeaderRow(t) || isSeparatorRow(t);
     if (isStructure && layout && index > (layout.separatorIndex ?? layout.headerIndex)
         && secondaryFrom === null) {
@@ -621,9 +626,10 @@ function parseMarkdownRows(text, diag) {
       }
     }
     const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
-    // Last index holding a real cell: the trailing empty part only exists when
-    // the row ends with a pipe — a hand-edited row without one ends in data.
-    const lastCell = t.endsWith('|') ? parts.length - 2 : parts.length - 1;
+    // Last index holding a real cell. `parts` carries the trailing empty part
+    // whether or not the row ended with a pipe, because an unclosed one was
+    // given it above.
+    const lastCell = parts.length - 2;
     const extras = {};
     for (let i = 1; i <= lastCell; i++) {
       if (schemaIndices.has(i)) continue;
