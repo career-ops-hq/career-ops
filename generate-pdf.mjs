@@ -2658,6 +2658,12 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   // reaches the painter as JSON, which turns NaN into null, and the painter
   // would read that as no budget, paint with the default 2 and replace the PDF.
   assertValidMaxPages(opts.maxPages ?? 2);
+  // The manifest target is snapshotted here, before anything can await:
+  // getCareerOpsRoot() re-reads the environment and the .career-ops-data marker
+  // on every call, so a workspace switch while a browser launches (the local
+  // one, the shared painter's, or a batch's) would file this render's row in one
+  // workspace's manifest with a path relative to another (CodeRabbit on #8898).
+  const manifestLocation = manifestTarget();
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
@@ -2669,7 +2675,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       const result = await renderViaSharedPdfServer(
         html,
         outputPath,
-        { ...opts, workspaceRoot: opts.workspaceRoot || workspaceRoot },
+        { ...opts, workspaceRoot: opts.workspaceRoot || workspaceRoot, manifestLocation },
         fileURLToPath(import.meta.url),
         getCareerOpsRoot(),
       );
@@ -2700,12 +2706,6 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
     ...options,
     projectRoot: opts.workspaceRoot || getCareerOpsRoot(),
   }));
-  // The manifest target is snapshotted before the browser launches, not after:
-  // getCareerOpsRoot() re-reads the environment and the .career-ops-data marker
-  // on every call, and a workspace switch during the launch would file this
-  // render's row in one workspace's manifest with a path relative to another
-  // (CodeRabbit on #8898).
-  const manifestLocation = manifestTarget();
   let browser = null;
   try {
     browser = await launchBrowser({ headless: true });
@@ -2835,14 +2835,18 @@ function configuredPhotoPath(profilePath) {
  *   inputPath?: string,
  *   maxPages?: number,
  *   strictPages?: boolean,
- *   styleTokens?: object
- * }} [opts]
+ *   styleTokens?: object,
+ *   manifestLocation?: {manifestPath: string, workspaceRoot: string}
+ * }} [opts] `manifestLocation` is the caller's pre-launch snapshot of the
+ *   manifest target; without one the target is read here, before the render
+ *   awaits Chromium but after any browser launch.
  * @returns {Promise<{outputPath: string, pageCount: number, size: number, pageFill?: number|null}>}
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const outputRoot = opts.workspaceRoot || workspaceRoot;
   // Taken before the render awaits Chromium: see manifestTarget(). The single
-  // path snapshots it even earlier, before the browser launch, and passes it in.
+  // path and the batch snapshot it even earlier, before their browser launch,
+  // and pass it in.
   const manifestLocation = opts.manifestLocation || manifestTarget();
   const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
@@ -3068,6 +3072,10 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
  */
 export async function renderBatch(entries, opts = {}) {
   const launchBrowser = opts.launchBrowser || launchChromium;
+  // One snapshot for the whole batch, taken before the launch: every row this
+  // batch files belongs to the workspace it started in, even if the data root
+  // moves while Chromium starts (CodeRabbit on #8898).
+  const manifestLocation = opts.manifestLocation || manifestTarget();
   const results = [];
   let browser = null;
   try {
@@ -3086,7 +3094,7 @@ export async function renderBatch(entries, opts = {}) {
     }
     for (const entry of entries) {
       try {
-        const r = await renderInPage(browser, entry.html, entry.outputPath, entry);
+        const r = await renderInPage(browser, entry.html, entry.outputPath, { ...entry, manifestLocation });
         // A warn-only overflow is not a failure, but its PDF is the draft, not
         // outputPath, and the results manifest says so (#6377).
         results.push({ outputPath: entry.outputPath, ok: true, pageCount: r.pageCount, size: r.size, ...(r.draftPath ? { draftPath: r.draftPath } : {}) });

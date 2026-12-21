@@ -115,7 +115,7 @@ test('startPdfServer validates IPC payload and filters unknown/prototype opts wi
         const rawPayload = JSON.stringify({
           html: '<p>filtered</p>',
           outputPath: out,
-          opts: { reportNum: '12', evilKey: 'drop-me' },
+          opts: { reportNum: '12', manifestLocation: { manifestPath: '/tmp/x/pdf-index.tsv', workspaceRoot: '/tmp/x' }, evilKey: 'drop-me' },
         });
         const body = Buffer.from(rawPayload);
         const head = Buffer.alloc(4);
@@ -127,6 +127,11 @@ test('startPdfServer validates IPC payload and filters unknown/prototype opts wi
     });
     assert.equal(seenOpts.reportNum, '12');
     assert.equal('evilKey' in seenOpts, false, 'server must strip non-allowlisted option keys');
+    assert.deepEqual(
+      seenOpts.manifestLocation,
+      { manifestPath: '/tmp/x/pdf-index.tsv', workspaceRoot: '/tmp/x' },
+      'the client\'s pre-launch manifest snapshot reaches the painter (#8898)',
+    );
   } finally {
     await server.close();
     rmSync(dir, { recursive: true, force: true });

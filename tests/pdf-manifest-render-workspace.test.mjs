@@ -36,7 +36,7 @@ for (const dir of [started, switched]) {
 const previous = { root: process.env.CAREER_OPS_ROOT, index: process.env.CAREER_OPS_PDF_INDEX };
 process.env.CAREER_OPS_ROOT = started;
 process.env.CAREER_OPS_PDF_INDEX = startIndex;
-const { renderHtmlToPdf } = await import(pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href);
+const { renderHtmlToPdf, renderBatch } = await import(pathToFileURL(join(ROOT, 'generate-pdf.mjs')).href);
 
 const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
   + '2 0 obj\n<< /Type /Pages /Count 1 >>\nendobj\n%%EOF');
@@ -152,5 +152,71 @@ try {
     if (previous2.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = previous2.index;
     rmSync(started2, { recursive: true, force: true });
     rmSync(switched2, { recursive: true, force: true });
+  }
+}
+
+// The batch path launches its own browser and renders every entry on it. One
+// snapshot taken before that launch covers the whole batch, so a data root that
+// moves while Chromium starts still files both rows in the launching workspace.
+{
+  const started3 = realpathSync(mkdtempSync(join(tmpdir(), 'cops-manifest-batch-')));
+  const switched3 = realpathSync(mkdtempSync(join(tmpdir(), 'cops-manifest-batch-')));
+  const startIndex3 = join(started3, 'data', 'pdf-index.tsv');
+  const switchedIndex3 = join(switched3, 'data', 'pdf-index.tsv');
+  for (const dir of [started3, switched3]) {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'output'), { recursive: true });
+    writeFileSync(join(dir, 'data', 'applications.md'), '# Applications Tracker\n');
+  }
+  const previous3 = { root: process.env.CAREER_OPS_ROOT, index: process.env.CAREER_OPS_PDF_INDEX };
+  process.env.CAREER_OPS_ROOT = started3;
+  process.env.CAREER_OPS_PDF_INDEX = startIndex3;
+  const launchBrowserSwitching3 = async () => {
+    process.env.CAREER_OPS_ROOT = switched3;
+    process.env.CAREER_OPS_PDF_INDEX = switchedIndex3;
+    return {
+      async newPage() {
+        return { async goto() {}, async evaluate() {}, async pdf() { return PDF; } };
+      },
+      async close() {},
+    };
+  };
+  try {
+    let err = null;
+    let results = [];
+    try {
+      results = await renderBatch([
+        { html: '<!doctype html><html><body>one</body></html>', outputPath: join(started3, 'output', '11-globex-cv.pdf'), reportNum: '11', format: 'letter', workspaceRoot: started3 },
+        { html: '<!doctype html><html><body>two</body></html>', outputPath: join(started3, 'output', '12-globex-cv.pdf'), reportNum: '12', format: 'letter', workspaceRoot: started3 },
+      ], { launchBrowser: launchBrowserSwitching3 });
+    } catch (error) {
+      err = error;
+    }
+    if (err) {
+      fail(`the batch failed when the root moved during the launch: ${err.message}`);
+    } else if (results.some((r) => !r.ok)) {
+      fail(`a batch entry failed: ${results.find((r) => !r.ok)?.error}`);
+    } else if (!existsSync(startIndex3)) {
+      fail('a workspace switch during the batch launch moved every manifest row');
+    } else {
+      const rows = readFileSync(startIndex3, 'utf-8').split('\n');
+      const one = rows.find((l) => l.startsWith('11\t')) || '';
+      const two = rows.find((l) => l.startsWith('12\t')) || '';
+      if (/^11\toutput\/11-globex-cv\.pdf\t/.test(one) && /^12\toutput\/12-globex-cv\.pdf\t/.test(two)) {
+        pass('a batch files every row in the workspace it launched in');
+      } else {
+        fail(`a batch row does not name the PDF relative to the launching workspace: ${one.slice(0, 120)} | ${two.slice(0, 120)}`);
+      }
+    }
+    if (existsSync(switchedIndex3)) {
+      fail('a batch row was filed in the workspace the data root moved to mid-launch');
+    } else {
+      pass('a batch writes nothing to the workspace the data root moved to');
+    }
+  } finally {
+    if (previous3.root === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = previous3.root;
+    if (previous3.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = previous3.index;
+    rmSync(started3, { recursive: true, force: true });
+    rmSync(switched3, { recursive: true, force: true });
   }
 }
