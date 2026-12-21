@@ -116,11 +116,14 @@ export async function syncTrackerPdfFlags(options = {}) {
       }
 
       // The workspace root is needed to resolve the workspace-relative pdf paths
-      // stored in the manifest (e.g. "output/042-acme-cv.pdf").
-      // The manifest's own workspace, not the canonical tracker's: a symlinked
-      // tracker file (#5374) keeps output/ in the checkout, so resolving the
-      // stored paths beside the link's target would prune every live row.
-      const workspaceRoot = resolveWorkspaceRootFor(DATA_ROOT);
+      // stored in the manifest (e.g. "output/042-acme-cv.pdf"). It is the base
+      // the writer used: the caller's dataRoot, which the CLI derives from the
+      // tracker it was handed (#3169). Not the manifest's own folder, which
+      // CAREER_OPS_PDF_INDEX can move to another workspace while the writer keeps
+      // recording rows from the tracker's; and not whatever CAREER_OPS_TRACKER
+      // says, which an inherited environment can point at another workspace, so
+      // every live row looks missing and --write drops the record (#9677).
+      const workspaceRoot = resolve(DATA_ROOT);
       const outputDir = resolve(workspaceRoot, 'output');
 
       const inputLines = rawContent.split('\n');
@@ -407,7 +410,9 @@ if (isMainModule(import.meta.url)) {
       // Derived from the TRACKER, not from this script's location, so a redirected
       // CAREER_OPS_TRACKER moves the whole workspace together (#2471).
       pdfManifest: resolvePdfIndexPathFor(DATA_ROOT),
-      dataRoot: DATA_ROOT,
+      // The writer's base: the workspace the tracker lives in, which an
+      // overridden CAREER_OPS_PDF_INDEX does not move.
+      dataRoot: resolveWorkspaceRootFor(DATA_ROOT),
       flags,
     });
   }
