@@ -96,6 +96,22 @@ function bulletsIn(html, from, to, prefix) {
   return out;
 }
 
+// A role inside a company whose shared heading is hoisted out of any entry
+// div (sunil's grouped-company template leaves every role's own label span
+// empty once a standalone heading carries it) has nothing of its own to
+// read. Its real label is the nearest earlier occurrence of that label
+// class in this section — the shared heading itself, or an earlier role
+// that did carry it.
+function nearestNonEmptyLabel(html, from, to, labelClass) {
+  const re = new RegExp(`class="${labelClass}"[^>]*>([\\s\\S]*?)<`, "g");
+  const matches = [...html.slice(from, to).matchAll(re)];
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const text = htmlText(matches[i][1]);
+    if (text) return text;
+  }
+  return "";
+}
+
 function sectionKind(body) {
   for (const [cls, kind] of KIND_BY_CLASS) if (new RegExp(`class="(?:[^"]*\\s)?${cls}(?:\\s|")`).test(body)) return kind;
   return "other";
@@ -127,7 +143,8 @@ export function parseBlocks(html) {
       if (cls) {
         items = elementsWithClass(html, el.open, el.end, "div", cls).map((e, k) => {
           const labelMatch = new RegExp(`class="${ENTRY_LABEL_CLASS[cls]}"[^>]*>([\\s\\S]*?)</`).exec(html.slice(e.open, e.end));
-          const label = htmlText(labelMatch ? labelMatch[1].split("<")[0] : html.slice(e.open, e.end)).slice(0, 80);
+          let label = htmlText(labelMatch ? labelMatch[1] : html.slice(e.open, e.end)).slice(0, 80);
+          if (!label) label = nearestNonEmptyLabel(html, el.open, e.start, ENTRY_LABEL_CLASS[cls]).slice(0, 80);
           return { id: `${id}i${k}`, kind: "entry", label: label.replace(/:$/, ""), start: e.start, end: e.end, bullets: bulletsIn(html, e.open, e.end, `${id}i${k}`) };
         });
       }
@@ -155,12 +172,24 @@ function renderRange(html, start, end, children, ordered, hidden, renderChild) {
   const slots = [...children].sort((a, b) => a.start - b.start);
   if (!slots.length) return html.slice(start, end);
   const gaps = slots.slice(1).map((s, k) => html.slice(slots[k].end, s.start));
+  const indexOf = new Map(slots.map((s, i) => [s.id, i]));
   const visible = ordered.filter((c) => !hidden.has(c.id));
   let out = html.slice(start, slots[0].start);
   visible.forEach((c, k) => {
     out += renderChild(c);
-    // A lone source slot has no gap to copy; only added bullets can follow it.
-    if (k < visible.length - 1) out += gaps[Math.min(k, gaps.length - 1)] ?? "\n    ";
+    if (k >= visible.length - 1) return;
+    // The gap right after a hidden slot can carry markup that belongs to
+    // neither neighbor (a company heading shared by a grouped company's
+    // roles, sitting between the previous entry and the group's first
+    // role). Concatenating every original boundary the hidden run spans
+    // reattaches that markup to the next surviving slot instead of letting
+    // it land on whichever slot happens to sit at this loop position once a
+    // sibling in between is hidden. Only applies when both slots are known
+    // and still run forward in source order; a reordered slot falls back to
+    // the old position-matched gap.
+    const from = indexOf.get(c.id);
+    const to = indexOf.get(visible[k + 1].id);
+    out += from !== undefined && to !== undefined && to > from ? gaps.slice(from, to).join("") : (gaps[Math.min(k, gaps.length - 1)] ?? "\n    ");
   });
   return out + html.slice(slots[slots.length - 1].end, end);
 }

@@ -7,6 +7,15 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # One PR per directory for the week's minor and patch bumps; a major
+    # bump still gets its own. playwright stays out: its bump also has to
+    # move the image tags and the --save-exact pin in both Dockerfiles,
+    # which test-all.mjs and tests/cv-visual-image-pin.test.mjs check, so
+    # in a group it would hold every other update red until that is done.
+    groups:
+      npm-minor-and-patch:
+        update-types: ["minor", "patch"]
+        exclude-patterns: ["playwright"]
 
   - package-ecosystem: "gomod"
     directory: "/dashboard"

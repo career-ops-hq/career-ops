@@ -9,12 +9,16 @@ on:
   # merge commit and publishes the release. Publishing a career-ops release is
   # what publishes the npm scaffolder below. A release published with a
   # person's token triggers this event; one created with GITHUB_TOKEN would not.
+  # The release PR also moves .claude-plugin/marketplace.json to the new tag:
+  # create the tag right after merging, since a marketplace install fails on
+  # the missing ref until it exists.
   release:
     types: [published]
   # Manual re-publish: when a release was published but the npm publish failed,
   # dispatch this workflow from the release tag to publish the scaffolder at
   # that version without cutting a new release:
   #   gh workflow run release.yml --ref career-ops-vX.Y.Z
+  # publish-npm fails a dispatch from any other ref before it publishes.
   workflow_dispatch:
 
 permissions:
@@ -57,6 +61,18 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A dispatch runs from whatever ref it names. From a branch it would
+      # publish unreleased code under the version that branch carries: stop
+      # unless the ref is a career-ops release tag.
+      - name: Refuse a dispatch that is not from a career-ops release tag
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ ! "$REF" =~ ^refs/tags/career-ops-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::dispatched from $REF: dispatch publish-npm from a career-ops-vX.Y.Z tag"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Nothing in this file pushes over git: release-please gets its own App
@@ -64,15 +80,14 @@ jobs:
           # checkout tokenless.
           persist-credentials: false
       # A tag on the wrong commit would publish whatever version that commit
-      # carries: stop unless the release and scaffolder/package.json agree.
+      # carries: stop unless the tag and scaffolder/package.json agree.
       - name: Check the release tag matches the scaffolder version
-        if: ${{ github.event_name == 'release' }}
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
         run: |
           ver=$(jq -r .version scaffolder/package.json)
           if [ "$TAG" != "career-ops-v${ver}" ]; then
-            echo "::error::release $TAG, but scaffolder/package.json is ${ver}: not publishing"
+            echo "::error::tag $TAG, but scaffolder/package.json is ${ver}: not publishing"
             exit 1
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
