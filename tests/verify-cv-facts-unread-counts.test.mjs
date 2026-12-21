@@ -243,3 +243,42 @@ test('a hyphenated digit-word count reads as the words a source writes', (t) => 
   });
   assert.equal(verifyFacts('<p>Ran 2 week sprints.</p>', opts).verdict, 'pass');
 });
+
+// --- Review round two: the noun, not the word that trails it ---
+
+test('a trailing adverb is not the counted noun', (t) => {
+  // "Shipped 25 plugins successfully" reads [plugins, successfully]: the
+  // adverb is not what was counted, so the truthful target is not blocked on it.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Shipped 25 plugins successfully.\n- Led a team of 25 developers.\n',
+  });
+  assert.equal(verifyFacts('<p>Shipped 25 plugins.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Shipped 33 plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+});
+
+test('a trailing participle is stepped over, not taken as a shared noun', (t) => {
+  // "25 dashboards built" and "25 scripts built" both end in "built". Taking
+  // the participle as a noun candidate let that shared word back any count of
+  // the same number; the noun before it is the only candidate.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Shipped 25 dashboards built.\n- Led a team of 25 developers.\n',
+  });
+  const inflated = verifyFacts('<p>Ran 25 scripts built.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['25 scripts built']);
+  assert.equal(verifyFacts('<p>Shipped 25 dashboards built.</p>', opts).verdict, 'pass');
+});
+
+test('singular and plural are the same word when a phrase is brought into comparison', (t) => {
+  // "Built 1 plugin" and "Built 33 plugins" are the same phrase; with the
+  // comparison keyed on raw words they shared none, so the inflated count was
+  // never compared.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Built 1 plugin.\n- Led a team of 25 developers.\n',
+  });
+  const inflated = verifyFacts('<p>Built 33 plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+});

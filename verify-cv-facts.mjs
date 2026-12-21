@@ -4311,12 +4311,14 @@ const COUNT_PHRASE_STOPS = new Set([
 ]);
 
 /**
- * A word that can follow the counted noun inside the greedy window without
+ * Words that can follow the counted noun inside the greedy window without
  * being it: "25 open source plugins written in Go" reads the words [open,
- * source, plugins, written]. A phrase therefore offers its last word as the
- * noun, and the word before it when that last one is a participle.
+ * source, plugins, written], "Shipped 25 plugins successfully" reads [plugins,
+ * successfully]. A phrase therefore steps over trailing adverbs and a trailing
+ * participle from the end, and the word it lands on is the noun.
  */
 const TRAILING_PARTICIPLE_RE = /(?:ed|built|made|written|done|run|led|grown|known|seen|shown|given|taken|sold|told|found|held|kept|won|sent|spent|drawn|chosen|broken|driven|spoken|worn|torn|sworn|begun|struck|taught|caught|bought|brought|fought|sought|thought)$/;
+const TRAILING_ADVERB_RE = /ly$/;
 
 /** The singular of an English count noun, so "25 plugins" and "25 plugin" agree. */
 function singularNoun(word) {
@@ -4326,13 +4328,17 @@ function singularNoun(word) {
   return word;
 }
 
-/** The counted-noun candidates of a counting phrase, plural folded. */
+/**
+ * The counted noun of a counting phrase, plural folded — exactly one, so a
+ * word the two phrases merely share ("25 services built" / "25 scripts built"
+ * both ending in the participle "built") can never stand in for it.
+ */
 function countedNouns(head) {
-  const last = head.at(-1);
-  if (!last) return [];
-  const nouns = [singularNoun(last)];
-  if (head.length > 1 && TRAILING_PARTICIPLE_RE.test(last)) nouns.push(singularNoun(head.at(-2)));
-  return nouns;
+  if (!head.length) return [];
+  let at = head.length - 1;
+  while (at > 0 && TRAILING_ADVERB_RE.test(head[at])) at -= 1;
+  if (at > 0 && TRAILING_PARTICIPLE_RE.test(head[at])) at -= 1;
+  return [singularNoun(head[at])];
 }
 
 /**
@@ -5238,7 +5244,11 @@ export function verifyFacts(targetText, {
   // plugins" lost the plugins count, and with it the evidence for a claim the
   // target restates. The other checks already map latexBody per file.
   const unreadSource = unreadReadable ? sourceTexts.flatMap(text => unreadCountClaims(text)) : [];
-  const sharesWord = (a, b) => a.words.some(word => b.words.includes(word));
+  // Singular and plural are the same word here, as they are for the counted
+  // noun: "Built 1 plugin" and "Built 33 plugins" are the same phrase, so a
+  // source that counts plugins brings the target's count into comparison.
+  const sharesWord = (a, b) => a.words
+    .some(word => b.words.some(other => singularNoun(word) === singularNoun(other)));
   const unreadSourceBacks = (span) => unreadSource.some(source => unreadBacks(source, span));
   // Only a phrase a source counts too is compared. A count-shaped span no
   // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
