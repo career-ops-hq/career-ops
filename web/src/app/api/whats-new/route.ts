@@ -1,7 +1,8 @@
-import { careerOpsRoot, readApplications, readLinkedReport, readScanHistoryLines } from "@/lib/career-ops";
+import { careerOpsRoot, readApplications, readLinkedReport, readPipelineText, readScanHistoryLines } from "@/lib/career-ops";
 import { getNormalizeTextKey } from "@/lib/core/text-key";
 import { getAggregatorRule } from "@/lib/core/aggregator-id";
-import { evaluatedKeys, isEvaluated } from "@/lib/whats-new-suppression.mjs";
+import { normalizeUrl } from "@/lib/core/url-key.mjs";
+import { evaluatedKeys, isEvaluated, processedUrlKeys } from "@/lib/whats-new-suppression.mjs";
 import type { DiscoveredOffer } from "@/lib/explore";
 import { collectWhatsNew, resolveOfferLimit } from "@/lib/whats-new.mjs";
 import { rankOffers } from "@/lib/core/inbox-rank.mjs";
@@ -48,6 +49,21 @@ export async function GET(req: Request) {
   const normalizeTextKey = await getNormalizeTextKey();
   const aggregator = await getAggregatorRule();
   const evaluated = evaluatedKeys(readApplications(), normalizeTextKey, readLinkedReport);
+  // Postings the CLI already triaged on a processed (`- [x]`) row of
+  // data/pipeline.md: a triage FAIL, a pre-screen skip, a below-the-bar PASS
+  // or a duplicate leaves no tracker row, so evaluatedKeys never sees it and
+  // the posting came back as "new" for the whole window (#9162). Same rule as
+  // the scan history above: a missing file is "nothing triaged", a broken one
+  // is reported rather than read as empty.
+  let processed: Set<string>;
+  try {
+    processed = processedUrlKeys(readPipelineText() ?? "");
+  } catch (err) {
+    return Response.json(
+      { error: `pipeline could not be read: ${(err as Error)?.message ?? "unknown error"}`, offers: [], count: 0 },
+      { status: 500 },
+    );
+  }
 
   let workplacePolicy: (location: string, title: string) => { eligible: boolean };
   try { workplacePolicy = await loadWorkplacePolicy(careerOpsRoot()); }
@@ -59,6 +75,9 @@ export async function GET(req: Request) {
     if (!url || !/^https?:\/\//i.test(url)) return null;
     if (status && /skipped|expired/i.test(status)) return null;
     if (isEvaluated(evaluated, normalizeTextKey, company, title, url, aggregator)) return null;
+    // Triage that leaves no tracker row — FAIL, pre-screen skip, below-the-bar
+    // PASS, duplicate — is recorded only on the processed pipeline row (#9162).
+    if (processed.has(normalizeUrl(url))) return null;
     if (!workplacePolicy(location || "", title || "").eligible) return null;
     return {
       url,
