@@ -115,3 +115,134 @@ process.stdin.on("end", async () => {
     child.stdin.end();
   });
 }
+
+/**
+ * "Skip" from Explore — the third answer to a discovered offer, next to
+ * "Add to pipeline" and "Evaluate". A skipped role leaves the results card and
+ * lands in data/pipeline.md as a closed row (`- [x]`), the state the Inbox's
+ * Skip writes, so later scans treat it as seen. No scan-history row and no
+ * tokens: Explore stays a dry run, and only the click writes.
+ *
+ * Same shape as addOffersToPipeline: the core's own writers do the writing,
+ * called from a short-lived node child in the user's career-ops root. Rows are
+ * matched by posting identity (canonicalJobKey), not by the spelling of the
+ * link, so a posting already in the pipeline under another URL — `?gh_src=…`
+ * and the like — has that row closed instead of a second one added. A row
+ * already closed, struck through included, counts as skipped and is left
+ * alone. The workplace-geography policy does not apply: it decides what may be
+ * added, not whether a role can be ruled out.
+ */
+export type SkipResult = { skipped: number; rows: string[]; error?: string };
+
+export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipResult> {
+  const clean = offers
+    .filter((o) => o && typeof o.url === "string" && /^https?:\/\//i.test(o.url))
+    .map((o) => ({
+      url: o.url,
+      company: o.company || "",
+      title: o.title || "",
+      location: o.location || "",
+      ...(o.geographyEvidence ? { geographyEvidence: o.geographyEvidence } : {}),
+      postedAt: toCorePostedAt(o.postedAt),
+      source: o.source || o.ats || "explorer",
+      note: o.note || "",
+    }));
+  if (clean.length === 0) return Promise.resolve({ skipped: 0, rows: [] });
+
+  if (!fs.existsSync(rootScript("scan"))) {
+    return Promise.resolve({ skipped: 0, rows: [], error: "This checkout is data-only — the pipeline writer (scan.mjs) isn't available." });
+  }
+
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+  const scanUrl = pathToFileURL(rootScript("scan")).href;
+  const pipelineMdUrl = pathToFileURL(path.join(codeRoot, "lib", "pipeline-md.mjs")).href;
+  const inboxSkipUrl = pathToFileURL(path.join(codeRoot, "lib", "inbox-skip.mjs")).href;
+  const lockUrl = pathToFileURL(path.join(codeRoot, "pipeline-lock.mjs")).href;
+  const urlKeyUrl = pathToFileURL(path.join(codeRoot, "url-key.mjs")).href;
+  const code = `
+import { appendToPipeline, PIPELINE_PATH } from ${JSON.stringify(scanUrl)};
+import { pipelineEntries, entryUrl } from ${JSON.stringify(pipelineMdUrl)};
+import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
+import { setInboxSkip } from ${JSON.stringify(inboxSkipUrl)};
+import { withPipelineLock } from ${JSON.stringify(lockUrl)};
+import { existsSync, readFileSync } from "node:fs";
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => { input += d; });
+process.stdin.on("end", async () => {
+  try {
+    const offers = JSON.parse(input);
+    const read = () => (existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, "utf8") : "");
+    const keyOf = (url) => canonicalJobKey(url || "");
+    // Every row for the posting, whatever spelling of its link the row carries.
+    const rowsFor = (key) => (key ? pipelineEntries(read()).filter((e) => keyOf(entryUrl(e)) === key) : []);
+    const isClosed = (row) => row.finished || row.expired;
+
+    // Rows already closed (ticked or struck through) count as skipped and are
+    // left alone; a posting with no row at all is written first, then closed.
+    const append = [];
+    let skipped = 0;
+    for (const offer of offers) {
+      const rows = rowsFor(keyOf(offer.url));
+      if (rows.some(isClosed)) { skipped += 1; continue; }
+      if (rows.length === 0) append.push(offer);
+    }
+    if (append.length) await appendToPipeline(append);
+
+    // Re-read: an appended row carries the writer's own spelling of the URL.
+    const close = new Set();
+    for (const offer of offers) {
+      const rows = rowsFor(keyOf(offer.url));
+      if (rows.some(isClosed)) continue;
+      for (const row of rows) close.add(entryUrl(row));
+    }
+    let closed = 0;
+    const rowsClosed = [];
+    for (const url of close) {
+      const out = await setInboxSkip(PIPELINE_PATH, url, true, withPipelineLock);
+      if (!out.ok) throw new Error("could not close " + url + ": " + out.error);
+      if (out.changed > 0) rowsClosed.push(url);
+      closed += out.changed;
+    }
+    // rows lists what an undo has to reopen: the row's own spelling of its URL.
+    process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
+  } catch (e) {
+    process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: String((e && e.message) || e) }));
+  }
+});
+`;
+
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      cwd: codeRoot,
+      env: coreProfileEnv(careerOpsRoot()),
+      // windowsHide: see api/doctor/route.ts — a stale inherited console kills
+      // every child with 0xC0000142 on Windows; never inherit one.
+      windowsHide: true,
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    child.on("error", (e) => resolve({ skipped: 0, rows: [], error: e instanceof Error ? e.message : "spawn failed" }));
+    child.on("close", (code, signal) => {
+      const last = out.trim().split("\n").pop()?.trim() ?? "";
+      try {
+        const answer = JSON.parse(last) as { skipped?: unknown; rows?: unknown; error?: unknown };
+        if (typeof answer.skipped === "number") {
+          const rows = Array.isArray(answer.rows) ? answer.rows.filter((row): row is string => typeof row === "string") : [];
+          resolve(answer.error ? { skipped: answer.skipped, rows, error: String(answer.error) } : { skipped: answer.skipped, rows });
+          return;
+        }
+      } catch {
+        // Not the writer's answer; the exit status below reports it.
+      }
+      // A child that died before answering (scan.mjs failed to import, killed,
+      // out of memory) must read as a failure, never as "skipped 0".
+      const failed = pipelineWriterResult(out, err, { code, signal });
+      resolve({ skipped: 0, rows: [], error: failed.error ?? "skip failed" });
+    });
+    child.stdin.write(JSON.stringify(clean));
+    child.stdin.end();
+  });
+}
