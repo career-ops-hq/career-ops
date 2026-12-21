@@ -100,6 +100,14 @@ const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whene
 // The bare form reads the line-preserving text, so `^` is the start of a
 // line and not of the flattened body.
 const CLOSURE_LINE_NOTICE = new RegExp(`^[ \\t]*${CLOSURE_BARE_NOUN}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'im');
+// Paragraph breaks are no line break to a sentence pattern: "Cette offre" and
+// "a expire" are one sentence whether or not a blank line sits between them, and
+// a pattern spelled with a space has to see a space. Single line breaks stay, so
+// the patterns bounded by `[^.!?\n]` still stop at a line.
+function flattenParagraphs(text) {
+  return String(text ?? '').replace(/\n[ \t]*(?:\n[ \t]*)+/g, ' ');
+}
+
 // A line that ends a sentence, optionally after a closing quote or bracket.
 const LINE_ENDS_SENTENCE = /[.!?:;]["'”’)\]]*$/;
 // A word that cannot end a sentence: the noun after it is the one the next line
@@ -151,10 +159,13 @@ function continuesPreviousLine(text, index) {
   const prev = text.slice(prevLineStart, prevLineEnd).trim();
   if (!prev) return false;
   if (LINE_ENDS_SENTENCE.test(prev)) return false;
-  if (looksLikeTitle(prev)) return false;
   const words = prev.split(/\s+/);
   const lastWord = words[words.length - 1].toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '');
-  if (words.length <= HEADING_MAX_WORDS && !CONTINUING_WORDS.has(lastWord)) return false;
+  // A word that cannot end a phrase continues into the next line whatever its
+  // case: "IF THE" above "POSTING IS UNAVAILABLE" is a condition, not a heading.
+  if (CONTINUING_WORDS.has(lastWord)) return true;
+  if (looksLikeTitle(prev)) return false;
+  if (words.length <= HEADING_MAX_WORDS) return false;
   return true;
 }
 
@@ -512,7 +523,7 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // itself is still open, and an impossible date (31/02) says nothing, so it is
 // not read as a closure: a false `expired` costs the posting every later scan.
 function deadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const railFreeLines = cutAtRelatedRail(bodyLines);
+  const railFreeLines = flattenParagraphs(cutAtRelatedRail(bodyLines));
   const railFreeText = railFreeLines.replace(/\n/g, ' ');
   const match = DEADLINE_PATTERN.exec(railFreeText);
   if (!match) return null;
@@ -592,7 +603,7 @@ function cutAtRelatedRail(text) {
 const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?(?:\s+[a-z-]+){0,2}\s*[:,-]?\s*$/i;
 
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const scan = cutAtRelatedRail(bodyLines);
+  const scan = flattenParagraphs(cutAtRelatedRail(bodyLines));
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
     // "Last year's application deadline: ..." names a past window, not this
@@ -943,7 +954,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   const signInUrl = firstMatch(SIGN_IN_URL_PATTERNS, finalUrl);
   const signInCopy = firstMatch(SIGN_IN_BODY_PATTERNS, bodyText);
   if (lostJobId && !reissued && (signInUrl
-    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
+    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, flattenParagraphs(cutAtRelatedRail(bodyLines)))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
@@ -953,10 +964,11 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
 
   // A closure line under a related-jobs rail describes another job's card, not
   // this posting: the scan stops at the rail the way the deadline scan does.
-  const closureText = cutAtRelatedRail(bodyLines);
+  const structuralText = cutAtRelatedRail(bodyLines);
+  const closureText = flattenParagraphs(structuralText);
   // A bare notice ("Posting no longer available.") stands on its own line; the
   // hard patterns below read the flattened text, where that line start is gone.
-  const bareNotice = firstStandaloneLineNotice(closureText);
+  const bareNotice = firstStandaloneLineNotice(structuralText);
   if (bareNotice) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${bareNotice[0].trim()}` };
   }

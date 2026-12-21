@@ -156,3 +156,15 @@ test('a long title does not read as wrapped prose', () => {
   // A long wrapped sentence is still a wrapped sentence.
   assert.equal(classify('Our team is growing and we have been hiring for this role since last year\nposting has expired.'), 'active');
 });
+
+test('a paragraph break does not split a closure sentence', () => {
+  // santifer on #9675: the kept paragraph break reached the sentence patterns as
+  // a newline, and the French notice expects a space.
+  assert.equal(classify('Cette offre\n\na expiré.'), 'expired');
+});
+
+test('an upper-case condition above the noun still continues into it', () => {
+  // santifer on #9675: "IF THE" is title case, so the title rule won before the
+  // continuing-word rule and the conditional read as a notice.
+  assert.equal(classify('IF THE\nPOSTING IS UNAVAILABLE, CONTACT RECRUITING.'), 'active');
+});
