@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { loadCanonicalStates, resolveCanonicalStateId, stripStatusDecoration } from '../tracker-utils.mjs';
 import { normalizeStatus } from '../normalize-statuses.mjs';
+import { parseAppliedDate } from '../followup-cadence.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
 const STATES = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));
@@ -74,14 +75,29 @@ ok('the result is the state the readers resolve the same cell to', () => {
 ok('text after the date is kept in Notes, not dropped with the date', () => {
   assert.deepStrictEqual(normalizeStatus('Applied 2026-01-02 via referral'),
     { status: 'Applied', moveToNotes: 'Applied 2026-01-02 via referral' });
-  assert.deepStrictEqual(normalizeStatus('Applied 2026-01-02'), { status: 'Applied' }, 'a bare date moves nothing');
+});
+
+// The date is often the only record of when the row reached that state. A bare
+// dated cell used to normalize to its state alone, and the date was lost.
+ok('a bare dated cell is kept in Notes, not dropped with the date', () => {
+  for (const cell of ['Applied 2026-01-02', '**Interview 2026-09-05**', '**Interview** 2026-09-05', '2026-01-02 Applied']) {
+    assert.deepStrictEqual(normalizeStatus(cell), { status: labelOf(resolveCanonicalStateId(cell, STATES)), moveToNotes: cell }, cell);
+  }
+});
+
+ok('a dated Cancelada or GEO BLOCKER cell is kept in Notes too', () => {
+  for (const [cell, status] of [['Cancelada 2026-01-02 por empresa', 'Discarded'], ['GEO BLOCKER 2026-01-02', 'SKIP']]) {
+    assert.deepStrictEqual(normalizeStatus(cell), { status, moveToNotes: cell });
+  }
+  assert.deepStrictEqual(normalizeStatus('Cancelada'), { status: 'Discarded' });
+  assert.deepStrictEqual(normalizeStatus('GEO BLOCKER'), { status: 'SKIP' });
 });
 
 ok('text after a date joined some other way is kept in Notes too', () => {
   for (const cell of ['Applied (2026-01-02) via referral', 'Applied - 2026-01-02 via referral', 'Applied on 2026-01-02 via referral']) {
     assert.deepStrictEqual(normalizeStatus(cell), { status: 'Applied', moveToNotes: cell });
   }
-  assert.deepStrictEqual(normalizeStatus('Applied (2026-01-02)'), { status: 'Applied' }, 'the closing bracket is no text');
+  assert.deepStrictEqual(normalizeStatus('Applied (2026-01-02)'), { status: 'Applied', moveToNotes: 'Applied (2026-01-02)' });
 });
 
 ok('the Spanish spellings keep what follows the date too', () => {
@@ -89,8 +105,8 @@ ok('the Spanish spellings keep what follows the date too', () => {
     { status: 'Applied', moveToNotes: 'Aplicado 2026-01-02 via referral' });
   assert.deepStrictEqual(normalizeStatus('Rechazado 2026-01-02 tras la entrevista'),
     { status: 'Rejected', moveToNotes: 'Rechazado 2026-01-02 tras la entrevista' });
-  assert.deepStrictEqual(normalizeStatus('Aplicado 2026-01-02'), { status: 'Applied' });
-  assert.deepStrictEqual(normalizeStatus('Aplicado 2026'), { status: 'Applied' }, 'a year alone still matches');
+  assert.deepStrictEqual(normalizeStatus('Aplicado 2026-01-02'), { status: 'Applied', moveToNotes: 'Aplicado 2026-01-02' });
+  assert.deepStrictEqual(normalizeStatus('Aplicado 2026'), { status: 'Applied', moveToNotes: 'Aplicado 2026' }, 'a year alone still matches');
 });
 
 ok('a dated word that is no state is still reported as unknown', () => {
@@ -108,6 +124,8 @@ ok('the CLI rewrites dated cells and reports no unknown statuses', () => {
       '| 1 | 2026-01-02 | Acme | Platform Engineer | 4.5/5 | Applied 2026-01-02 | ❌ | — |  |',
       '| 2 | 2026-01-03 | Globex | Data Engineer | 4.0/5 | **Interview** 2026-02-10 | ❌ | — | panel booked |',
       '| 3 | 2026-01-04 | Initech | Analyst | 3.5/5 | Applied 2026-01-04 via referral | ❌ | — |  |',
+      '| 4 | 2026-01-05 | Hooli | SRE | 4.0/5 | **Interview 2026-09-05** | ❌ | — | — |',
+      '| 5 | 2026-01-06 | Umbrella | SRE | 4.0/5 | Applied 2026-01-06 | ❌ | — | Applied 2026-09-20 |',
       '',
     ].join('\n'));
     const r = spawnSync(process.execPath, [join(ROOT, 'normalize-statuses.mjs')], {
@@ -118,14 +136,17 @@ ok('the CLI rewrites dated cells and reports no unknown statuses', () => {
     assert.doesNotMatch(r.stdout, /unknown status/, r.stdout);
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l))
       .map(l => l.split('|').map(c => c.trim()));
-    assert.deepStrictEqual(rows.map(c => c[6]), ['Applied', 'Interview', 'Applied']);
-    assert.deepStrictEqual(rows.map(c => c[9]), ['', 'panel booked', 'Applied 2026-01-04 via referral']);
+    assert.deepStrictEqual(rows.map(c => c[6]), ['Applied', 'Interview', 'Applied', 'Interview', 'Applied']);
+    assert.deepStrictEqual(rows.map(c => c[9]), ['Applied 2026-01-02', '**Interview** 2026-02-10; panel booked',
+      'Applied 2026-01-04 via referral', '**Interview 2026-09-05**', 'Applied 2026-09-20; Applied 2026-01-06']);
+    assert.strictEqual(parseAppliedDate(rows[0][9]), '2026-01-02', 'followup-seed reads the moved date as the apply date');
+    assert.strictEqual(parseAppliedDate(rows[4][9]), '2026-09-20', 'an apply date written in Notes still comes first');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-ok('without a Notes column, a cell with words after its date is left as it is', () => {
+ok('without a Notes column, a dated cell is left as it is', () => {
   const dir = mkdtempSync(join(tmpdir(), 'normalize-no-notes-test-'));
   const tracker = join(dir, 'applications.md');
   try {
@@ -136,6 +157,9 @@ ok('without a Notes column, a cell with words after its date is left as it is', 
       '| 1 | 2026-01-02 | Acme | Platform Engineer | 4.5/5 | Applied 2026-01-02 via referral | ❌ | — |',
       '| 2 | 2026-01-03 | Globex | Data Engineer | 4.0/5 | Applied 2026-01-03 | ❌ | — |',
       '| 3 | 2026-01-04 | Initech | Analyst | 3.5/5 | Aplicado 2026-01-04 via referral | ❌ | — |',
+      '| 4 | 2026-01-05 | Hooli | SRE | 4.0/5 | **Interview 2026-09-05** | ❌ | — |',
+      '| 5 | 2026-01-06 | Umbrella | SRE | 4.0/5 | **Applied** | ❌ | — |',
+      '| 6 | 2026-01-07 | Stark | SRE | 4.0/5 | Cancelada 2026-01-07 por empresa | ❌ | — |',
       '',
     ].join('\n'));
     const r = spawnSync(process.execPath, [join(ROOT, 'normalize-statuses.mjs')], {
@@ -143,12 +167,13 @@ ok('without a Notes column, a cell with words after its date is left as it is', 
       env: { ...process.env, CAREER_OPS_TRACKER: tracker },
     });
     assert.strictEqual(r.status, 0, `normalize-statuses exited ${r.status}: ${r.stderr}`);
-    assert.doesNotMatch(r.stdout, /unknown status/, 'the state is known; only the words have nowhere to go');
-    assert.match(r.stdout, /2 dated statuses left as they are: the tracker has no Notes column.*\n {2}#1 \(line 5\): "Applied 2026-01-02 via referral"\n {2}#3 /);
+    assert.doesNotMatch(r.stdout, /unknown status/, 'the state is known; only the date has nowhere to go');
+    assert.match(r.stdout, /5 dated statuses left as they are: the tracker has no Notes column to keep the date in:\n {2}#1 \(line 5\): "Applied 2026-01-02 via referral"\n {2}#2 \(line 6\): "Applied 2026-01-03"\n {2}#3 .*\n {2}#4 \(line 8\): "\*\*Interview 2026-09-05\*\*"\n {2}#6 \(line 10\): "Cancelada 2026-01-07 por empresa"\n/);
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l))
       .map(l => l.split('|').map(c => c.trim()));
-    assert.deepStrictEqual(rows.map(c => c[6]), ['Applied 2026-01-02 via referral', 'Applied', 'Aplicado 2026-01-04 via referral'],
-      'a bare date still goes');
+    assert.deepStrictEqual(rows.map(c => c[6]), ['Applied 2026-01-02 via referral', 'Applied 2026-01-03',
+      'Aplicado 2026-01-04 via referral', '**Interview 2026-09-05**', 'Applied', 'Cancelada 2026-01-07 por empresa'],
+      'only the undated cell is normalized');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -181,7 +206,7 @@ ok('every cell verify-pipeline flags as dated comes out clean after normalizing'
     assert.strictEqual(dated(after.stdout), 0, after.stdout);
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l)).map(l => l.split('|').map(c => c.trim()));
     assert.deepStrictEqual(rows.map(c => c[6]), [...Array(6).fill('Applied'), 'Applied', 'Interview', 'Rejected']);
-    assert.strictEqual(rows[8][9], 'Rejected - 2026-05-06 by mail', 'the words after the date move to Notes');
+    assert.deepStrictEqual(rows.map(c => c[9]), cells, 'every dated cell moves to Notes');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -209,8 +234,9 @@ ok('moved text is its own Notes entry, and a "—" placeholder gives way to it',
     const notes = () => readFileSync(tracker, 'utf-8').split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l)).map(l => l.split('|')[9].trim());
     assert.strictEqual(run('normalize-statuses.mjs').status, 0);
     assert.deepStrictEqual(notes(), ['Applied 2026-01-04 via referral; call booked', 'Applied 2026-01-04 via referral',
-      // Inside a longer note it is no entry of its own, so it is still moved.
-      'Applied 2026-01-04 via referral; Reviewed Applied 2026-01-04 via referral',
+      // Inside a longer note it is no entry of its own, so it is still moved,
+      // after the apply date that note already gives.
+      'Reviewed Applied 2026-01-04 via referral; Applied 2026-01-04 via referral',
       'x; Applied 2026-01-04 via referral']);
     const replaced = run('set-status.mjs', '1', 'Applied', '--note', 'call done', '--replace-note', 'call booked');
     assert.strictEqual(replaced.status, 0, replaced.stderr || replaced.stdout);

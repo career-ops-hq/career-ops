@@ -257,3 +257,15 @@ public commit with a stated reason.
 - @ivintoms | 2026-12-11 | "Humans over AI" | id:85807912 | src:https://github.com/career-ops-hq/career-ops/discussions/8987 | n:209
 - @pigg613 | 2026-12-11 | "Career-Ops just feels like the moral way to use AI." | id:40378145 | src:https://github.com/career-ops-hq/career-ops/discussions/8994 | n:210
 - @Louislin0128 | Louislin | 2026-12-12 | "Job hunting is a total nightmare at the moment." | id:114489081 | src:https://github.com/career-ops-hq/career-ops/discussions/9068 | n:211
+- @pepabouzasvilma-design | 2026-12-14 | id:368886798 | src:https://github.com/career-ops-hq/career-ops/discussions/9234 | n:212
+- @jsuryakt | Jayasurya | 2026-12-15 | "It helped me find a job after being affected by layoffs in Oct 2026, I got offers from 2/5 companies it referred to me." | id:63441093 | src:https://github.com/career-ops-hq/career-ops/discussions/9333 | n:213
+- @aemilstark | Alexander Emil Stark | 2026-12-15 | id:316674447 | src:https://github.com/career-ops-hq/career-ops/discussions/9335 | n:214
+- @BabbleGrabble | Kendall Osborn | 2026-12-16 | "I have benefited from its superior efficiency, organization, and preparation, all of which saves so much time!" | id:1027876 | src:https://github.com/career-ops-hq/career-ops/discussions/9338 | n:215
+- @Mazkiibo02 | Hafidz Rahmatullah | 2026-12-16 | "i want get a job as a sotware engineering, website developer, mobile developer. thanks for considering me.😇" | id:117551369 | src:https://github.com/career-ops-hq/career-ops/discussions/9339 | n:216
+- @ddiazlop | ddiazlop | 2026-12-16 | id:80246584 | src:https://github.com/career-ops-hq/career-ops/discussions/9363 | n:217
+- @CodeRitzy | 2026-12-16 | "Makes job hunting 10 times easier" | id:136943053 | src:https://github.com/career-ops-hq/career-ops/discussions/9374 | n:218
+- @parththakkar06 | 2026-12-16 | "Fewer applications, and every line on my CV is true." | id:246076620 | src:https://github.com/career-ops-hq/career-ops/discussions/9376 | n:219
+- @Haberdashery1234 | Christian | 2026-12-18 | id:5752178 | src:https://github.com/career-ops-hq/career-ops/discussions/9476 | n:220
+- @wencong0421 | 2026-12-20 | "Signing as Ivan, a Business Analytics graduate from Malaysia looking for a data role in Singapore. The line that matters most to me is 'apply better to fewer'. career-ops lets me check each role…" | id:244738921 | src:https://github.com/career-ops-hq/career-ops/discussions/9623 | n:221
+- @Ruscemp | Jaanek Kerma | 2026-12-21 | id:55872778 | src:https://github.com/career-ops-hq/career-ops/discussions/9653 | n:222
+- @sinouw | Yassine El Ouni | 2026-12-21 | "I test my code before it ships, so I started testing jobs before I apply. Fewer applications, more peace of mind." | id:45340239 | src:https://github.com/career-ops-hq/career-ops/discussions/9678 | n:223

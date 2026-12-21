@@ -95,6 +95,7 @@
 {"ats":"personio","board":"intereurope-ag","careers_url":"https://intereurope-ag.jobs.personio.de","name":"InterEurope AG European Law Service","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"interface-ag","careers_url":"https://interface-ag.jobs.personio.de","name":"InterFace AG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"interlead","careers_url":"https://interlead.jobs.personio.de","name":"Interlead","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
+{"ats":"personio","board":"interlog-management-gmbh","careers_url":"https://interlog-management-gmbh.jobs.personio.de","name":"InterLog Management GmbH","source":"ats-directory","contribution":"2026-12-14-santifer.85","added":"2026-12-14"}
 {"ats":"personio","board":"internaljobsatro","careers_url":"https://internaljobsatro.jobs.personio.de","name":"Rocycle","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"internations","careers_url":"https://internations.jobs.personio.de","name":"InterNations","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"internestor","careers_url":"https://internestor.jobs.personio.de","name":"deineTorte.de","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
@@ -148,7 +149,8 @@
 {"ats":"personio","board":"itemis","careers_url":"https://itemis.jobs.personio.de","name":"itemis AG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"itg-planung-energieberatung","careers_url":"https://itg-planung-energieberatung.jobs.personio.de","name":"ITG Planungs- und Energieberatungs GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"itonics-gmbh","careers_url":"https://itonics-gmbh.jobs.personio.de","name":"ITONICS","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
-{"ats":"personio","region":"com","board":"its-gruppe","careers_url":"https://its-gruppe.jobs.personio.com","name":"ITS Gruppe","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20"}
+{"ats":"personio","board":"its-gruppe","careers_url":"https://its-gruppe.jobs.personio.de","name":"ITS Gruppe","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
+{"ats":"personio","region":"com","board":"its-gruppe","careers_url":"https://its-gruppe.jobs.personio.com","name":"ITS Gruppe","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"itv-studios-germany","careers_url":"https://itv-studios-germany.jobs.personio.de","name":"ITV Studios Germany GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"iun","careers_url":"https://iun.jobs.personio.de","name":"IUNworld GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"ivk-leipzig","careers_url":"https://ivk-leipzig.jobs.personio.de","name":"I.V.K Immobilien GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}

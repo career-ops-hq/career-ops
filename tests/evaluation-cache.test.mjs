@@ -374,3 +374,7 @@ test('cache CLI rejects incomplete flags and malformed JSON without leaking inpu
   assert.ok(!result.all.includes(PRIVATE));
   assert.doesNotMatch(result.all, /\n\s+at /);
 });
+
+
+
+

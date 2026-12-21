@@ -3,6 +3,7 @@ import { fenceArgs } from "./cli-fencing.mjs";
 import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
 import { prepareGeminiFence, watchGeminiPolicyLoad } from "./gemini-fence.mjs";
+import { prepareOpencodeFence, watchOpencodeAgent } from "./opencode-fence.mjs";
 import { withSavedProviderEnv } from "./saved-provider-env.mjs";
 import { withSpendTierModel } from "./spend-tier-model.mjs";
 
@@ -51,6 +52,10 @@ import { withSpendTierModel } from "./spend-tier-model.mjs";
  * written before the spawn and removed when the child closes, or straight away
  * if the spawn throws.
  *
+ * OpenCode is prepared here too (opencode-fence.mjs). Its fence is an agent
+ * defined in the child's environment under a random name, so there is no file
+ * to remove afterwards.
+ *
  * @param {string} binPath
  * @param {string[]} args
  * @param {import("node:child_process").SpawnOptionsWithoutStdio} options
@@ -80,8 +85,18 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
           cwd: envOptions?.cwd ? String(envOptions.cwd) : process.cwd(),
         })
       : null;
+  const opencode =
+    fencing.cliId === "opencode"
+      ? prepareOpencodeFence({
+          binPath,
+          capabilities: fencing.capabilities,
+          env: envOptions?.env ?? process.env,
+          cwd: envOptions?.cwd ? String(envOptions.cwd) : process.cwd(),
+        })
+      : null;
+  const env = gemini?.env ?? opencode?.env;
   try {
-    return spawnFenced(binPath, args, gemini ? { ...envOptions, env: gemini.env } : envOptions, fencing, gemini);
+    return spawnFenced(binPath, args, env ? { ...envOptions, env } : envOptions, fencing, gemini, opencode);
   } catch (error) {
     gemini?.cleanup();
     throw error;
@@ -94,9 +109,15 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
  * @param {import("node:child_process").SpawnOptionsWithoutStdio} options
  * @param {{cliId: string, capabilities: import("./worker-capabilities.mjs").Capabilities}} fencing
  * @param {import("./gemini-fence.mjs").GeminiFence|null} gemini
+ * @param {import("./opencode-fence.mjs").OpencodeFence|null} [opencode]
  */
-function spawnFenced(binPath, args, options, fencing, gemini) {
-  const { args: fencedArgs } = fenceArgs({ ...fencing, args, geminiPolicyDir: gemini?.policyDir });
+function spawnFenced(binPath, args, options, fencing, gemini, opencode = null) {
+  const { args: fencedArgs } = fenceArgs({
+    ...fencing,
+    args,
+    geminiPolicyDir: gemini?.policyDir,
+    opencodeAgent: opencode?.agentName,
+  });
   // On Windows an npm-installed CLI is a script shim spawn() cannot run without a
   // shell, so launch the .js/.exe it wraps (a no-op elsewhere; cli-launch.mjs).
   // After fencing, so the fencers see the CLI's own argv rather than node's.
@@ -127,6 +148,7 @@ function spawnFenced(binPath, args, options, fencing, gemini) {
   armCliStop(child, { ...spawnOptions, windowsHide: true, detached });
   // After armCliStop, so its kill reaches the whole group.
   if (gemini) watchGeminiPolicyLoad(child);
+  if (opencode) watchOpencodeAgent(child);
   return child;
 }
 

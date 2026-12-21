@@ -33,7 +33,7 @@ import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { PAGE_FORMATS, normalizePageFormat, pageFormatForCountry } from "./lib/page-format.mjs";
 import { getCareerOpsRoot } from "./path-resolver.mjs";
-import { buildOutputName, slugFromReport } from "./lib/output-names.mjs";
+import { buildOutputName, kebab, slugFromReport } from "./lib/output-names.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
@@ -668,8 +668,10 @@ export const DEFAULT_COVER_MAX_PAGES = 1;
  * the PDF still builds.
  *
  * Wording is allowed when cv.md, voice-dna.md, cv-facts.json or the candidate's
- * own answers for this letter already use it. Read before the ATS pass, which
- * replaces long dashes and would hide them.
+ * own answers for this letter already use it. The template connectors and the
+ * run of "-ed" bullets are about rhythm, so they are noted wherever the words
+ * come from, as in a CV. Read before the ATS pass, which replaces long dashes
+ * and would hide them.
  *
  * @param {string} html - The letter's HTML before the ATS text pass.
  * @param {{root?: string, payload?: object}} [options]
@@ -698,6 +700,10 @@ export async function coverLetterVoiceNotes(html, { root = getCareerOpsRoot(), p
       + "Cover mode bans long dashes. The PDF replaces them, but the draft and any text you paste elsewhere keep them.",
     );
   }
+  for (const issue of issues) {
+    if (issue.kind !== "connector" && issue.kind !== "bullet-verb-ed") continue;
+    notes.push(`Voice check warning for cover letter: ${issue.value}. The PDF still builds.`);
+  }
   return notes;
 }
 
@@ -713,7 +719,7 @@ function localDate() {
  * standard artifact name (lib/output-names.mjs, #6667). Otherwise it is the
  * legacy `{company}-{role}-cover.pdf`, so a run without a report is unchanged.
  */
-function defaultCoverName(payload, report) {
+export function defaultCoverName(payload, report) {
   if (report) {
     const company = slugFromReport(report, resolve(getCareerOpsRoot(), "reports"));
     const candidate = payload.candidate?.name;
@@ -725,13 +731,12 @@ function defaultCoverName(payload, report) {
       }
     }
   }
-  const company = (typeof payload.letter?.company === "string" ? payload.letter.company : "company")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-");
-  const role = (typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "role")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 30);
+  // kebab() is what the standard name above uses: asciiFold (so Ørsted folds
+  // to orsted, Telefónica to telefonica) plus single dashes, no edge dashes.
+  // A name that folds to nothing (a CJK company) falls back, so two such
+  // letters no longer share the path `--{role}-cover.pdf` (#9546).
+  const company = kebab(typeof payload.letter?.company === "string" ? payload.letter.company : "") || "company";
+  const role = kebab(typeof payload.letter?.role_title === "string" ? payload.letter.role_title : "").slice(0, 30).replace(/-+$/, "") || "role";
   return `${company}-${role}-cover.pdf`;
 }
 

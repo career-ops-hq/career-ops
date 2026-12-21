@@ -141,8 +141,15 @@ function score(story, queryTokens, jdTokens) {
 
 // A number with what makes it a figure: a currency sign before it, and a
 // magnitude, `%`, `+`, `x`, `h` or `/unit` rate after it ("$60/hr", "$40K",
-// "3.5x", "1,200+", "8h"). Not inside a word, so "Q3" and "B2B" stay.
-const FIGURE_RE = /(?<![\p{L}\p{N}])[$€£¥]?\d[\d,.]*(?:\s?(?:%|[kmbh]\b|x\b))?\+?(?:\/\p{L}+)?/giu;
+// "3.5x", "3×", "1,200+", "8h"). Not inside a word, so "Q3" and "B2B" stay.
+// Chinese, Japanese and Korean put a number straight after a word
+// ("売上を3倍", "매출을 3배"), so a letter of those scripts does not make it
+// part of a word; the scripts are read by Script_Extensions, so the kana
+// long-vowel mark ー (Script=Common) counts too ("ユーザー3000人"). Any
+// script's digits count, full-width ones ("３倍", "１２，０００") included.
+// A separator belongs to the figure only with a digit after it, so the
+// sentence's own punctuation stays ("in 2024.", "3，作業").
+const FIGURE_RE = /(?<!\p{N}|(?![\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}])\p{L})[$€£¥￥]?\p{Nd}(?:[,.，．]?\p{Nd})*(?:\s?(?:[%％]|[kmbh]\b|x\b|×))?\+?(?:\/\p{L}+)?/giu;
 
 /**
  * Replace every number in `text` with a placeholder, so a story the user
