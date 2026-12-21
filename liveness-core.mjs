@@ -315,6 +315,13 @@ export const BOT_CHALLENGE_PATTERNS = [
   /unusual traffic from your computer network/i, // generic anti-automation access denied
 ];
 
+// The denial and challenge wording a DataDome interstitial carries, shared by
+// the three patterns below so one list cannot drift from another. A bare
+// "verification" is not one of them: "identity verification workflows" is a
+// live posting's prose about the vendor, and it sat within a sentence of the
+// name (CodeRabbit on #8956). The phrase has to be the visitor's own gate.
+const DATADOME_DENIAL = String.raw`denied|forbidden|captcha|verification (?:is )?required|complete (?:the |your )?verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked`;
+
 const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   /sucuri website firewall[^\n]{0,40}\baccess denied\b/i,
   // DataDome names itself on its interstitial ("This page is protected by
@@ -329,8 +336,8 @@ const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   // "triage requests blocked by DataDome" is incident-response prose on a live
   // posting, so the denial has to be of the visitor's own access (CodeRabbit on
   // #8956).
-  /\bdatadome\b[^\n]{0,80}\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b/i,
-  /\b(?:denied|forbidden|captcha|verification|unusual traffic|enable (?:js|javascript)|ad ?blocker|you have been blocked)\b[^\n]{0,80}\bdatadome\b/i,
+  new RegExp(String.raw`\bdatadome\b[^\n]{0,80}\b(?:${DATADOME_DENIAL})\b`, 'i'),
+  new RegExp(String.raw`\b(?:${DATADOME_DENIAL})\b[^\n]{0,80}\bdatadome\b`, 'i'),
   // The interstitial can put its two sentences on separate lines - a <br> or a
   // block end between them - and the runner keeps rendered line breaks so a
   // posting's own lines stay apart. The attribution line is distinctive enough
@@ -341,7 +348,7 @@ const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   // made a denial-heavy page scan each of its lines more than once (CodeRabbit
   // on #8956). A denial sits within a sentence of the line, never 200 characters
   // away, and the attribution line is fixed.
-  /^[^\n]{0,200}?\b(?:denied|forbidden|blocked)\b[^\n]{0,200}?\nthis page is protected by datadome\b/im,
+  new RegExp(String.raw`^[^\n]{0,200}?\b(?:${DATADOME_DENIAL})\b[^\n]{0,200}?\nthis page is protected by datadome\b`, 'im'),
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the
@@ -707,7 +714,10 @@ function opensTimeOrConditionClause(clauseText, match) {
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
-    const prefix = clauseText.slice(Math.max(0, match.index - CLAUSE_LOOKBACK), match.index);
+    // The marker may be wrapped from its noun by the page's own line break
+    // ("accepted until this\nposition has been filled"), so trailing
+    // whitespace is not part of the test (CodeRabbit on #8956).
+    const prefix = clauseText.slice(Math.max(0, match.index - CLAUSE_LOOKBACK), match.index).replace(/\s+$/u, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
   return DEADLINE_NOUN_START.test(match[0])
