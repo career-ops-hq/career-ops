@@ -29,7 +29,7 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(ROOT, 'evals', 'golden');
@@ -54,9 +54,7 @@ const COST_PER_RUN_USD = {};
 // ---------------------------------------------------------------------------
 // CLI args
 // ---------------------------------------------------------------------------
-const args = process.argv.slice(2);
-if (args.includes('--help') || args.includes('-h')) {
-  console.log(`eval-golden.mjs — golden-set eval harness (#1354)
+const HELP = `eval-golden.mjs — golden-set eval harness (#1354)
 
   --replay         Replay recorded fixtures (default; offline, $0, deterministic)
   --live           Call the model live via openai-eval.mjs (needs key + cv.md)
@@ -66,9 +64,16 @@ if (args.includes('--help') || args.includes('-h')) {
   --allow-missing  Replay: grade only the recorded cases instead of failing on
                    cases with no fixture for --model
   --help           Show this help
-`);
-  process.exit(0);
-}
+`;
+
+const args = process.argv.slice(2);
+// Fail fast on a mistyped flag before it can fall through to the defaults:
+// `--modle gpt-4o-mini --allow-missing` silently graded the cheap-stub
+// fixtures and could print PASS at exit 0 — a verdict on a model nobody asked
+// about. validateFlags also owns --help/-h (an unknown flag still errors even
+// when --help is present).
+validateFlags(args, ['--replay', '--live', '--model', '--golden', '--fixtures', '--allow-missing', '--help', '-h'], HELP,
+  { valueFlags: ['--model', '--golden', '--fixtures'], requireOperand: true });
 
 const mode  = args.includes('--live') ? 'live' : 'replay';
 const model = argValue('--model') || 'cheap-stub';

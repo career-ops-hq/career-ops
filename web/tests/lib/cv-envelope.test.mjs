@@ -483,3 +483,72 @@ test("createCvEnvelopeFilter: a mid-line closer does not end the body", () => {
   assert.equal(result.html, body);
   assert.ok(!display.includes("trailing"), `body leaked: ${JSON.stringify(display)}`);
 });
+
+test("parseCvEnvelope: a json payload wrapped in a markdown code fence still renders", () => {
+  // Given the agent obeyed the markers but fenced the payload like chat output,
+  // with each marker line also carrying a backtick
+  const payload = { lang: "en", name: "Jane Doe" };
+  const text =
+    'Working.\n`<<cv-json format="letter">>`\n```json\n' +
+    JSON.stringify(payload, null, 2) +
+    '\n```\n`<</cv-json>>`\n\nVERDICT: 5/5 — emitted';
+
+  // Then the fence is stripped and the payload parses, with a visible warning
+  const result = parseCvEnvelope(text);
+  assert.equal(result.ok, true);
+  assert.equal(result.format, "letter");
+  assert.deepEqual(result.payload, payload);
+  assert.deepEqual(result.warnings, [
+    "The agent wrapped the payload in a markdown code fence; the fence was ignored.",
+  ]);
+});
+
+test("parseCvEnvelope: a lone leading fence is not stripped, so truncation still fails", () => {
+  // Given a payload where only the opening fence line exists (genuinely cut off)
+  const text = '<<cv-json>>\n```json\n{ "lang": "en"\n';
+
+  // Then the body is not partially rescued: the run still fails loudly
+  const result = parseCvEnvelope(text);
+  assert.equal(result.ok, false);
+});
+
+test("parseCvEnvelope: a fenced body that is not JSON still fails", () => {
+  // Given a body wrapped in a fence whose contents are not JSON
+  const result = parseCvEnvelope('<<cv-json>>\n```json\nnot json at all\n```\n<</cv-json>>');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not valid JSON/);
+});
+
+test("parseCvEnvelope: html keeps byte-exact behavior even around backticks in the body", () => {
+  // Given an html envelope whose body contains fence-looking lines
+  const body = `${DOC}\n\`\`\`\ntrailing prose`;
+  const result = parseCvEnvelope(`<<cv-html format="a4">>\n${body}\n<</cv-html>>`);
+  assert.equal(result.ok, true);
+  assert.equal(result.html, body);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("createCvEnvelopeFilter: a fenced json body stays out of the run log", () => {
+  // Given the fenced payload that production observed (coupa/GLM run), streamed
+  // in awkward chunks
+  const payload = `{ "lang": "en", "page_format": "letter" }`;
+  const { display, result } = feed(
+    'Working.\n`<<cv-json format="letter">>`\n```json\n' + payload + '\n```\n`<</cv-json>>`\nVERDICT: 5/5\n',
+    4,
+  );
+
+  // Then the payload never reaches the display, and result() parses it
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.payload, JSON.parse(payload));
+  assert.ok(!display.includes("lang"), `body leaked: ${JSON.stringify(display)}`);
+});
+
+test("parseCvEnvelope: a prompt-echo example line with trailing prose is still not an envelope", () => {
+  // Given a CLI echoing the instruction text, whose example marker carries prose
+  // after its closing backtick
+  const result = parseCvEnvelope(
+    'The first line contains only `<<cv-json format="a4">>`, and nothing else on that line.\nVERDICT: 1/5',
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error, /no .*envelope/i);
+});

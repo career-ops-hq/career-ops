@@ -39,6 +39,7 @@
 5e. FIXED TERM → 起草之前，提示 JD 中明确写出的固定期限信息（只提醒，继续执行）
 6. ANALYZE     → 识别页面上所有可见的表单问题
 7. GENERATE    → 为每个问题生成个性化回答
+7a. FACT GATE  → 对起草的回答运行 `verify-cv-facts.mjs`；通过之前不展示任何回答
 7b. SWEEP      → 在 Save/Next/Continue/Submit 之前，列出当前步骤的所有必填项，并确认每一项都不为空
 8. PRESENT     → 输出可直接复制粘贴的格式化回答
 9. PERSIST     → 把最终填写/提交的回答保存到这个职位自己的报告中，绝不写到其他报告
@@ -307,6 +308,22 @@ process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1
 7. **信息披露的分寸**：被问到实际安排类问题时如实回答，但不要在无关的动机/匹配类回答中主动透露敏感或只该给 HR 的细节。
 
 在把任何开放式回答标记为可以直接复制粘贴之前，按该字段已确认的限制统计**最终**回答的长度，包括空格和标点。对于 HTML 的 `maxlength`，使用浏览器中 JavaScript 字符串的长度（UTF-16 码元），这与控件实际执行的计算方式相同。对于字数限制，如果表单显示了计数器，以它为准。超出限制的回答要缩短并重新统计；如果不删掉关键事实就无法压到限制以内，标记出来让候选人修改，而不是作为可用的回答给出。每次修改后都要重新检查。对每个有已确认限制的回答，在旁边显示 `已用/允许 字符数`（或字数）；没有确认限制时显示 `limit unknown`。没有限制信息，绝不能当作回答长度没问题的证据。
+
+## 步骤 7a — 对起草的回答运行事实关卡
+
+在展示任何回答之前，先对所有起草的回答运行事实关卡，无人值守运行时也一样。检查生成简历的同一个关卡也检查这些回答：来源中没有写明的数字、雇主、职位名称或工具，都会被拦下。
+
+1. 把每个回答的正文写入 `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`（`data_root` 取自 `node doctor.mjs --json`），每个回答一段。不要写入表单问题本身，也不要写入任何"Ask candidate"行：问题里的数字属于雇主，不属于候选人。
+2. 如果候选人在本次对话中为这次投递说明了某个事实（离职通知期、入职日期、薪资数字），把候选人的原话逐字写入 `{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`。这里只放候选人自己的话，绝不放起草的回答。只有这次运行为这次投递写入了这个文件，才把它传给关卡：候选人为另一个职位给出的信息，即使文件名相同，也不能作为这次投递的依据。
+3. 用所有存在的主要来源运行关卡：
+
+   ```bash
+   node verify-cv-facts.mjs "{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md" --source "{data_root}/cv.md" --source "{profile}" --source "{data_root}/article-digest.md" --source "{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md"
+   ```
+
+   设置了 `CAREER_OPS_PROFILE` 时，`{profile}` 是它指向的文件，否则是 `{data_root}/config/profile.yml`。文件不存在的 `--source` 不要传：关卡会拒绝不存在的来源。只有当候选人同意在这次投递中使用 `cv.md` 里某个 ask-first 条目时，才传 `--allow-ask=<id>`。
+4. 退出码 1 表示被拦下。对列出的每一项，要么把这个数字或名称从回答中删掉，要么按 AGENTS.md 中的四种结果问候选人。候选人确认的数字，写进第 2 步的输入文件（只用于这次投递），或者通过 `add` 模式写进 `cv.md`（用于所有投递）。绝不为了让某项通过关卡而改写回答的措辞。重新运行，直到通过。无人值守运行时，被拦下的字段留空，并列入 `needs_confirmation` 行。
+5. `warn` 结论算通过。把其中的提醒写进下面输出格式的 Notes 部分。
 
 **输出格式：**
 

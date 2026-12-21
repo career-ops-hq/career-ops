@@ -94,6 +94,7 @@ import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { unwrapPandocLine } from './lib/cv-markdown.mjs';
 // The section-title table and its folding live in lib/cv-section-aliases.mjs, so
 // the cv.md checks read the same names this script renders. Re-exported for the
 // tests and callers that import them from here.
@@ -417,7 +418,7 @@ function normalizeTextForATS(html) {
 
 
 function normalizeSectionTitle(text) {
-  return text
+  let title = text
     .replace(/<[^>]+>/g, ' ')
     .replace(/\{\{[^}]+\}\}/g, ' ')
     .replace(/&amp;/g, '&')
@@ -425,6 +426,9 @@ function normalizeSectionTitle(text) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+  // `## Summary:` and `## 技能：` title the same section as `## Summary`.
+  while (title.endsWith(':') || title.endsWith('\uFF1A')) title = title.slice(0, -1).trimEnd();
+  return title;
 }
 
 function sectionKey(text) {
@@ -445,13 +449,29 @@ function extractRenderedSectionOrder(html) {
   return sections;
 }
 
+// A heading's trailing Pandoc attribute block (`{#education .unnumbered}`,
+// `{-}`): each attribute is an `#id`, a `.class`, `-` or a `key=value`. A title
+// that ends in literal braces (`Tools {C++, Python}`) keeps them.
+const PANDOC_ATTRIBUTES_RE = /\{(?:\s*(?:[#.][^\s{}"=]+|-|[^\s{}"=#.-][^\s{}"=]*=(?:"[^"]*"|[^\s{}"]+))(?=[\s}]))+\s*\}\s*$/;
+
+// A cv.md heading's level and title. The `#` prefix is read from the line as
+// written, so a body span that wraps it (`[## Honors]{.smallcaps}`) stays body
+// text. In the title, Pandoc's `[Education]{.smallcaps}` span, its hard-break
+// backslash and a trailing `{#education}` attribute block are markup, not part
+// of the title (#4879).
+function sourceHeading(line) {
+  const heading = String(line).match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+  if (!heading) return null;
+  return { level: heading[1].length, title: unwrapPandocLine(heading[2]).replace(PANDOC_ATTRIBUTES_RE, '').trimEnd() };
+}
+
 function extractSourceSectionOrder(markdown) {
   const sections = [];
 
   for (const line of markdown.split(/\r?\n/)) {
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    const heading = sourceHeading(line);
     if (!heading) continue;
-    const text = normalizeSectionTitle(heading[2]);
+    const text = normalizeSectionTitle(heading.title);
     if (!text) continue;
     sections.push({ key: sectionKey(text), title: text });
   }
@@ -616,8 +636,8 @@ export function validateLockedSections(html, cvMarkdown, lockedKeys) {
   const sourceLines = cvMarkdown.split(/\r?\n/);
   const headings = [];
   sourceLines.forEach((line, index) => {
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
-    if (heading) headings.push({ index, level: heading[1].length, key: sectionKey(heading[2]) });
+    const heading = sourceHeading(line);
+    if (heading) headings.push({ index, level: heading.level, key: sectionKey(heading.title) });
   });
   const sourceMap = new Map();
   const sourceLevels = new Map();
@@ -625,7 +645,8 @@ export function validateLockedSections(html, cvMarkdown, lockedKeys) {
     if (sourceLevels.has(heading.key) && sourceLevels.get(heading.key) <= heading.level) return;
     const next = headings.slice(i + 1).find(other => other.level <= heading.level);
     const end = next ? next.index : sourceLines.length;
-    const body = sourceLines.slice(heading.index + 1, end);
+    // A Pandoc span in the body is compared as the text the CV shows.
+    const body = sourceLines.slice(heading.index + 1, end).map(unwrapPandocLine);
     sourceMap.set(heading.key, body.length ? body.join('\n') + '\n' : '');
     sourceLevels.set(heading.key, heading.level);
   });
@@ -2697,10 +2718,22 @@ const LOCAL_ASSET_TYPES = new Set(['image', 'font', 'stylesheet']);
  *   `baseDir` and `photoPath` are real paths (realpathSync).
  * @returns {boolean}
  */
-export function pdfRequestAllowed({ url, resourceType = '', isMainDocument = true }, { mainDocUrl, baseDir, photoPath = null }) {
+// Chromium canonicalizes a Windows drive letter in a file: URL to upper case,
+// while pathToFileURL keeps the case it was given. A checkout opened as
+// `c:\...` (VS Code, a service started in a lowercase path) therefore requests
+// `file:///C:/...` for a document we named `file:///c:/...`, and an exact
+// comparison refused the CV page itself (net::ERR_FAILED). Only on Windows: on
+// a case-sensitive POSIX filesystem `/c:/` and `/C:/` are two different
+// directories, so the comparison stays exact there.
+function canonicalFileUrl(url, platform) {
+  if (platform !== 'win32') return url;
+  return url.replace(/^file:\/\/\/([a-zA-Z])(:|%3A)/, (_, drive) => `file:///${drive.toUpperCase()}:`);
+}
+
+export function pdfRequestAllowed({ url, resourceType = '', isMainDocument = true }, { mainDocUrl, baseDir, photoPath = null, platform = process.platform }) {
   if (url.startsWith('data:')) return true;
   if (!url.startsWith('file:')) return false;
-  if (url === mainDocUrl) return isMainDocument;
+  if (canonicalFileUrl(url, platform) === canonicalFileUrl(mainDocUrl, platform)) return isMainDocument;
   if (!LOCAL_ASSET_TYPES.has(resourceType)) return false;
   let real;
   try {

@@ -193,13 +193,10 @@ export function extractLevels(title) {
   return levels;
 }
 
+// "Jr."/"Sr."/"Snr" count as the words they stand for, so an abbreviated
+// junior title meets the same seniority gate as a spelled-out one.
 function extractSeniorities(title) {
-  return new Set(
-    normalizeTitle(title)
-      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
-      .split(/\s+/)
-      .filter(w => SENIORITY_TOKENS.has(w))
-  );
+  return statedSeniorities(title);
 }
 
 /**
@@ -210,8 +207,7 @@ function extractSeniorities(title) {
  * opening from two (two different boards), so the title is the only evidence.
  *
  * An aggregator often abbreviates the employer's title, so "Sr."/"Snr" and
- * "Jr." count as the words they stand for here. roleFuzzyMatch does not need
- * this: it never splits on a seniority word stated on one side only.
+ * "Jr." count as the words they stand for here, as they do in roleFuzzyMatch.
  *
  * @param {string} a - First role title.
  * @param {string} b - Second role title.
@@ -255,7 +251,12 @@ export function extractShortAcronyms(title) {
   const letters = text.replace(/[^\p{L}]/gu, '');
   if (letters === '' || letters.replace(/\p{Lu}/gu, '') === '') return new Set();
   const found = text.match(/(?<![A-Za-z0-9])[A-Z]{2,3}(?![A-Za-z0-9])/g) ?? [];
-  return new Set(found.filter(w => !SHORT_ACRONYM_NOISE.has(w)));
+  // A code that mixes capitals and digits splits a title the same way: the
+  // finance process codes (P2P, R2R, O2C), network generations (4G, 5G) and
+  // support tiers (L2, L3).
+  const mixed = (text.match(/(?<![A-Za-z0-9])[A-Z0-9]{2,4}(?![A-Za-z0-9])/g) ?? [])
+    .filter(w => /[A-Z]/.test(w) && /\d/.test(w));
+  return new Set([...found, ...mixed].filter(w => !SHORT_ACRONYM_NOISE.has(w)));
 }
 
 /**

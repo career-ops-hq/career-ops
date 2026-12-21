@@ -55,7 +55,7 @@ export function extractUrls(text) {
   const out = new Set();
   const trim = (u) => u.replace(/&amp;/g, '&').replace(/[.,;:!?)\]'"]+$/, '');
   for (const m of text.matchAll(/https?:\/\/[^\s<>"'`)\]]+/gi)) out.add(trim(m[0]));
-  const plain = text.replace(/<[^>]+>/g, ' ').replace(/https?:\/\/\S+/gi, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, ' ');
+  const plain = text.replace(/<[^>]+>/g, ' ').replace(/https?:\/\/\S+/gi, ' ').replace(/(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.]+/g, ' ');
   for (const m of plain.matchAll(/(?<![\w./-])(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:github|gitlab|linkedin)\.com)(?:\/[^\s<>"'`)\]]*)?/gi)) {
     out.add(`https://${trim(m[0])}`);
   }

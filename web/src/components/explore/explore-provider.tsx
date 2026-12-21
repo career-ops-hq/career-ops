@@ -24,6 +24,41 @@ import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
+import { intlLocale, type T, type Vars } from "@/lib/i18n";
+
+export type ExploreMsg =
+  | { kind: "t"; key: string; vars?: Vars; formatCount?: boolean }
+  | { kind: "n"; count: number; one: string; other: string }
+  | { kind: "raw"; text: string };
+
+function msg(key: string, vars?: Vars, formatCount?: boolean): ExploreMsg {
+  return { kind: "t", key, vars, formatCount };
+}
+
+function msgN(count: number, one: string, other: string): ExploreMsg {
+  return { kind: "n", count, one, other };
+}
+
+function rawMsg(text: string): ExploreMsg | null {
+  return text ? { kind: "raw", text } : null;
+}
+
+export function renderExploreMsg(t: T, m: ExploreMsg | null | undefined): string {
+  if (!m) return "";
+  if (m.kind === "raw") return m.text;
+  if (m.kind === "n") return t.n(m.count, m.one, m.other);
+  const vars =
+    m.formatCount && typeof m.vars?.n === "number"
+      ? { ...m.vars, n: m.vars.n.toLocaleString(intlLocale(t.locale)) }
+      : m.vars;
+  return t(m.key, vars);
+}
+
+function isExploreMsg(v: unknown): v is ExploreMsg {
+  if (!v || typeof v !== "object") return false;
+  const kind = (v as { kind?: unknown }).kind;
+  return kind === "t" || kind === "n" || kind === "raw";
+}
 
 export type Phase =
   | "idle"
@@ -62,10 +97,10 @@ type ExploreCtx = {
   companiesAvailable: number;
   capHit: boolean;
   droppedNoDate: number;
-  status: string;
+  status: ExploreMsg | null;
   employerOutcome: EmployerScanOutcome | null;
   partial: boolean;
-  error: string;
+  error: ExploreMsg | null;
   /** The failure was the structured "scanner absent from this checkout" 400,
    *  not a runtime scan error, so it drives the "full toolkit" panel over a retry. */
   scannerMissing: boolean;
@@ -111,8 +146,8 @@ type ResultSnapshot = {
   droppedNoDate: number;
   sources: Partial<Record<DiscoverySource, SourceState>>;
   partial: boolean;
-  status: string;
-  error: string;
+  status: ExploreMsg | string | null;
+  error: ExploreMsg | string | null;
   scannerMissing: boolean;
   added: string[];
   aiTrace: AiTraceChunk[];
@@ -144,9 +179,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
   const [companiesAvailable, setCompaniesAvailable] = useState(0);
   const [capHit, setCapHit] = useState(false);
   const [droppedNoDate, setDroppedNoDate] = useState(0);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<ExploreMsg | null>(null);
   const [partial, setPartial] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ExploreMsg | null>(null);
   const [scannerMissing, setScannerMissing] = useState(false);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState<Set<string>>(new Set());
@@ -191,9 +226,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setCapHit(false);
     setDroppedNoDate(0);
     setPartial(false);
-    setError("");
+    setError(null);
     setScannerMissing(false);
-    setStatus("Casting the net across the ATS network…");
+    setStatus(msg("Casting the net across the ATS network…"));
     const init: Partial<Record<DiscoverySource, SourceState>> = {};
     for (const a of employer ? f.employers ?? [] : f.ats) init[a] = { state: "queued" };
     setSources(init);
@@ -202,7 +237,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // empty and returned to the form. It is written once the run has settled.
 
     const acc: DiscoveredOffer[] = [];
-    let sawError = "";
+    let sawError: ExploreMsg | null = null;
+    let sawErrorText = "";
     let aborted = false;
     let sawScannerMissing = false; // the structured 400 (data-only checkout), not a runtime scan error
     let companiesScannedAcc = 0; // 0 at the end = the directories never downloaded → degraded, not empty
@@ -216,7 +252,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       switch (ev.kind) {
         case "atsStart":
           setPhase("scanning");
-          setStatus(`Walking ${ATS_LABEL[ev.ats as AtsSource] ?? ev.ats} — ${ev.companies.toLocaleString()} companies`);
+          setStatus(msg("Walking {ats} — {n} companies", { ats: ATS_LABEL[ev.ats as AtsSource] ?? ev.ats, n: ev.companies }, true));
           setSources((s) => ({ ...s, [ev.ats]: { ...s[ev.ats as AtsSource], state: "active", companies: ev.companies } }));
           break;
         case "progress":
@@ -261,7 +297,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "error":
-          sawError = ev.message;
+          sawErrorText = ev.message;
+          sawError = rawMsg(ev.message);
           break;
         default:
           break;
@@ -271,25 +308,30 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     try {
       // Next.js patches window.fetch and aborts it on any router/history update.
       // Discover died in ~100ms with a silent AbortError. XMLHttpRequest is not patched.
-      const { status, errorBody } = await postNdjsonXhr("/api/explore", employer ? employerRequest(f) : f, handleEvent);
-      if (status >= 400) {
+      const { status: httpStatus, errorBody } = await postNdjsonXhr("/api/explore", employer ? employerRequest(f) : f, handleEvent);
+      if (httpStatus >= 400) {
         sawScannerMissing = isScannerMissing(errorBody);
-        const msg =
+        const bodyMsg =
           errorBody && typeof errorBody === "object" && "error" in errorBody ? errorBody.error : null;
-        sawError =
-          typeof msg === "string" && msg
-            ? msg
-            : sawScannerMissing
-              ? "The scanner isn't available."
-              : `Discovery failed (${status}).`;
+        if (typeof bodyMsg === "string" && bodyMsg) {
+          sawErrorText = bodyMsg;
+          sawError = rawMsg(bodyMsg);
+        } else {
+          sawError = sawScannerMissing
+            ? msg("The scanner isn't available.")
+            : msg("Discovery failed ({status}).", { status: httpStatus });
+        }
       }
     } catch (e) {
       aborted = isAbortError(e);
-      sawError = aborted
-        ? "Discover was interrupted before it finished. Run it again."
-        : e instanceof Error
-          ? e.message
-          : "stream error";
+      if (aborted) {
+        sawError = msg("Discover was interrupted before it finished. Run it again.");
+      } else if (e instanceof Error) {
+        sawErrorText = e.message;
+        sawError = rawMsg(e.message);
+      } else {
+        sawError = msg("stream error");
+      }
     }
 
     // The run has settled, so the URL can carry the search again (shareable, and
@@ -300,12 +342,12 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     if (employer) {
       runningRef.current = false;
       // A missing terminal summary is interruption, even with zero results.
-      const outcome: EmployerScanOutcome = employerResult ?? { state: acc.length ? "partial" : "failed", message: `Incomplete scan — ${(f.employers ?? []).map(id => EMPLOYER_LABEL[id]).join(", ")}: ${sawError || "source stream ended before completion"}.` };
+      const outcome: EmployerScanOutcome = employerResult ?? { state: acc.length ? "partial" : "failed", message: `Incomplete scan — ${(f.employers ?? []).map(id => EMPLOYER_LABEL[id]).join(", ")}: ${sawErrorText || "source stream ended before completion"}.` };
       setEmployerOutcome(outcome);
-      setStatus("");
+      setStatus(null);
       setPartial(outcome.state !== "complete");
       setMatchCount(acc.length);
-      setError("");
+      setError(null);
       setPhase(acc.length ? "results" : outcome.state === "failed" ? "failed" : outcome.state === "partial" ? "degraded" : "empty-loose");
       return;
     }
@@ -328,7 +370,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       }
       setMatchCount(acc.length);
       setPhase("revealing");
-      setStatus(`${acc.length} fresh role${acc.length === 1 ? "" : "s"} found — free.`);
+      setStatus(msgN(acc.length, "{n} fresh role found — free.", "{n} fresh roles found — free."));
       window.setTimeout(() => {
         if (runs.current.owns(run)) setPhase("results");
       }, 850);
@@ -356,7 +398,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     const run = runs.current.start();
     runningRef.current = true;
     setPhase("casting");
-    setStatus("Loading fresh matches…");
+    setStatus(msg("Loading fresh matches…"));
     setEmployerOutcome(null);
     setOffers([]);
     setMatchCount(0);
@@ -366,7 +408,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setDroppedNoDate(0);
     setPartial(false);
     setSources({});
-    setError("");
+    setError(null);
     try {
       // A finite ceiling, not `all`: explorer-view renders every offer it gets,
       // so an unbounded list would be an unbounded DOM. `count` below stays the
@@ -374,14 +416,14 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       const r = await fetch(`/api/whats-new?limit=${MAX_OFFER_LIMIT}`);
       if (!runs.current.owns(run)) return;
       if (!r.ok) {
-        setError(`Couldn't load fresh matches (${r.status}).`);
+        setError(msg("Couldn't load fresh matches ({status}).", { status: r.status }));
         setPhase("failed");
         return;
       }
       const d = await r.json().catch(() => null);
       if (!runs.current.owns(run)) return;
       if (!d || !Array.isArray(d.offers)) {
-        setError("Couldn't load fresh matches — unexpected response.");
+        setError(msg("Couldn't load fresh matches — unexpected response."));
         setPhase("failed");
         return;
       }
@@ -392,7 +434,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       setPhase(list.length > 0 ? "results" : "empty-current");
     } catch (e) {
       if (!runs.current.owns(run)) return;
-      setError(e instanceof Error ? e.message : "Couldn't load fresh matches.");
+      setError(e instanceof Error ? rawMsg(e.message) : msg("Couldn't load fresh matches."));
       setPhase("failed");
     } finally {
       if (runs.current.owns(run)) runningRef.current = false;
@@ -411,10 +453,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       });
       const d = (await r.json()) as { added?: number; error?: string };
       if (d.error || !r.ok) {
-        setError(d.error || `Couldn't add roles to Inbox (${r.status}).`);
+        setError(d.error ? rawMsg(d.error) : msg("Couldn't add roles to Inbox ({status}).", { status: r.status }));
         return 0;
       }
-      setError("");
+      setError(null);
       if (d.added && d.added > 0) {
         setAdded((s) => new Set([...s, ...fresh.map((o) => o.url)]));
         // The new inbox rows were written server-side. Invalidate the Next router
@@ -454,9 +496,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setSources({});
     setMatchCount(0);
     setCompaniesScanned(0);
-    setStatus("");
+    setStatus(null);
     setPartial(false);
-    setError("");
+    setError(null);
     setScannerMissing(false);
     setAiTrace([]);
     setAiCost({ searches: 0, candidates: 0, fetches: 0 });
@@ -490,9 +532,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setMatchCount(0);
     setAiTrace([]);
     setAiCost({ searches: 0, candidates: 0, fetches: 0 });
-    setError("");
+    setError(null);
     setScannerMissing(false);
-    setStatus("Casting across the open web…");
+    setStatus(msg("Casting across the open web…"));
     // Same as the scan path: do not replaceState while /api/explore/ai is in
     // flight. The URL is written once the hunt has settled.
 
@@ -501,7 +543,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     const parser = makeAiStreamParser();
 
     const acc: DiscoveredOffer[] = [];
-    let sawError = "";
+    let sawError: ExploreMsg | null = null;
     let aborted = false;
     let sawScannerMissing = false; // the structured 400 (capability absent from this checkout), not a runtime error
     const handle = (chunks: AiTraceChunk[]) => {
@@ -546,9 +588,13 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
         sawScannerMissing = isScannerMissing(d);
-        sawError = d.error || (sawScannerMissing ? "AI search isn't available." : `AI search failed (${r.status}).`);
+        sawError = d.error
+          ? rawMsg(String(d.error))
+          : sawScannerMissing
+            ? msg("AI search isn't available.")
+            : msg("AI search failed ({status}).", { status: r.status });
       } else if (!r.body) {
-        sawError = "No response stream.";
+        sawError = msg("No response stream.");
       } else {
         const reader = r.body.getReader();
         const dec = new TextDecoder();
@@ -561,7 +607,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (e) {
       aborted = isAbortError(e);
-      if (!aborted) sawError = e instanceof Error ? e.message : "stream error";
+      if (!aborted) sawError = e instanceof Error ? rawMsg(e.message) : msg("stream error");
     }
 
     if (!runs.current.owns(run)) return;
@@ -570,13 +616,13 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     if (acc.length > 0) {
       setMatchCount(acc.length);
       setPhase("revealing");
-      setStatus(`${acc.length} candidate${acc.length === 1 ? "" : "s"} found.`);
+      setStatus(msgN(acc.length, "{n} candidate found.", "{n} candidates found."));
       window.setTimeout(() => {
         if (runs.current.owns(run)) setPhase("results");
       }, 850);
     } else if (aborted) {
       setPhase("idle");
-      setStatus("");
+      setStatus(null);
     } else if (sawError) {
       setError(sawError);
       setScannerMissing(sawScannerMissing);
@@ -628,8 +674,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setDroppedNoDate(snap.droppedNoDate ?? 0);
     setSources(snap.sources ?? {});
     setPartial(!!snap.partial);
-    setStatus(typeof snap.status === "string" ? snap.status : "");
-    setError(typeof snap.error === "string" ? snap.error : "");
+    setStatus(isExploreMsg(snap.status) ? snap.status : typeof snap.status === "string" ? rawMsg(snap.status) : null);
+    setError(isExploreMsg(snap.error) ? snap.error : typeof snap.error === "string" ? rawMsg(snap.error) : null);
     setScannerMissing(!!snap.scannerMissing);
     setAdded(new Set(Array.isArray(snap.added) ? snap.added : []));
     setAiTrace(Array.isArray(snap.aiTrace) ? snap.aiTrace : []);

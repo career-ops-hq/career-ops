@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { statsModel } from "@/lib/analytics/view-model.mjs";
 import type { StatsModel, BreakdownSection, ThresholdSection, VendorSection } from "@/lib/analytics/view-model.mjs";
 import { sentRateLabel, sentRateTitle } from "@/lib/analytics/sent-rate-label.mjs";
+import { useT } from "@/components/i18n-provider";
 
 // The "Insights" view: analyze-patterns.mjs, rendered.
 //
@@ -13,6 +14,7 @@ import { sentRateLabel, sentRateTitle } from "@/lib/analytics/sent-rate-label.mj
 // filters their search by. The gating lives in lib/analytics/view-model.mjs and
 // is unit-tested; this file only renders the decision.
 export function SearchInsights() {
+  const t = useT();
   const [model, setModel] = useState<StatsModel | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -41,8 +43,8 @@ export function SearchInsights() {
   if (!model || model.state === "unavailable") {
     return (
       <Empty
-        title="Pattern analysis isn't available"
-        body="This needs analyze-patterns.mjs in the career-ops checkout. Everything else on this page still works."
+        title={t("Pattern analysis isn't available")}
+        body={t("This needs analyze-patterns.mjs in the career-ops checkout. Everything else on this page still works.")}
       />
     );
   }
@@ -54,7 +56,7 @@ export function SearchInsights() {
       // The core's own words, plus the distance to the bar. Showing "4 of 5" is
       // the difference between "come back later" and knowing exactly when.
       <div className="mt-6 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-8 text-center">
-        <p className="font-display text-lg text-landing">Not enough applications yet</p>
+        <p className="font-display text-lg text-landing">{t("Not enough applications yet")}</p>
         <p className="mx-auto mt-1.5 max-w-md text-sm text-muted">{message}</p>
         {threshold ? (
           <div className="mx-auto mt-5 max-w-xs">
@@ -62,7 +64,7 @@ export function SearchInsights() {
               <div className="h-full rounded-full bg-brand/70" style={{ width: `${pct}%` }} />
             </div>
             <p className="mt-2 text-xs tabular-nums text-faint">
-              {current} of {threshold} applications
+              {t("{current} of {threshold} applications", { current, threshold })}
             </p>
           </div>
         ) : null}
@@ -71,7 +73,7 @@ export function SearchInsights() {
   }
 
   if (model.sections.length === 0) {
-    return <Empty title="No patterns to show yet" body="Outcomes are what this reads — record a few and they'll appear here." />;
+    return <Empty title={t("No patterns to show yet")} body={t("Outcomes are what this reads — record a few and they'll appear here.")} />;
   }
 
   return (
@@ -107,15 +109,16 @@ function Empty({ title, body }: { title: string; body: string }) {
 }
 
 function Threshold({ section }: { section: ThresholdSection }) {
+  const t = useT();
   return (
-    <Panel title={section.label} hint={section.sampleSize ? `${section.sampleSize} decided outcomes` : undefined}>
+    <Panel title={section.label} hint={section.sampleSize ? t("{n} decided outcomes", { n: section.sampleSize }) : undefined}>
       <p className="mt-2 text-3xl tabular-nums text-foreground">
         {/* Withheld when the core says the sample does not support it: a
             "recommended 4.7" off three outcomes reads as a rule. */}
         {section.value === null ? <span className="text-faint">—</span> : section.value.toFixed(1)}
       </p>
       {section.provisional && (
-        <p className="mt-1 text-xs text-muted">Too few decided outcomes to recommend a cutoff yet.</p>
+        <p className="mt-1 text-xs text-muted">{t("Too few decided outcomes to recommend a cutoff yet.")}</p>
       )}
       {section.note && <p className="mt-2 text-sm text-muted">{section.note}</p>}
     </Panel>
@@ -123,9 +126,10 @@ function Threshold({ section }: { section: ThresholdSection }) {
 }
 
 function Breakdown({ section }: { section: BreakdownSection }) {
+  const t = useT();
   const top = Math.max(1, ...section.rows.map((r) => Number(r.total) || 0));
   return (
-    <Panel title={section.label} hint={section.partial ? "some rows have no recorded value" : undefined}>
+    <Panel title={section.label} hint={section.partial ? t("some rows have no recorded value") : undefined}>
       <div className="mt-3 grid gap-2">
         {section.rows.map((row, i) => {
           const label = String(row[section.dimension] ?? "—");
@@ -155,21 +159,28 @@ function Breakdown({ section }: { section: BreakdownSection }) {
 }
 
 function Vendor({ section }: { section: VendorSection }) {
+  const t = useT();
   if (!section.claimable) {
     return (
       <Panel title={section.label}>
         {/* No chart at all, and the reason stated. An advance rate over 0
             identified applications is not a small number, it is no number. */}
         <p className="mt-2 text-sm text-muted">
-          {section.identified} of the applications could be matched to an ATS vendor
-          {section.minSampleForClaim ? `, and ${section.minSampleForClaim} are needed before a per-vendor rate means anything` : ""}.
+          {section.minSampleForClaim
+            ? t("{identified} of the applications could be matched to an ATS vendor, and {min} are needed before a per-vendor rate means anything.", {
+                identified: section.identified,
+                min: section.minSampleForClaim,
+              })
+            : t("{identified} of the applications could be matched to an ATS vendor.", {
+                identified: section.identified,
+              })}
         </p>
       </Panel>
     );
   }
   const top = Math.max(1, ...section.rows.map((r) => Number(r.submitted ?? r.total) || 0));
   return (
-    <Panel title={section.label} hint={`${section.coveragePct}% of applications identified`}>
+    <Panel title={section.label} hint={t("{pct}% of applications identified", { pct: section.coveragePct })}>
       <div className="mt-3 grid gap-2">
         {section.rows.map((row, i) => {
           const label = String(row.vendor ?? "—");
@@ -188,7 +199,7 @@ function Vendor({ section }: { section: VendorSection }) {
               <span
                 className="w-12 shrink-0 text-right text-xs tabular-nums text-faint"
                 title={provisional && section.minSampleForClaim
-                  ? `Fewer than ${section.minSampleForClaim} applications through this vendor, so no rate is claimed yet`
+                  ? t("Fewer than {min} applications through this vendor, so no rate is claimed yet", { min: section.minSampleForClaim })
                   : undefined}
               >
                 {rate !== null && Number.isFinite(rate) ? `${rate}%` : "—"}

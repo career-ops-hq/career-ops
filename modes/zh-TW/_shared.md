@@ -178,6 +178,19 @@
 9. **向 tracker 新增紀錄時必須使用 TSV 格式** — 嚴禁直接編輯 `applications.md`，將 TSV 檔寫入 `batch/tracker-additions/` 目錄，由 `merge-tracker.mjs` 統一合併。先寫一行**欄位名稱**，其下正好一行資料（參見 AGENTS.md 的 "TSV Format for Tracker Additions"）。有了這行欄位名稱，`merge-tracker.mjs` 才能依名稱解析各欄位，而不必猜測哪一欄是 score、哪一欄是 status。
 10. **每一份評估報告的開頭，必須包含 `**URL:**` 欄位。**
 
+### 工具 (Tools)
+
+| 工具 | 用途 |
+|------|------|
+| WebSearch | 薪酬調查、產業趨勢、公司文化、LinkedIn 聯絡人，以及 JD 的備用取得途徑 |
+| WebFetch | 從靜態頁面擷取 JD 的備用方式 |
+| Playwright | 確認職缺是否仍在招募（browser_navigate + browser_snapshot）。**嚴禁讓 2 個以上的 agent 同時操控同一個 Playwright/MCP 瀏覽器工作階段。** |
+| Read | cv.md、_profile.md、article-digest.md、cv-template.html |
+| Write | 產生 PDF 用的暫存 HTML、報告 .md、寫入 `{DATA_ROOT}/batch/tracker-additions/` 的 tracker 新增 TSV（嚴禁直接寫入 `applications.md`） |
+| Edit | 修正報告及其他已產生的內容。嚴禁直接編輯 tracker 表格：新列以 TSV 寫入後由 `node merge-tracker.mjs` 合併，狀態與備註的變更一律透過 `node set-status.mjs` |
+| Canva MCP | 選用的視覺版履歷產生。複製基礎設計、編輯文字、匯出 PDF。需要 `profile.yml` 中的 `cv.canva_resume_design_id` |
+| Bash | `node generate-pdf.mjs`、`node merge-tracker.mjs`、`node set-status.mjs` |
+
 ---
 
 ## 寫作風格校準 (Writing Style Calibration)

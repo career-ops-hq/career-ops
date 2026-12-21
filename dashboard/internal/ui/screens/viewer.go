@@ -1,6 +1,7 @@
 package screens
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -97,6 +98,12 @@ func parseCoverLetterPath(lines []string, careerOpsPath string) string {
 		if inCoverSection {
 			if m := reCoverLetterPDF.FindStringSubmatch(line); m != nil {
 				relPath := m[1]
+				// The report is model-written from an untrusted posting, so this
+				// line is input rather than an instruction: without the guard a
+				// crafted ".." component opens any PDF the user can read.
+				if !data.IsSafeRepoRelativePath(relPath) {
+					continue
+				}
 				abs := filepath.Join(careerOpsPath, filepath.FromSlash(relPath))
 				if _, err := os.Stat(abs); err == nil {
 					return relPath
@@ -161,7 +168,7 @@ func (m *ViewerModel) Resize(width, height int) {
 func (m ViewerModel) Update(msg tea.Msg) (ViewerModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case StatusUpdateFailedMsg:
-		m.flash = "Could not update status: " + msg.Err
+		m.flash = i18n.Current.FlashStatusFailed + msg.Err
 		return m, nil
 	case tea.KeyMsg:
 		m.flash = ""
@@ -174,7 +181,7 @@ func (m ViewerModel) Update(msg tea.Msg) (ViewerModel, tea.Cmd) {
 
 		case "o":
 			if m.jobURL == "" {
-				m.flash = "No URL found for this application"
+				m.flash = i18n.Current.FlashNoURL
 				break
 			}
 			url := m.jobURL
@@ -245,7 +252,7 @@ func (m ViewerModel) Update(msg tea.Msg) (ViewerModel, tea.Cmd) {
 	case PipelineOpenFailedMsg:
 		// Issue 3913: main.go routes this to the active screen; while the
 		// viewer is open, the pipeline's flash line is not on screen.
-		m.flash = "Could not open " + msg.Target + ": " + msg.Err
+		m.flash = fmt.Sprintf(i18n.Current.FlashOpenFailed, msg.Target, msg.Err)
 	}
 
 	return m, nil
@@ -313,7 +320,7 @@ func (m ViewerModel) renderBody() string {
 
 	if len(m.renderedLines) == 0 {
 		emptyStyle := lipgloss.NewStyle().Foreground(m.theme.Subtext)
-		return padStyle.Render(emptyStyle.Render("(empty file)"))
+		return padStyle.Render(emptyStyle.Render(i18n.Current.EmptyFile))
 	}
 
 	end := m.scrollOffset + bh
@@ -376,6 +383,9 @@ func (m ViewerModel) renderAll() []string {
 		}
 
 		if isSpecialBlockLine(trimmed) {
+			if num := strings.TrimSpace(m.app.ReportNumber); num != "" && strings.HasPrefix(trimmed, "**Date:**") {
+				styled = append(styled, m.styleLine("**#:** "+num))
+			}
 			styled = append(styled, m.styleLine(line))
 			i++
 			continue
@@ -898,7 +908,7 @@ func (m ViewerModel) renderFooter() string {
 		piece("Esc", i18n.Current.HelpBack, true),
 	)
 	if m.coverLetterPath != "" {
-		pieces = append(pieces, helpPiece{text: "  " + keyStyle.Render("L") + descStyle.Render(" cover letter")})
+		pieces = append(pieces, helpPiece{text: "  " + keyStyle.Render("L") + descStyle.Render(i18n.Current.HelpCoverLetter)})
 	}
 
 	return oneLine(m.width, style, joinHelp(budget, pieces, "", ""))

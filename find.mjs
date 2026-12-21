@@ -32,6 +32,7 @@ import { resolvePdfIndexPath, resolveWorkspaceRootFor, pathIsInside, pathIsInsid
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -168,10 +169,14 @@ export function findMatches(rows, query, pdfIndex = new Map()) {
     const nq = normNum(q);
     hits = rows.filter(r => String(r.trackerNum) === nq || r.reportNum === nq);
   } else {
-    const ql = q.toLowerCase();
+    // NFKC first: a name typed precomposed and the same name stored decomposed (macOS) are one name.
+    // ς -> σ: toLowerCase picks the final form by position, so the same letters would otherwise
+    // fold differently in a query and in the longer stored name.
+    const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/ς/g, 'σ');
+    const ql = fold(q);
     hits = rows.filter(r =>
-      r.company.toLowerCase().includes(ql) ||
-      r.role.toLowerCase().includes(ql) ||
+      fold(r.company).includes(ql) ||
+      fold(r.role).includes(ql) ||
       roleFuzzyMatch(r.company, q) ||
       roleFuzzyMatch(r.role, q));
   }
@@ -192,18 +197,9 @@ const USAGE = `Usage:
 
 function parseArgs(argv) {
   const args = argv.slice(2);
-
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
-
-  const unknownFlags = args.filter(a => a.startsWith('-') && !KNOWN_FLAGS.includes(a));
-  if (unknownFlags.length) {
-    console.error(`Error: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${KNOWN_FLAGS.join(', ')}`);
-    console.error(USAGE);
-    process.exit(1);
-  }
+  // The shared check looks at every flag before --help, so `--help --bogus`
+  // names --bogus instead of printing the usage at exit 0 (#5181).
+  validateFlags(args, KNOWN_FLAGS, USAGE);
 
   const json = args.includes('--json');
   const query = args.filter(a => a !== '--json').join(' ').trim();

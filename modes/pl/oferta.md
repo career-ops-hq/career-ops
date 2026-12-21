@@ -140,7 +140,7 @@ Sygnały (szczegóły w `modes/oferta.md` -> Block G):
 - **Tabela sygnałów:** każdy sygnał z ustaleniem i wagą (Positive / Neutral / Concerning)
 - **Kontekst:** zastrzeżenia (rola niszowa, sektor publiczny, rekrutacja ciągła itd.)
 
-**Prior-contact FYI (nie wpływa na score):** uruchom `node company-history.mjs --company "<firma>"` i postępuj według `responsiveness.label`, jak opisano w `modes/oferta.md`. Nie zmienia ani score, ani Assessment.
+**Prior-contact FYI (nie wpływa na score):** nigdy nie wpisuj nazwy firmy w wiersz poleceń, nawet w cudzysłowie (może zawierać `$`, backticki, cudzysłowy lub `;`): zapisz `{"company": "…"}` narzędziem do plików w pliku JSON, uruchom `node company-history.mjs --input {json-file}` i postępuj według `responsiveness.label`, jak opisano w `modes/oferta.md`. Nie zmienia ani score, ani Assessment.
 
 **Przypadki szczególne:** sektor publiczny i uczelnie (60-90 dni to norma), rekrutacja ciągła, role niszowe i kierownicze, startupy z niejasnym zakresem. Bez daty i bez innych sygnałów ostrzegawczych: `Proceed with Caution` z notą o ograniczonych danych -- nigdy `Suspicious` bez dowodów.
 

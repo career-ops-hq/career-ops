@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Send } from "lucide-react";
 import { useApply } from "@/components/apply/apply-provider";
 import { applyDestination, applyOpenArgs } from "@/lib/apply-destination.mjs";
+import { useT } from "@/components/i18n-provider";
 
 export function useStartApply() {
   const router = useRouter();
@@ -35,6 +36,7 @@ export function ApplyButton({
   alreadyOnReport?: boolean;
 }) {
   const start = useStartApply();
+  const t = useT();
   const dest = applyDestination({ n, pdfOnDisk: pdfReady, postingUrl: url, alreadyOnReport });
 
   if (dest.kind !== "apply") {
@@ -60,11 +62,11 @@ export function ApplyButton({
       }
       title={
         quiet
-          ? "Below the apply line or flagged caution. Opens the form pre-filled. You review and submit it yourself."
-          : "Opens the form pre-filled. You review and submit it yourself."
+          ? t("Below the apply line or flagged caution. Opens the form pre-filled. You review and submit it yourself.")
+          : t("Opens the form pre-filled. You review and submit it yourself.")
       }
     >
-      <Send className="size-3.5" /> Apply
+      <Send className="size-3.5" /> {t("Apply")}
     </button>
   );
 }

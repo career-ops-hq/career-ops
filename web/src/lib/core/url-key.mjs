@@ -33,6 +33,7 @@
 const TRACKING_PARAMS = [
   /^utm_/i, /^gh_src$/i, /^fbclid$/i, /^gclid$/i,
   /^mc_cid$/i, /^mc_eid$/i, /^igshid$/i, /^_hsenc$/i, /^_hsmi$/i, /^trk$/i, /^trackingid$/i,
+  /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
 
 /**
@@ -47,15 +48,16 @@ function foldHostname(host) {
 /**
  * Promote a known identity-bearing SPA fragment into a functional query key
  * before generic URL normalization drops the fragment. Most fragments are
- * presentation-only. The narrow exceptions are recognized `#/job/{id}` and
- * `#/jobs/{id}` routes, including a trailing slash and a `#!` prefix.
+ * presentation-only. The narrow exceptions are recognized `#/job/{id}`,
+ * `#/jobs/{id}` and `#detail/job/{id}` (RippleHire) routes, including a
+ * trailing slash and a `#!` prefix.
  * A lang, language, or locale query inside that fragment is copied onto the
  * comparison URL. MokaHR keeps its established board-specific key.
  *
  * @param {URL} url
  */
 export function promoteKnownFragmentIdentity(url) {
-  const match = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match) return;
   let jobId;
   try { jobId = decodeURIComponent(match[1]); } catch { return; }
@@ -162,7 +164,7 @@ export const LANGUAGE_PARAMS = ["language", "lang", "locale"];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: "", script: "" };
   const frag = new URLSearchParams(match[3]);
   let language = "";
@@ -273,7 +275,7 @@ export function postingUrlRelation(rawA, rawB) {
   return a.language && b.language ? "distinct" : "one-sided-language";
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com)$/;
+const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an
@@ -293,7 +295,8 @@ function sameJobSpelling(a, b) {
 
 const SAME_JOB_TRACKING = [
   /^ref$/i, /^src$/i, /^source$/i,
-  /^lever-origin$/i, /^lever-source$/i, /^rltr$/i,
+  // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
+  /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
@@ -379,6 +382,34 @@ function indeedJobId(url) {
   return jk && /^[\w-]+$/.test(jk) ? jk : null;
 }
 
+function googleCareersId(url) {
+  if (url.hostname !== "www.google.com" && url.hostname !== "google.com") return null;
+  return /^\/about\/careers\/applications\/jobs\/results\/(\d+)(?:-[^/]*)?\/?$/i.exec(url.pathname)?.[1] ?? null;
+}
+
+const PERSONIO_POSTING_HOST = /^([a-z0-9][a-z0-9-]*)\.jobs\.personio\.(?:de|com)$/;
+
+/**
+ * Personio's posting id with its tenant, or null when this URL is not a
+ * Personio posting page.
+ *
+ * A tenant serves one board, with the same posting ids, on two hosts:
+ * `{tenant}.jobs.personio.de` and `{tenant}.jobs.personio.com`
+ * (providers/personio.mjs keys a posting the same way, in
+ * personioListingIdentity). Keyed on the full URL, a row saved under one host
+ * came back as new once the careers_url moved to the other. The tenant stays
+ * in the key because ids are numbered per tenant. The `language` param is
+ * left to the posting-language rule, as on every other host.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function personioJobId(url) {
+  const host = url.hostname.match(PERSONIO_POSTING_HOST);
+  const match = host && url.pathname.match(/^\/job\/(\d+)\/?$/);
+  return match ? `${host[1]}/${match[1]}` : null;
+}
+
 export function canonicalJobKey(raw) {
   if (typeof raw !== "string") return "";
   const s = raw.trim();
@@ -396,6 +427,15 @@ export function canonicalJobKey(raw) {
   // posting, not a Greenhouse one).
   canonicalizeKnownPostingUrl(u);
 
+  const google = googleCareersId(u);
+  if (google) return `google-careers:${google}`;
+
+  if (/\.icims\.com$/.test(u.hostname)) {
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+    }
+  }
+
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
@@ -404,6 +444,9 @@ export function canonicalJobKey(raw) {
 
   const smartRecruiters = smartRecruitersJobId(u);
   if (smartRecruiters) return `smartrecruiters:${smartRecruiters}`;
+
+  const personio = personioJobId(u);
+  if (personio) return `personio:${personio}`;
 
   if (u.hostname === "jobs.ashbyhq.com") {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, "$1");
@@ -429,9 +472,20 @@ export function canonicalJobKey(raw) {
   }
   if (/^[\w-]+\.wd[\w-]*\.myworkdayjobs\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/[^/]+\/job\/)/, "");
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, "$1");
   }
   if (/^wd[\w-]*\.myworkdaysite\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/recruiting\/[^/]+\/[^/]+\/job\/)/, "");
+    out.pathname = out.pathname.replace(/^(\/recruiting\/[^/]+\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, "$1");
+  }
+  if (out.hostname === "jobs.jobvite.com") {
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/[^/]+)\/apply$/, "$1");
+  }
+  if (/\.recruitee\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/o\/[^/]+)\/c\/new$/, "$1");
+  }
+  if (/\.teamtailor\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, "$1");
   }
   return out.toString();
 }

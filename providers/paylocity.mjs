@@ -56,9 +56,12 @@ const TIMEOUT_MS = 30_000;
 // time inside 30 s blocks (9,052 of 10,252 boards got a 429; 10 h run).
 // The provider therefore spaces requests itself, for every worker, and treats a
 // 429 as a host-wide pause rather than a per-board retry.
-const MIN_INTERVAL_MS = Number.isFinite(Number(process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS))
-  && process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS !== undefined
-  ? Number(process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS)
+const rawMinInterval = process.env.CAREER_OPS_PAYLOCITY_MIN_INTERVAL_MS;
+const parsedMinInterval = rawMinInterval !== undefined && rawMinInterval.trim() !== ''
+  ? Number(rawMinInterval)
+  : NaN;
+const MIN_INTERVAL_MS = Number.isFinite(parsedMinInterval) && parsedMinInterval >= 0
+  ? parsedMinInterval
   : 400;
 const DEFAULT_BLOCK_MS = 30_000;
 // The shared retry honours a Retry-After header (up to maxDelayMs * 4) and
@@ -138,9 +141,9 @@ export function boardUrl(guid) {
  * @returns {string | null}
  */
 export function resolveBoardUrl(entry) {
-  const rawApi = typeof entry?.api === 'string' ? entry.api : '';
-  const rawCareers = typeof entry?.careers_url === 'string' ? entry.careers_url : '';
-  const raw = (rawApi || rawCareers).trim();
+  const rawApi = typeof entry?.api === 'string' ? entry.api.trim() : '';
+  const rawCareers = typeof entry?.careers_url === 'string' ? entry.careers_url.trim() : '';
+  const raw = rawApi || rawCareers;
   if (!raw) return null;
   let parsed;
   try {
@@ -148,7 +151,7 @@ export function resolveBoardUrl(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== HOST) return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hostname.toLowerCase() !== HOST) return null;
   return boardUrl(parsed.pathname.match(BOARD_PATH_RE)?.[1]);
 }
 

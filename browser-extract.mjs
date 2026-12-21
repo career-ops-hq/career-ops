@@ -39,8 +39,10 @@
  * those hard errors (`code: "empty_text"`) rather than a successful-looking
  * empty JD — the documented silent fallback only fires if the tool actually
  * reports failure. So is a Cloudflare challenge or block page served in place
- * of the posting (`code: "bot_challenge"`). Reuses liveness-browser.mjs's SSRF host guard and
- * realistic-UA context so it isn't instantly bot-walled.
+ * of the posting (`code: "bot_challenge"`), and so is LinkedIn's sign-in wall
+ * served in place of a LinkedIn posting (`code: "sign_in_required"`). Reuses
+ * liveness-browser.mjs's SSRF host guard and realistic-UA context so it isn't
+ * instantly bot-walled.
  */
 
 import { readFileSync, existsSync } from 'fs';
@@ -64,6 +66,7 @@ import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { linkedInCanonicalKey } from './lib/linkedin-url.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 
@@ -117,7 +120,12 @@ export function resolveExtractorMode(profilePath = getProfilePath()) {
 // Collapse runs of whitespace and cap length so the JD text stays compact.
 export function compactText(s, cap = JD_TEXT_CAP) {
   const text = String(s ?? '').replace(/[ \t ]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  return text.length > cap ? `${text.slice(0, cap)}…` : text;
+  if (text.length <= cap) return text;
+  if (!(cap > 0)) return '';
+  let cut = cap;
+  const code = text.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return `${text.slice(0, cut)}…`;
 }
 
 /**
@@ -149,9 +157,16 @@ export function normalizeJd(raw, finalUrl, textCap = JD_TEXT_CAP) {
   const domText = compactText(String(raw?.text || ''), Infinity);
   const text = ldText.length > domText.length ? ldText : domText;
 
+  const domTitle = compactText(String(raw?.title || ''), Infinity);
+  // A title is plain text, not markup: decode entities (twice, as jdHtmlToText does,
+  // since JSON-LD is often escaped again) but never strip tags, so a literal
+  // "Engineer <C++>" keeps its angle brackets.
+  const ldTitle = typeof raw?.jsonLdTitle === 'string' ? decodeEntities(decodeEntities(raw.jsonLdTitle)) : '';
+  const resolvedTitle = domTitle || compactText(ldTitle.replace(/\s+/g, ' ').trim(), Infinity);
+
   return {
     url: finalUrl,
-    title: compactText(raw?.title || raw?.jsonLdTitle || '', 300),
+    title: compactText(resolvedTitle, 300),
     text: compactText(text, textCap),
     // For the liveness check in jdFailure() only. `text` has had nav/header/footer
     // stripped, and an expired-posting banner often sits in one of them. Never
@@ -258,10 +273,24 @@ export function normalizeWorkdayJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(info.jobReqId)) meta.push(`Req ID: ${str(info.jobReqId)}`);
   if (info.canApply === false) meta.push('Applications closed (canApply: false)');
 
+  // Retain bounded facts from this SAME parsed response. Missing or malformed
+  // canApply is unknown, never true; no canonical path is made from the input.
+  const hasCanApply = Object.hasOwn(info, 'canApply');
+  const jobPostingInfo = {};
+  for (const [field, limit] of [['title', 1000], ['jobReqId', 300], ['externalPath', 2048]]) {
+    const value = info[field];
+    if (Object.hasOwn(info, field) && typeof value === 'string' && value.trim()
+        && value.length <= limit && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)) jobPostingInfo[field] = value;
+  }
+  if (hasCanApply && typeof info.canApply === 'boolean') jobPostingInfo.canApply = info.canApply;
+  const sourceFacts = { type: 'workday-cxs', canApplyState: !hasCanApply ? 'absent'
+    : typeof info.canApply === 'boolean' ? 'boolean' : 'invalid', jobPostingInfo };
+
   return {
     url: postingUrl,
     title: compactText(str(info.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    sourceFacts,
   };
 }
 
@@ -345,7 +374,7 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
   if (!job) return null;
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
-  const body = str(job.descriptionPlain);
+  const body = str(job.descriptionPlain) || jdHtmlToText(job.descriptionHtml);
   if (!body) return null;
 
   const meta = [];
@@ -366,13 +395,19 @@ export function normalizeAshbyJob(json, jobId, postingUrl, textCap = JD_TEXT_CAP
   else if (job.isRemote === true) meta.push('Work model: Remote');
   if (job.isListed === false) meta.push('Not currently listed (isListed: false)');
 
+  // Preserve the actual field from this same parsed job, not an inferred
+  // status from wording in the JD. Missing/invalid is never listed=true.
+  const hasIsListed = Object.hasOwn(job, 'isListed');
+  const sourceFacts = { type: 'ashby-listing', isListedState: !hasIsListed ? 'absent'
+    : typeof job.isListed === 'boolean' ? 'boolean' : 'invalid',
+    ...(hasIsListed && typeof job.isListed === 'boolean' ? { isListed: job.isListed } : {}) };
   return {
     url: postingUrl,
     title: compactText(str(job.title), 300),
     text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
-    // isListed:false is NOT closure: Ashby serves an unlisted posting by direct
-    // link and it can still take applications. The note in the text is the only
-    // carrier; closure needs independent evidence.
+    // An unlisted posting can still accept applications. Preserve the observed
+    // value as evidence, not a closure verdict.
+    sourceFacts,
   };
 }
 
@@ -504,9 +539,12 @@ async function fetchGreenhouseJd(apiUrl, postingUrl, textCap, timeoutMs) {
  *
  * `descriptionPlain` is already plain text but is only the first slice of the
  * JD. `lists` carries the labeled sections ("Requirements", "Nice to have")
- * as separate HTML blocks, and `additionalPlain` the trailing "Life at …" /
- * benefits / comp copy — both appended in the order the rendered page shows
- * them, or the JD loses its requirements and its comp entirely. The share is
+ * as separate HTML blocks, `salaryDescriptionPlain` the pay section, and
+ * `additionalPlain` the trailing "Life at …" / benefits / comp copy — all
+ * appended in the order the rendered page shows them, or the JD loses its
+ * requirements and its comp entirely. The pay section is free text: usually a
+ * pay range or a pay-transparency note, but some boards put the whole
+ * responsibilities and requirements block in it. The share is
  * not marginal: on a sampled gopuff posting `descriptionPlain` is 760 chars
  * against 938 in `additionalPlain`, and `additionalPlain` is never contained
  * in `descriptionPlain` (checked over 10 postings on two boards). Do NOT also
@@ -541,8 +579,9 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
     : '';
   // Lever can leave the plain-text fields empty while still serving the HTML.
   const intro = str(json.descriptionPlain) || jdHtmlToText(json.description);
+  const pay = str(json.salaryDescriptionPlain) || jdHtmlToText(json.salaryDescription);
   const closing = str(json.additionalPlain) || jdHtmlToText(json.additional);
-  const body = [intro, lists, closing].filter(Boolean).join('\n\n');
+  const body = [intro, lists, pay, closing].filter(Boolean).join('\n\n');
   if (!body) return null;
 
   const meta = [];
@@ -643,7 +682,10 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
 
   const loc = json?.location || {};
   const meta = [];
-  const where = str(loc.fullLocation) || [str(loc.city), str(loc.country)].filter(Boolean).join(', ');
+  // The street address exists only in location.address; fullLocation carries
+  // the region but stops at the city, so the address goes in front of it.
+  const place = str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(', ');
+  const where = [str(loc.address).replace(/\s+/g, ' '), place].filter(Boolean).join(', ');
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');
   else if (loc.hybrid === true) meta.push('Work model: Hybrid');
@@ -752,7 +794,12 @@ export function normalizeHireHiveJob(json, id, postingUrl, textCap = JD_TEXT_CAP
   const location = buildLocation(json);
   if (location) meta.push(`Location: ${location}`);
   if (str(json.type?.name)) meta.push(`Job type: ${str(json.type.name)}`);
-  const posted = str(json.published_date) || (Number.isFinite(json.publishedDate) ? new Date(json.publishedDate * 1000).toISOString() : '');
+  let posted = str(json.published_date);
+  if (!posted && Number.isFinite(json.publishedDate) && json.publishedDate > 0) {
+    const ms = json.publishedDate >= 1e12 ? json.publishedDate : json.publishedDate * 1000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) posted = d.toISOString();
+  }
   if (posted) meta.push(`Posted: ${posted.slice(0, 10)}`);
   return {
     url: postingUrl,
@@ -947,7 +994,7 @@ export function normalizeHibobJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (str(ad.employmentType)) meta.push(`Type: ${str(ad.employmentType)}`);
   const min = field('payTransparencyMinSalary');
   const max = field('payTransparencyMaxSalary');
-  const range = [min, max].filter((v) => typeof v === 'number' && v > 0).map((v) => v.toLocaleString('en-US')).join(' – ');
+  const range = [min, max].filter((v) => Number.isFinite(v) && v > 0).map((v) => v.toLocaleString('en-US')).join(' – ');
   if (range) meta.push(`Salary: ${[range, str(field('payTransparencySalaryCurrency')), str(field('payTransparencySalaryPayPeriod'))].filter(Boolean).join(' ')}`);
 
   return {
@@ -1174,6 +1221,34 @@ export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) 
 }
 
 /**
+ * LinkedIn's sign-in wall served in place of a LinkedIn posting, as a jd-mode
+ * failure, or null. Pure — exported for tests.
+ *
+ * Logged out, linkedin.com/jobs/view/<id> is sometimes the guest posting page
+ * and sometimes a wall: a redirect to /authwall, or an HTTP 429 followed by a
+ * redirect to the home page. Both clear the length floor, and neither is caught
+ * by landedPageFailure(): /authwall keeps the posting id inside its
+ * sessionRedirect parameter, so it does not read as leaving the posting, and
+ * the home page has no sign-in sentence for liveness to match. LinkedIn shows a
+ * posting only on a URL that carries its id, so a LinkedIn posting read from a
+ * page whose URL does not carry the same id is refused (linkedInCanonicalKey(),
+ * the posting identity url-key.mjs dedups by). `sign_in_required` is the code
+ * liveness gives a sign-in page.
+ *
+ * @param {string} requestedUrl - the posting URL the caller asked for
+ * @param {string} readUrl - the URL of the document that was read
+ */
+export function linkedInWallFailure(requestedUrl, readUrl) {
+  const posting = linkedInCanonicalKey(requestedUrl);
+  if (!posting || linkedInCanonicalKey(readUrl) === posting) return null;
+  return {
+    error: `LinkedIn served ${readUrl} instead of the posting (${posting}): a sign-in wall or another page, not the JD`,
+    code: 'sign_in_required',
+    url: readUrl,
+  };
+}
+
+/**
  * Write a jd-mode result to stdout, or fail with `empty_text` when the
  * extraction came back empty enough to be useless.
  *
@@ -1333,6 +1408,7 @@ export function landedPageFailure(postingUrl, result, status = 0, documentUrl = 
  */
 export function normalizeListing(anchors, finalUrl, max = DEFAULT_LISTING_MAX) {
   const jobs = [];
+  if (!(max > 0)) return { url: finalUrl, jobs };
   const seen = new Set();
   for (const a of Array.isArray(anchors) ? anchors : []) {
     const label = String(a?.label ?? '').replace(/\s+/g, ' ').trim();
@@ -1410,7 +1486,9 @@ export function parseArgs(argv) {
   // capped at nothing is a meaningful request), the other two do not.
   const num = (flag, ok, fallback) => {
     if (!hasFlag(args, flag)) return fallback;
-    const n = Number(flagValue(args, flag));
+    const raw = flagValue(args, flag);
+    if (raw == null || typeof raw === 'boolean' || String(raw).trim() === '') return fallback;
+    const n = Number(raw);
     return Number.isInteger(n) && ok(n) ? n : fallback;
   };
 
@@ -1678,14 +1756,17 @@ async function main() {
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
     } else {
-      const challenge = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
-      const result = challenge ? null : normalizeJd(raw, finalUrl, maxChars);
+      // A wall served in place of the posting: Cloudflare's, or LinkedIn's
+      // sign-in page, judged by the URL the document read was loaded from.
+      const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl })
+        || linkedInWallFailure(url, readDocument?.url || finalUrl);
+      const result = wall ? null : normalizeJd(raw, finalUrl, maxChars);
       // Judged whenever the page loaded another document on its own, whether
       // that landed during the hydration wait or mid-read, and whatever
       // history.replaceState() did to its URL since.
       const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, readDocument.url) : null;
-      if (challenge || closed) {
-        console.error(JSON.stringify(challenge || closed));
+      if (wall || closed) {
+        console.error(JSON.stringify(wall || closed));
         process.exitCode = 1;
       } else {
         // The landed document's status, only for a document the page loaded

@@ -29,6 +29,46 @@ func TestDeriveNoteFields(t *testing.T) {
 			last:     "2026-06-05",
 		},
 		{
+			name: "Workday work from home label is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "Applied via Workday; Location: Work from Home, United States",
+			},
+			location: "Work From Home, United States",
+			workMode: "Remote",
+		},
+		{
+			name: "WFH next to a city is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "WFH, Austin, TX",
+			},
+			location: "Austin, TX",
+			workMode: "Remote",
+		},
+		{
+			name: "telecommute next to a city is remote, not on-site",
+			app: model.CareerApplication{
+				Notes: "Telecommute; Denver, CO",
+			},
+			location: "Denver, CO",
+			workMode: "Remote",
+		},
+		{
+			name: "work from home with office days stays hybrid",
+			app: model.CareerApplication{
+				Notes: "Hybrid: 2 days work from home; Austin, TX",
+			},
+			location: "Austin, TX",
+			workMode: "Hybrid",
+		},
+		{
+			name: "a word containing wfh letters is not a remote label",
+			app: model.CareerApplication{
+				Notes: "Location: Cardiff, UK; team wfhq",
+			},
+			location: "Cardiff, UK",
+			workMode: "Full",
+		},
+		{
 			name: "labelled location outside the city list",
 			app: model.CareerApplication{
 				Notes: "Location: Cardiff, UK; via company site",
@@ -494,27 +534,27 @@ func TestBuildMoneySpanRegex(t *testing.T) {
 		{
 			name:    "single bare symbol ($)",
 			input:   []string{"$"},
-			wantPat: `(~?(?:\$)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*(?:\$)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:\$))`,
+			wantPat: `(~?(?:\$)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*(?:\$|US\$ ?|USD\$ ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+(?:\$|US\$ ?|USD\$ ?)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:\$))`,
 		},
 		{
 			name:    "single ISO code (PLN)",
 			input:   []string{"PLN"},
-			wantPat: `(~?(?:PLN ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*(?:PLN ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:PLN))`,
+			wantPat: `(~?(?:PLN ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*(?:PLN ?|US\$ ?|USD\$ ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+(?:PLN ?|US\$ ?|USD\$ ?)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:PLN))`,
 		},
 		{
 			name:    "two ISO codes (PLN, UAH)",
 			input:   []string{"PLN", "UAH"},
-			wantPat: `(~?(?:PLN ?|UAH ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*(?:PLN ?|UAH ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:PLN|UAH))`,
+			wantPat: `(~?(?:PLN ?|UAH ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*(?:PLN ?|UAH ?|US\$ ?|USD\$ ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+(?:PLN ?|UAH ?|US\$ ?|USD\$ ?)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:PLN|UAH))`,
 		},
 		{
 			name:    "mixed bare + ISO ($ bare, PLN ISO)",
 			input:   []string{"$", "PLN"},
-			wantPat: `(~?(?:\$|PLN ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*(?:\$|PLN ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:\$|PLN))`,
+			wantPat: `(~?(?:\$|PLN ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*(?:\$|PLN ?|US\$ ?|USD\$ ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+(?:\$|PLN ?|US\$ ?|USD\$ ?)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:\$|PLN))`,
 		},
 		{
 			name:    "metachar token (escaped via QuoteMeta)",
 			input:   []string{"A.B"},
-			wantPat: `(~?(?:A\.B ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*(?:A\.B ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:A\.B))`,
+			wantPat: `(~?(?:A\.B ?)\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*(?:A\.B ?|US\$ ?|USD\$ ?)?\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+(?:A\.B ?|US\$ ?|USD\$ ?)\d[\d,]*(?:\.\d+)?[KkMmBb]?)?)|(?:^|[^\p{L}\p{N}])(~?\d[\d,]*(?:\.\d+)?[KkMmBb]?(?:\s*[-–—]\s*\d[\d,]*(?:\.\d+)?[KkMmBb]?|\s+to\s+\d[\d,]*(?:\.\d+)?[KkMmBb]?)?\s+(?:A\.B))`,
 		},
 	}
 	for _, tc := range cases {

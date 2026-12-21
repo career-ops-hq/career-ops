@@ -247,6 +247,10 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'company_aliases',
   'portal_health_threshold',
   'portal_health_stale_days',
+  'host_pacing',
+  'rate_limit_retry',
+  'index',
+  'index_per_company',
 ];
 
 export function portalTopLevelTypos(config) {
@@ -499,6 +503,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       }
       validateKeywordList(config.visa_filter.positive, 'visa_filter.positive', errors);
       validateKeywordList(config.visa_filter.negative, 'visa_filter.negative', errors);
+      validateKeywordList(config.visa_filter.location_pass, 'visa_filter.location_pass', errors);
     }
   }
 

@@ -23,7 +23,7 @@ export async function POST() {
   }
 
   try {
-    const child = spawn(process.execPath, [script], {
+    const child = spawn(process.execPath, [script, "--interactive"], {
       cwd: resolveCodeRoot(process.cwd(), process.env),
       detached: true,
       stdio: "ignore",

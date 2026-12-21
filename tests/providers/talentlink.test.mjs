@@ -433,3 +433,40 @@ test('resolveDetailPage() keeps the configured posting page only on the career p
   assert.equal(resolveDetailPage('details.html', vendor), 'https://acme.recruitmentplatform.com/FO/ABC/components/details.html');
   assert.equal(resolveDetailPage('https://acme.recruitmentplatform.com/details.html', resolveBoard(BOARD)), 'https://acme.recruitmentplatform.com/details.html');
 });
+
+// ── Employer pages that only link to the vendor's apply form ────────────────
+// Such a page carries no FO widget; the site id sits in the link,
+//   https://{tenant}.recruitmentplatform.com/syndicated/lay/syd_apply.cfm?id=<SITEID>
+//   https://{tenant}.recruitmentplatform.com/apply-app/pages/application-form?jobId=<SITEID>-<n>
+// and the FO API answers for it on the same host.
+const SYND = `https://emea3.recruitmentplatform.com/syndicated/lay/syd_apply.cfm?id=${SITE_ID}&lang=en`;
+const APPLY = `https://emea3.recruitmentplatform.com/apply-app/pages/application-form?jobId=${SITE_ID}-4521&langCode=en_GB`;
+
+test('detect() claims an apply-form link and fetch() reads the FO API without a career page', async () => {
+  assert.deepEqual(talentlink.detect({ name: 'Acme', careers_url: SYND }), { url: SYND });
+  assert.deepEqual(talentlink.detect({ name: 'Acme', careers_url: APPLY }), { url: APPLY });
+  for (const u of [SYND, APPLY]) {
+    const { ctx, calls } = makeCtx({ pages: [jobsPage([row(4521)])] });
+    const jobs = await talentlink.fetch({ name: 'Acme', careers_url: u }, ctx);
+    assert.equal(jobs.length, 1, u);
+    assert.equal(jobs[0].url, `https://emea3.recruitmentplatform.com/apply-app/pages/application-form?jobId=${SITE_ID}-4521`, u);
+    assert.equal(jobs[0].externalId, '4521');
+    assert.ok(calls.every((c) => c.url.startsWith('https://emea3.recruitmentplatform.com/fo/rest/')), 'no career page is fetched');
+    assert.ok(calls.every((c) => c.opts?.redirect === 'error'), 'redirect: error on every request');
+    assert.equal(listCalls(calls)[0].opts.headers.username, `${SITE_ID}:guest:FO`);
+  }
+});
+
+test('apply-form links with a bad site id, host or path are not claimed', async () => {
+  for (const careers_url of [
+    'https://emea3.recruitmentplatform.com/syndicated/lay/syd_apply.cfm?id=short',
+    'https://emea3.recruitmentplatform.com/syndicated/lay/syd_apply.cfm',
+    `https://emea3.recruitmentplatform.com/apply-app/pages/application-form?jobId=${SITE_ID}`,
+    `https://emea3.recruitmentplatform.com/apply-app/pages/application-form?jobId=x${SITE_ID}-1`,
+    `https://emea3.recruitmentplatform.com/apply-app/pages/application-form`,
+    `http://emea3.recruitmentplatform.com/syndicated/lay/syd_apply.cfm?id=${SITE_ID}`,
+    `https://evil.example/syndicated/lay/syd_apply.cfm?id=${SITE_ID}`,
+  ]) {
+    assert.equal(talentlink.detect({ name: 'Acme', careers_url }), null, careers_url);
+  }
+});

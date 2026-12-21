@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -71,17 +72,129 @@ func TestParseStatusLedgerLatestDate(t *testing.T) {
 			t.Errorf("LatestDate[%d] = %q, want no entry", absent, d)
 		}
 	}
-	// The funnel view is untouched by the date fold: row 8's bad date still
-	// counts toward Reached, and row 5's retracted Interview still counts
-	// (the rank rule has always been "ever written", and this change keeps it).
+	// Reached has no date gate, so row 8's unusable date still counts. It
+	// drops retracted stages as funnel-stages.mjs does, so row 5's mis-clicked
+	// Interview does not count.
 	if got.Reached[8] != 1 {
-		t.Errorf("Reached[8] = %d, want 1 (lenient funnel rule unchanged)", got.Reached[8])
+		t.Errorf("Reached[8] = %d, want 1 (the funnel has no date gate)", got.Reached[8])
+	}
+	if got.Reached[5] != 1 {
+		t.Errorf("Reached[5] = %d, want 1 (the retracted Interview proves nothing)", got.Reached[5])
 	}
 	if got.Reached[1] != 4 {
 		t.Errorf("Reached[1] = %d, want 4 (Interview follows Assessment)", got.Reached[1])
 	}
 	if parseFunnelHistory(ledger)[1] != got.Reached[1] {
 		t.Error("parseFunnelHistory must be the Reached view of parseStatusLedger")
+	}
+}
+
+// Reached must fold retractions the way parseStatusLogStages in
+// funnel-stages.mjs does, so the Progress funnel agrees with stats.mjs and the
+// web.
+func TestParseStatusLedgerReached(t *testing.T) {
+	cases := []struct {
+		name   string
+		ledger []string
+		want   map[int]int
+	}{
+		{
+			name: "set-status --undo takes the undone stage out",
+			ledger: []string{
+				"1\t2026-11-25\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-12-01\tApplied\tOffer\tset-status\t",
+				"1\t2026-12-07\t-\t-\tset-status\tundo Applied → Offer",
+			},
+			want: map[int]int{1: 1},
+		},
+		// Ported from tests/funnel-stages.test.mjs and
+		// tests/funnel-stages-retracted-set.test.mjs.
+		{
+			name: "the revert after a retraction proves nothing",
+			ledger: []string{
+				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-10-02\tApplied\tOffer\tset-status\t",
+				"1\t2026-10-02\t-\t-\tmanual\tmis-click",
+				"1\t2026-10-02\tOffer\tApplied\tset-status\t",
+				"2\t2026-10-01\tApplied\tInterview\tset-status\t",
+				"2\t2026-10-05\tInterview\tRejected\tset-status\t",
+			},
+			want: map[int]int{1: 1, 2: 4},
+		},
+		{
+			name: "the revert proves nothing in another case either",
+			ledger: []string{
+				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-10-02\tApplied\tOffer\tset-status\t",
+				"1\t2026-10-02\t-\t-\tmanual\tmis-click",
+				"1\t2026-10-02\toffer\tApplied\tmanual\t",
+			},
+			want: map[int]int{1: 1},
+		},
+		{
+			name: "a retraction after a correction removes the corrected stage",
+			ledger: []string{
+				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-10-05\tApplied\tInterview\tset-status\t",
+				"1\t2026-10-04\tApplied\tInterview\tcorrection\twrong day",
+				"1\t2026-10-06\t-\t-\tmanual\tnever happened",
+			},
+			want: map[int]int{1: 1},
+		},
+		{
+			name: "consecutive retractions keep every retracted stage out",
+			ledger: []string{
+				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-10-02\tApplied\tInterview\tset-status\t",
+				"1\t2026-10-02\t-\t-\tmanual\tmis-click one",
+				"1\t2026-10-03\t-\t-\tmanual\tmis-click two",
+				"1\t2026-10-03\tInterview\tApplied\tset-status\t",
+			},
+			want: map[int]int{1: 1},
+		},
+		{
+			name: "torn lines are skipped",
+			ledger: []string{
+				"1\t2026-09-01\toffer\tdiscarded\r",
+				"1\t2026-09-02\tApplied\tRejected",
+				"2\t2026-09-01\tOffer\tHired",
+				"1junk\t2026-09-01\tOffer\tHired",
+				"1\t\tOffer\tHired",
+			},
+			want: map[int]int{1: 5, 2: 5},
+		},
+		// Two more rules of the same fold.
+		{
+			name: "a correction keeps its place, so a retraction still takes the latest line",
+			ledger: []string{
+				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-10-05\tApplied\tInterview\tset-status\t",
+				"1\t2026-10-09\tInterview\tOffer\tset-status\t",
+				"1\t2026-10-04\tApplied\tInterview\tcorrection\twrong day",
+				"1\t2026-10-10\t-\t-\tset-status\tundo Interview → Offer",
+			},
+			want: map[int]int{1: 4},
+		},
+		{
+			name: "a retraction discounts only its own row's next line",
+			ledger: []string{
+				"1\t2026-10-01\tEvaluated\tApplied\tset-status\t",
+				"1\t2026-10-02\tApplied\tOffer\tset-status\t",
+				"1\t2026-10-02\t-\t-\tset-status\tundo Applied → Offer",
+				"2\t2026-10-03\tOffer\tRejected\tset-status\t",
+				"1\t2026-10-04\tApplied\tInterview\tset-status\t",
+				"1\t2026-10-20\tOffer\tRejected\tset-status\t",
+			},
+			want: map[int]int{1: 5, 2: 5},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseStatusLedger(strings.Join(tc.ledger, "\n")).Reached
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Reached = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

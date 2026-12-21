@@ -17,6 +17,8 @@
  * Exit 3 with `CLOSED_POSTING <evidence>` on stdout when the page itself says the
  * posting is closed: a JobPosting past its validThrough date, closure text
  * in the visible page, or a page that answers HTTP 404 or 410.
+ * Exit 4 with `AMBIGUOUS_POSTING` on stdout, only with --visible, when the page lists several
+ * postings, so a caller does not read the same listing in a browser as one JD.
  * Exit 1 with empty stdout and no stderr noise otherwise — a miss is the
  * expected "fall back to the browser path" case, not an error condition, and
  * a visible miss is the whole point: never a fabricated JD.
@@ -44,26 +46,47 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
-  node fetch-jd.mjs <url>
+  node fetch-jd.mjs <url> [--page-only] [--visible]
   node fetch-jd.mjs --help
 
 Options:
-  --help, -h  Print this usage block and exit`);
+  --page-only  Skip the ATS API after a caller already tried it
+  --visible    After the API and JSON-LD tiers miss, accept the page's visible text
+               when it is posting-sized (for callers whose own WebFetch is blocked)
+  --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
 
-  const url = args[0];
+  // A mistyped flag used to be read as part of the positional arguments (or
+  // silently dropped after the URL), so `fetch-jd.mjs --page-only <url>` probed
+  // "--page-only" as the URL and `fetch-jd.mjs <url> --pageonyl` fetched with
+  // the API path the caller meant to skip — each reported as a plain miss at
+  // exit 1, indistinguishable from "the posting is not there".
+  const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--page-only' && arg !== '--visible');
+  if (unknown.length) {
+    console.error(`fetch-jd: unknown option(s): ${unknown.join(', ')}`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    process.exit(1);
+  }
+  const positional = args.filter((arg) => !arg.startsWith('-'));
+  if (positional.length > 1) {
+    console.error(`fetch-jd: expected exactly one URL, got ${positional.length} arguments`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    process.exit(1);
+  }
+  const url = positional[0];
+  const visible = args.includes('--visible');
 
   if (!url) {
-    console.error('usage: node fetch-jd.mjs <url>');
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
 
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
-  const result = (await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
-    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS));
+  const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.
@@ -85,6 +108,14 @@ Options:
   if (result.closed) {
     process.stdout.write(`CLOSED_POSTING ${result.evidence}`);
     process.exitCode = 3;
+    return;
+  }
+
+  // The page lists several postings (only asked for with --visible): not one JD, and not a miss
+  // either, since a browser read of the same page would be the same listing.
+  if (result.ambiguous) {
+    process.stdout.write('AMBIGUOUS_POSTING');
+    process.exitCode = 4;
     return;
   }
 

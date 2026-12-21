@@ -84,6 +84,16 @@ const SAME = [
     'smartrecruiters:acme/12345678-1234-4abc-8def-1234567890ab',
   ],
   [
+    'personio posting on the .de and the .com host of one tenant',
+    [
+      'https://aerowest.jobs.personio.de/job/1234567?language=de',
+      'https://aerowest.jobs.personio.com/job/1234567?language=de',
+      'https://AeroWest.jobs.personio.com/job/1234567/',
+      'https://aerowest.jobs.personio.de/job/1234567?display=en&utm_source=li',
+    ],
+    'personio:aerowest/1234567',
+  ],
+  [
     'ashby posting page and its application tab',
     [
       'https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2',
@@ -109,6 +119,8 @@ const SAME = [
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902',
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply',
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply?lever-origin=applied&lever-source=LinkedIn',
+      'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-origin=applied&lever-source%5B%5D=LinkedIn',
+      'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply?lever-source[]=GitHub',
       'https://JOBS.LEVER.CO/Acme/5AC21346-8E0C-4494-8E7A-3EB92FF77902/apply/',
     ],
     'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902',
@@ -140,6 +152,73 @@ const SAME = [
     ],
     'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/india---bangalore/eng_jr_15441',
   ],
+  [
+    'workday posting and its apply form',
+    [
+      'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123',
+      'https://acme.wd5.myworkdayjobs.com/External/job/Remote-USA/Data-Engineer_R123/apply',
+      'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123/apply/applyManually',
+    ],
+    'https://acme.wd5.myworkdayjobs.com/external/job/remote-usa/data-engineer_r123',
+  ],
+  [
+    'myworkdaysite posting and its apply form',
+    [
+      'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/India---Bangalore/Eng_JR_15441',
+      'https://wd5.myworkdaysite.com/en-US/recruiting/Guidewire/external/job/India---Bangalore/Eng_JR_15441/apply',
+    ],
+    'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/india---bangalore/eng_jr_15441',
+  ],
+  [
+    'jobvite posting and its apply form',
+    [
+      'https://jobs.jobvite.com/acme/job/oAbC1xyz',
+      'https://jobs.jobvite.com/acme/job/oAbC1xyz/apply',
+    ],
+    'https://jobs.jobvite.com/acme/job/oabc1xyz',
+  ],
+  [
+    'teamtailor posting and its application form',
+    [
+      'https://acme.teamtailor.com/jobs/5512345-data-engineer',
+      'https://acme.teamtailor.com/jobs/5512345-data-engineer/applications/new',
+    ],
+    'https://acme.teamtailor.com/jobs/5512345-data-engineer',
+  ],
+  [
+    'recruitee posting and its application form',
+    [
+      'https://acme.recruitee.com/o/data-engineer',
+      'https://acme.recruitee.com/o/data-engineer/c/new',
+    ],
+    'https://acme.recruitee.com/o/data-engineer',
+  ],
+  [
+    'google careers posting with and without the title slug, on either host',
+    [
+      'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer',
+      'https://google.com/about/careers/applications/jobs/results/123456789/',
+      'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer?location=Remote&utm_source=x',
+    ],
+    'google-careers:123456789',
+  ],
+  [
+    'icims posting with and without its iframe and layout params',
+    [
+      'https://careers-acme.icims.com/jobs/4412/data-engineer/job',
+      'https://careers-acme.icims.com/jobs/4412/data-engineer/job?in_iframe=1',
+      'https://careers-acme.icims.com/jobs/4412/data-engineer/job?mobile=false&width=1140&height=500&bga=true&needsRedirect=false&jan1offset=-300&jun1offset=-240',
+    ],
+    'https://careers-acme.icims.com/jobs/4412/data-engineer/job',
+  ],
+  [
+    'ad click ids are not part of a posting',
+    [
+      'https://careers.example.com/jobs/77',
+      'https://careers.example.com/jobs/77?msclkid=a1&gbraid=b2&wbraid=c3&yclid=d4&ttclid=e5&twclid=f6&li_fat_id=g7&mkt_tok=h8',
+    ],
+    'https://careers.example.com/jobs/77',
+  ],
 ];
 
 const DIFFERENT = [
@@ -155,9 +234,16 @@ const DIFFERENT = [
   ['https://jobs.smartrecruiters.com/Acme/744000000000001-analyst', 'https://jobs.smartrecruiters.com/Other/744000000000001-analyst'],
   // Two UUIDs whose first group is all digits: not cut down to that group.
   ['https://jobs.smartrecruiters.com/Acme/12345678-1234-4abc-8def-1234567890ab', 'https://jobs.smartrecruiters.com/Acme/12345678-9999-4abc-8def-1234567890ab'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://aerowest.jobs.personio.de/job/1234568'],
+  // Ids are numbered per tenant: one id on two tenants is two postings.
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://other.jobs.personio.com/job/1234567'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://careers.example.com/job/1234567'],
   ['https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://jobs.ashbyhq.com/Ashby/86a60834-ba64-484d-9658-afa1bc97a957'],
   ['https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2'],
   ['https://jobs.lever.co/acme/111', 'https://jobs.lever.co/acme/222'],
+  ['https://www.google.com/about/careers/applications/jobs/results/111-a', 'https://www.google.com/about/careers/applications/jobs/results/222-a'],
+  ['https://careers-acme.icims.com/jobs/4412/data-engineer/job?in_iframe=1', 'https://careers-acme.icims.com/jobs/4413/data-engineer/job?in_iframe=1'],
+  ['https://careers.example.com/jobs?id=1&msclkid=a', 'https://careers.example.com/jobs?id=2&msclkid=a'],
   ['https://jobs.example.com/careers#/jobs/123', 'https://jobs.example.com/careers#/jobs/456'],
   ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply', 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77903'],
   ['https://jobs.example.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply', 'https://jobs.example.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902'],
@@ -168,6 +254,13 @@ const DIFFERENT = [
   ['https://acme.wd5.myworkdayjobs.com/hr-ca/job/Remote/Analyst_R1', 'https://acme.wd5.myworkdayjobs.com/job/Remote/Analyst_R1'],
   ['https://careers.example.com/en-US/External/job/Remote/Analyst_R1', 'https://careers.example.com/External/job/Remote/Analyst_R1'],
   ['https://wd5.myworkdaysite.com/en-US/recruiting/guidewire/external/job/Remote/Eng_R1', 'https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/Remote/Eng_R2'],
+  ['https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1/apply', 'https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R2'],
+  ['https://jobs.jobvite.com/acme/job/oAAA/apply', 'https://jobs.jobvite.com/acme/job/oBBB'],
+  ['https://acme.teamtailor.com/jobs/1-a/applications/new', 'https://acme.teamtailor.com/jobs/2-a'],
+  ['https://acme.recruitee.com/o/a/c/new', 'https://acme.recruitee.com/o/b'],
+  ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
+  ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13?lever-source%5B%5D=LinkedIn'],
+  ['https://jobs.example.com/search?lever-source-id=1', 'https://jobs.example.com/search?lever-source-id=2'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {
