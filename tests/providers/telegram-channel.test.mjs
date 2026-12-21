@@ -56,6 +56,9 @@ const P_HASHTAG_ROLE = post(12477, '2026-09-04T07:00:00+00:00', `#middle #уда
 // The shapes the policy drops.
 const P_NO_NAME = post(12503, '2026-08-25T10:00:00+00:00', `Ищем UE5 разработчика (кооп / прототип выживача)<br/>О проекте: делаем прототип.<br/>Писать: @hr_handle · ${A('https://ll-games.com/en/jobs/ue5')}`);
 const P_NO_LINK = post(12502, '2026-08-24T10:00:00+00:00', `🔵 Финансовый аналитик<br/>🏢 Компания: deeplay<br/>📍 Локация: Санкт-Петербург${FOOTER}`);
+// An attributable post whose only "apply" path is a Telegram contact: kept
+// only when the entry opts into post_link_fallback, with its permalink as url.
+const P_POST_LINK_ONLY = post(12454, '2026-08-24T11:00:00+00:00', `Senior .NET Developer<br/>🏢 Компания: Acme<br/>🕒 Удалённо, full-time<br/>Писать: @username${FOOTER}`);
 const P_HOMEPAGE = post(12501, '2026-08-23T10:00:00+00:00', `Project Manager | Last Level<br/>Студия Last Level ищет PM.<br/>${A('https://ll-games.com/')}`);
 const P_FORM = post(12500, '2026-08-22T10:00:00+00:00', `Backend Developer | Acme Studio<br/>Анкета: ${A('https://forms.gle/xB6AMK2STtF6G9vG8')}`);
 const P_SHORTENER = post(12499, '2026-08-21T10:00:00+00:00', `Senior Magento Developer. #Grana<br/>Company: Grana<br/>${A('https://goo.gl/E5F9Zx', 'Apply')}`);
@@ -347,6 +350,26 @@ try {
   if (dropped.length === 10 && leaked.length === 0) pass('no employer, no link, homepage, form, shortener, LinkedIn post, hidden employer, agency, digest and date-title posts are all dropped');
   else fail(`leaked through the policy: ${JSON.stringify(leaked.map(([id, j]) => [id, j.company, j.url]))}`);
 
+  // Opt-in post_link_fallback: an attributable post with no qualifying link
+  // uses its t.me permalink as url; digests and unattributable posts stay dropped.
+  const postLinkOnlyPost = parseChannelPage(page(P_POST_LINK_ONLY), 'devjobs').posts[0];
+  if (postToJob(postLinkOnlyPost) === null) pass('without post_link_fallback, a post with an employer and no vacancy link is still dropped');
+  else fail('default policy emitted a linkless post');
+  const fallbackJob = postToJob(postLinkOnlyPost, { postLinkFallback: true });
+  if (fallbackJob?.company === 'Acme' && fallbackJob.url === 'https://t.me/devjobs/12454'
+      && fallbackJob.title === 'Senior .NET Developer'
+      && fallbackJob.description.endsWith('\n\nSource: https://t.me/devjobs/12454')) {
+    pass('post_link_fallback: true uses the t.me permalink as url and keeps the Source line');
+  } else {
+    fail(`post_link_fallback job = ${JSON.stringify(fallbackJob)}`);
+  }
+  const digestPost = parseChannelPage(page(P_DIGEST), 'devjobs').posts[0];
+  if (postToJob(digestPost, { postLinkFallback: true }) === null) pass('post_link_fallback still drops a digest carrying several vacancy links');
+  else fail(`post_link_fallback emitted a digest: ${JSON.stringify(postToJob(digestPost, { postLinkFallback: true }))}`);
+  const anonymousPost = parseChannelPage(page(P_ANON), 'devjobs').posts[0];
+  if (postToJob(anonymousPost, { postLinkFallback: true }) === null) pass('post_link_fallback still drops a hidden-employer post');
+  else fail(`post_link_fallback emitted a hidden-employer post: ${JSON.stringify(postToJob(anonymousPost, { postLinkFallback: true }))}`);
+
   // A hashtag-only first line must not become the title, even though
   // parseChannelPage() already set post.title = headline(lines) = lines[0]
   // before the policy ever runs.
@@ -491,6 +514,11 @@ try {
   const dated = await tg.fetch({ channel: 'devjobs' }, { ...quiet, fetchText: async () => page(P_NO_TIME) });
   if (dated.length === 1 && !('postedAt' in dated[0])) pass('an undated post is kept (no since_days cutoff applies) and carries no postedAt key');
   else fail(`undated job = ${JSON.stringify(dated)}`);
+
+  // The entry flag reaches postToJob through fetch().
+  const withFallback = await tg.fetch({ channel: 'devjobs', since_days: 36500, post_link_fallback: true }, { ...quiet, fetchText: async () => page(P_POST_LINK_ONLY, P_NO_LINK) });
+  if (withFallback.length === 1 && withFallback[0].company === 'Acme' && withFallback[0].url === 'https://t.me/devjobs/12454') pass('fetch() passes entry.post_link_fallback: true through to postToJob()');
+  else fail(`post_link_fallback through fetch() = ${JSON.stringify(withFallback)}`);
 
   // ctx.maxPages (verify-portals passes 1) wins over the entry's max_pages, silently.
   const capped = [];

@@ -16,7 +16,11 @@
 // liveness), and the t.me permalink travels in `description` as `Source:`.
 // Posts that name no employer, link only to Telegram/social/footer hosts,
 // hide the employer ("название скрыто", "our client"), or bundle several
-// vacancies are not emitted. Measured 2026-09-03 over 809 posts from 17
+// vacancies are not emitted. Opt-in: an entry with `post_link_fallback: true`
+// keeps an attributable post that has no qualifying vacancy link and uses its
+// t.me permalink as the Job url, so a channel whose posts apply through a
+// contact handle is still readable. 
+// Measured 2026-09-03 over 809 posts from 17
 // public channels, before hashtag-template support: 137 pass (25% of the
 // RU/CIS corpus, none of the EN one, whose channels mirror boards career-ops
 // already scans or link through
@@ -543,15 +547,22 @@ export function parseChannelPage(html, channel) {
  * it. Exported for tests.
  *
  * @param {ReturnType<typeof parseChannelPage>['posts'][number]} post
+ * @param {{ postLinkFallback?: boolean }} [options]
  * @returns {{ title: string, url: string, company: string, location: string, description: string, postedAt?: number } | null}
  */
-export function postToJob(post) {
+export function postToJob(post, options = {}) {
   const company = employerName(post.lines);
   if (!company) return null;
   if (ANONYMOUS_RE.test(post.lines.slice(0, 3).join('\n'))) return null;
   if (DISCLOSED_HIDDEN_RE.test(post.description)) return null;
   const link = applicationLink(post.hrefs);
-  if (!link) return null;
+  // Opt-in `post_link_fallback`: when the post carries no qualifying vacancy
+  // link at all, use the post's own permalink as the Job url. A digest with
+  // several qualifying links is still refused: one job cannot be split into
+  // the vacancies it bundles.
+  const noQualifyingLink = !post.hrefs.some((href) => classifyLink(href) !== null);
+  const usePostLink = !link && options.postLinkFallback === true && noQualifyingLink;
+  if (!link && !usePostLink) return null;
   // A hashtag-first post needs a later title: skip tags, the matched employer
   // (bare or recognized metadata), and bare links. An empty first line below
   // reuses only employerName's metadata rules, preserving "Title @ Employer"
@@ -574,7 +585,7 @@ export function postToJob(post) {
   const source = `\n\nSource: ${post.url}`;
   return {
     title,
-    url: link.url,
+    url: link ? link.url : post.url,
     company,
     location: '',
     description: post.description + source,
@@ -594,7 +605,7 @@ export default {
   id: 'telegram-channel',
 
   /**
-   * @param {{ name?: string, channel?: string, max_pages?: number|string, since_days?: number|string }} entry
+   * @param {{ name?: string, channel?: string, max_pages?: number|string, since_days?: number|string, post_link_fallback?: boolean }} entry
    * @param {{ fetchText: Function, sleep?: Function, maxPages?: number, sinceMs?: number }} ctx
    */
   async fetch(entry, ctx) {
@@ -648,7 +659,7 @@ export default {
       read += posts.length;
       for (const post of posts) {
         if (post.postedAt !== undefined && post.postedAt < cutoff) { reachedCutoff = true; continue; }
-        const job = postToJob(post);
+        const job = postToJob(post, { postLinkFallback: entry.post_link_fallback === true });
         if (job) jobs.push(job);
       }
       if (reachedCutoff) break;

@@ -2742,6 +2742,7 @@ search_queries:
 #   channel: jobforjunior # handle without the @ (5-32 letters, digits, underscores)
 #   since_days: 30        # optional window; pages are walked back until it (default 30)
 #   max_pages: 10         # optional page cap (20 posts/page, default 10, max 10)
+#   post_link_fallback: true  # optional: use the post's t.me permalink as url when it carries no qualifying vacancy link
 #   enabled: true
 #
 # - name: Himalayas
@@ -4582,7 +4583,10 @@ job_boards:
   # a bare employer name and a title. That bare name must not read as a role
   # such as "Product Owner" or "QA". Hashtag-first title selection skips the
   # matched employer name and recognized employer metadata, plus tags and bare
-  # links. Each post still needs an ATS or board vacancy link. Measured
+  # links. Each post still needs an ATS or board vacancy link, unless the entry
+  # sets `post_link_fallback: true` — then an attributable post with no
+  # qualifying vacancy link keeps its t.me permalink as url (digests with
+  # several vacancy links stay dropped). Measured
   # 2026-09-03: HR-curated channels pass 32-77% of posts, community channels of
   # free-text posts pass almost none.
 
