@@ -170,3 +170,9 @@ test('three qualifiers still reach the bonus', () => {
   // CodeRabbit on #8815: the bonus exclusion had been narrowed to two words.
   assert.deepEqual(range('Paid monthly: $8,000 with an annual discretionary performance-based cash bonus'), [96000, 96000, 'USD', 'year']);
 });
+
+test('a salary followed by an excluded bonus keeps the annual cue', () => {
+  // CodeRabbit on #8815: the bonus scan ran through "base salary excluding".
+  assert.deepEqual(range('$120,000 annual base salary excluding bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('Paid monthly: $8,000 with an annual discretionary performance-based cash bonus'), [96000, 96000, 'USD', 'year']);
+});

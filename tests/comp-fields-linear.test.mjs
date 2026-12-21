@@ -58,3 +58,9 @@ test('figures around the runs read as before', () => {
   assert.equal(normalizeEuropeanAmounts("CHF 120'000 - 150'000"), 'CHF 120000 - 150000');
   assert.equal(compFromReport('# Acme - Engineer\n\nThe posted salary is $120,000 - $150,000 per year.\n').status, 'parsed');
 });
+
+test('a sign after a long run of space-grouped figures is found in linear time', () => {
+  // CodeRabbit on #8815: the sign rule retried every suffix of the run, so this
+  // input took 616 ms at 32k characters and 2.3 s at 64k.
+  assertLinear('grouped figures', normalizeEuropeanAmounts, (n) => `€120000; ${'100 '.repeat(n / 4)}nothing`, 6400, 64000);
+});
