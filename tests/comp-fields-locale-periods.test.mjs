@@ -150,3 +150,23 @@ test('a review phrase joined by "and" still names the cycle', () => {
   assert.deepEqual(range('Paid monthly: $8,000 (annual compensation and performance reviews)'), [96000, 96000, 'USD', 'year']);
   assert.deepEqual(range('$120,000 annual salary plus bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
 });
+
+test('a trailing sign after a space-grouped figure is still money', () => {
+  // CodeRabbit on #8815: the sign rule moved the symbol in front of the last
+  // group only, so "120 000 €" became "120 €000" and read as no amount at all.
+  assert.deepEqual(range('120 000 €'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('120 000 € - 150 000 €'), [120000, 150000, 'EUR', 'year']);
+  // A sign set against the next figure is that figure's own, as before.
+  assert.deepEqual(range('London NW10 £22,000'), [22000, 22000, 'GBP', 'year']);
+});
+
+test('"with" ends the salary phrase, so the annual cue still describes the salary', () => {
+  // CodeRabbit on #8815: "salary with raises" was read as one review phrase.
+  assert.deepEqual(range('$120,000 annual salary with raises, paid monthly'), [120000, 120000, 'USD', 'year']);
+  assert.deepEqual(range('Paid monthly: $8,000 (annual compensation and performance reviews)'), [96000, 96000, 'USD', 'year']);
+});
+
+test('three qualifiers still reach the bonus', () => {
+  // CodeRabbit on #8815: the bonus exclusion had been narrowed to two words.
+  assert.deepEqual(range('Paid monthly: $8,000 with an annual discretionary performance-based cash bonus'), [96000, 96000, 'USD', 'year']);
+});
