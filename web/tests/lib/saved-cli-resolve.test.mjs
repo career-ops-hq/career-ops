@@ -226,3 +226,33 @@ test("a saved Kimi Code CLI pick that was uninstalled is replaced", async () => 
   assert.equal(await resolveCliId(), "codex");
   assert.equal(savedCliId(store), "codex");
 });
+
+// #9296: saving a choice cannot help a user who has no CLI to choose.
+test("a run distinguishes no installation, an unresolved choice and failed detection", async () => {
+  const first = { id: "claude", installed: true };
+  const second = { id: "codex", installed: true };
+  for (const [input, expected] of [
+    [{ clis: [{ id: "claude", installed: false }] }, "missing"],
+    [{ clis: [first, second] }, "choose"],
+    [{ fetchThrows: true }, "unreachable"],
+    [{ httpError: true }, "unreachable"],
+    [{ clis: [null] }, "unreachable"],
+  ]) {
+    stubEnv(input);
+    const reasons = [];
+    assert.equal(await resolveCliId(undefined, reason => reasons.push(reason)), null);
+    assert.deepEqual(reasons, [expected]);
+  }
+});
+
+test("a usable CLI does not prompt for installation or selection", async () => {
+  for (const input of [
+    { clis: [{ id: "codex", installed: true }] },
+    { saved: "codex", fetchThrows: true },
+  ]) {
+    stubEnv(input);
+    const reasons = [];
+    assert.equal(await resolveCliId(undefined, reason => reasons.push(reason)), "codex");
+    assert.deepEqual(reasons, []);
+  }
+});

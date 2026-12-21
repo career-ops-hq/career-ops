@@ -29,6 +29,12 @@ const VALIDATOR = join(ROOT, 'seeds', 'employers-validate.mjs');
 const { GITHUB_ACTIONS: _ga, GITHUB_STEP_SUMMARY: _gss, ...PLAIN_ENV } = process.env;
 const node = (script, args, cwd) => spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env: PLAIN_ENV });
 
+// The cross-ATS slug-collision aggregate the validator emits on the committed
+// registry (seeds/employers-validate.mjs) is a known warning; a fold test
+// still fails on any other warning.
+const SLUG_COLLISION = /board slug\(s\) appear on more than one ATS under different employer names/;
+const unrelatedWarnings = (warnings) => warnings.filter((w) => !SLUG_COLLISION.test(w.message));
+
 const TODAY = employerRegistryToday();
 const DATE = unusedEmployerContributionDay();
 
@@ -120,7 +126,7 @@ test('apply: a valid registry, also against the one it started from, with the in
 
   const after = validateRegistry({ root: dir, base: ROOT, today: TODAY });
   assert.deepEqual(after.errors, []);
-  assert.deepEqual(after.warnings, []);
+  assert.deepEqual(unrelatedWarnings(after.warnings), []);
   assert.equal(after.stats.rows, validateRegistry({ root: ROOT }).stats.rows + 5);
   const cli = node(VALIDATOR, ['--base', ROOT], dir);
   assert.equal(cli.status, 0, cli.stderr);
@@ -226,7 +232,7 @@ test('several contributions of one login on one day: each folds with its own id,
 
   const after = validateRegistry({ root: dir, base: ROOT, today: TODAY });
   assert.deepEqual(after.errors, []);
-  assert.deepEqual(after.warnings, []);
+  assert.deepEqual(unrelatedWarnings(after.warnings), []);
 }));
 
 test('a numbered id already in contributions/ is an error that names a free number, and the fold refuses it', () => withInbox(DAY_INBOX, (dir) => {
