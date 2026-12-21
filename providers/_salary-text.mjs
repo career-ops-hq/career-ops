@@ -322,10 +322,10 @@ export function withoutReviewTiming(raw) {
 // with a currency sign, a magnitude unit or an upper-case ISO code, or the top
 // of a range that opens with one. "PCM Audio Engineer", "Band 3 PCM Engineer"
 // and "Band 3 AND PCM Engineer" are titles, and in "£45,000 p.a. (paid per
-// calendar month)" the words describe the payroll, not the figure. Group 1 is
-// a code after a figure that already has a sign, or after the top of a range
+// calendar month)" the words describe the payroll, not the figure. A code
+// after a figure that already has a sign, or after the top of a range
 // that opens with one, which may be written in any case ("£2,500 gbp pcm",
-// "£2,000 - 2,500 gbp pcm"); groups 2 and 3 are the code of an unsigned figure
+// "£2,000 - 2,500 gbp pcm"); the code of an unsigned figure
 // ("GBP 2,500", "2.5k GBP"), which has to be upper case.
 // Lakh and crore express magnitude. LPA already specifies an annual period.
 const PCM_MAGNITUDE = String.raw`(?:\s?[kK]|[^\S\r\n]*(?:lakhs?|lacs?|crores?|cr)\b)`;
@@ -333,47 +333,34 @@ const PCM_FIGURE = String.raw`\d[\d,.]*(?:${PCM_MAGNITUDE})?`;
 // A three-letter "lac" is a magnitude suffix, even after a signed amount.
 const PCM_CODE = String.raw`(?!lac\b)[A-Za-z]{3}`;
 const PCM_JOIN = String.raw`\s*(?:-|–|—|to)\s*`;
-const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*(${PCM_CODE}))?|\d[\d,.]*${PCM_MAGNITUDE}|(?<![A-Za-z])(${PCM_CODE})\s?${PCM_FIGURE}|${PCM_FIGURE}\s*(${PCM_CODE}))`;
+const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*(?<signedCode>${PCM_CODE}))?|\d[\d,.]*${PCM_MAGNITUDE}|(?<![A-Za-z])(?<leadingCode>${PCM_CODE})\s?${PCM_FIGURE}|${PCM_FIGURE}\s*(?<trailingCode>${PCM_CODE}))`;
 const PCM_RANGE_TOP = String.raw`(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?`;
-const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=${PCM_MONEY}${PCM_RANGE_TOP}\s*(?:\/\s*)?)(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)(?![\p{L}\p{N}])`, 'giu');
+const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=(?<beforeMarker>${PCM_MONEY}${PCM_RANGE_TOP}\s*(?:\/\s*)?))(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)(?![\p{L}\p{N}])`, 'giu');
 
 const PCM_AT_RE = new RegExp(PCM_RE.source, 'yiu');
 // The rest of a marker's line: nothing but closing punctuation.
 const PCM_LINE_END_RE = /[^\S\r\n]*[.,;:!?)\]]*[^\S\r\n]*(?:[\r\n]|$)/y;
 
 /** @param {RegExpExecArray | RegExpMatchArray} match */
-function pcmCodeOk([, signedCode, leadingCode, trailingCode]) {
+function pcmCodeOk(match) {
+  const { signedCode, leadingCode, trailingCode } = match.groups;
   if (signedCode) return Boolean(canonicalCurrencyCode(signedCode));
   const code = leadingCode ?? trailingCode;
   return !code || (code === code.toUpperCase() && Boolean(canonicalCurrencyCode(code)));
 }
 
-/**
- * Where the blanks (and the one slash) between a marker and its figure start.
- * A figure never ends in a blank or a slash, so this is the whole gap.
- *
- * @param {string} text
- * @param {number} index
- * @returns {number}
- */
-export function pcmGapStart(text, index) {
-  let start = index;
-  while (start > 0 && /[\s/]/.test(text[start - 1])) start--;
-  return start;
-}
-
-// A marker on the line after its figure is a wrap only when it ends that line:
-// "£2,500\npcm" is one figure, while in "Salary: £45,000\nPCM Engineer" the
-// next line is a title. Past a blank line the marker is never the figure's.
+// A wrapped figure may include its currency code or parts of the marker.
+// A blank line anywhere in that span separates the two, and a wrapped marker
+// must finish its line ("Salary: £45,000\nPCM Engineer" is a title).
 /**
  * @param {string} text
  * @param {RegExpExecArray | RegExpMatchArray} match
  */
 function pcmLineOk(text, match) {
   const index = match.index ?? 0;
-  const breaks = text.slice(pcmGapStart(text, index), index).match(/\r\n|\r|\n/g)?.length ?? 0;
-  if (breaks === 0) return true;
-  if (breaks > 1) return false;
+  const lines = (match.groups.beforeMarker + match[0]).split(/\r\n|\r|\n/);
+  if (lines.length === 1) return true;
+  if (lines.slice(1, -1).some((line) => !line.trim())) return false;
   PCM_LINE_END_RE.lastIndex = index + match[0].length;
   return PCM_LINE_END_RE.test(text);
 }
@@ -392,29 +379,35 @@ export function pcmAfterMoneyIndex(text) {
 }
 
 /**
- * Whether the "pcm", "p.c.m." or "per calendar month" that starts at `index`
- * follows a money figure, by the rules above. prescore finds the marker with a
- * case-blind pattern and asks this, so an unsigned figure's code is upper case
- * in both readers.
+ * Start of the full money-to-marker span for a validated PCM marker at `index`,
+ * or -1. Prescore uses the span to join wrapped salary text.
  *
  * @param {string} text
  * @param {number} index
- * @returns {boolean}
+ * @returns {number}
  */
-export function pcmAfterMoneyAt(text, index) {
+export function pcmMoneyStart(text, index) {
   const value = String(text ?? '');
   PCM_AT_RE.lastIndex = index;
   const match = PCM_AT_RE.exec(value);
-  return Boolean(match) && pcmCodeOk(match) && pcmLineOk(value, match);
+  return match && pcmCodeOk(match) && pcmLineOk(value, match)
+    ? index - match.groups.beforeMarker.length
+    : -1;
+}
+
+/** @param {string} text @param {number} index */
+export function pcmAfterMoneyAt(text, index) {
+  return pcmMoneyStart(text, index) >= 0;
 }
 
 /**
  * The pay period a compensation string names, or null when it names none.
  *
  * @param {unknown} raw
+ * @param {{includePcm?: boolean}} [options]
  * @returns {'annual' | 'monthly' | 'weekly' | 'daily' | 'hourly' | null}
  */
-export function compensationPeriod(raw) {
+export function compensationPeriod(raw, { includePcm = true } = {}) {
   const value = String(raw ?? '');
   // Chinese: 年薪 is annual, and so is an amount with an "N薪" month count,
   // because parseAmount() annualizes it. 月薪 alone is monthly.
@@ -425,7 +418,7 @@ export function compensationPeriod(raw) {
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   // UK postings write a monthly figure as "pcm" or "per calendar month".
-  if (pcmAfterMoneyIndex(withoutBonusInstallment) >= 0) return 'monthly';
+  if (includePcm && pcmAfterMoneyIndex(withoutBonusInstallment) >= 0) return 'monthly';
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
   if (/(?:\/\s*(?:week|wk|woche|semaine|semana|settimana|uke|uge|vecka|tydzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:week|wk|vecka)(?![\p{L}\p{N}])|\b(?:weekly|pro\s+woche|w[öo]chentlich|par\s+semaine|hebdomadaire|semanal(?:mente)?|por\s+semana|a\s+la\s+semana|alla\s+settimana|settimanale|wekelijks)\b)/iu.test(value)) return 'weekly';
   if (/(?:\/\s*(?:day|tag|jour|d[íi]a|dia|giorno|dag|dzie[ńn])(?![\p{L}\p{N}])|\bper\s+(?:day|dag)(?![\p{L}\p{N}])|\b(?:daily|tagess?atz|pro\s+tag|t[äa]glich|tjm|par\s+jour|journalier|journali[èe]re|diari[oa]|por\s+d[íi]a|al\s+d[íi]a|por\s+dia|al\s+giorno|giornalier[oa]|dagelijks|dziennie)\b)/iu.test(value)) return 'daily';

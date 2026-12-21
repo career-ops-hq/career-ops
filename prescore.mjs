@@ -83,7 +83,7 @@ import { join, dirname } from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
-import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyAt, pcmAfterMoneyIndex, pcmGapStart, unifyRangeDashes } from './providers/_salary-text.mjs';
+import { parseAmount, compensationCurrency, compensationPeriod, pcmAfterMoneyIndex, pcmMoneyStart, unifyRangeDashes } from './providers/_salary-text.mjs';
 import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -1043,7 +1043,7 @@ const END = String.raw`(?![\p{L}\p{N}])`;
 // as in compensationPeriod(): "PCM Audio Engineer £45,000" and "Band 3 PCM
 // Engineer" name no period, and in "£45,000 p.a., paid per calendar month" the
 // words describe the payroll. Only the words are matched here. Each one found
-// goes to pcmAfterMoneyAt(), the provider's own test of the figure in front, so
+// goes to pcmMoneyStart(), the provider's own test of the figure in front, so
 // both readers accept the same currency codes in the same case ("£2,500 GIP
 // pcm", "2,500 GBP pcm", not "2,500 gbp pcm").
 const PCM_WORD_RE = /^(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)$/i;
@@ -1139,7 +1139,30 @@ function payOnlyCadenceTail(rest) {
   return pos === tail.length && (state === 'START' || state === 'IN_CONDITION' || state === 'IN_ADDITION');
 }
 
-function nonAnnualFigureLookup(text, matches) {
+function prepareCadence(text) {
+  const events = [];
+  // Validate on the original lines and join only breaks owned by a PCM figure.
+  // Replacing each character with one space preserves offsets into the JD.
+  const joinedBreaks = new Set();
+  for (const marker of text.matchAll(CADENCE_RE)) {
+    const pcm = PCM_WORD_RE.test(marker[0]);
+    if (pcm) {
+      const start = pcmMoneyStart(text, marker.index);
+      if (start < 0) continue;
+      for (let i = start; i < marker.index + marker[0].length; i++) {
+        if (text[i] === '\r' || text[i] === '\n') joinedBreaks.add(i);
+      }
+    } else if (/[\r\n]/.test(marker[0])) continue;
+    const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
+    events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), type: 'cadence' });
+  }
+  return {
+    text: joinedBreaks.size ? text.replace(/[\r\n]/g, (char, offset) => joinedBreaks.has(offset) ? ' ' : char) : text,
+    events,
+  };
+}
+
+function nonAnnualFigureLookup(text, matches, cadenceEvents) {
   const groups = [];
   for (const match of matches.filter((match) => !/[\r\n]/.test(match[0].trim())).sort((a, b) => a.index - b.index)) {
     const end = match.index + match[0].trimEnd().length;
@@ -1151,23 +1174,7 @@ function nonAnnualFigureLookup(text, matches) {
       groups.push({ index: match.index, end, members: [match], type: 'figure' });
     }
   }
-  const events = [...groups];
-  // Line breaks inside the gap of a wrapped "pcm" ("£10,000\npcm"), which
-  // pcmAfterMoneyAt() accepts as part of the figure's line.
-  const joinedBreaks = new Set();
-  for (const marker of text.matchAll(CADENCE_RE)) {
-    if (/[\r\n]/.test(marker[0])) continue;
-    // "pcm" counts only after a money figure, which the marker alone does not show.
-    const pcm = PCM_WORD_RE.test(marker[0]);
-    if (pcm && !pcmAfterMoneyAt(text, marker.index)) continue;
-    if (pcm) {
-      for (let i = pcmGapStart(text, marker.index); i < marker.index; i++) {
-        if (text[i] === '\r' || text[i] === '\n') joinedBreaks.add(i);
-      }
-    }
-    const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
-    events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), type: 'cadence' });
-  }
+  const events = [...groups, ...cadenceEvents];
   events.sort((a, b) => a.index - b.index);
   const contexts = [];
   const makeContext = () => {
@@ -1182,9 +1189,7 @@ function nonAnnualFigureLookup(text, matches) {
   // the outer gap, avoiding full suffix rescans for every salary on a long line.
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
-    if (joinedBreaks.has(i)) {
-      current.chars.push(' ');
-    } else if (char === '\r' || char === '\n') {
+    if (char === '\r' || char === '\n') {
       stack.length = 0;
       current = makeContext();
     } else if (char === '(') {
@@ -1673,7 +1678,7 @@ function parseWithWan(text) {
  */
 export function extractJdComp(jdText) {
   const original = String(jdText ?? '');
-  const text = joinBetweenBounds(unifyRangeDashes(original));
+  const { text, events: cadenceEvents } = prepareCadence(joinBetweenBounds(unifyRangeDashes(original)));
   // Matches are read on the joined text; the figure shows the words as written.
   const rawOf = (/** @type {RegExpMatchArray} */ m) => original.slice(m.index, (m.index ?? 0) + m[0].length).trim();
   const leading = [...text.matchAll(COMP_LEAD_RE)];
@@ -1719,7 +1724,7 @@ export function extractJdComp(jdText) {
     return upper !== null && upper === upperBound(m[1], m[3]);
   };
   const trailing = trailingAll.filter((m) => !/^[€£]$/.test(m[4]) || !leadingItems.some((item) => m.index < item.match.index + item.match[0].length && item.match.index < m.index + m[0].length && endsAtSameBound(item, m)));
-  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa]);
+  const hasNonAnnualCadence = nonAnnualFigureLookup(text, [...leadingItems.map((item) => item.match), ...trailing, ...lpa], cadenceEvents);
   const annual = [];
   let nonAnnual = null;
 

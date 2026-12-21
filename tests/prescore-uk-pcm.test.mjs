@@ -115,3 +115,36 @@ test('a "PCM" that opens the next line of text, or follows a blank line, is not 
     assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[45000, 45000, 'GBP']], text);
   }
 });
+
+test('wrapped currency codes and PCM words stay with the validated salary', () => {
+  const floor = profileFloor({ compensation: { minimum: '£30,000', currency: 'GBP' } });
+  for (const [text, raw] of [
+    ['£10,000\nGBP pcm', '£10,000'],
+    ['£10,000\r\nGBP pcm', '£10,000'],
+    ['10,000\nGBP pcm', '10,000\nGBP'],
+    ['£10,000\nGBP\npcm', '£10,000'],
+    ['£2,500 per\ncalendar month', '£2,500'],
+    ['£2,500 p.\r\nc.m.', '£2,500'],
+  ]) {
+    assert.equal(compensationPeriod(text), 'monthly', text);
+    const comp = extractJdComp(text);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(comp.nonAnnual?.raw, raw, text);
+    assert.equal(scoreComp(comp, floor).unknown, true, text);
+  }
+});
+
+test('a blank line anywhere in the PCM match separates it from the amount', () => {
+  for (const text of [
+    '£10,000\n\nGBP pcm',
+    '£10,000\r\n \t\r\nGBP pcm',
+    '£10,000 per\n\ncalendar month',
+    '£10,000 p.\r\n\r\nc.m.',
+    '£10,000\nGBP pcm Engineer role',
+  ]) {
+    assert.equal(compensationPeriod(text), null, text);
+    const comp = extractJdComp(text);
+    assert.equal(comp.nonAnnual, null, text);
+    assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[10000, 10000, 'GBP']], text);
+  }
+});

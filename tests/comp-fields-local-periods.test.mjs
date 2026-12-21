@@ -256,6 +256,20 @@ test('a "pcm" on the next line counts only when it ends that line', () => {
   assert.equal(compensationPeriod('Salary: £45,000\nPCM Engineer role in Leeds'), null);
 });
 
+test('the local period search keeps the full-line decision for PCM', () => {
+  for (const text of [
+    '€45,000\nPCM Engineer jährlich',
+    '€45,000\r\nPCM Engineer jährlich',
+    '€45,000\n\nEUR pcm jährlich',
+  ]) {
+    assert.deepEqual(range(text), [45000, 45000, 'EUR', 'year'], text);
+  }
+  assert.deepEqual(range('€2,500\npcm'), [30000, 30000, 'EUR', 'year']);
+  assert.deepEqual(range('£10,000\nGBP pcm'), [120000, 120000, 'GBP', 'year']);
+  assert.deepEqual(range('£10,000\n\nGBP pcm'), [10000, 10000, 'GBP', 'year']);
+  assert.deepEqual(range('£10,000 per\n\ncalendar month'), [10000, 10000, 'GBP', 'year']);
+});
+
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
   const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
   const r = compFromReport(md);
