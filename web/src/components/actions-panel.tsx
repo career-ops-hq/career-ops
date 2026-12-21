@@ -49,7 +49,7 @@ export function ActionsPanel() {
       jobForUrl: (url) => jobs.filter((j) => j.input === url).sort((a, b) => b.startedAt - a.startedAt)[0],
       rememberFact: () => {},
       writeStatus: () => {},
-      setApplyField: () => {},
+      setApplyField: () => false,
       startApply: () => {},
     };
   }
