@@ -16,6 +16,7 @@
  * Output:    jds/YYYY-MM-DD_company-slug_role-slug_{sha256(url)[0:16]}.pdf
  *            jds/NNN-YYYY-MM-DD_company-slug_role-slug_{sha256(url)[0:16]}.pdf   (with --report)
  *            Add -2, -3, etc. before .pdf when the filename already exists.
+ *            jds/.{filename}.receipt.json   (with --report; lets the report point at the PDF)
  * Reference: local:jds/{filename}  (paste into pipeline.md)
  *
  * Prefer --report. Without it the capture can only be found again by rebuilding
@@ -136,11 +137,14 @@ const HELP_TEXT = `
     jds/YYYY-MM-DD_company-slug_role-slug_{sha256(url)[0:16]}.pdf
     jds/NNN-YYYY-MM-DD_company-slug_role-slug_{sha256(url)[0:16]}.pdf     with --report
     Add -2, -3, etc. before .pdf when the filename already exists.
+    jds/.{filename}.receipt.json     with --report, when the page is that exact posting
 
   WHY --report
     Without it, a capture is only findable by rebuilding its filename from
     today's date and the scraped company and role, so it stops resolving the
     next day. outcome.mjs looks captures up by report number.
+    For a report to point at the PDF instead of holding the JD text, also pass
+    --company with the company slug in the report's filename.
 
   PIPELINE REFERENCE (paste into pipeline.md or reports/)
     local:jds/{filename}
@@ -253,7 +257,7 @@ function today() {
  * report number, which is what makes the capture findable later: the date and
  * the scraped company/role all change between runs, the report number does not.
  */
-function captureFilename(company, role, url) {
+function captureFilename(company, role, url, report = reportNum) {
   const identity = createHash('sha256').update(url).digest('hex').slice(0, 16);
   // A company with no letter or digit, such as the `?` placeholder for an
   // unknown employer, has no slug. It is filed as `unknown`, the name a posting
@@ -261,7 +265,7 @@ function captureFilename(company, role, url) {
   // matched no lookup, so outcome.mjs reported the posting missing after
   // archiving it, and archived it again on every run.
   const base = `${today()}_${captureSlug(company) || 'unknown'}_${captureSlug(role)}_${identity}.pdf`;
-  return reportNum ? `${reportPrefix(reportNum)}-${base}` : base;
+  return report ? `${reportPrefix(report)}-${base}` : base;
 }
 
 // Whole words only (plural allowed), so a company like "Headway" is not read as a
@@ -422,7 +426,7 @@ async function readWorkdayPosting(url, fetchJd) {
   }
 }
 
-export async function archiveUrl(browser, url, { company: companyHint, role: roleHint, fetchJd } = {}) {
+export async function archiveUrl(browser, url, { company: companyHint, role: roleHint, fetchJd, report = reportNum } = {}) {
   console.log(`\n🔗  ${url}`);
 
   // Refuse before launching any navigation, so an obviously-internal target
@@ -515,7 +519,8 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     });
     await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company, expectedRole });
 
-    const baseFilename = captureFilename(company, role, url);
+    const settledUrl = posting ? url : page.url();
+    const baseFilename = captureFilename(company, role, url, report);
     let filename;
     // URL identity separates requisitions; exclusive creation also preserves
     // older snapshots of the same URL, including simultaneous captures.
@@ -545,6 +550,16 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     const sizeKb = (pdfBuffer.length / 1024).toFixed(1);
     console.log(`Saved (${sizeKb} KB)`);
     console.log(`Reference: ${reference}`);
+
+    if (report) {
+      const { writeStandaloneReceipt } = await import('./lib/evaluation-archive.mjs');
+      const receipt = writeStandaloneReceipt(JDS_DIR, filename, {
+        report: reportPrefix(report), companySlug: captureSlug(company) || 'unknown', sourceUrl: url, settledUrl, httpStatus,
+        textLength: bodyText.trim().length,
+      });
+      console.log(receipt.ok ? `   Receipt: jds/${receipt.filename}`
+        : `   No receipt (${receipt.error}): the PDF is saved, but a report cannot use it as its JD archive. Paste the full JD text in the report.`);
+    }
 
     return { filename, reference, url, size: pdfBuffer.length };
 
