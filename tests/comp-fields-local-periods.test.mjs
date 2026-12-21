@@ -187,4 +187,12 @@ test('a band that states its own period reports that basis, whatever the label s
   );
   // Without a stated period the label's word still sets the basis.
   assert.deepEqual(range('Hourly payroll: $5,000-$6,000'), [5000, 6000, 'USD', 'hour']);
+  // A single figure carries its own period too: 5000 a month is 60000 a year, not 5000 an
+  // hour (CodeRabbit on #8957).
+  const one = parseCompText('Hourly payroll: $5,000 per month');
+  assert.deepEqual([one.min, one.max, one.period, one.statedPeriod], [60000, 60000, 'year', 'month']);
+  // A band that states an hour is judged as an hourly rate under any label, so the annual
+  // floor of 1000 does not throw it away (CodeRabbit on #8957).
+  assert.deepEqual(range('Monthly payroll: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+  assert.deepEqual(range('Annual salary: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
 });
