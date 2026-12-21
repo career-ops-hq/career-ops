@@ -2328,9 +2328,10 @@ async function main() {
     unreachableBoards = new Map();
     reportReadable = false;
   }
-  // Whether the latest report write landed; the pointer to the file is printed
-  // only when it did.
-  let reportSaved = reportReadable;
+  // Whether the report file is there to point at: an existing readable one is,
+  // a missing one only after a write lands (a resume with every source already
+  // done writes nothing). The pointer to the file is printed only when true.
+  let reportSaved = reportReadable && existsSync(UNREACHABLE_BOARDS_PATH);
   let droppedNoDate = cc.droppedNoDate || 0;
   let droppedContent = cc.droppedContent || 0;
   let capHit = false;

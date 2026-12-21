@@ -337,6 +337,30 @@ test('the report pointer is not printed when the report write failed', () => {
   }
 });
 
+test('a resume with every source done does not point at a report that was never written', () => {
+  const sweep = stubbedSweep('lever', ['down-a'], FAILING_BOARD);
+  try {
+    mkdirSync(join(sweep.dir, 'data', 'cache'), { recursive: true });
+    // A checkpoint whose only source is complete, carrying earlier failures.
+    // It has no `filters`, so portals.yml is not compared.
+    writeFileSync(join(sweep.dir, 'data', 'cache', 'ats-full-checkpoint.json'), JSON.stringify({
+      version: 1, cutoffMs: Date.now() - 86_400_000, ats: ['lever'], limit: null, includeUndated: false,
+      completedSources: ['lever'], datasets: { lever: { status: 'ok', available: 1 } }, offers: [],
+      counters: { totalCompaniesScanned: 1, totalErrors: 1, unreachableByCause: { 'http-5xx': 1 } },
+      savedAt: new Date().toISOString(),
+    }), 'utf8');
+    const argv = [...sweep.argv.filter((a) => a !== '--json'), '--resume'];
+    const run = spawnSync(process.execPath, argv, { cwd: ROOT, env: sweep.env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const out = run.stdout + run.stderr;
+    assert.match(out, /Unreachable boards: 1/, out);
+    assert.equal(existsSync(join(sweep.dir, 'data', 'unreachable-boards.tsv')), false);
+    assert.doesNotMatch(out, /each board, with its cause/, out);
+  } finally {
+    rmSync(sweep.dir, { recursive: true, force: true });
+  }
+});
+
 // child.kill('SIGTERM') never reaches a handler on Windows.
 test('a --json stop saves the report and includes the cause counts', { skip: platform() === 'win32' }, async () => {
   const sweep = stubbedSweep('lever', ['down-a', 'match-b', 'hang-c'], `
