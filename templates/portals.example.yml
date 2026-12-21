@@ -608,6 +608,13 @@
 #     with no description included. Use this to only weed out explicit rejections.
 #   - require_mention: true → keep only jobs whose description advertises
 #     sponsorship (contains a `positive` keyword); missing description → reject.
+#   - location_pass (optional, with require_mention: true) → a job whose ATS
+#     LOCATION field matches one of these keywords also passes, even when its
+#     description never mentions sponsorship. For places where you need no
+#     sponsorship (citizen, resident, or an open work permit for that region).
+#     A `negative` keyword in the description still rejects. Matched like
+#     location_filter: whole words, case-insensitive; a two-letter uppercase
+#     entry ("ON") matches only uppercase.
 #   - `positive`/`negative` default to a curated sponsorship vocabulary (US,
 #     Singapore, EU, UK work-visa wording) when
 #     omitted, so `visa_filter: { enabled: true }` works out of the box.
@@ -632,6 +639,17 @@
 #   negative:
 #     - "no sponsorship"
 #     - "unable to sponsor"
+#
+# Strict, except where you need no sponsorship: postings located in Ontario
+# pass on their location alone
+# visa_filter:
+#   enabled: true
+#   require_mention: true
+#   location_pass:
+#     - "ontario"
+#     - "toronto"
+#     - "ottawa"
+#     - "waterloo"
 
 # -- Experience filter (optional, off unless set) --
 # Reads the years of experience each NEW posting's JD asks for, after every
@@ -1571,6 +1589,7 @@ search_queries:
 #   magneto         www.magneto365.com/co/<search path>       (Colombia board; e.g. /co/trabajos/buscar/tecnologia)
 #   bulldogjob      bulldogjob.pl/companies/jobs[/s/<filters>]  (Polish tech board; filters live in the path, e.g. /s/role,devops/city,Remote)
 #   jobindex        www.jobindex.dk/jobsoegning?<query>  (Danish board; filters as query parameters, e.g. ?q=python&geoareaid=15182)
+#   itjobbank       www.it-jobbank.dk/jobsoegning?<query>  (Danish IT board; the same query parameters as jobindex)
 #   paycom          www.paycomonline.net/v4/ats/web.php/portal/<client-key>/career-page  (or a posting link under the
 #                   same /portal/<client-key>/ path; or provider: paycom with client_key:)
 #   paylocity       recruiting.paylocity.com/Recruiting/Jobs/All/<board-guid>  (or api: field; a posting's
@@ -2520,6 +2539,11 @@ search_queries:
 #     detailLimit: 25                     # default 25, max 100
 #   enabled: true                         # 250ms pacing between pages
 #
+# - name: Example it-jobbank              # Danish IT board, many employers
+#   careers_url: https://www.it-jobbank.dk/jobsoegning?geoareaid=15182  # auto-detected; filters as query parameters
+#   max_pages: 20                         # optional page cap (25 jobs/page, default 20, max 250)
+#   enabled: true                         # 250ms pacing between pages
+#
 # - name: The Hub                         # Nordic/EU startup board
 #   provider: thehub
 #   max_pages: 3          # optional page cap (15 jobs/page, default 3, max 67; applies to each pass below)
@@ -2787,12 +2811,6 @@ search_queries:
 # - name: Senjob                          # Senegal (Dakar) — the first African board
 #   provider: senjob                      # listings only; robots.txt keeps CVs off-limits
 #   enabled: true                         # ~40 postings/page, tech roles are a thin slice
-#
-# - name: ITviec                          # Vietnam's largest IT board (English UI)
-#   provider: itviec                      # server-rendered listing; no auth, no JS
-#   searchKeywords: backend               # optional — narrows via the URL path
-#   searchLocation: Ho Chi Minh           # optional — Ho Chi Minh / Hanoi / Da Nang
-#   enabled: true                         # 20 postings/page; 750ms pacing between pages
 #
 # - name: CareerViet                      # broad-coverage VN board, robots.txt allows ClaudeBot/GPTBot
 #   provider: careerviet                  # server-rendered listing; no auth, no JS

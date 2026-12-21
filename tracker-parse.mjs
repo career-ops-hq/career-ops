@@ -326,11 +326,26 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
 /**
  * Convenience: detect the header layout, falling back to the legacy fixed one.
  * @param {string[]} lines
- * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean, allowLegacyHeader?: boolean}} [options]
  * @returns {Object<string,number>}
  */
 export function resolveColumns(lines, options) {
-  return detectColumns(lines, options) || LEGACY_COLMAP;
+  const map = detectColumns(lines, options);
+  if (map) return map;
+  if (options?.allowLegacyHeader) {
+    // Prefer a normal header. Only trust an indented or tab-separated
+    // alternative directly above the separator and first writable pipe row.
+    // A sample elsewhere in a headerless file must not reorder its columns.
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('|')) continue;
+      if (i >= 2 && isSeparatorRow(splitTrackerCells(lines[i - 1]).join('|').trimStart())) {
+        const header = detectColumns([lines[i - 2]], { allowIndentation: true, allowTabs: true });
+        if (header && parseTrackerRow(lines[i], header)?.num > 0) return header;
+      }
+      if (parseTrackerRow(lines[i])?.num > 0) break;
+    }
+  }
+  return LEGACY_COLMAP;
 }
 
 /**
