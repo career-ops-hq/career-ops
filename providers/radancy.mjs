@@ -428,7 +428,7 @@ export default {
    * A failed read or a page without the field leaves the job undated.
    */
   async enrichDate(job, ctx) {
-    const html = await ctx.fetchText(job.url, { headers: { accept: 'text/html' }, redirect: 'error' });
+    const html = await fetchTextWithRetry(ctx, job.url, { headers: { accept: 'text/html' }, redirect: 'error' });
     const ts = postedAtFromJsonLd(html);
     if (ts !== undefined) job.postedAt = ts;
   },
