@@ -28,6 +28,12 @@
  * Anything else after a marker (04/05/2026, 4 Nov 2026, "TBD") is reported as
  * `unparsed` rather than guessed.
  *
+ * A note that says the deadline moved ("closes 2026-10-22 (extended to
+ * 2026-11-05)", "deadline extended to Nov 5") names the date it no longer
+ * closes on and the one it does. The announced date is read, as liveness-core
+ * reads an extended deadline, so a row whose posting was extended is not
+ * reported as overdue.
+ *
  * Run: node closing-soon.mjs                        (JSON to stdout)
  *      node closing-soon.mjs --summary              (human-readable table)
  *      node closing-soon.mjs --within 14            (window in days, default 7)
@@ -155,6 +161,28 @@ function makeDate(y, m, d) {
   return parseDate(`${y}-${pad(m)}-${pad(d)}`);
 }
 
+// "extended to", "postponed until", "new closing date:", "now closes". "from"
+// is not one of the joiners: "extended from Oct 21" names the old date, and the
+// date the note already stated is the new one.
+const EXTENSION_CUE_RE = /\b(?:extended|extension|postponed|pushed(?:\s+back)?|rescheduled|moved|now\s+closes|new\s+(?:closing\s+date|deadline))\b[^.;()]{0,24}?\b(?:to|until|through|till|:)\s*/i;
+
+/**
+ * The date a note announces as the new deadline, when it says the deadline
+ * moved. Null when the text names no extension or announces one with no
+ * readable date ("extension to be confirmed"): the stated date then stands.
+ *
+ * @param {string} text - The text just after a marker, wide enough to hold the
+ *   stated date and the announcement that follows it.
+ * @param {Date} today
+ * @returns {{date: Date, form: string}|null}
+ */
+function extensionDate(text, today) {
+  const cue = EXTENSION_CUE_RE.exec(text);
+  if (!cue) return null;
+  const read = readDate(text.slice(cue.index + cue[0].length), today);
+  return read && read.date ? read : null;
+}
+
 /**
  * Read one date off the front of `tail` (the text just after a marker).
  *
@@ -232,6 +260,10 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
   while ((match = MARKER_RE.exec(source)) !== null) {
     const marker = match[1].toLowerCase().replace(/\s+/g, ' ');
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
+    // The extension announcement can sit past the stated date, so it is read
+    // from a wider window than the one the report quotes.
+    const wider = source.slice(match.index + match[0].length, match.index + match[0].length + 90);
+    const announced = extensionDate(wider, today);
     const tail = after.replace(LEAD_IN_RE, '');
     // The date is read from behind a recognised continuation; the claim check
     // still sees it, so an undated "last date to submit" stays a claim.
@@ -246,7 +278,9 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const proseLastDate = !read && marker === 'last date' && !LAST_DATE_CLAIM_RE.test(tail);
     const prose = proseClose || proseLastDate || QUANTITY_PROSE_RE.test(tail);
 
-    if (read && read.date) {
+    if (announced) {
+      dates.push({ date: isoDay(announced.date), form: announced.form, marker });
+    } else if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
       if (!prose) unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
@@ -254,7 +288,11 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
       unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }
-  return { dates, unparsed };
+  // Two markers around one announcement ("closes 2026-10-22; deadline extended
+  // to 2026-11-05") state one deadline, not two.
+  const seen = new Set();
+  const unique = dates.filter((d) => (seen.has(d.date) ? false : seen.add(d.date)));
+  return { dates: unique, unparsed };
 }
 
 /** Canonical states from templates/states.yml, as lookups to the label. */
