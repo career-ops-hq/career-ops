@@ -39,8 +39,44 @@ test('every Workday tenant host maps to one family; other hosts are not paced', 
   assert.equal(hostFamily('visa.wd5.myworkdayjobs.com'), 'workday');
   assert.equal(hostFamily('ms.wd5.myworkdayjobs.com'), 'workday');
   assert.equal(hostFamily('wd3.myworkdaysite.com'), 'workday');
-  assert.equal(hostFamily('boards-api.greenhouse.io'), null);
   assert.equal(hostFamily('myworkdayjobs.com.evil.example'), null);
+  assert.equal(hostFamily('api.lever.co'), null);
+});
+
+test('only the Greenhouse board API host is in the greenhouse family', () => {
+  assert.equal(hostFamily('boards-api.greenhouse.io'), 'greenhouse');
+  assert.equal(hostFamily('BOARDS-API.greenhouse.io'), 'greenhouse');
+  assert.equal(hostFamily('job-boards.greenhouse.io'), null);
+  assert.equal(hostFamily('boards-api.greenhouse.io.evil.example'), null);
+});
+
+test('paceHost records its wait on the pace meter of the current scope, and only there', async () => {
+  const { createPaceMeter, paceMeterWaitedMs, withAbortScope } = await import('../../providers/_connection-scope.mjs');
+  const { paceHost } = await import('../../providers/_host-pacing.mjs');
+  configureHostPacing({ workday: { requests_per_minute: 600 } }); // 100 ms, real clock
+  try {
+    const meter = createPaceMeter();
+    const other = createPaceMeter();
+    const signal = new AbortController().signal;
+    await withAbortScope(signal, () => paceHost('visa.wd5.myworkdayjobs.com'), other); // first slot: no wait
+    let midWait = 0;
+    await withAbortScope(signal, async () => {
+      const waiting = paceHost('adobe.wd5.myworkdayjobs.com'); // ~100 ms
+      await new Promise((r) => setTimeout(r, 50));
+      midWait = paceMeterWaitedMs(meter);
+      await waiting;
+      // Two overlapping waits of one board count once: ~100 ms more, not ~300.
+      await Promise.all([paceHost('visa.wd5.myworkdayjobs.com'), paceHost('visa.wd5.myworkdayjobs.com')]);
+      await paceHost('api.lever.co'); // not paced
+    }, meter);
+    assert.ok(midWait >= 40, `a wait in progress is visible (${midWait} ms)`);
+    assert.ok(meter.waitedMs >= 280 && meter.waitedMs < 450, `waited ${meter.waitedMs} ms`);
+    assert.equal(meter.active, 0);
+    assert.ok(other.waitedMs < 20, `the other scope saw no wait (${other.waitedMs} ms)`);
+    await paceHost('visa.wd5.myworkdayjobs.com'); // no scope: nothing to record, no throw
+  } finally {
+    resetHostPacing();
+  }
 });
 
 test('pacing is off until configured', () => {
@@ -57,7 +93,7 @@ test('the pacing interval is honored ACROSS two Workday hosts (one shared budget
     const a = pacerForHost('visa.wd5.myworkdayjobs.com');
     const b = pacerForHost('adobe.wd5.myworkdayjobs.com');
     assert.equal(a, b, 'two tenants share one pacer');
-    assert.equal(pacerForHost('boards-api.greenhouse.io'), null);
+    assert.notEqual(pacerForHost('boards-api.greenhouse.io'), a, 'another family has its own budget');
     // Three concurrent reservations from two hosts queue 100 ms apart.
     const waits = await Promise.all([a.acquire(), b.acquire(), a.acquire()]);
     assert.deepEqual(waits, [0, 100, 200]);
@@ -170,15 +206,136 @@ test('fetchJson feeds a Cloudflare challenge back into the family pacer', async 
   }
 });
 
-test('pacing is opt-in per family; a bad rate warns and leaves the family unpaced', () => {
+test('Workday pacing is opt-in; a bad Workday rate warns and leaves it unpaced', () => {
   const warnings = [];
-  assert.deepEqual(configureHostPacing({}, { warn: (m) => warnings.push(m) }), {});
+  assert.equal(configureHostPacing({}, { warn: (m) => warnings.push(m) }).workday, undefined);
   assert.equal(pacerForHost('visa.wd5.myworkdayjobs.com'), null);
   const rates = configureHostPacing({ workday: { requests_per_minute: 0 } }, { warn: (m) => warnings.push(m) });
-  assert.deepEqual(rates, {});
+  assert.equal(rates.workday, undefined);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /NOT paced/);
   resetHostPacing();
+});
+
+test('defaultSleep waits past the setTimeout range in steps instead of firing after 1 ms', async () => {
+  const { defaultSleep, MAX_TIMER_MS } = await import('../../providers/_host-pacing.mjs');
+  const delays = [];
+  const fakeTimer = (fn, ms) => { delays.push(ms); return setImmediate(fn); };
+  await defaultSleep(MAX_TIMER_MS * 2 + 5, null, fakeTimer);
+  assert.deepEqual(delays, [MAX_TIMER_MS, MAX_TIMER_MS, 5]);
+  const ac = new AbortController();
+  const pending = defaultSleep(MAX_TIMER_MS * 3, ac.signal, (fn, ms) => setTimeout(fn, 10_000));
+  ac.abort();
+  await pending; // resolves on abort
+});
+
+test('a very low positive rate is accepted; one whose interval is not finite warns', () => {
+  const warnings = [];
+  try {
+    assert.deepEqual(configureHostPacing({ workday: { requests_per_minute: 0.001 } }).workday, 0.001);
+    const rates = configureHostPacing({ greenhouse: { requests_per_minute: 1e-305 } }, { warn: (m) => warnings.push(m) });
+    assert.equal(rates.greenhouse, 360);
+    assert.equal(warnings.length, 1);
+  } finally {
+    resetHostPacing();
+  }
+});
+
+test('a request already waiting when a later Retry-After extends the hold waits until the new end', async () => {
+  let t = 1_000_000;
+  const timers = [];
+  // Each sleep stays pending until the test releases it, advancing the clock to its end.
+  const sleep = (ms) => new Promise((resolve) => timers.push({ until: t + ms, resolve }));
+  const release = () => { const timer = timers.shift(); t = Math.max(t, timer.until); timer.resolve(); };
+  const pacer = createPacer({ requestsPerMinute: 600, now: () => t, sleep }); // 100 ms
+  pacer.onRateLimited(null); // 30 s hold
+  const interval = pacer.intervalMs;
+  let waited = null;
+  pacer.acquire().then((w) => { waited = w; });
+  await Promise.resolve();
+  assert.equal(timers.length, 1, 'the request sleeps toward the first hold end');
+  t += 1_000;
+  pacer.onRateLimited(60_000); // the hold now ends at 61 s
+  assert.equal(pacer.intervalMs, interval, 'no second slow-down');
+  release(); // the first sleep ends at 30 s
+  await new Promise((r) => setImmediate(r));
+  assert.equal(waited, null, 'still waiting after the first hold end');
+  assert.equal(timers.length, 1, 'and sleeping again toward the new end');
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(waited, 61_000, 'admitted at the extended deadline');
+});
+
+test('a later Retry-After that lands during a hold moves the end of the hold out, without slowing the family again', async () => {
+  const clock = fakeClock();
+  const pacer = createPacer({ requestsPerMinute: 600, now: clock.now, sleep: clock.sleep }); // 100 ms
+  pacer.onRateLimited(null); // 30 s hold, interval 200 ms
+  const interval = pacer.intervalMs;
+  clock.advance(1_000);
+  pacer.onRateLimited(60_000); // ends 61 s from the first signal, later than 30 s
+  assert.equal(pacer.intervalMs, interval, 'no second slow-down');
+  clock.advance(1_000);
+  pacer.onRateLimited(5_000); // ends before the current hold: ignored
+  const waited = await pacer.acquire();
+  assert.equal(waited, 59_000, 'the queued request waits until the later deadline');
+});
+
+test('only: paces the named families and leaves the others unpaced', () => {
+  try {
+    const rates = configureHostPacing({ workday: { requests_per_minute: 60 }, greenhouse: { requests_per_minute: 120 } }, { only: ['greenhouse'] });
+    assert.deepEqual(rates, { greenhouse: 120 });
+    assert.equal(pacerForHost('visa.wd5.myworkdayjobs.com'), null);
+    assert.notEqual(pacerForHost('boards-api.greenhouse.io'), null);
+  } finally {
+    resetHostPacing();
+  }
+});
+
+test('Greenhouse is paced at its default rate unless portals.yml sets one', () => {
+  const warnings = [];
+  try {
+    assert.deepEqual(configureHostPacing({}, { warn: (m) => warnings.push(m) }), { greenhouse: 360 });
+    assert.deepEqual(configureHostPacing(null), { greenhouse: 360 });
+    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 120 } }), { greenhouse: 120 });
+    assert.equal(warnings.length, 0);
+    assert.deepEqual(configureHostPacing({ greenhouse: { requests_per_minute: 'fast' } }, { warn: (m) => warnings.push(m) }), { greenhouse: 360 });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /greenhouse uses its default of 360\/min/);
+  } finally {
+    resetHostPacing();
+  }
+});
+
+test('fetchJson feeds a Greenhouse 403 back into the family pacer, a 404 not', async () => {
+  configureHostPacing({ greenhouse: { requests_per_minute: 6000 } }, { now: () => 0, sleep: async () => {} }); // 10 ms
+  const realFetch = globalThis.fetch;
+  let status = 403;
+  globalThis.fetch = async () => new Response('{"error":"Rate limit exceeded."}', {
+    status, headers: { 'content-type': 'application/json' },
+  });
+  try {
+    await assert.rejects(fetchJson('https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true'));
+    assert.equal(hostPacingStats().greenhouse.rateLimited, 1, '403 counts for this family');
+    status = 404;
+    await assert.rejects(fetchJson('https://boards-api.greenhouse.io/v1/boards/gone/jobs?content=true'));
+    assert.equal(hostPacingStats().greenhouse.rateLimited, 1, '404 does not');
+  } finally {
+    globalThis.fetch = realFetch;
+    resetHostPacing();
+  }
+});
+
+test('a 403 from a Workday host is not a rate limit', async () => {
+  configureHostPacing({ workday: { requests_per_minute: 6000 } });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('forbidden', { status: 403 });
+  try {
+    await assert.rejects(fetchJson('https://visa.wd5.myworkdayjobs.com/wday/cxs/visa/Visa/jobs'));
+    assert.equal(hostPacingStats().workday.rateLimited, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetHostPacing();
+  }
 });
 
 test('isRateLimitedError: 429 and challenges yes, 403/404/5xx no', () => {

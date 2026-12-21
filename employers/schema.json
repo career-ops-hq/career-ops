@@ -10,14 +10,14 @@
       "properties": {
         "ats": {
           "description": "The ATS that hosts the board.",
-          "enum": ["greenhouse", "ashby", "lever", "workable", "smartrecruiters", "rippling", "join", "recruitee", "breezy", "bamboohr", "pinpoint", "applicantpro", "hibob", "hirehive", "homerun", "jazzhr", "keka", "personio", "prevueaps", "schoolspring", "taleez", "teamtailor", "trakstar", "turbohire", "varbi", "zoho-recruit", "avature", "clearcompany", "jobvite", "eightfold", "adp-myjobs", "successfactors-classic", "oraclecloud", "csod", "phenom", "successfactors", "peoplesoft", "workday"]
+          "enum": ["greenhouse", "ashby", "lever", "workable", "smartrecruiters", "rippling", "join", "recruitee", "breezy", "bamboohr", "pinpoint", "applicantpro", "hibob", "hirehive", "homerun", "jazzhr", "keka", "personio", "prevueaps", "schoolspring", "taleez", "teamtailor", "trakstar", "turbohire", "varbi", "zoho-recruit", "avature", "clearcompany", "jobvite", "eightfold", "adp-myjobs", "successfactors-classic", "oraclecloud", "csod", "paylocity", "pageup", "phenom", "successfactors", "peoplesoft", "workday"]
         },
         "region": {
           "description": "The region or host the board is on. Greenhouse and Lever: us or eu, always. Personio: com for <id>.jobs.personio.com, absent for <id>.jobs.personio.de. Zoho Recruit: the data-centre domain when it is not zohorecruit.com (au: .com.au, ca, cn: .com.cn, eu, in, jp, sa).",
           "enum": ["us", "eu", "com", "au", "ca", "cn", "in", "jp", "sa"]
         },
         "board": {
-          "description": "The board id. Workday: tenant/wdN/site. SuccessFactors classic: label/eu|com/company, for <label>.successfactors.<eu|com>/career?company=<company>. Oracle Recruiting Cloud: host/siteNumber, for the tenant host on Oracle's cloud. ClearCompany: the career site's id, a lowercase GUID. Ashby and the Workday site keep their case; the ATS whose board is a subdomain (recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, zoho-recruit, avature, eightfold) are lowercase; all but the first four (recruitee, breezy, bamboohr, pinpoint) are one DNS label of at most 63 characters; those four are not limited yet.",
+          "description": "The board id. Workday: tenant/wdN/site. SuccessFactors classic: label/eu|com/company, for <label>.successfactors.<eu|com>/career?company=<company>. Oracle Recruiting Cloud: host/siteNumber, for the tenant host on Oracle's cloud. PageUp: tenant/site/lang on careers.pageuppeople.com. ClearCompany and Paylocity use lowercase GUIDs for their career-site and tenant ids, respectively. Ashby and the Workday site keep their case; the ATS whose board is a subdomain (recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio, prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, zoho-recruit, avature, eightfold) are lowercase; all but the first four (recruitee, breezy, bamboohr, pinpoint) are one DNS label of at most 63 characters; those four are not limited yet.",
           "type": "string",
           "minLength": 2,
           "maxLength": 200
@@ -116,9 +116,13 @@
                 "if": { "properties": { "ats": { "const": "csod" } }, "required": ["ats"] },
                 "then": { "properties": { "board": { "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/[1-9][0-9]{0,2}/[A-Za-z0-9_-]{1,60}$" } } },
                 "else": {
-                "if": { "properties": { "ats": { "enum": ["phenom", "successfactors", "peoplesoft"] } }, "required": ["ats"] },
-                "then": { "properties": { "board": { "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?:/[A-Za-z0-9_-]{1,64})?$" } } },
-                "else": { "properties": { "board": { "pattern": "^[A-Za-z0-9._-]+$" } } }
+                  "if": { "properties": { "ats": { "const": "pageup" } }, "required": ["ats"] },
+                  "then": { "properties": { "board": { "pattern": "^[1-9][0-9]{0,4}/[a-z0-9]{1,20}/[a-z]{2}(?:-[a-z]{1,3})?$" } } },
+                  "else": {
+                    "if": { "properties": { "ats": { "enum": ["phenom", "successfactors", "peoplesoft"] } }, "required": ["ats"] },
+                    "then": { "properties": { "board": { "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?:/[A-Za-z0-9_-]{1,64})?$" } } },
+                    "else": { "properties": { "board": { "pattern": "^[A-Za-z0-9._-]+$" } } }
+                  }
                 }
               }
             }
@@ -136,7 +140,7 @@
           "then": { "properties": { "board": { "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" } } }
         },
         {
-          "if": { "properties": { "ats": { "const": "clearcompany" } }, "required": ["ats"] },
+          "if": { "properties": { "ats": { "enum": ["clearcompany", "paylocity"] } }, "required": ["ats"] },
           "then": { "properties": { "board": { "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } } }
         }
       ]

@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type Application, type InboxJob } from "@/lib/career-ops";
+import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readCommuteIndex, readInboxAges, readTrackerShape, readTriageProfile, readLinkedReport, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type Application, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -11,6 +11,7 @@ import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { loadInboxEligibilityMatcher } from "@/lib/core/inbox-eligibility.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -20,10 +21,23 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const { tab } = await searchParams;
   const onInbox = pipelineTab(tab) === "INBOX";
   const summary = pipelineSummary();
-  const applications = await withAppliedDates(await withCloseDates(summary.applications));
+  const reportUrlOf = reportUrlReader();
+  const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), linkedReportUrlOf);
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
+  const triage = onInbox ? readTriageProfile() : undefined;
+  let eligibilityOf: ((location: string | undefined) => "ok" | "warn" | null) | null = null;
+  if (onInbox && triage) {
+    try {
+      eligibilityOf = await loadInboxEligibilityMatcher(triage.authorizedRegions);
+    } catch {
+      // Fall back to client-side location hint if core helpers cannot be loaded.
+    }
+  }
   const fitted = onInbox ? withInboxFit(pending) : null;
+  const inboxJobs = fitted && eligibilityOf
+    ? fitted.jobs.map((job) => ({ ...job, eligibility: eligibilityOf(job.location) }))
+    : fitted?.jobs ?? null;
   const trackerShape = readTrackerShape();
   // Tracker row numbers whose tailored CV is indexed (data/pdf-index.tsv) AND on
   // disk; the tracker's own PDF emoji can drift from what output/ really holds.
@@ -48,7 +62,6 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   // Read on INBOX too: the EVALUATED and ALL tab counts there must match what
   // opening those tabs lists.
   const hiddenRows: Record<string, string> = {};
-  const reportUrlOf = reportUrlReader();
   const candidates = applications.filter((a) => hideableStatus(a.status));
   const ages = await readAwaitingAges(candidates, localDay(), (app) => {
     if (!openDecisionStatus(app.status)) return "";
@@ -77,7 +90,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       <PipelineView
         applications={applications}
         inboxAges={inboxAges}
-        inbox={fitted ? fitted.jobs : null}
+        inbox={inboxJobs}
         inboxCount={pending.length}
         inboxFitError={fitted?.error ?? null}
         trackerShape={trackerShape}
@@ -85,7 +98,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         hiddenRows={hiddenRows}
         commute={commute}
         commuteError={commuteError}
-        triage={onInbox ? readTriageProfile() : undefined}
+        triage={triage}
       />
     </Suspense>
   );
@@ -113,6 +126,20 @@ function reportUrlReader(): (app: Application) => string {
     }
     return url;
   };
+}
+
+/** The report URL for a row's own linked report only. Unlike reportUrlReader it
+ *  never falls back to the report whose number equals the row's, which can
+ *  belong to another role (#1733), so a row without a linked report stays
+ *  undated. */
+function linkedReportUrlOf(app: Application): string {
+  let content: string | null = null;
+  try {
+    content = readLinkedReport(app);
+  } catch {
+    // One unreadable report only leaves its row undated.
+  }
+  return content ? (parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "") : "";
 }
 
 function withInboxFit(jobs: InboxJob[]): { jobs: InboxJob[]; error: string | null } {

@@ -13,6 +13,7 @@ import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
+import { companySlug } from "@/lib/company-slug.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
@@ -24,6 +25,7 @@ import {
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
+import { kitCliArgs } from "@/lib/application-kit-cli-args.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -205,11 +207,13 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const score = typeof kit.matchScore === "number" && Number.isFinite(kit.matchScore)
     ? `${kit.matchScore}/5`
     : "";
-  const slug = company.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "application";
+  const slug = companySlug(company)?.slug || "application";
   const marker = kitMarker(String(kit.id));
   const appsPath = resolveTrackerPath(root);
 
-  const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n";
+  // Same content as NEW_TRACKER_CONTENT in tracker-parse.mjs, URL column
+  // included; tests/lib/application-kit-route.test.mjs fails if they drift.
+  const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n";
   const rows = readTrackerRows(root);
 
   const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
@@ -293,10 +297,13 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   try {
-    // Ensure applications.md exists
-    const currentApps = fs.existsSync(appsPath) ? fs.readFileSync(appsPath, "utf8") : "";
-    if (!currentApps.trim()) {
-      fs.mkdirSync(path.dirname(appsPath), { recursive: true });
+    // A tracker that exists but is blank gets its header here. A missing one is
+    // left to merge-tracker, which creates it where every CLI writer does
+    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
+    // read path falls back to the legacy root applications.md when no tracker
+    // exists, so creating it here put a first tracker, and the status-log.tsv
+    // set-status writes beside it, at the data root.
+    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
       fs.writeFileSync(appsPath, defaultHeader, "utf8");
     }
 
@@ -491,7 +498,7 @@ ${formQuestions || "No questions supplied."}`;
 
   let stdout: string;
   try {
-    const result = await runCli(resolved.binPath, prompt, (text) => resolved.spec.args(text), root, resolved.spec.id);
+    const result = await runCli(resolved.binPath, prompt, (text) => kitCliArgs(resolved.spec, text), root, resolved.spec.id);
     stdout = result.stdout;
   } catch (error: any) {
     return Response.json({ error: error?.message || "Generation failed" }, { status: 500 });

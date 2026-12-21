@@ -7,14 +7,18 @@
 // Only UI chrome goes through here: user data (CV, reports, company names) and
 // the canonical tracker statuses written to data/applications.md stay as-is.
 
-export const LOCALES = /** @type {const} */ (["en"]);
+import { NB_MESSAGES } from "./nb.mjs";
+
+export const LOCALES = /** @type {const} */ (["en", "nb"]);
 export const DEFAULT_LOCALE = "en";
 export const LOCALE_COOKIE = "career-ops-locale";
 
 /** @type {Record<string, Record<string, string>>} */
-const DICTIONARIES = {};
+const DICTIONARIES = {
+  nb: NB_MESSAGES,
+};
 
-/** @param {unknown} value @returns {value is "en"} */
+/** @param {unknown} value @returns {value is "en" | "nb"} */
 export function isLocale(value) {
   return typeof value === "string" && /** @type {readonly string[]} */ (LOCALES).includes(value);
 }
@@ -23,7 +27,8 @@ export function isLocale(value) {
 export function normalizeLocale(value, fallback = DEFAULT_LOCALE) {
   if (isLocale(value)) return value;
   if (typeof value === "string") {
-    const base = value.trim().toLowerCase().split(/[-_]/)[0];
+    const base = value.trim().toLowerCase().split(/[-_.@]/)[0];
+    if (base === "no") return "nb";
     if (isLocale(base)) return base;
   }
   return fallback;
@@ -56,7 +61,10 @@ export function makeT(locale) {
     const all = { n: count, ...(vars || {}) };
     if (locale === "en") return interpolate(count === 1 ? one : other, all);
     const dict = DICTIONARIES[locale] || {};
-    const text = dict[other] ?? dict[one] ?? (count === 1 ? one : other);
+    const text =
+      count === 1
+        ? dict[one] ?? dict[other] ?? one
+        : dict[other] ?? dict[one] ?? other;
     return interpolate(text, all);
   };
   // Same English word, different meaning (gettext msgctxt): the dictionary key
@@ -72,6 +80,7 @@ export function makeT(locale) {
 }
 
 /** BCP-47 tag for Intl date/number formatting. */
-export function intlLocale(_locale) {
+export function intlLocale(locale) {
+  if (locale === "nb") return "nb-NO";
   return "en-US";
 }

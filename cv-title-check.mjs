@@ -57,13 +57,14 @@
  *   node cv-title-check.mjs --self-test
  */
 
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
@@ -280,7 +281,7 @@ function foldAccents(s) {
 export function normalizeDates(s) {
   return foldAccents(String(s ?? '').toLowerCase())
     .replace(DURATION_SUFFIX, '')
-    .replace(/[–—]/g, '-')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/aujourd['’]hui/g, 'present')
     .replace(/\p{L}+\.?/gu, word => {
       const bare = word.replace(/\.$/, '');
@@ -831,18 +832,19 @@ never fuzzy). Warn-only: it edits neither file.
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
 `;
+const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
 const payloadPathArg = args.find(a => !a.startsWith('--'));
 
 if (isMainModule(import.meta.url)) {
-  // Checked before the operand, which --self-test also legitimately lacks:
-  // without this, `--help` fell through to the "Usage:" error path and exited 1
-  // while the real work was skipped for the wrong reason.
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(USAGE);
-  } else if (selfTestMode) {
+  // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
+  // silently ignored and the check ran in the wrong mode. validateFlags
+  // rejects the unknown flag first, then handles --help/-h. No value-taking
+  // flags here, so no valueFlags/requireOperand options apply.
+  validateFlags(args, KNOWN_FLAGS, USAGE);
+  if (selfTestMode) {
     runSelfTest();
   } else {
     if (!payloadPathArg || !existsSync(payloadPathArg)) {
@@ -863,7 +865,15 @@ if (isMainModule(import.meta.url)) {
       process.exit(1);
     }
 
-    const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
+    let cvText;
+    try {
+      if (!statSync(CV_PATH).isFile()) throw new Error('expected a file');
+      cvText = readFileSync(CV_PATH, 'utf-8');
+    } catch (err) {
+      console.error(`Error: could not read canonical CV at ${CV_PATH}: ${err.message}`);
+      process.exit(1);
+    }
+    const cvEntries = parseCvExperience(cvText);
     let tailoredEntries;
     try {
       tailoredEntries = parseTailoredExperience(payload);

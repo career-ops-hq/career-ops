@@ -84,6 +84,16 @@ const SAME = [
     'smartrecruiters:acme/12345678-1234-4abc-8def-1234567890ab',
   ],
   [
+    'personio posting on the .de and the .com host of one tenant',
+    [
+      'https://aerowest.jobs.personio.de/job/1234567?language=de',
+      'https://aerowest.jobs.personio.com/job/1234567?language=de',
+      'https://AeroWest.jobs.personio.com/job/1234567/',
+      'https://aerowest.jobs.personio.de/job/1234567?display=en&utm_source=li',
+    ],
+    'personio:aerowest/1234567',
+  ],
+  [
     'ashby posting page and its application tab',
     [
       'https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2',
@@ -222,6 +232,10 @@ const DIFFERENT = [
   ['https://jobs.smartrecruiters.com/Acme/744000000000001-analyst', 'https://jobs.smartrecruiters.com/Other/744000000000001-analyst'],
   // Two UUIDs whose first group is all digits: not cut down to that group.
   ['https://jobs.smartrecruiters.com/Acme/12345678-1234-4abc-8def-1234567890ab', 'https://jobs.smartrecruiters.com/Acme/12345678-9999-4abc-8def-1234567890ab'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://aerowest.jobs.personio.de/job/1234568'],
+  // Ids are numbered per tenant: one id on two tenants is two postings.
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://other.jobs.personio.com/job/1234567'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://careers.example.com/job/1234567'],
   ['https://jobs.ashbyhq.com/Ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://jobs.ashbyhq.com/Ashby/86a60834-ba64-484d-9658-afa1bc97a957'],
   ['https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2/application', 'https://careers.example.com/ashby/7458d4e9-da2e-47bd-98cb-adfda43d42b2'],
   ['https://jobs.lever.co/acme/111', 'https://jobs.lever.co/acme/222'],

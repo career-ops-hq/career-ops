@@ -25,7 +25,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
-import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -286,8 +286,23 @@ export async function syncTrackerPdfFlags(options = {}) {
       const row = parseTrackerRow(lines[i], colmap);
       if (!row) continue;
 
-      const reportNums = extractTrackerReportNumbers(row.report);
-      const hasPdf = reportNums.some(num => manifestReports.has(num));
+      // The flag answers "does this row's report have a rendered CV?", so it
+      // follows the Report cell's link TARGET: that is the report file the row
+      // is joined against, the reasoning tracker-parse.mjs records for
+      // salary-gap.mjs (#4368). Reading the cell as membership (label OR
+      // target) let a row inherit another report's PDF: `[8](../reports/009-x.md)`
+      // was flagged ✅ when report 8 had a CV and report 9 had none.
+      //
+      // A label that disagrees with its target is a tracker typo, so say so
+      // instead of resolving it silently — the other callers still read the
+      // label, and a reviewer or the user needs to see the disagreement.
+      const links = extractTrackerReportLinks(row.report);
+      for (const link of links) {
+        if (link.label != null && link.label !== link.target) {
+          console.warn(`⚠️  #${row.num} ${row.company} — ${row.role}: Report cell labels report ${link.label} but links report ${link.target}; the PDF flag follows the link target`);
+        }
+      }
+      const hasPdf = links.some(link => manifestReports.has(link.target));
 
       if (hasPdf) {
         if (row.pdf !== '✅') {
