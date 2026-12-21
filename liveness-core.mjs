@@ -767,10 +767,19 @@ const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|au
 // arrives here as a newline. A break inside the match is not cut: the condition
 // there is the notice's own subject ("Si le poste" / break / "est pourvu").
 const CLAUSE_SENTENCE_BREAK = /[.!?;\u2026](?=\s|$)|\n/gu;
+// A line that holds only the opener of a French condition continues into the
+// next one ("Si" / "le poste est pourvu, cette annonce sera retiree"), so that
+// break is not a clause boundary.
+const FRENCH_OPENER_AT_LINE_END = new RegExp(
+  String.raw`(?:^|\n)[ \t]*(?:si|s'il|lorsque|lorsqu'|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que)[ \t]*$`, 'iu',
+);
 
 function clauseTail(before) {
   let start = 0;
-  for (const boundary of before.matchAll(CLAUSE_SENTENCE_BREAK)) start = boundary.index + boundary[0].length;
+  for (const boundary of before.matchAll(CLAUSE_SENTENCE_BREAK)) {
+    if (boundary[0] === '\n' && FRENCH_OPENER_AT_LINE_END.test(before.slice(0, boundary.index))) continue;
+    start = boundary.index + boundary[0].length;
+  }
   return before.slice(start);
 }
 
@@ -987,8 +996,12 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // query names one.
   const signInUrl = firstMatch(SIGN_IN_URL_PATTERNS, finalUrl);
   const signInCopy = firstMatch(SIGN_IN_BODY_PATTERNS, bodyText);
+  // The guard reads the same one-break text as the closure scan below: with the
+  // paragraph breaks kept, joining them left two spaces and a notice set under a
+  // break ("Job" / blank line / "not found.") missed, so the page read as a
+  // sign-in wall instead of a closed posting (CodeRabbit on #9675).
   if (lostJobId && !reissued && (signInUrl
-    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
+    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines).replace(/\n+/g, '\n'))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',

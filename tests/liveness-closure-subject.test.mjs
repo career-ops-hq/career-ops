@@ -204,3 +204,33 @@ test('a French condition that ends before the paragraph break does not guard the
   assert.equal(classify('Si le poste\n\nest pourvu, cette annonce sera retirée.'), 'active');
   assert.equal(classify('Une fois que le poste\n\nest pourvu, cette annonce sera retirée.'), 'active');
 });
+
+test('a condition opener that ends its line still opens the condition', () => {
+  // CodeRabbit on #9675: the clause was cut at every line break, so an opener
+  // left alone on a line ("Si" / "le poste est pourvu, ...") lost its condition
+  // and the live posting read expired.
+  assert.equal(classify('Si\nle poste est pourvu, cette annonce sera retirée.'), 'active');
+  assert.equal(classify('Une fois que\nle poste est pourvu, cette annonce sera retirée.'), 'active');
+  assert.equal(classify('Lorsque\nle poste est pourvu, cette annonce sera retirée.'), 'active');
+  // A line that ends with the condition's own words is still a boundary.
+  assert.equal(classify('Contactez-nous si besoin\n\nCette offre a expiré.'), 'expired');
+});
+
+test('a sign-in redirect still reads a notice set under a paragraph break', () => {
+  // CodeRabbit on #9675: the guard before the sign-in verdict read the text with
+  // its paragraph breaks kept, so joining them left two spaces and a notice set
+  // under a break missed. The page then read as a sign-in wall, not a closure.
+  const wall = (body) => classifyLiveness({
+    status: 200,
+    requestedUrl: 'https://boards.example.com/acme/jobs/1234567',
+    finalUrl: 'https://boards.example.com/acme/portal',
+    bodyText: body,
+    applyControls: ['Apply now'],
+    now: NOW,
+  }).result;
+  assert.equal(wall('Please sign in to continue.\nJob\n\nnot found.'), 'expired');
+  assert.equal(wall('Please sign in to continue.\nCette offre\n\na expiré.'), 'expired');
+  assert.equal(wall('Please sign in to continue.\nThis posting has expired.'), 'expired');
+  // A sign-in page that states no closure is still a sign-in page.
+  assert.equal(wall('Please sign in to continue.\nSign in to view your saved jobs.'), 'uncertain');
+});
