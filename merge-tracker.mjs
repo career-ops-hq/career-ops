@@ -478,7 +478,11 @@ export async function mergeTracker(options = {}) {
   // Shared with sync-pdf-flags.mjs so the two agree on where a workspace's
   // siblings live — they disagreed before #2471.
   const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
-  const PDF_INDEX_FILE = options.pdfIndexFile ?? join(REPORTS_ROOT, 'data', 'pdf-index.tsv');
+  // The manifest beside the tracker LINK, which is the one the CLI hands this merge.
+  // REPORTS_ROOT is the canonical tracker's workspace, so a linked data/ moves it to the
+  // link's target: the exported function could then read the wrong manifest and skip the
+  // stale-index warning (CodeRabbit on #8898).
+  const PDF_INDEX_FILE = options.pdfIndexFile ?? resolvePdfIndexPathFor(DATA_ROOT);
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
 
