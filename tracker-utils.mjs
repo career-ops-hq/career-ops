@@ -561,29 +561,6 @@ export function resolveWorkspaceRootFor(rootDir) {
 }
 
 /**
- * The workspace a PDF manifest's rows are measured against.
- *
- * `data/pdf-index.tsv` records paths like `output/042-acme-cv.pdf`, relative to
- * the workspace that owns it. Taking that workspace from the tracker instead
- * gets it wrong in two ways a prune cannot recover from (it deletes rows): a
- * linked `data/applications.md` realpaths into the other workspace, and an
- * inherited `CAREER_OPS_TRACKER` can name a different checkout than the
- * `appsFile`, `pdfManifest` and `dataRoot` a programmatic caller passed. So the
- * manifest's own location answers first — `<workspace>/data/pdf-index.tsv` — and
- * only a manifest outside a `data/` directory falls back to the tracker, which
- * is where `CAREER_OPS_PDF_INDEX` points it.
- *
- * @param {string} manifestPath - The manifest being read.
- * @param {string} rootDir - The career-ops data root, for the fallback.
- * @returns {string} Absolute workspace root for the manifest's relative paths.
- */
-export function manifestWorkspaceRoot(manifestPath, rootDir) {
-  const dir = dirname(resolve(manifestPath));
-  if (basename(dir) === 'data') return dirname(dir);
-  return resolveWorkspaceRootFor(rootDir);
-}
-
-/**
  * Directories a tracker's relative links can be resolved from, for
  * findDeadReportLink(). The realpathed tracker's folder comes first, then the
  * folder of the tracker path as given, deduplicated.

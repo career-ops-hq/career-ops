@@ -9,10 +9,15 @@
 //
 // Run: node test-all.mjs --only prune-manifest-workspace
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { pass, fail } from './helpers.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 console.log('\n--prune measures the manifest against the workspace it lives in');
 
@@ -43,9 +48,9 @@ for (const dir of [checkout, linked]) {
 // Only report 9's PDF exists; report 10's is gone, so exactly one row is stale.
 writeFileSync(join(checkout, 'output', '9-globex-cv.pdf'), '%PDF-1.4\n');
 writeFileSync(join(checkout, 'data', 'pdf-index.tsv'), MANIFEST);
-// The tracker the checkout reads is a link into the other workspace (#5374).
-rmSync(join(checkout, 'data', 'applications.md'));
-symlinkSync(join(linked, 'data', 'applications.md'), join(checkout, 'data', 'applications.md'));
+// The checkout's own tracker stays in place; the call below names the other
+// workspace's tracker directly, the way a linked data/ leaves it (#5374). No
+// file symlink is needed, so the suite runs without that privilege.
 
 const saved = { tracker: process.env.CAREER_OPS_TRACKER, index: process.env.CAREER_OPS_PDF_INDEX };
 process.env.CAREER_OPS_TRACKER = join(linked, 'data', 'applications.md');
@@ -87,4 +92,109 @@ try {
   if (saved.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = saved.index;
   rmSync(checkout, { recursive: true, force: true });
   rmSync(linked, { recursive: true, force: true });
+}
+
+// ── the base the manifest writer used ───────────────────────────────────────
+// generate-pdf.mjs records rows relative to the workspace its TRACKER lives in
+// (workspaceRoot = resolveWorkspaceRootFor(root)), whatever CAREER_OPS_PDF_INDEX
+// points the manifest at. Prune has to measure from that same base, or a live
+// row in an overridden manifest looks missing and --write drops it.
+
+const writerWs = realpathSync(mkdtempSync(join(tmpdir(), 'cops-prune-writer-')));
+const indexWs = realpathSync(mkdtempSync(join(tmpdir(), 'cops-prune-index-')));
+const savedOverride = { tracker: process.env.CAREER_OPS_TRACKER, index: process.env.CAREER_OPS_PDF_INDEX };
+try {
+  for (const dir of [writerWs, indexWs]) {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'output'), { recursive: true });
+    mkdirSync(join(dir, 'reports'), { recursive: true });
+  }
+  writeFileSync(join(writerWs, 'data', 'applications.md'), TRACKER);
+  writeFileSync(join(indexWs, 'data', 'applications.md'), TRACKER);
+  // The row is live: its PDF is where the writer put it, under the tracker's
+  // workspace. The manifest itself lives in the other workspace.
+  writeFileSync(join(writerWs, 'output', '9-globex-cv.pdf'), '%PDF-1.4\n');
+  writeFileSync(join(indexWs, 'data', 'pdf-index.tsv'), MANIFEST);
+
+  const { syncTrackerPdfFlags } = await import('../sync-pdf-flags.mjs');
+  const run = async (options) => {
+    let out = '';
+    const logger = { log: (line) => { out += `${line}\n`; }, error: (line) => { out += `${line}\n`; } };
+    const code = await syncTrackerPdfFlags({ ...options, flags: { prune: true, dryRun: true, json: true }, logger });
+    let json = null;
+    try { json = JSON.parse(out.trim()); } catch { json = null; }
+    return { code, json, out };
+  };
+
+  // An inherited CAREER_OPS_TRACKER must not decide the base for a manifest the
+  // caller named.
+  process.env.CAREER_OPS_TRACKER = join(indexWs, 'data', 'applications.md');
+  delete process.env.CAREER_OPS_PDF_INDEX;
+  {
+    // The CLI's own shape: the tracker workspace is the base, the index is the
+    // override.
+    const { code, json } = await run({
+      appsFile: join(writerWs, 'data', 'applications.md'),
+      pdfManifest: join(indexWs, 'data', 'pdf-index.tsv'),
+      dataRoot: writerWs,
+    });
+    if (code === 0 && json && json.pruned === 1 && json.kept === 1) {
+      pass('an overridden manifest is measured from the writer\'s workspace');
+    } else {
+      fail(`prune measured an overridden manifest from its own folder: exit ${code}, ${JSON.stringify(json)}`);
+    }
+  }
+  {
+    // A manifest outside a data/ directory falls back to the tracker the caller
+    // gave, not to CAREER_OPS_TRACKER (set to indexWs above).
+    writeFileSync(join(indexWs, 'index.tsv'), MANIFEST);
+    const { code, json } = await run({
+      appsFile: join(writerWs, 'data', 'applications.md'),
+      pdfManifest: join(indexWs, 'index.tsv'),
+      dataRoot: writerWs,
+    });
+    if (code === 0 && json && json.pruned === 1 && json.kept === 1) {
+      pass('a custom manifest keeps the caller\'s tracker as its base');
+    } else {
+      fail(`a custom manifest used another workspace: exit ${code}, ${JSON.stringify(json)}`);
+    }
+  }
+  {
+    // The CLI itself: CAREER_OPS_PDF_INDEX moves the manifest to another
+    // workspace while CAREER_OPS_TRACKER keeps the writer's base.
+    process.env.CAREER_OPS_TRACKER = join(writerWs, 'data', 'applications.md');
+    process.env.CAREER_OPS_PDF_INDEX = join(indexWs, 'data', 'pdf-index.tsv');
+    let json = null;
+    try {
+      const out = execFileSync(process.execPath, [join(ROOT, 'sync-pdf-flags.mjs'), '--prune', '--json'], { encoding: 'utf-8' });
+      json = JSON.parse(out.trim());
+    } catch (err) {
+      json = { error: err.message };
+    }
+    if (json && json.pruned === 1 && json.kept === 1) {
+      pass('the CLI measures an overridden index from the tracker\'s workspace');
+    } else {
+      fail(`the CLI measured an overridden index from its own folder: ${JSON.stringify(json)}`);
+    }
+    process.env.CAREER_OPS_TRACKER = join(indexWs, 'data', 'applications.md');
+    delete process.env.CAREER_OPS_PDF_INDEX;
+  }
+  {
+    // No dataRoot at all: the base is the tracker's workspace, resolved through
+    // the import the module dropped.
+    const { code, json } = await run({
+      appsFile: join(writerWs, 'data', 'applications.md'),
+      pdfManifest: join(writerWs, 'data', 'pdf-index.tsv'),
+    });
+    if (code === 0 && json && json.pruned === 0) {
+      pass('a programmatic call without dataRoot resolves the tracker workspace');
+    } else {
+      fail(`a programmatic call without dataRoot did not resolve: exit ${code}, ${JSON.stringify(json)}`);
+    }
+  }
+} finally {
+  if (savedOverride.tracker === undefined) delete process.env.CAREER_OPS_TRACKER; else process.env.CAREER_OPS_TRACKER = savedOverride.tracker;
+  if (savedOverride.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = savedOverride.index;
+  rmSync(writerWs, { recursive: true, force: true });
+  rmSync(indexWs, { recursive: true, force: true });
 }
