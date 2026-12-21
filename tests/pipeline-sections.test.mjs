@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -146,7 +146,10 @@ test('reconcile writes through a symlinked CAREER_OPS_PIPELINE to its target', {
   const result = runTool('reconcile-pipeline.mjs', root, ['--state', state], { CAREER_OPS_PIPELINE: link });
   assert.equal(result.status, 0, describeSpawn(result));
   assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
-  assert.deepEqual(section(readFileSync(target, 'utf8'), '## Pending'), [`- [ ] ${OPEN} | Initech | Analyst`]);
+  const out = readFileSync(target, 'utf8');
+  assert.deepEqual(section(out, '## Pending'), [`- [ ] ${OPEN} | Initech | Analyst`]);
+  const report = section(out, '## Processed')[0].match(/\]\(([^)]+)\)/)[1];
+  assert.ok(existsSync(join(realpathSync(lane), report)), `the report link opens from the target's directory: ${report}`);
 });
 
 test('sync-batch-input reads a Dutch pending section', () => {
