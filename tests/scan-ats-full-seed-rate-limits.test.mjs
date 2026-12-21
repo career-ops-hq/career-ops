@@ -140,7 +140,7 @@ ${preloadBody}
       CAREER_OPS_PIPELINE: '',
       CAREER_OPS_SCAN_HISTORY: '',
       CAREER_OPS_TRACKER: '',
-      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0',
+      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0',
       // The fetch stub must see history-seed requests too; a private undici
       // connection scope would bypass globalThis.fetch.
       CAREER_OPS_CONNECTION_SCOPE: '0',

@@ -30,6 +30,7 @@ import {
   newLivenessPage,
   createHostSpacer,
   takeSuppressedBlockCount,
+  rejectPrivateOrInvalid,
   sleep,
 } from './liveness-browser.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
@@ -414,9 +415,13 @@ async function main() {
 
     // Rung 1: zero-token ATS API check. A conclusive active/expired wins; otherwise fall through.
     const api = await checkLivenessViaApi(url, { boardCache });
+    const guard = api ? null : rejectPrivateOrInvalid(url);
     if (api) {
       ({ result, reason, code } = api);
       viaApi++;
+    } else if (guard) {
+      ({ reason, code } = guard);
+      result = 'uncertain';
     } else {
       // Rung 2: Playwright — handles non-ATS pages and inconclusive API results.
       // A browser that will not launch (missing binaries after a Playwright
