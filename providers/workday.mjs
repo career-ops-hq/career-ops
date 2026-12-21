@@ -1327,9 +1327,11 @@ export default {
       // A "Posted 30+ Days Ago" row under a --since window that reaches past
       // the bucket is dated later from its detail document, so a page of only
       // those rows is not a board with no dates.
+      // A multi-location placeholder in that bucket is dated from the detail
+      // read made for its location, whatever the window, so it counts too.
       const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number')
         || (sinceMs !== null && jobs.some((j) => j.postedAt === undefined && j.minAgeDays !== undefined
-          && sinceMs < Date.now() - j.minAgeDays * 86_400_000 && !isMultiLocationPlaceholder(j.location)));
+          && (isMultiLocationPlaceholder(j.location) || sinceMs < Date.now() - j.minAgeDays * 86_400_000)));
 
       // Zero dated postings on page 0, --include-undated off, --since-bounded
       // scan: further pagination is pure waste — every posting from this

@@ -170,3 +170,31 @@ test('inverse: a first page of only "30+ Days Ago" rows stops after page 0 when 
   await workday.fetch(entry, ctx);
   assert.deepEqual(offsets, [0]);
 });
+
+// Date-only reads are not placeholder resolutions: the placeholder summary line
+// reports placeholders, and a missing date document is not a removed placeholder.
+const PLACEHOLDER = {
+  title: 'Field Engineer',
+  externalPath: '/job/Multiple-Locations/Field-Engineer_JR50001',
+  locationsText: '2 Locations',
+  postedOn: 'Posted 30+ Days Ago',
+};
+
+function collectInfo(ctx) {
+  const lines = [];
+  ctx.info = (m) => lines.push(m);
+  console.error = (m) => lines.push(String(m));
+  return lines;
+}
+
+test('a first page made only of multi-location placeholders still paginates under a wide --since', async () => {
+  const row = (n) => ({ ...PLACEHOLDER, title: `Field Engineer ${n}`, externalPath: `/job/Multiple-Locations/Field-Engineer_JR${n}` });
+  const pages = [
+    { total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => row(600 + i)) },
+    { total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => row(700 + i)) },
+  ];
+  const { ctx, offsets } = pagedCtx(pages, {});
+  ctx.sinceMs = WIDE();
+  await workday.fetch(entry, ctx);
+  assert.deepEqual(offsets, [0, 20]);
+});
