@@ -689,7 +689,7 @@ const LATEX_COMMENT_RE = /(?<!\\)%.*$/gm;
 const LATEX_BODY_RE = /\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/;
 
 /** The body of a LaTeX document without its comments; any other text unchanged. */
-function latexBody(text) {
+export function latexBody(text) {
   const raw = String(text);
   if (!LATEX_DOCUMENT_RE.test(raw)) return raw;
   const uncommented = raw.replace(LATEX_COMMENT_RE, '');
@@ -1534,11 +1534,25 @@ function skillTokens(text) {
   const tokens = [];
   for (const piece of String(text).split(/[,;|•·]/)) {
     for (const part of piece.split(/\s+\b(?:and|or)\b\s+/i)) {
-      const trimmed = part.replace(/^(?:and|or)\b\s+/i, '').trim();
+      const trimmed = withoutUnopenedClosers(part.replace(/^(?:and|or)\b\s+/i, '').trim());
       if (trimmed) tokens.push(trimmed);
     }
   }
   return tokens;
+}
+
+const BRACKET_OPENERS = { ')': '(', ']': '[', '}': '{' };
+
+// The comma split leaves a group's closing bracket on its last item:
+// "Cloud (AWS, Azure)" gives "Azure)", a claim no source contains. Drop a
+// closer the token never opened; "Kubernetes (EKS)" keeps its own.
+function withoutUnopenedClosers(token) {
+  let text = token;
+  for (let close = text.at(-1); close in BRACKET_OPENERS; close = text.at(-1)) {
+    if (text.split(close).length <= text.split(BRACKET_OPENERS[close]).length) break;
+    text = text.slice(0, -1).trimEnd();
+  }
+  return text;
 }
 
 function plainLatexSkillText(value) {
@@ -1617,7 +1631,9 @@ function sourceEducation(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = normalizePandocLine(raw);
     const heading = headingText(line, 2);
-    if (heading !== null) { inEducation = aliasSectionKey(heading) === 'education'; continue; }
+    // A trailing colon ("## Education:") is punctuation, not part of the
+    // name, as isExperienceHeading() reads the Experience heading.
+    if (heading !== null) { inEducation = aliasSectionKey(heading.trim().replace(/[:\uFF1A]$/, '').trimEnd()) === 'education'; continue; }
     if (!inEducation || !line.trim() || /^\s*[-*_]{3,}\s*$/.test(line)) continue;
     // The flat convention used in examples/cv-example.md. A multiline or
     // table convention needs its own parser; don't infer a tuple from prose.

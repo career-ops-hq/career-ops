@@ -96,6 +96,32 @@ const makeCtx = (pages, log = []) => ({
   const jobs = await concludis.fetch(entry, makeCtx(pages, log));
   check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'a page repeating page 1 does not end the walk while the pager advertises more pages');
 }
+// A refused redirect, as undici reports `redirect: 'error'` meeting a 3xx.
+const refusedRedirect = () => Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
+const E = `${U}?v=1&jsinclude=1`;
+{
+  const log = [];
+  const ctx = makeCtx(new Map([[E, page([row(1, 'One'), row(2, 'Two')], 2)], [`${E}&page=2`, page([row(3, 'Three')], 2)]]), log);
+  const plain = ctx.fetchText;
+  ctx.fetchText = async (url, opts) => { if (url === U) { log.push({ url, opts }); throw refusedRedirect(); } return plain(url, opts); };
+  const jobs = await concludis.fetch(entry, ctx);
+  check(jobs.length === 3 && log.map((c) => c.url).join(' ') === `${U} ${E} ${E}&page=2`, 'a list page that redirects is read in its embed form, and so are the later pages');
+  check(log.every((c) => c.opts.redirect === 'error'), "the embed requests pass redirect: 'error' too");
+  check(jobs[0].url === `https://${HOST}/prj/shw/h1_0/1/Job_1.htm?b=8&lang=de_DE`, 'posting urls stay as the embed page lists them');
+}
+{
+  const log = [];
+  let err;
+  try { await concludis.fetch(entry, { fetchText: async (url) => { log.push(url); throw refusedRedirect(); }, sleep: async () => {} }); } catch (e) { err = e; }
+  check(err?.cause?.message === 'unexpected redirect' && log.length === 2, 'an embed page that redirects as well fails after one embed request');
+}
+{
+  const log = [];
+  let err;
+  const ctx = { fetchText: async (url) => { log.push(url); if (url.includes('page=2')) throw refusedRedirect(); return page([row(1, 'One')], 2); }, sleep: async () => {} };
+  try { await concludis.fetch(entry, ctx); } catch (e) { err = e; }
+  check(err?.cause?.message === 'unexpected redirect' && log.join(' ') === `${U} ${U}?page=2`, 'a redirect on a later page is not retried in the embed form');
+}
 check(parseListPage(`<script>cJobboard.init();</script><select NAME="page">${Array.from({ length: 200000 }, (_, i) => `<option value="${i + 1}">`).join('')}</select>`, HOST, 'X').pages === 200000, 'a pager with 200000 options is read without spreading');
 {
   const log = [];

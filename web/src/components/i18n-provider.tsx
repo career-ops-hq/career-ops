@@ -1,7 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
-import { makeT, type Locale, type T } from "@/lib/i18n";
+import { useRouter } from "next/navigation";
+import { LOCALE_COOKIE, makeT, type Locale, type T } from "@/lib/i18n";
 
 type I18nContextValue = {
   locale: Locale;
@@ -13,10 +14,21 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ initialLocale, children }: { initialLocale: Locale; children: React.ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(initialLocale);
+  const router = useRouter();
 
-  const setLocale = useCallback((next: Locale) => {
-    setLocaleState(next);
-  }, []);
+  const setLocale = useCallback(
+    (next: Locale) => {
+      setLocaleState(next);
+      try {
+        document.cookie = `${LOCALE_COOKIE}=${encodeURIComponent(next)}; path=/; max-age=31536000; samesite=lax`;
+        document.documentElement.lang = next;
+      } catch {
+        /* ignore */
+      }
+      router.refresh();
+    },
+    [router],
+  );
 
   const value = useMemo(() => ({ locale, t: makeT(locale), setLocale }), [locale, setLocale]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

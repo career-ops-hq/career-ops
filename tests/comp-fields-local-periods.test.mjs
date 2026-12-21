@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompText, compFromReport } from '../lib/comp-fields.mjs';
+import { parseCompText, compFromAts, compFromReport } from '../lib/comp-fields.mjs';
 
 const range = (text) => {
   const p = parseCompText(text);
@@ -61,6 +61,49 @@ test('a work schedule is not the pay period', () => {
   assert.deepEqual(range('R$ 8.000 - R$ 10.000 por mês, 3 dias por semana presencial'), [96000, 120000, 'BRL', 'year']);
 });
 
+test('a schedule is not the pay period on the English path, or with an adverb', () => {
+  // "per week", "weekly" and "daily" are English period words, so a schedule
+  // that uses them reached the English check first and won.
+  assert.deepEqual(range('$120,000 - $150,000, 40 hours per week'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 - $150,000 a year, 40 hours per week'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('£24,000 - £26,000 (37.5 hours per week)'), [24000, 26000, 'GBP', 'year']);
+  assert.deepEqual(range('$45,000 - $50,000; 40 hours per week'), [45000, 50000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 - $150,000, 40 hours weekly'), [120000, 150000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 - $150,000, 8 hours daily'), [120000, 150000, 'USD', 'year']);
+  // The adverb form in other languages.
+  assert.deepEqual(range('€60.000 - €70.000, 40 Stunden wöchentlich'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000, 38,5 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000, 8 Stunden täglich'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000, 32 uur wekelijks'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('€3.000 - €3.500 brutto monatlich, 40 Stunden wöchentlich'), [36000, 42000, 'EUR', 'year']);
+  // The hours range goes with the schedule, so an ISO code does not make it a second band.
+  for (const text of ['USD 25 - 30 per hour; 35 - 40 hours per week', 'USD 25 - 30 per hour, 35 to 40 hours per week', 'USD 25 - 30 per hour, 35-40 hours weekly']) {
+    assert.deepEqual(range(text), [25, 30, 'USD', 'hour'], text);
+  }
+  assert.deepEqual(range('EUR 60.000 - 70.000, 38,5 - 40 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
+  // The top of a pay band right before the schedule stays with the band.
+  assert.deepEqual(range('$60,000 - $70,000 - 40 hours/week'), [60000, 70000, 'USD', 'year']);
+  assert.deepEqual(range('$60,000 - 70,000 - 40 hours/week'), [60000, 70000, 'USD', 'year']);
+  assert.deepEqual(range('$60 - $70 - 40 hours/week'), [60, 70, 'USD', 'hour']);
+  assert.deepEqual(range('$500 - $ 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
+  assert.deepEqual(range('USD 500 - USD 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
+  // A yearly count of hours is a schedule too, however it is grouped.
+  for (const text of ['USD 30 per hour, 1500 - 1800 hours per year', 'USD 30 per hour, 1,500 - 1,800 hours per year', 'USD 30 per hour, 1500 to 1800 hours a year']) {
+    assert.deepEqual(range(text), [30, 30, 'USD', 'hour'], text);
+  }
+  assert.deepEqual(range('$6,000 - $7,000 per month - 1500 - 1800 hours per year'), [72000, 84000, 'USD', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000 - 40 Std. wöchentlich'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('€3,000 - €4,500 per month - 38,5 - 40 Std. wöchentlich'), [36000, 54000, 'EUR', 'year']);
+  // A small band with only a schedule is an hourly rate, as with no period at all.
+  const hourly = parseCompText('$25 - $30, 40 hours per week');
+  assert.deepEqual([hourly.min, hourly.max, hourly.period, hourly.periodInferred], [25, 30, 'hour', true]);
+  // The pay period itself still counts.
+  assert.deepEqual(range('$1,000 weekly'), [52000, 52000, 'USD', 'year']);
+  assert.deepEqual(range('€1.000 wöchentlich'), [52000, 52000, 'EUR', 'year']);
+  assert.deepEqual(range('€400 - €500 daily, 5 days weekly'), [104000, 130000, 'EUR', 'year']);
+  assert.deepEqual(range('$1,000 - $1,200 a week, 40 hours a week'), [52000, 62400, 'USD', 'year']);
+});
+
 test('a pay unit followed by another word is still the pay period', () => {
   // Only a calendar period after the hours or days word makes a schedule.
   assert.deepEqual(range('€1.000 - €1.200 par jour par personne'), [260000, 312000, 'EUR', 'year']);
@@ -68,6 +111,34 @@ test('a pay unit followed by another word is still the pay period', () => {
   assert.deepEqual([hourly.min, hourly.max, hourly.period], [25, 25, 'hour']);
   assert.deepEqual(range('800 € pro Tag pro Person'), [208000, 208000, 'EUR', 'year']);
 });
+
+test('the upper end of a monetary band stays separate from the hours after it', () => {
+  assert.deepEqual(range('$6,000 - 7,000 - 1800 hours per year'), [6000, 7000, 'USD', 'year']);
+  assert.deepEqual(range('USD 6000 to 7000 - 1,800 hours per year'), [6000, 7000, 'USD', 'year']);
+  assert.deepEqual(range('$500 - 700 - 40 hours/week, paid weekly'), [26000, 36400, 'USD', 'year']);
+  assert.deepEqual(range('USD 30 per hour, 1500 - 1800 hours per year'), [30, 30, 'USD', 'hour']);
+});
+
+test('an hours range after a larger single salary goes with the schedule', () => {
+  assert.deepEqual(range('USD 100000 - 1500 - 1800 hours per year'), [100000, 100000, 'USD', 'year']);
+  assert.deepEqual(range('USD 100,000 - 1,500 to 1,800 hours per year'), [100000, 100000, 'USD', 'year']);
+  assert.deepEqual(range('EUR 60000 — 35 - 40 Std. wöchentlich'), [60000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('USD 25 - 15 - 20 hours weekly, paid per hour'), [25, 25, 'USD', 'hour']);
+});
+
+for (const [text, expected] of [
+  ['zł5000 - 7000 - 1800 hours per year', [5000, 7000, 'PLN']],
+  ['Ft5000 - 7000 - 1800 hours per year', [5000, 7000, 'HUF']],
+  ['euros 5000 - 7000 - 1800 hours per year', [5000, 7000, 'EUR']],
+  ['Ft500 - 700 - 40 hours weekly, paid weekly', [26000, 36400, 'HUF']],
+  ['zł5000 - 1800 hours per year', [5000, 5000, 'PLN']],
+  ['zł25000 - 1500 - 1800 hours per year', [25000, 25000, 'PLN']],
+]) {
+  test(`separates the ATS pay from the hours in "${text}"`, () => {
+    const fields = compFromAts(text);
+    assert.deepEqual(fields && [fields.comp_min, fields.comp_max, fields.comp_currency], expected);
+  });
+}
 
 test('the period written first wins over a later payment schedule', () => {
   // "wöchentlich ausgezahlt" says when the pay arrives, not what the figure is per.
