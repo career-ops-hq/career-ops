@@ -27,6 +27,8 @@ import { validateLockedSections, sectionKey } from './generate-pdf.mjs';
 import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting } from './posting-guard.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
@@ -151,7 +153,9 @@ if (!existsSync(reportPath)) {
   process.exit(1);
 }
 
-const jdText = readFileSync(jdPath, 'utf-8').trim();
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting. Tailoring has no Block G, so the findings stay out of the prompt.
+const jdText = guardPosting(readFileSync(jdPath, 'utf-8').trim()).clean;
 const reportText = readFileSync(reportPath, 'utf-8').trim();
 
 // The report filename identifies the application being tailored.
@@ -370,7 +374,7 @@ try {
     model:    modelName,
     messages: [
       buildSystemMessage(systemPrompt, endpointHost),
-      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}\n\nJOB DESCRIPTION:\n\n${jdText}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
+      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}${untrustedInput(jdText, 'JOB DESCRIPTION')}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
     ],
     stream:      false,
     temperature: 0.2,

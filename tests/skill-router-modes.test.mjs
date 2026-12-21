@@ -165,3 +165,18 @@ if (/`gambit`/.test(delegatedModes)) {
 } else {
   pass('gambit runs in the interactive session, so its Step 3 checkpoint reaches the candidate');
 }
+
+// apply waits for the candidate: the preflight and agency confirmation, the
+// review of the drafted answers, and their word that they submitted. A worker
+// returns once, so a delegated apply could do none of that (#66). A worker may
+// only return data, never drive the form.
+if (/`apply`/.test(delegatedModes)) {
+  fail('apply is listed under "Modes delegated to subagent": it must wait for the candidate');
+} else if (!/Run `apply` here too, in the interactive session, never in a worker/.test(skill)) {
+  fail('router no longer says apply runs in the interactive session');
+} else if (!/read-only sub-step that returns data/.test(skill)
+  || !/That worker never types into, selects, uploads to, clicks or saves the form: only the interactive session drives it/.test(skill)) {
+  fail('router no longer limits an apply worker to returning data without driving the form');
+} else {
+  pass('apply runs in the interactive session, and any worker it uses only returns data');
+}

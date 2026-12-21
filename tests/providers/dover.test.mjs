@@ -328,6 +328,22 @@ try {
   if (slugBoard?.slug === 'acme' && slugBoard?.board === null) pass('resolveBoard returns { slug, board: null } for the /jobs/<slug> form');
   else fail(`resolveBoard slug form = ${JSON.stringify(slugBoard)}`);
 
+  // jobs.dover.com/<slug> is the public host of the same slug boards.
+  {
+    const hostOk = ['https://jobs.dover.com/acme', 'https://jobs.dover.com/acme/', 'https://jobs.dover.com/acme/some-job?x=1']
+      .every((u) => dover.detect({ name: 'Acme', careers_url: u })?.url === SLUG_LOOKUP);
+    if (hostOk) pass('dover.detect() claims jobs.dover.com/<slug> (trailing path and query ignored)');
+    else fail('dover.detect() should claim jobs.dover.com/<slug> and resolve it through the slug lookup');
+    const hostJunk = [
+      'https://jobs.dover.com/', 'http://jobs.dover.com/acme', 'https://jobs.dover.com/sitemap.xml',
+      'https://jobs.dover.com/api', 'https://jobs.dover.com/mcp', 'https://jobs.dover.com/ac%2Fme',
+      'https://jobs.dover.com:8443/acme', 'https://evil.example/jobs.dover.com/acme',
+    ];
+    const bad = hostJunk.filter((u) => { try { return dover.detect({ name: 'X', careers_url: u }) !== null; } catch { return true; } });
+    if (bad.length === 0) pass('dover.detect() returns null for non-slug jobs.dover.com paths (root, reserved, files, non-https, port)');
+    else fail(`dover.detect() should be null for ${bad.join(', ')}`);
+  }
+
   // The older <Company>/careers/<client-id> route carries a client id that is not
   // a v4 uuid (version nibble 6); it keeps resolving like any other board id.
   const CLIENT_ID = '0a1b2c3d-4e5f-6a6b-8c7d-9e0f1a2b3c4d';

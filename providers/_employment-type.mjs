@@ -39,9 +39,16 @@ export const EMPLOYMENT_TYPES = Object.freeze(['internship', 'temporary', 'contr
 //
 // The negations of the other languages sources write in are listed too
 // ("nicht befristet", "sans stage", "senza stage", "geen stagiair", "bez
-// stazu"), each optionally followed by a small article or "de" ("pas de
-// stage", "ohne ein Praktikum").
-const NOT_NEGATED = String.raw`(?<!\b(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|utan|bez|nie|nao|sem)(?: (?:an?|de|d|ein|eine|einen|un|una|um|uma|een))? )`;
+// stazu", "ikke midlertidig"), each optionally followed by a small article or
+// "de" ("pas de stage", "ohne ein Praktikum", "inte ett tillfälligt jobb").
+// Swedish "icke" and "ej" are the formal "inte": "icke tidsbegränsad
+// anställning", "ej tidsbegränsade anställningar". A form of "to be" may
+// sit between the negation and the term: "som inte är tidsbegränsade", "que
+// no son temporales", "che non è temporaneo", "nie jest tymczasowa".
+const NEGATION = '(?:non|no|not|without|nicht|kein|keine|keinen|ohne|sin|sans|pas|senza|niet|geen|zonder|inte|icke|ej|ikke|utan|bez|nie|nao|sem)';
+const COPULA = '(?:is|are|ist|sind|es|son|est|sont|e|sono|sao|ar|er|zijn|jest|sa)';
+const ARTICLE = '(?:an?|de|d|ein|eine|einen|un|una|um|uma|een|en|ett|et)';
+const NOT_NEGATED = String.raw`(?<!\b${NEGATION}(?: ${COPULA})?(?: ${ARTICLE})? )`;
 
 /**
  * @param {string} terms - the alternation of whole-word terms for one type.
@@ -61,16 +68,19 @@ const PATTERNS = [
     'praktikum|praktikant|praktikantin|praktika|pflichtpraktikum|practicas|practica|becario|becaria|pasante|stagiaire|stagiaires',
     'tirocinio|tirocinante|stagista|estagio|estagiario|estagiaria|stagiair|stagiaire|praktik|praktikplats|praktyka|praktyki|staz|stazysta|stage',
   ].join('|'))],
+  // An adjective agrees with the noun it describes, so its inflected forms are
+  // listed too: "Befristeter Vertrag", "Posizione temporanea", "Contratos
+  // temporales", "Tijdelijke baan", "Tillfälligt jobb".
   ['temporary', termPattern([
     'temporary|temp|fixed term|short term|seasonal',
-    'befristet|zeitarbeit|zeitlich begrenzt|saisonarbeit|saisonal|aushilfe',
-    'temporal|temporada|plazo fijo|duracion determinada|eventual',
-    'temporaire|interimaire|interim|saisonnier|cdd|duree determinee',
-    'tempo determinato|temporaneo|stagionale',
-    'temporario|prazo determinado|termo certo|sazonal',
-    'tijdelijk|bepaalde tijd|seizoenswerk',
-    'tidsbegransad|visstid|tillfallig|sasongsarbete|midlertidig',
-    'czas okreslony|tymczasowa|tymczasowy|sezonowa|sezonowy',
+    'befristet(?:e[mnrs]?)?|zeitarbeit|zeitlich begrenzt(?:e[mnrs]?)?|saisonarbeit|saisonal(?:e[mnrs]?)?|aushilfe',
+    'temporal(?:es)?|temporada|plazo fijo|duracion determinada|eventual(?:es)?',
+    'temporaires?|interimaires?|interim|saisonni(?:er|ere)s?|cdd|duree determinee',
+    'tempo determinato|temporane[oaie]|stagional[ei]',
+    'temporari[oa]s?|prazo determinado|termo certo|sazona(?:l|is)',
+    'tijdelijke?|bepaalde tijd|seizoenswerk',
+    'tidsbegransa(?:d|t|de)|tidsbegr(?:ae|e)nse(?:t|de)|visstid|tillfallig[at]?|sasongsarbete|midlertidig[et]?',
+    'czas okreslony|tymczasow(?:a|e|y|ej|ego|emu|ych|ym|ymi)|sezonow(?:a|e|y|ej|ego|emu|ych|ym|ymi)',
   ].join('|'))],
   ['contract', termPattern([
     'contract|contractor|contractors|contracts|freelance|freelancer|freelancers|freelancing',
@@ -106,9 +116,26 @@ const PATTERNS = [
   ].join('|'))],
 ];
 
+// A contract the label calls permanent ("Permanent contract", "Open-ended
+// contract", Dutch "Vast contract" and "Contract voor onbepaalde tijd") is an
+// employee's agreement named by its term. It says what "Permanent" alone says,
+// so the phrase is dropped before the types are read and its "contract" never
+// counts as the contractor arrangement; hours stated beside it still do. The
+// words have to sit together, joined by spaces, hyphens or underscores:
+// "Permanent / Contract" offers two types, and "Non-permanent contract" is not
+// a permanent one, however "non" is joined to it ("Non - permanent").
+const JOIN = String.raw`[\s_-]+`;
+const PERMANENT_CONTRACT = new RegExp(
+  String.raw`(?<![a-z0-9]|\bno[nt]${JOIN})`
+  + String.raw`(?:(?:permanent|indefinite|open${JOIN}ended|unlimited|vast)${JOIN}(?:employment${JOIN})?contracts?`
+  + String.raw`|contract${JOIN}voor${JOIN}onbepaalde${JOIN}tijd)(?![a-z0-9])`,
+  'g',
+);
+
 /**
  * Fold a raw label into lower-case, accent-free words: split camelCase ("PartTime" →
- * "part time"), and turn `-`, `_`, `/`, `,` and other punctuation into spaces.
+ * "part time"), drop a permanent contract (see PERMANENT_CONTRACT), and turn `-`,
+ * `_`, `/`, `,` and other punctuation into spaces.
  * @param {string} raw
  * @returns {string}
  */
@@ -125,6 +152,7 @@ function foldEmploymentText(raw) {
     .replace(/ł/g, 'l')
     .replace(/ø/g, 'o')
     .replace(/æ/g, 'ae')
+    .replace(PERMANENT_CONTRACT, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -145,6 +173,7 @@ function foldEmploymentText(raw) {
  *   normalizeEmploymentType('Fixed-Term')   // 'temporary'  (Lever)
  *   normalizeEmploymentType('Full-time Contract') // 'contract'
  *   normalizeEmploymentType('Permanent')    // undefined — states the term, not the type
+ *   normalizeEmploymentType('Permanent contract') // undefined — the same term, not a contractor
  *   normalizeEmploymentType('Non-Contract') // undefined — a negated type is not that type
  *
  * @param {unknown} raw - the source's value: a label, an array of labels, or anything else.
@@ -153,13 +182,14 @@ function foldEmploymentText(raw) {
  */
 export function normalizeEmploymentType(raw) {
   const labels = Array.isArray(raw) ? raw : [raw];
-  const text = labels
+  // Each label is read on its own, so a negation in one ("ej") never reaches
+  // the next ("full_time"); the type order still decides between them.
+  const texts = labels
     .filter((v) => typeof v === 'string' && v.trim() !== '')
     .map((v) => foldEmploymentText(/** @type {string} */ (v)))
-    .join(' ');
-  if (!text) return undefined;
+    .filter(Boolean);
   for (const [type, pattern] of PATTERNS) {
-    if (pattern.test(text)) return type;
+    if (texts.some((text) => pattern.test(text))) return type;
   }
   return undefined;
 }

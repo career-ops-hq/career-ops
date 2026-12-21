@@ -569,11 +569,14 @@ const CAREERS_RE = /^https:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z
 // reports zero jobs and then reads as unreachable (#3498). Matched first so a
 // hand-verified CXS `api:` is honored as written instead of corrupting the entry.
 const CXS_RE = /^https:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/([\w-]+)\/([^/?#]+)(?:\/jobs)?(?:[/?#]|$)/;
-// A myworkdaysite tenant: `https://{instance}.myworkdaysite.com/recruiting/{tenant}/{site}`.
+// A myworkdaysite tenant: `https://{instance}.myworkdaysite.com[/{xx-XX}]/recruiting/{tenant}/{site}`.
 // Same Workday product, but the tenant lives in the PATH, not the hostname —
 // so neither CAREERS_RE nor CXS_RE matches it and every such board silently
-// threw "cannot derive CXS endpoint".
-const SITE_RE = /^https:\/\/([\w-]+)\.myworkdaysite\.com\/recruiting\/([\w-]+)\/([^/?#]+)/;
+// threw "cannot derive CXS endpoint". The optional locale segment is the one
+// CAREERS_RE already accepts: a board copied from the browser address bar is
+// `/en-US/recruiting/...` (#9544), and liveness-api.mjs reads postings under
+// that prefix too.
+const SITE_RE = /^https:\/\/([\w-]+)\.myworkdaysite\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?recruiting\/([\w-]+)\/([^/?#]+)/;
 
 // The tenant id the CXS API expects for a tenant read off a hostname. A DNS
 // label cannot hold an underscore, so Workday serves a tenant whose id has one
@@ -746,6 +749,33 @@ function minAgeFromPostedOn(label) {
   return m ? Number(m[1]) : undefined;
 }
 
+// Workday names a town's catchment "<City> Area" ("Getafe Area", and the slug
+// "/job/Santiago-De-Quertaro_Area/…"): the posting is in that town, so the
+// suffix is dropped. A region that only ends in "Area" is a region, not a town
+// plus a suffix, and stays: "San Francisco Bay Area", "Greater Boston Area",
+// "… Metro Area".
+const REGION_STEM_RE = /(?:^greater\b|\b(?:bay|metro|metropolitan|capital|tri\s?state|service)$)/i;
+const AREA_SEPARATOR_RE = /[\s_-]/;
+
+/**
+ * Linear in the input (no backtracking regex over a separator run, which a hostile
+ * "City" + 40 000 spaces + "X" location would turn quadratic). A non-string is no place: ''.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function stripAreaSuffix(text) {
+  if (typeof text !== 'string') return '';
+  const t = text.trim();
+  if (t.length < 8 || t.slice(-4).toLowerCase() !== 'area') return text;
+  let end = t.length - 4;
+  while (end > 0 && AREA_SEPARATOR_RE.test(t[end - 1])) end--;
+  const stem = t.slice(0, end).trim();
+  if (end === t.length - 4 || stem.length < 3 || /[\r\n]/.test(stem)) return text;
+  // Underscore and hyphen slugs name regions the same way ("Greater_Boston_Area").
+  if (REGION_STEM_RE.test(stem.replace(/[_-]+/g, ' '))) return text;
+  return stem;
+}
+
 // Workday URL path encodes location as /job/{Location-Slug}/{title-slug}.
 // Use it as fallback when locationsText is absent (common on some tenants).
 function locationFromPath(externalPath) {
@@ -753,7 +783,7 @@ function locationFromPath(externalPath) {
   if (!m) return '';
   let segment;
   try { segment = decodeURIComponent(m[1]); } catch { segment = m[1]; }
-  return segment.replace(/-/g, ' ');
+  return stripAreaSuffix(segment).replace(/[-_]/g, ' ');
 }
 
 // A Workday tenant can publish the same requisition under several sites
@@ -955,7 +985,7 @@ export function locationsFromDetail(detail) {
   const extra = Array.isArray(info.additionalLocations) ? info.additionalLocations : [];
   const places = [info.location, ...extra]
     .filter((p) => typeof p === 'string' && p.trim() !== '')
-    .map((p) => p.trim());
+    .map((p) => stripAreaSuffix(p.trim()));
   // Deduped: a tenant that repeats the primary place inside additionalLocations
   // would otherwise ship it twice into a user-visible field.
   return [...new Set(places)].join(' · ');
@@ -1104,7 +1134,7 @@ export function parseWorkdayResponse(json, entry) {
       // externalId promises (CodeRabbit, #4297).
       requisitionId: reqFromWorkday(j),
       ...(listingIdentityOf(ep, j.externalPath)),
-      location: withFullyRemote(j.locationsText || locationFromPath(j.externalPath), j.remoteType),
+      location: withFullyRemote(stripAreaSuffix(j.locationsText) || locationFromPath(j.externalPath), j.remoteType),
       postedAt: parsePostedOn(j.postedOn),
       ...(minAgeDays !== undefined && { minAgeDays }),
     });
@@ -1294,7 +1324,14 @@ export default {
       // Some tenants' CXS responses never include postedOn at all (e.g.
       // adventhealth, on every page). Early-stop can't apply then — there's
       // no dated posting to recognize as "past the window".
-      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number');
+      // A "Posted 30+ Days Ago" row under a --since window that reaches past
+      // the bucket is dated later from its detail document, so a page of only
+      // those rows is not a board with no dates.
+      // A multi-location placeholder in that bucket is dated from the detail
+      // read made for its location, whatever the window, so it counts too.
+      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number')
+        || (sinceMs !== null && jobs.some((j) => j.postedAt === undefined && j.minAgeDays !== undefined
+          && (isMultiLocationPlaceholder(j.location) || sinceMs < Date.now() - j.minAgeDays * 86_400_000)));
 
       // Zero dated postings on page 0, --include-undated off, --since-bounded
       // scan: further pagination is pure waste — every posting from this
@@ -1633,8 +1670,23 @@ export default {
       // is not jobBase-relative has no recoverable path and is filtered out
       // HERE rather than skipped inside the loop, so that the "left unresolved
       // by the cap" count below cannot absorb it and report the wrong reason.
-      const pending = placeholders.filter((j) => j.url.startsWith(`${ep.jobBase}/`));
-      const unaddressable = placeholders.length - pending.length;
+      const placeholderPending = placeholders.filter((j) => j.url.startsWith(`${ep.jobBase}/`));
+      const unaddressable = placeholders.length - placeholderPending.length;
+      // "Posted 30+ Days Ago" carries no date, so a single-location posting in
+      // that bucket would stay undated forever. It is dated from the same detail
+      // document, after the placeholders, inside the same request cap and time
+      // budget, but only when a --since window reaches past the bucket's
+      // minimum age: then the exact date decides whether the posting is in the
+      // window. With no window, or one that minAgeDays already rules out, the
+      // bucket is the catch-all for most of a large board and a date is not
+      // worth a GET each.
+      const dateDecidesWindow = (j) => sinceMs !== null && sinceMs < Date.now() - j.minAgeDays * 86_400_000;
+      const undatedPending = jobs.filter((j) =>
+        j.postedAt === undefined && j.minAgeDays !== undefined && dateDecidesWindow(j)
+        && !isMultiLocationPlaceholder(j.location)
+        && j.url.startsWith(`${ep.jobBase}/`)
+        && (!titleWanted || titleWanted(j.title)));
+      const pending = [...placeholderPending, ...undatedPending];
       let resolved = 0;
       let redated = 0;
       let failed = 0;
@@ -1665,6 +1717,7 @@ export default {
         if (boardAborted()) break;
         if (overTimeBudget()) { stoppedByTime = true; break; }
         const externalPath = job.url.slice(ep.jobBase.length);
+        const dateOnly = !isMultiLocationPlaceholder(job.location);
         attempted++;
         // Same politeness as the pagination loop: one tenant, one request at a
         // time, spaced. A burst of same-host GETs is what its WAF watches for.
@@ -1689,14 +1742,25 @@ export default {
           // downstream and would be a worse lie than the count.
           // The placeholder is flagged below so scan.mjs holds it for the next
           // scan instead of booking a location reject.
-          failed++;
+          // A date-only read is not a placeholder resolution: it stays out of the
+          // `failed` and `gone` counts the placeholder summary reports.
+          if (!dateOnly) failed++;
           if (boardAborted()) break;
           if (err?.deadlineExceeded) { stoppedByTime = true; break; }
-          if (err?.status === 404) { gone++; continue; }
+          if (err?.status === 404) { if (!dateOnly) gone++; continue; }
           console.error(`⚠️  workday: ${entry.name} detail fetch failed for ${externalPath} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
           // The tenant is skipped or the breaker is open: every later detail
           // request would reject at once while still paying the pacing sleep.
           if (workdayBreakerOpen() || tenantRetryState.get(workdayBudgetKey(`${ep.cxsBase}${externalPath}`))?.skipped) break;
+          continue;
+        }
+        if (!isMultiLocationPlaceholder(job.location)) {
+          // Date-only fetch: the location is already a real place.
+          const started = postedAtFromDetail(detail);
+          if (started !== undefined) {
+            job.postedAt = started;
+            redated++;
+          }
           continue;
         }
         const places = locationsFromDetail(detail);
@@ -1724,12 +1788,19 @@ export default {
       for (const job of jobs) {
         if (isUnresolvedMultiLocation(job.location)) job.locationUnresolved = true;
       }
+      // Date-only rows the cap or the time budget never reached stay undated:
+      // lost coverage, so it prints even on a board with no placeholders.
+      const dateUnrequested = undatedPending.length - Math.max(0, attempted - placeholderPending.length);
+      if (dateUnrequested > 0 && !abortLogged && (stoppedByTime || requests >= MAX_DETAIL_REQUESTS)) {
+        const cause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
+        console.error(`⚠️  workday: ${entry.name} left ${dateUnrequested} single-location "30+ Days Ago" posting(s) undated by the ${cause}`);
+      }
       if (allPlaceholders.length > 0) {
         const stopCause = stoppedByTime ? `${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)}s time budget` : `${MAX_DETAIL_REQUESTS}-request cap`;
         // The deadline can also cut off the last pending request, which leaves
         // nothing unattempted to count and is still a time-budget shortfall.
-        const capped = pending.length > attempted
-          ? `, ${pending.length - attempted} left unresolved by the ${stopCause}`
+        const capped = placeholderPending.length > attempted
+          ? `, ${placeholderPending.length - attempted} left unresolved by the ${stopCause}`
           : stoppedByTime ? `, stopped by the ${stopCause}` : '';
         const unreadable = failed - gone > 0 ? `, ${failed - gone} detail document(s) unreadable` : '';
         const removed = gone > 0 ? `, ${gone} posting(s) no longer listed (404)` : '';

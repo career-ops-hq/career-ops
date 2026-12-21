@@ -18,7 +18,7 @@
  * Synchronizes tracker status using set-status.mjs under shared tracker lock.
  */
 
-import { constants, statSync, openSync, fstatSync, closeSync, readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, linkSync, copyFileSync, rmSync } from 'fs';
+import { constants, statSync, openSync, fstatSync, closeSync, readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, linkSync, copyFileSync, rmSync, realpathSync } from 'fs';
 import { join, dirname, resolve, extname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
@@ -171,11 +171,14 @@ if (!existsSync(appsFile)) {
 
 const content = readFileSync(appsFile, 'utf-8');
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+// The layouts set-status.mjs reads and preserves when it writes this row's
+// status; without them an indented or tab-separated row is never selected.
+const parseOptions = { allowTabs: true, allowIndentation: true };
+const colmap = resolveColumns(lines, parseOptions);
 const rows = [];
 
 for (let i = 0; i < lines.length; i++) {
-  const r = parseTrackerRow(lines[i], colmap);
+  const r = parseTrackerRow(lines[i], colmap, parseOptions);
   if (r) rows.push(r);
 }
 
@@ -241,9 +244,6 @@ matchedRow = candidates[0];
 const companySlug = slugify(matchedRow.company);
 const roleSlug = slugify(matchedRow.role);
 const repoRoot = resolveWorkspaceRoot(appsFile);
-// The manifest's own workspace, the one the other readers and the render use: its
-// rows hold paths relative to it, not to the canonical tracker's folder (#5374).
-const manifestRoot = resolveWorkspaceRootFor(DATA_ROOT);
 // Reuse this row's existing journal directory when it has one. The name used to
 // be rebuilt from the tracker's CURRENT text every time, so editing the Role
 // cell between two recordings sent the second entry to a different directory
@@ -266,6 +266,10 @@ if (existingOutcomeDirs.length > 1) {
 }
 
 const noteToAppend = flags.note || (flags.stage ? `${outcomeConfig.defaultNote}: ${flags.stage}` : outcomeConfig.defaultNote);
+
+// Match generate-pdf.mjs: a symlinked data/ moves the journal and manifest
+// with the tracker without moving the workspace's generated output/.
+const pdfWorkspaceRoot = realpathSync(resolveWorkspaceRootFor(DATA_ROOT));
 
 // Resolve the submitted CV artifact up front (read-only lookups) so both the
 // --dry-run preview and the real run agree on exactly what would be archived
@@ -304,7 +308,7 @@ if (flags.cv !== null) {
   // Case B: Read tracker's PDF column cell and resolve its path.
   if (matchedRow.pdf && matchedRow.pdf !== '—' && matchedRow.pdf !== '-') {
     const rawPdfPath = matchedRow.pdf.replace(/^local:/, '');
-    const fullPdfPath = join(repoRoot, rawPdfPath);
+    const fullPdfPath = join(pdfWorkspaceRoot, rawPdfPath);
     if (existsSync(fullPdfPath)) {
       cvResolvedPath = fullPdfPath;
       isPdf = true;
@@ -322,7 +326,7 @@ if (flags.cv !== null) {
         for (const num of reportNums) {
           const mappedPdf = pdfMap.get(String(num).padStart(3, '0')) || pdfMap.get(String(num));
           if (mappedPdf) {
-            const fullPdfPath = join(manifestRoot, mappedPdf.replace(/^local:/, ''));
+            const fullPdfPath = join(pdfWorkspaceRoot, mappedPdf.replace(/^local:/, ''));
             if (existsSync(fullPdfPath)) {
               cvResolvedPath = fullPdfPath;
               isPdf = true;
@@ -353,7 +357,7 @@ if (flags.cv !== null) {
 // resolves symlinks before trusting it.
 let cvFromOutputDir = false;
 let htmlResolvedPath = null;
-const outputDir = resolve(repoRoot, 'output');
+const outputDir = resolve(pdfWorkspaceRoot, 'output');
 const resolvedCvAbs = cvResolvedPath ? resolve(cvResolvedPath) : null;
 if (isPdf && resolvedCvAbs && pathIsInsideCanonical(resolvedCvAbs, outputDir)) {
   cvFromOutputDir = true;
@@ -365,9 +369,9 @@ if (isPdf && resolvedCvAbs && pathIsInsideCanonical(resolvedCvAbs, outputDir)) {
         if (!line.trim() || line.startsWith('#')) continue;
         const fields = line.split('\t');
         if (!fields[1]) continue;
-        const rowPdfPath = resolve(join(manifestRoot, fields[1].replace(/^local:/, '')));
+        const rowPdfPath = resolve(join(pdfWorkspaceRoot, fields[1].replace(/^local:/, '')));
         if (rowPdfPath === resolvedCvAbs && fields[2]) {
-          const htmlFull = join(manifestRoot, fields[2].replace(/^local:/, ''));
+          const htmlFull = join(pdfWorkspaceRoot, fields[2].replace(/^local:/, ''));
           if (existsSync(htmlFull) && pathIsInsideCanonical(htmlFull, outputDir)) {
             htmlResolvedPath = htmlFull;
           }
@@ -654,9 +658,9 @@ try {
   // one waits for the journal lock. Accept that append on the same application,
   // then guard the complete refreshed row under set-status's own tracker lock.
   const currentLines = readFileSync(appsFile, 'utf-8').split('\n');
-  const currentColumns = resolveColumns(currentLines);
+  const currentColumns = resolveColumns(currentLines, parseOptions);
   let currentMatches = currentLines
-    .map(line => parseTrackerRow(line, currentColumns))
+    .map(line => parseTrackerRow(line, currentColumns, parseOptions))
     .filter(row => row?.num === matchedRow.num);
   if (currentMatches.length > 1 && flags.role) {
     currentMatches = currentMatches.filter(row => roleFuzzyMatch(row.role, flags.role));

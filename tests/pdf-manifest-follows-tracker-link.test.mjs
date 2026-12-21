@@ -240,7 +240,7 @@ for (const script of ['merge-tracker.mjs', 'outcome.mjs']) {
 // #8898).
 {
   const source = readFileSync(join(ROOT, 'outcome.mjs'), 'utf-8');
-  const takesManifestRoot = /const manifestRoot = resolveWorkspaceRootFor\(DATA_ROOT\);/.test(source);
+  const takesManifestRoot = /const (?:manifestRoot|pdfWorkspaceRoot) = realpathSync\(resolveWorkspaceRootFor\(DATA_ROOT\)\)|const (?:manifestRoot|pdfWorkspaceRoot) = resolveWorkspaceRootFor\(DATA_ROOT\);/.test(source);
   const stillUsesRepoRoot = /join\(repoRoot, mappedPdf/.test(source) || /join\(repoRoot, fields\[1\]/.test(source);
   if (takesManifestRoot && !stillUsesRepoRoot) {
     pass('outcome resolves manifest paths in the manifest’s workspace');

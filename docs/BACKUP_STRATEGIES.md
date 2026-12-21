@@ -93,8 +93,8 @@ node backup.mjs --dest ~/Backups/career-ops             # run it
 node backup.mjs --provider google-drive                 # or a signed-in cloud drive (creates Backups/career-ops in it)
 ```
 
-It copies what the updater treats as yours (`USER_PATHS` in `update-system.mjs`). The files that hold other people's contact details (`data/Connections.csv`, `data/contacts.tsv`, `data/reply-candidates.json`, `output/contacts.vcf` (and any other `.vcf` file)) are
-left out unless you add `--include-contacts`, which is refused with `--provider` or with a `--dest` inside a provider folder at its default location (a sync client would upload them). If you want that anyway, add `--allow-synced-contacts` to say the contact files may be uploaded; the run still prints a warning. A synced folder moved elsewhere is not detected, so keep contact exports out of any synced folder. The backup includes your agent-tool settings (`.claude/`, `opencode.json`, `plugins.local/`), which can
+It copies what the updater treats as yours (`USER_PATHS` in `update-system.mjs`). The files that hold other people's contact details (`data/Connections.csv`, `data/contacts.tsv`, `data/reply-candidates.json`, `data/references.md` (including consent records), `output/contacts.vcf` (and any other `.vcf` file)) are
+left out unless you add `--include-contacts`. A default backup to a fresh destination has no `data/references.md` (or its case and editor-name variants) or consent records to restore. The built-in backup recognizes only that canonical path, so keep any other copy, such as `data/references-copy.md`, outside the backed-up tree. Subsequent default runs do not delete a list previously copied with `--include-contacts`; that retained copy remains restorable and may contain stale consent. Reconfirm consent after any restore; keep a separate protected copy if you need recovery. `--include-contacts` includes all of these contact files and is refused with `--provider` or with a `--dest` inside a provider folder at its default location (a sync client would upload them). If you want that anyway, add `--allow-synced-contacts` to say the contact files may be uploaded; the run still prints a warning. A synced folder moved elsewhere is not detected, so keep contact exports out of any synced folder. The backup includes your agent-tool settings (`.claude/`, `opencode.json`, `plugins.local/`), which can
 hold API tokens, so back up to a place only you can read. When the destination is inside a recognized
 sync folder (including every `--provider` destination) these are left out and the run says so. Claude Code's auto-memory for the
 checkout (`~/.claude/projects/<checkout>/memory/`: your saved preferences and corrections) sits outside your data folder, so it is
@@ -114,13 +114,30 @@ Versioned history, works across machines, and you already have Git.
 ```bash
 cd ~/career-data
 git init -b main
+# Keep referee details out of Git, including private remote history.
+printf '\n/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
+git check-ignore -q -- data/references.md || exit 1
+tracked=$(git ls-files) || exit 1
+if echo "$tracked" | grep -i 'references' >/dev/null; then
+  echo 'Stop: a reference list or copy is already tracked; resolve this before pushing.' >&2
+  exit 1
+fi
 git add -A
+# A nested .gitignore can re-include a copy, so re-check what is staged.
+staged=$(git diff --cached --name-only --diff-filter=d) || exit 1
+if echo "$staged" | grep -i 'references' >/dev/null; then
+  git reset -q
+  echo 'Stop: a reference list or copy is staged; remove it from the data folder before pushing.' >&2
+  exit 1
+fi
 # Check what you staged for API keys and tokens. No output means nothing was found.
 git grep --cached -nE 'sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|PRIVATE KEY-----'
 git commit -m "career-ops data"
 gh repo create career-data --private --source . --push
 gh repo view career-data --json visibility -q .visibility   # must print PRIVATE
 ```
+
+Adding an ignore rule never removes tracked files or copies from existing Git history. If the check above finds any, stop before pushing and handle removal and any remote-history cleanup separately; do not assume a new ignore rule undoes disclosure.
 
 The data folder is its own repository, so career-ops's `.gitignore` does not apply to it
 and `git add -A` picks up everything. That is the reason for Step 0: if you instead make a
@@ -130,7 +147,7 @@ second repository over the checkout, the project's `.gitignore` silently skips `
 To back up later:
 
 ```bash
-cd ~/career-data && git add -A && git commit -m "backup $(date +%F)" && git push
+cd ~/career-data && git add -A && staged=$(git diff --cached --name-only --diff-filter=d) && ! echo "$staged" | grep -i 'references' >/dev/null && git commit -m "backup $(date +%F)" && git push
 ```
 
 To schedule that, use the same tools as [scheduled scans](AUTOMATION.md) (cron, launchd,
@@ -138,7 +155,7 @@ Task Scheduler) with the command above. In a crontab, `%` has a special meaning,
 it as `\%`:
 
 ```bash
-0 20 * * * cd ~/career-data && git add -A && git commit -q -m "backup $(date +\%F)" && git push -q
+0 20 * * * cd ~/career-data && git add -A && staged=$(git diff --cached --name-only --diff-filter=d) && ! echo "$staged" | grep -i 'references' >/dev/null && git commit -q -m "backup $(date +\%F)" && git push -q
 ```
 
 **On a new machine** (or at the start of a cloud session):
@@ -161,7 +178,10 @@ session's GitHub access must include the data repository.
 Keep secrets out of it: API keys belong in `.env` / `.career-ops.env` in the checkout,
 not in the data folder. The `git grep --cached` line in the first block checks what you
 staged before anything is committed or pushed. Run it again after `git add -A` whenever
-you add files you did not write yourself.
+you add files you did not write yourself. The later backup commands stop without committing
+if any staged path that still exists contains `references` (deleting a file is allowed), anywhere in the repository (the check is deliberately
+broad, so a harmless file with that word in its name also stops it); if that happens, run
+`git status`, then move a referee copy out of the folder, or rename a harmless file, and unstage it.
 
 ---
 
@@ -173,12 +193,14 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --progress
+rclone sync ~/career-data gdrive:career-data --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*/**' --progress
 ```
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
 same direction every time, and use `rclone copy` if you would rather never delete on the
 remote. To restore, swap the arguments: `rclone copy gdrive:career-data ~/career-data`.
+
+The example excludes the reference list and consent records, including hidden copies, editor wrappers and backup suffixes such as `.bak`, `.orig`, `.old` and `.save` (also repeated suffixes and case variants). These deliberately broad filename patterns can exclude unrelated files containing `references` anywhere in their name (for example `references-guide.md`); review the exclusions before use. Remove that exclusion only after explicitly choosing to copy third-party details to that destination; encryption alone is not an inclusion decision. An exclusion does not remove copies already uploaded: manage those separately through the provider. Apply the same exclusion to any scheduled sync.
 
 There is no history: a file you damage today is synced over tomorrow's copy. Turn on your
 provider's version history, or combine this with Pattern 3.
@@ -193,13 +215,15 @@ any earlier day.
 
 ```bash
 restic -r /Volumes/Backup/career-data init         # choose a password and store it safely
-restic -r /Volumes/Backup/career-data backup ~/career-data
+restic -r /Volumes/Backup/career-data backup ~/career-data --exclude '**/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*'
 restic -r /Volumes/Backup/career-data snapshots
 restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 ```
 
 `restore` recreates the folder's full original path inside the target directory, so
 find `career-data` under `~/restore` and move it into place afterwards.
+
+If you already run a restic command from an earlier version of this guide, replace it with the command above before you create `data/references.md`; snapshots already written keep any earlier copy. The default example uses the same broad, case-insensitive `references` substring pattern to exclude the list, hidden copies, editor wrappers and backup suffixes. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
 
 restic also writes to S3, Backblaze B2, SFTP and rclone remotes. If you lose the password,
 the backup cannot be read.
@@ -208,6 +232,7 @@ the backup cannot be read.
 
 ## What to check, whichever pattern you use
 
+- **Reconfirm restored reference consent.** Before running Apply, change restored `yes` values to `ask-first` in the stored list; preserve explicit `no` values. Only mark a row `yes` again after the candidate reconfirms current consent; a historical `yes` never overrides a later withdrawal. Keep the list excluded from Git and sync by default, and back it up separately only by explicit choice.
 - **Restore once before you rely on it.** Restore into a scratch folder, point
   `CAREER_OPS_ROOT` at it, and run `node doctor.mjs`.
 - **Nothing personal in the checkout.** After Step 0, `git status` in `~/career-ops`
