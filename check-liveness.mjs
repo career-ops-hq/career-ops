@@ -48,6 +48,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { loadCanonicalStates } from './tracker-utils.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
@@ -226,6 +227,9 @@ export function sweepThrottleBaseMs(args) {
 }
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
+// The canonical states, so a sweep can read a state a Status cell names behind
+// its date (`Evaluated 2026-12-01, Rejected`) instead of the one in front of it.
+const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 
 function runSetStatus(args, trackerPath) {
   try {
@@ -255,11 +259,11 @@ function runSetStatus(args, trackerPath) {
  * @param {{apply: boolean, note: string, trackerPath: string, reportsRoot: string}} options
  * @returns {{num: number, company: string, role: string, url: string, changed: boolean, dryRun: boolean, error?: string, skipped?: string}[]}
  */
-export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot }) {
+export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot, states }) {
   return rows.map((row) => {
     const base = { num: row.num, company: row.company, role: row.role, url: row.url, changed: false, dryRun: !apply };
     const current = readFileSync(trackerPath, 'utf-8');
-    if (!planExpiredDiscards(current, [row.url], { reportsRoot }).some((r) => r.num === row.num)) {
+    if (!planExpiredDiscards(current, [row.url], { reportsRoot, states }).some((r) => r.num === row.num)) {
       return { ...base, skipped: 'no longer Evaluated with this posting' };
     }
     const args = ['--row', String(row.num), 'Discarded', '--note', note, '--json',
@@ -340,6 +344,7 @@ async function main() {
   const labels = new Map();
   let trackerPath = null;
   let trackerText = null;
+  let states = null;
   let reportsRoot = null;
   if (fromTracker) {
     const root = getCareerOpsRoot();
@@ -351,9 +356,13 @@ async function main() {
       return;
     }
     trackerText = readFileSync(trackerPath, 'utf-8');
+    states = loadCanonicalStates(STATES_FILE);
     const statuses = statusGiven ? statusValue.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRACKER_STATUSES;
-    const { targets, noUrl } = trackerLivenessTargets(trackerText, { statuses, reportsRoot });
+    const { targets, noUrl, superseded } = trackerLivenessTargets(trackerText, { statuses, reportsRoot, states });
     console.log(`Tracker rows with status ${statuses.join(' or ')}: ${targets.length} with a posting URL${noUrl.length ? `, ${noUrl.length} without (${noUrl.map((n) => `#${n}`).join(' ')})` : ''}`);
+    if (superseded.length) {
+      console.log(`Skipped ${superseded.length} row(s) whose Status names another state after its date (${superseded.map((n) => `#${n}`).join(' ')}).`);
+    }
     for (const t of targets) labels.set(t.url, trackerTargetLabel(t));
     urls = targets.map((t) => t.url);
   }
@@ -523,6 +532,7 @@ async function main() {
     const planned = fromTracker ? planExpiredDiscards(trackerText, expiredUrls, {
       statuses: DEFAULT_DISCARD_STATUSES,
       reportsRoot,
+      states,
     }) : [];
     if (!fromTracker) {
       // pipeline-only run: tracker rows are not in scope
@@ -531,7 +541,7 @@ async function main() {
     } else {
       const mode = applyDiscards ? 'apply' : 'dry-run';
       console.log(`\nDiscard expired (${mode}): ${planned.length} Evaluated row(s) → Discarded`);
-      const results = discardExpiredRows(planned, { apply: applyDiscards, note, trackerPath, reportsRoot });
+      const results = discardExpiredRows(planned, { apply: applyDiscards, note, trackerPath, reportsRoot, states });
       for (const r of results) {
         if (r.skipped) {
           console.log(`  · #${r.num} ${r.company} · ${r.role} — skipped, ${r.skipped}`);

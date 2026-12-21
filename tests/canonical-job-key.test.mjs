@@ -119,6 +119,8 @@ const SAME = [
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902',
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply',
       'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply?lever-origin=applied&lever-source=LinkedIn',
+      'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-origin=applied&lever-source%5B%5D=LinkedIn',
+      'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902/apply?lever-source[]=GitHub',
       'https://JOBS.LEVER.CO/Acme/5AC21346-8E0C-4494-8E7A-3EB92FF77902/apply/',
     ],
     'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902',
@@ -257,6 +259,8 @@ const DIFFERENT = [
   ['https://acme.teamtailor.com/jobs/1-a/applications/new', 'https://acme.teamtailor.com/jobs/2-a'],
   ['https://acme.recruitee.com/o/a/c/new', 'https://acme.recruitee.com/o/b'],
   ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
+  ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13?lever-source%5B%5D=LinkedIn'],
+  ['https://jobs.example.com/search?lever-source-id=1', 'https://jobs.example.com/search?lever-source-id=2'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {
