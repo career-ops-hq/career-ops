@@ -123,3 +123,17 @@ test('a group or channel qualifier keeps the notice live on every path', () => {
   assert.equal(classify('This posting is not available anymore.'), 'expired');
   assert.equal(classify('This posting is no longer offered.'), 'expired');
 });
+
+test('a noun that only opens a wrapped line is no notice of its own', () => {
+  // CodeRabbit on #9675: the bare-noun rule counted any line-start noun, so the
+  // noun of a wrapped sentence read as a notice and closed a live posting.
+  assert.equal(classify('The previous\nposting has expired.'), 'active');
+  assert.equal(classify('If the\nposting is unavailable, contact recruiting.'), 'active');
+});
+
+test('a notice that does stand on its own line is still read', () => {
+  assert.equal(classify('Posting no longer available.'), 'expired');
+  // Under a heading, and after a finished sentence.
+  assert.equal(classify('Job details\nPosting no longer available.'), 'expired');
+  assert.equal(classify('Applications are reviewed weekly.\nPosting no longer available.'), 'expired');
+});

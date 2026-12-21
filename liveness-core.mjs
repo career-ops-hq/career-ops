@@ -97,6 +97,60 @@ const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whene
 // The bare form reads the line-preserving text, so `^` is the start of a
 // line and not of the flattened body.
 const CLOSURE_LINE_NOTICE = new RegExp(`^[ \\t]*${CLOSURE_BARE_NOUN}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'im');
+// A line that ends a sentence, optionally after a closing quote or bracket.
+const LINE_ENDS_SENTENCE = /[.!?:;]["'”’)\]]*$/;
+// A word that cannot end a sentence: the noun after it is the one the next line
+// opens with. "The previous" / "If the" wrapped above "posting has expired"
+// name the posting as part of a longer subject or condition, so that line is no
+// notice of its own (#9675 review).
+const CONTINUING_WORDS = new Set([
+  'a', 'an', 'the', 'this', 'that', 'these', 'those', 'its', 'their', 'our', 'your', 'his', 'her', 'my',
+  'in', 'on', 'at', 'by', 'for', 'to', 'of', 'with', 'from', 'about', 'into', 'over', 'under', 'within',
+  'without', 'via', 'through', 'near', 'per', 'as',
+  'if', 'when', 'whenever', 'while', 'unless', 'since', 'because', 'after', 'before', 'until', 'till',
+  'whether', 'once', 'and', 'or', 'but', 'nor', 'so', 'yet',
+  'previous', 'same', 'following', 'above', 'below', 'original', 'current', 'last', 'next', 'new',
+]);
+// A heading is a short line whose last word can end a phrase; it does not
+// continue into the line below it.
+const HEADING_MAX_WORDS = 6;
+
+/**
+ * Whether the line starting at `index` continues the sentence above it.
+ *
+ * @param {string} text - The line-preserving body.
+ * @param {number} index - Offset of the line's first character.
+ * @returns {boolean}
+ */
+function continuesPreviousLine(text, index) {
+  if (index === 0) return false;
+  const prevLineEnd = text.lastIndexOf('\n', index - 1);
+  if (prevLineEnd === -1) return false;
+  const prevLineStart = text.lastIndexOf('\n', prevLineEnd - 1) + 1;
+  const prev = text.slice(prevLineStart, prevLineEnd).trim();
+  if (!prev) return false;
+  if (LINE_ENDS_SENTENCE.test(prev)) return false;
+  const words = prev.split(/\s+/);
+  const lastWord = words[words.length - 1].toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '');
+  if (words.length <= HEADING_MAX_WORDS && !CONTINUING_WORDS.has(lastWord)) return false;
+  return true;
+}
+
+/**
+ * The first bare-noun closure notice that stands on its own line.
+ *
+ * @param {string} text - The line-preserving body.
+ * @returns {RegExpExecArray|null}
+ */
+function firstStandaloneLineNotice(text) {
+  const re = new RegExp(CLOSURE_LINE_NOTICE.source, 'gim');
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index === re.lastIndex) re.lastIndex += 1;
+    if (!continuesPreviousLine(text, match.index)) return match;
+  }
+  return null;
+}
 
 const HARD_EXPIRED_PATTERNS = [
   CLOSURE_SENTENCE,
@@ -880,7 +934,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   const closureText = cutAtRelatedRail(bodyLines);
   // A bare notice ("Posting no longer available.") stands on its own line; the
   // hard patterns below read the flattened text, where that line start is gone.
-  const bareNotice = CLOSURE_LINE_NOTICE.exec(closureText);
+  const bareNotice = firstStandaloneLineNotice(closureText);
   if (bareNotice) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${bareNotice[0].trim()}` };
   }
