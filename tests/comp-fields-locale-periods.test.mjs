@@ -202,6 +202,16 @@ test('a figure next to an identifier keeps its own digits', () => {
   // The ISO-suffixed rule reads the same figure, and it had no boundary at all.
   assert.deepEqual(range('Grade L5 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
   assert.deepEqual(range('Grade L5 120 000 - 150 000 EUR'), [120000, 150000, 'EUR', 'year']);
+  // A code inside a word is part of that word, not a currency to keep, and the
+  // figure behind such an identifier is not swallowed into it.
+  assert.deepEqual(range('Grade NEUR5 120 000 €'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('Grade NEUR5 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('REF ABC12 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
+  // A code inside a non-Latin word is the same, and a combining mark is part of
+  // the word it sits in: "编号EUR1500" and "कर्मचारीEUR1500" are identifiers, so
+  // the figure after them is the one that counts (CodeRabbit on #8815).
+  assert.deepEqual(range('编号EUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('कर्मचारीEUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
 });
 
 test('a currency code flush against its figure keeps the sign in front of it', () => {
@@ -210,15 +220,6 @@ test('a currency code flush against its figure keeps the sign in front of it', (
   assert.deepEqual(range('EUR80 000 €'), [80000, 80000, 'EUR', 'year']);
   assert.deepEqual(range('EUR 80 000 €'), [80000, 80000, 'EUR', 'year']);
   assert.deepEqual(range('CHF120 000 CHF'), [120000, 120000, 'CHF', 'year']);
-  // A code inside a word is part of that word, not a currency to keep, and the
-  // figure behind such an identifier is not swallowed into it.
-  assert.deepEqual(range('Grade NEUR5 120 000 €'), [120000, 120000, 'EUR', 'year']);
-  assert.deepEqual(range('Grade NEUR5 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
-  assert.deepEqual(range('REF ABC12 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
-  // A code inside a non-Latin word is the same: "编号EUR1500" is an identifier,
-  // and the figure after it is the one that counts (CodeRabbit on #8815).
-  assert.deepEqual(range('编号EUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
+  // The same code with no space at all is separated before grouping.
   assert.deepEqual(range('CHF120000'), [120000, 120000, 'CHF', 'year']);
-  // A combining mark is part of the word it sits in too.
-  assert.deepEqual(range('कर्मचारीEUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
 });
