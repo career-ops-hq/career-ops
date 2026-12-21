@@ -70,9 +70,12 @@ import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, replaceU
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const DEFAULT_APPS_FILE = resolveTrackerPath(DATA_ROOT);
-export const DEFAULT_INTERVIEWS_FILE = existsSync(join(DATA_ROOT, 'data/active-interviews.md'))
-  ? join(DATA_ROOT, 'data/active-interviews.md')
-  : join(DATA_ROOT, 'active-interviews.md');
+/** active-interviews.md of the workspace a tracker belongs to. */
+export function interviewsPath(workspaceRoot) {
+  const inData = join(workspaceRoot, 'data/active-interviews.md');
+  return existsSync(inData) ? inData : join(workspaceRoot, 'active-interviews.md');
+}
+const DEFAULT_INTERVIEWS_FILE = interviewsPath(DATA_ROOT);
 
 // --- CLI args ---
 const args = process.argv.slice(2);

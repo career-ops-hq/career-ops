@@ -987,6 +987,9 @@ try {
   // Left under the old number the kept row shows none, and the Applied seeding
   // below would start its cadence over. A move that fails is kept in a small
   // pending file beside the tracker so a later run completes it.
+  // Salary observations and active interviews sit in the tracker's workspace.
+  // RAW_APPS_FILE, so a symlinked tracker keeps the workspace it is linked from.
+  const workspaceRoot = resolveWorkspaceRoot(RAW_APPS_FILE);
   const movers = {
     contacts: async (moves) => {
       const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
@@ -1001,13 +1004,13 @@ try {
       if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
     },
     salary: async (moves) => {
-      const { copySalaryObservations, OBS_PATH } = await import('./salary-gap.mjs');
-      const { moved } = copySalaryObservations(OBS_PATH, moves, { live: liveNums });
+      const { copySalaryObservations, observationsPath } = await import('./salary-gap.mjs');
+      const { moved } = copySalaryObservations(observationsPath(workspaceRoot), moves, { live: liveNums });
       if (moved > 0) console.log(`💵 ${moved} salary observation${moved === 1 ? '' : 's'} copied to the kept row`);
     },
     interviews: async (moves) => {
-      const { rekeyTrackerRefs, DEFAULT_INTERVIEWS_FILE } = await import('./tracker-sync-check.mjs');
-      const { moved } = rekeyTrackerRefs(DEFAULT_INTERVIEWS_FILE, moves, { live: liveNums });
+      const { rekeyTrackerRefs, interviewsPath } = await import('./tracker-sync-check.mjs');
+      const { moved } = rekeyTrackerRefs(interviewsPath(workspaceRoot), moves, { live: liveNums });
       if (moved > 0) console.log(`🗓️  ${moved} active-interviews reference${moved === 1 ? '' : 's'} moved to the kept row`);
     },
   };
@@ -1015,6 +1018,7 @@ try {
   const fresh = committed ? removedInto : [];
   if (!DRY_RUN && (fresh.length > 0 || Object.values(pending).some(list => list.length > 0))) {
     const left = Object.fromEntries(Object.keys(movers).map(k => [k, []]));
+    const failures = [];
     for (const [kind, move] of Object.entries(movers)) {
       // Drop stale pending moves whose source number has since been reused by a live application.
       const moves = [...pending[kind].filter(m => !preLiveNums.has(m.from)), ...fresh];
@@ -1023,9 +1027,10 @@ try {
         await move(moves);
       } catch (err) {
         left[kind] = moves;
-        console.error(`⚠ ${MOVE_LABELS[kind]} were not moved to the kept row (kept for the next run): ${err.message}`);
+        failures.push({ kind, message: err.message });
       }
     }
+    let saved = true;
     try {
       const pendingOutStat = lstatOrNull(pendingPath);
       if (pendingOutStat && (pendingOutStat.isSymbolicLink() || !pendingOutStat.isFile())) {
@@ -1034,7 +1039,12 @@ try {
       if (Object.values(left).some(list => list.length > 0)) writeFileAtomic(pendingPath, JSON.stringify(left));
       else if (pendingOutStat) unlinkSync(pendingPath);
     } catch (err) {
+      saved = false;
+      process.exitCode = 1;
       console.error(`⚠ pending moves could not be saved (${pendingPath}): ${err.message}`);
+    }
+    for (const { kind, message } of failures) {
+      console.error(`⚠ ${MOVE_LABELS[kind]} were not moved to the kept row (${saved ? 'kept for the next run' : 'not saved, so the next run will not retry'}): ${message}`);
     }
   }
   if (committed) {

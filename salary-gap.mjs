@@ -85,7 +85,9 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
-export const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
+/** The observation log of the workspace a tracker belongs to. */
+export const observationsPath = (workspaceRoot) => join(workspaceRoot, 'data/salary-observations.tsv');
+const OBS_PATH = observationsPath(CAREER_OPS);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 // templates/ is SYSTEM layer (Data Contract) — resolved relative to this
 // script's own directory, never the (possibly different) user data root.
@@ -225,7 +227,8 @@ export function parseObservations(content) {
  * source, round and interviewer) is not written again. A move whose source
  * number is a live row is skipped. Moves are applied in order, so a chain
  * carries on. The copies are appended, so a line another session adds after the
- * read here is kept.
+ * read here is kept, and a failed append is not cut back: that could remove such
+ * a line, and a retry skips the copies that did land.
  *
  * @param {string} path - salary-observations.tsv.
  * @param {Array<{from:number,to:number}>} moves
@@ -252,7 +255,7 @@ export function copySalaryObservations(path, moves, { live } = {}) {
     }
   }
   if (added.length === 0) return { moved: 0 };
-  appendLedgerRows(path, `${added.join(eol)}${eol}`);
+  appendLedgerRows(path, `${added.join(eol)}${eol}`, { rollback: false });
   return { moved: added.length };
 }
 

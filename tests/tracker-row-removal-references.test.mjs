@@ -62,20 +62,34 @@ const STATUS_LOG_NO_PROMOTION = [
   '7\t2026-10-03\tEvaluated\tApplied\tset-status\t',
   ''].join('\n');
 
+const OTHER_SESSION = '12\t2026-10-11\tstated\t170000\tUSD\tuser\tfrom another session\n';
+
 // A preload that sees every append to status-log.tsv: it writes each one's text
 // to ledger-appends.jsonl and, with `refuse`, fails it, as a ledger that cannot
 // be written would. It replaces fs.appendFileSync and republishes it with
 // syncBuiltinESMExports() so the ESM import in tracker-utils.mjs sees it
 // (close-stale.test.mjs does the same). Reads of the ledger still work.
-function ledgerPreload(dir, { refuse }) {
+// `salaryFails` lets another session's line in and then fails the salary
+// append; `pendingFails` fails the write of the pending-moves file.
+function ledgerPreload(dir, { refuse, salaryFails, pendingFails }) {
   const preload = join(dir, 'watch-ledger.mjs');
   writeFileSync(preload, `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const realAppend = fs.appendFileSync;
+const realRename = fs.renameSync;
+const fail = () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); };
+fs.renameSync = function renameSync(from, to) {
+  if (${pendingFails} && String(to).endsWith('.dedup-pending-moves.json')) fail();
+  return realRename.call(this, from, to);
+};
 fs.appendFileSync = function appendFileSync(path, data, options) {
+  if (${salaryFails} && String(path).endsWith('salary-observations.tsv')) {
+    realAppend(path, ${JSON.stringify(OTHER_SESSION)});
+    fail();
+  }
   if (!String(path).endsWith('status-log.tsv')) return realAppend.call(this, path, data, options);
   realAppend(${JSON.stringify(join(dir, 'ledger-appends.jsonl'))}, JSON.stringify(String(data)) + '\\n');
-  if (${refuse}) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  if (${refuse}) fail();
   return realAppend.call(this, path, data, options);
 };
 syncBuiltinESMExports();
@@ -83,7 +97,7 @@ syncBuiltinESMExports();
   return preload;
 }
 
-function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, refuseLedger = false } = {}) {
+function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, refuseLedger = false, salaryFails = false, pendingFails = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'row-removal-refs-'));
   const data = join(dir, 'data');
   mkdirSync(data, { recursive: true });
@@ -104,7 +118,7 @@ function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, ref
     CAREER_OPS_FOLLOWUPS: '',
     CAREER_OPS_TRACKER_DB: join(dir, 'applications.db'),
     CAREER_OPS_ACTIVITY_DIR: join(dir, 'activity'),
-    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(ledgerPreload(dir, { refuse: refuseLedger })).href}`.trim(),
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(ledgerPreload(dir, { refuse: refuseLedger, salaryFails, pendingFails })).href}`.trim(),
   };
   const node = (script, ...args) => {
     const r = spawnSync(process.execPath, [join(ROOT, script), ...args], { encoding: 'utf-8', env, timeout: 30_000 });
@@ -114,7 +128,7 @@ function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, ref
   const appendsPath = join(dir, 'ledger-appends.jsonl');
   const ledgerAppends = () => (existsSync(appendsPath) ? readFileSync(appendsPath, 'utf-8') : '')
     .split('\n').filter(Boolean).map(l => JSON.parse(l));
-  try { return fn({ node, read, ledgerAppends, files }); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { return fn({ dir, env, node, read, ledgerAppends, files }); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 const timelineOf = (log, num) => foldObservations(parseStatusLog(log, STATES).observations).get(num) ?? [];
@@ -277,6 +291,67 @@ if (process.platform !== 'win32') {
   }));
 }
 
+ok('merge: a failed salary append keeps a line another session added, and the move is retried', () => {
+  sandbox(({ node, read, dir }) => {
+    const r = node('dedup-tracker.mjs');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.all, /salary observations were not moved to the kept row \(kept for the next run\)/, r.all);
+    assert.equal(read('salary'), `${SALARY}${OTHER_SESSION}`);
+    const pending = JSON.parse(readFileSync(join(dir, 'data', '.dedup-pending-moves.json'), 'utf-8'));
+    assert.deepEqual(pending.salary, [{ from: 9, to: 7 }]);
+  }, { salaryFails: true });
+});
+
+ok('merge: when a failed move cannot be saved for retry, the run exits non-zero and says so', () => {
+  sandbox(({ node, dir }) => {
+    const r = node('dedup-tracker.mjs');
+    assert.ok(exitedNonZero(r), describeSpawn(r, 'expected dedup-tracker to report the unsaved moves'));
+    assert.match(r.all, /pending moves could not be saved/, r.all);
+    assert.match(r.all, /salary observations were not moved to the kept row \(not saved, so the next run will not retry\)/, r.all);
+    assert.doesNotMatch(r.all, /kept for the next run/, r.all);
+    assert.equal(existsSync(join(dir, 'data', '.dedup-pending-moves.json')), false);
+  }, { salaryFails: true, pendingFails: true });
+});
+
+// A tracker in a separate folder, with its own salary and interview files. The
+// data root holds another set under the same row numbers.
+function externalTracker({ dir, env, read }, fn) {
+  const other = join(dir, 'other-workspace');
+  mkdirSync(join(other, 'data'), { recursive: true });
+  const path = (name) => join(other, 'data', name);
+  writeFileSync(path('applications.md'), TRACKER);
+  writeFileSync(path('status-log.tsv'), STATUS_LOG);
+  writeFileSync(path('salary-observations.tsv'), SALARY.replace('150000', '155000'));
+  writeFileSync(path('active-interviews.md'), INTERVIEWS);
+  env.CAREER_OPS_TRACKER = path('applications.md');
+  fn((name) => readFileSync(path(name), 'utf-8'), path);
+  for (const [k, text] of [['tracker', TRACKER], ['log', STATUS_LOG], ['salary', SALARY], ['interviews', INTERVIEWS]]) {
+    assert.equal(read(k), text, `the data root's ${k} file was touched`);
+  }
+}
+
+ok('merge: with a tracker in a separate folder, every move stays in that workspace', () => sandbox((box) => {
+  externalTracker(box, (readOther) => {
+    const r = box.node('dedup-tracker.mjs');
+    assert.equal(r.status, 0, r.all);
+    assert.ok(timelineOf(readOther('status-log.tsv'), 7).some(o => o.to === 'Applied' && o.date === '2026-10-03'), r.all);
+    const stated = getStatedObservations(parseObservations(readOther('salary-observations.tsv')), 7);
+    assert.deepEqual(stated.map(o => o.amount), ['155000']);
+    assert.deepEqual(readOther('active-interviews.md').split('\n').map(extractTrackerRef).filter(n => n !== null), [7, 12]);
+  });
+}));
+
+ok('delete: with a tracker in a separate folder, the notice counts that workspace\'s files', () => sandbox((box) => {
+  externalTracker(box, (readOther, path) => {
+    const r = box.node('tracker.mjs', 'delete', '--num', '9', '--dry-run');
+    assert.equal(r.status, 0, r.all);
+    // The CLI resolves symlinks in the tracker path, so match the tail.
+    for (const name of ['status-log.tsv', 'salary-observations.tsv', 'active-interviews.md']) {
+      assert.ok(r.all.includes(join('other-workspace', 'data', name)), `${path(name)} not named: ${r.all}`);
+    }
+  });
+}));
+
 ok('merge: an active-interviews reference to the removed row points at the kept row', () => sandbox(({ node, read }) => {
   assert.equal(node('dedup-tracker.mjs').status, 0);
   const refs = read('interviews').split('\n').map(extractTrackerRef).filter(n => n !== null);
@@ -313,4 +388,15 @@ ok('delete: the notice names the status-log, salary and active-interviews refere
     assert.match(r.all, /1 salary observation for #9/, r.all);
     assert.match(r.all, /1 active-interviews reference to #9/, r.all);
   }
+}));
+
+ok('delete: the notice counts the ledger runTracker was given', () => sandbox(({ dir, env, files }) => {
+  const ledger = join(dir, 'custom-ledger.tsv');
+  writeFileSync(ledger, '9\t2026-10-01\t-\tEvaluated\tset-status\t\n');
+  const script = `import { runTracker } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tracker.mjs')).href)};
+process.exitCode = await runTracker('delete', ['--num', '9', '--dry-run'], ${JSON.stringify({ mdPath: files.tracker, ledgerPath: ledger })});`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf-8', env, timeout: 30_000 });
+  const all = `${r.stdout}${r.stderr}`;
+  assert.equal(r.status, 0, all);
+  assert.ok(all.includes(`1 status-log line for #9 in ${ledger}`), all);
 }));
