@@ -24,7 +24,7 @@
  */
 
 import { readFileSync, readdirSync, mkdirSync, renameSync, existsSync } from 'fs';
-import { join, basename, dirname } from 'path';
+import { join, resolve, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
@@ -478,11 +478,11 @@ export async function mergeTracker(options = {}) {
   // Shared with sync-pdf-flags.mjs so the two agree on where a workspace's
   // siblings live — they disagreed before #2471.
   const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
-  // The manifest beside the tracker LINK, which is the one the CLI hands this merge.
-  // REPORTS_ROOT is the canonical tracker's workspace, so a linked data/ moves it to the
-  // link's target: the exported function could then read the wrong manifest and skip the
-  // stale-index warning (CodeRabbit on #8898).
-  const PDF_INDEX_FILE = options.pdfIndexFile ?? resolvePdfIndexPathFor(DATA_ROOT);
+  // The caller's own workspace, not the ambient one: DATA_ROOT is the tracker's
+  // workspace this merge was handed, so a CAREER_OPS_TRACKER naming another workspace
+  // cannot move the manifest out from under it (CodeRabbit on #8898). A linked data/ is
+  // still honoured, because the CLI passes its own pdfIndexFile.
+  const PDF_INDEX_FILE = options.pdfIndexFile ?? join(resolve(DATA_ROOT), 'data', 'pdf-index.tsv');
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
 
