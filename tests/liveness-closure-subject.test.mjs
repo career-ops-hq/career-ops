@@ -100,6 +100,8 @@ test('a closure noun inside another subject is not a posting notice', () => {
     'Ensure each purchase requisition is closed after delivery.',
     'The previous posting has expired.',
     'The other posting is closed.',
+    'The former posting has expired.',
+    'The original posting is closed.',
   ]) {
     assert.equal(classify(body), 'active', body);
   }

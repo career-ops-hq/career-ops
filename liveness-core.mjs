@@ -68,14 +68,13 @@ const JA_CLOSURE_BODY = '(?:この|本)?(?:求人|募集|ホシション)は?(?:
 const CLOSURE_NOUN = String.raw`(?:job|position|role|posting|listing|opening|vacancy|advert(?:isement)?|requisition|req)`;
 const CLOSURE_SUBJECT = String.raw`\b(?:this|the|that)\s+${CLOSURE_NOUN}(?:\s+(?:posting|listing|advert(?:isement)?|opening|vacancy))?(?:\s+you(?:'re| are)?\s+(?:looking|searching)\s+for)?`;
 // A notice can open with the noun and no determiner ("Posting no longer
-// available."). Only at the start of the text or a sentence: mid-sentence the
-// noun belongs to another subject ("Ensure each purchase requisition is closed
-// after delivery"), and a bare match there closed a live posting.
-// Only the nouns a notice uses as its own subject: "requisition" and "req"
-// turn up inside other subjects ("each purchase requisition is closed after
-// delivery"), so those keep the determiner.
+// available."). That form counts only at the start of a line, where a notice
+// stands on its own: mid-sentence the same noun belongs to another subject
+// ("The former posting has expired", "Ensure each purchase requisition is
+// closed after delivery"), and reading those closed a live posting. Only the
+// nouns a notice uses as its own subject, so "requisition" and "req" keep the
+// determiner.
 const CLOSURE_BARE_NOUN = String.raw`(?:posting|listing|advert(?:isement)?|vacancy)`;
-const CLOSURE_BARE_SUBJECT = String.raw`(?<!\b(?:job|position|role|previous|prior|earlier|old|other|another|next|last|same|different|each|every|any|one)\s)${CLOSURE_BARE_NOUN}`;
 // "closed from 1 January", "removed from Indeed": a channel or date qualifier,
 // not the posting's own closure. "expired on <date>" still matches, and a dated
 // closure is read by CLOSED_ON_DATE_PATTERNS below.
@@ -94,7 +93,10 @@ const CLOSURE_GROUP_GUARD = String.raw`(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\
 const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|offered(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:remotely|on[- ]?site|hybrid|full[- ]?time|part[- ]?time|at\s+this|on|via|through|by)\b)|(?:posted|listed|advertised)(?!\s+(?:on|via|through|by)\b)|vacant|hiring|exists?|(?:accepting|taking)\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)))|being\s+(?:accepted|considered|advertised)(?!\s+(?:on|via|through|by)\b))`;
 const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
-const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})(?:${CLOSURE_SUBJECT}|${CLOSURE_BARE_SUBJECT})\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
+const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
+// The bare form reads the line-preserving text, so `^` is the start of a
+// line and not of the flattened body.
+const CLOSURE_LINE_NOTICE = new RegExp(`^[ \\t]*${CLOSURE_BARE_NOUN}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'im');
 
 const HARD_EXPIRED_PATTERNS = [
   CLOSURE_SENTENCE,
@@ -875,7 +877,14 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
 
   // A closure line under a related-jobs rail describes another job's card, not
   // this posting: the scan stops at the rail the way the deadline scan does.
-  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines));
+  const closureText = cutAtRelatedRail(bodyLines);
+  // A bare notice ("Posting no longer available.") stands on its own line; the
+  // hard patterns below read the flattened text, where that line start is gone.
+  const bareNotice = CLOSURE_LINE_NOTICE.exec(closureText);
+  if (bareNotice) {
+    return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${bareNotice[0].trim()}` };
+  }
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, closureText);
   if (expiredBody) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }
