@@ -197,4 +197,15 @@ test('a figure next to an identifier keeps its own digits', () => {
   assert.deepEqual(range('Grade L5 120 000 €'), [120000, 120000, 'EUR', 'year']);
   assert.deepEqual(range('80 000 €'), [80000, 80000, 'EUR', 'year']);
   assert.deepEqual(range('1 200 000 €'), [1200000, 1200000, 'EUR', 'year']);
+  // The ISO-suffixed rule reads the same figure, and it had no boundary at all.
+  assert.deepEqual(range('Grade L5 120 000 EUR'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('Grade L5 120 000 - 150 000 EUR'), [120000, 150000, 'EUR', 'year']);
+});
+
+test('a currency code flush against its figure keeps the sign in front of it', () => {
+  // CodeRabbit on #8815: the identifier boundary stopped the walk inside the
+  // figure, so "EUR80 000 €" moved the sign to "EUR80 €000" and read nothing.
+  assert.deepEqual(range('EUR80 000 €'), [80000, 80000, 'EUR', 'year']);
+  assert.deepEqual(range('EUR 80 000 €'), [80000, 80000, 'EUR', 'year']);
+  assert.deepEqual(range('CHF120 000 CHF'), [120000, 120000, 'CHF', 'year']);
 });

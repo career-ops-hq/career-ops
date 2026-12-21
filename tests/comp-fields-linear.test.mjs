@@ -30,6 +30,13 @@ test('a long run of blanks after a figure is parsed in linear time', () => {
   assertLinear('tabs and blanks', parseCompText, (n) => `$5,000${' \t'.repeat(n / 2)}x`);
 });
 
+test('a long run of space groups is parsed in linear time', () => {
+  // CodeRabbit on #8815: the trailing-sign group patterns started a match at
+  // every group of the run and consumed the rest of it before failing.
+  assertLinear('space groups', parseCompText, (n) => `${'100 '.repeat(n / 4)}nothing`, 4000, 60000);
+  assertLinear('space groups before a code', parseCompText, (n) => `${'100 '.repeat(n / 4)}EUR`, 4000, 60000);
+});
+
 test('a long run of digits or comma groups is parsed in linear time', () => {
   assertLinear('digits', compFromAts, (n) => `$${'1'.repeat(n)} x`);
   assertLinear('comma groups', compFromAts, (n) => `$1${',1'.repeat(n / 2)}`);
