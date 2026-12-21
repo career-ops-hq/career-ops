@@ -342,6 +342,16 @@ Oslo</span></div>
   if (job.location === 'Denver, CO, United States') pass('enrichDate still handles a single jobLocation entry');
   else fail(`location: ${job.location}`);
 }
+// Several places are all kept, so a US filter sees Austin behind Toronto, and an
+// ISO code of any country becomes the name a filter lists.
+{
+  const at = (city, region, country) => `{"address":{"addressLocality":"${city}","addressRegion":"${region}","addressCountry":"${country}"}}`;
+  const detail = `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Toronto', 'ON', 'CA')},${at('Berlin', 'BE', 'DE')},${at('Austin', 'TX', 'US')},${at('Toronto', 'ON', 'CA')}]}</script>`;
+  const job = { title: 'X', url: `${ORIGIN}/jobs/1234/x/job`, company: 'acmefreight', location: '' };
+  await icims.enrichDate(job, { fetchText: async () => detail });
+  if (job.location === 'Toronto, ON, Canada; Berlin, BE, Germany; Austin, TX, United States') pass('enrichDate keeps every place once, with country names');
+  else fail(`location: ${job.location}`);
+}
 // A location the list page did supply is authoritative: enrichment never
 // overwrites it.
 {

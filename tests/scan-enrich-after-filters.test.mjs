@@ -32,7 +32,7 @@ function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false } = {}
     writeFileSync(join(dir, 'jobs.json'), JSON.stringify(jobs));
     if (brokenParser) {
       mkdirSync(join(dir, 'local'));
-      writeFileSync(join(dir, 'local', 'broken.mjs'), 'process.exit(1);\n');
+      writeFileSync(join(dir, 'local', 'broken.mjs'), "throw new Error('broken');\n");
     }
     const profile = join(dir, 'profile.yml');
     writeFileSync(profile, '');
@@ -41,14 +41,15 @@ function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false } = {}
       "import { readFileSync, appendFileSync } from 'node:fs';",
       `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', brokenParser ? 'icims.mjs' : 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
-      'provider.fetch = async () => jobs.map((j) => ({ ...j }));',
+      'const scanNo = Number(process.env.TEST_SCAN_NO); provider.fetch = async () => jobs.map((j) => ({ ...j, location: Array.isArray(j.location) ? j.location[Math.min(scanNo, j.location.length) - 1] : j.location }));',
       "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
+    let scanNo = 0;
     const run = () => spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs')], {
       cwd: dir, encoding: 'utf-8', timeout: 30000,
-      env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: portals, CAREER_OPS_PROFILE: profile, CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '' },
+      env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: portals, CAREER_OPS_PROFILE: profile, CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '', TEST_SCAN_NO: String(++scanNo) },
     });
     const log = join(dir, 'enriched.log');
     const readLog = () => (existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter(Boolean) : []);
@@ -186,4 +187,33 @@ test('a place is remembered for a board reached after its local parser failed', 
   assert.match(r.stderr, /local parser failed, used API fallback/);
   assert.deepEqual(r.reads, [1, 0, 0]);
   assert.equal(historyRows(r, 'skipped_location'), 1);
+});
+
+test('a place the list names replaces the remembered one', () => {
+  // Toronto from the page, then the list says Paris, then the list is empty again.
+  const r = scan(block('Canada'), [job(1, { location: ['', 'Paris, France', ''], pageLocation: ['Toronto, ON, Canada', 'Paris, France'] })], [block('France'), block('Canada')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1, 0, 1]);
+  assert.match(r.pipeline, /role\/1\b.*Paris/);
+});
+
+test('a new place is remembered when another filter drops the posting', () => {
+  const content = ['content_filter:', '  negative: [x]'];
+  const moved = [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', 'Paris, France'] })];
+  const r = scan(block('Canada'), moved, [content, content, block('Canada')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_content'), 1, r.history);
+  assert.match(r.pipeline, /role\/1\b.*Paris/);
+  // The age filter keeps its own row, with the new place, once.
+  const old = ['max_posting_age_days: 30'];
+  const aged = scan(block('Canada'), [{ ...moved[0], pagePosted: '2026-01-15' }], [old, old, block('Canada')]);
+  assert.equal(aged.status, 0, aged.stderr);
+  assert.equal(historyRows(aged, 'skipped_age'), 1, aged.history);
+  assert.match(aged.pipeline, /role\/1\b.*Paris/);
+});
+
+test('a place with odd spacing is recorded once', () => {
+  const r = scan(block('Canada'), [job(1, { location: '  Toronto,   ON,\tCanada ' })], [block('Canada'), block('Canada')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_location'), 1, r.history);
 });
