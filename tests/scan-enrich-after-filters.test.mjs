@@ -1,6 +1,7 @@
 // A posting the salary, workplace, or employment-type filter drops never costs a
 // detail-page read. Runs the real scan.mjs over one builtin board whose fetch is
-// a fixture and whose enrichDate records each call.
+// a fixture and whose enrichDate records each call. A fixture job can carry
+// `pageLocation` (the place its page names) or `pageFails` (its page never loads).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
@@ -31,7 +32,7 @@ function scan(filterYaml, jobs) {
       `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
       'provider.fetch = async () => jobs.map((j) => ({ ...j }));',
-      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); job.postedAt = Date.now(); };",
+      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); if (job.pageLocation) job.location = job.pageLocation; job.postedAt = Date.now(); };",
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
@@ -41,7 +42,8 @@ function scan(filterYaml, jobs) {
     });
     const log = join(dir, 'enriched.log');
     const enriched = existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
-    return { status: r.status, stderr: r.stderr + r.stdout, enriched };
+    const read = (name) => (existsSync(join(dir, 'data', name)) ? readFileSync(join(dir, 'data', name), 'utf-8') : '');
+    return { status: r.status, stderr: r.stderr + r.stdout, enriched, pipeline: read('pipeline.md'), history: read('scan-history.tsv') };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -68,4 +70,23 @@ test('inverse: with no such filter, every kept posting is read', () => {
   const r = scan([], jobs);
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.deepEqual(r.enriched.sort(), jobs.map((j) => j.url).sort());
+});
+
+test('a blocked country found on the page drops the posting', () => {
+  const jobs = [job(1, { location: '', pageLocation: 'Toronto, ON, Canada' }), job(2, { location: '', pageLocation: 'Austin, TX, United States' }), job(3, { location: '' })];
+  const r = scan(['location_filter:', '  block: [Canada]'], jobs);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.enriched.length, 3);
+  assert.doesNotMatch(r.pipeline, /Canada|role\/1\b/);
+  assert.match(r.pipeline, /role\/2\b.*Austin/);
+  assert.match(r.pipeline, /role\/3\b/, 'a page that names no place keeps the posting');
+  assert.match(r.history, /role\/1\b.*skipped_location/);
+});
+
+test('a board whose pages keep failing is read three times, and its postings are kept', () => {
+  const jobs = Array.from({ length: 6 }, (_, i) => job(i + 1, { pageFails: true }));
+  const r = scan([], jobs);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.enriched.length, 3);
+  assert.equal(r.pipeline.match(/^- \[ \] /gm)?.length, 6);
 });
