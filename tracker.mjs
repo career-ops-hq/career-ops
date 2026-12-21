@@ -600,10 +600,25 @@ function parseMarkdownRows(text, diag) {
     }
     if (index === layout?.headerIndex) continue;
     if ((parts[colmap.num] ?? '') === '#' || isHeaderRow(t) || /^[-: ]*$/.test(parts.join(''))) continue; // header / separator
-    if (parts.length > width && colmap.notes === width - 2) {
-      // Stray pipes inside the trailing free-text column → fold back into notes.
-      parts = [...parts.slice(0, colmap.notes), parts.slice(colmap.notes, parts.length - 1).join(' | '), ''];
-      if (diag) diag.strayPipes++;
+    // A pipe typed into a free-text cell splits it into extra cells, and every
+    // column to its right moves one place. Notes is the column users type prose
+    // into, so the extra cells are folded back there and the columns the header
+    // declares to the right of Notes keep their own values: without that, a
+    // note reading "asked about C|C++" put the URL in Notes and the note's tail
+    // in URL, and sync still called the file clean. The legacy headerless
+    // layout has no column after Notes, so its extra cells all land in Notes,
+    // which is what the old notes-last-only guard did.
+    if (diag && colmap.notes != null && parts.length > width) {
+      const trailing = (width - 2) - colmap.notes; // real cells right of Notes
+      const tailStart = parts.length - 1 - trailing;
+      if (trailing >= 0 && tailStart > colmap.notes) {
+        parts = [
+          ...parts.slice(0, colmap.notes),
+          parts.slice(colmap.notes, tailStart).join(' | '),
+          ...parts.slice(tailStart),
+        ];
+        diag.strayPipes++;
+      }
     }
     const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
     // Last index holding a real cell: the trailing empty part only exists when
