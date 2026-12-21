@@ -59,6 +59,7 @@ function run(sb, script, args = []) {
       CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_TRACKER: '',
       CAREER_OPS_TRACKER_DB: '',
+      CAREER_OPS_ADDITIONS: '',
     },
   });
   assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
