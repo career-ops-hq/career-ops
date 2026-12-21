@@ -84,3 +84,9 @@ test('an announcement about something else does not move the deadline', () => {
   assert.deepEqual(dates('closes 2026-10-22. Interview rescheduled to 2026-11-05'), ['2026-10-22']);
   assert.deepEqual(dates('closes 2026-10-22 (start date extended to 2026-11-05)'), ['2026-10-22']);
 });
+
+test('a note that denies an extension keeps the stated date', () => {
+  // CodeRabbit on #9676: "no extension to <date>" started at "extension".
+  assert.deepEqual(dates('closes 2026-10-22 (no extension to 2026-11-05)'), ['2026-10-22']);
+  assert.deepEqual(dates('closes 2026-10-22 (not extended to 2026-11-05)'), ['2026-10-22']);
+});

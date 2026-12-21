@@ -166,7 +166,7 @@ function makeDate(y, m, d) {
 // and the date the note already stated is the new one. "rescheduled" and
 // "moved" are left out on purpose: a note can reschedule an interview on the
 // next sentence, and that date is not this posting's deadline.
-const EXTENSION_CUE_RE = /\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
+const EXTENSION_CUE_RE = /(?<!\b(?:no|not|without|never|any)\s+)\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
 // The announcement belongs to the deadline only: "start date extended to",
 // "interview postponed to" and the like keep the date the note stated.
 const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort)\b[^.;()]{0,20}$/i;
