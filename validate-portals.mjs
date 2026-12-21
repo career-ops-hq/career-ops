@@ -503,6 +503,7 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       }
       validateKeywordList(config.visa_filter.positive, 'visa_filter.positive', errors);
       validateKeywordList(config.visa_filter.negative, 'visa_filter.negative', errors);
+      validateKeywordList(config.visa_filter.location_pass, 'visa_filter.location_pass', errors);
     }
   }
 

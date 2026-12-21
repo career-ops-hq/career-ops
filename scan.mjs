@@ -58,6 +58,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
+import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
 import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpCache } from './providers/_http-cache.mjs';
@@ -1523,6 +1524,14 @@ export function visaFilterText(job) {
 //   - require_mention: true → keep only jobs whose description contains at least
 //     one `positive` keyword; a missing/empty description is rejected. Use this
 //     to surface *only* postings that actively advertise sponsorship.
+//   - location_pass (opt-in, only read with require_mention: true) → a job whose
+//     structured LOCATION matches one of these keywords passes require_mention
+//     without a `positive` keyword, missing description included. For a
+//     candidate who needs no sponsorship in some places (a citizen, a resident,
+//     a holder of a work permit for that region) but does elsewhere. A
+//     `negative` keyword in the description still rejects. Keywords match the
+//     way location_filter's do: case-insensitive, on word boundaries, and a
+//     two-letter uppercase entry ("ON") is an ISO-style code matched by case.
 //
 // `positive` / `negative` default to a curated sponsorship vocabulary (US,
 // Singapore, EU, UK work-visa wording) when omitted, so
@@ -1697,15 +1706,25 @@ export function buildVisaFilter(visaFilter) {
     ? normalizeKeywordList(visaFilter.negative)
     : DEFAULT_VISA_NEGATIVE.slice()).map(foldApostrophes);
   const requireMention = visaFilter.require_mention === true;
+  const locationPass = compileLocationKeywordList(visaFilter.location_pass);
+  // `location` is optional: callers that pass only the text keep the
+  // text-only semantics.
+  const inPassLocation = (location) => {
+    if (locationPass.length === 0 || typeof location !== 'string') return false;
+    const original = foldLocationWhitespace(location).trim();
+    if (original === '') return false;
+    const lower = original.toLowerCase();
+    return locationPass.some(m => m(lower, original));
+  };
 
-  return (description) => {
+  return (description, location) => {
     const hasText = typeof description === 'string' && description.trim() !== '';
-    if (!hasText) return !requireMention;
+    if (!hasText) return !requireMention || inPassLocation(location);
     const lower = foldApostrophes(description.toLowerCase());
     if (negative.length > 0 && negative.some(k => lower.includes(k))) return false;
     if (!requireMention) return true;
     if (positive.length === 0) return true;
-    return positive.some(k => lower.includes(k));
+    return positive.some(k => lower.includes(k)) || inPassLocation(location);
   };
 }
 
@@ -6388,6 +6407,14 @@ async function main() {
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
+        // for a posting this scan would otherwise keep, so it enters history
+        // with its real posted date. A posting already seen, or one the salary,
+        // workplace, or employment-type filter drops below, is not read.
+        if (!titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
+          && salaryFilter(job.salary) && workplaceFilter(job.workplaceType) && employmentTypeFilter(job.employmentType)) {
+          await enrichUndatedPosting(provider, job, ctx);
+        }
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
@@ -6442,7 +6469,7 @@ async function main() {
           st.other++;
           continue;
         }
-        if (!visaFilter(visaFilterText(job))) {
+        if (!visaFilter(visaFilterText(job), job.location)) {
           totalFilteredVisa++;
           st.other++;
           continue;

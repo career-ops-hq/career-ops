@@ -416,6 +416,7 @@ export const USER_PATHS = [
   '.env',
   'cv.md',
   'config/profile.yml',
+  'config/privacy.yml',
   'modes/_profile.md',
   'modes/_custom.md',
   'modes/_brief.md',
