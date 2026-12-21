@@ -21,6 +21,7 @@ import { acquireDirLock } from './lib/dir-lock.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 export { RENAME_RETRY_DELAYS_MS, isRenameContention, renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeTextKey, firstLinkTarget, unwrapReportUrlToken } from './tracker-parse.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
 /**
  * Minimum age before directory age alone may condemn an ownerless lock or
@@ -693,6 +694,31 @@ export function pathIsInsideCanonical(childPath, parentDir) {
 }
 
 /**
+ * Canonical form of a path's existing prefix, with links resolved.
+ *
+ * For a path that does not exist yet, realpathSync through
+ * nearestExistingPath resolves the deepest existing ancestor and re-appends
+ * the not-yet-created tail. Contamination of that tail cannot turn it into
+ * an escape: it stays lexically appended under the resolved ancestor.
+ * Write paths that need every component resolved (writeFileAtomic) start
+ * from here instead of comparing spellings.
+ */
+export function canonicalContainedPath(childPath, parentDir) {
+  const child = resolve(childPath);
+  const parent = resolve(parentDir);
+  if (!pathIsInside(child, parent)) return child;
+  try {
+    const canonicalParent = realpathSync(nearestExistingPath(parent));
+    const existing = nearestExistingPath(child);
+    const canonicalExisting = realpathSync(existing);
+    const tail = child.slice(existing.length);
+    return tail ? join(canonicalExisting, tail) : canonicalExisting;
+  } catch {
+    return child;
+  }
+}
+
+/**
  * Compute the tracker lock directory for a tracker file.
  *
  * The lock name is derived from a hash of the canonical tracker path, so every
@@ -840,10 +866,76 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  *
  * @param {string} path - Final file path to replace.
  * @param {string} content - Complete file content to write.
- * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
+ * @param {{mode?: number, rootDir?: string}} [options] - `mode`: permission bits for the replacement;
+ * `rootDir`: workspace root the symlink guard holds the destination inside
+ * (defaults to `resolveWorkspaceRootFor(getCareerOpsRoot())`).
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode } = {}) {
+/**
+ * True when a destination's only escape from the canonical root is the
+ * supported #3169 data/ symlink: the destination's data/ component resolves
+ * outside the root, but everything below it stays inside one linked folder.
+ * Deeper planted links (data/link/sub/file) still resolve outside that
+ * folder and are refused by the caller.
+ */
+function throughSymlinkedDataDir(destination, root, canonicalDestination, canonicalRoot) {
+  const dataLexical = join(root, 'data');
+  if (!pathIsInside(destination, dataLexical)) return false;
+  let canonicalData;
+  try {
+    canonicalData = realpathSync(dataLexical);
+  } catch {
+    return false;
+  }
+  if (pathIsInside(canonicalData, canonicalRoot)) return false;
+  return pathIsInside(canonicalDestination, canonicalData);
+}
+
+/**
+ * True when the path's own canonical form lands outside the workspace root
+ * while a prefix of it stays inside — i.e. a symlink (at any depth below
+ * the root, link/sub/file) carries the destination out. Callers gate the
+ * write on this; the #3169 symlinked data/ case is the one deliberate
+ * exemption (`throughSymlinkedDataDir`).
+ */
+function symlinkEscapesWorkspace(destination, root, canonicalDestination, canonicalRoot) {
+  if (!pathIsInside(destination, root)) return false;
+  if (pathIsInside(canonicalDestination, canonicalRoot)) return false;
+  return !throughSymlinkedDataDir(destination, root, canonicalDestination, canonicalRoot);
+}
+
+export function writeFileAtomic(path, content, { mode, rootDir } = {}) {
+  // Symlink guard (only when the caller opts in via `rootDir`, or the
+  // destination is lexically inside the workspace): refuse a write that a
+  // planted symlink carries outside the workspace root. Outside the
+  // workspace entirely the helper keeps its plain atomic-write behaviour —
+  // many legitimate callers (tests, one-off scripts) write to temp dirs
+  // there, and the guard's job is containment, not a write allowlist.
+  //
+  // `pathIsInsideCanonical` cannot be reused whole: it first demands the
+  // lexical path be inside the root, which rejects the supported #3169
+  // setup where data/ is itself a symlink to another folder — there the
+  // tracker lives outside while the workspace root stays the repo, and
+  // writes through data/ must keep working.
+  //
+  // So, when gated in: canonicalize the destination through
+  // `canonicalContainedPath` (resolves the deepest existing ancestor,
+  // re-appends the not-yet-created tail) and compare against the canonical
+  // root with `pathIsInside`. That resolves the whole chain at any depth,
+  // and ancestors above the root are never inspected, so a symlinked /tmp
+  // or macOS /var (= /private/var) cannot false-positive a valid write.
+  // The one link deliberately allowed is data/ itself (the #3169 setup):
+  // `throughSymlinkedDataDir` exempts a destination whose only escape is
+  // that component, while deeper planted links still refuse.
+  const root = rootDir ? resolve(rootDir) : resolveWorkspaceRootFor(getCareerOpsRoot());
+  const destination = resolve(path);
+  if (rootDir || pathIsInside(destination, root)) {
+    const canonicalRoot = realpathSync(nearestExistingPath(root));
+    const canonicalDestination = canonicalContainedPath(destination, root);
+    if (symlinkEscapesWorkspace(destination, root, canonicalDestination, canonicalRoot)) {
+      throw new Error(`writeFileAtomic refused: ${destination} resolves outside the workspace root ${root}`);
+    }
+  }
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     // flush: fsync before the rename, so a write error that surfaces only at
