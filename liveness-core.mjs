@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, stripStatusDecoration } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -1106,12 +1106,17 @@ export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER
   const seen = new Set();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    if (!row) continue;
+    // Bold and a date (`**Evaluated** 2026-12-01`) are no part of the state:
+    // closing-soon and close-stale strip them, and a sweep that compared the
+    // raw cell silently skipped every row a user or an older writer decorated.
+    const status = stripStatusDecoration(row.status);
+    if (!wanted.has(status.trim().toLowerCase())) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
     if (seen.has(url)) continue;
     seen.add(url);
-    targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    targets.push({ num: row.num, company: row.company, role: row.role, status, url });
   }
   return { targets, noUrl };
 }
@@ -1179,10 +1184,12 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   const rows = [];
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    if (!row) continue;
+    const status = stripStatusDecoration(row.status);
+    if (!wanted.has(status.trim().toLowerCase())) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
-    rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    rows.push({ num: row.num, company: row.company, role: row.role, status, url });
   }
   return rows;
 }
