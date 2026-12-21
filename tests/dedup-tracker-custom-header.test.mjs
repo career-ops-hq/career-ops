@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,11 +19,15 @@ function dedup(t, input, ...args) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const tracker = join(root, 'applications.md');
   writeFileSync(tracker, input);
-  const stdout = execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs'), ...args], {
+  const { stdout, stderr, status } = spawnSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs'), ...args], {
     cwd: root, encoding: 'utf8',
-    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker },
+    env: {
+      ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker,
+      CAREER_OPS_FOLLOWUPS: join(root, 'follow-ups.md'),
+    },
   });
-  return { stdout, contents: readFileSync(tracker, 'utf8') };
+  assert.equal(status, 0, stderr);
+  return { stdout, stderr, contents: readFileSync(tracker, 'utf8') };
 }
 
 for (const [layout, heading] of [
@@ -41,7 +45,31 @@ for (const [layout, heading] of [
     const kept = '| 3 | 2026-10-03 | Acme | 4.7/5 | Backend Engineer | Evaluated | ✅ | — | repost; first |';
     assert.equal(dedup(t, input).contents, [heading, separator, kept, ''].join('\r\n'));
   });
+
+  test(`${layout} header without Notes keeps both reports`, t => {
+    const input = [
+      heading.replace('| Notes |', '|').replace('\tNotes|', '|'), '|---|---|---|---|---|---|---|---|',
+      backend.replace('— | first', '[41](reports/041-first.md)'),
+      repost.replace('— | repost', '[43](reports/043-repost.md)'), '',
+    ].join('\n');
+    for (const args of [['--dry-run'], []]) {
+      const { contents, stdout, stderr } = dedup(t, input, ...args);
+      assert.equal(contents, input);
+      assert.doesNotMatch(stdout, /Remove #|notes merged/);
+      assert.match(stderr, /no Notes column/i);
+    }
+  });
 }
+
+test('without Notes, rows with the same report or no extra report still merge', t => {
+  const top = [header.replace('| Notes |', '|'), '|---|---|---|---|---|---|---|---|'];
+  const report = '[41](reports/041-first.md)';
+  const kept = repost.replace('— | repost', report);
+  for (const donor of [report, '—']) {
+    const input = [...top, backend.replace('— | first', donor), kept, ''].join('\n');
+    assert.equal(dedup(t, input).contents, [...top, kept, ''].join('\n'));
+  }
+});
 
 test('dry-run selects the real duplicate without writing the tracker', t => {
   const input = [`  ${header}`, separator, backend, data, repost, ''].join('\n');
