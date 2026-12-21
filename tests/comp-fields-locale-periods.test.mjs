@@ -32,7 +32,9 @@ test('Swiss apostrophes and currency-adjacent spaces group thousands', () => {
 });
 
 test('a space away from any currency mark is not a thousands group', () => {
-  // "5 100" must not become 5100 and make a second figure.
+  // "5 100" must not become 5100 and make a second figure. CodeRabbit on #8815:
+  // this test had only a comment, so it passed whatever the parser returned.
+  assert.deepEqual(range('$1,000 - 5 100 people'), [1000, 1000, 'USD', 'year']);
 });
 
 test('existing US shapes are unchanged', () => {
@@ -217,4 +219,6 @@ test('a currency code flush against its figure keeps the sign in front of it', (
   // and the figure after it is the one that counts (CodeRabbit on #8815).
   assert.deepEqual(range('编号EUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
   assert.deepEqual(range('CHF120000'), [120000, 120000, 'CHF', 'year']);
+  // A combining mark is part of the word it sits in too.
+  assert.deepEqual(range('कर्मचारीEUR1500; €120000'), [120000, 120000, 'EUR', 'year']);
 });
