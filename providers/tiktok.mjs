@@ -3,6 +3,7 @@
 /** @typedef {import('./_types.js').Job} Job */
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { identityId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -79,21 +80,6 @@ export function formatPlace(city) {
     node = node.parent;
   }
   return names.join(', ');
-}
-
-/**
- * The posting id as a listingIdentity part, or null when it is unusable there:
- * missing, empty, padded or carrying a control character. Never trimmed, so a
- * padded id falls back to URL dedup instead of becoming a different key.
- * @param {unknown} raw
- * @returns {string|null}
- */
-function identityId(raw) {
-  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw >= 0 ? String(raw) : null;
-  if (typeof raw !== 'string' || raw === '' || raw !== raw.trim()) return null;
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return null;
-  return raw;
 }
 
 /**

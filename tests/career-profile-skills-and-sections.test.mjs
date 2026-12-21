@@ -65,7 +65,7 @@ test('problem 4: other sections lose the doubled colon too', () => {
 test('problem 3: an unrecognized ## heading ends the section before it', () => {
   const profile = importAll([
     '## Experience', '', '### Acme -- Remote', '**Engineer**', '- Built things', '',
-    '## Ausbildung', '', '- BSc Informatik', '',
+    '## Weitere Tätigkeiten', '', '- BSc Informatik', '',
     '## Skills', '', '- Go', '',
     '## Interests', '', '- Chess, sailing', '',
   ].join('\n'));

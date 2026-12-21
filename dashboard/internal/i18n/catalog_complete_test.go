@@ -32,6 +32,7 @@ var catalogs = map[string]*Catalog{
 	"En": &En,
 	"Tr": &Tr,
 	"Es": &Es,
+	"Nb": &Nb,
 }
 
 func declaredCatalogs(t *testing.T) []string {

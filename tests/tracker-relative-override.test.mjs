@@ -56,6 +56,7 @@ try {
     'tracker.mjs', 'set-status.mjs', 'funnel-velocity.mjs', 'stats.mjs',
     'followup-cadence.mjs', 'funnel-stages.mjs', 'role-matcher.mjs',
     'session-activity.mjs', 'check-jd-archive.mjs', 'jd-capture.mjs', 'templates/states.yml',
+    'providers/_salary-text.mjs',
     'web/src/lib/core/tracker-files.mjs', 'web/src/lib/core/code-root.mjs',
   ]) {
     mkdirSync(dirname(join(code, file)), { recursive: true });

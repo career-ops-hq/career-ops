@@ -51,6 +51,8 @@ for (const relativePath of [
   // path-resolver.mjs (CAREER_OPS_ROOT), so the fixture carries that too.
   'path-resolver.mjs',
   'utils/token-tracker.mjs',
+  // ollama-eval guards the posting before the model reads it (#46).
+  'posting-guard.mjs',
 ]) {
   copyIntoFixture(relativePath);
 }

@@ -65,6 +65,42 @@ test('present report under an external data root (cwd = code root): no warning',
   assert.doesNotMatch(r.out, /not on disk/);
 }));
 
+test('first merge with no tracker yet: only the report that is not on disk warns', withRoot((root) => {
+  // The merge creates data/applications.md, so ../reports/ links resolve from data/.
+  rmSync(join(root, 'data'), { recursive: true });
+  writeFileSync(join(root, 'reports', '001-acme-widgets-2026-07-15.md'), '# Eval\n**URL:** N/A\n');
+  addTsv(root, '[1](reports/001-acme-widgets-2026-07-15.md)');
+  writeFileSync(
+    join(root, 'batch', 'tracker-additions', '002-globex.tsv'),
+    'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n2\t2026-07-16\tGlobex\tAnalyst\tApplied\t3.0/5\t❌\t[2](reports/002-globex-2026-07-16.md)\tsynthetic\n',
+  );
+  const r = run(root);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Created .*data[\\/]applications\.md/);
+  assert.doesNotMatch(r.out, /001-acme-widgets-2026-07-15\.md" does not resolve/);
+  assert.match(r.out, /002-globex-2026-07-16\.md" does not resolve/);
+  assert.match(r.out, /1 row\(s\) link to a report that is not on disk/);
+}));
+
+test('first merge into a symlinked data/: a report on disk does not warn (#3169)', withRoot((root, t) => {
+  // data/ links into another folder; ../reports/ resolves from data/ as written.
+  const privateData = join(root, 'private', 'data');
+  mkdirSync(privateData, { recursive: true });
+  rmSync(join(root, 'data'), { recursive: true });
+  try { symlinkSync(privateData, join(root, 'data'), 'junction'); } catch (e) {
+    if (e.code === 'EPERM' || e.code === 'EACCES') { t.skip(`this account cannot create a symlink (${e.code})`); return; }
+    throw e;
+  }
+  writeFileSync(join(root, 'reports', '001-acme-widgets-2026-07-15.md'), '# Eval\n**URL:** N/A\n');
+  addTsv(root, '[1](reports/001-acme-widgets-2026-07-15.md)');
+  const r = run(root);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Created /);
+  assert.doesNotMatch(r.out, WARN);
+  assert.doesNotMatch(r.out, /not on disk/);
+  assert.match(readFileSync(join(privateData, 'applications.md'), 'utf-8'), /Acme Widgets/, 'the row was merged into the real file');
+}));
+
 test('no-report sentinels do not warn', withRoot((root) => {
   for (const cell of ['—', 'N/A', '-', '']) {
     addTsv(root, cell);

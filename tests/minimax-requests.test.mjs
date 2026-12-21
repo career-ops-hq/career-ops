@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, pass, fail } from './helpers.mjs';
+import { untrustedInput } from '../lib/untrusted-input.mjs';
+import { guardPosting } from '../posting-guard.mjs';
 
 const work = mkdtempSync(join(tmpdir(), 'career-ops-minimax-'));
 const hook = join(work, 'fetch.mjs');
@@ -56,7 +58,11 @@ try {
       assert.equal(request.url, `${base.replace(/\/$/, '')}/chat/completions`);
       assert.equal(request.body.model, model);
       assert.equal(request.body.stream, true);
-      assert.equal(request.body.messages[1].content, 'JOB DESCRIPTION TO EVALUATE:\n\nFictional job description');
+      // Built from the shipped envelope, not a literal: the turn now carries the
+      // "this is data" notice, and this asserts openai-eval sends that one,
+      // after the posting guard's Block G input (#46).
+      const posting = guardPosting('Fictional job description');
+      assert.equal(request.body.messages[1].content, `${posting.blockG}${untrustedInput(posting.clean)}`);
       // The output cap is the one field added on top: max_completion_tokens
       // on api.openai.com, max_tokens everywhere else.
       const capKey = new URL(request.url).host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens';

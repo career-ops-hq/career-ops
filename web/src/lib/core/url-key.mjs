@@ -48,15 +48,16 @@ function foldHostname(host) {
 /**
  * Promote a known identity-bearing SPA fragment into a functional query key
  * before generic URL normalization drops the fragment. Most fragments are
- * presentation-only. The narrow exceptions are recognized `#/job/{id}` and
- * `#/jobs/{id}` routes, including a trailing slash and a `#!` prefix.
+ * presentation-only. The narrow exceptions are recognized `#/job/{id}`,
+ * `#/jobs/{id}` and `#detail/job/{id}` (RippleHire) routes, including a
+ * trailing slash and a `#!` prefix.
  * A lang, language, or locale query inside that fragment is copied onto the
  * comparison URL. MokaHR keeps its established board-specific key.
  *
  * @param {URL} url
  */
 export function promoteKnownFragmentIdentity(url) {
-  const match = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match) return;
   let jobId;
   try { jobId = decodeURIComponent(match[1]); } catch { return; }
@@ -163,7 +164,7 @@ export const LANGUAGE_PARAMS = ["language", "lang", "locale"];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: "", script: "" };
   const frag = new URLSearchParams(match[3]);
   let language = "";
@@ -294,7 +295,8 @@ function sameJobSpelling(a, b) {
 
 const SAME_JOB_TRACKING = [
   /^ref$/i, /^src$/i, /^source$/i,
-  /^lever-origin$/i, /^lever-source$/i, /^rltr$/i,
+  // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
+  /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
@@ -385,6 +387,29 @@ function googleCareersId(url) {
   return /^\/about\/careers\/applications\/jobs\/results\/(\d+)(?:-[^/]*)?\/?$/i.exec(url.pathname)?.[1] ?? null;
 }
 
+const PERSONIO_POSTING_HOST = /^([a-z0-9][a-z0-9-]*)\.jobs\.personio\.(?:de|com)$/;
+
+/**
+ * Personio's posting id with its tenant, or null when this URL is not a
+ * Personio posting page.
+ *
+ * A tenant serves one board, with the same posting ids, on two hosts:
+ * `{tenant}.jobs.personio.de` and `{tenant}.jobs.personio.com`
+ * (providers/personio.mjs keys a posting the same way, in
+ * personioListingIdentity). Keyed on the full URL, a row saved under one host
+ * came back as new once the careers_url moved to the other. The tenant stays
+ * in the key because ids are numbered per tenant. The `language` param is
+ * left to the posting-language rule, as on every other host.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function personioJobId(url) {
+  const host = url.hostname.match(PERSONIO_POSTING_HOST);
+  const match = host && url.pathname.match(/^\/job\/(\d+)\/?$/);
+  return match ? `${host[1]}/${match[1]}` : null;
+}
+
 export function canonicalJobKey(raw) {
   if (typeof raw !== "string") return "";
   const s = raw.trim();
@@ -419,6 +444,9 @@ export function canonicalJobKey(raw) {
 
   const smartRecruiters = smartRecruitersJobId(u);
   if (smartRecruiters) return `smartrecruiters:${smartRecruiters}`;
+
+  const personio = personioJobId(u);
+  if (personio) return `personio:${personio}`;
 
   if (u.hostname === "jobs.ashbyhq.com") {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, "$1");

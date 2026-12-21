@@ -81,6 +81,15 @@ compensation:
   currency: "USD"
   minimum: "$120K"               # Walk-away number
   location_flexibility: "Remote preferred, 1 week/month on-site possible"
+  # Your current package, for all-in-comp.mjs (base, bonus, 401k match, PTO).
+  # Optional; a figure left out is left out of the sum, never assumed.
+  # current:
+  #   base: 140000
+  #   bonus_pct: 10
+  #   match_pct: 4
+  #   pto_days: 20
+  #   commute_days: 2
+  # match_baseline_pct: 4          # flag a lower 401k match; defaults to current.match_pct
 
 location:
   country: "United States"

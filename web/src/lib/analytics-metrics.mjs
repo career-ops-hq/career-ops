@@ -158,24 +158,55 @@ function isoWeek(date) {
   };
 }
 
-export function canonicalizeArchetype(raw) {
-  const value = String(raw ?? "").trim().toLowerCase();
+// Seniority abbreviations and "ai" take no plural: "SRS" is a requirements
+// spec, not "Sr". Same list as containsWord in dashboard/internal/data/stats.go.
+const NO_PLURAL_WORDS = new Set(["sr", "jr", "ai"]);
+const isWordChar = (ch) => /[\p{L}\p{N}]/u.test(ch);
+
+/**
+ * Index of the first match of `word` in `s` bounded by non-letter/non-digit
+ * characters, or -1. A trailing "s" still counts as the same word ("Data
+ * Engineers"), so "headless" does not match "head". Both are lowercase.
+ */
+function wordIndex(s, word) {
+  if (!word) return -1;
+  for (let at = s.indexOf(word); at >= 0; at = s.indexOf(word, at + 1)) {
+    const end = at + word.length;
+    const beforeOk = at === 0 || !isWordChar(s[at - 1]);
+    let afterOk = end === s.length || !isWordChar(s[end]);
+    if (!afterOk && s[end] === "s" && !NO_PLURAL_WORDS.has(word)) {
+      afterOk = end + 1 === s.length || !isWordChar(s[end + 1]);
+    }
+    if (beforeOk && afterOk) return at;
+  }
+  return -1;
+}
+
+/**
+ * Group a report's archetype under one of the user's archetypes, the names
+ * readProfileArchetypes() reads from modes/_profile.md. Evaluations detect
+ * against that table, so a report names one of them, sometimes as a hybrid
+ * ("X (primary) + Y") or in a shorter form. A hybrid goes to the archetype
+ * named first. A report archetype that matches none of them is "Other". With
+ * no archetypes in the profile, the report's own label is the group. Mirrors
+ * CanonicalizeArchetype in dashboard/internal/data/stats.go.
+ */
+export function canonicalizeArchetype(raw, archetypes) {
+  const label = String(raw ?? "").trim();
+  const value = label.toLowerCase();
   if (!value || ["unknown", "none", "n/a", "—", "-"].includes(value) || value.startsWith("none ")) return "Unclassified";
-  if (value.includes("agentic") || value.includes("automation")) return "Agentic & Automation";
-  if (value.includes("solutions architect") || value.includes("forward deployed") || value.includes("deployment architect")) return "AI Solutions & FDE";
-  // "ai" and "pm" are whole words here: as substrings they match "supply chain"
-  // and "development", which sent unrelated roles into the PM buckets.
-  const hasAi = /\b(gen)?ai\b/.test(value);
-  const hasPm = /\bpm\b/.test(value);
-  if (value.includes("technical ai pm") || (hasAi && hasPm) || (hasAi && value.includes("product manager"))) return "Technical AI PM";
-  if (value.includes("llmops") || value.includes("mlops") || value.includes("platform") || value.includes("infrastructure")) return "AI Platform & LLMOps";
-  if (value.includes("ai/ml") || value.includes("ml engineer") || value.includes("ai engineer") || value.includes("ki- entwickler") || value.includes("genai") || value.includes("applied ai")) return "AI & ML Engineering";
-  if (value.includes("transformation") || value.includes("strategy") || value.includes("consultant") || value.includes("governance") || value.includes("policy")) return "AI Transformation & Governance";
-  if (value.includes("product") || value.includes("project") || value.includes("program") || hasPm || value.includes("projektkoordin")) return "Product & Program Mgmt";
-  if (value.includes("data") || value.includes("analytics") || value.includes("business intelligence")) return "Data & Analytics";
-  if (value.includes("support") || value.includes("helpdesk") || value.includes("service desk") || value.includes("customer service") || value.includes("onboarding") || value.includes("administrator") || value.includes("operations") || /\badmin\b/.test(value)) return "IT & Technical Operations";
-  if (value.includes("research") || value.includes("wissenschaft") || value.includes("universit") || value.includes("bildung")) return "Research & Academia";
-  return "Other / Cross-Functional";
+  if (!archetypes.length) return label;
+  let best = "";
+  let bestAt = -1;
+  for (const name of archetypes) {
+    const at = wordIndex(value, name.toLowerCase());
+    if (at >= 0 && (bestAt < 0 || at < bestAt || (at === bestAt && name.length > best.length))) {
+      best = name;
+      bestAt = at;
+    }
+  }
+  if (best) return best;
+  return archetypes.find((name) => wordIndex(name.toLowerCase(), value) >= 0) ?? "Other";
 }
 
 function titleCase(value) {
@@ -243,7 +274,9 @@ function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-export function computeStatsMetrics(applications = []) {
+/** `profileArchetypes` are the user's, from readProfileArchetypes(). */
+export function computeStatsMetrics(applications, profileArchetypes) {
+  if (!Array.isArray(profileArchetypes)) throw new TypeError("computeStatsMetrics: profileArchetypes must be an array (readProfileArchetypes)");
   const apps = Array.isArray(applications) ? applications : [];
   const archetypeMap = new Map();
   const workModeMap = new Map();
@@ -264,7 +297,7 @@ export function computeStatsMetrics(applications = []) {
     const score = scoreValue(app?.score);
     const rawArchetype = String(app?.archetype ?? "").trim();
     if (rawArchetype) {
-      const archetype = canonicalizeArchetype(rawArchetype);
+      const archetype = canonicalizeArchetype(rawArchetype, profileArchetypes);
       const archetypeEntry = archetypeMap.get(archetype) ?? { count: 0, scoreSum: 0, scoreCount: 0 };
       archetypeEntry.count += 1;
       if (Number.isFinite(score) && score > 0) { archetypeEntry.scoreSum += score; archetypeEntry.scoreCount += 1; }

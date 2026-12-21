@@ -68,7 +68,7 @@ import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { parseStories } from './lib/story-bank.mjs';
 import { parseStoryBlocks } from './story-provenance-check.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -748,6 +748,9 @@ function main() {
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
+const KNOWN_FLAGS = ['--summary', '--wage', '--frequency', '--occurrences', '--self-test', '--help', '-h'];
+const VALUE_FLAGS = ['--wage', '--frequency', '--occurrences'];
+
 const USAGE = `Usage:
   node negotiation-roi.mjs [--summary] [--wage <n>] [--frequency <unit>] [--occurrences <n>] [--self-test]
 
@@ -759,12 +762,11 @@ const USAGE = `Usage:
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work, and before --help: `--help --bogus` must still error
+  // rather than exit 0. validateFlags rejects unknown flags first and then
+  // handles --help itself.
+  // requireOperand stays off: main() keeps its own per-flag missing-value
+  // messages (#2950), recorded in OWN_GUARD in tests/validate-flags-value-operand.test.mjs.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   main();
 }

@@ -64,7 +64,8 @@
 {"ats":"personio","board":"aem-unternehmerkapital-gmbh-1","careers_url":"https://aem-unternehmerkapital-gmbh-1.jobs.personio.de","name":"AEM Unternehmerkapital GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"aer-group","careers_url":"https://aer-group.jobs.personio.de","name":"AERTiCKET Gruppe","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"aerofoils-gmbh","careers_url":"https://aerofoils-gmbh.jobs.personio.de","name":"Aerofoils GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
-{"ats":"personio","region":"com","board":"aerowest","careers_url":"https://aerowest.jobs.personio.com","name":"Aerowest","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20"}
+{"ats":"personio","board":"aerowest","careers_url":"https://aerowest.jobs.personio.de","name":"Aerowest","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
+{"ats":"personio","region":"com","board":"aerowest","careers_url":"https://aerowest.jobs.personio.com","name":"Aerowest","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"aerzte-der-welt","careers_url":"https://aerzte-der-welt.jobs.personio.de","name":"Ärzte der Welt e.V.","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"aescuven","careers_url":"https://aescuven.jobs.personio.de","name":"Aescuven Pharma Deutschland GmbH & Co. KG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"aesir","careers_url":"https://aesir.jobs.personio.de","name":"Aesir Interactive","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
@@ -127,6 +128,7 @@
 {"ats":"personio","board":"alfred-schuon","careers_url":"https://alfred-schuon.jobs.personio.de","name":"Alfred Schuon GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"aliceandbob","careers_url":"https://aliceandbob.jobs.personio.de","name":"Alice&Bob.Company","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"allea-consult","careers_url":"https://allea-consult.jobs.personio.de","name":"allea consult GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
+{"ats":"personio","board":"allenta","careers_url":"https://allenta.jobs.personio.de","name":"Allenta Consulting S.L.","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-12-11-santifer.29","added":"2026-12-11"}
 {"ats":"personio","board":"allgaeu-milch-kaese-eg","careers_url":"https://allgaeu-milch-kaese-eg.jobs.personio.de","name":"Allgäu Milch Käse eG","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
 {"ats":"personio","board":"allgaeubatterie","careers_url":"https://allgaeubatterie.jobs.personio.de","name":"Allgäu Batterie","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"allgeier-inovar-gmbh","careers_url":"https://allgeier-inovar-gmbh.jobs.personio.de","name":"Allgeier Inovar GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
@@ -196,7 +198,8 @@
 {"ats":"personio","board":"apc-ag","careers_url":"https://apc-ag.jobs.personio.de","name":"APC AG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"apelos","careers_url":"https://apelos.jobs.personio.de","name":"APELOS Therapie GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"apelosbaltrummed","careers_url":"https://apelosbaltrummed.jobs.personio.de","name":"BaltrumMed by APELOS GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
-{"ats":"personio","region":"com","board":"apelosschlosser","careers_url":"https://apelosschlosser.jobs.personio.com","name":"APELOS Schlosser GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20"}
+{"ats":"personio","board":"apelosschlosser","careers_url":"https://apelosschlosser.jobs.personio.de","name":"APELOS Schlosser GmbH","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
+{"ats":"personio","region":"com","board":"apelosschlosser","careers_url":"https://apelosschlosser.jobs.personio.com","name":"APELOS Schlosser GmbH","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"apelosstrauss","careers_url":"https://apelosstrauss.jobs.personio.de","name":"APELOS Strauß GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"apheris","careers_url":"https://apheris.jobs.personio.de","name":"Apheris","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"aphysioperformance","careers_url":"https://aphysioperformance.jobs.personio.de","name":"diestadtpraxis","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
@@ -222,7 +225,8 @@
 {"ats":"personio","board":"arethia","careers_url":"https://arethia.jobs.personio.de","name":"Arethia","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"areto","careers_url":"https://areto.jobs.personio.de","name":"areto consulting gmbh","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"areus-gmbh","careers_url":"https://areus-gmbh.jobs.personio.de","name":"Areus GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
-{"ats":"personio","region":"com","board":"argo","careers_url":"https://argo.jobs.personio.com","name":"Argo Residential","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20"}
+{"ats":"personio","board":"argo","careers_url":"https://argo.jobs.personio.de","name":"Argo Residential","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
+{"ats":"personio","region":"com","board":"argo","careers_url":"https://argo.jobs.personio.com","name":"Argo Residential","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"ariadneio","careers_url":"https://ariadneio.jobs.personio.de","name":"Ariadne GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"arktura-bv-1","careers_url":"https://arktura-bv-1.jobs.personio.de","name":"NOWN","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"arku-maschinenbau-gmbh","careers_url":"https://arku-maschinenbau-gmbh.jobs.personio.de","name":"ARKU Maschinenbau GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
@@ -263,7 +267,8 @@
 {"ats":"personio","board":"astrafy","careers_url":"https://astrafy.jobs.personio.de","name":"Astrafy","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"astrofein","careers_url":"https://astrofein.jobs.personio.de","name":"Astro- und Feinwerktechnik Adlershof GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"asup-gmbh","careers_url":"https://asup-gmbh.jobs.personio.de","name":"ASUP GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-11-22-santifer.7","added":"2026-11-22"}
-{"ats":"personio","region":"com","board":"asz","careers_url":"https://asz.jobs.personio.com","name":"ASZ GmbH & Co KG","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20"}
+{"ats":"personio","board":"asz","careers_url":"https://asz.jobs.personio.de","name":"ASZ GmbH & Co KG","source":"ats-directory","contribution":"2026-12-14-santifer.96","added":"2026-12-14"}
+{"ats":"personio","region":"com","board":"asz","careers_url":"https://asz.jobs.personio.com","name":"ASZ GmbH & Co KG","source":"ats-directory","contribution":"2026-11-20-santifer.96","added":"2026-11-20","retired":true,"retired_reason":"duplicate"}
 {"ats":"personio","board":"atc","careers_url":"https://atc.jobs.personio.de","name":"ATC Tax GmbH & Co. KG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"atd-gmbh","careers_url":"https://atd-gmbh.jobs.personio.de","name":"ATD Gruppe","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"atgde","careers_url":"https://atgde.jobs.personio.de","name":"ATG Entertainment GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
@@ -295,6 +300,7 @@
 {"ats":"personio","board":"auretas","careers_url":"https://auretas.jobs.personio.de","name":"AURETAS family trust GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"autarcenergy","careers_url":"https://autarcenergy.jobs.personio.de","name":"autarc","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"authilde","careers_url":"https://authilde.jobs.personio.de","name":"AutHilde GmbH & Co. KG","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
+{"ats":"personio","board":"auto-luchtenberg","careers_url":"https://auto-luchtenberg.jobs.personio.de","name":"Autohaus Luchtenberg GmbH","source":"web-index:commoncrawl@2026-11-21","contribution":"2026-12-11-santifer.29","added":"2026-12-11"}
 {"ats":"personio","board":"autodiehl","careers_url":"https://autodiehl.jobs.personio.de","name":"Autohaus Diehl GmbH","source":"web-index:wayback@2026-11-18","contribution":"2026-11-18-santifer.10","added":"2026-11-18"}
 {"ats":"personio","board":"autoflightx-gmbh","careers_url":"https://autoflightx-gmbh.jobs.personio.de","name":"Autofligth Europe GmbH","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}
 {"ats":"personio","board":"autohaus-bleker-gmbh","careers_url":"https://autohaus-bleker-gmbh.jobs.personio.de","name":"Bleker Gruppe","source":"ats-directory","contribution":"2026-11-20-santifer","added":"2026-11-20"}

@@ -276,13 +276,16 @@ console.log('\n🧪 Testing updater apply target manifest guards (#3825)...');
     're-exec checkout does not pass --literal-pathspecs',
   );
 
-  // Rollback restore checkout passes --literal-pathspecs
-  const rollbackBody = updaterSource.slice(applyEnd);
-  const rollbackCheckoutPattern = /git\(\s*['"]--literal-pathspecs['"],\s*['"]checkout['"],\s*latest,\s*['"]--['"],\s*file\s*\)/;
+  const rollbackEnd = updaterSource.indexOf('// ── DISMISS', applyEnd);
+  const rollbackBody = rollbackEnd > applyEnd ? updaterSource.slice(applyEnd, rollbackEnd) : '';
+  const rollbackCheckoutArgs = /const checkoutArgs\s*=\s*\[\s*['"]--literal-pathspecs['"],\s*['"]checkout['"],\s*latest,\s*['"]--['"]\s*\]/;
+  const rollbackCheckoutBatches = /argvBatches\(\s*restoreFiles,\s*\{\s*budget:\s*checkoutBudget\s*\}\)/;
+  const rollbackCheckoutCall = /git\(\s*\.\.\.checkoutArgs,\s*\.\.\.batch\s*\)/;
   check(
-    rollbackCheckoutPattern.test(rollbackBody),
-    'rollback restore checkout passes "--literal-pathspecs"',
-    'rollback restore checkout does not pass --literal-pathspecs',
+    rollbackCheckoutArgs.test(rollbackBody) && rollbackCheckoutBatches.test(rollbackBody)
+      && rollbackCheckoutCall.test(rollbackBody),
+    'rollback restores files from the backup in bounded checkouts with "--literal-pathspecs"',
+    'rollback restore does not use bounded literal checkouts from the backup',
   );
 
   // Fallback per-path checkout is literal too, fed by fallbackCheckoutSpecs,

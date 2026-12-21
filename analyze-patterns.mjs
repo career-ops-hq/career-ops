@@ -19,8 +19,8 @@ import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget } from './tracker-parse.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { resolveColumns, parseTrackerRow, normalizeVia, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId, foldStatusInput, trackerLinkDirsFor, resolveWorkspaceRoot, resolveWorkspaceRootFor } from './tracker-utils.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -327,21 +327,11 @@ function normalizeScalar(value) {
 }
 
 export function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([key]) => MACHINE_SUMMARY_FIELDS.has(key))
-    );
-  } catch {
-    return null;
-  }
+  const parsed = loadMachineSummary(content);
+  if (!parsed) return null;
+  return Object.fromEntries(
+    Object.entries(parsed).filter(([key]) => MACHINE_SUMMARY_FIELDS.has(key))
+  );
 }
 
 // --- Via channel analysis (#1596 follow-up) ---
@@ -437,7 +427,8 @@ const TECH_MENTION_RE = /(?<!\w)(JavaScript|TypeScript|Python|Ruby|Java|Golang|R
 const ci = (w) => w.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
 // "Go-based" is the language; "Go-to-market" and friends are prose compounds.
 const GO_COMPOUND_PROSE = `(?!-(?:${ci('to')}-|${['getter', 'between', 'live', 'ahead', 'around', 'kart'].map(ci).join('|')})\\b)`;
-const GO_PROSE_NEXT = ['live', 'ahead', 'beyond', 'deeper', 'back', 'forward', 'through', 'on-?site'].map(ci).join('|');
+// Words after which "Go" is the verb: "Go live", "Go above and beyond".
+const GO_PROSE_NEXT = ['live', 'ahead', 'above', 'beyond', 'deeper', 'back', 'forward', 'through', 'on-?site'].map(ci).join('|');
 const GO_MENTION_RE = new RegExp(String.raw`(?<!\w)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${ci('to')}|${GO_PROSE_NEXT})\b)`, 'g');
 // "using Go to build ..." names the language even though "Go to" alone is
 // imperative prose ("Go to production ownership"): a language-use word before
@@ -446,14 +437,26 @@ const GO_USE_WORDS = [['using'], ['in'], ['with'], ['of'], ['writing'], ['write'
   .map(ws => ws.map(ci).join('\\s+')).join('|');
 const GO_USE_RE = new RegExp(String.raw`(?<=\b(?:${GO_USE_WORDS})\s+)Go(?!\w)${GO_COMPOUND_PROSE}(?!\s+(?:${GO_PROSE_NEXT})\b)(?!\s+${ci('to')}\s+${ci('market')}\b)`, 'g');
 // Words that are also ordinary English. They count as a technology only in the
-// spelling the technology uses (REST, Swift) and not before a prose noun that
-// makes them an adjective ("Swift turnaround"); "the rest of the week" and
-// "swift turnaround" must never read as a stack requirement.
-const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift']]);
+// spelling the technology uses (REST, Swift, React) and not before a prose noun
+// that makes them an adjective ("Swift turnaround"); "the rest of the week",
+// "swift turnaround" and "react quickly to incidents" must never read as a
+// stack requirement.
+const AMBIGUOUS_TECH = new Map([['rest', 'REST'], ['swift', 'Swift'], ['rails', 'Rails'], ['ruby', 'Ruby'], ['java', 'Java'], ['react', 'React']]);
 // A lowercase "rest" or "swift" is still the technology when the next word
 // says so ("rest API", "swift programming").
 const AMBIGUOUS_TECH_CONTEXT = {
   rest: /^\s+(?:apis?|services?|endpoints?|architecture|backends?|clients?|framework|interfaces?)\b/i,
+  // "guard rails", "rails against" and "a cup of java" / "ruby red" are prose;
+  // a lowercase rails/ruby/java names the stack only when the next words say
+  // so ("rails framework", "ruby on rails", "java developer", "java 17").
+  rails: /^\s+(?:framework|developers?|development|engineers?|engineering|apps?|applications?|code|api|backends?|web|projects?|experience|\d+)\b/i,
+  ruby: /^\s+(?:on\s+rails\b|developers?|development|engineers?|engineering|programming|gems?|code|backends?|experience)/i,
+  java: /^\s+(?:developers?|development|engineers?|engineering|programming|code|backends?|spring(?:boot)?|jdk|jvm|ee|se|experience|\d+)\b/i,
+  // "react quickly" and "react to feedback" are the verb; a lowercase react
+  // names the library when the next word says so ("react developer",
+  // "react js", "react 18"); joined forms like "react/hooks" and the
+  // existing "react-native" spelling count too.
+  react: /^(?:-native|(?:\s+|[/-])(?:js|developers?|development|engineers?|engineering|components?|hooks?|apps?|applications?|code|front-?ends?|experience|\d+))\b/i,
   // "swift programming" names the language outright. "swift development",
   // "swift engineers" and the like name it too, unless the phrase goes on as an
   // adjective ("swift development cycles", "swift code reviews").
@@ -461,7 +464,55 @@ const AMBIGUOUS_TECH_CONTEXT = {
     String.raw`^\s+(?:(?:programming|ios|language|codebase|swiftui)\b|(?:development|developers?|engineers?|engineering|apps?|code)\b(?!\s+(?:of(?!\s+(?:ios|ipados|macos|watchos|swiftui|mobile|apps?|applications?|software|iphone)\b)|cycles?|turnaround|delivery|iterations?|reviews?|sprints?|loops?|pace|releases?|response|feedback|process|strateg(?:y|ies)|plans?)\b))`,
     'i'),
 };
+// "ruby on rails" names both stacks even all-lowercase: the rails half carries
+// no following tech word, so the context rule above cannot see it. The Rails
+// mention is added from the "ruby on " prefix, deduped by index below.
+const RUBY_ON_RAILS_RE = /(?<=\bruby\s+on\s+)rails(?!\w)/gi;
+// "ruby red" is a colour, whatever the capitalization.
+// The one exception is the data structure: "Ruby red-black tree" is not the colour.
+// Any other "red-..." (red-colored, red-hot) and any "red" word stays prose.
+const RUBY_PROSE_NEXT = /^\s+red\b(?!-black(?:-tree)?\b)/i;
+// A skills lead-in or neighboring technology can also precede a verb:
+// "strong and react quickly", "Python and react promptly".
+const REACT_PROSE_NEXT = /^(?:[/-]to|(?:\s+|[/-])(?:quickly|calmly|appropriately|effectively|promptly|rapidly|immediately|accordingly|as\s+needed|and\s+remain))\b/i;
+// An all-caps JAVA / RUBY / RAILS / REACT is a deliberate spelling, not lowercase prose.
+const SHOUTED_TECH = new Set(['java', 'ruby', 'rails', 'react']);
+// A lowercase java / ruby / rails / react also names the stack in a skills
+// phrase ("lack of java", "experience with rails") or in a list next to another
+// technology ("java, spring", "python, java", "ruby/rails", "react, angular").
+const STACK_LEAD_IN = /(?:\b(?:lack\s+of|knowledge\s+of|experience\s+(?:with|in)|proficien(?:t|cy)\s+(?:in|with)|skills?\s+(?:in|with)|expertise\s+(?:in|with)|familiar(?:ity)?\s+with|background\s+in|strong|missing|without))\s+(?:(?:and|or)\s+)?$/i;
+const LIST_SEP = String.raw`\s*(?:,|/|&|\+|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?`;
+const LIST_AFTER = new RegExp(`^${LIST_SEP}(${TECH_MENTION_RE.source}|spring(?:\\s*boot)?)`, 'i');
+const LIST_BEFORE = new RegExp(`(${TECH_MENTION_RE.source})${LIST_SEP}$`, 'i');
+/** Is the tech word a plain, unambiguous technology (not itself a lowercase ambiguous word)? */
+function isPlainTech(word) {
+  const lower = word.toLowerCase();
+  // java / ruby / rails / react vouch for one another in a list ("ruby/rails");
+  // rest and swift do not, since they are ordinary words more often than not.
+  return !AMBIGUOUS_TECH.has(lower) || word === AMBIGUOUS_TECH.get(lower) || SHOUTED_TECH.has(lower);
+}
+/** Does a lowercase ambiguous word sit in a skills phrase or a list of technologies? */
+function inStackList(text, start, end) {
+  if (STACK_LEAD_IN.test(text.slice(0, start))) return true;
+  const after = LIST_AFTER.exec(text.slice(end));
+  if (after && isPlainTech(after[1])) return true;
+  const before = LIST_BEFORE.exec(text.slice(0, start));
+  return Boolean(before && isPlainTech(before[1]));
+}
 const SWIFT_PROSE_NEXT = /^\s+(?:turnaround|response|reply|delivery|action|decision|resolution|execution|onboarding|hiring|feedback|progress|growth|learner|learners|mover|movers|pace|paced|moving)\b/i;
+
+// Clinical references to DBT use the same letters as the data tool.
+const DBT_THERAPY_NAME = String.raw`dialectical\s+behaviou?r(?:al)?\s+therapy`;
+// A wrapped line can break anywhere around the parentheses.
+const DBT_THERAPY_PREFIX = new RegExp(String.raw`\b${DBT_THERAPY_NAME}\s*\(\s*$`, 'i');
+const DBT_THERAPY_EXPANSION = new RegExp(String.raw`^\s*\(\s*${DBT_THERAPY_NAME}\s*\)`, 'i');
+// Wrapped text can also break between DBT and the word after it.
+const DBT_THERAPY_NEXT = /^(?:\s+and\s+CBT)?\s+(?:therapy|therapists?|clinicians?|interventions?)\b/i;
+// Model-building can use clinical dataset names, as in "build dbt therapy outcome models".
+const DBT_MODEL_VERB = /\b(?:build(?:s|ing)?|develop(?:s|ing)?|maintain(?:s|ing)?)\s+$/i;
+// The words before "models" must name the dataset: "interventions based on models
+// of ..." is a clause about the therapy, not a model being built.
+const DBT_MODEL_NEXT = /^(?:\s+(?!(?:and|or|based|on|of|for|from|with|in|by|to|using|about)\b)[\w-]+){1,3}\s+models?\b/i;
 
 /**
  * Canonical tech names mentioned in a gap description.
@@ -472,15 +523,34 @@ export function extractTechMentions(description) {
   const text = String(description ?? '');
   const hits = [];
   for (const m of text.matchAll(TECH_MENTION_RE)) {
-    const exact = AMBIGUOUS_TECH.get(m[0].toLowerCase());
+    const lower = m[0].toLowerCase();
+    if (lower === 'dbt') {
+      const head = text.slice(0, m.index);
+      const tail = text.slice(m.index + m[0].length);
+      if (DBT_THERAPY_EXPANSION.test(tail)
+        || (/^\s*\)/.test(tail) && DBT_THERAPY_PREFIX.test(head))) continue;
+      if (DBT_THERAPY_NEXT.test(tail)
+        && !(DBT_MODEL_VERB.test(head) && DBT_MODEL_NEXT.test(tail))) continue;
+    }
+    const exact = AMBIGUOUS_TECH.get(lower);
     if (exact) {
       const tail = text.slice(m.index + m[0].length);
-      if (m[0] !== exact && !AMBIGUOUS_TECH_CONTEXT[m[0].toLowerCase()]?.test(tail)) continue;
+      const shouted = SHOUTED_TECH.has(lower) && m[0] === m[0].toUpperCase();
+      if (m[0] !== exact && !shouted) {
+        if (lower === 'react' && REACT_PROSE_NEXT.test(tail)) continue;
+        if (!AMBIGUOUS_TECH_CONTEXT[lower]?.test(tail)
+          && !(SHOUTED_TECH.has(lower) && inStackList(text, m.index, m.index + m[0].length))) continue;
+      }
       if (exact === 'Swift' && SWIFT_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
+      if (exact === 'Ruby' && RUBY_PROSE_NEXT.test(text.slice(m.index + m[0].length))) continue;
     }
-    hits.push({ index: m.index, tech: TECH_CANONICAL.get(m[0].toLowerCase()) || m[0] });
+    hits.push({ index: m.index, tech: TECH_CANONICAL.get(lower) || m[0] });
   }
   const goAt = new Set();
+  for (const m of text.matchAll(RUBY_ON_RAILS_RE)) {
+    if (hits.some((h) => h.index === m.index)) continue;
+    hits.push({ index: m.index, tech: 'Rails' });
+  }
   for (const re of [GO_MENTION_RE, GO_USE_RE]) {
     for (const m of text.matchAll(re)) {
       if (goAt.has(m.index)) continue;
@@ -1292,7 +1362,9 @@ export function extractBlockerType(gap) {
   if (/\b(residency|us[- ]only|canada|location|visa|geo|country|region)\b/.test(desc)) return 'geo-restriction';
   // Check exact-case Go / shared tech mentions before fallback short keywords so
   // English phrases ("ready to go on-site", "go-to-market") never shadow onsite-requirement.
-  if (extractTechMentions(rawDesc).length > 0 || /\b(node|vue)\b/.test(desc)) return 'stack-mismatch';
+  if (extractTechMentions(rawDesc).length > 0) return 'stack-mismatch';
+  // The French expression "point de vue" means "point of view".
+  if (/\b(node|vue)\b/.test(desc.replace(/\bpoints?\s+de\s+vue\b/g, ' '))) return 'stack-mismatch';
   if (/\b(senior|staff|lead|principal|director|manager|head)\b/.test(desc)) return 'seniority-mismatch';
   if (/\b(hybrid|on-?site|office|relocat)\b/.test(desc)) return 'onsite-requirement';
   // Chinese hard stops, in the same order as the English checks above.
@@ -1637,8 +1709,10 @@ export function analyze(entries = parseTracker(), { statusLogContent } = {}) {
       }
     }
     const outcome = classifyOutcome(e.status);
-    const trackerScore = parseFloat(e.score);
-    const score = Number.isFinite(trackerScore)
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(e.score);
+    const score = trackerScore > 0
       ? trackerScore
       : (Number.isFinite(reportData?.scores?.global) ? reportData.scores.global : 0);
 
@@ -2085,6 +2159,7 @@ if (isMainModule(import.meta.url)) {
   validateFlags(args, KNOWN_FLAGS, USAGE, {
     valueFlags: VALUE_FLAGS,
     requireOperand: true,
+    rejectPositionals: true,
   });
 
   const rawMinThreshold = flagValue(args, '--min-threshold');

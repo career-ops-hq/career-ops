@@ -52,3 +52,29 @@ test('extractBlockerType does not misclassify prose "go" as stack-mismatch befor
     'stack-mismatch',
   );
 });
+
+test('extractBlockerType reads point de vue as French prose', () => {
+  assert.equal(
+    extractBlockerType({ description: 'Prendre en compte le point de vue du client', severity: 'hard' }),
+    'other',
+  );
+});
+
+test('a wrapped points de vue phrase leaves the on-site reason visible', () => {
+  assert.equal(
+    extractBlockerType({ description: 'Tenir compte des points de\r\nvue du client. On-site required.', severity: 'hard' }),
+    'onsite-requirement',
+  );
+});
+
+test('extractBlockerType keeps short and explicit Vue and Node requirements', () => {
+  for (const description of [
+    'Vue required',
+    'Vue.js required',
+    'Node required',
+    'Node.js required',
+    'Du point de vue du client, Vue est obligatoire',
+  ]) {
+    assert.equal(extractBlockerType({ description, severity: 'hard' }), 'stack-mismatch', description);
+  }
+});
