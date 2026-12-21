@@ -1004,8 +1004,11 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     const pageText = keepPreformattedLines(html)
       .replace(/\s+/g, ' ')
       // A <br> may carry attributes ("<br class=...>"); it is still a rendered
-      // line break, and missing it put two rendered lines on one line.
-      .replace(/<\s*br\b[^>]*>/gi, '\n')
+      // line break, and missing it put two rendered lines on one line. The scan
+      // reads the tag stream once: a body of repeated unterminated "<br "
+      // openers made the tag-shaped pattern rescan the rest of the body from
+      // each one, 6.1 s for 40,000 of them (CodeRabbit on #8956).
+      .replace(/<[^>]*>?/g, (tag) => (/^<\s*br\b/i.test(tag) ? '\n' : tag))
       // A pre, dt or dd block ends on its own line: without these closers the
       // text after them joined the block before it, so a page whose denial sits in
       // a <pre> put "DataDome" and "Access Denied" on one line and was read as a

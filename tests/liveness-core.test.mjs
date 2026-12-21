@@ -626,6 +626,13 @@ for (const { text, label } of [
     text: 'Applications are accepted until\nthe position has been filled.',
     label: 'a clause broken by a line break inside the sentence',
   },
+  {
+    // The break can fall further into the clause than the opener itself: a line
+    // cannot end on "the", so the break after it is a wrap inside the sentence
+    // and not a boundary between the clause and the banner (santifer on #8956).
+    text: 'Applications are accepted until the\nposition has been filled.',
+    label: 'a clause broken after its article',
+  },
 ]) {
   const verdict = classifyLiveness({
     status: 200,

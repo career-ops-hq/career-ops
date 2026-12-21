@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchJobPage } from '../openrouter-runner.mjs';
 import { normalizeSmartRecruitersJob, normalizeWorkdayJob } from '../browser-extract.mjs';
+import { setHostResolver } from '../liveness-browser.mjs';
 
 const URL_ = 'https://boards.greenhouse.io/acme/jobs/48213';
 
@@ -110,11 +111,18 @@ async function fetchedPage(html) {
   const realFetch = globalThis.fetch;
   const hadNoPlaywright = process.env.CAREER_OPS_NO_PLAYWRIGHT;
   process.env.CAREER_OPS_NO_PLAYWRIGHT = '1';
+  // The plain path runs the egress guard on the URL before it fetches, and the
+  // guard resolves the host: the synthetic name only passed because the real
+  // resolver returned nothing for it, which made the test depend on the
+  // machine's DNS. Stub the resolver with a public address so the guard's
+  // verdict is the same everywhere (CodeRabbit on #8956).
+  const restoreResolver = setHostResolver(async () => ['93.184.216.34']);
   globalThis.fetch = async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
   try {
     return await fetchJobPage(url, { fetchApi: async () => null });
   } finally {
     globalThis.fetch = realFetch;
+    restoreResolver();
     if (hadNoPlaywright === undefined) delete process.env.CAREER_OPS_NO_PLAYWRIGHT;
     else process.env.CAREER_OPS_NO_PLAYWRIGHT = hadNoPlaywright;
   }

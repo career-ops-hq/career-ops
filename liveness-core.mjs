@@ -673,12 +673,18 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 // line ends in (CodeRabbit on #8956).
 const CLAUSE_OPENER_AT_BREAK =
   /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)[ \t]*\n/giu;
-
 // A rendered line cannot end on a word that has to be followed by the rest of
 // its phrase: an article, a preposition or a conjunction. A break after one is a
 // wrap inside the sentence, not a line boundary, so "accepted until the<br>
 // position has been filled" stays one clause (santifer on #8956). A banner on a
-// line of its own follows a complete word, so the line above it stays outside.
+// line of its own follows a complete word ("...have an account"), so the line
+// above it is still outside its clause.
+// The clause reaches back at most ten words from the match end, so a bounded
+// window before it is all the test can see. Testing the whole prefix for every
+// match made a page carrying many banners quadratic - 5,000 of them in 170 KB
+// took 12 s (CodeRabbit on #8956).
+const CLAUSE_LOOKBACK = 600;
+
 const CLAUSE_WRAP_AT_BREAK =
   /\b(?:the|a|an|and|or|of|to|in|on|at|by|for|with|from|into|until|till|that|which|que|qui|de|du|des|le|la|les|un|une|et|ou|pour|dans|sur|avec|ce|cette)\n/giu;
 
