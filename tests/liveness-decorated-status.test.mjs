@@ -100,10 +100,11 @@ test('a state behind the date still reads when it carries a date of its own', ()
     row(1, 'Evaluated 2026-12-01, Rejected (2026-12-02)', 'https://jobs.example.com/1'),
     row(2, 'Evaluated 2026-12-01, Discarded 2026-12-02', 'https://jobs.example.com/2'),
     row(3, 'Evaluated 2026-12-01 → Discarded 2026-12-05', 'https://jobs.example.com/3'),
+    row(4, 'Evaluated 2026-12-01, Rejected 2026-01-10', 'https://jobs.example.com/4'),
   );
-  const urls = [1, 2, 3].map(n => `https://jobs.example.com/${n}`);
+  const urls = [1, 2, 3, 4].map(n => `https://jobs.example.com/${n}`);
   const { targets, superseded } = trackerLivenessTargets(text, { states: STATES });
   assert.deepEqual(targets, []);
-  assert.deepEqual(superseded, [1, 2, 3]);
+  assert.deepEqual(superseded, [1, 2, 3, 4]);
   assert.deepEqual(planExpiredDiscards(text, urls, { states: STATES }), []);
 });
