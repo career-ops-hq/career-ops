@@ -874,7 +874,8 @@ function sameJobSpelling(a, b) {
 
 const SAME_JOB_TRACKING = [
   /^ref$/i, /^src$/i, /^source$/i,
-  /^lever-origin$/i, /^lever-source$/i, /^rltr$/i,
+  // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
+  /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
