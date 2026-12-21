@@ -209,8 +209,10 @@ const PROCESSED_ROW = /^\s*-\s*\[[xX]\]\s*(.*)$/;
 // A Markdown link in a row's note: `[label](https://…)`. Its destination is the
 // URL the row names; the label is prose. Read before the bare-URL scan — and
 // blanked out of it — so the `](` glue cannot fuse label and destination into
-// one token normalizeUrl cannot key.
-const MARKDOWN_LINK = /\[[^\]]*\]\(\s*(https?:\/\/[^\s)]+)\s*\)/gi;
+// one token normalizeUrl cannot key. A destination may hold one level of
+// balanced parentheses — `…/jobs/abc(def)` is a URL, and stopping at the first
+// `)` would key `…/abc(def`, a posting the scan never names.
+const MARKDOWN_LINK = /\[[^\]]*\]\(\s*(https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\s*\)/gi;
 
 // Every bare http(s) URL on a row. `|` ends it — the row's cell separator
 // cannot appear unencoded in a URL — while `~` and `)` must not, so a

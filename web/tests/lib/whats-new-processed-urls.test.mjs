@@ -95,6 +95,16 @@ test("a markdown link in the note names its destination, not the label", () => {
   assert.equal([...got].some((key) => key.includes("](")), false, "the glued label+destination token is not a key");
 });
 
+test("a destination with balanced parentheses is keyed whole", () => {
+  // `…/jobs/abc(def)` is one URL. Stopping at the first `)` keys `…/abc(def`,
+  // which matches no scan row, so the posting stays listed.
+  const got = keys(
+    "- [x] #14 | https://jobs.example.com/789 | Initech | PM | note: [listing](https://boards.example.com/jobs/abc(def))",
+  );
+  assert.equal(got.has("https://boards.example.com/jobs/abc(def)"), true);
+  assert.equal([...got].some((key) => key.endsWith("abc(def")), false, "the destination is not cut at the first )");
+});
+
 test("a trailing tilde on an unwrapped row is part of the URL", () => {
   // `~~…~~` wraps the WHOLE entry; it is not a decoration on a URL. Taking the
   // markers off an unwrapped row would key /jobs/abc — a different posting
