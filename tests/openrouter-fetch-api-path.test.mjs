@@ -142,6 +142,15 @@ This page is protected by DataDome.</p><p>${PADDING} ${PADDING}</p></body></html
   await assert.rejects(fetchedPage(wrapped), /no job description \(bot_challenge/);
 });
 
+// CodeRabbit on #8956: a closer that carries whitespace is still a closer. Left
+// unmatched, the block stayed open and the rest of the page's source newlines
+// became breaks, which split a Sucuri wall across two lines and hid it.
+test('a closing pre tag with whitespace still ends the block', async () => {
+  const html = `<html><body><pre>notice</pre ><p>Sucuri Website Firewall
+- Access Denied</p><p>${PADDING} ${PADDING}</p></body></html>`;
+  await assert.rejects(fetchedPage(html), /no job description \(bot_challenge/);
+});
+
 test('a DataDome wall whose denial is on the vendor line is still caught', async () => {
   await assert.rejects(fetchedPage(WALL_HTML), /no job description \(bot_challenge/);
 });

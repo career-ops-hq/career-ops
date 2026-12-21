@@ -337,7 +337,11 @@ const LINE_SCOPED_BOT_CHALLENGE_PATTERNS = [
   // to pair with a denial on the line above it: a posting that names DataDome,
   // even beside the word "denied", does not carry "this page is protected by
   // DataDome" as a line of its own (CodeRabbit on #8956).
-  /^[^\n]*\b(?:denied|forbidden|blocked)\b[^\n]*\nthis page is protected by datadome\b/im,
+  // Both sides are bounded: an unbounded [^\n]* on each side of the denial word
+  // made a denial-heavy page scan each of its lines more than once (CodeRabbit
+  // on #8956). A denial sits within a sentence of the line, never 200 characters
+  // away, and the attribution line is fixed.
+  /^[^\n]{0,200}?\b(?:denied|forbidden|blocked)\b[^\n]{0,200}?\nthis page is protected by datadome\b/im,
 ];
 
 // Cloudflare titles its own interstitials, whatever the site's branding in the

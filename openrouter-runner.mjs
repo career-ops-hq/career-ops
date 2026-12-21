@@ -897,7 +897,13 @@ export async function waitForJobText(page, { status = 0, url = '' } = {}) {
 // none, where a lazy /<pre...>[\s\S]*?<\/pre>/ rescans the rest of the body
 // from every opener (CodeRabbit on #8956).
 function keepPreformattedLines(html) {
-  const tags = /<pre\b[^>]*>|<\/pre>/gi;
+  // The tag shape is the linear one the rest of the tree uses: an unterminated
+  // "<pre " opener is consumed once instead of rescanning the rest of the body
+  // from every opener, which took 9.7 s on a 200 KB body (CodeRabbit on #8956).
+  // A match that never closed is text, not a tag, so it changes nothing. The
+  // closer takes optional whitespace: a valid "</pre >" used to leave inPre set
+  // and turned the rest of the page's newlines into breaks (CodeRabbit on #8956).
+  const tags = /<pre\b[^>]*(>?)|<\/pre[ \t]*(>?)/gi;
   let out = '';
   let last = 0;
   let inPre = false;
@@ -905,7 +911,7 @@ function keepPreformattedLines(html) {
     const chunk = html.slice(last, tag.index);
     out += inPre ? chunk.replace(/\r\n?|\n/g, '<br>') : chunk;
     out += tag[0];
-    inPre = /^<pre\b/i.test(tag[0]);
+    if (tag[1] || tag[2]) inPre = /^<pre\b/i.test(tag[0]);
     last = tag.index + tag[0].length;
   }
   const tail = html.slice(last);
