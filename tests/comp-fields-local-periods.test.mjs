@@ -176,3 +176,15 @@ test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay
   assert.equal(r.status, 'parsed');
   assert.deepEqual([r.fields.comp_min, r.fields.comp_max, r.fields.comp_currency, r.fields.comp_period], [96000, 120000, 'BRL', 'year']);
 });
+
+// CodeRabbit on #8957: a band that states its own period is scaled to that period, so the
+// line's first period word must not report it on another basis.
+test('a band that states its own period reports that basis, whatever the label says', () => {
+  const monthly = parseCompText('Hourly payroll: $5,000-$6,000 per month');
+  assert.deepEqual(
+    [monthly.min, monthly.max, monthly.currency, monthly.period, monthly.statedPeriod],
+    [60000, 72000, 'USD', 'year', 'month'],
+  );
+  // Without a stated period the label's word still sets the basis.
+  assert.deepEqual(range('Hourly payroll: $5,000-$6,000'), [5000, 6000, 'USD', 'hour']);
+});
