@@ -99,6 +99,18 @@ export function trailingCountryCodes(location) {
     .map(code => ALPHA3_TO_ALPHA2[code]);
 }
 
+/**
+ * ISO codes of the countries whose English name ends a place, for a provider that
+ * writes "City, Region, Country" and joins places with "; ": "Berlin, BE, Germany" gives DE.
+ * @param {unknown} location
+ * @returns {string[]}
+ */
+export function countryCodesOfPlaces(location) {
+  if (typeof location !== 'string') return [];
+  const names = location.split(';').map(place => fold(place.split(',').at(-1)));
+  return [...new Set(names.flatMap(name => COUNTRY_NAMES.filter(c => c.name === name && isAssignedCountryCode(c.code)).map(c => c.code)))];
+}
+
 /** Opt-in conditional workplace geography. Missing evidence stays out of Inbox.
  * This is a deterministic admission gate, not a claim that employment/visa or
  * working-hours eligibility has been verified. Country restrictions in provider

@@ -39,10 +39,12 @@ function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false, args 
     const preload = join(dir, 'preload.mjs');
     writeFileSync(preload, [
       "import { readFileSync, appendFileSync } from 'node:fs';",
+      `import icims from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'icims.mjs')).href)};`,
       `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', brokenParser ? 'icims.mjs' : 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
+      'provider.locationCountryCodes = icims.locationCountryCodes;',
       'const scanNo = Number(process.env.TEST_SCAN_NO); provider.fetch = async () => jobs.map((j) => ({ ...j, location: Array.isArray(j.location) ? j.location[Math.min(scanNo, j.location.length) - 1] : j.location }));',
-      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
+      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; if (job.location) job.locationCountryCodes = icims.locationCountryCodes(job.location); job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
@@ -222,4 +224,35 @@ test('a place with odd spacing is recorded once', () => {
   const r = scan(block('Canada'), [job(1, { location: '  Toronto,   ON,\tCanada ' })], [block('Canada'), block('Canada')]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(historyRows(r, 'skipped_location'), 1, r.history);
+});
+
+test('a place the list named is kept when the workplace filter drops the posting', () => {
+  const onsiteOut = ['workplace_filter:', '  allow: [remote]', '  include_unknown: false'];
+  const r = scan(block('Canada'), [job(1, { location: ['', 'Paris, France', ''], pageLocation: ['Toronto, ON, Canada', 'Paris, France'], workplaceType: 'onsite' })], [onsiteOut, block('Canada')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_workplace'), 1, r.history);
+  assert.deepEqual(r.reads, [1, 0, 1]);
+  assert.match(r.pipeline, /role\/1\b.*Paris/);
+});
+
+test('an ISO code in location_filter matches the country a detail page named', () => {
+  const r = scan(['location_filter:', '  allow: [DE]'], [job(1, { location: '', pageLocation: 'Berlin, BE, Germany; Austin, TX, United States' }), job(2, { location: '', pageLocation: 'Paris, France' })]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.pipeline, /role\/1\b.*Berlin/);
+  assert.doesNotMatch(r.pipeline, /role\/2\b/);
+});
+
+test('an ISO code in location_filter matches a remembered place', () => {
+  const allow = (code) => ['location_filter:', `  allow: [${code}]`];
+  const r = scan(allow('FR'), [job(1, { location: '', pageLocation: 'Berlin, BE, Germany' })], [allow('FR'), allow('DE')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1, 0, 1]);
+  assert.match(r.pipeline, /role\/1\b.*Berlin/);
+});
+
+test("a two-letter entry does not read another provider's country field", async () => {
+  const { buildLocationFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const usStates = buildLocationFilter({ always_allow: ['Chicago', 'IL'], block: ['Israel'] });
+  assert.equal(usStates('Tel Aviv, Israel', '', 'Engineer', { country: 'IL' }), false);
+  assert.equal(buildLocationFilter({ block: ['CA'] })('Toronto, Ontario', '', 'Engineer', { country: 'CA' }), true);
 });

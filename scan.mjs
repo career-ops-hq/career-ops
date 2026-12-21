@@ -649,7 +649,8 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
         return Object.assign((...args) => matchers.some(m => m(...args)), { countries: countryKeywordCodes(names) });
       }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
-      return (lower, original) => typeof original === 'string' && re.test(original);
+      // `isoCode`: it also matches the codes of a place whose countries were spelled out (iCIMS).
+      return Object.assign((lower, original) => typeof original === 'string' && re.test(original), { isoCode: trimmed });
     });
 }
 
@@ -919,7 +920,8 @@ export function buildLocationFilter(locationFilter) {
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
     const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower))
-      || countryCodes.some(code => m.countries?.has(code));
+      || countryCodes.some(code => m.countries?.has(code))
+      || (m.isoCode !== undefined && Array.isArray(offer?.locationCountryCodes) && offer.locationCountryCodes.includes(m.isoCode));
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -6411,7 +6413,9 @@ async function main() {
           && !employerLocationAccepted.has(locationUrl);
         // A place the history does not have yet: from the list here, from the page below.
         let placeLearned = remembersPlaces && listGivesPlace && normalizeScanScalar(job.location) !== storedPlace;
-        let locationKept = !employerRejected && locationFilter(knownPlace || job.location, job.url, job.title, job);
+        const placed = knownPlace && provider.locationCountryCodes
+          ? { ...job, locationCountryCodes: provider.locationCountryCodes(knownPlace) } : job;
+        let locationKept = !employerRejected && locationFilter(knownPlace || job.location, job.url, job.title, placed);
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
@@ -6456,16 +6460,19 @@ async function main() {
         if (!salaryFilter(job.salary)) {
           totalFilteredSalary++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_salary', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!workplaceFilter(job.workplaceType)) {
           totalFilteredWorkplace++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_workplace', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         if (!employmentTypeFilter(job.employmentType)) {
           totalFilteredEmploymentType++;
           st.other++;
+          if (movedPlace) movedOffers.push(['skipped_employment_type', { ...job, source: sourceName, placeLearned: true }]);
           continue;
         }
         // #8148. A listed staffing agency posts without naming the employer. `skip`

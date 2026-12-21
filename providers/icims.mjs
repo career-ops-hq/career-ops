@@ -12,7 +12,7 @@
 // cheap title/location filters, so a 10k-tenant sweep pays detail-page
 // requests for real candidates only, never for noise.
 
-import { countryNameFromIso } from './_country.mjs';
+import { countryCodesOfPlaces, countryNameFromIso } from './_country.mjs';
 import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
@@ -272,10 +272,22 @@ export default {
     if (closesAt) job.closesAt = closesAt;
     if (!String(job.location || '').trim() || /^n\/?a$/i.test(String(job.location).trim())) {
       const loc = pickLocation(nodes);
-      if (loc) job.location = loc;
+      if (loc) {
+        job.location = loc;
+        job.locationCountryCodes = locationCountryCodes(loc);
+      }
     }
   },
+
+  // The page's ISO codes became names, so an `allow: [DE]` entry reads the codes here.
+  // scan.mjs also calls it for a place it remembers from an earlier read.
+  locationCountryCodes,
 };
+
+// Not CA: Canada was already spelled out here, so a CA entry has only matched California.
+function locationCountryCodes(location) {
+  return countryCodesOfPlaces(location).filter(code => code !== 'CA');
+}
 
 // From flattened JSON-LD nodes, build "Locality, Region, Country" out of each
 // jobLocation entry (across all JobPosting nodes) that yields any usable parts,

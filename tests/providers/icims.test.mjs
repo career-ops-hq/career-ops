@@ -349,8 +349,12 @@ Oslo</span></div>
   const detail = `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Toronto', 'ON', 'CA')},${at('Berlin', 'BE', 'DE')},${at('Austin', 'TX', 'US')},${at('Toronto', 'ON', 'CA')}]}</script>`;
   const job = { title: 'X', url: `${ORIGIN}/jobs/1234/x/job`, company: 'acmefreight', location: '' };
   await icims.enrichDate(job, { fetchText: async () => detail });
-  if (job.location === 'Toronto, ON, Canada; Berlin, BE, Germany; Austin, TX, United States') pass('enrichDate keeps every place once, with country names');
-  else fail(`location: ${job.location}`);
+  if (job.location === 'Toronto, ON, Canada; Berlin, BE, Germany; Austin, TX, United States' && job.locationCountryCodes?.join() === 'DE,US' && job.country === undefined) pass('enrichDate keeps every place once, with country names, and their ISO codes except CA (California)');
+  else fail(`location: ${job.location}, codes: ${job.locationCountryCodes}, country: ${job.country}`);
+  const one = { title: 'X', url: `${ORIGIN}/jobs/1235/x/job`, company: 'acmefreight', location: '' };
+  await icims.enrichDate(one, { fetchText: async () => `<script type="application/ld+json">{"@type":"JobPosting","jobLocation":[${at('Berlin', 'BE', 'de')},${at('Munich', 'BY', 'DE')}]}</script>` });
+  if (one.location === 'Berlin, BE, Germany; Munich, BY, Germany' && one.locationCountryCodes?.join() === 'DE') pass('enrichDate gives a shared country code once');
+  else fail(`location: ${one.location}, codes: ${one.locationCountryCodes}`);
 }
 // A location the list page did supply is authoritative: enrichment never
 // overwrites it.
