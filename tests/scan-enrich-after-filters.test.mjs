@@ -15,7 +15,8 @@ import { ROOT, NODE } from './helpers.mjs';
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
 // One scan per entry of `laterFilters` follows in the same folder; `reads` counts each scan's page reads.
-function scan(filterYaml, jobs, laterFilters = []) {
+// `brokenParser` scans one iCIMS company through a local parser that always fails.
+function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'enrich-after-filters-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -23,15 +24,22 @@ function scan(filterYaml, jobs, laterFilters = []) {
     const writePortals = (filters) => writeFileSync(portals, [
       'title_filter:', '  positive: [Engineer]',
       ...filters,
-      'job_boards:', '  - name: Built In', '    provider: builtin', '    builtin:', '      queries: ["engineer"]', '    enabled: true', '',
+      ...(brokenParser
+        ? ['tracked_companies:', '  - name: Acme', '    careers_url: https://careers-acme.icims.com', '    parser:', '      command: node', '      script: local/broken.mjs', '    enabled: true']
+        : ['job_boards:', '  - name: Built In', '    provider: builtin', '    builtin:', '      queries: ["engineer"]', '    enabled: true']),
+      '',
     ].join('\n'));
     writeFileSync(join(dir, 'jobs.json'), JSON.stringify(jobs));
+    if (brokenParser) {
+      mkdirSync(join(dir, 'local'));
+      writeFileSync(join(dir, 'local', 'broken.mjs'), 'process.exit(1);\n');
+    }
     const profile = join(dir, 'profile.yml');
     writeFileSync(profile, '');
     const preload = join(dir, 'preload.mjs');
     writeFileSync(preload, [
       "import { readFileSync, appendFileSync } from 'node:fs';",
-      `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'builtin.mjs')).href)};`,
+      `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', brokenParser ? 'icims.mjs' : 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
       'provider.fetch = async () => jobs.map((j) => ({ ...j }));',
       "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
@@ -169,5 +177,13 @@ test('a posting listed twice in one scan is read once', () => {
   const r = scan(block('Canada'), [twice, twice]);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.reads, [1]);
+  assert.equal(historyRows(r, 'skipped_location'), 1);
+});
+
+test('a place is remembered for a board reached after its local parser failed', () => {
+  const r = scan(block('Canada'), [job(1, { location: '', pageLocation: 'Toronto, ON, Canada' })], [block('Canada'), block('Canada')], { brokenParser: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /local parser failed, used API fallback/);
+  assert.deepEqual(r.reads, [1, 0, 0]);
   assert.equal(historyRows(r, 'skipped_location'), 1);
 });

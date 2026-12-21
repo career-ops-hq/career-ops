@@ -6009,7 +6009,8 @@ async function main() {
     includeLocation: dedupIncludeLocation,
     ageCutoff: postingAgeFilter.cutoff,
     // Only a provider with a detail-page hook can meet a place it learned before.
-    places: targets.some((target) => typeof target._provider?.enrichDate === 'function'),
+    // A local parser that fails falls back to the board's own provider.
+    places: targets.some(({ _provider }) => _provider?.id === 'local-parser' || typeof _provider?.enrichDate === 'function'),
   });
   // #8748: the earliest date scan-history knows for a URL, for the age filter.
   const historyDates = dedupSnapshot.historyDates ?? new Map();
