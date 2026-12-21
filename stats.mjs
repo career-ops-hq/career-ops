@@ -439,8 +439,12 @@ function scanCompanyIndex(now = Date.now()) {
       if (!/^https?:\/\//.test(row.url)) return;
       const company = String(row.company ?? '').trim();
       if (!company) return;
+      // A row the filters rejected never reached the pipeline: it neither
+      // produced the board nor dates its last match, so it advances neither
+      // index (CodeRabbit on #8671).
+      if (FILTER_REJECTED_STATUSES.has(row.status.trim())) return;
       const key = company.toLowerCase();
-      if (!FILTER_REJECTED_STATUSES.has(row.status.trim())) names.add(key);
+      names.add(key);
       const seen = row.first_seen;
       if (validDate(seen) && (!lastMatch.has(key) || seen > lastMatch.get(key))) lastMatch.set(key, seen);
     },
@@ -603,7 +607,10 @@ export function computePortalRecommendations(portalsContent, scanContent, health
     health.set(key, h);
   }
   const buckets = { neverProduced: [], rotted: [], healthyButQuiet: [] };
-  if (scanContent == null) return { quietDays: days, failureThreshold: threshold, ...buckets };
+  // A streamed history never arrives here as text: the caller passes the
+  // indexes it accumulated, and their presence is what says the file was
+  // read. Without either there is no evidence to judge a board by.
+  if (scanContent == null && !preScanned) return { quietDays: days, failureThreshold: threshold, ...buckets };
   const seen = new Set();
   for (const company of Array.isArray(cfg.tracked_companies) ? cfg.tracked_companies : []) {
     if (!company?.name || company.enabled === false || company.scan_method === 'websearch') continue;

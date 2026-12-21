@@ -102,7 +102,13 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
   // lifetime history grows to hundreds of megabytes, and rejecting it left the
   // user with no stats at all (CodeRabbit on #8671).
   const scanHist = join(dir, 'data', 'scan-history.tsv');
-  writeFileSync(scanHist, Buffer.alloc(32 * 1024 * 1024 + 1, 0x20));
+  // One valid row before the 32 MiB boundary and one after it: the whole file
+  // is streamed, so both have to reach the totals (CodeRabbit on #8671).
+  writeFileSync(scanHist, Buffer.concat([
+    Buffer.from('https://example.com/job/1\t2026-10-01\texample\tBackend Engineer\tAcme\tscanned\n'),
+    Buffer.alloc(32 * 1024 * 1024 + 1, 0x20),
+    Buffer.from('\nhttps://example.com/job/2\t2026-10-02\texample\tPlatform Engineer\tGlobex\tscanned\n'),
+  ]));
   const rHuge = spawnSync(process.execPath, [CLI], {
     cwd: dir,
     encoding: 'utf-8',
@@ -111,6 +117,9 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
   });
   assert.equal(rHuge.status, 0, rHuge.stdout + rHuge.stderr);
   assert.match(rHuge.stdout, /"scan":/);
+  const hugeStats = JSON.parse(rHuge.stdout);
+  assert.equal(hugeStats.scan.totalRecorded, 2, 'rows on both sides of the 32 MiB boundary reach the totals');
+  assert.equal(hugeStats.scan.distinctCompanies, 2, 'both companies are counted');
   rmSync(scanHist, { force: true });
 
   // The cap still holds for the sources that are read whole: an oversized
@@ -150,7 +159,9 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
 
   // A symlinked scan-history.tsv is followed too.
   const outsideHistory = join(outside, 'history.tsv');
-  writeFileSync(outsideHistory, 'date\tportal\tstatus\tcompany\trole\n2026-10-01\tlinkedin\tscanned\tAcme\tBackend Engineer\n');
+  // The positional schema, not the old date-first shape: a row stats cannot
+  // read would make the assertion below pass on a silently skipped link.
+  writeFileSync(outsideHistory, 'https://example.com/job/9\t2026-10-01\tlinkedin\tBackend Engineer\tAcme\tscanned\n');
   if (canSymlink(outsideHistory, scanHist)) {
     const rSymHist = spawnSync(process.execPath, [CLI], {
       cwd: dir,
@@ -160,6 +171,8 @@ test('stats follows symlinked sources and refuses a directory or oversized sourc
     });
     assert.equal(rSymHist.status, 0, rSymHist.stdout + rSymHist.stderr);
     assert.doesNotMatch(rSymHist.stderr, /Refusing symlink/);
+    const linkedStats = JSON.parse(rSymHist.stdout);
+    assert.equal(linkedStats.scan.totalRecorded, 1, 'the linked history is parsed, not silently skipped');
   }
 });
 

@@ -28,6 +28,38 @@ check('pruning separates never-produced, rotted and healthy quiet companies', ()
   assert.deepEqual(r.rotted.map(x => x.company), ['Rot']);
   assert.deepEqual(r.healthyButQuiet.map(x => x.company), ['Quiet']);
 });
+
+// The CLI streams a lifetime history and hands over the indexes instead of the
+// text: that has to read the same as the whole-file call, or --prune silently
+// stops recommending anything (CodeRabbit on #8671).
+check('streamed indexes stand in for the history text', () => {
+  const preScanned = {
+    produced: new Set(['rot', 'quiet', 'stale']),
+    lastMatch: new Map([['rot', '2026-07-01'], ['quiet', '2026-07-01'], ['stale', '2026-07-01']]),
+  };
+  const streamed = recommend(config, null, health, now, preScanned);
+  const whole = recommend(config, scan, health, now);
+  assert.deepEqual(streamed.neverProduced.map(x => x.company), whole.neverProduced.map(x => x.company));
+  assert.deepEqual(streamed.rotted.map(x => x.company), whole.rotted.map(x => x.company));
+  assert.deepEqual(streamed.healthyButQuiet.map(x => x.company), whole.healthyButQuiet.map(x => x.company));
+});
+
+// No history at all stays empty: the guard must still say "no evidence".
+check('a missing history still yields no recommendations', () => {
+  const r = recommend(config, null, health, now);
+  assert.deepEqual([r.neverProduced, r.rotted, r.healthyButQuiet], [[], [], []]);
+});
+
+// A row the filters rejected never reached the pipeline, so it cannot date the
+// board's last match and hide a healthy-but-quiet board (CodeRabbit on #8671).
+check('a rejected observation does not advance the last match', () => {
+  const rejected = [
+    'https://example.com/Quiet\t2026-07-01\tats\tEngineer\tQuiet\tadded',
+    'https://example.com/other\t2026-09-21\tats\tEngineer\tQuiet\tskipped_title',
+  ].join('\n');
+  const r = recommend(config, rejected, health, now);
+  assert.deepEqual(r.healthyButQuiet.map(x => x.company), ['Quiet']);
+});
 check('pruning requires history and recent evidence, not configuration age guesses', () => {
   const r = recommend(config, null, null, now);
   assert.equal(r.neverProduced.length + r.rotted.length + r.healthyButQuiet.length, 0);
