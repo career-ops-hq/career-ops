@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, trackerRowIdentity, stripStatusDecoration, statusTextAfterDate } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, trackerRowIdentity, stripStatusDecoration, stateTextAfterDate } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -1101,16 +1101,7 @@ export const DEFAULT_TRACKER_STATUSES = ['evaluated', 'applied'];
  */
 function afterDateNamesState(cell, states) {
   if (!Array.isArray(states) || states.length === 0) return false;
-  const text = statusTextAfterDate(cell)
-    .replace(/\*\*/g, '')
-    // Whatever separates the date from the state is no part of it: `, Rejected`,
-    // `→ Discarded`, `- Rejected`. The state can also carry a date of its own
-    // (`Rejected (2026-12-02)`).
-    .replace(/^[^\p{L}\p{N}]+/u, '')
-    .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
-    .replace(/^[^\p{L}\p{N}]+/u, '')
-    .trim()
-    .toLowerCase();
+  const text = stateTextAfterDate(cell).toLowerCase();
   if (!text) return false;
   return states.some((s) => [s.id, s.label, ...(s.aliases ?? [])]
     .some((name) => String(name ?? '').trim().toLowerCase() === text));

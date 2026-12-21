@@ -27,7 +27,6 @@ test('liveness mode sweeps the inbox through check-liveness.mjs --file and skips
   assert.ok(MODE.includes("grep -nE '##|\\[ \\]' \"{INBOX}\""), 'inbox search must be unanchored, with the path quoted');
   assert.match(MODE, /non-breaking spaces\) and a byte-order mark/, 'headings and rows are recognized past any leading whitespace or BOM');
   assert.match(MODE, /starts with `##` and a space or tab is a section heading/, 'a heading may use a tab after ##, as lib/pipeline-sections.mjs reads it');
-  assert.match(MODE, /every field stays, in order, a `note:` or `posted:` field included/, 'an expired entry keeps all its fields when it moves to Processed');
   assert.match(MODE, /between the first Pending heading .* and the next `##` heading/, 'only rows in the first Pending section are entries');
   assert.match(MODE, /posting URL is its first `\|`-separated field/);
   assert.match(MODE, /Skip every `local:` entry, even one that holds a link/);
@@ -53,10 +52,25 @@ test('only an expired verdict closes anything, and only Evaluated rows change st
   assert.match(MODE, /insufficient_content/);
 });
 
-test('liveness mode moves inbox entries to Processed and never hand-edits the tracker', () => {
-  assert.match(MODE, /- \[x\] ~~\{entry\}~~ — posting expired \(liveness sweep\)/);
+test('liveness mode closes inbox entries under the pipeline lock and never hand-edits the tracker', () => {
+  assert.match(MODE, /node inbox-skip\.mjs --url "<url>" --pipeline "\{INBOX\}"/, 'the inbox write goes through the locked writer');
+  assert.match(MODE, /under the pipeline lock `scan\.mjs` takes/);
+  assert.match(MODE, /node check-liveness\.mjs --file <tmpfile> --throttle`, this time without `--no-record`/, 'an applied closure records skipped_expired, as the pipeline sweep does');
   assert.match(MODE, /Hand-edit `applications\.md`, or discard a row that was not in the plan/);
   assert.match(MODE, /Nothing is deleted/);
+  assert.doesNotMatch(MODE, /Edit tool|move its line to "Processed"/);
+});
+
+test('the inbox writer and the history record the mode relies on still exist', () => {
+  const skip = read('inbox-skip.mjs');
+  for (const flag of ['--url', '--pipeline']) assert.ok(skip.includes(`'${flag}'`), `inbox-skip.mjs no longer knows ${flag}`);
+  assert.ok(CHECKER.includes('skipped_expired'), 'check-liveness.mjs no longer records skipped_expired');
+});
+
+test('a report-backed row is re-read before its discard, and an unattended approval names its items', () => {
+  assert.match(MODE, /read the report's `\*\*URL:\*\*` line again/);
+  assert.match(MODE, /the approval covers only those items/);
+  assert.match(MODE, /^needs_confirmation: liveness inbox \{url\} \{url\}; rows #\{num\} #\{num\} read as closed/m);
 });
 
 test('liveness mode holds a suspect mass expiry and names its unattended default', () => {

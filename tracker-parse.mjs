@@ -1011,6 +1011,27 @@ export function statusTextAfterDate(input) {
   return withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE)?.[1].trim() ?? '';
 }
 
+/**
+ * The words a Status cell puts after its date once the separator and a second
+ * date are off: `Evaluated 2026-12-01, Rejected` gives `Rejected`. A caller that
+ * holds the canonical states can tell a later state from a remark
+ * (`via referral`).
+ *
+ * @param {*} input - Raw status cell from applications.md.
+ * @returns {string}
+ */
+export function stateTextAfterDate(input) {
+  return statusTextAfterDate(input)
+    .replace(/\*\*/g, '')
+    // Whatever separates the date from the state is no part of it: `, Rejected`,
+    // `→ Discarded`, `- Rejected`. The state can also carry a date of its own
+    // (`Rejected (2026-12-02)`).
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim();
+}
+
 /** Not checked as a real calendar day. That is the caller's job. */
 export function statusDateInCell(input) {
   const raw = String(input ?? '').replace(/\*\*/g, '').trim();

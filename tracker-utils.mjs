@@ -1105,7 +1105,7 @@ export function resolveCanonicalState(input, states) {
 
 // The bold and date a Status cell carries live in their own module: liveness-core
 // reads the same cells and the web app loads it without an npm install (#5177).
-export { stripStatusDecoration, statusTextAfterDate, statusDateInCell } from './tracker-parse.mjs';
+export { stripStatusDecoration, statusTextAfterDate, stateTextAfterDate, statusDateInCell } from './tracker-parse.mjs';
 
 /**
  * A Notes cell with `entry` put first, as its own entry. set-status.mjs reads
