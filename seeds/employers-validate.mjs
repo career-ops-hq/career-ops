@@ -1101,6 +1101,63 @@ export function validateRegistry({
     }
   }
 
+  // Cross-ATS slug collisions with DIFFERING employer names: the same bare
+  // board slug on more than one ATS, where the rows do not read as the same
+  // company. A migrated company (same name, new ATS, old row retired) is
+  // legitimate and stays silent; two unrelated companies sharing a generic
+  // slug ("capital", "atlas", "kernel") is the signal worth a maintainer's
+  // eye. Emitted as ONE aggregate warning: per-slug warnings would flood
+  // the summary (hundreds on the committed registry) and bury every other
+  // finding. Name sameness is a deliberately small local fold (lowercase,
+  // punctuation dropped, legal suffixes dropped) — this validator carries
+  // no cross-module matcher by design, and a warning may be coarse where
+  // an error may not. Retired rows count: a retired row on the old ATS
+  // under a DIFFERENT name is still two employers on one slug.
+  /** @type {Map<string, RowRecord[]>} */
+  const bySlug = new Map();
+  for (const rec of head.rows) {
+    if (typeof rec.row.board !== 'string' || !rec.row.board) continue;
+    // A row with a non-string name or ats already carries its own error
+    // (nameProblem, the ats check) and must not reach this grouping: the
+    // collision key would stringify an object (`{"toString":null}` throws),
+    // and the example text below interpolates the ats value. Skipping it here
+    // cannot hide anything — its error was recorded in the main loop.
+    if (typeof rec.row.name !== 'string' || typeof rec.row.ats !== 'string') continue;
+    const slug = rec.row.board.toLowerCase();
+    const group = bySlug.get(slug);
+    if (group) group.push(rec);
+    else bySlug.set(slug, [rec]);
+  }
+  const slugCollisionKey = (/** @type {unknown} */ name) => {
+    const legal = new Set(['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh', 'ag', 'kg', 'sa', 'bv', 'nv', 'ab', 'oy', 'pty', 'sdn', 'bhd']);
+    return String(name ?? '')
+      .normalize('NFKD')
+      .replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .split(/\s+/)
+      .filter((t) => t && !legal.has(t))
+      .join(' ');
+  };
+  const differingSlugCollisions = [];
+  for (const [slug, group] of bySlug) {
+    const atsList = [...new Set(group.map((r) => r.row.ats).filter((a) => typeof a === 'string'))];
+    if (atsList.length < 2) continue;
+    const keys = new Set(group.map((r) => slugCollisionKey(r.row.name)).filter(Boolean));
+    if (keys.size < 2) continue;
+    differingSlugCollisions.push({ slug, group, atsList });
+  }
+  if (differingSlugCollisions.length) {
+    differingSlugCollisions.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    const examples = differingSlugCollisions
+      .slice(0, 5)
+      .map(({ slug, group }) => `${slug} (${[...new Set(group.map((r) => `${r.row.ats}: ${r.row.name}`))].join(' vs ')})`)
+      .join('; ');
+    const more = differingSlugCollisions.length > 5 ? `; and ${differingSlugCollisions.length - 5} more` : '';
+    const first = differingSlugCollisions[0].group[0];
+    warn(first.file, first.line, `${differingSlugCollisions.length} board slug(s) appear on more than one ATS under different employer names — likely unrelated companies sharing a slug, not migrations: ${examples}${more}`);
+  }
+
   for (const [id, m] of head.manifests) {
     if (m.data !== null && !rowsPerContribution.has(id)) {
       // manifestProblems already reports rows ≠ 0; this names the cause.

@@ -657,3 +657,21 @@ check('every Step 10 that passes --dealbreaker checks the delimiters before the 
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+{
+  const root = freshRoot();
+  try {
+    writeFixture(root);
+    const reportPath = join(root, REPORT_REL);
+    const scalar = readRoot(root, REPORT_REL).replace('hard_stops: []', 'hard_stops: "On-site travel required"');
+    writeFileSync(reportPath, scalar);
+    const result = run(root, ['--app', '7', '--dealbreaker', SENTENCE]);
+    check('a hard_stops value that is not a list is refused, not replaced', () => {
+      assert.ok(exitedNonZero(result), describeSpawn(result, 'a scalar hard_stops is refused'));
+      assert.match(String(result.stderr), /hard_stops is not a list/);
+      assert.equal(readRoot(root, REPORT_REL), scalar);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}

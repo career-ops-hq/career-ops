@@ -218,6 +218,30 @@ test('cities go to allow only, and max_posting_age_days 0 leaves the age filter 
   } finally { cleanup(dir); }
 });
 
+test('remote regions join allow, never always_allow, and a region a country already names is written once', () => {
+  const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, countries: ['Spain'], cities: ['Madrid'], remote_regions: ['Europe', 'EMEA', 'Spain', 'Worldwide'] } };
+  const { dir, res, read } = run(answers);
+  try {
+    assert.equal(res.status, 0, describeSpawn(res));
+    const c = yaml.load(read('portals.yml'));
+    assert.deepEqual(c.location_filter.always_allow, ['Spain']);
+    assert.deepEqual(c.location_filter.allow, ['Spain', 'Madrid', 'Europe', 'EMEA', 'Worldwide']);
+    assert.equal(c.location_filter.strict, undefined, 'postings that state no place still pass');
+  } finally { cleanup(dir); }
+});
+
+test('Remote or Anywhere as a remote region exits 1, like any other place answer', () => {
+  for (const word of ['Remote', 'Anywhere']) {
+    const answers = { ...ANSWERS, portals: { ...ANSWERS.portals, remote_regions: ['Europe', word] } };
+    const { dir, res } = run(answers);
+    try {
+      assert.equal(res.status, 1, describeSpawn(res));
+      assert.match(res.stderr, /remote_regions/);
+      assert.equal(existsSync(join(dir, 'portals.yml')), false);
+    } finally { cleanup(dir); }
+  }
+});
+
 test('no location answer leaves location_filter off', () => {
   const answers = { ...ANSWERS, portals: { positive: ['Data Analyst'] } };
   const { dir, res, read } = run(answers);
@@ -393,10 +417,10 @@ test('the onboarding steps call the writer and build the finish from doctor', ()
   assert.match(steps23, /do not edit `portals\.yml`[^.]*afterward/i);
   assert.match(steps23, /rerun with `--force --only/);
   assert.match(first.split('#### Step 2')[1].split('#### Step 3')[0], /salary target range and its currency/i);
-  const step6 = first.split('#### Step 6')[1];
-  assert.match(step6, /node doctor\.mjs/);
-  assert.match(step6, /only[^.]*fail/i);
-  assert.match(step6, /playwright install chromium/);
+  const ready = first.split('#### Step 7: Ready')[1];
+  assert.match(ready, /node doctor\.mjs/);
+  assert.match(ready, /only[^.]*fail/i);
+  assert.match(ready, /playwright install chromium/);
 });
 
 test('the Step 3 yaml example is what the writer writes for a US-only answer', () => {

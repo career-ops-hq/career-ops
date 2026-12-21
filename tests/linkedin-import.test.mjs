@@ -224,6 +224,31 @@ test('a standalone badge below a badge-phrase company is skipped and the company
   assert.equal(offer.location, 'Dallas, TX');
 });
 
+for (const [label, heading, link] of [
+  ['English', 'Your job alert for Chief Marketing Officer in United States', 'View job: https://www.linkedin.com/comm/jobs/view/4000000007/?trk=x'],
+  ['German', 'Ihre Jobbenachrichtigung für Cloud-Entwickler in Europäischer Wirtschaftsraum', 'Jobangebot ansehen: https://www.linkedin.com/comm/jobs/view/4000000007/?trk=x'],
+]) {
+  test(`the ${label} alert heading right above the first job is not taken as its title (#8732)`, () => {
+    const text = [heading, 'Senior Widget Director', 'Example Corp', 'Dallas, TX', link].join('\n');
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Senior Widget Director');
+    assert.equal(offer.company, 'Example Corp');
+    assert.equal(offer.location, 'Dallas, TX');
+  });
+}
+
+test('a title that only starts like the alert heading stays the title', () => {
+  const text = [
+    'Your Job Alerting Platform Engineer',
+    'Example Corp',
+    'Dallas, TX',
+    'View job: https://www.linkedin.com/comm/jobs/view/4000000008/?trk=x',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Your Job Alerting Platform Engineer');
+  assert.equal(offer.company, 'Example Corp');
+});
+
 const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
 
 for (const [label, firstLink] of [

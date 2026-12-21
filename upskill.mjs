@@ -26,8 +26,8 @@ import { readFileSync, existsSync, statSync, realpathSync, writeFileSync, symlin
 import { join, dirname, relative, resolve, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { rankSkipBlockers, parseRequirementImportance } from './skip-blockers.mjs';
@@ -273,21 +273,6 @@ export function readOptionalText(filePath) {
 }
 
 // --- Machine Summary + Gap table parsing ---
-// Mirrors analyze-patterns.mjs (duplicated by design, see header comment).
-function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeList(value) {
   if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
   if (value === null || value === undefined || value === '') return [];
@@ -308,7 +293,7 @@ export function parseReportGaps(rawContent) {
   let hasMachineSummary = false;
   let requirements = [];
 
-  const summary = parseMachineSummary(content);
+  const summary = loadMachineSummary(content);
   if (summary) {
     hasMachineSummary = true;
     if (typeof summary.score === 'number' && Number.isFinite(summary.score)) score = summary.score;
@@ -502,10 +487,12 @@ function analyze(minReports) {
     reportsRead += 1;
     const { score, gapText, hasMachineSummary, requirements } = parseReportGaps(content);
     if (hasMachineSummary) reportsWithMachineSummary += 1;
-    const trackerScore = parseFloat(row.score);
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(row.score);
     parsedReports.push({
       num: row.num,
-      score: Number.isFinite(trackerScore) ? trackerScore : score,
+      score: trackerScore > 0 ? trackerScore : score,
       gapText,
       date: row.date,
       state: resolveCanonicalStateId(row.status, states),

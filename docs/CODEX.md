@@ -46,7 +46,7 @@ The auto-pipeline and pipeline modes read untrusted posting text with both write
 
 Don't run `pdf` through `codex exec`. A headless worker never gets more write power than the web grants the same kind (`modes/_headless.md`), and the web runs `pdf` read-only. Run it in an interactive `codex` session or from the web UI.
 
-`workspace-write` lets Codex write only inside the folder it starts in. If `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` points your data root somewhere else, the reports, tracker rows and `data/pipeline.md` these commands write live there, outside the sandbox, and the writes can fail.
+`workspace-write` lets Codex write only inside the folder it starts in. If `CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR` points your data root somewhere else, the reports, tracker rows and `data/pipeline.md` these commands write live there, outside the sandbox. Those runs need that folder granted as writable: add `--add-dir /path/to/data-root` to each `workspace-write` command, or the writes fail.
 
 ## Notes
 
