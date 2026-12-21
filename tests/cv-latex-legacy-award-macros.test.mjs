@@ -120,6 +120,29 @@ try {
         : fail(`the legacy-template .tex validates with issues: ${JSON.stringify(issues)}`);
     }
 
+    // A template that only MENTIONS the macro in a comment defines nothing:
+    // the substring check counted the comment as a definition, injected no
+    // fallback, and the awards body called a command the preamble never
+    // defined. A definition is what counts, a comment and a use are not.
+    const commented = legacy.replace(
+      '\\begin{document}',
+      '% \\resumeAwardHeading is unavailable in this copy - see templates/README.md\n\\begin{document}',
+    );
+    writeFileSync(join(templates, 'cv-template.commented.tex'), commented);
+    const commentedOut = join(dir, 'commented.tex');
+    const commentedStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, commentedOut, '--template=commented'], {
+      env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    if (commentedStatus === null || !existsSync(commentedOut)) {
+      const f = lastRunFailure();
+      fail(`build-cv-latex.mjs produced no .tex for the commented template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+    } else {
+      const tex = readFileSync(commentedOut, 'utf-8');
+      tex.includes('\\providecommand{\\resumeAwardHeading}')
+        ? pass('a template that names the macro only in a comment still gets the fallback')
+        : fail('a comment mentioning \\resumeAwardHeading was read as a definition, so no fallback was injected');
+    }
+
     // The built-in template defines its own macros: nothing may be injected,
     // or \providecommand would be dead weight (and hide a real template edit).
     const bundledOut = join(dir, 'bundled.tex');
@@ -138,4 +161,52 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+
+// --- Validation: the award heading is required only when a document calls it
+//
+// A .tex exported from the previous template has no awards section calling
+// \resumeAwardHeading and no definition either. Requiring the name outright
+// rejected those files before compilation; the check now asks for the heading
+// only when the document uses it, and then wants a definition, not a mention.
+
+function minimalTex(body) {
+  return [
+    '\\documentclass{article}',
+    '\\pdfgentounicode=1',
+    '\\begin{document}',
+    '\\section{Education}',
+    '\\section{Projects}',
+    '\\section{Skills}',
+    '\\resumeSubheading',
+    '\\resumeItem',
+    '\\resumeProjectHeading',
+    body,
+    '\\end{document}',
+  ].join('\n');
+}
+
+{
+  const legacyExport = validateLatexContent(minimalTex(''), false, null);
+  legacyExport.issues.length === 0
+    ? pass('a .tex exported before the award macro validates without it')
+    : fail(`a legacy export was rejected for a macro it never calls: ${JSON.stringify(legacyExport.issues)}`);
+
+  const called = validateLatexContent(minimalTex('\\resumeAwardHeading\n  {\\textbf{Gold}}{2024}'), false, null);
+  called.issues.some((i) => /resumeAwardHeading/.test(i))
+    ? pass('a document that calls \\resumeAwardHeading without defining it is flagged')
+    : fail(`an undefined \\resumeAwardHeading went unreported: ${JSON.stringify(called.issues)}`);
+
+  const defined = validateLatexContent(
+    minimalTex('\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\resumeAwardHeading\n  {\\textbf{Gold}}{2024}'),
+    false, null);
+  defined.issues.length === 0
+    ? pass('a document that defines the award heading validates clean')
+    : fail(`a defined \\resumeAwardHeading was flagged: ${JSON.stringify(defined.issues)}`);
+
+  const commentOnly = validateLatexContent(minimalTex('% \\resumeAwardHeading is unavailable in this copy'), false, null);
+  commentOnly.issues.length === 0
+    ? pass('a comment naming the award heading is neither a call nor a definition')
+    : fail(`a comment mentioning \\resumeAwardHeading was read as a call: ${JSON.stringify(commentOnly.issues)}`);
 }

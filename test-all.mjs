@@ -15192,7 +15192,7 @@ const baseTex = (sectionTitle) => `\\documentclass{article}
 \\resumeSubheading
 \\resumeItem
 \\resumeProjectHeading
-\\resumeAwardHeading
+\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}
 \\end{document}
 `;
 

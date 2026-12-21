@@ -191,9 +191,14 @@ export const OPTIONAL_SECTIONS = ['summary', 'competencies', 'experience', 'proj
 // markers are all recognised never reaches this check, so shipped templates
 // behave exactly as before.
 //
-// The tokens mirror HTML_SECTION_SLOTS in build-cv-html.mjs. They are the HTML
-// half of the check; the LaTeX half has no placeholders and relies on the start
-// markers alone.
+// The tokens mirror HTML_SECTION_SLOTS in build-cv-html.mjs. The LaTeX half
+// mirrors the {{...}} slots build-cv-latex.mjs fills — {{SUMMARY}},
+// {{EXPERIENCE}}, {{EDUCATION}} and the rest. Filling happens after the strip
+// (build-cv-latex.mjs strips on the payload, then substitutes), so a
+// placeholder still standing inside a block is the same evidence an HTML one
+// is: an absent Summary whose banner pattern ran on to the END sentinel would
+// otherwise take a populated {{EXPERIENCE}} and {{EDUCATION}} with it, and two
+// sections would disappear silently.
 const HTML_SECTION_TOKENS = {
   summary: 'SUMMARY_TEXT',
   competencies: 'COMPETENCIES',
@@ -205,6 +210,20 @@ const HTML_SECTION_TOKENS = {
   interests: 'INTERESTS',
   skills: 'SKILLS',
 };
+
+const TEX_SECTION_TOKENS = {
+  summary: 'SUMMARY',
+  experience: 'EXPERIENCE',
+  projects: 'PROJECTS',
+  education: 'EDUCATION',
+  awards: 'AWARDS',
+  skills: 'SKILLS',
+};
+
+// One lookup per format. A section the format has no placeholder for
+// (competencies, certifications and interests in TeX) has no token, so nothing
+// is checked for it and the start markers below carry the guard alone.
+const SECTION_TOKENS = { html: HTML_SECTION_TOKENS, tex: TEX_SECTION_TOKENS };
 
 // The section titles the patterns above are built from, so the fail-safe can
 // look for a following section written in ANY marker shape: case and spacing
@@ -225,6 +244,7 @@ const SECTION_TITLES = {
     skills: 'SKILLS',
   },
   tex: {
+    summary: 'Summary',
     experience: 'Experience',
     projects: 'PROJECTS',
     education: 'Education',
@@ -264,7 +284,8 @@ function swallowsPopulatedSection(block, section, payload, format) {
   if (CLOSING_SKELETON[format]?.test(block)) return true;
   for (const other of OPTIONAL_SECTIONS) {
     if (other === section || isEmptySection(payload, other)) continue;
-    if (format === 'html' && block.includes(`{{${HTML_SECTION_TOKENS[other]}}}`)) return true;
+    const token = SECTION_TOKENS[format]?.[other];
+    if (token && block.includes(`{{${token}}}`)) return true;
     // A start marker inside the block is the same evidence as the placeholder:
     // the boundary overran into the next section instead of stopping at it.
     const marker = looseStartMarker(format, other);

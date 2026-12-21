@@ -30,6 +30,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { texCode, definesTexCommand } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -43,12 +44,21 @@ const REQUIRED_COMMANDS = [
   '\\\\resumeSubheading',
   '\\\\resumeItem',
   '\\\\resumeProjectHeading',
-  // Awards render through their own pair: reusing \resumeProjectHeading drags
-  // the next section title into the last award line, and a plain
-  // \resumeSubHeadingListStart opens a paragraph gap between two one-line
-  // awards. A template that cannot do either is not renderable.
-  '\\\\resumeAwardHeading',
 ];
+
+// Awards render through their own heading — reusing \resumeProjectHeading
+// drags the next section title into the last award line, and a plain
+// \resumeSubHeadingListStart opens a paragraph gap between two one-line
+// awards. But the command arrived with this release's templates: a .tex
+// exported from the previous one has no awards section that calls it and no
+// definition either, and requiring the name outright rejected those files
+// before they could compile (--compile-only, the documented way round a
+// rejected export, also skips the other template checks).
+//
+// So the award heading is required only when the document calls it. A
+// document that never calls it cannot be missing it, and one that does call
+// it has to define it — a bare call is an undefined control sequence.
+const AWARD_HEADING_COMMAND = 'resumeAwardHeading';
 
 // Proper Unicode script test (not a hand-picked codepoint range) so
 // supplementary-plane ideographs (CJK Unified Ideographs Extension B and
@@ -152,6 +162,13 @@ export function validateLatexContent(content, compileOnly, engine = null) {
     if (!new RegExp(cmd).test(content)) {
       issues.push(`Missing command: ${cmd}`);
     }
+  }
+
+  // Comments and \verb are not code: `% \resumeAwardHeading is unavailable`
+  // neither calls the command nor defines it.
+  if (new RegExp(`\\\\${AWARD_HEADING_COMMAND}(?![A-Za-z@])`).test(texCode(content))
+      && !definesTexCommand(content, AWARD_HEADING_COMMAND)) {
+    issues.push(`Missing command definition: \\${AWARD_HEADING_COMMAND}`);
   }
 
   const unresolvedMatch = content.match(/\{\{[A-Z_]+\}\}/g);

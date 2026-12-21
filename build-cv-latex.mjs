@@ -12,6 +12,7 @@ import { resolveTemplate } from './cv-templates.mjs';
 import { stripEmptySections } from './cv-sections-core.mjs';
 import { hasRequiredFields, hasText, validatePayload } from './lib/cv-payload-schema.mjs';
 import { latexPayloadFactHtml } from './lib/cv-payload-facts.mjs';
+import { definesTexCommand } from './lib/tex-macros.mjs';
 import { resolvePageFormat } from './lib/page-format.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 
@@ -145,6 +146,11 @@ function buildAwards(entries) {
 // updates, with no build-side complaint to explain it. Define the missing
 // names as the rendering that template already had, and use \providecommand
 // so a template that does define its own keeps it.
+//
+// "Missing" means no DEFINITION, not no mention: a comment that names the
+// command (`% \resumeAwardHeading is unavailable here`) or a template that
+// calls it does not provide it, and counting either would leave the built .tex
+// with an undefined control sequence.
 const LEGACY_AWARD_MACROS = [
   ['\\resumeAwardHeading', '\\providecommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}'],
   ['\\resumeAwardListStart', '\\providecommand{\\resumeAwardListStart}{\\resumeSubHeadingListStart}'],
@@ -152,7 +158,9 @@ const LEGACY_AWARD_MACROS = [
 ];
 
 function withLegacyAwardMacros(template) {
-  const missing = LEGACY_AWARD_MACROS.filter(([cmd]) => !template.includes(cmd)).map(([, def]) => def);
+  const missing = LEGACY_AWARD_MACROS
+    .filter(([cmd]) => !definesTexCommand(template, cmd.slice(1)))
+    .map(([, def]) => def);
   if (missing.length === 0) return template;
   // Preamble, ahead of \begin{document}: \providecommand is legal there and
   // lands before the awards list can call the names.
@@ -160,6 +168,24 @@ function withLegacyAwardMacros(template) {
   const at = template.indexOf('\\begin{document}');
   if (at === -1) return `${head}${template}`;
   return `${template.slice(0, at)}${head}${template.slice(at)}`;
+}
+
+// The portfolio link in the header. Email, LinkedIn and GitHub each have a
+// URL and a display placeholder of their own; the portfolio is one block, so
+// the label is built here.
+//
+// The label falls back to the URL itself when the payload carries no display
+// text, and it is that raw URL that is escaped — not the sanitized one.
+// sanitizeUrl() has already escaped the URL for the link target (`&` becomes
+// `\&`), and escapeLatex() on top of that escapes the backslash again, so the
+// label rendered `\textbackslash{}\&` instead of `&`. One escaping per value:
+// the sanitized URL goes in the target, the raw one is text-escaped for the
+// label.
+function portfolioBlock(portfolio) {
+  const url = sanitizeUrl(portfolio?.url || '');
+  if (!url) return '';
+  const label = escapeLatex(portfolio?.display || portfolio?.url || '');
+  return ` ~ \\href{${url}}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{${label}}}`;
 }
 
 function buildSkills(categories) {
@@ -322,8 +348,6 @@ async function main() {
   const linkedinDisplay = payload.linkedin?.display || '';
   const githubUrl = sanitizeUrl(payload.github?.url || '');
   const githubDisplay = payload.github?.display || '';
-  const portfolioUrl = sanitizeUrl(payload.portfolio?.url || '');
-  const portfolioDisplay = payload.portfolio?.display || '';
 
   const substitutions = {
     NAME: escapeLatex(payload.name || ''),
@@ -348,9 +372,7 @@ async function main() {
     // Both render empty when the payload omits them, so the template can carry
     // the slots unconditionally (the LaTeX CV layout requires both).
     SUMMARY: escapeLatex(payload.summary || ''),
-    PORTFOLIO_BLOCK: portfolioUrl
-      ? ` ~ \\href{${portfolioUrl}}{\\raisebox{-0.2\\height}\\faGlobe\\ \\underline{${escapeLatex(portfolioDisplay || portfolioUrl)}}}`
-      : '',
+    PORTFOLIO_BLOCK: portfolioBlock(payload.portfolio),
     EDUCATION: buildEducation(payload.education),
     EXPERIENCE: buildExperience(payload.experience),
     PROJECTS: buildProjects(payload.projects),
@@ -672,8 +694,6 @@ async function runSelfTest() {
     const linkedinDisplay = sample.linkedin?.display || '';
     const githubUrl = sanitizeUrl(sample.github?.url || '');
     const githubDisplay = sample.github?.display || '';
-    const portfolioUrl = sanitizeUrl(sample.portfolio?.url || '');
-    const portfolioDisplay = sample.portfolio?.display || '';
 
     const substitutions = {
       NAME: escapeLatex(sample.name),
@@ -689,9 +709,7 @@ async function runSelfTest() {
       GITHUB_URL: githubUrl,
       GITHUB_DISPLAY: escapeLatex(githubDisplay),
       SUMMARY: escapeLatex(sample.summary || ''),
-      PORTFOLIO_BLOCK: portfolioUrl
-        ? ` ~ \\\\href{${portfolioUrl}}{\\\\raisebox{-0.2\\\\height}\\\\faGlobe\\\\ \\\\underline{${escapeLatex(portfolioDisplay || portfolioUrl)}}}`
-        : '',
+      PORTFOLIO_BLOCK: portfolioBlock(sample.portfolio),
       EDUCATION: buildEducation(sample.education),
       EXPERIENCE: buildExperience(sample.experience),
       PROJECTS: buildProjects(sample.projects),
