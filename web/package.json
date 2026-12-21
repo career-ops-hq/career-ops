@@ -39,7 +39,6 @@
     "typescript": "7.0.2"
   },
   "overrides": {
-    "postcss": "$postcss",
-    "sharp": "^0.35.4"
+    "postcss": "$postcss"
   }
 }
