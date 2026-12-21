@@ -12,7 +12,7 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan(filterYaml, jobs) {
+function scan(filterYaml, jobs, enrichBody = 'job.postedAt = Date.now();') {
   const dir = mkdtempSync(join(tmpdir(), 'enrich-after-filters-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -31,7 +31,7 @@ function scan(filterYaml, jobs) {
       `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
       'provider.fetch = async () => jobs.map((j) => ({ ...j }));',
-      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); job.postedAt = Date.now(); };",
+      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); " + enrichBody + " };",
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
@@ -68,4 +68,20 @@ test('inverse: with no such filter, every kept posting is read', () => {
   const r = scan([], jobs);
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.deepEqual(r.enriched.sort(), jobs.map((j) => j.url).sort());
+});
+
+test('a location the detail page reveals is filtered like one from the list', () => {
+  const jobs = [job(1, { location: '' }), job(2, { location: '' })];
+  const r = scan(['location_filter:', '  block: [Canada]'], jobs,
+    "job.location = job.url.endsWith('/1') ? 'Toronto, Canada' : 'Chicago, IL'; job.postedAt = Date.now();");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.enriched.sort(), jobs.map((j) => j.url).sort());
+  assert.match(r.stderr, /Filtered by location:\s+1 removed/);
+});
+
+test('a board whose detail reads keep failing stops being read after three misses', () => {
+  const jobs = [1, 2, 3, 4, 5, 6].map((n) => job(n));
+  const r = scan([], jobs, 'void 0;');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.enriched.length, 3);
 });

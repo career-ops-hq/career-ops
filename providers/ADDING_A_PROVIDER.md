@@ -208,10 +208,12 @@ file's header comment must name the target list — reference
 An optional `async enrichDate(job, ctx)` fetches one posting's detail page
 to fill `postedAt` (and opportunistically `location`) for a source whose
 list page carries no date (`icims`). It is **not** in the core contract,
-and `_registry.mjs` never calls it. Its only caller is `scan-ats-full.mjs`,
-the reverse-ATS sweep, and only for a job that passed the title/location
-filters but came back undated — so the undated-drop policy has a date to
-judge.
+and `_registry.mjs` never calls it. Two callers use it: `scan.mjs`, once per
+undated posting that passed the title, location, salary, workplace, and
+employment-type filters and is not already seen (the location filter runs
+again on the result; a board stops being read after three failures in a
+row), and `scan-ats-full.mjs`, the reverse-ATS sweep. Either way the
+undated-drop policy has a date to judge.
 
 `scan-ats-full.mjs` reaches a provider in one of two ways, and both call
 `enrichDate`:
@@ -230,13 +232,11 @@ judge.
   `ATS_HOST_PATTERNS` in `ats-vendor.mjs` and whose `detect()` accepts the
   derived board URL.
 
-A provider reached by neither can define `enrichDate` and nothing will ever
-call it. The hook also overlaps the `fetchDetails` opt-in above, which
-already fetches the detail page on the normal `scan.mjs` path. Pick one:
-`fetchDetails` for a provider reached through `portals.yml`; `enrichDate`
-only when `scan-ats-full.mjs` reaches the provider (or is being changed to).
-Don't ship both. If you add it, test it, and if the provider is not reached
-yet, say in the header comment that the hook is inert until it is.
+On the `scan.mjs` path the hook runs for every provider that defines it, with
+no opt-in, so a hook added to a provider changes ordinary scans for every
+board it serves. Keep it to one detail request per posting, and test it. The
+hook also overlaps the `fetchDetails` opt-in above, which fetches the detail
+page in bulk; don't ship both for one provider.
 
 ## 2. Mandatory guards
 
@@ -938,9 +938,9 @@ provider whose tuning needs differ from the shared default
       or fail loud) that doesn't misfire the "raise `max_pages`" warning.
 - [ ] A `fetchDetails` detail-fetch loop is paced and retry-wrapped the
       same way, even when the provider does not paginate.
-- [ ] No `enrichDate` unless `scan-ats-full.mjs` reaches the provider
-      (or is being changed to); not shipped alongside the `fetchDetails`
-      opt-in.
+- [ ] `enrichDate` costs at most one detail request per posting and is not
+      shipped alongside the `fetchDetails` opt-in; `scan.mjs` calls it on
+      every scan.
 - [ ] `tests/providers/{name}.test.mjs` covers everything in section 3.
 - [ ] `node test-all.mjs` — the full suite is green (not just `--only`).
 - [ ] A row is added to

@@ -6177,6 +6177,7 @@ async function main() {
   const tasks = targets.map(company => async () => {
     let provider = company._provider;
     const st = boardStat(company);
+    let enrichMisses = 0;
     const observation = { requests: 0, successfulResponses: 0, lastStatus: null };
     // includeUndated is deliberately ALWAYS true, independent of the window.
     // It does not mean "include undated postings in the results" — scan.mjs
@@ -6410,10 +6411,25 @@ async function main() {
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
-        // workplace, or employment-type filter drops below, is not read.
-        if (!titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
+        // workplace, or employment-type filter drops below, is not read. A board
+        // whose reads fail three times in a row stops being read for this scan.
+        if (!titleMissed && enrichMisses < 3 && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
           && salaryFilter(job.salary) && workplaceFilter(job.workplaceType) && employmentTypeFilter(job.employmentType)) {
-          await enrichUndatedPosting(provider, job, ctx);
+          const listedLocation = job.location;
+          const datedBefore = typeof job.postedAt === 'number' || typeof job.minAgeDays === 'number';
+          const dated = await enrichUndatedPosting(provider, job, ctx);
+          if (typeof provider.enrichDate === 'function' && !datedBefore) enrichMisses = dated ? 0 : enrichMisses + 1;
+          // The detail page can fill a location the list left empty; judge it.
+          if (job.location !== listedLocation && !locationFilter(job.location, job.url, job.title, job)) {
+            if (!company._isBoard) {
+              employerLocationAccepted.delete(locationUrl);
+              employerLocationRejected.add(locationUrl);
+            }
+            totalFilteredLocation++;
+            st.location++;
+            if (!dryRun) locationFilteredOffers.push({ ...job, source: sourceName });
+            continue;
+          }
         }
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
