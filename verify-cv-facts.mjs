@@ -4083,12 +4083,13 @@ const GENERIC_COUNT_RE = new RegExp(
 );
 
 /**
- * Count-shaped spans in `text`, whatever language it is written in.
+ * Count-shaped matches in `text`: the span as written, where it starts, and the
+ * number the span begins with.
  *
  * @param {string} text
- * @returns {string[]}
+ * @returns {{span: string, index: number, number: string}[]}
  */
-function countShapedSpans(text) {
+function countShapedMatches(text) {
   const clean = stripMarkup(String(text ?? ''));
 
   // Ranges the language-neutral patterns already own. "$120k and closed a
@@ -4112,9 +4113,19 @@ function countShapedSpans(text) {
     // position, not the span's — the span starts at the number either way, but
     // a currency match starts one character earlier, at the symbol.
     if (alreadyChecked(m.index) || alreadyChecked(m.index + m[0].indexOf(number))) continue;
-    out.push(m[0].trim());
+    out.push({ span: m[0].trim(), index: m.index, number });
   }
   return out;
+}
+
+/**
+ * Count-shaped spans in `text`, whatever language it is written in.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function countShapedSpans(text) {
+  return countShapedMatches(text).map(({ span }) => span);
 }
 
 /**
@@ -4150,7 +4161,10 @@ function countShapedSpans(text) {
  * uncovered language that happens to share one noun with a covered one (or with
  * English) reports nothing about its remaining counts. The lexicon shrank how
  * often that matters — it no longer describes every non-English CV — but the
- * shape of the limitation is unchanged.
+ * shape of the limitation is unchanged. Those remaining counts are read by
+ * unreadCountClaims() instead, without the lexicon: where this diagnostic says
+ * nothing, a count the extractor did not claim is compared with the sources by
+ * number and the words of its own phrase (#9641).
  *
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
@@ -4180,6 +4194,75 @@ export function diagnoseCoverage(targetText) {
       'config/cv-facts.json once confirmed.',
     spans,
   };
+}
+
+/**
+ * Count claims the noun lexicon could not read.
+ *
+ * diagnoseCoverage answers "could the extractor read this document at all?"
+ * and falls silent as soon as ONE count is recognised — its documented blind
+ * spot. Inside that silence a count whose noun cv-lexicons.mjs does not name
+ * produced no claim of any kind: a tailored CV saying `33 plugins` passed the
+ * gate against a cv.md saying `25 open source plugins` (#9641).
+ *
+ * This is the lexicon-free reading for exactly those spans. It cannot say what
+ * the noun means, so it keeps the words of the counting phrase as written: the
+ * claim is `33 open source plugins`, and a source backs it only when it states
+ * the same number beside one of the same words (`25 open source plugins` does
+ * not: the number differs; `25 plugins` and `25 open source plugins` do).
+ *
+ * @param {string} text
+ * @returns {{claim: string, number: string, words: string[]}[]}
+ */
+export function unreadCountClaims(text) {
+  const clean = stripMarkup(String(text ?? ''));
+  // Spans the lexicon read are claims of their own already; reading them again
+  // here would report one count twice.
+  const read = [];
+  for (const m of clean.matchAll(COUNT_CLAIM_RE)) read.push([m.index, m.index + m[0].length]);
+  const isRead = (i) => read.some(([from, to]) => i >= from && i < to);
+  const out = [];
+  for (const { index, number, span } of countShapedMatches(text)) {
+    if (isRead(index)) continue;
+    // A word glued to the number is a unit or a LaTeX length, not a noun:
+    // "\vspace{-7pt}" reaches the stripper as "7pt itemize" (the brace and the
+    // backslash go, the letters stay). Nothing counts "7 pt".
+    if (/^[\d.,]+\p{L}/u.test(span)) continue;
+    const digits = number.replace(/[,\s]/g, '').replace(/\.$/, '');
+    if (!digits) continue;
+    const head = countPhraseWords(span);
+    if (!head.length) continue; // a CJK counter has no space to cut on
+    // A phrase holding a non-English word is not read: a Turkish "90 günde" sits
+    // inside an English letter as often as a Turkish CV, and a suffixed form the
+    // lexicon does not know is not a count missing from the sources.
+    if (!head.every(word => /^[a-z][a-z-]*$/.test(word))) continue;
+    out.push({
+      claim: `${digits} ${head.join(' ')}`,
+      number: digits,
+      words: head.filter(word => word.length > 2 && !COUNT_PHRASE_STOPS.has(word)),
+    });
+  }
+  return out;
+}
+
+// A word that opens the phrase AFTER the counted noun. The count window is
+// greedy and stops wherever it runs out, so it reads "33 open source plugins
+// for an e-commerce framework" as counting "for". Everything from the first
+// preposition on describes what the count was for, not what was counted.
+const COUNT_PHRASE_STOPS = new Set([
+  'for', 'of', 'with', 'in', 'on', 'at', 'to', 'from', 'by', 'and', 'or', 'across', 'per',
+  'over', 'into', 'via', 'as', 'than', 'through', 'within', 'under', 'between', 'after',
+  'before', 'during', 'against', 'about', 'plus', 'using', 'including', 'among', 'without',
+  'that', 'which', 'who', 'whose', 'where', 'when', 'while',
+]);
+
+/** The words a count-shaped span counts with: those after the number, up to the first stop word. */
+function countPhraseWords(span) {
+  const words = span.trim().split(/\s+/).slice(1); // drop the number token ("33", "15+", "1,200")
+  const stop = words.findIndex(word => COUNT_PHRASE_STOPS.has(word.toLowerCase()));
+  return (stop === -1 ? words : words.slice(0, stop))
+    .map(word => word.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '').toLowerCase())
+    .filter(Boolean);
 }
 
 /**
@@ -5032,7 +5115,42 @@ export function verifyFacts(targetText, {
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
   const targetClaims = metricClaims(targetText, metricOptions);
   const planned = plannedClaims(targetText, planTexts, metricOptions);
-  const invented = [...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim));
+  // The language is read on text that keeps its line breaks: a heading, a
+  // paragraph or a list item is a boundary, so a capitalised French function
+  // word opening one ("Chez Acme, ...") is a sentence start, not part of a name.
+  // A line the source wrapped mid-sentence is joined first (joinSoftWraps): "Des"
+  // opening a continuation line is part of a name, as on one line. A heading, a
+  // blank line and a list item stay boundaries, and so do a label alone on its line in
+  // bold or italic and a hard break, which stripMarkup would otherwise erase first.
+  const languageText = text => joinSoftWraps(stripMarkup(markEmphasisBoundaries(text), { keepLineBreaks: true, keepBlankLines: true }));
+  const scopeTargetLanguage = scopeLanguage(languageText(targetText));
+  // The count gap this document would be flagged with, read here because it
+  // decides whether the lexicon-free count claims below are read at all.
+  const countGap = diagnoseCoverage(targetText);
+  // Counts whose noun cv-lexicons.mjs does not name produced no claim, and a
+  // document holding one recognised count silenced the coverage warning for
+  // the rest (#9641: "33 plugins" passed against a cv.md saying 25). Read those
+  // spans without the lexicon and compare them with the same reading of the
+  // sources. A document the coverage diagnostic already flagged is left to it:
+  // there every count is unread and the warning says so, and blocking on a
+  // guess would trade a reported gap for a wall.
+  // English documents only. In a language whose nouns inflect (Turkish "90
+  // günde") or that the lexicon reads through its own word list, a count-shaped
+  // phrase the lexicon does not name is usually a form of a noun it does read,
+  // not a count missing from the sources.
+  const unreadReadable = !countGap && scopeTargetLanguage === 'en';
+  const unreadTarget = unreadReadable ? unreadCountClaims(targetText) : [];
+  const unreadSource = unreadReadable ? unreadCountClaims(sourceText) : [];
+  const unreadSourceBacks = ({ number, words }) => unreadSource
+    .some(source => source.number === number && source.words.some(word => words.includes(word)));
+  const unreadInvented = unreadTarget
+    .filter(span => !unreadSourceBacks(span))
+    .map(span => span.claim)
+    .filter(claim => !allowed.has(claim) && !planned.has(claim));
+  const invented = [
+    ...[...targetClaims].filter(claim => !allowed.has(claim) && !planned.has(claim)),
+    ...unreadInvented,
+  ];
   // A markdown link keeps its target in the stripped source: "[Fabrikam](https://…) (Director)"
   // reads as "[fabrikam](https://…) (director)", so a claim that spans a link, such as
   // a "Previous Experience" line of linked employers and titles, never found its own
@@ -5071,8 +5189,8 @@ export function verifyFacts(targetText, {
   // opening a continuation line is part of a name, as on one line. A heading, a
   // blank line and a list item stay boundaries, and so do a label alone on its line in
   // bold or italic and a hard break, which stripMarkup would otherwise erase first.
-  const languageText = text => joinSoftWraps(stripMarkup(markEmphasisBoundaries(text), { keepLineBreaks: true, keepBlankLines: true }));
-  const scopeTargetLanguage = scopeLanguage(languageText(targetText));
+  // (languageText and scopeTargetLanguage are read above, before the count
+  // claims, because the lexicon-free count reading is English only.)
   // Each source decides for itself whether a hard break is Markdown or HTML
   // whitespace: joined first, one HTML source would turn the hard breaks off in
   // every Markdown source. sourceText itself stays joined for the other checks.
@@ -5126,7 +5244,6 @@ export function verifyFacts(targetText, {
   // 'pass' into 'warn' so the caller is told the gate could not read it.
   // One coverage object, so callers that read `coverage.reason` keep working.
   // A count gap keeps its reason and gains the scope sentence.
-  const countGap = diagnoseCoverage(targetText);
   const priorCoverage = !languageGap ? countGap
     : countGap ? { ...countGap, message: `${countGap.message} ${languageGap}` }
       : { reason: 'scope-not-checked', message: languageGap, spans: [] };
