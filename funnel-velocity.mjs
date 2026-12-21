@@ -212,23 +212,36 @@ export function foldObservations(observations) {
  * same state. The note keeps the provenance. Moves are applied in order, so a
  * chain (#12 → #9, then #9 → #7) carries #12's history on to #7.
  *
+ * Every reader takes the last line as the change a retraction removes, so the
+ * kept row's own last change is retracted and restated after the copies.
+ * Otherwise `set-status --undo` would act on the removed row's last change.
+ *
  * @param {string} logContent - status-log.tsv as it is now.
  * @param {Array<{from:number,to:number}>} moves
  * @param {object[]} states - loadCanonicalStates() output.
  * @returns {string} Lines to append, each ending in `\n`; '' when none.
  */
 export function movedLedgerLines(logContent, moves, states) {
-  const timelines = foldObservations(parseStatusLog(logContent, states).observations);
-  let out = '';
+  const { observations } = parseStatusLog(logContent, states);
+  const timelines = foldObservations(observations);
+  const ownLast = new Map([...replayObservations(observations)].map(([num, timeline]) => [num, timeline.at(-1)]));
+  // A copied or restated `correction` would correct again on read.
+  const line = (num, o, note) =>
+    `${num}\t${o.date}\t${o.from ?? '-'}\t${o.to}\t${o.source === 'correction' ? 'set-status' : o.source}\t${note}\n`;
+  const copies = new Map();
   for (const { from, to } of moves) {
     const lines = (timelines.get(from) ?? [])
-      .map(o => o.source === 'correction'
-        ? `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\tset-status\tmoved from #${from} (a correction there)\n`
-        : `${to}\t${o.date}\t${o.from ?? '-'}\t${o.to}\t${o.source}\tmoved from #${from}\n`);
-    out += lines.join('');
-    if (lines.length > 0) timelines.set(to, [...(timelines.get(to) ?? []), ...timelines.get(from)]);
+      .map(o => line(to, o, `moved from #${from}${o.source === 'correction' ? ' (a correction there)' : ''}`));
+    if (lines.length === 0) continue;
+    copies.set(to, (copies.get(to) ?? '') + lines.join(''));
+    timelines.set(to, [...(timelines.get(to) ?? []), ...timelines.get(from)]);
   }
-  return out;
+  return [...copies].map(([num, text]) => {
+    const last = ownLast.get(num);
+    if (!last) return text;
+    return `${num}\t${last.date}\t-\t-\tdedup-tracker\trestated below the merged history\n${text}`
+      + line(num, last, 'restated after the merged history');
+  }).join('');
 }
 
 // --- Percentiles ---

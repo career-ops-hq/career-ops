@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { analyze, parseStatusLog, foldObservations } from '../funnel-velocity.mjs';
 import { parseObservations, getStatedObservations, copySalaryObservations } from '../salary-gap.mjs';
-import { extractTrackerRef } from '../tracker-sync-check.mjs';
+import { extractTrackerRef, countTrackerRefs } from '../tracker-sync-check.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -103,6 +103,7 @@ function sandbox(fn, { tracker = TRACKER, log = STATUS_LOG, salary = SALARY, ref
     CAREER_OPS_TRACKER: '',
     CAREER_OPS_FOLLOWUPS: '',
     CAREER_OPS_TRACKER_DB: join(dir, 'applications.db'),
+    CAREER_OPS_ACTIVITY_DIR: join(dir, 'activity'),
     NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import ${pathToFileURL(ledgerPreload(dir, { refuse: refuseLedger })).href}`.trim(),
   };
   const node = (script, ...args) => {
@@ -147,8 +148,29 @@ ok('merge: with no status to promote, the removed row\'s history still moves to 
   assert.ok(!/^\|\s*9\s*\|/m.test(read('tracker')), 'premise: #9 was removed');
   const log = read('log');
   assert.ok(!log.includes('dedup-tracker'), `premise: nothing was promoted:\n${log}`);
-  assert.equal(log, `${STATUS_LOG_NO_PROMOTION}7\t2026-09-28\t-\tEvaluated\tset-status\tmoved from #9\n`);
+  assert.ok(log.startsWith(STATUS_LOG_NO_PROMOTION), 'the lines already there stay as written');
+  assert.match(log, /^7\t2026-09-28\t-\tEvaluated\tset-status\tmoved from #9$/m);
+  assert.match(r.all, /1 status-log line\(s\) copied/, r.all);
+  assert.deepEqual(timelineOf(log, 7).map(o => [o.date, o.to]),
+    [['2026-09-28', 'Evaluated'], ['2026-10-01', 'Evaluated'], ['2026-10-03', 'Applied']]);
 }, { tracker: TRACKER_NO_PROMOTION, log: STATUS_LOG_NO_PROMOTION }));
+
+ok('merge: --undo on the kept row takes back its own last change, not the removed row\'s', () => {
+  // #9 also reached Applied, so its copy would match #7's status and be popped.
+  const log = `${STATUS_LOG_NO_PROMOTION}9\t2026-10-05\tEvaluated\tApplied\tset-status\t\n`;
+  for (const fixture of [STATUS_LOG_NO_PROMOTION, log]) {
+    sandbox(({ node, read }) => {
+      const before = timelineOf(fixture, 9).map(o => [o.date, o.to]);
+      assert.equal(node('dedup-tracker.mjs').status, 0);
+      const r = node('set-status.mjs', '--row', '7', '--undo');
+      assert.equal(r.status, 0, r.all);
+      assert.match(read('tracker'), /^\| 7 \|.*\| Evaluated \|/m);
+      const kept = timelineOf(read('log'), 7).map(o => [o.date, o.to]);
+      assert.ok(!kept.some(([date]) => date === '2026-10-03'), JSON.stringify(kept));
+      for (const entry of before) assert.ok(kept.some(k => k.join() === entry.join()), `lost ${entry}: ${JSON.stringify(kept)}`);
+    }, { tracker: TRACKER_NO_PROMOTION, log: fixture });
+  }
+});
 
 // A status-log that cannot be written: the copies and the promotion fail in one
 // append, and the tracker goes back. A directory in place of the ledger
@@ -231,6 +253,13 @@ ok('merge: a stated figure from another round on the same day is still copied', 
   }, { salary });
 });
 
+ok('merge: salary copies are appended, so the salary log is never replaced', () => sandbox(({ node, files, read }) => {
+  const { ino } = statSync(files.salary);
+  assert.equal(node('dedup-tracker.mjs').status, 0);
+  assert.ok(read('salary').startsWith(SALARY) && read('salary') !== SALARY, 'premise: a copy was written');
+  assert.equal(statSync(files.salary).ino, ino, 'the same file, not a replacement');
+}));
+
 ok('copySalaryObservations: a truncated line under the kept number does not count as the observation', () => sandbox(({ files, read }) => {
   writeFileSync(files.salary, `${SALARY}7\n`);
   assert.deepEqual(copySalaryObservations(files.salary, [{ from: 9, to: 7 }]), { moved: 1 });
@@ -253,6 +282,12 @@ ok('merge: an active-interviews reference to the removed row points at the kept 
   const refs = read('interviews').split('\n').map(extractTrackerRef).filter(n => n !== null);
   assert.deepEqual(refs, [7, 12]);
 }));
+
+ok('countTrackerRefs: every reference on a line counts', () => {
+  const text = '| Acme | #9 in tracker; #12 in tracker |\n| Globex | #12 in tracker |\n';
+  assert.equal(countTrackerRefs(text, 12), 2);
+  assert.equal(countTrackerRefs(text, 9), 1);
+});
 
 ok('delete: velocity stops counting the deleted row', () => sandbox(({ node, read }) => {
   assert.equal(velocity(read('tracker'), read('log')).appliedToResponded.n, 1, 'premise: #9 counts before the delete');

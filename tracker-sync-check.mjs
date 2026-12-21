@@ -225,6 +225,17 @@ export function extractTrackerRef(notes) {
 }
 
 /**
+ * How many `#N in tracker` references to one row a text holds, counting every
+ * reference on a line.
+ * @param {string} content
+ * @param {number} num
+ * @returns {number}
+ */
+export function countTrackerRefs(content, num) {
+  return [...content.matchAll(new RegExp(TRACKER_REF_RE.source, 'gi'))].filter(m => Number(m[1]) === num).length;
+}
+
+/**
  * Point `#N in tracker` references in active-interviews.md at the row that
  * kept their place (dedup-tracker). The file is hand-edited, so the reference
  * is rewritten in place. A move whose source number is a live row is skipped.

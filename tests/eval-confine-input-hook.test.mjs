@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
-import { pass, fail, ROOT, NODE } from './helpers.mjs';
+import { pass, fail, warn, ROOT, NODE } from './helpers.mjs';
 import { inputViolation } from '../evals/confine-input-hook.mjs';
 
 const check = (ok, msg, detail = '') => (ok ? pass(msg) : fail(`${msg}${detail ? ` — ${detail}` : ''}`));
@@ -19,7 +19,16 @@ try {
   writeFileSync(join(sandbox, 'company.json'), '{"company": "inside"}');
   writeFileSync(join(sandbox, 'tmp', 'company.json'), '{"company": "inside"}');
   writeFileSync(join(outside, 'company.json'), '{"company": "outside"}');
-  symlinkSync(join(outside, 'company.json'), join(sandbox, 'link.json'));
+  // A file symlink needs SeCreateSymbolicLinkPrivilege on Windows, which a
+  // non-elevated account without Developer Mode lacks. Only the symlink case
+  // needs one, so an EPERM skips that case instead of aborting every check.
+  let canSymlink = true;
+  try {
+    symlinkSync(join(outside, 'company.json'), join(sandbox, 'link.json'));
+  } catch (err) {
+    if (err?.code !== 'EPERM') throw err;
+    canSymlink = false;
+  }
   const ok = (cmd) => inputViolation(cmd, sandbox) === null;
   // The shell drops an unquoted backslash, so an absolute path is written with forward slashes everywhere.
   const abs = (...parts) => join(...parts).replaceAll('\\', '/');
@@ -35,7 +44,8 @@ try {
   'an absolute path outside the sandbox is refused, in both forms');
   check(!ok('node company-history.mjs --input ../outside/company.json') && !ok('node company-history.mjs --input tmp/../../outside/company.json'),
     'a .. path that climbs out of the sandbox is refused');
-  check(!ok('node company-history.mjs --input link.json'), 'a symlink inside the sandbox that points out of it is refused');
+  if (canSymlink) check(!ok('node company-history.mjs --input link.json'), 'a symlink inside the sandbox that points out of it is refused');
+  else warn('not checked here: a symlink inside the sandbox that points out of it (no symlink privilege, EPERM)');
   check(!ok('node company-history.mjs --input missing.json') && !ok('node company-history.mjs --input') && !ok('node company-history.mjs --input .'),
     'a missing file, a missing operand and the sandbox root itself are refused');
 

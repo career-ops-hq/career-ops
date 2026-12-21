@@ -264,7 +264,17 @@ const EMBED_HOST = 'jobs.ashbyhq.com';
 function resolveBoardSlug(entry) {
   const explicit = /** @type {any} */ (entry).ashby?.board;
   if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
-  return boardSlugFromCareersUrl(entry.careers_url || '');
+  // The careers_url segment is still percent-encoded (jobs.ashbyhq.com/
+  // hippocratic%20ai), while every caller encodes the slug it gets back. Decode
+  // it here, as the oversize fallback in fetch() does, or the embed page is
+  // asked for the board "hippocratic%20ai" and answers that none exists.
+  const segment = boardSlugFromCareersUrl(entry.careers_url || '');
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 /**

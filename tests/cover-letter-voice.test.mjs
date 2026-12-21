@@ -114,3 +114,10 @@ test('a sentence with a long dash that the candidate gave as an answer is theirs
   assert.equal(run.status, 0, describeSpawn(run));
   assert.doesNotMatch(run.stderr, /Voice check/);
 });
+
+test('a template connector is named in the letter notes, and the letter still builds', () => {
+  const { run, html } = letter({ opening: 'I rebuilt the API gateway, resulting in faster deploys.' });
+  assert.equal(run.status, 0, describeSpawn(run));
+  assert.ok(html);
+  assert.match(run.stderr + run.stdout, /Voice check warning for cover letter: Found 1 template connector\(s\).*The PDF still builds\./);
+});

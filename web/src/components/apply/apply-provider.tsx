@@ -38,7 +38,8 @@ type ApplyCtx = {
   cvAttached: boolean;
   open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => Promise<void>;
   prefill: () => Promise<void>;
-  setAnswer: (idOrLabel: string, value: string) => void;
+  setAnswer: (idOrLabel: string, value: string) => boolean;
+  bindAnswerEditor: () => ApplyCtx["setAnswer"];
   fill: () => Promise<void>;
   agentFill: () => Promise<void>;
   reset: () => void;
@@ -124,7 +125,13 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   // session open or from a drive that reached one of them. Its window is closed
   // by then, so the session is dropped too.
   const showRefusal = useCallback((refusal: { message: string; postingUrl: string; checklistHref: string }) => {
+    generation.current += 1;
+    dropFill();
     sessionId.current = null;
+    setFields([]);
+    setAnswers({});
+    editedRef.current = new Set();
+    setMeta({});
     setBlockedAts({ message: refusal.message, postingUrl: refusal.postingUrl, checklistHref: refusal.checklistHref });
     if (refusal.postingUrl) setUrl(refusal.postingUrl);
     setError(refusal.message);
@@ -360,11 +367,17 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       fs.find((x) => x.id === idOrLabel) ||
       fs.find((x) => x.label.toLowerCase().includes(key)) ||
       fs.find((x) => key.includes(x.label.toLowerCase()) && x.label.length > 2);
-    if (f) {
-      editedRef.current.add(f.id);
-      setAnswers((prev) => ({ ...prev, [f.id]: value }));
-    }
+    if (!f) return false;
+    editedRef.current.add(f.id);
+    setAnswers((prev) => ({ ...prev, [f.id]: value }));
+    return true;
   }, []);
+
+  // A reply may outlive this form, even when the next one has the same URL and fields.
+  const bindAnswerEditor = useCallback(() => {
+    const gen = generation.current;
+    return (field: string, value: string) => generation.current === gen && setAnswer(field, value);
+  }, [setAnswer]);
 
   const fill = useCallback(async () => {
     if (!sessionId.current) return;
@@ -494,8 +507,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, bindAnswerEditor, fill, agentFill, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, cvAttached, open, prefill, setAnswer, bindAnswerEditor, fill, agentFill, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
