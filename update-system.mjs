@@ -118,7 +118,7 @@ function compareVersions(a, b) {
 }
 
 function git(...args) {
-  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf-8', timeout: 30000 }).trim();
+  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf-8', timeout: 30000 }).trimEnd(); // keep leading spaces: status output needs them
 }
 
 function gitStatusEntries() {
@@ -133,9 +133,19 @@ function gitStatusEntries() {
     }));
 }
 
-function revertPaths(paths) {
-  if (paths.length === 0) return;
-  git('checkout', '--', ...paths);
+// Put paths back to the last commit. The update stages its files, so restoring from the
+// index would keep them. Files the update added are removed; `keep` lists earlier changes.
+function revertPaths(paths, keep = new Set()) {
+  for (const path of paths) {
+    const added = git('diff', '--cached', '--name-only', '--diff-filter=A', 'HEAD', '--', path)
+      .split('\n').filter(file => file && !keep.has(file));
+    if (added.length > 0) git('rm', '-q', '-f', '--', ...added);
+    try {
+      git('checkout', 'HEAD', '--', path);
+    } catch {
+      // Path is not in the last commit; it was removed above
+    }
+  }
 }
 
 function addPaths(paths) {
@@ -296,8 +306,8 @@ async function apply() {
 
     if (userFileTouched) {
       console.error('Aborting: user files were touched. Rolling back...');
-      revertPaths(updated);
-      process.exit(1);
+      revertPaths(updated, initialStatusPaths);
+      throw new Error('Update aborted, system files restored.'); // not process.exit: the lock must be removed
     }
 
     // 5. Install any new dependencies
@@ -381,7 +391,14 @@ const cmd = process.argv[2] || 'check';
 
 switch (cmd) {
   case 'check': await check(); break;
-  case 'apply': await apply(); break;
+  case 'apply':
+    try {
+      await apply();
+    } catch (err) {
+      console.error(`Update failed: ${err.message}`);
+      process.exitCode = 1;
+    }
+    break;
   case 'rollback': rollback(); break;
   case 'dismiss': dismiss(); break;
   default:

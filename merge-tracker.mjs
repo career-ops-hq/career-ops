@@ -295,8 +295,9 @@ for (const file of tsvFiles) {
   }
 
   if (!duplicate) {
-    // Exact entry number match
-    duplicate = existingApps.find(app => app.num === addition.num);
+    // Entry number match, same company only: row numbers and report numbers drift apart
+    duplicate = existingApps.find(app =>
+      app.num === addition.num && normalizeCompany(app.company) === normalizeCompany(addition.company));
   }
 
   if (!duplicate) {

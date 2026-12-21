@@ -188,7 +188,8 @@ function loadSeenCompanyRoles() {
 function appendToPipeline(offers) {
   if (offers.length === 0) return;
 
-  let text = readFileSync(PIPELINE_PATH, 'utf-8');
+  // First run: the file does not exist yet
+  let text = existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, 'utf-8') : '# Pipeline\n\n## Pendientes\n';
 
   // Find "## Pendientes" section and append after it
   const marker = '## Pendientes';

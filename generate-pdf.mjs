@@ -74,6 +74,23 @@ function normalizeTextForATS(html) {
   }
 }
 
+const FONT_MIME = { woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf' };
+
+async function embedFonts(html) {
+  const re = /url\(\s*['"]?(?:file:\/\/[^'")]*\/|\.{0,2}\/)?fonts\/([\w.-]+\.(woff2?|ttf|otf))['"]?\s*\)/g;
+  const data = new Map();
+  for (const [, name, ext] of html.matchAll(re)) {
+    if (data.has(name)) continue;
+    try {
+      const file = await readFile(resolve(__dirname, 'fonts', name));
+      data.set(name, `url('data:${FONT_MIME[ext]};base64,${file.toString('base64')}')`);
+    } catch {
+      console.warn(`⚠️  Font not found: fonts/${name}. A default font will be used.`);
+    }
+  }
+  return html.replace(re, (whole, name) => data.get(name) ?? whole);
+}
+
 async function generatePDF() {
   const args = process.argv.slice(2);
 
@@ -112,18 +129,6 @@ async function generatePDF() {
   // Read HTML to inject font paths as absolute file:// URLs
   let html = await readFile(inputPath, 'utf-8');
 
-  // Resolve font paths relative to career-ops/fonts/
-  const fontsDir = resolve(__dirname, 'fonts');
-  html = html.replace(
-    /url\(['"]?\.\/fonts\//g,
-    `url('file://${fontsDir}/`
-  );
-  // Close any unclosed quotes from the replacement (handles all font formats)
-  html = html.replace(
-    /file:\/\/([^'")]+)\.(woff2?|ttf|otf)['"]?\)/g,
-    `file://$1.$2')`
-  );
-
   // Normalize text for ATS compatibility (issue #1)
   const normalized = normalizeTextForATS(html);
   html = normalized.html;
@@ -132,6 +137,9 @@ async function generatePDF() {
     const breakdown = Object.entries(normalized.replacements).map(([k, v]) => `${k}=${v}`).join(', ');
     console.log(`🧹 ATS normalization: ${totalReplacements} replacements (${breakdown})`);
   }
+
+  // Embed the fonts: Chromium refuses file:// fonts on a page loaded with setContent.
+  html = await embedFonts(html);
 
   const browser = await chromium.launch({ headless: true });
   try {

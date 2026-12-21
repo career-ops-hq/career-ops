@@ -41,3 +41,16 @@ func TestParseApplicationsUsesTrackerNumberColumn(t *testing.T) {
 		t.Fatalf("expected report numbers to stay aligned with tracker IDs, got %q and %q", apps[0].ReportNumber, apps[1].ReportNumber)
 	}
 }
+
+func TestReplaceStatusInLineOnlyChangesStatusCell(t *testing.T) {
+	cases := [][2]string{
+		{"| 7 | 2026-01-02 | Applied Intuition | PM | 4.2/5 | Applied | x | [7](r) |", "| 7 | 2026-01-02 | Applied Intuition | PM | 4.2/5 | Interview | x | [7](r) |"},
+		{"| 7\t2026-01-02\tApplied Intuition\tPM\t4.2/5\tApplied\tx\t[7](r) |", "| 7\t2026-01-02\tApplied Intuition\tPM\t4.2/5\tInterview\tx\t[7](r) |"},
+	}
+	for _, c := range cases {
+		got, ok := replaceStatusInLine(c[0], "Interview")
+		if !ok || got != c[1] {
+			t.Errorf("got %q (%v), want %q", got, ok, c[1])
+		}
+	}
+}
