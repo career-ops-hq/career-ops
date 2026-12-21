@@ -90,3 +90,23 @@ test('a floor with the currency on both bounds reads the lower one', () => {
   const below = scoreComp(extractJdComp('Compensation: ₹12 - ₹15 LPA'), floor);
   assert.deepEqual([below.score, below.unknown], [1, false], below.evidence);
 });
+
+// CodeRabbit on #8992: "yen" was missing from the currency words a scale figure
+// can state for itself, so "2 lakh yen" fell back to the scale word's rupee
+// default and compared a JPY figure with an INR floor.
+test('a lakh figure in yen is yen, not rupees', () => {
+  assert.deepEqual(bands('Compensation: 2 lakh yen per year'), [[200000, 200000, 'JPY']]);
+  assert.deepEqual(bands('Compensation: 2 lakh dollars per year'), [[200000, 200000, 'USD']]);
+  assert.deepEqual(bands('Compensation: 2 lakh JPY per year'), [[200000, 200000, 'JPY']]);
+});
+
+// CodeRabbit on #8992: the count-noun guard dropped every figure a noun follows,
+// so a role title after the pay made the posting's salary disappear. A figure
+// that states its own pay is not a count.
+test('a role title after the figure does not drop the pay', () => {
+  assert.deepEqual(bands('Salary: 24 LPA Customer Success Manager'), [[2400000, 2400000, 'INR']]);
+  assert.deepEqual(bands('Salary: ₹24 lakh client-facing role'), [[2400000, 2400000, 'INR']]);
+  // A bare magnitude that counts things is still not pay.
+  assert.deepEqual(bands('Salary: 50 lakh users'), []);
+  assert.deepEqual(bands('We serve 12 crore customers'), []);
+});
