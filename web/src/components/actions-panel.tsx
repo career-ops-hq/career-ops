@@ -41,6 +41,7 @@ export function ActionsPanel() {
 
   function buildCtx(): ActionCtx {
     return {
+      followupsEnabled: true,
       push: (p) => router.push(p),
       replace: (p) => router.replace(p),
       startJob,
