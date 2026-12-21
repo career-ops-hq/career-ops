@@ -241,6 +241,19 @@ test('step 1: aggregators AGENTS.md names but the shared list lacks are not the 
   assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
 });
 
+test('step 1: listings from boards the scanner itself reads are not the employer (#8844)', async () => {
+  for (const url of [
+    'https://www.arbeitsagentur.de/jobsuche/jobdetail/15158-2026286309-S',
+    'https://www.welcometothejungle.com/en/companies/example/jobs/senior-ai-engineer',
+    'https://app.welcometothejungle.com/jobs/AbCdEf12',
+  ]) {
+    const r = await confirmAtEmployer({ url, company: '', title: 'Senior AI Engineer' }, { checkLiveness: noLiveness });
+    assert.equal(r.verdict, 'unidentified', url);
+  }
+  const lookalike = await confirmAtEmployer({ url: 'https://jobs.notwelcometothejungle.com/pm/1', company: '', title: 'Product Manager' }, { checkLiveness: async () => ({ result: 'active' }) });
+  assert.equal(lookalike.verdict, 'employer_url', 'label boundary, not a substring');
+});
+
 test('every verdict the function returns is a declared one', () => {
   assert.deepEqual([...VERDICTS].sort(), ['board_without_role', 'employer_url', 'found', 'no_board', 'unidentified']);
 });

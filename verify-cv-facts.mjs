@@ -202,6 +202,10 @@ const METRIC_NOUNS = [
   'graduates', 'alumni', 'teachers', 'instructors', 'educators', 'faculty',
   'schools', 'districts', 'campuses', 'classrooms', 'programs', 'programmes',
   'workshops', 'assessments', 'exams',
+  // Sales and account management. "Grew pipeline from 40 to 400 deals"
+  // produced no claim, so a tenfold inflation of the one figure a sales CV
+  // leads with passed the gate (#9137).
+  'deals', 'accounts', 'contracts', 'opportunities', 'subscribers',
   // Singular English forms, plus one plural that had no entry (#5406 review).
   // A count of one is not a plural: a German "1 Standort" read as "1 locations"
   // while an English source saying "1 location" produced no claim at all, so a
@@ -308,6 +312,15 @@ const SPELLED_MAGNITUDES = new Map([
   ['thousand', 'k'],
   ['million', 'm'],
   ['billion', 'b'],
+  // Indian magnitudes, kept as their own suffixes rather than converted: "5
+  // crore" and "50 million" are the same amount, but folding one onto the
+  // other would make the key depend on arithmetic the rest of this file never
+  // does. Two spellings of one figure in two systems still compare unequal,
+  // which blocks rather than passes.
+  ['lakh', 'l'],
+  ['lakhs', 'l'],
+  ['crore', 'cr'],
+  ['crores', 'cr'],
 ]);
 const SPELLED_MAGNITUDE_ALT = [...SPELLED_MAGNITUDES.keys()].join('|');
 
@@ -457,7 +470,18 @@ const NOUN_SYNONYMS = new Map([
 //
 // Currency codes are matched case-sensitively: lowercase "eur" or "gbp" in prose
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
-const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion)\b|\s?[kKmMbB](?![\p{L}]))`;
+const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+// ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
+// crore" produced no claim, so a salary or budget in any other currency was
+// never checked (#9137). USD, EUR, GBP and INR fold onto their
+// symbol; the rest key on the lowercase code.
+const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED'];
+const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
+// Units a performance or infrastructure claim is stated in: latency, storage
+// and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
+// Case-sensitive, so "MS" (a degree) and "tb" are not read; a magnitude before
+// the throughput units ("10k QPS") is part of the number.
+const UNIT_ALT = String.raw`ms|µs|μs|ns|[KMGTPE]B|[KMGT]iB|[kMGT]bps|QPS|qps|RPS|rps|TPS|tps|req/s`;
 const PERCENT_CLAIM_PATTERNS = [
   /\b\d+(?:[.,]\d+)?[^\S\n]?(?:%|(?:percent|per\s?cent|pct)\b)/gi,
   /(?<![\p{L}\p{N}])%\d+(?:[.,]\d+)?(?![\p{L}\p{N}])/gu,
@@ -465,18 +489,28 @@ const PERCENT_CLAIM_PATTERNS = [
 
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
-  new RegExp(String.raw`(?<![\w$€£])[$€£]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion)\b|\s?[kKmMbB])?`, 'gu'),
-  new RegExp(String.raw`(?:\b(?:USD|EUR|GBP)|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:USD|EUR|GBP)\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
-  /\b\d+(?:\.\d+)?\s?x\b/gi,
+  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
+  new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
+  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
+  // "3×" is the same multiplier as "3x". The sign is not a word character,
+  // so the x branch's \b cannot end it; a letter after it, or a number after
+  // it on the same line ("1920×1080", "1920 × 1080"), makes it a dimension,
+  // not a multiplier. A grouped figure ("3,000x") is read whole, or the claim
+  // starts after the comma.
+  /(?:(?<![\p{L}\p{N}_,.])\d{1,3}(?:,\d{3})+|\b\d+)(?:\.\d+)?\s?(?:x\b|×(?!\p{L})(?![^\S\r\n]*\p{N}))/giu,
   /\b\d+(?:\.\d+)?\s?-?\s?fold\b/gi,
 ];
 
 const CURRENCY_SYMBOLS = new Map([
+  ...CURRENCY_CODES.map((code) => [code.toLowerCase(), code.toLowerCase()]),
   ['$', '$'], ['us$', '$'], ['usd', '$'], ['dollar', '$'], ['dollars', '$'],
   ['€', '€'], ['eur', '€'], ['euro', '€'], ['euros', '€'],
   ['£', '£'], ['gbp', '£'],
+  ['₹', '₹'], ['inr', '₹'],
+  ['¥', '¥'],
 ]);
+const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b.length - a.length)).join('|');
 
 /**
  * Fold one SIMPLE_CLAIM_PATTERNS match onto the key its other spellings share.
@@ -492,11 +526,13 @@ function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
   const claim = normalizeClaim(raw);
-  const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|-? ?fold)$/.exec(claim);
+  const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
-  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|[kmb]))?`;
-  const lead = new RegExp(String.raw`^(\$|€|£|us\$|usd|eur|gbp) ?${amount}$`).exec(claim);
-  const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(usd|eur|gbp|dollars?|euros?)$`).exec(claim);
+  const unit = new RegExp(String.raw`^(\d[\d.]*)(?: ?([kmb]))? ?(${UNIT_ALT.toLowerCase()})$`).exec(claim);
+  if (unit) return `${unit[1]}${unit[2] ?? ''} ${unit[3].replace('μ', 'µ')}`;
+  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|cr|[kmbl]))?`;
+  const lead = new RegExp(String.raw`^(${CURRENCY_KEY_ALT}) ?${amount}$`).exec(claim);
+  const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(${CURRENCY_KEY_ALT})$`).exec(claim);
   if (!lead && !trail) return claim;
   const [symbol, number, magnitude] = lead ? [lead[1], lead[2], lead[3]] : [trail[3], trail[1], trail[2]];
   const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude) : '';
@@ -653,7 +689,7 @@ const LATEX_COMMENT_RE = /(?<!\\)%.*$/gm;
 const LATEX_BODY_RE = /\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/;
 
 /** The body of a LaTeX document without its comments; any other text unchanged. */
-function latexBody(text) {
+export function latexBody(text) {
   const raw = String(text);
   if (!LATEX_DOCUMENT_RE.test(raw)) return raw;
   const uncommented = raw.replace(LATEX_COMMENT_RE, '');
@@ -1498,11 +1534,25 @@ function skillTokens(text) {
   const tokens = [];
   for (const piece of String(text).split(/[,;|•·]/)) {
     for (const part of piece.split(/\s+\b(?:and|or)\b\s+/i)) {
-      const trimmed = part.replace(/^(?:and|or)\b\s+/i, '').trim();
+      const trimmed = withoutUnopenedClosers(part.replace(/^(?:and|or)\b\s+/i, '').trim());
       if (trimmed) tokens.push(trimmed);
     }
   }
   return tokens;
+}
+
+const BRACKET_OPENERS = { ')': '(', ']': '[', '}': '{' };
+
+// The comma split leaves a group's closing bracket on its last item:
+// "Cloud (AWS, Azure)" gives "Azure)", a claim no source contains. Drop a
+// closer the token never opened; "Kubernetes (EKS)" keeps its own.
+function withoutUnopenedClosers(token) {
+  let text = token;
+  for (let close = text.at(-1); close in BRACKET_OPENERS; close = text.at(-1)) {
+    if (text.split(close).length <= text.split(BRACKET_OPENERS[close]).length) break;
+    text = text.slice(0, -1).trimEnd();
+  }
+  return text;
 }
 
 function plainLatexSkillText(value) {
@@ -1581,7 +1631,9 @@ function sourceEducation(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = normalizePandocLine(raw);
     const heading = headingText(line, 2);
-    if (heading !== null) { inEducation = aliasSectionKey(heading) === 'education'; continue; }
+    // A trailing colon ("## Education:") is punctuation, not part of the
+    // name, as isExperienceHeading() reads the Experience heading.
+    if (heading !== null) { inEducation = aliasSectionKey(heading.trim().replace(/[:\uFF1A]$/, '').trimEnd()) === 'education'; continue; }
     if (!inEducation || !line.trim() || /^\s*[-*_]{3,}\s*$/.test(line)) continue;
     // The flat convention used in examples/cv-example.md. A multiline or
     // table convention needs its own parser; don't infer a tuple from prose.
@@ -1610,8 +1662,29 @@ function spellZhDates(value) {
     .replace(/(?<=\d)\s*(?:至|到|~|～)?\s*(?=(?:至今|迄今|现在|現在|目前)$)/, ' - ');
 }
 
+// French spellings of the same dates ("mars 2021 - aujourd'hui", "Avril 2021 –
+// Présent"), rewritten the way the reader below takes them. Without this, every
+// French CV whose job period is written in French landed in the "could not be
+// compared" gap, which is a warning on a document nothing was wrong with.
+// A word rewrite before dateEndpoints reads the value, the shape spellZhDates
+// above takes. It is not a DRIFT_FR-style profile: DRIFT_LANGUAGES and the
+// SCOPE_PROFILES feed the drift and scope checks on bullet text, not this
+// reader, and those run on the words as written.
+const FR_MONTHS = new Map(Object.entries({
+  janvier: 'jan', fevrier: 'feb', mars: 'mar', avril: 'apr', mai: 'may', juin: 'jun',
+  juillet: 'jul', aout: 'aug', septembre: 'sep', octobre: 'oct', novembre: 'nov', decembre: 'dec',
+}));
+// "aujourd'hui", "présent", "en cours": the open end of a range, as "present".
+const FR_PRESENT_WORDS = new Set(['present', 'presente', 'actuel', 'actuelle', 'maintenant']);
+function spellFrDates(value) {
+  return String(value)
+    .replace(/\baujourd\s*['\u2019]?\s*hui\b|\ben\s+cours\b/giu, 'present')
+    .replace(/\p{L}+/gu, word => FR_MONTHS.get(frFold(word))
+      ?? (FR_PRESENT_WORDS.has(frFold(word)) ? 'present' : word));
+}
+
 function dateEndpoints(value) {
-  const clean = spellZhDates(normalizeFact(stripMarkup(value))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
+  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value)))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;
   const dates = parts.map(part => {
@@ -2236,6 +2309,26 @@ function isEmployerFigure(clean, match) {
   const first = firsts.at(-1);
   if (!first || !BARE_SECOND_PERSON_RE.test(second[0])) return true;
   return COMPLEMENTIZER_RE.test(before.slice(first.index + first[0].length, second.index));
+}
+
+/**
+ * Whether `match` is an employer figure whose second-person word is the
+ * clause's subject: "Your team cut latency to 80 ms", "You grew ARR to 30M".
+ * The unit and bare-number claims use this stricter form, because in "Reduced
+ * your costs by 40%" the "your" is the object of the candidate's own verb and
+ * the figure is theirs to back.
+ *
+ * @param {string} clean
+ * @param {{index: number}} match
+ * @returns {boolean}
+ */
+function isEmployerSubjectFigure(clean, match) {
+  if (!isEmployerFigure(clean, match)) return false;
+  const { start } = clauseBounds(clean, match.index, { extendCoordinated: false });
+  const before = clean.slice(start, match.index);
+  const second = [...before.matchAll(SECOND_PERSON_RE)].at(-1);
+  const lead = before.slice(0, second.index);
+  return /^[\s•‣◦⁃∙*+-]*(?:(?:and|but|so|then)\s+)?$/iu.test(lead) || COMPLEMENTIZER_RE.test(lead);
 }
 
 /**
@@ -3285,15 +3378,49 @@ const FR_TITLE_NOUNS = new Set([
 const FR_SUBJECT_RE = /^(?:j'(?:ai|avais)\s+|je\s+|nous\s+avons\s+|nous\s+|on\s+a\s+)/u;
 const FR_ADVERB_RE = /^(?:(?:également|aussi|ensuite|notamment|principalement|activement|entièrement|totalement|pleinement|personnellement|directement|successivement|concrètement|réellement|efficacement|ainsi|puis|et)\s+)+/u;
 // A clause is one work item and the verb that governs it, so a coordinator
-// splits as a comma does, as in SCOPE_CLAUSE_SPLIT_RE.
-const FR_CLAUSE_SPLIT_RE = /\s*[,;:]\s*|\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|après\s+avoir|apres\s+avoir|ainsi\s+que)\s+/iu;
+// splits as a comma does, as in SCOPE_CLAUSE_SPLIT_RE. A coordinator starts a
+// new clause only when a predicate follows it: "Aidé à la migration et au
+// déploiement du système" keeps its coordinated object with "Aidé", because a
+// detached fragment would otherwise vouch for a claim the source does not make.
+const FR_COORDINATOR_RE = /(\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|après\s+avoir|apres\s+avoir|ainsi\s+que)\s+)/iu;
+
+/** Whether the text after a coordinator opens a new predicate, not another object. */
+function frOpensPredicate(text) {
+  // The typographic apostrophe is folded first: "j’ai dirigé" is the same
+  // subject as "j'ai dirigé", and boards print both.
+  const rest = String(text ?? '').replace(/[‘’]/gu, "'").replace(FR_ADVERB_RE, '').trim();
+  if (FR_SUBJECT_RE.test(rest)) return true;
+  // The supported multiword predicates are predicates too: "mis en place" and
+  // "pris en charge" open a clause even though their first word is a noun as
+  // often as a verb.
+  if (FR_SCOPE_PHRASES.some(([phrase]) => phrase.test(rest))
+    || FR_SCOPE_PHRASE_TIERS.some(([phrase]) => phrase.test(rest))) return true;
+  const first = rest.split(/\s+/u)[0] ?? '';
+  // The infinitive table the drift reader uses counts too ("écrire", "mettre",
+  // "prendre", "conduire"), not only the -er form, and so do the participles
+  // that do not end in "-é" ("écrit", "mis", "pris").
+  return FR_VERB_TIERS.has(first) || FR_PRESENT_TIERS.has(first) || /(?:er|é|ée|és|ées)$/u.test(first)
+    || FR_DRIFT_INFINITIVES.has(frFold(first)) || FR_DRIFT_PARTICIPLES.has(frFold(first));
+}
 
 /** Split a French statement into clauses, so a verb is weighed only against its own work item. */
 function frScopeClauses(statement) {
-  return String(statement ?? '')
-    .split(FR_CLAUSE_SPLIT_RE)
-    .map(clause => clause.trim())
-    .filter(Boolean);
+  const clauses = [];
+  for (const piece of String(statement ?? '').split(/\s*[,;:]\s*/u)) {
+    const parts = piece.split(FR_COORDINATOR_RE);
+    let current = parts[0] ?? '';
+    for (let i = 1; i < parts.length; i += 2) {
+      const next = parts[i + 1] ?? '';
+      if (frOpensPredicate(next)) {
+        clauses.push(current);
+        current = next;
+      } else {
+        current += parts[i] + next;
+      }
+    }
+    clauses.push(current);
+  }
+  return clauses.map(clause => clause.trim()).filter(Boolean);
 }
 
 /** A French clause with the typographic apostrophe folded and the quote marks and list marker removed, case kept. */
@@ -3408,7 +3535,7 @@ const FR_REACH_EVIDENCE = new RegExp(
 // so the claim needs a reach after it: a client, several places, all of them.
 const FR_DEPLOY_REACH = "(?:chez|aupr[eè]s\\s+de|dans\\s+(?:toutes|toute|tous|tout|l['’]\\s*ensemble|plusieurs|\\d+|les\\s+(?:[\\p{L}-]+\\s+){0,2}(?:[ée]quipes|services|filiales|pays|sites|[ée]tablissements|agences)))";
 const FR_USAGE_EVIDENCE = new RegExp(
-  `${FR_B}adopt|${FR_B}(?:(?:utilis|d[ée]ploy)[ée](?:e|s|es)?|repris(?:e|es)?)\\s+(?:par|chez|aupr[eè]s)`, 'iu',
+  `${FR_B}adopt|${FR_B}(?:(?:utilis|d[ée]ploy)[ée](?:e|s|es)?|repris(?:e|es)?)\\s+(?:par(?!\\p{L})|chez(?!\\p{L})|aupr[eè]s(?!\\p{L}))`, 'iu',
 );
 const FR_ADOPTION_CHECKS = [
   {
@@ -3422,9 +3549,9 @@ const FR_ADOPTION_CHECKS = [
     ),
     source: FR_REACH_EVIDENCE,
   },
-  { target: new RegExp(`${FR_B}adopt[ée](?:e|s|es)?\\s+par`, 'giu'), source: new RegExp(`${FR_B}adopt`, 'iu') },
-  { target: new RegExp(`${FR_B}utilis[ée](?:e|s|es)?\\s+par`, 'giu'), source: FR_USAGE_EVIDENCE },
-  { target: new RegExp(`${FR_B}repris(?:e|es)?\\s+par`, 'giu'), source: FR_USAGE_EVIDENCE },
+  { target: new RegExp(`${FR_B}adopt[ée](?:e|s|es)?\\s+par(?!\\p{L})`, 'giu'), source: new RegExp(`${FR_B}adopt`, 'iu') },
+  { target: new RegExp(`${FR_B}utilis[ée](?:e|s|es)?\\s+par(?!\\p{L})`, 'giu'), source: FR_USAGE_EVIDENCE },
+  { target: new RegExp(`${FR_B}repris(?:e|es)?\\s+par(?!\\p{L})`, 'giu'), source: FR_USAGE_EVIDENCE },
   {
     target: new RegExp(`${FR_B}d[ée]ploy[ée](?:e|s|es)?\\s+${FR_DEPLOY_REACH}`, 'giu'),
     source: new RegExp(`${FR_B}adopt|${FR_B}d[ée]ploy[ée](?:e|s|es)?\\s+${FR_DEPLOY_REACH}|${FR_B}d[ée]ploiement\\s+${FR_DEPLOY_REACH}`, 'iu'),
@@ -3586,9 +3713,14 @@ function frPredicateWords(statement) {
   const text = stripListMarker(statement);
   const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
   if (label) {
-    const [first] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
+    const [first, afterFirst] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
+    // A "-é" label before a noun complement ("Marché du paiement mobile") is
+    // more likely a noun than a verb, but it can be a verb with a partitive
+    // object ("Développé des outils"), so it stays a candidate without being
+    // certain: a wrong reading here warns instead of blocking.
     if (first && (isIrregular(first) || (isRegular(first) && !FR_DRIFT_NOUN_ENDING_RE.test(first)))) {
-      words.push({ word: frFold(first), certain: true });
+      const complement = FR_DRIFT_COMPLEMENT_OPENERS.has(frFold(afterFirst ?? ''));
+      words.push({ word: frFold(first), certain: !complement });
     }
   }
   frScopeClauses(label ? text.slice(label[0].length) : text).forEach((clause, index) => {
@@ -3803,11 +3935,39 @@ function canonicalNoun(noun) {
   return NOUN_SYNONYMS.get(base) ?? base;
 }
 
-/** Extract metric-like claims that require source evidence. */
-export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
+// A number with no unit to read it by. Two shapes make one a claim on its own:
+// a magnitude ("30M ARR", "2.5 billion") and an end of a range or a change
+// ("from 30 to 60", "40 → 400"). Before, both produced nothing, so "grew ARR
+// to 30M" and "grew the team from 30 to 60" passed whatever the sources said,
+// and in "40 → 400 deals" only the second figure was read (#53 on the fork
+// audit). The key is the bare number, and any number the sources state backs
+// it: with no unit there is nothing else to compare.
+const BARE_NUMBER = String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*`;
+const BARE_MAGNITUDE = String.raw`(?:\s?(?:${SPELLED_MAGNITUDE_ALT})\b|[kKmMbB](?![\p{L}\p{N}]))`;
+const NUMBER_TOKEN_RE = new RegExp(String.raw`${BARE_NUMBER}(${BARE_MAGNITUDE})?`, 'giu');
+const RANGE_END = String.raw`${BARE_NUMBER}${BARE_MAGNITUDE}?`;
+// "from A to B" needs its "from": "3 to 5 years" is a span the CV and the
+// source often hyphenate instead ("3-5 years"), and reading the lower end of
+// one spelling and not the other would fail a truthful restatement. An arrow
+// always marks a change. The unit may sit after either end: "from 20 engineers
+// to 40" is the same claim as "from 20 to 40 engineers", so the words between
+// the low end and "to" are captured for the high end to borrow.
+const RANGE_GAP = String.raw`(?:\s*%|\s*[\p{L}][\p{L}\p{M}'’/-]*(?:\s+[\p{L}][\p{L}\p{M}'’/-]*){0,3}?)`;
+const RANGE_RE = new RegExp(
+  String.raw`\bfrom\s+(${RANGE_END})(${RANGE_GAP})?\s+to\s+(${RANGE_END})|(${RANGE_END})(${RANGE_GAP})?\s*(?:→|->|⟶|➔|➜|=>)\s*(${RANGE_END})`,
+  'dgiu',
+);
+
+/** The claim key of a bare number token: "30M" -> "30m", "1,200." -> "1200". */
+function bareNumberKey(raw) {
+  return normalizeClaim(compactMagnitude(raw.replace(/[.,]+$/, '')));
+}
+
+/** The text the metric patterns read: markup stripped, spelled numbers as digits, unit compounds spaced. */
+function metricText(text) {
   // Expand only known count units in numeric compounds, then run the same
   // plan/disclosure filters as spaced counts. Product IDs remain untouched.
-  const clean = spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
+  return spellNumbers(stripMarkup(text, { keepLineBreaks: true })).replace(
     /(?<![\p{L}\p{N}-])(\d[\d,.]*)[-‑–]([\p{L}]+)(?![\p{L}])/gu,
     (whole, number, rawNoun) => {
       const noun = rawNoun.toLowerCase();
@@ -3815,12 +3975,20 @@ export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
       return plural ? `${number} ${plural}` : whole;
     },
   );
-  const claims = new Set();
+}
+
+/** Unit-bearing claims in `clean`, with where each one starts. */
+function unitClaims(clean, { keepPlanHorizons, zhOwned }) {
+  const found = [];
   for (const pattern of SIMPLE_CLAIM_PATTERNS) {
-    for (const match of clean.matchAll(pattern)) claims.add(canonicalMetric(match[0]));
+    for (const match of clean.matchAll(pattern)) {
+      // A figure about the addressed employer asserts nothing about the
+      // candidate, the same exemption countMatches gives a count.
+      if (isEmployerSubjectFigure(clean, match)) continue;
+      found.push({ index: match.index, claim: canonicalMetric(match[0]) });
+    }
   }
-  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
-  for (const match of countMatches(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) {
+  for (const match of countMatches(clean, { keepPlanHorizons, zhOwned })) {
     // Groups 1-2 are the boundary-delimited branch, 3-4 the unspaced (CJK) one;
     // exactly one pair participates in any match.
     const number = match[1] ?? match[3];
@@ -3829,9 +3997,65 @@ export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
     // the duration concept so an ordinary count that happens to be four digits
     // ("2019 users") is still checked.
     if (match[3] !== undefined && canonical === 'years' && YEAR_LIKE.test(number.replace(/[,.]/g, ''))) continue;
-    claims.add(normalizeClaim(`${compactMagnitude(number)} ${canonical}`));
+    found.push({ index: match.index, claim: normalizeClaim(`${compactMagnitude(number)} ${canonical}`) });
   }
-  for (const claim of zhCountClaims(clean, { keepPlanHorizons, zhOwned: resolvedZhOwned })) claims.add(claim);
+  return found;
+}
+
+/**
+ * Bare-number claims: magnitudes and range ends no unit pattern read.
+ *
+ * A number some pattern already matched, including a count the filters then
+ * set aside as a plan or an employer figure, is that pattern's to judge. A
+ * range end takes the unit of its other end when that one has one: "from 30
+ * to 60%" claims 30% as well as 60%, and "40 → 400 deals" claims 40 deals.
+ */
+function bareClaims(clean, options) {
+  const spans = [];
+  for (const pattern of SIMPLE_CLAIM_PATTERNS) {
+    for (const match of clean.matchAll(pattern)) spans.push([match.index, match.index + match[0].length]);
+  }
+  for (const match of clean.matchAll(COUNT_CLAIM_RE)) spans.push([match.index, match.index + match[0].length]);
+  const covered = (index) => spans.some(([from, to]) => index >= from && index < to);
+  const assertsNothing = (index) => NEGATION_LEAD_RE.test(clean.slice(Math.max(0, index - 40), index))
+    || isEmployerSubjectFigure(clean, { index });
+  const claims = new Set();
+  const addBare = (raw, index) => {
+    const key = bareNumberKey(raw);
+    if (!YEAR_LIKE.test(key) && !assertsNothing(index)) claims.add(key);
+  };
+  // A claim for `number` read with the unit words that follow it elsewhere.
+  const borrow = (number, unitText) => unitClaims(`${number.replace(/[.,]+$/, '')}${unitText}`, options).filter(({ index }) => index === 0);
+  for (const match of clean.matchAll(RANGE_RE)) {
+    const [lowGroup, gapGroup, highGroup] = match[1] === undefined ? [4, 5, 6] : [1, 2, 3];
+    const end = (group) => ({ raw: match[group], index: match.indices[group][0], end: match.indices[group][1] });
+    const low = end(lowGroup);
+    const high = end(highGroup);
+    if (assertsNothing(low.index)) continue;
+    const lineEnd = clean.indexOf('\n', high.end);
+    const tail = clean.slice(high.end, lineEnd === -1 ? clean.length : lineEnd);
+    const gap = match[gapGroup] ?? '';
+    for (const [point, unitText] of [[low, tail], [high, gap]]) {
+      if (covered(point.index)) continue;
+      const borrowed = unitText ? borrow(point.raw, unitText) : [];
+      for (const { claim } of borrowed) claims.add(claim);
+      if (!borrowed.length) addBare(point.raw, point.index);
+    }
+  }
+  for (const match of clean.matchAll(NUMBER_TOKEN_RE)) {
+    if (match[1] !== undefined && !covered(match.index)) addBare(match[0], match.index);
+  }
+  return claims;
+}
+
+/** Extract metric-like claims that require source evidence. */
+export function metricClaims(text, { keepPlanHorizons = false, zhOwned } = {}) {
+  const clean = metricText(text);
+  const resolvedZhOwned = zhOwned ?? hanOwnedByZh(clean);
+  const options = { keepPlanHorizons, zhOwned: resolvedZhOwned };
+  const claims = new Set(unitClaims(clean, options).map(({ claim }) => claim));
+  for (const claim of bareClaims(clean, options)) claims.add(claim);
+  for (const claim of zhCountClaims(clean, options)) claims.add(claim);
   return claims;
 }
 
@@ -3992,10 +4216,24 @@ function spellAtsCurrency(text) {
   return text.replace(/€/g, 'EUR ').replace(/£/g, 'GBP ');
 }
 
-/** Metric claims a source supports, read as written and as the text pass prints it. */
-function sourceMetricClaims(text, options) {
+/** "3-5 engineers" as "from 3 to 5 engineers", so each end takes the noun. */
+function spellRanges(text) {
+  return text.replace(/(?<![\p{L}\p{N}.,-])(\d[\d,.]*)\s?[-‑–—]\s?(?=\d)/gu, 'from $1 to ');
+}
+
+/**
+ * Metric claims a source supports, read as written and as the text pass prints
+ * it. Every number the source states backs a bare-number claim, the only check
+ * a number with no unit can get.
+ */
+export function sourceMetricClaims(text, options) {
   const claims = metricClaims(text, options);
   for (const claim of metricClaims(spellAtsCurrency(text), options)) claims.add(claim);
+  // A source's "3-5 engineers" backs a document's "from 3 to 5 engineers". The
+  // gate reads no hyphenated range as two claims, so only the source side
+  // spells it out; the document side is left as it was.
+  for (const claim of metricClaims(spellRanges(text), options)) claims.add(claim);
+  for (const match of metricText(text).matchAll(NUMBER_TOKEN_RE)) claims.add(bareNumberKey(match[0]));
   return claims;
 }
 
@@ -4356,9 +4594,11 @@ function sourceSpellsFact(sourceText, value) {
  * which are read the way CommonMark reads them (see the rules below).
  * A bracket pair with no link target after it is left alone.
  */
-export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
+export function collapseMarkdownLinks(text, { keepLines = false, assumeDefined = false } = {}) {
   // keepLines puts back the line breaks a removed span held, so the result
   // has the same line numbers as the input (claimEvidence cites lines).
+  // assumeDefined reads every `[label][ref]` as a link, for a line read
+  // without the definitions next to it (a withheld entry's heading).
   // A link kept as its label, with keepLines the line breaks around the label
   // in place: those before it, then those after it.
   const keep = (link, label) => {
@@ -4392,7 +4632,27 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
     }
     out += text[i++];
   }
-  out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[[^\][]*\]/g, (link, label) => keep(link, label));
+  // A reference link (`[label][ref]`, `[label][]`) is one only when its label
+  // is defined; otherwise, as CommonMark reads it, both brackets are text a
+  // reader sees, so `[Python] [SQL]` keeps SQL.
+  const labelKey = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
+  const defined = new Set([...out.matchAll(/^[^\S\r\n]{0,3}\[([^\][]+)\]:/gm)].map(d => labelKey(d[1])));
+  const isDefined = (key) => assumeDefined || defined.has(key);
+  // The labels some link uses: `[text][ref]` uses only `ref` when `ref` is
+  // defined; otherwise each bracket may be a shortcut link of its own.
+  // `[label][]` and a bare `[label]` use `label`.
+  const used = new Set();
+  for (const m of text.matchAll(/\[([^\][]*)\](?:\s?\[([^\][]*)\])?(?![(:])/g)) {
+    const ref = m[2]?.trim() ? labelKey(m[2]) : null;
+    if (ref && isDefined(ref)) {
+      used.add(ref);
+      continue;
+    }
+    used.add(labelKey(m[1]));
+    if (ref) used.add(ref);
+  }
+  out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[([^\][]*)\]/g, (link, label, ref) =>
+    isDefined(labelKey(ref.trim() ? ref : label)) ? keep(link, label) : link);
   // A definition is dropped whole. Anything that is not one, as CommonMark
   // reads it, is text a reader sees and stays:
   //   - it starts its line, after at most three spaces, and cannot interrupt a
@@ -4403,17 +4663,25 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   //     line or the next, and may wrap, but never across a blank line;
   //   - nothing else follows on its last line.
   // A definition right under another one starts its block only once the one
-  // above is gone, so the pass repeats until nothing changes.
+  // above is gone, so the pass repeats until nothing changes. A definition no
+  // link uses (`[Languages]: Python`) reads as a line of the CV, so it stays,
+  // but it still opens the block for one under it: it is set aside as a
+  // placeholder line, which is no paragraph, and put back at the end.
   const sp = String.raw`[^\S\r\n]`;
   const wrap = String.raw`\r?\n(?!${sp}*$)`;
   const title = String.raw`(?:"(?:[^"\r\n]|${wrap})*"|'(?:[^'\r\n]|${wrap})*'|\((?:[^()\r\n]|${wrap})*\))`;
-  const paragraphAbove = String.raw`^(?!${sp}{0,3}#{1,6}(?:${sp}|$))${sp}*\S[^\r\n]*\r?\n`;
+  const paragraphAbove = String.raw`^(?!${sp}{0,3}#{1,6}(?:${sp}|$))(?!\uE000\d+\uE001\r?\n)${sp}*\S[^\r\n]*\r?\n`;
   const definition = new RegExp(String.raw`^(?<!${paragraphAbove})${sp}{0,3}\[[^\][]+\]:${sp}*(?:\r?\n${sp}*)?(?:<[^<>\r\n]*>|\S+)(?:(?:${sp}+|${sp}*\r?\n${sp}*)${title})?${sp}*(?=\r?$)`, 'gm');
+  const unused = [];
   for (let before = ''; before !== out;) {
     before = out;
-    out = out.replace(definition, (span) => (keepLines ? blankSpan(span) : ' '));
+    out = out.replace(definition, (span) => {
+      if (used.has(labelKey(/\[([^\][]+)\]/.exec(span)[1]))) return keepLines ? blankSpan(span) : ' ';
+      unused.push(span);
+      return `\uE000${unused.length - 1}\uE001`;
+    });
   }
-  return out;
+  return unused.length ? out.replace(/\uE000(\d+)\uE001/g, (_, n) => unused[n]) : out;
 }
 
 // Use the escape for backticks in the Markdown regexes so the CLI help
@@ -4645,7 +4913,9 @@ function withheldNames(title, employment = false) {
   // length stays as written; and no trailing Pandoc attribute block ("{#id .class}").
   const shown = String(title).replace(/\s*\{[^{}]*\}\s*$/, '')
     .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => codeSpanText(code));
-  const raw = stripMarkup(collapseMarkdownLinks(shown));
+  // The heading is read without the CV's definitions, so `[Harbor Scanner][hs]`
+  // counts as the name it shows when hs is defined.
+  const raw = stripMarkup(collapseMarkdownLinks(shown, { assumeDefined: true }));
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
   if (!employment) return [full];
@@ -5301,7 +5571,15 @@ function runSelfTest(missingConfigPath) {
   equal('links keep their line numbers for evidence',
     collapseMarkdownLinks('[Profile\nlink](https://example.invalid)\n[a\nb][ref]\n\n[ref]:\nhttps://x.invalid\nKafka', { keepLines: true }).split('\n').length, 8);
   equal('a line break before a link label stays before it',
-    collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]', { keepLines: true }), '\nKafka \nSpark');
+    collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]\n\n[r]: https://x.invalid', { keepLines: true }).split('\n\n')[0], '\nKafka \nSpark');
+  equal('brackets with no reference definition are text, not a link',
+    collapseMarkdownLinks('Skills: [Python] [SQL] [AWS]'), 'Skills: [Python] [SQL] [AWS]');
+  equal('a resolved reference does not use the definition named by its text',
+    collapseMarkdownLinks('[Portfolio][p]\n\n[Portfolio]: Kafka\n\n[p]: https://example.invalid/work').replace(/\s+/g, ' ').trim(),
+    'Portfolio [Portfolio]: Kafka');
+  equal('a used definition under an unused one is still removed',
+    collapseMarkdownLinks('[Project][p]\n\n[unused]: https://example.invalid/other\n[p]: https://example.invalid/kafka').replace(/\s+/g, ' ').trim(),
+    'Project [unused]: https://example.invalid/other');
   equal('no evidence unless asked',
     'evidence' in verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: missingConfigPath }), false);
   equal('two plan horizons do not trigger a coverage warning',

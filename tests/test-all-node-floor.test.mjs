@@ -32,7 +32,7 @@ test('below the Node floor the suite stops at once and says why', () => {
   const result = runAs('22.12.0', []);
   assert.equal(result.signal, null, 'the suite was still running when the timeout fired');
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /Node\.js >= 22\.13 required \(found v22\.12\.0\)/);
+  assert.match(result.stdout, /Node\.js >= 22\.19 required \(found v22\.12\.0\)/);
   assert.match(result.stdout, /https:\/\/nodejs\.org/);
   assert.doesNotMatch(result.stdout, /test suite/, 'a run started below the floor');
 });
@@ -41,7 +41,7 @@ test('an --only run below the floor stops the same way', () => {
   const result = runAs('22.12.0', ['--only', 'test-all-flags']);
   assert.equal(result.signal, null, 'the suite was still running when the timeout fired');
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /Node\.js >= 22\.13 required/);
+  assert.match(result.stdout, /Node\.js >= 22\.19 required/);
   assert.doesNotMatch(result.stdout, /test suite/);
 });
 
@@ -67,7 +67,7 @@ test('a usage error is still reported as one below the floor', () => {
 test('on the floor itself the check lets the suite start', () => {
   // --only with a filter that matches nothing reaches the runner and returns
   // fast, without running a suite.
-  const result = runAs('22.13.0', ['--only', 'no-such-suite-matches-this-filter']);
+  const result = runAs('22.19.0', ['--only', 'no-such-suite-matches-this-filter']);
   assert.equal(result.signal, null, 'the suite was still running when the timeout fired');
   assert.doesNotMatch(result.stdout, /required \(found/);
   assert.match(result.stdout, /test suite/);

@@ -72,8 +72,9 @@ import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {
-  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readMachineSummary, readProfileTarget,
+  COMP_FIELDS, compFromReport, isPosted, normalizeCompFields, normalizeSalary, readProfileTarget,
 } from './lib/comp-fields.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 
@@ -162,10 +163,12 @@ const SCHEMA_FIELDS = {
 // the columns it never captured. 3: status_events are rebuilt from the
 // ledger and carry a `source` (#5555). 4: the comp_*, salary_* and pay_* columns
 // are filled from each report; an index a release without them re-synced is
-// stamped 3 with the columns present but empty. 5: each row records its own #
-// cell in `num_cell`, which tells a duplicate row from the one whose id it
-// takes over (#9101).
-const SCHEMA_VERSION = '5';
+// stamped 3 with the columns present but empty. 5: the shared Machine Summary
+// reader (#8734) reads four-backtick and indented fences the old one skipped,
+// so an index stamped 4 can hold null pay for a report that states it. 6: each
+// row records its own # cell in `num_cell`, which tells a duplicate row from
+// the one whose id it takes over (#9101).
+const SCHEMA_VERSION = '6';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
@@ -355,9 +358,10 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   if (path) {
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
-  const ms = md ? readMachineSummary(md) : null;
+  const ms = md ? loadMachineSummary(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
+  let statedPeriod;
   // The scorer writes advertised_comp but not always comp_source: read the
   // posted figure with the report parser. Market figures never become pay.
   if (md && !(fields && isPosted(fields.comp_source))) {
@@ -365,11 +369,13 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     if (found.status === 'parsed' && found.fields) {
       fields = found.fields;
       text = text || found.evidence?.[0] || '';
+      // The evidence can be a whole line; keep the period of the range the parser chose.
+      statedPeriod = found.statedPeriod ?? null;
     }
   }
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
-  const pay = (fields && payRecord(fields, { text, derivedOn: localToday() })) || NO_PAY;
+  const pay = (fields && payRecord(fields, { text, statedPeriod, derivedOn: localToday() })) || NO_PAY;
   return [
     ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
     salary ? salary.min : null,
