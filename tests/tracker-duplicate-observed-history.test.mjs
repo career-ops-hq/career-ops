@@ -185,6 +185,75 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  // Two rows alike in number, date, company and role, each with its own hand
+  // edit. The notes differ here only so that a test can name one of them.
+  const TWIN_A = '| 42 | 2026-09-01 | Acme | Backend Engineer | 4.2/5 | Discarded | ❌ | — | first |';
+  const TWIN_B = '| 42 | 2026-09-01 | Acme | Backend Engineer | 4.2/5 | Interview | ❌ | — | second |';
+  function twinsByHand(a = TWIN_A, b = TWIN_B) {
+    const before = [a.replace('| Discarded |', '| Evaluated |'), b.replace('| Interview |', '| Applied |')];
+    const sb = sandbox([...before, GAMMA]);
+    sync(sb);
+    edit(sb, before[0], a);
+    edit(sb, before[1], b);
+    sync(sb);
+    return sb;
+  }
+
+  test('identical rows keep their own history while both are there', () => {
+    const sb = twinsByHand();
+    try {
+      appendFileSync(sb.tracker, `${DELTA}\n`);
+      sync(sb);
+      assert.deepEqual(history(sb, 42), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+      assert.deepEqual(history(sb, 45), { company: 'Delta', events: ['Evaluated'] });
+      assert.deepEqual(history(sb, 46), { company: 'Acme', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  for (const [name, a, b] of [
+    ['identical rows', TWIN_A, TWIN_B],
+    ['#01 and #1 on one date', TWIN_A.replace('| 42 |', '| 01 |'), TWIN_B.replace('| 42 |', '| 1 |')],
+  ]) {
+    test(`deleting one of ${name} drops the history instead of moving it`, () => {
+      const sb = twinsByHand(a, b);
+      try {
+        edit(sb, `${a}\n`, '');
+        sync(sb);
+        const id = Number(b.split('|')[1]);
+        assert.deepEqual(history(sb, id), { company: 'Acme', events: ['Interview'] });
+      } finally {
+        rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+      }
+    });
+
+    test(`export --out over ${name} keeps each row's history`, () => {
+      const sb = twinsByHand(a, b);
+      try {
+        run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
+        assert.match(readFileSync(sb.tracker, 'utf-8'), /\| 45 \| 2026-09-01 \| Acme \|/);
+        sync(sb);
+        assert.deepEqual(history(sb, Number(a.split('|')[1])), { company: 'Acme', events: ['Evaluated', 'Discarded*'] });
+        assert.deepEqual(history(sb, 45), { company: 'Acme', events: ['Applied', 'Interview*'] });
+      } finally {
+        rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+      }
+    });
+  }
+
+  test('a date edit that makes #01 and #1 alike never swaps their histories', () => {
+    const sb = paddedAndPlainByHand();
+    try {
+      edit(sb, '| 01 | 2026-09-01 |', '| 01 | 2026-09-05 |');
+      sync(sb);
+      assert.deepEqual(history(sb, 1), { company: 'Acme', events: ['Discarded'] });
+      assert.deepEqual(history(sb, 2), { company: 'Acme', events: ['Interview'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   test('correcting a duplicate\'s date keeps its history', () => {
     // The date is part of a row's identity, but no other row carries Beta's
     // number, company and role, so a new date alone still names Beta.
@@ -206,6 +275,65 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
       appendFileSync(sb.tracker, `${DELTA}\n`);
       sync(sb);
       assert.deepEqual(history(sb, 45), { company: 'Delta', events: ['Evaluated'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  // Makes the index look like one built before num_cell existed.
+  async function dropNumCell(sb) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(sb.dir, 'data', 'applications.db'));
+    db.exec("ALTER TABLE applications DROP COLUMN num_cell; UPDATE meta SET value = '5' WHERE key = 'schema_version'");
+    db.close();
+  }
+
+  test('an index from before num_cell keeps its history on upgrade', async () => {
+    const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+    try {
+      await dropNumCell(sb);
+      assert.deepEqual(history(sb, 45), { company: 'Beta', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  test('an index from before num_cell keeps Beta\'s history when its id moves in the same sync', async () => {
+    const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+    try {
+      await dropNumCell(sb);
+      appendFileSync(sb.tracker, `${DELTA}\n`);
+      assert.deepEqual(history(sb, 45), { company: 'Delta', events: ['Evaluated'] });
+      assert.deepEqual(history(sb, 46), { company: 'Beta', events: ['Applied', 'Interview*'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  test('two processes adding num_cell to one index both succeed', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { openDb } = await import('../tracker.mjs');
+    const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+    const path = join(sb.dir, 'data', 'applications.db');
+    let raced = false;
+    // The other process adds the column right after this one has read the old ones.
+    class Raced extends DatabaseSync {
+      prepare(sql) {
+        const statement = super.prepare(sql);
+        if (raced || sql !== 'PRAGMA table_info(applications)') return statement;
+        raced = true;
+        const columns = statement.all();
+        const other = new DatabaseSync(path);
+        other.exec('ALTER TABLE applications ADD COLUMN num_cell TEXT');
+        other.close();
+        return { all: () => columns };
+      }
+    }
+    try {
+      await dropNumCell(sb);
+      openDb(Raced, path).close();
+      assert.ok(raced);
+      assert.deepEqual(history(sb, 45), { company: 'Beta', events: ['Applied', 'Interview*'] });
     } finally {
       rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
     }

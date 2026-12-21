@@ -288,7 +288,14 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
     if (!columns.includes('extras')) {
       db.exec("ALTER TABLE applications ADD COLUMN extras TEXT NOT NULL DEFAULT '{}'");
     }
-    if (!columns.includes('num_cell')) db.exec('ALTER TABLE applications ADD COLUMN num_cell TEXT');
+    // Checked again under the write lock: a second opener that read the old
+    // columns waits here, and must then find num_cell rather than add it twice.
+    if (!columns.includes('num_cell')) {
+      db.exec('BEGIN IMMEDIATE');
+      const added = db.prepare('PRAGMA table_info(applications)').all().some(c => c.name === 'num_cell');
+      if (!added) db.exec('ALTER TABLE applications ADD COLUMN num_cell TEXT');
+      db.exec('COMMIT');
+    }
     // Before #5555 every event was an observation: the first one per row the
     // status the first sync saw, each later one a change a sync saw. Labelled
     // that way, the next sync replaces the ones the ledger explains and keeps
@@ -865,24 +872,24 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * (#9101). A duplicate or malformed # gets an id past the highest number in the
  * file, and that id changes whenever the highest number does.
  *
- * 1. Same number, date, company and role: the same row. The number is the
- *    parsed one, so `export --out` rewriting `01` as `1` keeps the match; a
- *    malformed # cell compares as written. The date keeps `01` and a later
- *    `1` for one company and role apart, whichever of them a deletion or an
- *    export changes. Rows that share all four pair in file order.
- * 2. Then number, company and role, where exactly one unpaired row on each
- *    side carries them: a corrected date keeps its history, and rows the date
- *    was needed to tell apart stay apart.
- * 3. Otherwise a row whose number no other row carries pairs with the previous
- *    row of that id, if no other row carried that number there either (the
- *    ledger names a row by its number, so a corrected company or role keeps its
- *    history), or if that row had the same company and role (`export --out`
- *    writes the id the index assigned into a duplicate's # cell). A previous
- *    row indexed before `num_cell` existed has no # cell on record and pairs by
- *    id, as every sync did before #9101.
+ * Each step looks only at the rows the steps before it left unpaired.
  *
- * A previous row left unpaired has gone from the tracker or can no longer be
- * told apart from another, and its events are dropped rather than given to a
+ * 1. Same number, date, company and role, when both sides have equally many
+ *    such rows; those pair in file order. With a different count, one of them
+ *    left or arrived and nothing says which. The number is the parsed one, and
+ *    a malformed # cell compares as written.
+ * 2. Same date, company and role, when each such row's number is now the id the
+ *    index gave the row in its place: `export --out` writes the ids into the
+ *    # cells. Rows indexed before `num_cell` existed have no number on record,
+ *    so for them equal counts are enough.
+ * 3. Same number, company and role, when exactly one row on each side has them:
+ *    a corrected date.
+ * 4. Same id, when that number belongs to one row on both sides: the ledger
+ *    names a row by its number, so a corrected company or role keeps its
+ *    history.
+ *
+ * A previous row left unpaired has gone from the tracker or cannot be told
+ * apart from another, and its events are dropped rather than given to a
  * different application.
  *
  * @param {{id: number, num_cell: string|null, date: string, company: string, role: string}[]} previous
@@ -892,35 +899,34 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  * @returns {Map<number, number>} This sync's id → the previous id of that row.
  */
 function pairPreviousRows(previous, apps) {
-  const identity = (numCell, ...fields) => JSON.stringify([parseApplicationId(numCell) ?? numCell, ...fields]);
-  const groupBy = (rows, keyOf) => {
-    const groups = new Map();
-    for (const row of rows) {
-      const key = keyOf(row);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
-    }
-    return groups;
-  };
+  const numberOf = (numCell) => parseApplicationId(numCell) ?? numCell;
   const previousOf = new Map();
   const paired = new Set();
   const pair = (a, p) => {
     previousOf.set(a.id, p.id);
     paired.add(p.id);
   };
+  // Groups the unpaired rows of both sides by `keyOf`, and pairs a group in
+  // file order when both sides have equally many rows and `accept` agrees.
+  const pairGroups = (keyOf, accept) => {
+    const groups = new Map();
+    const add = (side, row, numCell) => {
+      const key = JSON.stringify(keyOf(row, numberOf(numCell)));
+      if (!groups.has(key)) groups.set(key, { before: [], now: [] });
+      groups.get(key)[side].push(row);
+    };
+    for (const p of previous) if (!paired.has(p.id)) add('before', p, p.num_cell);
+    for (const a of apps) if (!previousOf.has(a.id)) add('now', a, a.numCell);
+    for (const { before, now } of groups.values()) {
+      if (before.length !== now.length || !accept(before, now)) continue;
+      now.forEach((a, i) => pair(a, before[i]));
+    }
+  };
 
-  const byIdentity = groupBy(previous.filter(p => p.num_cell !== null), p => identity(p.num_cell, p.date, p.company, p.role));
-  for (const a of apps) {
-    const p = byIdentity.get(identity(a.numCell, a.date, a.company, a.role))?.shift();
-    if (p) pair(a, p);
-  }
-
-  const withoutDate = (numCell, row) => identity(numCell, row.company, row.role);
-  const previousLeft = groupBy(previous.filter(p => p.num_cell !== null && !paired.has(p.id)), p => withoutDate(p.num_cell, p));
-  for (const [key, appsLeft] of groupBy(apps.filter(a => !previousOf.has(a.id)), a => withoutDate(a.numCell, a))) {
-    const candidates = previousLeft.get(key) ?? [];
-    if (appsLeft.length === 1 && candidates.length === 1) pair(appsLeft[0], candidates[0]);
-  }
+  pairGroups((row, number) => [number, row.date, row.company, row.role], () => true);
+  pairGroups((row) => [row.date, row.company, row.role], (before, now) =>
+    now.every((a, i) => before[i].num_cell === null || numberOf(a.numCell) === before[i].id));
+  pairGroups((row, number) => [number, row.company, row.role], (before) => before.length === 1);
 
   const countNumbers = (cells) => {
     const counts = new Map();
@@ -932,13 +938,9 @@ function pairPreviousRows(previous, apps) {
   const ownsUniqueNumber = (numCell, id, numberCounts) => parseApplicationId(numCell) === id && numberCounts.get(id) === 1;
   const previousById = new Map(previous.map(p => [p.id, p]));
   for (const a of apps) {
-    if (previousOf.has(a.id)) continue;
     const p = previousById.get(a.id);
-    if (!p || paired.has(p.id)) continue;
-    const sameRow = p.num_cell === null
-      || (ownsUniqueNumber(a.numCell, a.id, counts)
-        && (ownsUniqueNumber(p.num_cell, p.id, previousCounts) || (p.company === a.company && p.role === a.role)));
-    if (sameRow) pair(a, p);
+    if (!p || previousOf.has(a.id) || paired.has(p.id)) continue;
+    if (ownsUniqueNumber(a.numCell, a.id, counts) && ownsUniqueNumber(p.num_cell, p.id, previousCounts)) pair(a, p);
   }
   return previousOf;
 }
