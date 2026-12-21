@@ -176,3 +176,18 @@ test('a salary followed by an excluded bonus keeps the annual cue', () => {
   assert.deepEqual(range('$120,000 annual base salary excluding bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
   assert.deepEqual(range('Paid monthly: $8,000 with an annual discretionary performance-based cash bonus'), [96000, 96000, 'USD', 'year']);
 });
+
+test('whitespace and a short leading group still belong to the figure', () => {
+  // CodeRabbit on #8815: a tab stopped the walk, and a one- or two-digit leading
+  // group was left behind.
+  assert.deepEqual(range('120000	€'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('40	k€'), [40000, 40000, 'EUR', 'year']);
+  assert.deepEqual(range('80 000 €'), [80000, 80000, 'EUR', 'year']);
+  assert.deepEqual(range('1 200 000 €'), [1200000, 1200000, 'EUR', 'year']);
+});
+
+test('a hyphenated bonus qualifier still names the cycle', () => {
+  // CodeRabbit on #8815: "salary-linked" was read as the salary word.
+  assert.deepEqual(range('Paid monthly: $8,000 with an annual salary-linked bonus'), [96000, 96000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual base salary excluding bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
+});
