@@ -1104,6 +1104,10 @@ function afterDateNamesState(cell, states) {
   const text = statusTextAfterDate(cell)
     .replace(/^[\s,;:–—-]+/, '')
     .replace(/\*\*/g, '')
+    // The state can carry a date of its own: `Rejected (2026-12-02)`,
+    // `Rejected 2026-12-02`.
+    .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
+    .replace(/^[\s,;:–—-]+/, '')
     .trim()
     .toLowerCase();
   if (!text) return false;

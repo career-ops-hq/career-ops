@@ -92,3 +92,17 @@ test('a decorated row with no URL still lands in noUrl', () => {
   assert.deepEqual(targets, []);
   assert.deepEqual(noUrl, [1]);
 });
+
+test('a state behind the date still reads when it carries a date of its own', () => {
+  // CodeRabbit on #9679: `, Rejected (2026-12-02)` is Rejected, not an unknown
+  // text, so the row is not swept and not planned for discard.
+  const text = tracker(
+    row(1, 'Evaluated 2026-12-01, Rejected (2026-12-02)', 'https://jobs.example.com/1'),
+    row(2, 'Evaluated 2026-12-01, Discarded 2026-12-02', 'https://jobs.example.com/2'),
+  );
+  const urls = [1, 2].map(n => `https://jobs.example.com/${n}`);
+  const { targets, superseded } = trackerLivenessTargets(text, { states: STATES });
+  assert.deepEqual(targets, []);
+  assert.deepEqual(superseded, [1, 2]);
+  assert.deepEqual(planExpiredDiscards(text, urls, { states: STATES }), []);
+});
