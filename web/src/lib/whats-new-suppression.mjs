@@ -201,14 +201,21 @@ function distinctPostings(a, b, aggregator) {
   return a.host === b.host && postingUrlRelation(a.url, b.url) === "distinct";
 }
 
-// A processed (`- [x]`) row of data/pipeline.md. Only the checked box counts:
-// `- [!]` is a blocked row that is still pending (it needs the user) and an
-// open `- [ ]` row is not triaged at all.
-const PROCESSED_ROW = /^\s*-\s*\[[xX]\]/;
+// A processed (`- [x]`) row of data/pipeline.md; $1 is the row body. Only the
+// checked box counts: `- [!]` is a blocked row that is still pending (it needs
+// the user) and an open `- [ ]` row is not triaged at all.
+const PROCESSED_ROW = /^\s*-\s*\[[xX]\]\s*(.*)$/;
 
-// Every http(s) URL on a row. `|` ends it — the row's cell separator cannot
-// appear unencoded in a URL — while `~` and `)` must not, so a struck-out URL
-// is unwrapped and a parenthesised tail is not cut off.
+// A Markdown link in a row's note: `[label](https://…)`. Its destination is the
+// URL the row names; the label is prose. Read before the bare-URL scan — and
+// blanked out of it — so the `](` glue cannot fuse label and destination into
+// one token normalizeUrl cannot key.
+const MARKDOWN_LINK = /\[[^\]]*\]\(\s*(https?:\/\/[^\s)]+)\s*\)/gi;
+
+// Every bare http(s) URL on a row. `|` ends it — the row's cell separator
+// cannot appear unencoded in a URL — while `~` and `)` must not, so a
+// parenthesised tail is not cut off and a struck-out URL keeps its markers
+// until the row says whether they are a wrapper.
 const ROW_URLS = /https?:\/\/[^\s|]+/gi;
 
 /**
@@ -236,11 +243,21 @@ const ROW_URLS = /https?:\/\/[^\s|]+/gi;
  */
 export function processedUrlKeys(md) {
   const keys = new Set();
+  const add = (raw) => {
+    const key = normalizeUrl(unwrapReportUrlToken(raw));
+    if (key) keys.add(key);
+  };
   for (const line of String(md ?? "").split(/\r?\n/)) {
-    if (!PROCESSED_ROW.test(line)) continue;
-    for (const token of line.match(ROW_URLS) ?? []) {
-      const key = normalizeUrl(unwrapReportUrlToken(token.replace(/^~~+|~~+$/g, "")));
-      if (key) keys.add(key);
+    const row = PROCESSED_ROW.exec(line);
+    if (!row) continue;
+    // `~~…~~` wraps the whole entry (modes/pipeline.md writes an expired row
+    // that way), so its markers come off the URLs it wraps. A trailing `~` on
+    // an unwrapped row is part of the URL: /jobs/abc~~ is not /jobs/abc.
+    const struck = row[1].startsWith("~~");
+    const body = struck ? row[1].replace(/^~~+/, "") : row[1];
+    for (const link of body.matchAll(MARKDOWN_LINK)) add(link[1]);
+    for (const token of body.replace(MARKDOWN_LINK, " ").match(ROW_URLS) ?? []) {
+      add(struck ? token.replace(/~~+$/, "") : token);
     }
   }
   return keys;

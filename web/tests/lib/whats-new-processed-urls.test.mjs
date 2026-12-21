@@ -84,6 +84,26 @@ test("a URL followed by punctuation or wrapped in a link still keys", () => {
   }
 });
 
+test("a markdown link in the note names its destination, not the label", () => {
+  // A note can link the listing instead of pasting it. Read as one bare token,
+  // label and destination are glued together by `](` and no URL can be keyed.
+  const got = keys(
+    "- [x] #12 | https://jobs.example.com/789 | Initech | PM | note: [the listing](https://www.linkedin.com/jobs/view/42/)",
+  );
+  assert.equal(got.has("https://www.linkedin.com/jobs/view/42"), true);
+  assert.equal(got.has("https://jobs.example.com/789"), true);
+  assert.equal([...got].some((key) => key.includes("](")), false, "the glued label+destination token is not a key");
+});
+
+test("a trailing tilde on an unwrapped row is part of the URL", () => {
+  // `~~…~~` wraps the WHOLE entry; it is not a decoration on a URL. Taking the
+  // markers off an unwrapped row would key /jobs/abc — a different posting
+  // from the /jobs/abc~~ the row actually names.
+  const got = keys("- [x] https://boards.example.com/jobs/abc~~ | Acme | PM");
+  assert.equal(got.has("https://boards.example.com/jobs/abc~~"), true);
+  assert.equal(got.has("https://boards.example.com/jobs/abc"), false);
+});
+
 test("a token that is not a URL is dropped, not keyed to the empty string", () => {
   // An empty key would match any scan row whose URL also failed to key.
   const got = keys("- [x] https:// | Acme | PM");
