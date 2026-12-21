@@ -29,6 +29,10 @@ export const STATUS_ALIAS = {
   "已评估": "EVALUATED",
   "已評估": "EVALUATED",
   evaluado: "EVALUATED", // web-only: not in states.yml
+  "évalué": "EVALUATED",
+  "évaluée": "EVALUATED",
+  evalue: "EVALUATED",
+  evaluee: "EVALUATED",
   // Speculative — states.yml `speculative`
   spec: "SPECULATIVE",
   gambit: "SPECULATIVE",
@@ -43,6 +47,12 @@ export const STATUS_ALIAS = {
   "已申请": "APPLIED",
   "已投遞": "APPLIED",
   "已申請": "APPLIED",
+  "postulé": "APPLIED",
+  "postulée": "APPLIED",
+  postule: "APPLIED",
+  postulee: "APPLIED",
+  "candidature envoyée": "APPLIED",
+  "candidature envoyee": "APPLIED",
   // Responded — states.yml `responded`
   respondido: "RESPONDED",
   "yanıt verildi": "RESPONDED",
@@ -53,6 +63,8 @@ export const STATUS_ALIAS = {
   "已回复": "RESPONDED",
   "已回覆": "RESPONDED",
   contestada: "RESPONDED", // web-only: not in states.yml
+  "répondu": "RESPONDED",
+  repondu: "RESPONDED",
   // Assessment — states.yml `assessment`
   screening: "ASSESSMENT",
   "online assessment": "ASSESSMENT",
@@ -62,17 +74,20 @@ export const STATUS_ALIAS = {
   "测评": "ASSESSMENT",
   "筆試": "ASSESSMENT",
   "測評": "ASSESSMENT",
+  "test technique": "ASSESSMENT",
   // Interview — states.yml `interview`
   entrevista: "INTERVIEW",
   "mülakat": "INTERVIEW",
   mulakat: "INTERVIEW",
   "面试": "INTERVIEW",
   "面試": "INTERVIEW",
+  entretien: "INTERVIEW",
   // Offer — states.yml `offer`
   oferta: "OFFER",
   teklif: "OFFER",
   "录用": "OFFER",
   "錄用": "OFFER",
+  offre: "OFFER",
   // Rejected — states.yml `rejected`
   rechazado: "REJECTED",
   rechazada: "REJECTED",
@@ -80,6 +95,14 @@ export const STATUS_ALIAS = {
   "已拒绝": "REJECTED",
   "被拒": "REJECTED",
   "已拒絕": "REJECTED",
+  "refusé": "REJECTED",
+  "refusée": "REJECTED",
+  refuse: "REJECTED",
+  refusee: "REJECTED",
+  "rejeté": "REJECTED",
+  "rejetée": "REJECTED",
+  rejete: "REJECTED",
+  rejetee: "REJECTED",
   // Discarded — states.yml `discarded`
   descartado: "DISCARDED",
   descartada: "DISCARDED",
@@ -96,6 +119,10 @@ export const STATUS_ALIAS = {
   "已放棄": "DISCARDED",
   "放棄": "DISCARDED",
   "已關閉": "DISCARDED",
+  "abandonné": "DISCARDED",
+  "abandonnée": "DISCARDED",
+  abandonne: "DISCARDED",
+  abandonnee: "DISCARDED",
   duplicado: "DISCARDED", // web-only: not in states.yml
   repost: "DISCARDED", // web-only: not in states.yml
   // SKIP — states.yml `skip`
@@ -112,6 +139,7 @@ export const STATUS_ALIAS = {
   "不投": "SKIP",
   "跳过": "SKIP",
   "跳過": "SKIP",
+  "ne pas postuler": "SKIP",
   // Hired — states.yml `hired`
   contratado: "HIRED",
   contratada: "HIRED",
@@ -125,6 +153,10 @@ export const STATUS_ALIAS = {
   "işe alindi": "HIRED",
   "已入职": "HIRED",
   "已入職": "HIRED",
+  "embauché": "HIRED",
+  "embauchée": "HIRED",
+  embauche: "HIRED",
+  embauchee: "HIRED",
 };
 
 /**

@@ -933,6 +933,17 @@ export function userFileWriteTarget(path) {
 }
 
 /**
+ * The transition ledger sits beside the tracker file, so CAREER_OPS_TRACKER
+ * redirects (tests, custom layouts) keep it next to the tracker it describes.
+ *
+ * @param {string} trackerPath
+ * @returns {string}
+ */
+export function statusLogPath(trackerPath) {
+  return join(dirname(trackerPath), 'status-log.tsv');
+}
+
+/**
  * Append whole rows to a line-oriented user file (status-log.tsv, scan-history.tsv,
  * scan-runs.tsv, portal-health.tsv), first closing an unterminated last row.
  *
@@ -948,9 +959,12 @@ export function userFileWriteTarget(path) {
  *
  * @param {string} path - Ledger file.
  * @param {string} text - One or more complete rows, each ending in a newline.
+ * @param {{rollback?: boolean}} [options] - `rollback: false` leaves the file as
+ *   a failed append left it. For a file whose writers share no lock: cutting it
+ *   back could remove a row another writer added meanwhile.
  * @returns {void}
  */
-export function appendLedgerRows(path, text) {
+export function appendLedgerRows(path, text, { rollback = true } = {}) {
   let lead = '';
   let before = 0;
   let existed = false;
@@ -986,6 +1000,7 @@ export function appendLedgerRows(path, text) {
   try {
     appendFileSync(path, lead + text, 'utf-8');
   } catch (err) {
+    if (!rollback) throw err;
     try {
       truncateSync(path, before);
     } catch (undoErr) {
