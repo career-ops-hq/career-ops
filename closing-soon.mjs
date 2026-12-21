@@ -173,7 +173,7 @@ const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|co
 // A request for a move is not the move: "extension requested to Nov 5" and
 // "requested an extension to Nov 5" keep the stated date, while "as requested,
 // deadline extended to Nov 5" reports the move that was asked for (#9676).
-const PENDING_REQUEST_RE = /\b(?:extension\s+requested|request(?:ed|ing)?\s+(?:an?\s+)?(?:extension|delay|more\s+time|new\s+(?:deadline|closing\s+date))|request(?:ed|ing)?\s+to\s+(?:extend|move|postpone|push))\b/i;
+const PENDING_REQUEST_RE = /\b(?:extension\s+requested|request(?:ed|ing)?\s+(?:an?\s+)?(?:extension|delay|more\s+time|new\s+(?:deadline|closing\s+date))|request(?:ed|ing)?\s+to\s+(?:be\s+)?(?:extend(?:ed)?|move[ds]?|postpone[ds]?|push(?:ed)?))\b/i;
 // A cue in a later sentence has to say what it moved: "closes 2026-10-22.
 // Deadline extended to 2026-11-05" is this posting's deadline, while "closes
 // 2026-10-22. Training extended to 2026-11-05" is some other date (#9676).
@@ -182,6 +182,28 @@ const CROSS_SENTENCE_SUBJECT_RE = /\b(?:deadline|closing|closes?|close|applicati
 // ("Nov. 5", "Jan. 2, 2027") is not one, and a semicolon joins two clauses of
 // the same statement ("closing date 2026-10-22; extension to 2026-11-05").
 const SENTENCE_BREAK_RE = /[.!?](?!\s*\d)(?=\s)/g;
+// A period that ends no sentence: a weekday abbreviation in front of a date
+// ("closes Thu. Oct 22, 2026 (extended to ...)").
+const ABBREVIATION_PERIOD_RE = /\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\.$/i;
+
+/** Offsets of the sentence breaks in `text`, with dates and abbreviations left out. */
+function sentenceBreaks(text) {
+  const positions = [];
+  for (const m of text.matchAll(SENTENCE_BREAK_RE)) {
+    if (ABBREVIATION_PERIOD_RE.test(text.slice(0, m.index + 1))) continue;
+    positions.push(m.index);
+  }
+  return positions;
+}
+
+/** Offset just past the last clause break: a semicolon or a sentence break. */
+function lastClauseBreak(text) {
+  let index = 0;
+  for (const m of text.matchAll(/;/g)) index = Math.max(index, m.index + 1);
+  const breaks = sentenceBreaks(text);
+  if (breaks.length) index = Math.max(index, breaks[breaks.length - 1] + 1);
+  return index;
+}
 
 /**
  * The date a note announces as the new deadline, when it says the deadline
@@ -203,13 +225,16 @@ function extensionDate(text, today) {
   // carries a period inside the date, and "Deadline extended to ..." as its own
   // sentence is the same announcement.
   if (EXTENSION_OTHER_SUBJECT.test(before)) return null;
-  // "extension requested to Nov 5" asks for a move; it does not make one.
-  if (PENDING_REQUEST_RE.test(before + cue[0])) return null;
+  // "extension requested to Nov 5" asks for a move; it does not make one. Only
+  // the clause holding the cue decides: "closes X; requested an extension;
+  // deadline extended to Y" reports the move that was asked for.
+  if (PENDING_REQUEST_RE.test(before.slice(lastClauseBreak(before)) + cue[0])) return null;
   // Across a sentence break the announcement has to name the deadline it moved.
-  const breaks = [...before.matchAll(SENTENCE_BREAK_RE)];
+  // The cue counts as part of its sentence: "Now closes" and "New deadline:"
+  // are the subject the cue itself consumed.
+  const breaks = sentenceBreaks(before);
   if (breaks.length > 0) {
-    const last = breaks[breaks.length - 1];
-    const sentence = before.slice(last.index + last[0].length);
+    const sentence = before.slice(breaks[breaks.length - 1] + 1) + cue[0];
     if (!CROSS_SENTENCE_SUBJECT_RE.test(sentence)) return null;
   }
   const read = readDate(text.slice(cue.index + cue[0].length), today);

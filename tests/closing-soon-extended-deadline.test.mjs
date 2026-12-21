@@ -116,3 +116,27 @@ test('a cross-sentence announcement has to name what it moved', () => {
   assert.deepEqual(dates('closes 2026-10-22. Deadline extended to 2026-11-05'), ['2026-11-05']);
   assert.deepEqual(dates('closes 2026-10-22. It has been extended to 2026-11-05'), ['2026-11-05']);
 });
+
+test('a passive request for a move is still a request', () => {
+  // CodeRabbit on #9676: `requested to be extended` asks for the move.
+  assert.deepEqual(dates('closes 2026-10-22 (requested to be extended to 2026-11-05)'), ['2026-10-22']);
+});
+
+test('a weekday abbreviation is no sentence break', () => {
+  // CodeRabbit on #9676: "Thu." carries a period that ends no sentence.
+  assert.deepEqual(dates('closes Thu. Oct 22, 2026 (extended to 2026-11-05)'), ['2026-11-05']);
+});
+
+test('a request in an earlier clause does not block a later confirmed move', () => {
+  // CodeRabbit on #9676: only the clause holding the cue decides whether the
+  // announcement asks for a move or reports one.
+  assert.deepEqual(dates('closes 2026-10-22; requested an extension; deadline extended to 2026-11-05'), ['2026-11-05']);
+  assert.deepEqual(dates('closes 2026-10-22. Requested an extension. Deadline extended to 2026-11-05.'), ['2026-11-05']);
+});
+
+test('a cue that carries the subject is read with its own sentence', () => {
+  // CodeRabbit on #9676: "Now closes" and "New deadline:" hold the subject the
+  // cue consumed, so the sentence before them is not empty.
+  assert.deepEqual(dates('closes 2026-10-22. Now closes 2026-11-05'), ['2026-11-05']);
+  assert.deepEqual(dates('closes 2026-10-22. New deadline: 2026-11-05'), ['2026-11-05']);
+});
