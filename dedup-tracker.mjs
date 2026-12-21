@@ -577,8 +577,8 @@ const content = trackerTransaction
   ? trackerTransaction.read()
   : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
-// Header-aware column map (tolerates an inserted Location column, etc.).
-COLMAP = resolveColumns(lines);
+// Only the header can use a legacy layout. This writer still rebuilds pipe rows.
+COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
 
 // Parse all entries
 const entries = [];
@@ -729,6 +729,16 @@ for (const [company, companyEntries] of groups) {
     // Keep the one with highest score
     cluster.sort((a, b) => parseScore(b.score) - parseScore(a.score));
     const keeper = cluster[0];
+
+    // A second report belongs in Notes. Without that column, keep the group
+    // intact before promoting status or redirecting the removed rows' history.
+    if (COLMAP.notes == null) {
+      const donor = cluster.find(row => row.report !== keeper.report && !isUnsetUrlCell(row.report));
+      if (donor) {
+        console.warn(`⚠️  Skipping merge into #${keeper.num}: no Notes column to preserve the report from #${donor.num}.`);
+        continue;
+      }
+    }
 
     // Check if any removed entry has more advanced status
     let bestStatusRank = statusRank(keeper.status);
