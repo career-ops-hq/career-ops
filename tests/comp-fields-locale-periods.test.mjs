@@ -134,3 +134,19 @@ test('"a week" beside a payroll cadence keeps the stated weekly period', () => {
   // The cadence still decides when the figure states no period.
   assert.deepEqual(range('$4,000 biweekly'), [104000, 104000, 'USD', 'year']);
 });
+
+test('an ISO code after the figure keeps the money anchor', () => {
+  // CodeRabbit on #8815: "1,000 USD a week" failed the anchor, so the payroll
+  // cadence decided the period and a weekly figure read as fortnightly.
+  assert.deepEqual(range('1,000 USD a week, paid biweekly'), [52000, 52000, 'USD', 'year']);
+  assert.deepEqual(range('120,000 USD a year, paid biweekly'), [120000, 120000, 'USD', 'year']);
+  // The cadence still decides when the figure states no period.
+  assert.deepEqual(range('$4,000 biweekly'), [104000, 104000, 'USD', 'year']);
+});
+
+test('a review phrase joined by "and" still names the cycle', () => {
+  // CodeRabbit on #8815: the conjunction guard stopped the scan before
+  // "reviews", so a monthly figure with an annual review cycle read as yearly.
+  assert.deepEqual(range('Paid monthly: $8,000 (annual compensation and performance reviews)'), [96000, 96000, 'USD', 'year']);
+  assert.deepEqual(range('$120,000 annual salary plus bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
+});
