@@ -270,6 +270,30 @@ test('the local period search keeps the full-line decision for PCM', () => {
   assert.deepEqual(range('£10,000 per\n\ncalendar month'), [10000, 10000, 'GBP', 'year']);
 });
 
+test('a local period written before a "pcm" figure keeps the band', () => {
+  assert.deepEqual(range('€45.000 – 60.000 por año, bonus £2,500 pcm'), [45000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000 jährlich (€5.000 pcm)'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('£30,000 - £36,000 jährlich, £2,500 pcm'), [30000, 36000, 'GBP', 'year']);
+  assert.deepEqual(range('£20 - £25 pro Stunde, £2,500 pcm'), [20, 25, 'GBP', 'hour']);
+  // Written first, "pcm" is the band's period, as "per month" is.
+  for (const text of ['£2,500 - £3,000 pcm, bonus jährlich', '£2,500 - £3,000 per month, bonus jährlich']) {
+    assert.deepEqual(range(text), [30000, 36000, 'GBP', 'year'], text);
+    assert.equal(parseCompText(text).statedPeriod, 'month', text);
+  }
+});
+
+test('a "pcm" wrapped onto the next line stays with its band when bands are compared', () => {
+  // Mixed units are refused whichever line the marker sits on.
+  for (const text of [
+    '£2,000 - £2,500 pcm\n£40,000 - £50,000 per year',
+    '£2,000 - £2,500\npcm\n£40,000 - £50,000 per year',
+    '£2,000 - £2,500\r\npcm\r\n£40,000 - £50,000 per year',
+  ]) {
+    assert.equal(parseCompText(text), null, text);
+  }
+  assert.deepEqual(range('£2,000 - £2,500\npcm\n£2,600 - £3,000 pcm'), [24000, 36000, 'GBP', 'year']);
+});
+
 test('a verbatim advertised_comp in Portuguese reaches the tracker as yearly pay', () => {
   const md = '# Eval\n\n## Machine Summary\n\n```yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: "R$ 8.000 - R$ 10.000 por mês"\n```\n';
   const r = compFromReport(md);

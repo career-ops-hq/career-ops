@@ -401,6 +401,26 @@ export function pcmAfterMoneyAt(text, index) {
 }
 
 /**
+ * The text with each line break inside an accepted figure-to-"pcm" span turned
+ * into a space, so "£2,000 - £2,500\npcm" stays one line for a reader that
+ * splits on line breaks. Offsets are unchanged.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function joinPcmWraps(text) {
+  const value = String(text ?? '');
+  const joined = new Set();
+  for (const match of value.matchAll(PCM_RE)) {
+    if (!pcmCodeOk(match) || !pcmLineOk(value, match)) continue;
+    for (let i = match.index - match.groups.beforeMarker.length; i < match.index + match[0].length; i++) {
+      if (value[i] === '\r' || value[i] === '\n') joined.add(i);
+    }
+  }
+  return joined.size ? value.replace(/[\r\n]/g, (char, offset) => (joined.has(offset) ? ' ' : char)) : value;
+}
+
+/**
  * The pay period a compensation string names, or null when it names none.
  *
  * @param {unknown} raw
