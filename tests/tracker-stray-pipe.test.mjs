@@ -125,6 +125,34 @@ describe('a stray pipe in a Notes cell', () => {
     assert.equal(row.notes, 'remote | hybrid | onsite');
   });
 
+  test('an unclosed row (no trailing pipe) folds the same way', async () => {
+    // A hand-edited row need not end with a pipe; the fold counts the trailing
+    // empty part a closed row carries, so an unclosed row must be given it.
+    const sb = sandbox(
+      'unclosed',
+      [HEADER, SEPARATOR].join('\n'),
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | asked about C|C++ | https://acme.test/jobs/1',
+    );
+    const { stderr } = await sync(sb);
+    const [row] = await queryCsv(sb);
+    assert.equal(row.notes, 'asked about C | C++', 'the note survives on an unclosed row too');
+    assert.equal(row.report, 'reports/1-acme.md', 'the report link keeps its column');
+    assert.match(stderr, /stray pipe/i, 'sync names the row');
+  });
+
+  test('an unclosed row with no stray pipe is left alone', async () => {
+    const sb = sandbox(
+      'unclosed-clean',
+      [HEADER, SEPARATOR].join('\n'),
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | asked about C++ | https://acme.test/jobs/1',
+    );
+    const { stderr } = await sync(sb);
+    const [row] = await queryCsv(sb);
+    assert.equal(row.notes, 'asked about C++');
+    assert.equal(row.report, 'reports/1-acme.md');
+    assert.doesNotMatch(stderr, /stray pipe/i);
+  });
+
   test('a row with no stray pipe is still reported clean', async () => {
     const sb = sandbox(
       'clean',
