@@ -205,3 +205,13 @@ test('a single figure is judged by the period it states', () => {
   assert.equal(parseCompText('Daily payroll: $30'), null);
   assert.equal(parseCompText('Hourly payroll: $30 per year'), null);
 });
+
+// CodeRabbit on #8957: a bracket is no licence for a cadence, and the raw minimum
+// follows the basis the band or the figure states.
+test('a bracketed cadence is not the band period, and the raw minimum follows the basis', () => {
+  assert.deepEqual(range('Annual salary: £60,000-£70,000 (paid monthly)'), [60000, 70000, 'GBP', 'year']);
+  assert.deepEqual(range('Annual salary: £60,000-£70,000 (per month)'), [720000, 840000, 'GBP', 'year']);
+  assert.deepEqual(range('Daily payroll: $30-$35 per hour'), [30, 35, 'USD', 'hour']);
+  assert.equal(parseCompText('$30 per day'), null);
+  assert.equal(parseCompText('$30 per week'), null);
+});
