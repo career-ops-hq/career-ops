@@ -13,14 +13,15 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan(filterYaml, jobs) {
+// One scan per entry of `laterFilters` follows in the same folder; `reads` counts each scan's page reads.
+function scan(filterYaml, jobs, laterFilters = []) {
   const dir = mkdtempSync(join(tmpdir(), 'enrich-after-filters-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
     const portals = join(dir, 'portals.yml');
-    writeFileSync(portals, [
+    const writePortals = (filters) => writeFileSync(portals, [
       'title_filter:', '  positive: [Engineer]',
-      ...filterYaml,
+      ...filters,
       'job_boards:', '  - name: Built In', '    provider: builtin', '    builtin:', '      queries: ["engineer"]', '    enabled: true', '',
     ].join('\n'));
     writeFileSync(join(dir, 'jobs.json'), JSON.stringify(jobs));
@@ -36,14 +37,24 @@ function scan(filterYaml, jobs) {
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
-    const r = spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs')], {
+    const run = () => spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs')], {
       cwd: dir, encoding: 'utf-8', timeout: 30000,
       env: { ...cleanEnv(), CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: portals, CAREER_OPS_PROFILE: profile, CAREER_OPS_PIPELINE: '', CAREER_OPS_SCAN_HISTORY: '' },
     });
     const log = join(dir, 'enriched.log');
-    const enriched = existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
+    const readLog = () => (existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter(Boolean) : []);
+    let r;
+    const reads = [];
+    for (const filters of [filterYaml, ...laterFilters]) {
+      writePortals(filters);
+      const before = readLog().length;
+      r = run();
+      if (r.status !== 0) break;
+      reads.push(readLog().length - before);
+    }
+    const enriched = readLog();
     const read = (name) => (existsSync(join(dir, 'data', name)) ? readFileSync(join(dir, 'data', name), 'utf-8') : '');
-    return { status: r.status, stderr: r.stderr + r.stdout, enriched, pipeline: read('pipeline.md'), history: read('scan-history.tsv') };
+    return { status: r.status, stderr: r.stderr + r.stdout, enriched, reads, pipeline: read('pipeline.md'), history: read('scan-history.tsv') };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -89,4 +100,12 @@ test('a board whose pages keep failing is read three times, and its postings are
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.enriched.length, 3);
   assert.equal(r.pipeline.match(/^- \[ \] /gm)?.length, 6);
+});
+
+test('a posting dropped for the place on its page is not read again until the filter allows it', () => {
+  const blockCanada = ['location_filter:', '  block: [Canada]'];
+  const r = scan(blockCanada, [job(1, { location: '', pageLocation: 'Toronto, ON, Canada' })], [blockCanada, ['location_filter:', '  block: [Germany]']]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1, 0, 1]);
+  assert.match(r.pipeline, /role\/1\b.*Toronto/);
 });
