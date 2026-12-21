@@ -216,4 +216,6 @@ test('a bracketed cadence is not the band period, and the raw minimum follows th
   assert.equal(parseCompText('$30 per week'), null);
   // A rejected range's endpoints are not standalone figures (CodeRabbit on #8957).
   assert.equal(parseCompText('Annual salary: $30-$60 per day'), null);
+  assert.equal(parseCompText('Annual salary: $500 - $60,000'), null);
+  assert.equal(parseCompText('Annual salary: $60,000 - $500'), null);
 });
