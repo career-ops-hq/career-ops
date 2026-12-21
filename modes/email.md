@@ -466,9 +466,8 @@ Best,
 
 ## Language
 
-- Match the JD/report language.
-- If the JD is Chinese, use Simplified Chinese.
-- If the company/recruiter language is unknown, default to the user's language.
+- Write the subject and body in `language.output` from `config/profile.yml` (EN
+  when unset), whatever the language of the JD or report.
 - Keep the subject line in the same language as the body unless the user asks
   otherwise.
 
