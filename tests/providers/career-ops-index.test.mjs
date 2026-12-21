@@ -1126,6 +1126,7 @@ test('a card with no place: the city its SuccessFactors posting URL starts with,
   assert.equal(job.locations, undefined);
   assert.deepEqual([job.placeHint, job.placeHintFrom], ['Kuala Lumpur', 'url'], 'where the role is, not where the employer is');
   assert.deepEqual(placeHintField({ title: 'Platform Engineer' }, 'https://jobs.acme.ca/Acme/job/Toronto-Platform-Engineer-ON/608743717/'), { placeHint: 'Toronto', placeHintFrom: 'url' });
+  assert.deepEqual(placeHintField({ title: 'IT' }, 'https://jobs.acme.com/job/Detroit-IT/123/'), { placeHint: 'Detroit', placeHintFrom: 'url' }, 'whole words only');
   assert.equal(cardToJob(card(28, { title: 'Platform Engineer', locations: ['Madrid'], url })).placeHint, undefined, 'a stated place needs no hint');
   assert.equal(cardToJob(card(29, { title: 'Platform Engineer', locations: [], remote_regions: ['Europe'], url })).placeHint, undefined, 'what the posting says wins over a guess');
   // No city in front of the title: the next hint decides.
