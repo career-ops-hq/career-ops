@@ -1,0 +1,51 @@
+name: Docker install
+
+# Builds the Docker install from DOCKER.md and runs ./cops in it. No other job
+# builds the root Dockerfile or runs ./cops, so a change that broke the image
+# or the wrapper used to merge green. Informative, not a required check, and
+# limited to the files that build the image or start the container: the
+# Dockerfile copies only package.json, and the project is bind-mounted at run
+# time.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/docker.yml'
+      - 'Dockerfile'
+      - 'cops'
+      - 'docker-compose.yml'
+      - 'package.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cops:
+    name: Docker install (./cops)
+    runs-on: ubuntu-latest
+    # The TeX Live and Go layers make an uncached build take several minutes.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image ./cops starts
+        run: docker compose build
+      # ./cops runs `docker compose exec -it`, which refuses to start without a
+      # terminal; script(1) gives it one and returns the command's exit code.
+      # doctor --json exits 0 on a fresh checkout (plain doctor fails on the
+      # missing cv.md), so it checks that Node and the node_modules volume work.
+      - name: Run doctor through ./cops
+        run: script -qec './cops doctor --json' /dev/null
+      - name: Print a PDF with the image's Chromium through ./cops
+        run: |
+          js="require('playwright').chromium.launch().then(async (b) => { const p = await b.newPage(); await p.setContent('<p>ok</p>'); console.log('PDF bytes:', (await p.pdf()).length); await b.close(); })"
+          script -qec "./cops node -e \"$js\"" /dev/null
+      - name: Show the container log
+        if: failure()
+        run: docker compose logs
