@@ -95,11 +95,20 @@ test('explicit factual waivers retain their existing meaning', t => {
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.report.factCheck.verdict, 'pass');
 });
-test('unrendered certification/summary payload keys do not create findings', t => {
-  const result = build(t, { certifications: [{ title: 'Invented Credential' }], summary: 'Invented 999 users.' });
+test('unrendered certification payload keys do not create findings', t => {
+  const result = build(t, { certifications: [{ title: 'Invented Credential' }] });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.report.factCheck.verdict, 'pass');
   assert.equal(readFileSync(result.output, 'utf8').includes('Invented'), false);
+});
+// summary is a rendered key now: the LaTeX layout carries a Professional
+// Summary block, so the text lands in the .tex. The structured gate binds
+// records (employers, dates, degrees, awards), not free prose.
+test('a summary payload key renders into the .tex', t => {
+  const result = build(t, { summary: 'Platform engineer.' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.report.factCheck.verdict, 'pass');
+  assert.ok(readFileSync(result.output, 'utf8').includes('Platform engineer.'));
 });
 test('missing cv.md follows the existing compiler skip convention', t => {
   const result = build(t, {}, { source: null });

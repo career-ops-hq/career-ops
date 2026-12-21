@@ -137,6 +137,31 @@ function buildAwards(entries) {
   return blocks.join('\n');
 }
 
+// The award macros ship with the templates in this release. A user's own .tex
+// copied from an earlier template (data/templates/cv-template.<name>.tex) has
+// only \resumeProjectHeading and the shared subheading list, while the awards
+// body now calls \resumeAwardHeading and its list pair — three undefined
+// control sequences that stop the document compiling the moment the core
+// updates, with no build-side complaint to explain it. Define the missing
+// names as the rendering that template already had, and use \providecommand
+// so a template that does define its own keeps it.
+const LEGACY_AWARD_MACROS = [
+  ['\\resumeAwardHeading', '\\providecommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}'],
+  ['\\resumeAwardListStart', '\\providecommand{\\resumeAwardListStart}{\\resumeSubHeadingListStart}'],
+  ['\\resumeAwardListEnd', '\\providecommand{\\resumeAwardListEnd}{\\resumeSubHeadingListEnd}'],
+];
+
+function withLegacyAwardMacros(template) {
+  const missing = LEGACY_AWARD_MACROS.filter(([cmd]) => !template.includes(cmd)).map(([, def]) => def);
+  if (missing.length === 0) return template;
+  // Preamble, ahead of \begin{document}: \providecommand is legal there and
+  // lands before the awards list can call the names.
+  const head = `${missing.join('\n')}\n`;
+  const at = template.indexOf('\\begin{document}');
+  if (at === -1) return `${head}${template}`;
+  return `${template.slice(0, at)}${head}${template.slice(at)}`;
+}
+
 function buildSkills(categories) {
   if (!Array.isArray(categories) || categories.length === 0) return '';
   return categories.map(c => {
@@ -254,6 +279,10 @@ async function main() {
   }
 
   let template = await readFile(TEMPLATE_PATH_RESOLVED, 'utf-8');
+
+  // A template predating the award macros still compiles: fill in what it
+  // lacks before anything is substituted into it.
+  template = withLegacyAwardMacros(template);
 
   // Drop the optional sections (projects, education) that have no entries, so
   // an absent one leaves no bare header behind. See cv-sections-core.mjs.

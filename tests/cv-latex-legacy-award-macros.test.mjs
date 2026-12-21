@@ -1,0 +1,141 @@
+// tests/cv-latex-legacy-award-macros.test.mjs — a custom .tex copied from a
+// template that predates the award macros must keep validating and compiling.
+//
+// The awards section stopped reusing \resumeProjectHeading in favour of a
+// dedicated \resumeAwardHeading plus \resumeAwardListStart/End. A user's own
+// template in data/templates was copied from an earlier release and defines
+// none of them, so after the update the builder would substitute an awards
+// body that calls three undefined control sequences — the document stops
+// compiling with no build-side complaint to explain it.
+//
+// build-cv-latex.mjs therefore fills the missing names in with
+// \providecommand (so a template that defines its own keeps it, unchanged).
+// These assertions run the real builder over a copy of the shipped template
+// with the award macros stripped, then validate the output the same way
+// generate-latex.mjs does.
+import { pass, fail, ROOT, NODE, run, lastRunFailure } from './helpers.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { validateLatexContent } from '../generate-latex.mjs';
+
+console.log('\nbuild-cv-latex — legacy templates without the award macros');
+
+const PAYLOAD = {
+  name: 'Legacy Template',
+  contact_line: 'Berlin, Germany',
+  summary: 'Summary.',
+  experience: [{
+    company: 'Corp',
+    role: 'Engineer',
+    location: 'Remote',
+    dates: '2024 - Present',
+    bullets: ['Shipped things.'],
+  }],
+  projects: [{
+    name: 'Proj',
+    context: 'Python',
+    dates: '2024',
+    bullets: ['Built it.'],
+  }],
+  awards: [
+    { title: 'First Award', org: 'Org A', year: '2025' },
+    { title: 'Second Award', year: '2024' },
+  ],
+  education: [{
+    institution: 'Uni',
+    degree: 'BSc',
+    dates: '2019',
+  }],
+  skills: [{ category: 'Core', items: 'Python' }],
+};
+
+/**
+ * The shipped template as a custom .tex copied before this release looks:
+ * no award macro definitions, awards listed through the shared subheading
+ * list like the builder used to expect.
+ */
+function legacyTemplate() {
+  const lines = readFileSync(join(ROOT, 'templates', 'cv-template.tex'), 'utf-8').split('\n');
+  const kept = [];
+  let inHeading = false;
+  for (const line of lines) {
+    if (line.startsWith('\\newcommand{\\resumeAwardHeading}')) { inHeading = true; continue; }
+    if (inHeading) { if (line === '}') inHeading = false; continue; }
+    if (line.startsWith('\\newcommand{\\resumeAwardListStart}') || line.startsWith('\\newcommand{\\resumeAwardListEnd}')) continue;
+    kept.push(line
+      .replace('\\resumeAwardListStart', '\\resumeSubHeadingListStart')
+      .replace('\\resumeAwardListEnd', '\\resumeSubHeadingListEnd'));
+  }
+  return kept.join('\n');
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'cv-latex-legacy-'));
+try {
+  const templates = join(dir, 'data', 'templates');
+  mkdirSync(templates, { recursive: true });
+  const legacy = legacyTemplate();
+  if (legacy.includes('resumeAward')) {
+    fail('could not build a legacy template — the shipped template no longer isolates the award macros');
+  } else {
+    writeFileSync(join(templates, 'cv-template.legacy.tex'), legacy);
+    const input = join(dir, 'legacy.json');
+    const output = join(dir, 'legacy.tex');
+    writeFileSync(input, JSON.stringify(PAYLOAD));
+
+    const status = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, output, '--template=legacy'], {
+      env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    if (status === null || !existsSync(output)) {
+      const f = lastRunFailure();
+      fail(`build-cv-latex.mjs produced no .tex for a legacy template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+    } else {
+      const tex = readFileSync(output, 'utf-8');
+
+      for (const cmd of ['resumeAwardHeading', 'resumeAwardListStart', 'resumeAwardListEnd']) {
+        tex.includes(`\\providecommand{\\${cmd}}`)
+          ? pass(`a legacy template gets a \\providecommand fallback for \\${cmd}`)
+          : fail(`no \\providecommand fallback for \\${cmd} — the awards body calls an undefined control sequence`);
+      }
+
+      const headAt = tex.indexOf('\\providecommand{\\resumeAwardHeading}');
+      const beginAt = tex.indexOf('\\begin{document}');
+      headAt !== -1 && beginAt !== -1 && headAt < beginAt
+        ? pass('the fallbacks sit in the preamble, ahead of \\begin{document}')
+        : fail('the fallbacks are missing or land after \\begin{document}');
+
+      const firstUse = tex.indexOf('\\resumeAwardHeading\n');
+      firstUse === -1 || (headAt !== -1 && headAt < firstUse)
+        ? pass('the fallback is defined before the first award uses it')
+        : fail('the awards body calls \\resumeAwardHeading before the fallback defines it');
+
+      const awardCount = (tex.match(/\\resumeAwardHeading\s*\n/g) || []).length;
+      awardCount === PAYLOAD.awards.length
+        ? pass(`all ${PAYLOAD.awards.length} awards render through the fallback heading`)
+        : fail(`expected ${PAYLOAD.awards.length} award rows, found ${awardCount} occurrences`);
+
+      const { issues } = validateLatexContent(tex, false, null);
+      issues.length === 0
+        ? pass('the legacy-template .tex validates clean')
+        : fail(`the legacy-template .tex validates with issues: ${JSON.stringify(issues)}`);
+    }
+
+    // The built-in template defines its own macros: nothing may be injected,
+    // or \providecommand would be dead weight (and hide a real template edit).
+    const bundledOut = join(dir, 'bundled.tex');
+    const bundledStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, bundledOut], {
+      env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    if (bundledStatus === null || !existsSync(bundledOut)) {
+      const f = lastRunFailure();
+      fail(`build-cv-latex.mjs produced no .tex for the bundled template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+    } else {
+      const tex = readFileSync(bundledOut, 'utf-8');
+      !tex.includes('\\providecommand{\\resumeAwardHeading}')
+        ? pass('a template that defines the award macros gets no fallback injected')
+        : fail('the fallback was injected into the bundled template that already defines \\resumeAwardHeading');
+    }
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
