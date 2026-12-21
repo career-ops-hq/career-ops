@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRootFor, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPathFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, resolveWorkspaceRootFor, pathIsInsideCanonical, warnStaleLinkedPdfIndex } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';

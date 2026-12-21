@@ -36,6 +36,7 @@ import {
   resolvePdfIndexPathFor,
   resolveTrackerPath,
   resolveWorkspaceRoot,
+  resolveWorkspaceRootFor,
   writeFileAtomic,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -240,6 +241,9 @@ matchedRow = candidates[0];
 const companySlug = slugify(matchedRow.company);
 const roleSlug = slugify(matchedRow.role);
 const repoRoot = resolveWorkspaceRoot(appsFile);
+// The manifest's own workspace, the one the other readers and the render use: its
+// rows hold paths relative to it, not to the canonical tracker's folder (#5374).
+const manifestRoot = resolveWorkspaceRootFor(DATA_ROOT);
 // Reuse this row's existing journal directory when it has one. The name used to
 // be rebuilt from the tracker's CURRENT text every time, so editing the Role
 // cell between two recordings sent the second entry to a different directory
@@ -318,7 +322,7 @@ if (flags.cv !== null) {
         for (const num of reportNums) {
           const mappedPdf = pdfMap.get(String(num).padStart(3, '0')) || pdfMap.get(String(num));
           if (mappedPdf) {
-            const fullPdfPath = join(repoRoot, mappedPdf.replace(/^local:/, ''));
+            const fullPdfPath = join(manifestRoot, mappedPdf.replace(/^local:/, ''));
             if (existsSync(fullPdfPath)) {
               cvResolvedPath = fullPdfPath;
               isPdf = true;
@@ -361,9 +365,9 @@ if (isPdf && resolvedCvAbs && pathIsInsideCanonical(resolvedCvAbs, outputDir)) {
         if (!line.trim() || line.startsWith('#')) continue;
         const fields = line.split('\t');
         if (!fields[1]) continue;
-        const rowPdfPath = resolve(join(repoRoot, fields[1].replace(/^local:/, '')));
+        const rowPdfPath = resolve(join(manifestRoot, fields[1].replace(/^local:/, '')));
         if (rowPdfPath === resolvedCvAbs && fields[2]) {
-          const htmlFull = join(repoRoot, fields[2].replace(/^local:/, ''));
+          const htmlFull = join(manifestRoot, fields[2].replace(/^local:/, ''));
           if (existsSync(htmlFull) && pathIsInsideCanonical(htmlFull, outputDir)) {
             htmlResolvedPath = htmlFull;
           }

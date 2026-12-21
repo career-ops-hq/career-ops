@@ -204,7 +204,12 @@ for (const script of ['merge-tracker.mjs', 'outcome.mjs']) {
     writeFileSync(join(outside, 'data', 'pdf-index.tsv'), MANIFEST);
     symlinkSync(join(outside, 'data'), join(repo, 'data'));
     const { staleLinkedPdfIndexPath } = await import('../tracker-utils.mjs');
+    // An explicit index on the runner would short-circuit the check and make the
+    // assertion pass for the wrong reason (CodeRabbit on #8898).
+    const savedIndex = process.env.CAREER_OPS_PDF_INDEX;
+    delete process.env.CAREER_OPS_PDF_INDEX;
     const stale = staleLinkedPdfIndexPath(repo);
+    if (savedIndex !== undefined) process.env.CAREER_OPS_PDF_INDEX = savedIndex;
     if (stale === null) {
       pass('a manifest reached through two paths is not reported as a stale copy');
     } else {
@@ -213,5 +218,33 @@ for (const script of ['merge-tracker.mjs', 'outcome.mjs']) {
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+}
+
+// The default root still comes from resolveWorkspaceRoot(APPS_FILE), so the
+// import has to stay: a call without dataRoot would throw otherwise
+// (CodeRabbit on #8898).
+{
+  const source = readFileSync(join(ROOT, 'sync-pdf-flags.mjs'), 'utf-8');
+  const importsRoot = /import \{[^}]*\bresolveWorkspaceRoot\b[^}]*\} from '\.\/tracker-utils\.mjs'/.test(source);
+  const usesDefault = /options\.dataRoot \?\? resolveWorkspaceRoot\(APPS_FILE\)/.test(source);
+  if (importsRoot && usesDefault) {
+    pass('sync-pdf-flags keeps the resolver its default root needs');
+  } else {
+    fail('sync-pdf-flags lost the resolveWorkspaceRoot import its default root uses');
+  }
+}
+
+// outcome.mjs resolves the paths it takes from the manifest against the
+// manifest's own workspace, not the canonical tracker's folder (CodeRabbit on
+// #8898).
+{
+  const source = readFileSync(join(ROOT, 'outcome.mjs'), 'utf-8');
+  const takesManifestRoot = /const manifestRoot = resolveWorkspaceRootFor\(DATA_ROOT\);/.test(source);
+  const stillUsesRepoRoot = /join\(repoRoot, mappedPdf/.test(source) || /join\(repoRoot, fields\[1\]/.test(source);
+  if (takesManifestRoot && !stillUsesRepoRoot) {
+    pass('outcome resolves manifest paths in the manifest’s workspace');
+  } else {
+    fail('outcome still resolves a manifest path against the tracker’s folder');
   }
 }
