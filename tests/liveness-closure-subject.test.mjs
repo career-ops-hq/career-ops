@@ -188,3 +188,19 @@ test('a French condition set off by a paragraph break still guards the notice', 
   // CodeRabbit on #9675: the condition could not cross the line break.
   assert.equal(classify('Si le poste\n\nest pourvu, cette annonce sera retirée.'), 'active');
 });
+
+test('a French condition that ends before the paragraph break does not guard the notice', () => {
+  // Pre-push gate on #9675: closing the paragraph break up joined the contact
+  // line to the closure, and "si besoin Cette offre a expiré" read as one
+  // French condition, so the expired notice stayed live.
+  for (const body of [
+    'Contactez-nous si besoin\n\nCette offre a expiré.',
+    'Contactez-nous si besoin\n\nCette offre\n\na expiré.',
+    'Une question ? Contactez-nous si besoin.\n\nCette offre a expiré.',
+  ]) {
+    assert.equal(classify(body), 'expired', body);
+  }
+  // The condition in the closure's own sentence still guards it.
+  assert.equal(classify('Si le poste\n\nest pourvu, cette annonce sera retirée.'), 'active');
+  assert.equal(classify('Une fois que le poste\n\nest pourvu, cette annonce sera retirée.'), 'active');
+});

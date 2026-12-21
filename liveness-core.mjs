@@ -760,6 +760,20 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 // and its date, in any of the spellings the closed-on patterns take.
 const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
 
+// Where the closure's own sentence starts: a sentence end or a line break in the
+// text before the match closes every condition in front of it, so a contact line
+// on its own line is not read as the notice's condition. The sentence patterns
+// run on text whose runs of breaks are already one break, so a paragraph break
+// arrives here as a newline. A break inside the match is not cut: the condition
+// there is the notice's own subject ("Si le poste" / break / "est pourvu").
+const CLAUSE_SENTENCE_BREAK = /[.!?;\u2026](?=\s|$)|\n/gu;
+
+function clauseTail(before) {
+  let start = 0;
+  for (const boundary of before.matchAll(CLAUSE_SENTENCE_BREAK)) start = boundary.index + boundary[0].length;
+  return before.slice(start);
+}
+
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
   // The closure patterns accept one break: the one between "closed on" and its
@@ -776,8 +790,14 @@ function opensTimeOrConditionClause(lines, match) {
   // A French condition can be set off by a paragraph break ("Si le poste" /
   // blank line / "est pourvu, cette annonce sera retiree"), and the clause text
   // keeps its line breaks: the condition reads the same text with them closed up
-  // (CodeRabbit on #9675).
-  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText.replace(/\n+/g, ' '))) return true;
+  // (CodeRabbit on #9675). Closing them up also joined a sentence that had
+  // already ended to the notice ("Contactez-nous si besoin" / blank line /
+  // "Cette offre a expire", which read as the condition "si besoin Cette offre a
+  // expire"), so only the closure's own sentence is read: the text before the
+  // match is cut at its last sentence end or line break, while a break inside
+  // the match still belongs to the condition (pre-push gate on #9675).
+  if (FRENCH_MATCH_START.test(match[0])
+    && FRENCH_CONDITION_CLAUSE.test((clauseTail(before) + within).replace(/\n+/g, ' '))) return true;
   if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(clauseText)) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
