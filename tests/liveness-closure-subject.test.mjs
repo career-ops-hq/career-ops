@@ -92,3 +92,32 @@ test('applications closed for this posting is the same notice as applications cl
   // A question is page boilerplate, not a statement about this posting.
   assert.equal(classify('Applications closed? Try another search.'), 'active');
 });
+
+test('a closure noun inside another subject is not a posting notice', () => {
+  // CodeRabbit on #9675: the bare subject matched "requisition" inside a
+  // procurement duty, and a closure about another posting closed this one.
+  for (const body of [
+    'Ensure each purchase requisition is closed after delivery.',
+    'The previous posting has expired.',
+    'The other posting is closed.',
+  ]) {
+    assert.equal(classify(body), 'active', body);
+  }
+  // The notice with no determiner still closes the posting it sits on.
+  assert.equal(classify('Posting no longer available.'), 'expired');
+});
+
+test('a group or channel qualifier keeps the notice live on every path', () => {
+  for (const body of [
+    'This posting is unavailable for applicants outside Canada; Canadian applicants may apply.',
+    'Applications for this job are closed to candidates outside Canada; Canadian candidates may apply.',
+    'This posting is no longer being advertised on LinkedIn; apply on our website.',
+    'The posting is no longer offered via LinkedIn; apply directly.',
+    'This posting is not available anymore in London; it remains open in Leeds.',
+  ]) {
+    assert.equal(classify(body), 'active', body);
+  }
+  // Unqualified, the same wording is a closure.
+  assert.equal(classify('This posting is not available anymore.'), 'expired');
+  assert.equal(classify('This posting is no longer offered.'), 'expired');
+});
