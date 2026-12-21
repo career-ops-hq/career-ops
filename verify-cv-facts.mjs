@@ -4241,7 +4241,7 @@ export function diagnoseCoverage(targetText) {
  * roles` / `open source plugins`) backs nothing.
  *
  * @param {string} text
- * @returns {{claim: string, number: string, words: string[], nouns: string[]}[]}
+ * @returns {{claim: string, number: string, index: number, words: string[], nouns: string[]}[]}
  */
 export function unreadCountClaims(text) {
   const clean = unreadCountText(text);
@@ -4292,6 +4292,7 @@ export function unreadCountClaims(text) {
     out.push({
       claim: `${digits} ${head.join(' ')}`,
       number: digits,
+      index,
       words: head.filter(word => word.length > 2 && !COUNT_PHRASE_STOPS.has(word)),
       nouns: countedNouns(head),
     });
@@ -5591,7 +5592,12 @@ function plannedClaims(targetText, planTexts, options = {}) {
     // above: "I will publish 3 plugins" is a plan, "I published 3 plugins" is
     // past experience the answers cannot support.
     for (const claim of unreadCountClaims(remaining)) {
-      if (planAssertion) forwardUnread.push(claim);
+      // A forward marker licenses what comes AFTER it: "I published 3 plugins
+      // and will publish more" states the 3 plugins in the past, and the
+      // answers cannot support it. The clause is one span because
+      // clauseBounds() does not split at a bare "and", so the marker is read
+      // against the part of the clause before the count.
+      if (planAssertion && FORWARD_MARKER_RE.test(remaining.slice(0, claim.index))) forwardUnread.push(claim);
       else pastUnread.add(claim.claim);
     }
     i = end + 1;

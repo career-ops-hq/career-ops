@@ -282,3 +282,17 @@ test('singular and plural are the same word when a phrase is brought into compar
   assert.equal(inflated.verdict, 'block');
   assert.deepEqual(inflated.invented, ['33 plugins']);
 });
+
+test('a forward marker licenses only the counts that come after it', (t) => {
+  // clauseBounds() does not split at a bare "and", so "I published 3 plugins
+  // and will publish more" is one clause and the later "will" made the whole
+  // clause a plan. The marker has to precede the count it is read for.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Published 25 plugins.\n- Led a team of 25 developers.\n',
+  });
+  const planTexts = ['I will publish 3 plugins.'];
+  const past = verifyFacts('<p>Led a team of 25 developers.</p><p>I published 3 plugins and will publish more.</p>', { ...opts, planTexts });
+  assert.equal(past.verdict, 'block');
+  assert.deepEqual(past.invented, ['3 plugins']);
+  assert.equal(verifyFacts('<p>Led a team of 25 developers.</p><p>I will publish 3 plugins.</p>', { ...opts, planTexts }).verdict, 'pass');
+});
