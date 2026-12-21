@@ -11,7 +11,7 @@ import {
 } from '../user-agent.mjs';
 import { providerFetchContext, isBlockedAddress, blockedAddressError } from './_ip-guard.mjs';
 import { currentConnectionScope, currentAbortSignal } from './_connection-scope.mjs';
-import { directConnect, BROWSER_LIKE_TLS, isWorkdayHost } from './_tls-connect.mjs';
+import { directConnect, BROWSER_LIKE_TLS, isBrowserLikeTlsHost } from './_tls-connect.mjs';
 import { cachedText } from './_http-cache.mjs';
 import { isFamilyRateLimitStatus, paceHost } from './_host-pacing.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
@@ -63,7 +63,7 @@ export function resolveDefaultTimeoutMs(raw, fallback = 10_000) {
 }
 
 let proxyAgent;
-let workdayProxyAgent;
+let browserLikeProxyAgent;
 let proxySignature;
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
@@ -126,16 +126,17 @@ async function proxyFor(url) {
     proxyAgent = new EnvHttpProxyAgent({ httpProxy, httpsProxy, noProxy, proxyTunnel: true, connect: directConnect });
     // ProxyAgent uses `connect` only for the connection to the proxy. The TLS
     // session to the target, inside the CONNECT tunnel, is built from
-    // `requestTls`, so without this a Workday host behind a proxy sends Node's
-    // default ClientHello and Cloudflare challenges it (#9414). preferH2 makes
-    // undici offer ALPN h2 first, the order BROWSER_LIKE_TLS uses.
-    workdayProxyAgent = new EnvHttpProxyAgent({
+    // `requestTls`. Without it, a request to an isBrowserLikeTlsHost() host
+    // behind a proxy sends Node's default ClientHello and Cloudflare
+    // challenges it (#9414). preferH2 makes undici offer ALPN h2 first, the
+    // order BROWSER_LIKE_TLS uses.
+    browserLikeProxyAgent = new EnvHttpProxyAgent({
       httpProxy, httpsProxy, noProxy, proxyTunnel: true, connect: directConnect,
       requestTls: { ...BROWSER_LIKE_TLS, preferH2: true },
     });
     proxySignature = signature;
   }
-  if (isWorkdayHost(target.hostname)) return { dispatcher: workdayProxyAgent, proxyHost, fetchImpl: undiciFetch };
+  if (isBrowserLikeTlsHost(target.hostname)) return { dispatcher: browserLikeProxyAgent, proxyHost, fetchImpl: undiciFetch };
   return { dispatcher: proxyAgent, proxyHost, fetchImpl: undiciFetch };
 }
 
