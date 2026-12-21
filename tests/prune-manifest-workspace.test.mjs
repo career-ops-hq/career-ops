@@ -181,15 +181,19 @@ try {
   }
   {
     // No dataRoot at all: the base is the tracker's workspace, resolved through
-    // the import the module dropped.
+    // the import the module dropped. The index has one live row and one dead one
+    // (report 9's PDF is in writerWs/output, report 10's is nowhere), so a base
+    // that came from CAREER_OPS_TRACKER (indexWs, set above) would find neither
+    // PDF and prune both rows. Exactly one prune is what proves the default.
+    writeFileSync(join(writerWs, 'data', 'pdf-index.tsv'), MANIFEST);
     const { code, json } = await run({
       appsFile: join(writerWs, 'data', 'applications.md'),
       pdfManifest: join(writerWs, 'data', 'pdf-index.tsv'),
     });
-    if (code === 0 && json && json.pruned === 0) {
+    if (code === 0 && json && json.pruned === 1 && json.kept === 1) {
       pass('a programmatic call without dataRoot resolves the tracker workspace');
     } else {
-      fail(`a programmatic call without dataRoot did not resolve: exit ${code}, ${JSON.stringify(json)}`);
+      fail(`a programmatic call without dataRoot did not use the tracker's workspace: exit ${code}, ${JSON.stringify(json)}`);
     }
   }
 } finally {
