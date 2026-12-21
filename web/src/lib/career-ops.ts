@@ -208,6 +208,14 @@ export function readScanHistoryLines(): string[] | null {
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
 }
 
+/** data/pipeline.md text, reused until the file's mtime or size changes.
+ *  null when the file is absent (nothing was triaged here yet). Other read
+ *  errors throw, so a broken pipeline cannot read as "no processed rows". */
+export function readPipelineText(): string | null {
+  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  return cachedFileValue(file, "pipeline-text", (text) => text);
+}
+
 /** The commute plugin's data/commute.tsv, parsed (pipeline-commute.mjs).
  *  null when the file is absent: no plugin, so no column and no filter. Other
  *  read errors throw, so the caller can report a broken file. Reused until the

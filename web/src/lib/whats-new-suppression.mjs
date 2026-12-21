@@ -200,3 +200,48 @@ function distinctPostings(a, b, aggregator) {
   }
   return a.host === b.host && postingUrlRelation(a.url, b.url) === "distinct";
 }
+
+// A processed (`- [x]`) row of data/pipeline.md. Only the checked box counts:
+// `- [!]` is a blocked row that is still pending (it needs the user) and an
+// open `- [ ]` row is not triaged at all.
+const PROCESSED_ROW = /^\s*-\s*\[[xX]\]/;
+
+// Every http(s) URL on a row. `|` ends it — the row's cell separator cannot
+// appear unencoded in a URL — while `~` and `)` must not, so a struck-out URL
+// is unwrapped and a parenthesised tail is not cut off.
+const ROW_URLS = /https?:\/\/[^\s|]+/gi;
+
+/**
+ * Normalized posting URLs named on a processed (`- [x]`) row of
+ * data/pipeline.md.
+ *
+ * A triage FAIL, a pre-screen skip, a below-the-bar PASS or a duplicate leaves
+ * NO tracker row: its only record is the processed line, so evaluatedKeys()
+ * never sees it and What's New re-listed the posting for the whole window
+ * (#9162).
+ *
+ * Every URL on the row counts, not only its URL cell. When the CLI evaluates an
+ * aggregator listing at the employer's own URL (AGENTS.md, "Aggregator
+ * Listings"), the tracker's company and role can differ from the scan row's —
+ * a short brand name on the aggregator against the legal entity in the tracker
+ * — so company + role misses it, and the aggregator URL lives only in the row's
+ * note.
+ *
+ * The key is the core's normalizeUrl, the one the scan rows are keyed with
+ * (postingId above), so a trailing slash or a tracking parameter does not make
+ * one posting read as two. A token normalizeUrl cannot key is dropped.
+ *
+ * @param {string} md - content of data/pipeline.md.
+ * @returns {Set<string>}
+ */
+export function processedUrlKeys(md) {
+  const keys = new Set();
+  for (const line of String(md ?? "").split(/\r?\n/)) {
+    if (!PROCESSED_ROW.test(line)) continue;
+    for (const token of line.match(ROW_URLS) ?? []) {
+      const key = normalizeUrl(unwrapReportUrlToken(token.replace(/^~~+|~~+$/g, "")));
+      if (key) keys.add(key);
+    }
+  }
+  return keys;
+}
