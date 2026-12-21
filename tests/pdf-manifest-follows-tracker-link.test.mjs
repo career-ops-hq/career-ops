@@ -177,3 +177,72 @@ try {
     rmSync(repo, { recursive: true, force: true });
   }
 }
+
+// Every reader takes the manifest from the workspace that owns the tracker, not
+// just the three that were fixed first: a merge or an outcome read that still
+// resolved it beside the link's target would use a different manifest from the
+// one generate-pdf writes (CodeRabbit Major on #8898).
+for (const script of ['merge-tracker.mjs', 'outcome.mjs']) {
+  const source = readFileSync(join(ROOT, script), 'utf-8');
+  if (!/resolvePdfIndexPath\(/.test(source) && /resolvePdfIndexPathFor\(DATA_ROOT\)/.test(source)) {
+    pass(`${script} reads the manifest from the workspace that owns the tracker`);
+  } else {
+    fail(`${script} still resolves the manifest from the tracker path`);
+  }
+}
+
+// Two spellings of one manifest are not a stale copy: when data/ is itself a
+// link into the other workspace, the live path and the one beside the link's
+// target name the same file, and warning about it would tell the user to move
+// rows from a file they are already reading (CodeRabbit Minor on #8898).
+{
+  const repo = mkdtempSync(join(tmpdir(), 'cops-manifest-same-'));
+  const outside = mkdtempSync(join(tmpdir(), 'cops-manifest-same-out-'));
+  try {
+    mkdirSync(join(outside, 'data'), { recursive: true });
+    writeFileSync(join(outside, 'data', 'applications.md'), TRACKER);
+    writeFileSync(join(outside, 'data', 'pdf-index.tsv'), MANIFEST);
+    symlinkSync(join(outside, 'data'), join(repo, 'data'));
+    const { staleLinkedPdfIndexPath } = await import('../tracker-utils.mjs');
+    const stale = staleLinkedPdfIndexPath(repo);
+    if (stale === null) {
+      pass('a manifest reached through two paths is not reported as a stale copy');
+    } else {
+      fail(`a linked data/ directory was reported as a stale manifest: ${stale}`);
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+}
+
+// A command run with an explicit data root resolves the manifest's paths against
+// that root, even when CAREER_OPS_TRACKER names another workspace (CodeRabbit
+// Minor on #8898).
+{
+  const repo = mkdtempSync(join(tmpdir(), 'cops-manifest-caller-'));
+  const other = mkdtempSync(join(tmpdir(), 'cops-manifest-caller-other-'));
+  try {
+    mkdirSync(join(repo, 'data'), { recursive: true });
+    mkdirSync(join(other, 'data'), { recursive: true });
+    writeFileSync(join(repo, 'data', 'applications.md'), TRACKER);
+    writeFileSync(join(other, 'data', 'applications.md'), TRACKER);
+    const saved = process.env.CAREER_OPS_TRACKER;
+    process.env.CAREER_OPS_TRACKER = join(other, 'data', 'applications.md');
+    try {
+      const { callerWorkspaceRoot } = await import('../tracker-utils.mjs');
+      const root = callerWorkspaceRoot(repo);
+      if (root === repo) {
+        pass('the caller’s data root decides the workspace, not the ambient tracker');
+      } else {
+        fail(`the ambient tracker decided the workspace: ${root} instead of ${repo}`);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.CAREER_OPS_TRACKER;
+      else process.env.CAREER_OPS_TRACKER = saved;
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+}

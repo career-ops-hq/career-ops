@@ -558,6 +558,22 @@ export function resolveWorkspaceRootFor(rootDir) {
 }
 
 /**
+ * Resolve the workspace root for a data root the CALLER named, without letting
+ * `CAREER_OPS_TRACKER` decide it. `resolveWorkspaceRootFor()` reads that
+ * variable first, so a command run with `options.dataRoot` pointing at one
+ * checkout while the environment names another workspace read its manifest from
+ * one and resolved the manifest's paths against the other (CodeRabbit on
+ * #8898).
+ *
+ * @param {string} rootDir - The career-ops data root directory.
+ * @returns {string} Absolute workspace root for that data root.
+ */
+export function callerWorkspaceRoot(rootDir) {
+  const local = join(rootDir, 'data', 'applications.md');
+  return resolveWorkspaceRoot(existsSync(local) ? local : join(rootDir, 'applications.md'));
+}
+
+/**
  * Directories a tracker's relative links can be resolved from, for
  * findDeadReportLink(). The realpathed tracker's folder comes first, then the
  * folder of the tracker path as given, deduplicated.
@@ -621,6 +637,24 @@ export function resolvePdfIndexPathFor(rootDir) {
 }
 
 /**
+ * Whether two paths name the same file on disk, following links. False when
+ * either side is missing: a manifest that is not there is never the other one.
+ *
+ * @param {string} a - First path.
+ * @param {string} b - Second path.
+ * @returns {boolean} True when both resolve to one inode.
+ */
+function sameFile(a, b) {
+  try {
+    const left = statSync(a);
+    const right = statSync(b);
+    return left.ino === right.ino && left.dev === right.dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * An older `data/pdf-index.tsv` sitting beside the tracker link's TARGET.
  *
  * Before #5374 every reader looked for the manifest beside the canonical
@@ -641,7 +675,10 @@ export function staleLinkedPdfIndexPath(rootDir) {
   if (process.env.CAREER_OPS_PDF_INDEX) return null;
   const live = resolvePdfIndexPathFor(rootDir);
   const besideTarget = resolvePdfIndexPath(canonicalizeTrackerPath(rawTrackerPath(rootDir)));
-  if (besideTarget === live) return null;
+  // Same file through two paths is not a stale copy: `data/` can itself be a
+  // link into the other workspace, in which case both spellings name one
+  // manifest and there is nothing to warn about.
+  if (sameFile(besideTarget, live)) return null;
   try {
     const stat = statSync(besideTarget);
     if (!stat.isFile() || stat.size === 0) return null;
