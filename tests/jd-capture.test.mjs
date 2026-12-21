@@ -250,3 +250,25 @@ try {
 } finally {
   rmSync(testDir, { recursive: true, force: true });
 }
+
+// CodeRabbit on #8903: the hand parser stopped at the second quote of an escaped
+// pair, so `company: 'Café d''Or'` came back as `Café d` and the report missed
+// the capture filed under the whole name. The value is read with the YAML parser
+// the rest of the repo uses, so escapes, comments and quoting behave as written.
+{
+  const reportText = (title, summary) => [
+    title,
+    '',
+    '**Date:** 2026-12-09',
+    '**Score:** 4.0/5',
+    '',
+    '## Job Description (archived verbatim)',
+    'We are hiring.',
+    '',
+    ...(summary ? ['## Machine Summary', '', '```yaml', ...summary, '```', ''] : []),
+  ].join('\n');
+  check('a YAML-escaped quote inside a company name survives',
+    companyNameFromReport(reportText('# Evaluation: Barista — Café d’Or', ["company: 'Café d''Or'"])) === "Café d'Or");
+  check('a doubled-quote escape inside a double-quoted name survives',
+    companyNameFromReport(reportText('# Evaluation: Barista — Acme', ['company: "Acme \\"Labs\\" Inc"'])) === 'Acme "Labs" Inc');
+}

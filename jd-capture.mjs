@@ -20,6 +20,7 @@ import { lstatSync, readdirSync, statSync } from 'fs';
 import { join, extname } from 'path';
 import { asciiFold } from './lib/ascii-fold.mjs';
 import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
 
 const SLUG_MAX = 60;
 
@@ -98,12 +99,21 @@ export function companySpellings(name) {
  * its own capture (CodeRabbit on #8903). A `#` inside a quoted value stays part
  * of the name.
  */
-function yamlValue(value) {
-  if (value == null) return null;
-  const text = String(value);
-  const quoted = /^(['"]).*?\1/.exec(text);
-  if (quoted) return quoted[0];
-  return text.replace(/(?:^|\s)#.*$/, '');
+function companyFromSummary(fenceText) {
+  // The block is YAML, so it is read with the parser the rest of the repo uses
+  // rather than a hand parser: an escaped quote ('Café d''Or', "Acme \"Labs\""),
+  // a trailing comment and a quoted "#" all behave as written. Malformed YAML is
+  // no name, which leaves the Evaluation title to answer.
+  let document;
+  try {
+    document = loadYaml(fenceText);
+  } catch {
+    return null;
+  }
+  if (!document || typeof document !== 'object') return null;
+  const company = document.company;
+  if (company == null || typeof company === 'object') return null;
+  return String(company);
 }
 
 export function companyNameFromReport(reportText) {
@@ -123,7 +133,7 @@ export function companyNameFromReport(reportText) {
     ? /^[ \t]*```[^\n]*\r?\n([\s\S]*?)^[ \t]*```/m.exec(section.slice(heading.index + heading[0].length))
     : null;
   if (fence) {
-    const name = usable(yamlValue(/^company:[ \t]*(.*)$/m.exec(fence[1])?.[1]));
+    const name = usable(companyFromSummary(fence[1]));
     if (name) return name;
   }
   const title = /^#[ \t]+Evaluation:[ \t]*(.+)$/m.exec(text);

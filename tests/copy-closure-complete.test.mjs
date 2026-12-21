@@ -48,7 +48,13 @@ function joinDeclarations(src) {
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
     let line = lines[i];
-    if (/^[ \t]*(?:import|export)\b/.test(line)) {
+    // Only a declaration is joined: `export function`, `export const` and
+    // `export class` open an implementation, and appending the next import to
+    // their text (which can hold quoted strings) made IMPORT_SPECIFIER read a
+    // dependency that was never declared (#8903 review).
+    const declaration = /^[ \t]*import\b/.test(line)
+      || /^[ \t]*export\b(?![ \t]*(?:default|async|function|const|let|var|class)\b)/.test(line);
+    if (declaration) {
       // A declaration is complete once it ends with a quoted specifier
       // (`from './x.mjs'`, or a bare `import './x.mjs'`) or a semicolon. A
       // trailing comment is not part of it: without dropping the comment the
@@ -314,7 +320,7 @@ for (const suite of suites) {
   const wholeDirs = copiedDirs(stripComments(src));
   let suiteModules = 0;
   let failed = false;
-  for (const group of copyGroups(src)) {
+  for (const group of copyGroups(stripComments(src))) {
     const modules = [...group.files].filter((file) => file.endsWith('.mjs') && existsSync(join(ROOT, file)));
     if (modules.length === 0) continue;
     suiteModules += modules.length;
