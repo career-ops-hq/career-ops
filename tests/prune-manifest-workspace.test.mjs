@@ -184,16 +184,26 @@ try {
     // the import the module dropped. The index has one live row and one dead one
     // (report 9's PDF is in writerWs/output, report 10's is nowhere), so a base
     // that came from CAREER_OPS_TRACKER (indexWs, set above) would find neither
-    // PDF and prune both rows. Exactly one prune is what proves the default.
+    // PDF and prune both rows.
+    //
+    // The dry-run output names each row it would prune, so this asserts which row
+    // goes as well as how many: pruning the live row and keeping the missing one
+    // would satisfy a count of one on its own (CodeRabbit on #9677).
     writeFileSync(join(writerWs, 'data', 'pdf-index.tsv'), MANIFEST);
-    const { code, json } = await run({
+    let out = '';
+    const logger = { log: (line) => { out += `${line}\n`; }, error: (line) => { out += `${line}\n`; } };
+    const code = await syncTrackerPdfFlags({
       appsFile: join(writerWs, 'data', 'applications.md'),
       pdfManifest: join(writerWs, 'data', 'pdf-index.tsv'),
+      flags: { prune: true, dryRun: true },
+      logger,
     });
-    if (code === 0 && json && json.pruned === 1 && json.kept === 1) {
+    const wouldPrune = out.split('\n').filter((line) => line.includes('would prune:'));
+    const namesDeadRow = wouldPrune.length === 1 && wouldPrune[0].includes('output/10-initech-cv.pdf');
+    if (code === 0 && namesDeadRow && !out.includes('9-globex-cv.pdf')) {
       pass('a programmatic call without dataRoot resolves the tracker workspace');
     } else {
-      fail(`a programmatic call without dataRoot did not use the tracker's workspace: exit ${code}, ${JSON.stringify(json)}`);
+      fail(`a programmatic call without dataRoot did not use the tracker's workspace: exit ${code}, ${JSON.stringify(wouldPrune)}`);
     }
   }
 } finally {
