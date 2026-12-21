@@ -791,12 +791,16 @@ export function matchCandidates(candidates, apps, followups = [], { includeConta
 // French receipts routinely describe what MAY happen later: "sans réponse de
 // notre part sous 15 jours, considérez que votre candidature n'a pas été
 // retenue", "si votre profil correspond, nous vous contacterons pour un
-// entretien". FRENCH_CONDITIONAL marks that wording, and with it present the
-// French rejection and interview patterns do not count.
-const FRENCH_CONDITIONAL = /\bsi votre (?:profil|candidature)\b|\bsans (?:reponse|retour|nouvelles) de (?:notre|ma) part\b|\bsi vous n'avez pas\b|\bconsider(?:ez|er) que\b/;
+// entretien". FRENCH_CONDITIONAL marks that wording. It covers only the
+// sentence it sits in: a rejection or invitation phrase in the same sentence
+// does not count, one in another sentence still does.
+const FRENCH_CONDITIONAL = /\bsi (?:votre|vous|nous)\b|\bs'il\b|\bsans (?:reponse|retour|nouvelles) de (?:notre|ma) part\b|\bconsider(?:ez|er) que\b|\blorsque\b|\bdes que\b/;
 const FRENCH_REJECTION = [
-  // "ne donnerons pas suite", "ne pouvons pas donner une suite favorable"
-  /\b(?:ne |n')\S+ (?:pas|plus) (?:\S+ ){0,3}suite\b/,
+  // A refusal verb, never a promise: "ne donnerons pas suite", "ne pouvons pas
+  // donner une suite favorable", "ne sommes pas en mesure de donner suite".
+  // "Nous ne manquerons pas de donner suite" promises an answer.
+  /\b(?:ne |n')(?:donnerons|donnons|pouvons|pourrons|allons|souhaitons|sommes) pas (?:en mesure de )?(?:donner )?(?:de |une )?suite\b/,
+  /\bde ne pas donner (?:de |une )?suite\b/,
   // "n'a pas été retenu(e)", "n'avons pas retenu votre candidature"
   /\bpas (?:ete )?retenue?s?\b/,
   /\bpoursuivre (?:\S+ ){0,4}avec (?:d'autres|un autre|une autre) (?:candidat|profil)/,
@@ -808,12 +812,17 @@ const FRENCH_OFFER = [
   /\bproposition de contrat\b/,
   /\bplaisir de vous proposer (?:le|ce) poste\b/,
 ];
+// An offer phrase under a negation earlier in its sentence is a refused offer:
+// "nous ne sommes pas en mesure de vous adresser une proposition d'embauche".
+const FRENCH_NEGATION = /\b(?:ne |n')\S+ (?:pas|plus)\b|\bpas en mesure\b|\baucune\b/;
 const FRENCH_AUTO = [
   /\bbien recu votre candidature\b/,
   /\baccuse de reception\b/,
   /\breponse automatique\b/,
   /\bvotre candidature a bien ete (?:recue|enregistree|transmise|prise en compte)\b/,
   /\bconfirmation de (?:votre )?candidature\b/,
+  // The conditional receipt on its own: no answer within N days means no.
+  /\bsans (?:reponse|retour|nouvelles) de (?:notre|ma) part\b[^.!?;]*\bconsider(?:ez|er) que votre candidature\b/,
 ];
 const FRENCH_ACTION = [
   /\btest technique\b/,
@@ -821,11 +830,20 @@ const FRENCH_ACTION = [
   /\b(?:evaluation|questionnaire) en ligne\b/,
   /\bmerci de (?:remplir|completer)\b/,
 ];
-const FRENCH_INTERVIEW = [
+// An invitation: these say an interview is offered, set or confirmed, so they
+// outrank receipt wording in the same message.
+const FRENCH_INVITATION = [
   /\bvous rencontrer\b/,
   /\b(?:convier|inviter|convoquer) a un (?:premier )?entretien\b/,
-  /\bvous proposer un (?:premier )?entretien\b/,
+  /\bvous proposer un (?:premier )?(?:entretien|echange)\b/,
   /\b(?:planifier|organiser|fixer|programmer) un (?:premier )?entretien\b/,
+  /\bvotre (?:premier )?entretien (?:\S+ ){0,2}(?:est|a ete) (?:confirme|planifie|fixe|programme)\b/,
+  /\b(?:seriez|etes)-vous disponible\b/,
+];
+// The format of an interview. In a receipt it describes the process ("notre
+// processus comprend un entretien téléphonique"), so it is interview evidence
+// only once no receipt wording has claimed the message.
+const FRENCH_INTERVIEW_FORMAT = [
   /\bentretien (?:telephonique|en visio|video|en presentiel)\b/,
   /\bechange telephonique\b/,
 ];
@@ -834,9 +852,31 @@ function foldFrench(text) {
   return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[‘’ʼ`]/g, "'").replace(/\s+/g, ' ');
 }
 
-function frenchMatches(patterns, folded) {
-  return patterns.map((re) => re.exec(folded)?.[0]).filter(Boolean);
+// The sentence around text[start, end): from the previous . ! ? or ; to the next one.
+function frenchSentence(text, start, end) {
+  const before = text.slice(0, start);
+  const from = Math.max(...['.', '!', '?', ';'].map((mark) => before.lastIndexOf(mark))) + 1;
+  const after = text.slice(end).search(/[.!?;]/);
+  return { sentence: text.slice(from, after === -1 ? text.length : end + after), prefix: text.slice(from, start) };
 }
+
+// The first match of each pattern that passes `keep`, as matched text.
+function frenchMatches(patterns, folded, keep = () => true) {
+  const hits = [];
+  for (const re of patterns) {
+    for (const m of folded.matchAll(new RegExp(re.source, `${re.flags}g`))) {
+      if (keep(frenchSentence(folded, m.index, m.index + m[0].length))) {
+        hits.push(m[0]);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+const outsideCondition = ({ sentence }) => !FRENCH_CONDITIONAL.test(sentence);
+const affirmed = ({ prefix }) => !FRENCH_NEGATION.test(prefix);
+const negated = ({ prefix }) => FRENCH_NEGATION.test(prefix);
 
 export function classifyReply(cand) {
   const subject = cand.subject || '';
@@ -859,15 +899,13 @@ export function classifyReply(cand) {
     return found;
   };
   const folded = foldFrench(text);
-  const frenchConditional = FRENCH_CONDITIONAL.test(folded);
   // Records what matched, so the evidence lists the French phrase too.
-  const checkFrench = (patterns, { conditional = false } = {}) => {
-    if (conditional && frenchConditional) return false;
-    const hits = frenchMatches(patterns, folded);
+  const checkFrench = (patterns, keep) => {
+    const hits = frenchMatches(patterns, folded, keep);
     evidence.push(...hits);
     return hits.length > 0;
   };
-  const frenchInterview = !frenchConditional && frenchMatches(FRENCH_INTERVIEW, folded).length > 0;
+  const frenchInvitation = frenchMatches(FRENCH_INVITATION, folded, outsideCondition).length > 0;
 
   // 1. Noise keywords (checked first to separate alerts/leads from actual interviews)
   const noiseKeywords = [
@@ -928,7 +966,9 @@ export function classifyReply(cand) {
   // which still contains the 'offer letter' phrase) must win even when offer-ish
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
-  const hasRejectionKeywords = check(rejectionKeywords) || checkFrench(FRENCH_REJECTION, { conditional: true });
+  const hasRejectionKeywords = check(rejectionKeywords)
+    || checkFrench(FRENCH_REJECTION, outsideCondition)
+    || checkFrench(FRENCH_OFFER, negated);
   const isRejected = signal === 'rejection' || hasRejectionKeywords;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');
@@ -939,7 +979,7 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasOfferKeywords = check(offerKeywords) || checkFrench(FRENCH_OFFER);
+  const hasOfferKeywords = check(offerKeywords) || checkFrench(FRENCH_OFFER, affirmed);
   const isOffer = signal === 'offer' || hasOfferKeywords;
   if (isOffer) {
     if (signal === 'offer' && !evidence.includes('offer')) evidence.push('offer');
@@ -970,8 +1010,9 @@ export function classifyReply(cand) {
   }
 
   // A French receipt that goes on to invite ("bien reçu votre candidature et
-  // aimerions vous proposer un entretien") is the invite.
-  const isAuto = check(autoKeywords) || (!frenchInterview && checkFrench(FRENCH_AUTO));
+  // aimerions vous proposer un entretien") is the invite, and one that asks for
+  // something ("merci de compléter le questionnaire") is a Need Action.
+  const isAuto = check(autoKeywords) || (!frenchInvitation && !isAction && checkFrench(FRENCH_AUTO));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
@@ -988,11 +1029,12 @@ export function classifyReply(cand) {
       type: 'Need Action',
       evidence: Array.from(new Set(evidence)),
       // A confirmed invite that also asks for something ("please provide ...") stays an Interview.
-      suggestedTrackerUpdate: (invite.invite || hasSchedulingWording) ? 'Interview' : 'Responded'
+      suggestedTrackerUpdate: (invite.invite || hasSchedulingWording || frenchInvitation) ? 'Interview' : 'Responded'
     };
   }
 
-  const hasInterviewKeywords = check(interviewKeywords) || checkFrench(FRENCH_INTERVIEW, { conditional: true });
+  const hasInterviewKeywords = check(interviewKeywords)
+    || checkFrench([...FRENCH_INVITATION, ...FRENCH_INTERVIEW_FORMAT], outsideCondition);
   const isInterview = signal === 'interview_invite' || hasInterviewKeywords || invite.invite;
   if (isInterview) {
     if (signal === 'interview_invite' && !evidence.includes('interview_invite')) evidence.push('interview_invite');

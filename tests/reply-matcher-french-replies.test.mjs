@@ -55,3 +55,39 @@ test('English replies classify as before', () => {
   assert.equal(type('Application received', 'Thank you for applying. We received your application.'), 'Auto-confirmation');
   assert.equal(type('Interview', 'We would like to schedule an interview with you.'), 'Interview');
 });
+
+const classify = (subject, body) => classifyReply({ from: 'rh@acme.fr', subject, body_snippet: body });
+
+test('a promised follow-up is not a refusal', () => {
+  assert.notEqual(type('Votre candidature', 'Nous avons bien reçu votre candidature. Nous ne manquerons pas de donner suite à votre candidature.'), 'Rejected');
+  assert.equal(type('Votre candidature', 'Nous avons décidé de ne pas donner suite à votre candidature.'), 'Rejected');
+  assert.equal(type('Votre candidature', 'Nous ne sommes pas en mesure de donner suite à votre candidature.'), 'Rejected');
+});
+
+test('a refused offer is a rejection, not an Offer', () => {
+  for (const body of [
+    'Nous ne sommes pas en mesure de vous adresser une proposition d’embauche.',
+    'Nous ne pouvons pas vous faire de proposition de contrat pour ce poste.',
+  ]) assert.equal(type('Votre candidature', body), 'Rejected', body);
+});
+
+test('the standalone conditional receipt is an Auto-confirmation', () => {
+  assert.equal(type('Votre candidature', 'Sans réponse de notre part sous 15 jours, considérez que votre candidature n’a pas été retenue.'), 'Auto-confirmation');
+});
+
+test('a condition only covers its own sentence', () => {
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature et aimerions vous proposer un entretien téléphonique. Si vous n’avez pas de disponibilités cette semaine, proposez une autre date.'), 'Interview');
+  assert.equal(type('Votre candidature', 'Malheureusement, votre profil n’a pas été retenu. Si vous souhaitez un retour, répondez à ce message.'), 'Rejected');
+});
+
+test('a French invite that asks for an action still suggests Interview', () => {
+  const r = classify('Entretien', 'Votre entretien téléphonique est confirmé. Merci de compléter ce formulaire.');
+  assert.equal(r.type, 'Need Action');
+  assert.equal(r.suggestedTrackerUpdate, 'Interview');
+  assert.equal(classify('Étape suivante', 'Nous vous invitons à réaliser un test technique en ligne.').suggestedTrackerUpdate, 'Responded');
+});
+
+test('a receipt that describes the process stays a receipt; one that asks for an action is Need Action', () => {
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Notre processus de recrutement comprend un entretien téléphonique.'), 'Auto-confirmation');
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Merci de compléter le questionnaire en ligne.'), 'Need Action');
+});
