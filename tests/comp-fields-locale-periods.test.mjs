@@ -191,3 +191,10 @@ test('a hyphenated bonus qualifier still names the cycle', () => {
   assert.deepEqual(range('Paid monthly: $8,000 with an annual salary-linked bonus'), [96000, 96000, 'USD', 'year']);
   assert.deepEqual(range('$120,000 annual base salary excluding bonus, paid monthly'), [120000, 120000, 'USD', 'year']);
 });
+
+test('a figure next to an identifier keeps its own digits', () => {
+  // CodeRabbit on #8815: the walk took the "5" of "L5" into the figure.
+  assert.deepEqual(range('Grade L5 120 000 €'), [120000, 120000, 'EUR', 'year']);
+  assert.deepEqual(range('80 000 €'), [80000, 80000, 'EUR', 'year']);
+  assert.deepEqual(range('1 200 000 €'), [1200000, 1200000, 'EUR', 'year']);
+});
