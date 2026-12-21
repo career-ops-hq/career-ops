@@ -6390,13 +6390,13 @@ async function main() {
         // ("Program Manager - Remote") isn't rejected for a city-only location.
         const locationUrl = normalizeUrlForDedup(job.url);
         // An earlier scan read this posting's page and dropped it for its place. The
-        // list still gives none, so use that place instead of reading the page again.
-        if (!String(job.location ?? '').trim()) {
-          job.location = skippedLocations.get(seenJobKey(offerPostingUrl(job) || job.url)) ?? job.location;
-        }
+        // list still gives none, so filter on that place instead of reading the page
+        // again. Once the filter allows it, the page is read for the place it names now.
+        const knownPlace = String(job.location ?? '').trim()
+          ? '' : skippedLocations.get(seenJobKey(offerPostingUrl(job) || job.url)) ?? '';
         const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
-        let locationKept = !employerRejected && locationFilter(job.location, job.url, job.title, job);
+        let locationKept = !employerRejected && locationFilter(knownPlace || job.location, job.url, job.title, job);
         // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
         // for a posting this scan would otherwise keep, so it enters history
         // with its real posted date. A posting already seen, or one the salary,
@@ -6409,6 +6409,7 @@ async function main() {
           // that let the posting through has to see the place it found.
           if (job.location !== listedLocation) locationKept = locationFilter(job.location, job.url, job.title, job);
         }
+        if (knownPlace && !String(job.location ?? '').trim()) job.location = knownPlace;
         if (!locationKept) {
           if (!company._isBoard) employerLocationRejected.add(locationUrl);
           totalFilteredLocation++;

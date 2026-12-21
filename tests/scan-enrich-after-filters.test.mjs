@@ -1,7 +1,8 @@
 // A posting the salary, workplace, or employment-type filter drops never costs a
 // detail-page read. Runs the real scan.mjs over one builtin board whose fetch is
 // a fixture and whose enrichDate records each call. A fixture job can carry
-// `pageLocation` (the place its page names) or `pageFails` (its page never loads).
+// `pageLocation` (the place its page names, or a list with one per read; as on
+// iCIMS it only fills an empty location) or `pageFails` (its page never loads).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
@@ -33,7 +34,7 @@ function scan(filterYaml, jobs, laterFilters = []) {
       `import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'builtin.mjs')).href)};`,
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
       'provider.fetch = async () => jobs.map((j) => ({ ...j }));',
-      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); if (job.pageLocation) job.location = job.pageLocation; job.postedAt = Date.now(); };",
+      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && !job.location) job.location = place[Math.min(reads, place.length) - 1]; job.postedAt = Date.now(); };",
       "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
       '',
     ].join('\n'));
@@ -108,4 +109,12 @@ test('a posting dropped for the place on its page is not read again until the fi
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.reads, [1, 0, 1]);
   assert.match(r.pipeline, /role\/1\b.*Toronto/);
+});
+
+test('a posting that moved is filtered and stored by the place its page names now', () => {
+  const [blockCanada, blockFrance] = ['Canada', 'France'].map((c) => ['location_filter:', `  block: [${c}]`]);
+  const moved = scan(blockCanada, [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', 'Berlin, Germany'] })], [blockFrance]);
+  assert.match(moved.pipeline, /role\/1\b.*Berlin/);
+  const movedToBlocked = scan(blockCanada, [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', 'Paris, France'] })], [blockFrance]);
+  assert.doesNotMatch(movedToBlocked.pipeline, /role\/1\b/);
 });
