@@ -100,14 +100,6 @@ const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whene
 // The bare form reads the line-preserving text, so `^` is the start of a
 // line and not of the flattened body.
 const CLOSURE_LINE_NOTICE = new RegExp(`^[ \\t]*${CLOSURE_BARE_NOUN}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'im');
-// Paragraph breaks are no line break to a sentence pattern: "Cette offre" and
-// "a expire" are one sentence whether or not a blank line sits between them, and
-// a pattern spelled with a space has to see a space. Single line breaks stay, so
-// the patterns bounded by `[^.!?\n]` still stop at a line.
-function flattenParagraphs(text) {
-  return String(text ?? '').replace(/\n[ \t]*(?:\n[ \t]*)+/g, ' ');
-}
-
 // A line that ends a sentence, optionally after a closing quote or bracket.
 const LINE_ENDS_SENTENCE = /[.!?:;]["'”’)\]]*$/;
 // A word that cannot end a sentence: the noun after it is the one the next line
@@ -199,19 +191,6 @@ function firstStandaloneLineNotice(text) {
 // space: they are read a second time with paragraph breaks flattened, while
 // every other hard pattern keeps the line boundaries it was written against
 // (CodeRabbit on #9675).
-const FRENCH_SENTENCE_PATTERNS = [
-  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? a expire\b/i,
-  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) a (?:deja )?ete pourvue?\b/i,
-  new RegExp(String.raw`\b(?:ce |le |cette |l')(?:poste|offre|annonce) est(?: deja)? pourvue?\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\b(?:cette |l')(?:offre|annonce) a ete (?:cloturee|fermee|desactivee|retiree)\b/i,
-  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce) est (?:cloturee|fermee|desactivee|retiree)\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\bles candidatures ont ete (?:closes|cloturees|fermees)\b/i,
-  new RegExp(String.raw`\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b${FRENCH_NOT_DEADLINE}`, 'i'),
-  /\ble recrutement a ete (?:termine|cloture|clos)\b/i,
-  new RegExp(String.raw`\ble recrutement est (?:termine|cloture|clos)\b${FRENCH_NOT_DEADLINE}`, 'i'),
-];
-
 const HARD_EXPIRED_PATTERNS = [
   CLOSURE_SENTENCE,
   /(?<!\bthis\s+)job (?:is )?no longer available(?!\s+(?:in\b|on\b|via\b|through\b|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|at\s+(?!this\s+time\b)|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b)))/i,
@@ -330,7 +309,16 @@ const HARD_EXPIRED_PATTERNS = [
   // candidat signe"), so FRENCH_NOT_DEADLINE rules those out. "Le poste est à
   // pourvoir" (still to fill) and "L'offre expire le 31 janvier" never match. A
   // condition in front ("Si le poste est pourvu, ...") is FRENCH_CONDITION_CLAUSE.
-  ...FRENCH_SENTENCE_PATTERNS,
+  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? a expire\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) a (?:deja )?ete pourvue?\b/i,
+  new RegExp(String.raw`\b(?:ce |le |cette |l')(?:poste|offre|annonce) est(?: deja)? pourvue?\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:cette |l')(?:offre|annonce) a ete (?:cloturee|fermee|desactivee|retiree)\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce) est (?:cloturee|fermee|desactivee|retiree)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\bles candidatures ont ete (?:closes|cloturees|fermees)\b/i,
+  new RegExp(String.raw`\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\ble recrutement a ete (?:termine|cloture|clos)\b/i,
+  new RegExp(String.raw`\ble recrutement est (?:termine|cloture|clos)\b${FRENCH_NOT_DEADLINE}`, 'i'),
   // Polish (pracuj.pl and boards on the same layout keep an archived offer
   // online, "Aplikuj" button included, and say it is closed only in a banner).
   // Spelled in the normalized alphabet: normalizeForMatch() folds ą/ń/ż but
@@ -541,7 +529,7 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // itself is still open, and an impossible date (31/02) says nothing, so it is
 // not read as a closure: a false `expired` costs the posting every later scan.
 function deadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const railFreeLines = cutAtRelatedRail(bodyLines);
+  const railFreeLines = cutAtRelatedRail(bodyLines).replace(/\n+/g, '\n');
   const railFreeText = railFreeLines.replace(/\n/g, ' ');
   const match = DEADLINE_PATTERN.exec(railFreeText);
   if (!match) return null;
@@ -621,7 +609,7 @@ function cutAtRelatedRail(text) {
 const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?(?:\s+[a-z-]+){0,2}\s*[:,-]?\s*$/i;
 
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const scan = cutAtRelatedRail(bodyLines);
+  const scan = cutAtRelatedRail(bodyLines).replace(/\n+/g, '\n');
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
     // "Last year's application deadline: ..." names a past window, not this
@@ -986,18 +974,16 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
 
   // A closure line under a related-jobs rail describes another job's card, not
   // this posting: the scan stops at the rail the way the deadline scan does.
+  // Two readings of the same page: the bare-notice check needs the paragraph
+  // break it stands under, and a sentence pattern needs one space where a
+  // paragraph break sits ("Job" / blank line / "not found." is one notice).
   const structuralText = cutAtRelatedRail(bodyLines);
-  const closureText = flattenParagraphs(structuralText);
-  // A bare notice ("Posting no longer available.") stands on its own line; the
-  // hard patterns below read the flattened text, where that line start is gone.
+  const sentenceText = structuralText.replace(/\n+/g, '\n');
   const bareNotice = firstStandaloneLineNotice(structuralText);
   if (bareNotice) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${bareNotice[0].trim()}` };
   }
-  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText)
-    // A French notice set as its own paragraph is one sentence; the patterns are
-    // spelled with a space, so they are read again with the breaks flattened.
-    ?? firstStatedMatch(FRENCH_SENTENCE_PATTERNS, closureText, { datedClosure: false });
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, sentenceText);
   if (expiredBody) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }

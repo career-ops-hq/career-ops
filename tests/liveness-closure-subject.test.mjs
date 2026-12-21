@@ -176,3 +176,10 @@ test('a heading above the closure copy is no closure subject', () => {
   // The French notice set as its own paragraph is still read.
   assert.equal(classify('Cette offre\n\na expiré.'), 'expired');
 });
+
+test('a notice split over a paragraph break is still one sentence', () => {
+  // CodeRabbit on #9675: joining line breaks turned a paragraph break into two
+  // spaces, which a pattern spelled with one space rejects.
+  assert.equal(classify('Job\n\nnot found.'), 'expired');
+  assert.equal(classify('Stillingen er\n\nbesatt.'), 'expired');
+});
