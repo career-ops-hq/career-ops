@@ -198,3 +198,25 @@ test('a first page made only of multi-location placeholders still paginates unde
   await workday.fetch(entry, ctx);
   assert.deepEqual(offsets, [0, 20]);
 });
+
+test('a date-only 404 is not reported as a removed placeholder', async () => {
+  const { ctx } = makeCtx(page([PLACEHOLDER, OLD]), {
+    [PLACEHOLDER.externalPath]: { jobPostingInfo: { startDate: '2026-11-09', location: 'Austin, TX' } },
+  });
+  ctx.sinceMs = WIDE();
+  const lines = collectInfo(ctx);
+  await workday.fetch(entry, ctx);
+  const summary = lines.find((l) => /multi-location placeholder/.test(l));
+  assert.ok(summary, lines.join('\n'));
+  assert.match(summary, /resolved 1 of 1 multi-location placeholder/);
+  assert.doesNotMatch(summary, /no longer listed|unreadable/);
+});
+
+test('inverse: a placeholder 404 is still reported as removed', async () => {
+  const { ctx } = makeCtx(page([PLACEHOLDER]), {});
+  ctx.sinceMs = WIDE();
+  const lines = collectInfo(ctx);
+  await workday.fetch(entry, ctx);
+  assert.match(lines.find((l) => /multi-location placeholder/.test(l)) ?? '', /1 posting\(s\) no longer listed \(404\)/);
+});
+

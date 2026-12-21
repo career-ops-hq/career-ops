@@ -1717,6 +1717,7 @@ export default {
         if (boardAborted()) break;
         if (overTimeBudget()) { stoppedByTime = true; break; }
         const externalPath = job.url.slice(ep.jobBase.length);
+        const dateOnly = !isMultiLocationPlaceholder(job.location);
         attempted++;
         // Same politeness as the pagination loop: one tenant, one request at a
         // time, spaced. A burst of same-host GETs is what its WAF watches for.
@@ -1741,10 +1742,12 @@ export default {
           // downstream and would be a worse lie than the count.
           // The placeholder is flagged below so scan.mjs holds it for the next
           // scan instead of booking a location reject.
-          failed++;
+          // A date-only read is not a placeholder resolution: it stays out of the
+          // `failed` and `gone` counts the placeholder summary reports.
+          if (!dateOnly) failed++;
           if (boardAborted()) break;
           if (err?.deadlineExceeded) { stoppedByTime = true; break; }
-          if (err?.status === 404) { gone++; continue; }
+          if (err?.status === 404) { if (!dateOnly) gone++; continue; }
           console.error(`⚠️  workday: ${entry.name} detail fetch failed for ${externalPath} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
           // The tenant is skipped or the breaker is open: every later detail
           // request would reject at once while still paying the pacing sleep.
