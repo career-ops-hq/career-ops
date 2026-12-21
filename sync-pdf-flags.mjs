@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, manifestWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -116,8 +116,11 @@ export async function syncTrackerPdfFlags(options = {}) {
       }
 
       // The workspace root is needed to resolve the workspace-relative pdf paths
-      // stored in the manifest (e.g. "output/042-acme-cv.pdf").
-      const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
+      // stored in the manifest (e.g. "output/042-acme-cv.pdf"). It comes from the
+      // manifest being pruned, not from the tracker: a linked data/ realpaths into
+      // the other workspace, and an inherited CAREER_OPS_TRACKER can name a
+      // different checkout than the one whose manifest was passed in.
+      const workspaceRoot = manifestWorkspaceRoot(PDF_MANIFEST, DATA_ROOT);
       const outputDir = resolve(workspaceRoot, 'output');
 
       const inputLines = rawContent.split('\n');
