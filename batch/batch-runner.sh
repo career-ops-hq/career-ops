@@ -99,12 +99,17 @@ DISCARD_LOG="$LOGS_DIR/discard.log"
 TRACKER_DIR="$DATA_ROOT/batch/tracker-additions"
 REPORTS_DIR="$DATA_ROOT/reports"
 # The runner's own bookkeeping (input, state, logs, locks) stays beside the
-# script. reserve-report-num.mjs and merge-tracker.mjs read batch-state.tsv
-# there too, and a data root's own copy beside it (resolveBatchStatePaths), and
-# both skip report numbers recorded as failed. The variable still names the file for every worker, and
-# learn.mjs reads it to tell a batch worker. Built from PROJECT_DIR, which is
-# the form node can open under Git Bash (see above).
-export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
+# script. reserve-report-num.mjs and merge-tracker.mjs read only the file this
+# variable names, and both skip report numbers recorded as failed, so it must
+# name the file the runner writes ($STATE_FILE). Naming another path made them
+# see no state and reissue a failed row's number. learn.mjs also reads it to
+# tell a batch worker. Converted like PROJECT_DIR so node can open it under Git
+# Bash.
+BATCH_STATE_ENV="$STATE_FILE"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && BATCH_STATE_ENV="$(cygpath -m "$STATE_FILE")" ;;
+esac
+export CAREER_OPS_BATCH_STATE="$BATCH_STATE_ENV"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
@@ -396,7 +401,11 @@ release_lock() {
       node --input-type=module -e 'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.env.PDF_SERVER_MODULE).href); await m.stopSharedPdfServer(process.env.PDF_SERVER_ROOT);' \
       >/dev/null 2>&1 || true
   fi
-  rm -f "$LOCK_FILE"
+  # This trap also fires for a run refused by acquire_lock and for --status,
+  # --watch and --dry-run, which never take the lock. Only remove our own.
+  if [[ "$(cat "$LOCK_FILE" 2>/dev/null || true)" == "$MAIN_PID" ]]; then
+    rm -f "$LOCK_FILE"
+  fi
 }
 
 trap release_lock EXIT

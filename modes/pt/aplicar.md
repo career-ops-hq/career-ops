@@ -20,9 +20,9 @@ Modo interativo para quando o candidato está preenchendo um formulário de cand
 8. APRESENTAR  → Mostrar respostas formatadas para copy-paste
 ```
 
-## Scope
+## Escopo
 
-Follow the Scope section in `modes/apply.md`. Run `node apply-scope.mjs root` and stay inside the directories it prints. Launch with `node apply-scope.mjs launch-options`. Do not read `DevToolsActivePort` or attach to an existing browser. Do not submit the form.
+Siga a seção Escopo em `modes/apply.md`. Execute `node apply-scope.mjs root` e permaneça dentro dos diretórios que ele imprime. Inicie com `node apply-scope.mjs launch-options`. Não leia `DevToolsActivePort` nem se conecte a um navegador já existente. Não envie o formulário.
 
 
 ## Passo 1 -- Detectar a vaga
@@ -125,14 +125,14 @@ Se o candidato confirmar que enviou a candidatura:
 2. Atualizar a seção `## Application Answers` do report com as respostas finais, incluindo a pretensão efetivamente enviada, e `**State:** submitted` (formato em `modes/apply.md` → Step 8). O Bloco H continua sendo o rascunho da avaliação e não é alterado
 3. Sugerir próximo passo: `/career-ops contacto` para LinkedIn outreach
 
-## Scroll handling
+## Rolagem
 
 Se o formulário tem mais perguntas do que as visíveis:
 - Pedir ao candidato para dar scroll e compartilhar outro screenshot
 - Ou colar as perguntas restantes
 - Processar em iterações até cobrir todo o formulário
 
-## Known ATS Quirks
+## Armadilhas conhecidas de ATS
 
 Testado em campo em ~12 candidaturas conduzidas via Playwright (Ashby, Greenhouse, Lever, Workable). Se não forem levadas em conta, estas peculiaridades quebram uma candidatura sem nenhum aviso.
 

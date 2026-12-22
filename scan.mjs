@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, trailingCountryCodes, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, trailingCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -58,6 +58,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
+import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
 import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpCache } from './providers/_http-cache.mjs';
@@ -667,40 +668,27 @@ function compileUsStateAbbrev(abbr) {
   const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
   // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
   // Australia" names another country, so its WA is not Washington.
-  return (lower) => placesWithoutCountryCode(withoutForeignRegionCode(withoutCityCountryCode(lower, abbr)))
-    .some((place) => re.test(place));
+  return (lower) => lower.includes(abbr)
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
-// "City, Region, CC" ends in an ISO country code, and several of those are
-// also USPS codes: "Bengaluru, Karnataka, IN" read as Indiana and "Toronto,
-// ON, CA" as California, so always_allow beat the user's own block entry.
-// A two-letter last part after two or more parts is the country slot. So is
-// the last part of "Austin TX, US" or "Perth WA, AU", where a state code ends
-// the city part. "Santa Fe, NM" and "Dublin, OH" keep their state. "LA, CA"
-// is two state codes, so the last part is the state, not a country. So is
-// a state code written twice, as in "Brooklyn, NY, NY". A place
-// with a country slot other than US has no US state at all, so "Perth WA, AU"
-// does not read as Washington. Providers join several places with "; "
-// (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
-// "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
-// "|" separate places too ("San Francisco, CA | Seattle, WA"), but a code with no
-// city before it is not a place: the DE in "DE/FR" and "Remote (DE/FR)" is Germany.
-const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
-const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || !/(?:^|[([])\s*\p{L}{2}[\s)\]]*$/u.test(piece));
+// A place that ends in a country code other than US has no US state at all
+// (countrySlot in providers/_country.mjs): "Bengaluru, Karnataka, IN" is not
+// Indiana and "Perth WA, AU" is not Washington, so always_allow cannot beat
+// the user's own block entry with them. Providers join several places with
+// "; " (Lever) or " · " (Jobvite), and each place gets its own check, so the TX
+// in "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/"
+// and "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one
+// a code counts only after a comma. Without it the code can be a country or a
+// foreign region: "DE/FR", "Perth WA / Australia". So the TX in "Austin TX /
+// Toronto, Canada" does not count.
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
-    const parts = place.split(',');
-    const code = parts.at(-1).trim();
-    if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
-    if (parts.length === 2) {
-      const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
-      if (!cityTail || !USPS_CODES.has(cityTail[1])) return [place];
-      if (USPS_CODES.has(code)) return [place];
-    } else if (USPS_CODES.has(code) && parts.at(-2).trim() === code) {
-      return [place];
-    }
-    return code === 'us' ? [parts.slice(0, -1).join(',')] : [];
+    const slot = countrySlot(place);
+    if (!slot) return [place];
+    return slot.code === 'us' ? [slot.head] : [];
   });
 }
 
@@ -896,7 +884,7 @@ export function buildLocationFilter(locationFilter) {
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
   const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
-  const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
+  const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${withUsStateComma(hint)}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
   // Opt-in: fail closed when there is nothing to judge on. Only meaningful when
@@ -1522,6 +1510,14 @@ export function visaFilterText(job) {
 //   - require_mention: true → keep only jobs whose description contains at least
 //     one `positive` keyword; a missing/empty description is rejected. Use this
 //     to surface *only* postings that actively advertise sponsorship.
+//   - location_pass (opt-in, only read with require_mention: true) → a job whose
+//     structured LOCATION matches one of these keywords passes require_mention
+//     without a `positive` keyword, missing description included. For a
+//     candidate who needs no sponsorship in some places (a citizen, a resident,
+//     a holder of a work permit for that region) but does elsewhere. A
+//     `negative` keyword in the description still rejects. Keywords match the
+//     way location_filter's do: case-insensitive, on word boundaries, and a
+//     two-letter uppercase entry ("ON") is an ISO-style code matched by case.
 //
 // `positive` / `negative` default to a curated sponsorship vocabulary (US,
 // Singapore, EU, UK work-visa wording) when omitted, so
@@ -1696,15 +1692,25 @@ export function buildVisaFilter(visaFilter) {
     ? normalizeKeywordList(visaFilter.negative)
     : DEFAULT_VISA_NEGATIVE.slice()).map(foldApostrophes);
   const requireMention = visaFilter.require_mention === true;
+  const locationPass = compileLocationKeywordList(visaFilter.location_pass);
+  // `location` is optional: callers that pass only the text keep the
+  // text-only semantics.
+  const inPassLocation = (location) => {
+    if (locationPass.length === 0 || typeof location !== 'string') return false;
+    const original = foldLocationWhitespace(location).trim();
+    if (original === '') return false;
+    const lower = original.toLowerCase();
+    return locationPass.some(m => m(lower, original));
+  };
 
-  return (description) => {
+  return (description, location) => {
     const hasText = typeof description === 'string' && description.trim() !== '';
-    if (!hasText) return !requireMention;
+    if (!hasText) return !requireMention || inPassLocation(location);
     const lower = foldApostrophes(description.toLowerCase());
     if (negative.length > 0 && negative.some(k => lower.includes(k))) return false;
     if (!requireMention) return true;
     if (positive.length === 0) return true;
-    return positive.some(k => lower.includes(k));
+    return positive.some(k => lower.includes(k)) || inPassLocation(location);
   };
 }
 
@@ -2809,12 +2815,20 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     }
   }
 
-  // applications.md — extract URLs from report links and any inline URLs
-  for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) {
-    const key = seenJobKey(match[0]);
+  // applications.md — each row's URL cell, read whole (extractCellUrl, #3516).
+  // The inline scan below stops at the first `)`, which cuts a URL with
+  // parentheses (a Workday slug such as `…Engineer-(Remote)_R1234`) short.
+  const pinTrackerUrl = (url) => {
+    const key = seenJobKey(url);
     seen.add(key);
-    recordUrlVariant(variants, key, languageFormsFromUrl(match[0]));
+    recordUrlVariant(variants, key, languageFormsFromUrl(url));
+  };
+  for (const { url } of trackerRoleRows(applicationsText)) {
+    if (/^https?:\/\//i.test(url)) pinTrackerUrl(url);
   }
+
+  // Every inline URL as before, for Notes and lines outside the table.
+  for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) pinTrackerUrl(match[0]);
 
   // Counted against the finished set: a released row that applications.md or an
   // actionable pipeline row pinned again is not eligible, and saying so keeps the
@@ -6387,6 +6401,14 @@ async function main() {
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
+        // for a posting this scan would otherwise keep, so it enters history
+        // with its real posted date. A posting already seen, or one the salary,
+        // workplace, or employment-type filter drops below, is not read.
+        if (!titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
+          && salaryFilter(job.salary) && workplaceFilter(job.workplaceType) && employmentTypeFilter(job.employmentType)) {
+          await enrichUndatedPosting(provider, job, ctx);
+        }
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
@@ -6441,7 +6463,7 @@ async function main() {
           st.other++;
           continue;
         }
-        if (!visaFilter(visaFilterText(job))) {
+        if (!visaFilter(visaFilterText(job), job.location)) {
           totalFilteredVisa++;
           st.other++;
           continue;

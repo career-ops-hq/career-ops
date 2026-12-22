@@ -11,6 +11,7 @@ import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { loadInboxEligibilityMatcher } from "@/lib/core/inbox-eligibility.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -24,7 +25,19 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)), linkedReportUrlOf);
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
+  const triage = onInbox ? readTriageProfile() : undefined;
+  let eligibilityOf: ((location: string | undefined) => "ok" | "warn" | null) | null = null;
+  if (onInbox && triage) {
+    try {
+      eligibilityOf = await loadInboxEligibilityMatcher(triage.authorizedRegions);
+    } catch {
+      // Fall back to client-side location hint if core helpers cannot be loaded.
+    }
+  }
   const fitted = onInbox ? withInboxFit(pending) : null;
+  const inboxJobs = fitted && eligibilityOf
+    ? fitted.jobs.map((job) => ({ ...job, eligibility: eligibilityOf(job.location) }))
+    : fitted?.jobs ?? null;
   const trackerShape = readTrackerShape();
   // Tracker row numbers whose tailored CV is indexed (data/pdf-index.tsv) AND on
   // disk; the tracker's own PDF emoji can drift from what output/ really holds.
@@ -77,7 +90,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
       <PipelineView
         applications={applications}
         inboxAges={inboxAges}
-        inbox={fitted ? fitted.jobs : null}
+        inbox={inboxJobs}
         inboxCount={pending.length}
         inboxFitError={fitted?.error ?? null}
         trackerShape={trackerShape}
@@ -85,7 +98,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         hiddenRows={hiddenRows}
         commute={commute}
         commuteError={commuteError}
-        triage={onInbox ? readTriageProfile() : undefined}
+        triage={triage}
       />
     </Suspense>
   );

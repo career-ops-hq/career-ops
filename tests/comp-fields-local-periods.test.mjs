@@ -282,6 +282,19 @@ test('a local period written before a "pcm" figure keeps the band', () => {
   }
 });
 
+test('an English cadence before a "pcm" figure is judged as before "per month"', () => {
+  // Payroll wording, a yearly bonus and yearly leave do not name the figure's period.
+  for (const lead of ['Paid biweekly: ', 'Annual bonus and ', '25 days holiday a year, ', 'Reviewed twice a year: ']) {
+    for (const period of ['pcm', 'per month']) {
+      const text = `${lead}£2,500 ${period}`;
+      assert.deepEqual(range(text), [30000, 30000, 'GBP', 'year'], text);
+      assert.equal(parseCompText(text).statedPeriod, 'month', text);
+    }
+  }
+  // A yearly band written first still keeps its period.
+  assert.deepEqual(range('£30,000 - £36,000 a year, £2,500 pcm'), [30000, 36000, 'GBP', 'year']);
+});
+
 test('a "pcm" wrapped onto the next line stays with its band when bands are compared', () => {
   // Mixed units are refused whichever line the marker sits on.
   for (const text of [
