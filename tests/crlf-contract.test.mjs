@@ -250,7 +250,9 @@ const READERS = [
   ['calibrate: "None recorded" is not feedback', parseOutcomeJournal,
     lines('## Entry: 2026-01-01', '- **Outcome Type**: no_response', '- **Verbatim Feedback**:', '> None recorded', '- **Notes**: n', ''),
     (r) => { assert.deepEqual(r.feedback, []); assert.equal(r.latestType, 'no_response'); }],
-  ['failure-excerpt: TAP output keeps the error code and first frame', (text) => failureExcerpt(text), TAP_FAILURE, (r) => {
+  // A five-line tail leaves the code and frame to TAP recognition, the step a
+  // stray CR would break; the default tail keeps them without it.
+  ['failure-excerpt: TAP output keeps the error code and first frame', (text) => failureExcerpt(text, { tailLines: 5 }), TAP_FAILURE, (r) => {
     assert.match(r.join('\n'), /code: 'ERR_ASSERTION'/);
     assert.match(r.join('\n'), /TestContext\.<anonymous>/);
   }],
