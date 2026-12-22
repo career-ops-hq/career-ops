@@ -201,6 +201,7 @@ handle_result
     writeFileSync(script, `set -euo pipefail
 STATE_FILE="${state}"
 PROJECT_DIR="${project}"
+TRACKER_DIR="${join(work, 'no-additions')}"
 release_report_num() { echo "RELEASED:$1"; }
 ${functionCode('merge_tracker')}
 merge_tracker
@@ -208,6 +209,41 @@ merge_tracker
     const output = execFileSync(getBash(), [script], { encoding: 'utf8', timeout: 30000 });
     assert.deepEqual(output.match(/RELEASED:\d+/g), ['RELEASED:042']);
     assert.ok(output.indexOf('RAN merge-tracker') < output.indexOf('RELEASED:042'), 'release waits for the merge');
+  });
+
+  check('a SKIP row the merge refuses keeps its number', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'co-batch-dealbreaker-refused-'));
+    try {
+      const additions = join(dir, 'batch', 'tracker-additions');
+      mkdirSync(join(dir, 'data'));
+      mkdirSync(additions, { recursive: true });
+      writeFileSync(join(dir, 'data', 'applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n');
+      // The runner accepts a header that labels a column twice. The merge does not.
+      const [head, row] = skipRow().trimEnd().split('\n');
+      const refused = `${head}\tnotes\n${row}\tsecond\n`;
+      assert.equal(handle(skipPayload(), { tsv: refused }).fields[2], 'skipped');
+      writeFileSync(join(additions, '1.tsv'), refused);
+      writeFileSync(join(additions, '2.tsv'), skipRow({ num: '043', company: 'Litware', url: 'https://jobs.example.test/2' }));
+      writeFileSync(join(dir, 'state.tsv'), 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+        + `1\t${URL}\tskipped\ts\te\t042\t-\tdealbreaker: "${RULE}"\t0\n`
+        + `2\thttps://jobs.example.test/2\tskipped\ts\te\t043\t-\tdealbreaker: "${RULE}"\t0\n`);
+      writeFileSync(join(dir, 'merge.sh'), `set -euo pipefail
+STATE_FILE="${join(dir, 'state.tsv')}"
+PROJECT_DIR="${ROOT}"
+TRACKER_DIR="${additions}"
+release_report_num() { echo "RELEASED:$1"; }
+${functionCode('merge_tracker')}
+merge_tracker
+`);
+      const env = { ...process.env, CAREER_OPS_ROOT: dir };
+      for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER']) delete env[k];
+      const res = spawnSync(getBash(), [join(dir, 'merge.sh')], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
+      assert.equal(res.status, 0, describeSpawn(res));
+      assert.ok(existsSync(join(additions, '1.tsv')), 'the refused row is still waiting');
+      assert.deepEqual(res.stdout.match(/RELEASED:\d+/g), ['RELEASED:043'], res.stdout);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   check('the summary counts dealbreaker skips and lists each with its rule', () => {

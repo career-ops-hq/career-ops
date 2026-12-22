@@ -2479,10 +2479,11 @@ merge_tracker() {
   node "$PROJECT_DIR/merge-tracker.mjs"
   # A dealbreaker SKIP row holds its report number until it is merged. The
   # tracker row now holds it for reserve-report-num.mjs, so drop the sentinel.
+  # A row the merge refused is still waiting, and still needs its number.
   if [[ -f "$STATE_FILE" ]]; then
     local mid mstatus mnum merror
     while IFS=$'\t' read -r mid _ mstatus _ _ mnum _ merror _; do
-      if [[ "$mid" != "id" && "$mstatus" == "skipped" && "$merror" == dealbreaker:* ]]; then
+      if [[ "$mid" != "id" && "$mstatus" == "skipped" && "$merror" == dealbreaker:* && ! -f "$TRACKER_DIR/$mid.tsv" ]]; then
         release_report_num "$mnum"
       fi
     done < "$STATE_FILE"
