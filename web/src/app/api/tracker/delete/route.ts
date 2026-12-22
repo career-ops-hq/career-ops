@@ -20,7 +20,7 @@ export const dynamic = "force-dynamic";
 let deleting = false;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; expectRow?: string }>(req);
+  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; expectRow?: unknown }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = String(body.n ?? "").trim();
   if (!/^\d+$/.test(num)) {
@@ -29,8 +29,8 @@ export async function POST(req: Request) {
   const dryRun = !!body.dryRun;
   // The row hash the preview returned. A real delete carries it so the CLI
   // removes the row the dialog showed, never another row that took its number.
-  const expectRow = body.expectRow === undefined ? null : String(body.expectRow);
-  if (expectRow !== null && !/^[a-f0-9]{64}$/.test(expectRow)) {
+  const expectRow = body.expectRow === undefined ? null : body.expectRow;
+  if (expectRow !== null && (typeof expectRow !== "string" || !/^[a-f0-9]{64}$/.test(expectRow))) {
     return Response.json({ error: "expectRow must be a lowercase SHA-256 hash" }, { status: 400 });
   }
 
@@ -131,6 +131,9 @@ export async function POST(req: Request) {
       // the count on so the dialog can say how many rows carry it.
       const ambiguous = parseAmbiguousMatches(result.err);
       if (ambiguous !== null) return Response.json({ error, ...ambiguous }, { status: 409 });
+      // Exit 3 without a row count: the previewed row changed or gained a
+      // Status-only twin since the dry run. Nothing was removed.
+      if (result.code === 3) return Response.json({ error }, { status: 409 });
       const notFound = /No application numbered/i.test(result.err);
       return Response.json({ error }, { status: notFound ? 404 : 400 });
     }

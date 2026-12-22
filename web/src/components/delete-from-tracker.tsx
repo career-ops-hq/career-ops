@@ -54,13 +54,20 @@ export function DeleteFromTracker({ n }: { n: string }) {
         return;
       }
       setOrphan(d.orphanReport ?? null);
-      setExpectRow(typeof d.expectRow === "string" ? d.expectRow : null);
+      if (typeof d.expectRow !== "string") {
+        // No hash means the row couldn't be parsed; deleting it unpinned could hit another row.
+        setErr(t("This row can’t be read, so it can’t be removed from here."));
+        return;
+      }
+      setExpectRow(d.expectRow);
     } catch {
       if (current === attempt.current) setErr(t("Couldn’t reach the tracker."));
     }
   }
 
   async function confirmDelete() {
+    // Delete only the row the preview showed; the button stays disabled until then.
+    if (!expectRow) return;
     // A preview still in flight is older than this delete: ignore its reply.
     attempt.current++;
     setBusy(true);
@@ -69,7 +76,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(expectRow ? { n, expectRow } : { n }),
+        body: JSON.stringify({ n, expectRow }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -137,7 +144,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       {err && <p className="mt-1.5 text-red-500">{err}</p>}
       <div className="mt-2.5 flex gap-2">
         <button
-          disabled={busy}
+          disabled={busy || !expectRow}
           onClick={confirmDelete}
           className="inline-flex items-center gap-1.5 rounded-md bg-red-500 px-2.5 py-1 font-medium max-sm:min-h-[44px] text-white transition-colors hover:bg-red-600 disabled:opacity-50"
         >
