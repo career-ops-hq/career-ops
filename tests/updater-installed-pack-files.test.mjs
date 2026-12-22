@@ -5,11 +5,12 @@
 // updater-apply-e2e-guards.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { installPack } from '../lib/templates-install.mjs';
-import { installedPackFiles, staleSystemFiles } from '../update-system.mjs';
+import { checkoutSystemPathsBatched, installedPackFiles, protectedPackFiles, staleSystemFiles } from '../update-system.mjs';
+import { hermeticGitRunner } from './helpers.mjs';
 
 const SHA = 'b'.repeat(40);
 const CV = '<html><body><h1>{{NAME}}</h1><h2>{{SECTION_EXPERIENCE}}</h2>{{EXPERIENCE}}<h2>{{SECTION_EDUCATION}}</h2>{{EDUCATION}}</body></html>';
@@ -42,6 +43,8 @@ function clonePack() {
 const install = (root, lockRoot) => installPack(root, {
   repoUrl: 'https://github.com/someone/career-ops-template-demo', sha: SHA, clone: clonePack, lockRoot,
 });
+// A path that exists only where letter case is ignored.
+const mkProbe = () => { const d = mk(); writeFileSync(join(d, 'probe'), ''); return join(d, 'PROBE'); };
 const checkout = () => { const d = mk(); mkdirSync(join(d, 'templates')); return d; };
 
 test('the files an install recorded are found, with the data root in the checkout or apart from it', () => {
@@ -91,6 +94,72 @@ test('a lock that cannot be read stops the update instead of reading as empty', 
     writeFileSync(join(root, 'templates.lock'), text);
     assert.throws(() => installedPackFiles({ root, dataRoot: root }), /templates\.lock .*Refusing to update/, text);
   }
+});
+
+// The updater's own checkout, against a target that ships `shipped`, over a
+// checkout where the pack file is installed and gitignored.
+function checkoutOver(shipped) {
+  const dir = mk();
+  const g = hermeticGitRunner(dir, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const put = (rel, body) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), body); };
+  g('init', '-q', '-b', 'main', '.');
+  g('config', 'user.email', 'test@example.com');
+  g('config', 'user.name', 'Test');
+  put('.gitignore', 'templates/*/\n');
+  put('templates/base.html', 'base\n');
+  g('add', '-A');
+  g('commit', '-qm', 'base');
+  g('checkout', '-q', '-b', 'target');
+  put('templates/base.html', 'new base\n');
+  put(shipped, 'upstream\n');
+  g('add', '-f', 'templates/base.html', shipped);
+  g('commit', '-qm', 'target');
+  g('checkout', '-q', 'main');
+  put(FILE, 'mine\n');
+  const upstream = g('ls-tree', '-r', '--name-only', 'target').split('\n').map((f) => f.trim()).filter(Boolean);
+  const { existing, aliases } = protectedPackFiles([FILE], upstream, dir);
+  const run = () => checkoutSystemPathsBatched(['templates/'], [...existing, ...aliases], upstream, 'target', { git: g });
+  return { run, read: (rel) => readFileSync(join(dir, rel), 'utf8'), aliases };
+}
+
+test('a target that ships the installed file itself leaves it alone and updates the rest', () => {
+  const c = checkoutOver(FILE);
+  c.run();
+  assert.equal(c.read(FILE), 'mine\n');
+  assert.equal(c.read('templates/base.html'), 'new base\n');
+});
+
+test('a target that ships a file in place of the pack folder is refused', () => {
+  const c = checkoutOver('templates/demo');
+  assert.throws(c.run, /Cannot check out templates\/: .*templates\/demo as a file/);
+  assert.equal(c.read(FILE), 'mine\n');
+  assert.equal(c.read('templates/base.html'), 'base\n');
+});
+
+test('a target that ships a folder in place of the installed file is refused', () => {
+  const c = checkoutOver(`${FILE}/index.html`);
+  assert.throws(c.run, /Cannot check out templates\/: .*stands in its place/);
+  assert.equal(c.read(FILE), 'mine\n');
+});
+
+test('a target that spells the pack folder as a file in another letter case is refused', () => {
+  const c = checkoutOver('templates/DEMO');
+  assert.throws(c.run, /Cannot check out templates\/: /);
+  assert.equal(c.read(FILE), 'mine\n');
+});
+
+test('a target that spells the installed file in another letter case leaves it alone', (t) => {
+  const shipped = 'templates/demo/CV-TEMPLATE.plain.html';
+  const c = checkoutOver(shipped);
+  if (!existsSync(mkProbe())) { t.skip('case-sensitive filesystem'); return; }
+  assert.deepEqual(c.aliases, [shipped]);
+  c.run();
+  assert.equal(c.read(FILE), 'mine\n');
+});
+
+test('a pack file that is not on disk is not protected, so a release can still ship it', () => {
+  const root = checkout();
+  assert.deepEqual(protectedPackFiles([FILE], [FILE], root), { existing: [], aliases: [] });
 });
 
 test('an installed file is never pruned as stale, even where upstream once shipped that path', () => {

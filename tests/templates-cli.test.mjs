@@ -620,6 +620,20 @@ test('remove does not drop the lock entry of a file it could not inspect', (t) =
   assert.equal(removePack(r, 'demo', { force: true }).removed.length, 2);
 });
 
+test('a forced reinstall stops at a file it could not inspect, before reading any template', (t) => {
+  if (noChmod()) return t.skip('chmod 000 does not block reads here');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const dir = join(r, 'templates/demo');
+  chmodSync(dir, 0o000);
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }), /cv-template\.plain\.html could not be inspected \(EACCES/);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  assert.deepEqual(installedPacks(r)[0].modified, []);
+});
+
 test('a fresh install refuses a symlinked templates/ and writes nothing through it', (t) => {
   const r = root(false);
   const outside = mk('tpl-out-');
