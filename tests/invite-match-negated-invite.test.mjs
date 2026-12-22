@@ -197,6 +197,10 @@ for (const [label, text, expected] of [
   ['an indented Subject header that carries the time', `  Subject: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to interview.`, 'unknown'],
   ['a date before the refusal in its sentence', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nOn ${SOON} at 10:00, we cannot invite you to interview.`, 'unknown'],
   ['a refused time next to an office-closure time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to interview on ${SOON} at 10:00. Our office is closed on ${LATER} at 11:00.`, 'unknown'],
+  ['a thank-you for an earlier interview before "but" and a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nThank you for the interview on ${SOON} at 10:00, but we will not invite you to a second interview.`, 'unknown'],
+  ['a date before "however" and a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nOn ${SOON} at 11:00, however, we cannot invite you to interview.`, 'unknown'],
+  ['a quoted invitation under a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Re: Invitation to interview\n\nWe cannot invite you to interview after all.\n\n> Your interview for the Backend Engineer role is on ${SOON} at 10:00.`, 'unknown'],
+  ['a confirmed Date: label above a withdrawal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nYour interview has been confirmed\nDate: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
 ]) {
   const r = analyzeInvite(text, [], { clarificationDraft: false });
   if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
@@ -207,6 +211,19 @@ for (const [label, text, expected] of [
   const want = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}T11:00`;
   if (r.classification === 'invite' && r.inviteEvidence?.when === want) pass('analyzeInvite: the time returned is the live one, not the refused one');
   else fail(`analyzeInvite: returned time: ${r.classification} ${r.inviteEvidence?.when} (want ${want})`);
+}
+// A Date: line under "Your interview has been confirmed" labels the interview
+// time, so blanking pasted headers keeps it; the subject's time does not lead.
+{
+  const want = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}T11:00`;
+  for (const [label, text] of [
+    ['a confirmed Date: label beside a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to our office.\nWe would like to invite you to interview by video.\nYour interview has been confirmed\nDate: ${LATER} at 11:00`],
+    ['a body time after a refusal, not the subject time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview ${SOON} at 10:00\n\nThere is no invitation for the Staff Engineer role.\nYour interview for the Backend Engineer role is on ${LATER} at 11:00.`],
+  ]) {
+    const r = analyzeInvite(text, [], { clarificationDraft: false });
+    if (r.classification === 'invite' && r.inviteEvidence?.when === want) pass(`analyzeInvite: ${label} keeps the time`);
+    else fail(`analyzeInvite: ${label}: ${r.classification} ${r.inviteEvidence?.when} (want ${want})`);
+  }
 }
 // outsideSpans keeps exactly the hits no span overlaps; touching is not overlap.
 {
