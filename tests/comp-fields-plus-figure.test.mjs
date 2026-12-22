@@ -25,12 +25,22 @@ test('a "+" after the figure does not separate it from its period', () => {
   assert.deepEqual(read('£30,000+ pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
   assert.deepEqual(read('£500+ pd'), [130000, null, 'GBP', 'year', 'day']);
   assert.deepEqual(read('£12.50+ph'), [12.5, null, 'GBP', 'hour', 'hour']);
-  // The top of a range is not checked: the parser closes it at the figure, "+" or not.
-  const range = parseCompText('$100,000 - $120,000+ a year, paid monthly');
-  assert.deepEqual([range.min, range.statedPeriod], [100000, 'year']);
+  // A range closes at its top figure, "+" or not.
+  assert.deepEqual(read('$100,000 - $120,000+ a year, paid monthly'), [100000, 120000, 'USD', 'year', 'year']);
   // Nor is the maximum after a code: only the period is read through "USD+".
   const code = parseCompText('120,000 USD+ a year, paid monthly');
   assert.deepEqual([code.min, code.statedPeriod], [120000, 'year']);
+});
+
+test('a plus that introduces the next item leaves the figure its own period', () => {
+  // Read as "per day", the training days of a teaching post made it 11,700,000 a year.
+  for (const text of [
+    '£45,000 + PD days', '£45,000+ PD days', '£45,000 PD days', '£45,000 + PD budget', '£45,000 + PH',
+  ]) {
+    const pay = parseCompText(text);
+    assert.deepEqual([pay.min, pay.period, pay.statedPeriod], [45000, 'year', null], text);
+  }
+  assert.deepEqual(read('£30,000 + pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
 });
 
 test('a "+" on a bare count is not a money figure', () => {
