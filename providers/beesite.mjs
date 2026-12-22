@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // beesite (milch & zucker GJB) provider — the search backend behind branded
 // portals like jobs.mercedes-benz.com. The SPA calls a public, no-auth JSON
@@ -174,6 +175,9 @@ export default {
     const jobs = [];
     const seen = new Set();
     let total = null;
+    // A walk that ends at a cap instead of at the end of the results is a short
+    // read; the response already said how many postings the board has.
+    let atCap = maxPages > 0;
 
     for (let page = 0; page < maxPages; page++) {
       if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
@@ -183,7 +187,7 @@ export default {
       });
       const { total: pageTotal, rows, rawCount } = parseSearchResult(json);
       if (total === null) total = pageTotal;
-      if (rawCount === 0) break; // past the last page
+      if (rawCount === 0) { atCap = false; break; } // past the last page
 
       let fresh = 0;
       for (const row of rows) {
@@ -197,9 +201,13 @@ export default {
       }
       // Server ignored FirstItem (or we've looped). A page whose rows were all
       // rejected is not that: the next page may hold valid ones.
-      if (fresh === 0 && rows.length > 0) break;
+      if (fresh === 0 && rows.length > 0) { atCap = false; break; }
       if (jobs.length >= MAX_JOBS) break;
-      if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
+      if (total !== null && (page + 1) * PAGE_SIZE >= total) { atCap = false; break; }
+    }
+    // A probe (verify-portals passes maxPages) reads one page on purpose.
+    if (atCap && !(Number(ctx?.maxPages) > 0)) {
+      return markTruncated(jobs, jobs.length >= MAX_JOBS ? 'job-cap' : 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },
