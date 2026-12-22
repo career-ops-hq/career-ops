@@ -678,14 +678,19 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
       // counts. A resolved one rules out the city it ends, not a place before a
       // spaced dash ("London - Paris, Île-de-France, FR"). Without a dash every
       // part before it is the same address ("London, Middlesex County, ON, CA").
-      // A dash before a work mode ("Madrid, MD - Remote, ES") or a country
-      // ("London, ON - Canada, CA") is no boundary.
+      // A dash before a work mode ("Madrid, MD - Remote, ES") is no boundary, and
+      // nor is one before a country that restates an address ("London, ON -
+      // Canada, Ontario, CA"). After a bare city, a country with more parts is a
+      // second place ("London - Singapore, Central Region, SG").
       if (!code) continue;
       named.push([code]);
       const before = [...slot.head.matchAll(/\s-\s/g)]
         .filter((m) => {
           const rest = slot.head.slice(m.index + m[0].length).split(/\s-\s/)[0];
-          return withoutWorkModeWords(rest.split(',')[0]) && !countryOnlyPiece(rest);
+          const first = rest.split(',')[0];
+          if (!withoutWorkModeWords(first)) return false;
+          if (!countryOnlyPiece(first)) return true;
+          return rest !== first && !slot.head.slice(0, m.index).includes(',');
         }).at(-1);
       cityPieces[i] = before ? slot.head.slice(0, before.index) : '';
     }
