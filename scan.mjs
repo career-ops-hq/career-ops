@@ -2324,6 +2324,7 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     for (const offer of offers) wanted.get(status).add(offerScope(status, offer) + seenJobKey(offer.url));
   }
   const recorded = new Map([...wanted.keys()].map((status) => [status, new Set()]));
+  const latestTitleKey = new Map();
   eachLine((line) => {
     // The raw cells, as stored: a status is never formula-escaped.
     const rowStatus = scanHistoryRawCell(line, 5);
@@ -2333,9 +2334,14 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     if (!url) return;
     const scope = historyScope(rowStatus, scanHistoryRawCell(line, 2));
     const job = seenJobKey(url);
-    for (const key of [scope + job, scope && `${scope}${scanHistoryCell(line, 'title')}|${job}`]) {
-      if (key && keys.has(key)) recorded.get(rowStatus).add(key);
-    }
+    const found = recorded.get(rowStatus);
+    if (keys.has(scope + job)) found.add(scope + job);
+    if (!scope) return;
+    // Rows are oldest first: only the last title is the one the pin reads.
+    const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${job}`;
+    found.delete(latestTitleKey.get(job));
+    latestTitleKey.set(job, titleKey);
+    if (keys.has(titleKey)) found.add(titleKey);
   });
   return buckets.map(([status, offers]) => {
     const seenHere = new Set(recorded.get(status));
@@ -4585,6 +4591,7 @@ function offerScope(status, offer) {
 // skip bucket with millions of rows costs a pass, not a set of millions.
 function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
   const keys = new Set();
+  const latestTitleKey = new Map();
   // `added` and `skipped_expired` stop blocking once the recheck window
   // releases them. Every other status blocks on any earlier row, so a skip
   // bucket and a permanent rejection stay one row.
@@ -4598,7 +4605,12 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
     if (!key || (candidates && !candidates.has(key))) return;
     const scope = historyScope(status, scanHistoryCell(line, 'portal'));
     keys.add(scope + key);
-    if (scope) keys.add(`${scope}${scanHistoryCell(line, 'title')}|${key}`);
+    if (!scope) return;
+    // Rows are oldest first: only the last title is the one the pin reads.
+    const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${key}`;
+    keys.delete(latestTitleKey.get(key));
+    latestTitleKey.set(key, titleKey);
+    keys.add(titleKey);
   });
   return keys;
 }
