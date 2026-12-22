@@ -26,7 +26,6 @@
  */
 import { execFileSync, spawnSync } from 'child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { createRequire } from 'module';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -286,9 +285,9 @@ cp.execSync = function (command) {
   // or older than the target needs. Both writes load their rename helper lazily,
   // and a helper that reaches js-yaml fails there.
   {
-    let resolved = null;
-    try { resolved = createRequire(join(inst, 'update-system.mjs')).resolve('js-yaml'); } catch { /* expected */ }
-    if (resolved) fail(`the fixture resolves js-yaml (${resolved}), so the next two checks prove nothing`);
+    // An ESM import, as the updater does: require.resolve() also reads NODE_PATH.
+    const probe = spawnSync(process.execPath, ['--input-type=module', '-e', "await import('js-yaml')"], { cwd: inst, env, encoding: 'utf-8' });
+    if (!/ERR_MODULE_NOT_FOUND/.test(probe.stderr)) fail(`the fixture can import js-yaml, so the next two checks prove nothing ${tail(probe)}`);
 
     const IGNORE_RULE = '/e2e-guards-ignored/';
     publish(next, { ignoreRule: IGNORE_RULE });
