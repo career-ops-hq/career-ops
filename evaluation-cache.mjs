@@ -18,7 +18,7 @@ export const JOB_FACTS_TTL_MS = 24 * 60 * 60 * 1000;
 const LIVENESS_TTL_MS = 5 * 60 * 1000;
 const PUBLIC_FIELDS = ['company', 'role', 'advertised_comp', 'reports_to'];
 const CACHE_FIELDS = ['schema_version', 'listing_fingerprint', 'captured_at', 'invalidated_at'];
-const EXPLICIT_CLOSURE_CODES = new Set(['http_gone', 'expired_url', 'expired_body', 'listing_page']);
+const EXPLICIT_CLOSURE_CODES = new Set(['http_gone', 'expired_url', 'expired_body', 'listing_page', 'peopleforce_not_found']);
 const miss = (reason) => ({ status: 'miss', reason });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
