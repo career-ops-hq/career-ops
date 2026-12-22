@@ -73,6 +73,7 @@ try {
     ['Valuation doubles as Acme gets up to $50M Series B', '$50M'],
     ['Acme closes Series A, valuation raised to $2B after $200M funding', '$200M'],
     ['Acme valuation has been raised to $5B with $200M round', '$200M'],
+    ['Acme closes Series A, valuation was recently raised to $2B after $200M funding', '$200M'],
     ['Acme raises Series A as valuation gets to $2B after $50M funding', '$50M'],
     ['Acme raises Series A as valuation doubles and funding is raised to $50M', '$50M'],
     // Revenue is not raised money.
@@ -80,6 +81,12 @@ try {
     ['Acme at $1B valuation with $50M revenue', ''],
     ['Acme hits $100M in annual recurring revenue, raises $50M', '$50M'],
     ['Acme raises $20M revenue-based financing', '$20M'],
+    ["Acme's ARR reaches $50M as it raises $20M Series A", '$20M'],
+    ["Acme's ARR grows to $50M as it raises $20M Series A", '$20M'],
+    ['Acme revenue has grown 3x to $50M, raises $20M Series A', '$20M'],
+    ['Acme ARR passed $50M before $20M Series A', '$20M'],
+    ['Acme doubles revenue to $50M, raises $20M', '$20M'],
+    ['Acme triples revenue and raises up to $20M', '$20M'],
     // A period or comma after the figure ends its clause, and is not part of it.
     ['Acme raises $10,000,000. Valuation hits $100M', '$10,000,000'],
     ['Acme raises $10,000,000, valuation hits $100M', '$10,000,000'],
@@ -90,6 +97,20 @@ try {
     const got = mod.extractFundingDetails(title).amount;
     if (got === expected) pass(`extractFundingDetails amount: ${title}`);
     else fail(`extractFundingDetails(${JSON.stringify(title)}).amount = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+  }
+
+  // The title and the body are separate fields: a body about revenue does not label the title's figure.
+  const amountOf = (title, text) => mod.buildCandidates([
+    { source: 'hacker_news', title, text, url: 'https://news.ycombinator.com/item?id=1', published_at: '2026-11-01T00:00:00Z' },
+  ], { now: new Date('2026-12-01T00:00:00Z') })[0]?.amount;
+  for (const [title, text, expected] of [
+    ['Acme raises $20M', 'Revenue doubled last year.', '$20M'],
+    ['Acme raises Series A', 'The $20M round follows $5M in revenue.', '$20M'],
+    ['Acme raises Series A', 'It has $20M revenue.', ''],
+  ]) {
+    const got = amountOf(title, text);
+    if (got === expected) pass(`buildCandidates amount: ${title} / ${text}`);
+    else fail(`buildCandidates amount for ${JSON.stringify([title, text])} = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
   }
 
   if (

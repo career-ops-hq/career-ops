@@ -384,13 +384,15 @@ export function extractCompanyFromFundingTitle(title) {
 const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|(?:ipo\s+)?valuation)|-valued)\b/i;
 // Up to the figure, neither a word that starts a funding clause ("closes Series A at
 // $20M") nor "thanks to" may come in between, and "value-based" is no valuation. Right
-// after "valuation" the same verbs describe it: "valuation raised to $2B".
+// after "valuation" the same verbs describe it: "valuation was recently raised to $2B".
 const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed)|gets|got|receiv(?:es|ed)|wins|won)\b)[^$.,;:!?])`;
 // Revenue is not raised either: "hits $100M ARR", "$50M in annual revenue". Before a
 // hyphen or a product word it is no figure's label: "$20M revenue-based financing".
 const REVENUE = String.raw`\b(?:(?:arr|mrr|run[\s-]rate)\b|revenues?\b(?!-|\s+(?:intelligence|operations|ops|cycle|management|platform|software|share)\b))`;
+// "ARR grows 3x to $50M", "revenue has passed $50M", "doubles revenue to $50M".
+const REVENUE_MOVE = String.raw`(?:(?:has|have|had|is|was|now)\s+){0,2}(?:of|at|above|over|to|is|now|(?:hit|reach|pass|cross|top|exceed|surpass)(?:s|es|ed|ing)?|topp(?:ed|ing)|(?:gr(?:ows?|ew|own|owing)|climb(?:s|ed|ing)?|r(?:ises?|ose|isen|ising)|jump(?:s|ed|ing)?|soar(?:s|ed|ing)?|surg(?:es?|ed|ing)|swell(?:s|ed|ing)?|doubl(?:es?|ed|ing)|tripl(?:es?|ed|ing)|quadrupl(?:es?|ed|ing)|increas(?:es?|ed|ing)|expand(?:s|ed|ing)?|scal(?:es?|ed|ing)|up)(?:\s+(?:\w+ly|(?:by\s+)?\d[\d.,]*(?:x|%)|(?:more\s+than\s+)?(?:two|three|four|five|ten)fold)){0,2}\s+(?:to|past|above|beyond))`;
 const REVENUE_AFTER_RE = new RegExp(String.raw`^\+?\s+(?:(?:in|of)\s+)?(?:(?:annual(?:i[sz]ed)?|yearly|monthly|recurring)\s+){0,2}${REVENUE}`, 'i');
-const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|${REVENUE}\s+(?:of|at|above|over|tops|hits|reaches)|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b(?:\s+(?:is|was|has|been|gets|got|raised)\b){0,3}${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
+const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|${REVENUE}\s+${REVENUE_MOVE}|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b(?:\s+(?:is|was|has|had|been|being|gets|got|raised|just|now|since|also|again|\w+ly)\b){0,4}${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
 
 function raisedAmount(raw) {
   for (const match of raw.matchAll(/\$[\d,.]*\d(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
@@ -704,7 +706,9 @@ function confidenceFor(item, details) {
 function candidateFromItem(item, { now }) {
   if (isExcludedFundingItem(item)) return null;
   const observed = bestObservedDate(item, now);
-  const details = extractFundingDetails(`${item.title || ''} ${item.text || ''}`);
+  // One field at a time: joined, a body that opens with "Revenue doubled" labelled the title's figure.
+  const [title, body] = [item.title, item.text].map((field) => extractFundingDetails(field || ''));
+  const details = { amount: title.amount || body.amount, round: title.round || body.round };
   const sourceCompany = item.source === 'prnewswire' ? cleanCompanyName(item.source_company || '') : '';
   const company = extractCompanyFromFundingTitle(item.title) || sourceCompany;
   if (!company) return null;
