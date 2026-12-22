@@ -70,6 +70,8 @@ try {
     ['Value investing app Acme closes Series A at $20M', '$20M'],
     ['Acme valuation doubles thanks to $20M Series B', '$20M'],
     ['Acme valuation doubles as it raises up to $50M', '$50M'],
+    ['Valuation doubles as Acme gets up to $50M Series B', '$50M'],
+    ['Acme closes Series A, valuation raised to $2B after $200M funding', '$200M'],
     // A period or comma after the figure ends its clause, and is not part of it.
     ['Acme raises $10,000,000. Valuation hits $100M', '$10,000,000'],
     ['Acme raises $10,000,000, valuation hits $100M', '$10,000,000'],
