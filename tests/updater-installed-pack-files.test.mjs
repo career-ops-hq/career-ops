@@ -5,9 +5,9 @@
 // updater-apply-e2e-guards.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { installPack } from '../lib/templates-install.mjs';
 import { installedPackFiles, staleSystemFiles } from '../update-system.mjs';
 
@@ -61,14 +61,25 @@ test('packs another checkout installed are not this one\'s', () => {
   assert.deepEqual(installedPackFiles({ root: checkout(), dataRoot }), []);
 });
 
+// macOS and Windows open one folder under any letter case, so the lock can hold
+// a spelling the updater was not started with.
+test('a checkout recorded in another letter case is still this one', (t) => {
+  const root = checkout();
+  const dataRoot = mk();
+  const other = join(dirname(root), basename(root).toUpperCase());
+  if (!existsSync(other)) { t.skip('case-sensitive filesystem'); return; }
+  install(other, dataRoot);
+  assert.deepEqual(installedPackFiles({ root, dataRoot }), [FILE]);
+});
+
 test('no templates.lock means no installed files', () => {
   const root = checkout();
   assert.deepEqual(installedPackFiles({ root, dataRoot: root }), []);
 });
 
-test('a lock path outside its pack folder never shields a system file', () => {
+test('a lock path that is not a file in its own pack folder is ignored', () => {
   const root = checkout();
-  const files = Object.fromEntries([FILE, 'update-system.mjs', 'templates/demo/../cv-template.html', 'templates/other/x.html'].map((f) => [f, 'sha256-x']));
+  const files = Object.fromEntries([FILE, 'update-system.mjs', 'templates/demo/../cv-template.html', 'templates/demo/', 'templates/other/x.html'].map((f) => [f, 'sha256-x']));
   const packs = { demo: { files }, '..': { files: { 'templates/../scan.mjs': 'sha256-x' } } };
   writeFileSync(join(root, 'templates.lock'), JSON.stringify({ lockfileVersion: 1, checkouts: { '.': packs } }));
   assert.deepEqual(installedPackFiles({ root, dataRoot: root }), [FILE]);
