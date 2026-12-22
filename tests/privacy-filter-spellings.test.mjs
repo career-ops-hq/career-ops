@@ -52,10 +52,14 @@ test('text around a match and other people keep their characters', () => {
 });
 
 test('characters that show nothing neither hide a value nor count as a name', () => {
-  // A variation selector, a zero-width joiner, a direction mark and a byte order mark.
-  for (const hidden of ['\ufe0f', '\u200d', '\u200e', '\ufeff']) {
+  // A soft hyphen, a zero-width space, a joiner, a direction mark, a variation selector and a byte order mark.
+  for (const hidden of ['\u00ad', '\u200b', '\u200d', '\u200e', '\ufe0f', '\ufeff']) {
     const label = `U+${hidden.codePointAt(0).toString(16)}`;
-    assert.equal(redactName('Jane Doe', `CV of Jane Doe${hidden}, Leeds`), `CV of ${PLACEHOLDERS.name}, Leeds`, label);
+    assert.equal(redactName('Jane Doe', `CV of Jane Doe${hidden}, Leeds`), `CV of ${PLACEHOLDERS.name}${hidden}, Leeds`, label);
+    // As the only separator, from the next word or between the two names.
+    assert.equal(redactName('Jane Doe', `CTO${hidden}Jane Doe${hidden}Leeds`), `CTO${hidden}${PLACEHOLDERS.name}${hidden}Leeds`, label);
+    assert.equal(redactName('Jane Doe', `Jane${hidden}Doe`), PLACEHOLDERS.name, label);
+    assert.equal(redactName(`Jane${hidden} Doe`, 'Jane Doe'), PLACEHOLDERS.name, label);
     assert.equal(redactName('Jane Doe', `Ja${hidden}ne Doe`), PLACEHOLDERS.name, label);
     assert.equal(redactCandidatePII(`+1 555${hidden}123 4567`, profile({ phone: '+1 555 123 4567' })), PLACEHOLDERS.phone, label);
   }

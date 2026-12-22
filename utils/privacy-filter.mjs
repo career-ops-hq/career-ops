@@ -40,6 +40,10 @@ const URL_PREFIX = '(?:https?:\\/\\/)?(?:www\\.)?';
 // a zero-width space, a direction mark (Unicode's "default ignorable" set).
 const PHONE_GAP = String.raw`[\s().\-/\u00b7\u2010-\u2015\u2212\p{DI}]*`;
 
+// Stands for any character that shows nothing. It stays in the folded text: in "Jane Doe\u200bCTO"
+// it is all that separates the name from the next word.
+const HIDDEN = '\u200b';
+
 /**
  * One name has several spellings in Unicode: "é" is one character or "e" plus an accent (text
  * copied out of a PDF often has the second), and an editor turns ' into ’. Fold both the name and
@@ -54,7 +58,8 @@ function foldForMatch(text) {
   let index = 0;
   for (const char of text) {
     const plain = char.normalize('NFD')
-      .replace(/[\u0300-\u036f\p{DI}]/gu, '')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\p{DI}/gu, HIDDEN)
       .replace(/[\u0141\u0142]/g, 'l') // "ł" has no decomposed form
       .replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'")
       .replace(/[\u2010-\u2015\u2212]/g, '-');
@@ -204,10 +209,11 @@ function buildRules(profileYmlText) {
     });
   }
 
-  // A name of nothing but ignorable characters folds to an empty pattern, which matches everywhere.
-  const foldedName = name ? foldForMatch(name).text.trim() : '';
-  if (foldedName) {
-    const parts = foldedName.split(/\s+/).map(escapeRegex).join('\\s+');
+  // A hidden character may stand inside a word of the name, or between two words in place of the
+  // space. A name of nothing else has no words, and an empty pattern would match everywhere.
+  const words = (name ?? '').split(/\s+/).map((word) => foldForMatch(word).text.replaceAll(HIDDEN, '')).filter(Boolean);
+  if (words.length) {
+    const parts = words.map((word) => [...word].map(escapeRegex).join(`${HIDDEN}*`)).join(`[\\s${HIDDEN}]+`);
     rules.push({
       kind: 'name',
       placeholder: PLACEHOLDERS.name,
