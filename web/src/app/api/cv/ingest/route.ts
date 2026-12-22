@@ -7,6 +7,7 @@ import { careerOpsRoot } from "@/lib/career-ops";
 import { codeRootAddDir, resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { cvUploadError, MAX_CV_SOURCE_CHARS } from "@/lib/cv/upload.mjs";
@@ -136,8 +137,12 @@ export async function POST(req: Request) {
   const substitution = cliSubstitutionNotice(resolved);
   const prompt = ingestPrompt(promptSource);
   const isClaude = cliId === "claude";
-  // cwd is the data root; a split-root install also grants the code root (#8433).
-  const addDir = codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot());
+  // cwd is the data root; a split-root install also grants the code root (#8433),
+  // with its .env files denied.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) : undefined,
+  );
   const buildArgs = (p: string) => isClaude
     ? [
         "-p",
@@ -151,10 +156,10 @@ export async function POST(req: Request) {
         // Required for a non-writing worker — see cli-fencing.mjs (#2507).
         "--strict-mcp-config",
         "--allowedTools",
-        ADVISOR_SCOPE.allowed,
+        scope.allowed,
         "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
-        ...addDirArgs(addDir),
+        scope.disallowed,
+        ...addDirArgs(scope.addDir),
       ]
     : spec.args(p);
 

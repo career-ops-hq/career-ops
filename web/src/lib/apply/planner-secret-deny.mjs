@@ -1,10 +1,11 @@
 /**
- * planner-secret-deny.mjs - the Claude deny rules that keep the apply planner
- * away from secret files.
+ * planner-secret-deny.mjs - the Claude deny rules that keep the apply planner,
+ * and any worker granted the code root, away from secret files.
  *
  * Plain .mjs with only node:path, so `node --test` imports it with no build step
- * and no `@/` alias loader (web/AGENTS.md "Testing"). planner.ts is the one
- * caller and re-exports SECRET_READ_DENY.
+ * and no `@/` alias loader (web/AGENTS.md "Testing"). planner.ts calls
+ * plannerSecretDeny and re-exports SECRET_READ_DENY; the assistant, cv/ingest and
+ * explore/ai routes call grantWithSecretDeny.
  */
 import path from "node:path";
 
@@ -58,4 +59,30 @@ export function plannerSecretDeny(addDir, platform = process.platform) {
   const base = `/${abs.replace(/\/+$/, "")}`;
   const rules = ["**/.env", "**/.env.*", "**/*.env"].map((glob) => `Read(${base}/${glob})`);
   return { deny: `${SECRET_READ_DENY},${rules.join(",")}`, addDir };
+}
+
+/**
+ * A route's tool scope plus the code root it may be granted, with the secret
+ * deny that has to travel with that grant (#8433).
+ *
+ * The assistant, cv/ingest and explore/ai workers read text the user did not
+ * write (a posting, a page, an uploaded CV) and return prose. Denying their write
+ * tools does not stop them from quoting a key, and docs/BACKUP_STRATEGIES.md
+ * keeps the keys in the checkout's `.env` / `.career-ops.env`, inside the
+ * directory `--add-dir` grants. So the grant and plannerSecretDeny's rules come
+ * from one call, and a code root those rules cannot name is not granted.
+ *
+ * With no `addDir` (a single-root install, or another CLI) the scope comes back
+ * unchanged, and so does the argv.
+ *
+ * @param {{allowed: string, disallowed: string}} scope the route's scopeFrom() scope
+ * @param {string | undefined} addDir the directory codeRootAddDir() returned, if any
+ * @param {{platform?: NodeJS.Platform, log?: (message: string) => void}} [options]
+ * @returns {{allowed: string, disallowed: string, addDir?: string}}
+ */
+export function grantWithSecretDeny(scope, addDir, { platform = process.platform, log = console.warn } = {}) {
+  if (!addDir) return { ...scope };
+  const secrets = plannerSecretDeny(addDir, platform);
+  if (!secrets.addDir) log("Code root not granted to the worker: its path cannot be written as a secret deny rule");
+  return { ...scope, disallowed: `${scope.disallowed},${secrets.deny}`, addDir: secrets.addDir };
 }

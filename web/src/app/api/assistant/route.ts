@@ -9,6 +9,7 @@ import { profileRef } from "@/lib/core/profile-path.mjs";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { addDirArgs, scopeFrom } from "@/lib/claude-invocation.mjs";
+import { grantWithSecretDeny } from "@/lib/apply/planner-secret-deny.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
 import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 
@@ -101,8 +102,12 @@ export async function POST(req: Request) {
   // allowedTools must be COMMA-separated; disallowedTools is the hard guardrail
   // so the advisor can read (and WebFetch) but never blind-writes or shells out.
   // The data root is the cwd below; on a split-root install the code root (modes/,
-  // scripts) is outside it, so Claude is granted that one directory too (#8433).
-  const addDir = codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot());
+  // scripts) is outside it, so Claude is granted that one directory too (#8433),
+  // with its .env files denied.
+  const scope = grantWithSecretDeny(
+    ADVISOR_SCOPE,
+    isClaude ? codeRootAddDir(resolveCodeRoot(process.cwd(), process.env), careerOpsRoot()) : undefined,
+  );
   const argsFor = (p: string) => (isClaude
     ? [
         "-p",
@@ -119,10 +124,10 @@ export async function POST(req: Request) {
         // the capability record forbids, and cli-fencing refuses to certify that (#2507).
         "--strict-mcp-config",
         "--allowedTools",
-        ADVISOR_SCOPE.allowed,
+        scope.allowed,
         "--disallowedTools",
-        ADVISOR_SCOPE.disallowed,
-        ...addDirArgs(addDir),
+        scope.disallowed,
+        ...addDirArgs(scope.addDir),
       ]
     : spec.args(p));
 

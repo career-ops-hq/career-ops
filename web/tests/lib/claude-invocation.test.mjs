@@ -26,7 +26,7 @@ import {
   toolNames,
 } from "../../src/lib/claude-invocation.mjs";
 import { codeRootAddDir } from "../../src/lib/core/code-root.mjs";
-import { SECRET_READ_DENY, plannerSecretDeny } from "../../src/lib/apply/planner-secret-deny.mjs";
+import { SECRET_READ_DENY, grantWithSecretDeny, plannerSecretDeny } from "../../src/lib/apply/planner-secret-deny.mjs";
 import { fenceArgs } from "../../src/lib/cli-fencing.mjs";
 // KNOWN_KINDS lives with the policy both CLIs read, not on Claude's path (#2507).
 import { CAPS, KNOWN_KINDS, capabilitiesFor } from "../../src/lib/worker-capabilities.mjs";
@@ -500,6 +500,11 @@ for (const entry of ENTRY_POINTS) {
     assert.equal(grantsWriteCapability({ allowed: argValue(args, "--allowedTools"), disallowed: "" }), false);
     const denied = toolNames(argValue(args, "--disallowedTools"));
     for (const tool of WRITE_CAPABLE_TOOLS) assert.ok(denied.includes(tool), `${entry.name} must still deny ${tool}`);
+    // The granted checkout is where the API keys live, so its secret files are
+    // denied with the grant, on every route and not only the planner's
+    const { deny: secretDeny } = plannerSecretDeny(code);
+    assert.ok(secretDeny.includes("Read(//"), "the fixture code root must be one the deny can name");
+    assert.ok(argValue(args, "--disallowedTools").endsWith(`,${secretDeny}`), `${entry.name} must deny the code root's .env files`);
     assert.ok(args.includes("--strict-mcp-config"));
     assert.equal(fencing.capabilities, entry.capabilities);
     assert.deepEqual(fenceArgs({ cliId: "claude", args, capabilities: entry.capabilities }).args, args);
@@ -519,9 +524,9 @@ for (const entry of ENTRY_POINTS) {
     // Then no directory is added...
     assert.equal(addDirCount(args), 0);
     // ...and apart from the --add-dir tail, the argv is the split one, flag for
-    // flag: the grant is the only difference between the two installs. The
-    // planner's deny list also names the code root's secrets on a split root,
-    // so that one value is compared separately below.
+    // flag: the grant is the only difference between the two installs. The deny
+    // list also names the code root's secrets on a split root, so that one
+    // value is compared separately below.
     const same = (a) => a.map((v, i) => (a[i - 1] === "--disallowedTools" || a[i - 1] === "-p" ? "<value>" : v));
     assert.deepEqual(same(args), same(split.slice(0, -2)));
     const deny = argValue(args, "--disallowedTools");
@@ -529,7 +534,8 @@ for (const entry of ENTRY_POINTS) {
       assert.ok(deny.endsWith(`,${SECRET_READ_DENY}`), "a single-root planner keeps the cwd-relative secret deny alone");
       assert.ok(!deny.includes("Read(//"), "and names no absolute path");
     } else {
-      assert.equal(deny, argValue(split, "--disallowedTools"));
+      assert.ok(!deny.includes("Read("), "a single-root route names no secret rule, as before");
+      assert.ok(argValue(split, "--disallowedTools").startsWith(`${deny},Read(`), "the split root only adds to it");
     }
   });
 
@@ -607,6 +613,26 @@ test("plannerSecretDeny: a dir its deny cannot name literally is not granted", (
   ]) {
     assert.deepEqual(plannerSecretDeny(dir, platform), { deny: SECRET_READ_DENY }, dir);
   }
+});
+
+test("grantWithSecretDeny: the grant and its secret deny travel together", () => {
+  const scope = { allowed: "Read", disallowed: "Write,Task" };
+  const log = (m) => lines.push(m);
+  const lines = [];
+  // No directory: the scope as it was
+  assert.deepEqual(grantWithSecretDeny(scope, undefined, { platform: "linux", log }), scope);
+  // A directory the deny can name: granted, with the planner's rules appended
+  assert.deepEqual(grantWithSecretDeny(scope, "/srv/career ops/code", { platform: "linux", log }), {
+    allowed: "Read",
+    disallowed: `Write,Task,${plannerSecretDeny("/srv/career ops/code", "linux").deny}`,
+    addDir: "/srv/career ops/code",
+  });
+  assert.deepEqual(lines, []);
+  // A directory it cannot name: not granted, and the log says why
+  const refused = grantWithSecretDeny(scope, "/srv/co,old/code", { platform: "linux", log });
+  assert.equal(refused.addDir, undefined);
+  assert.equal(refused.disallowed, `Write,Task,${SECRET_READ_DENY}`);
+  assert.ok(lines.some((m) => m.includes("Code root not granted to the worker")), lines.join("\n"));
 });
 
 test("runPlanner: an ungrantable code root leaves the single-root argv and says why", async (t) => {
