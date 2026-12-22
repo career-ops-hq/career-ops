@@ -13,7 +13,7 @@
  * Run: node test-all.mjs --only agent-inbox-supersede
  */
 
-import { execFileSync, spawn } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -184,21 +184,25 @@ console.log('9. a queue file with no final newline keeps the new item on its own
   }
 }
 
-console.log('10. a queue that cannot be appended to never loses the alert');
+console.log('10. a full disk never loses the alert');
 {
   // The old items were ticked in one write and the new one appended in a second,
   // so a disk that filled up in between closed the alert and queued nothing.
-  const inbox = newInbox();
-  run(inbox, ['add', 'follow-up alert: 1 overdue']);
-  const hook = join(inbox, '..', 'full-disk.cjs');
-  writeFileSync(hook, `const fs = require('fs');
-fs.appendFileSync = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); };
-require('module').syncBuiltinESMExports();
-`);
-  const args = ['add', 'follow-up alert: 2 overdue', '--supersede', 'follow-up alert:'];
-  try {
-    execFileSync(NODE, ['--require', hook, CLI, ...args], { cwd: ROOT, env: { ...process.env, CAREER_OPS_INBOX: inbox }, stdio: 'pipe' });
-  } catch { /* a refused add is fine as long as the old alert stays open */ }
-  const md = readFileSync(inbox, 'utf8');
-  check('exactly one alert is still pending', pending(md).length === 1, md);
+  const full = `() => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); }`;
+  const superseding = (name, patch) => {
+    const inbox = newInbox();
+    run(inbox, ['add', 'follow-up alert: 1 overdue']);
+    const hook = join(inbox, '..', `${name}.cjs`);
+    writeFileSync(hook, `const fs = require('fs'); const write = fs.writeFileSync;\n${patch}\nrequire('module').syncBuiltinESMExports();\n`);
+    const r = spawnSync(NODE, ['--require', hook, CLI, 'add', 'follow-up alert: 2 overdue', '--supersede', 'follow-up alert:'],
+      { cwd: ROOT, encoding: 'utf8', env: { ...process.env, CAREER_OPS_INBOX: inbox } });
+    return { ...r, open: pending(readFileSync(inbox, 'utf8')) };
+  };
+  // Nothing is appended any more, so this one goes through.
+  const append = superseding('append', `fs.appendFileSync = ${full};`);
+  check('no second write is needed for the new item', append.status === 0, append.stderr);
+  check('the new alert is the one pending', append.open.length === 1 && /2 overdue/.test(append.open[0]), JSON.stringify(append.open));
+  const rewrite = superseding('rewrite', `fs.writeFileSync = (file, ...rest) => (/\.tmp/.test(String(file)) ? (${full})() : write(file, ...rest));`);
+  check('a failed write is reported', rewrite.status !== 0 && /ENOSPC/.test(rewrite.stderr), `${rewrite.status} ${rewrite.stderr}`);
+  check('the old alert stays pending', rewrite.open.length === 1 && /1 overdue/.test(rewrite.open[0]), JSON.stringify(rewrite.open));
 }
