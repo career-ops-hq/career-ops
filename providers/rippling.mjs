@@ -25,7 +25,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 import { ripplingBoardSlug } from './_rippling-board.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const CAREERS_HOST = 'ats.rippling.com';
 const API_BASE = `https://${CAREERS_HOST}/api/v2/board`;
@@ -272,11 +272,11 @@ export default {
     // keyed by its full identity: sibling rows share a posting id but differ
     // by location, so a dropped row never reads as "no new rows" and a server
     // that ignores `page` ends the walk.
-    // A row with none of these has no identity to key on: null, and the walk
+    // A row with neither an id nor a URL has no identity: null, and the walk
     // keys it by its whole content (rowFingerprint).
     const rowId = (/** @type {any} */ j) => {
-      const identity = [j?.id, j?.url, j?.locations, j?.name];
-      return identity.every((v) => v === undefined || v === null || v === '') ? null : JSON.stringify(identity.map((v) => v ?? null));
+      if (scalarId(j?.id) === null && scalarId(j?.url) === null) return null;
+      return JSON.stringify([j.id, j.url, j.locations, j.name].map((v) => v ?? null));
     };
     const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (u) => u, rowId, delayMs: INTER_PAGE_DELAY_MS });
     if (walk.error) {

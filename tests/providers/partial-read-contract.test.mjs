@@ -22,7 +22,7 @@ import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { isWholeElement, paginate, rowFingerprint } from '../../providers/_paginate.mjs';
 import { currentAbortSignal, readBoard, withAbortScope } from '../../providers/_connection-scope.mjs';
 import { boardScope } from '../../scan-ats-full.mjs';
-import { makeHttpCtx } from '../../providers/_http.mjs';
+import { makeHttpCtx, sleep, withRetry } from '../../providers/_http.mjs';
 
 const load = async (id) => (await import(`../../providers/${id}.mjs`)).default;
 const range = (n, from = 0) => Array.from({ length: n }, (_, i) => from + i);
@@ -312,6 +312,39 @@ test('workday: the printed line names the failed slice, never the sample, and is
   }
 });
 
+test('workday: the printed line names the time budget, not the sample before it', async () => {
+  const now = Date.now;
+  let ahead = 0;
+  Date.now = () => now() + ahead;
+  try {
+    const { jobs, lines } = await quiet(async () => (await load('workday')).fetch({
+      name: 'A', careers_url: 'https://acme.wd1.myworkdayjobs.com/acme', keywords: ['a', 'b', 'c'], max_pages: 1,
+    }, ctxOf({
+      fetchText: async () => '',
+      fetchJson: async (_u, o) => {
+        const { searchText: k, offset } = JSON.parse(o.body);
+        if (k === 'b') ahead = 250_000;
+        return { total: 100, facets: [], jobPostings: range(20, offset).map((i) => ({ title: `${k}${i}`, externalPath: `/job/x/${k}-${i}`, postedOn: 'Posted Today' })) };
+      },
+    })));
+    assert.equal(reasonOf(jobs), 'time-budget');
+    assert.deepEqual(lines.filter((l) => /partly read/.test(l)).map((l) => /partly read \(([^,)]*)/.exec(l)?.[1]), ['time-budget']);
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('no provider changes the mark after reportWalks has printed its line', () => {
+  const dir = join(ROOT, 'providers');
+  // A mark returned at once is on a path of its own, where reportWalks did not run.
+  const late = readdirSync(dir).filter((f) => f.endsWith('.mjs') && !f.startsWith('_')).filter((f) => {
+    const src = readFileSync(join(dir, f), 'utf8');
+    const first = src.indexOf('reportWalks(');
+    return first !== -1 && src.slice(first).split('\n').some((l) => /\bmarkTruncated\(/.test(l) && !/\breturn markTruncated\(/.test(l));
+  });
+  assert.deepEqual(late, [], 'pass the cause to reportWalks instead');
+});
+
 test('workday: a sample filled part-way through the last slice is reported as a sample', async () => {
   const workday = await load('workday');
   const ctx = ctxOf({ fetchJson: clamped((key, offset) => ({ total: 100, facets: [], jobPostings: offset < 100 ? wdRows(key, offset) : [] })) });
@@ -334,6 +367,36 @@ test('a source id equal to another row\'s fingerprint is not that row', async ()
   assert.equal(walk.items.length, 3);
   assert.equal(walk.truncated, null);
 });
+
+test('adp-myjobs: a reqId spelled like the repeat marker is still a posting', async () => {
+  const row = (id) => ({ reqId: id, publishedJobTitle: `T ${id}` });
+  const full = range(200).map((i) => row(`r${i}`));
+  // The second page repeats the first ($skip=200), the third holds one posting
+  // whose id reads like that repeat's marker, and the last posting comes after it.
+  const pages = { 0: full, 200: full, 400: [row('repeat-at:200')], 401: [row('late')] };
+  const { jobs } = await quiet(async () => (await load('adp-myjobs')).fetch({ name: 'A', careers_url: 'https://myjobs.adp.com/acme/cx' }, ctxOf({
+    fetchJson: async (url) => {
+      const skip = new URL(url).searchParams.get('$skip');
+      return skip === null ? { orgoid: '0F18AC8F6B800272' } : { count: 402, jobRequisitions: pages[skip] ?? [] };
+    },
+  })));
+  assert.ok(jobs.some((j) => j.title === 'T late'), `${jobs.length} jobs`);
+});
+
+// A row with no id: each provider's walk must not take its text for one. Full
+// first page, the same page again, then a posting the walk never reached.
+const li = (i) => `<item><title>T${i}</title><link>https://x.teamtailor.com/jobs/${i}</link></item>`;
+const idless = {
+  teamtailor: [{ name: 'T', careers_url: 'https://x.teamtailor.com/jobs' }, () => ({ fetchText: async () => `<rss><channel>${range(99).map(li).join('')}<item><title>x</title></item></channel></rss>` })],
+  rippling: [{ name: 'R', careers_url: 'https://ats.rippling.com/acme/jobs' }, () => ({ fetchText: async () => '', fetchJson: async (url) => ({ items: [...range(Number(new URL(url).searchParams.get('pageSize') || 50) - 1).map((i) => ({ id: `i${i}`, name: `T${i}`, url: `https://ats.rippling.com/acme/jobs/${i}`, locations: [] })), { name: 'x' }] }) })],
+};
+for (const [id, [entry, over]] of Object.entries(idless)) {
+  test(`${id}: a row without an id leaves a repeated page unproven`, async () => {
+    const { jobs } = await quiet(async () => (await load(id)).fetch(entry, ctxOf(over())));
+    assert.ok(jobs.length > 0);
+    assert.equal(reasonOf(jobs), 'repeated-page');
+  });
+}
 
 test('no provider mixes ids and fingerprints in keys of its own', () => {
   const dir = join(ROOT, 'providers');
@@ -373,6 +436,20 @@ test('isWholeElement: only a closed element counts, and CDATA or comments are no
   for (const xml of [null, '', 'Unavailable', '<a><hits><Hit>', '<a><hits', '<hitsX></hitsX>', '</hits><hits>', '<hits><![CDATA[</hits>]]>', '<hits><![CDATA[</hits>', '<hits><!-- </hits> -->']) assert.equal(isWholeElement(xml, 'hits'), false, String(xml));
 });
 
+test('isWholeElement: a row that never closes makes the page unreadable', () => {
+  assert.equal(isWholeElement('<c><item>a</item><item/><item x="1">b</item></c>', 'c', 'item'), true);
+  assert.equal(isWholeElement('<c><items><item><![CDATA[<item>]]></item></items></c>', 'c', 'item'), true);
+  assert.equal(isWholeElement('<c><item>a<item>b</item></c>', 'c', 'item'), false);
+});
+
+test('every feed page check names its row element', () => {
+  const dir = join(ROOT, 'providers');
+  const calls = readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs')
+    .flatMap((f) => [...readFileSync(join(dir, f), 'utf8').matchAll(/isWholeElement\(([^)]*)\)/g)].map((m) => [f, m[1]]));
+  assert.ok(calls.length >= 4);
+  assert.deepEqual(calls.filter(([, args]) => args.split(',').length !== 3), []);
+});
+
 const cutOff = [
   ['dassault', { name: 'D' }, (n, end) => `<Answer><hits>${range(n).map((i) => `<Hit><metas>${[['content_title', `T${i}`], ['content_cta_1_url', `https://www.3ds.com/careers/jobs/t-${i}`], ['card_id', `c${i}`]].map(([k, v]) => `<Meta name="${k}"><MetaString name="value">${v}</MetaString></Meta>`).join('')}</metas></Hit>`).join('')}${end ? '</hits></Answer>' : '<Hit>'}`, 10],
   ['wp-job-manager', { name: 'W', careers_url: 'https://jobs.example.com/' }, (n, end) => `<rss><channel>${range(n).map((i) => `<item><title>T${i}</title><link>https://jobs.example.com/job/${i}/</link><guid>g${i}</guid></item>`).join('')}${end ? '</channel></rss>' : '<item><title>'}`, 100],
@@ -386,6 +463,9 @@ for (const [id, entry, feed, size] of cutOff) {
     const { jobs } = await quiet(() => provider.fetch(entry, ctxOf({ fetchText: async () => (calls++ === 0 ? feed(size, true) : feed(3, false)) })));
     assert.equal(jobs.length, size);
     assert.equal(reasonOf(jobs), 'malformed-page');
+    // Closed as a whole, but one row inside is not: it would swallow the next one.
+    const torn = feed(size, true).replace(/<\/(?:Hit|item|entry)>/, '');
+    await assert.rejects(quiet(() => provider.fetch(entry, ctxOf({ fetchText: async () => torn }))));
   });
 }
 
@@ -428,6 +508,61 @@ test('several walks of one board share one stop time, so a second stall loses no
   assert.equal(walks[0].truncated?.reason, 'deadline');
   assert.equal(walks[1].walkReason, 'deadline');
   assert.deepEqual(asked, ['one0', 'one1'], 'no request is sent once the board is out of time');
+});
+
+// The limit holds for the whole read, not only inside a walk.
+const reading = (ms, fn) => watched(inScope(ms, () => readBoard(fn)), ms);
+
+test('jobbankca: its own pauses between searches cannot lose the searches already read', async () => {
+  let n = 0;
+  const provider = await load('jobbankca');
+  const keywords = range(12).map((i) => `k${i}`);
+  const { jobs, lines } = await quiet(() => reading(1000, () => provider.fetch({ name: 'J', jobbankca: { keywords } }, {
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms / 20)),
+    fetchText: async () => `<feed><entry><title>T</title><id>e${++n}</id><link href="https://www.jobbank.gc.ca/jobsearch/jobposting/${1000 + n}"/></entry></feed>`,
+  })));
+  assert.ok(jobs.length > 0 && jobs.length < keywords.length, String(jobs.length));
+  assert.equal(jobs.length, n, 'every search that was sent is kept');
+  assert.equal(reasonOf(jobs), 'deadline');
+  assert.ok(lines.some((l) => /partly read \(deadline/.test(l)), lines.join('\n'));
+});
+
+test('a request outside any walk is cut off at the read limit, and none is sent after it', async () => {
+  const savedFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = /** @type {any} */ ((url, { signal }) => {
+    sent.push(String(url));
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  try {
+    const ctx = makeHttpCtx();
+    const errors = await reading(1000, async () => {
+      const out = [];
+      for (const i of range(3)) out.push(await ctx.fetchText(`https://example.com/detail/${i}`).catch((e) => e));
+      return out;
+    });
+    assert.deepEqual(errors.map((e) => e.walkReason), ['deadline', 'deadline', 'deadline']);
+    assert.equal(sent.length, 1);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('a retry outside any walk does not wait past the read limit', async () => {
+  let calls = 0;
+  const err = await reading(1000, () => withRetry(async () => { calls++; throw Object.assign(new Error('HTTP 503'), { status: 503 }); }, {}, { baseDelayMs: 60_000, maxDelayMs: 60_000 }).catch((e) => e));
+  assert.equal(calls, 1);
+  assert.equal(err.deadlineExceeded, true);
+});
+
+test('work after the read is not held to the read limit, and a board with no deadline has none', async () => {
+  await inScope(200, async () => {
+    await watched(readBoard(async () => sleep(60_000, { sleep: never })), 1000);
+    const from = Date.now();
+    await sleep(15);
+    assert.ok(Date.now() - from >= 14, 'a pause after the read runs in full');
+  });
+  assert.equal(await readBoard(async () => { await sleep(1); return 'read'; }), 'read');
 });
 
 test('a cancelled board throws; it is never a partial read', async () => {
@@ -509,6 +644,23 @@ test('eightfold: a cancel during either 429 wait throws', async () => {
       await assert.rejects(quiet(() => watched(inScope(60_000, () => readBoard(() => eightfold.fetch({ name: 'E', careers_url: 'https://acme.eightfold.ai/careers', ...extra }, ctx)), board.signal), 3000)), (/** @type {any} */ err) => err.name === 'AbortError' || err.status === 429);
     }
   }
+});
+
+test('a walk that throws outside a page request leaves none of its requests running', async () => {
+  let running = 0;
+  const fetchPage = async (o) => {
+    if (!o) return page([{ id: 'a' }], 10, { total: 9 });
+    const signal = currentAbortSignal();
+    running++;
+    return new Promise((_, reject) => {
+      const stop = () => { running--; reject(signal.reason); };
+      if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+    });
+  };
+  const step = (o) => { if (o >= 20) throw new Error('step broke'); return o + 10; };
+  await assert.rejects(paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage, parallel: { width: 3, step } }), /step broke/);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(running, 0);
 });
 
 test('a finished walk leaves none of its prefetched requests running, and none can be sent later', async () => {

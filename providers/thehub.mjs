@@ -33,7 +33,7 @@
 
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
 const FEED_BASE = 'https://thehub.io/api/v2/jobsandfeatured';
 const TRUSTED_HOST = 'thehub.io';
@@ -168,7 +168,7 @@ async function fetchScope(query, entry, fallbackCompany, byUrl, ctx, state) {
     // A first-page failure: fatal only while nothing at all has resolved yet.
     if (!state.succeededOnce) throw err;
     console.error(`  ⚠ thehub: query "${query}" page 1 failed (${/** @type {any} */ (err)?.message}) — keeping the ${byUrl.size} jobs collected so far`);
-    return { ok: false, truncated: { reason: 'fetch-error', fetched: byUrl.size } };
+    return { ok: false, truncated: failedWalk(err, byUrl.size) };
   }
   for (const job of walk.items) if (!byUrl.has(job.url)) byUrl.set(job.url, job);
   if (walk.error) {

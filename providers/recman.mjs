@@ -31,7 +31,7 @@ import { htmlToText } from './_html-to-text.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, isWholeElement } from './_paginate.mjs';
 
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.recman\.(?:io|no|page)$/;
 // Labels under recman.* that serve the vendor's own site, not a tenant board.
@@ -81,7 +81,7 @@ function toEpochMs(value) {
  * @returns {string[]}
  */
 export function parseSitemapIds(xml, host) {
-  if (typeof xml !== 'string' || !/<urlset\b/i.test(xml)) {
+  if (typeof xml !== 'string' || !isWholeElement(xml, 'urlset', 'url')) {
     throw new Error('recman: unexpected sitemap.xml response (expected an XML urlset)');
   }
   const ids = new Set();

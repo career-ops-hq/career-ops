@@ -4,7 +4,7 @@
 import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
 // Wellfound provider. One source, read in two ways:
 //
@@ -283,21 +283,23 @@ function mapJob(data, raw, company, withDescription) {
 
 /**
  * Identity of one row a list page returned (an Apollo `{__ref}`), kept or not,
- * for walk progress.
+ * for walk progress; null for a row without one.
  * @param {unknown} ref
- * @returns {string}
+ * @returns {string | null}
  */
 function rowId(ref) {
   const r = /** @type {any} */ (ref);
-  return typeof r?.__ref === 'string' ? r.__ref : `row:${JSON.stringify(ref)}`;
+  return typeof r?.__ref === 'string' && r.__ref ? r.__ref : null;
 }
+
+/** @typedef {{ id: string | null, raw: unknown }} RawRow a row as the page returned it, with its identity */
 
 /**
  * Parse one company jobs page.
  * @param {string} html
  * @param {string} slug  the company slug the page was requested for
  * @param {string} fallbackName  company name when the record has none
- * @returns {{name: string, liveCount: number | null, totalPageCount: number | null, rawCount: number, rawIds: string[], jobs: any[]}}
+ * @returns {{name: string, liveCount: number | null, totalPageCount: number | null, rawCount: number, rawRows: RawRow[], jobs: any[]}}
  */
 export function parseCompanyPage(html, slug, fallbackName) {
   const label = `company page "${slug}"`;
@@ -324,7 +326,7 @@ export function parseCompanyPage(html, slug, fallbackName) {
     liveCount: Number.isInteger(startup.liveJobListingsCount) ? startup.liveJobListingsCount : null,
     totalPageCount: Number.isInteger(conn.totalPageCount) ? conn.totalPageCount : null,
     rawCount: conn.edges.length,
-    rawIds: conn.edges.map((edge) => rowId(edge?.node)),
+    rawRows: conn.edges.map((edge) => ({ id: rowId(edge?.node), raw: edge })),
     jobs,
   };
 }
@@ -333,7 +335,7 @@ export function parseCompanyPage(html, slug, fallbackName) {
  * Parse one board page.
  * @param {string} html
  * @param {string} label
- * @returns {{totalJobCount: number | null, pageCount: number | null, rawCompanies: number, rawIds: string[], rawShown: number, jobs: any[], atLimit: Array<{name: string, slug: string}>}}
+ * @returns {{totalJobCount: number | null, pageCount: number | null, rawCompanies: number, rawRows: RawRow[], rawShown: number, jobs: any[], atLimit: Array<{name: string, slug: string}>}}
  */
 export function parseBoardPage(html, label) {
   const data = extractApolloState(html, label);
@@ -367,9 +369,10 @@ export function parseBoardPage(html, label) {
     pageCount: Number.isInteger(results.pageCount) ? results.pageCount : null,
     rawCompanies: results.startups.length,
     // A board row is a company with its highlighted jobs; both name it.
-    rawIds: results.startups.map((ref) => {
+    rawRows: results.startups.map((ref) => {
       const hl = deref(data, ref)?.highlightedJobListings;
-      return `${rowId(ref)}|${Array.isArray(hl) ? hl.map(rowId).join(',') : ''}`;
+      const ids = [rowId(ref), ...(Array.isArray(hl) ? hl.map(rowId) : [])];
+      return { id: ids.includes(null) ? null : JSON.stringify(ids), raw: { ref, hl } };
     }),
     rawShown,
     jobs,
@@ -555,12 +558,12 @@ async function walkCompany(ctx, pace, slug, name, entry, probing) {
     kept += parsed.jobs.length;
     // A short page is the last one; `totalPageCount` is not an end.
     // Rows: one stable key per raw row the page returned, kept or not.
-    return { rows: parsed.rawIds, items: parsed.jobs, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
+    return { rows: parsed.rawRows, items: parsed.jobs, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
   };
   // A probe's budget cut-off reaches verify-portals unwrapped (paginate rethrows
   // probe failures as they are). pace() spaces every request of the entry,
   // across walks, so the helper adds no pause of its own (delayMs: 0).
-  const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (key) => key, delayMs: 0 });
+  const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (row) => row.id, delayMs: 0 });
   return { jobs: walk.items, walk, liveCount, rawTotal };
 }
 
@@ -637,12 +640,12 @@ async function fetchBoard(entry, ctx, pace, probing) {
       shownJobs += parsed.jobs.length;
       atLimit.push(...parsed.atLimit);
       // A short page is the last one; `pageCount` is not an end.
-      return { rows: parsed.rawIds, items: parsed.jobs, next: parsed.rawCompanies < PAGE_SIZE ? null : page + 1 };
+      return { rows: parsed.rawRows, items: parsed.jobs, next: parsed.rawCompanies < PAGE_SIZE ? null : page + 1 };
     };
     let walk;
     try {
       walk = await paginate(ctx, entry, {
-        start: 1, fetchPage, idOf: (job) => job.listingIdentity?.posting_id ?? job.url, rowId: (key) => key, delayMs: 0,
+        start: 1, fetchPage, idOf: (job) => job.listingIdentity?.posting_id ?? job.url, rowId: (row) => row.id, delayMs: 0,
       });
     } catch (err) {
       // A search whose first page fails after an earlier search already read
@@ -650,7 +653,7 @@ async function fetchBoard(entry, ctx, pace, probing) {
       // A probe, a bad slug, and a failure with nothing read yet stay loud.
       if (probing || jobs.length === 0 || /** @type {any} */ (err)?.wellfoundSlugError) throw err;
       console.error(`⚠️  wellfound: ${name} — ${label} could not be read: ${errText(err)}`);
-      cuts.push({ truncated: { reason: 'fetch-error', fetched: 0 }, printed: true });
+      cuts.push({ truncated: failedWalk(err, 0), printed: true });
       continue;
     }
     for (const job of walk.items) add(job);
@@ -675,7 +678,7 @@ async function fetchBoard(entry, ctx, pace, probing) {
       result = await walkCompany(ctx, pace, company.slug, company.name, null, false);
     } catch (err) {
       console.error(`⚠️  wellfound: ${name} — could not read all jobs of ${company.name}: ${errText(err)}`);
-      cuts.push({ truncated: { reason: 'fetch-error', fetched: 0 }, printed: true });
+      cuts.push({ truncated: failedWalk(err, 0), printed: true });
       continue;
     }
     if (result.walk.truncated) cuts.push({ truncated: result.walk.truncated, printed: result.walk.error !== undefined });

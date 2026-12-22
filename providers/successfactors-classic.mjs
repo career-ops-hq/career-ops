@@ -7,7 +7,7 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, rowKey, scalarId } from './_paginate.mjs';
 import { cookieHeaderFrom } from './csod.mjs';
 
 // SAP SuccessFactors "classic" career sites, for `tracked_companies:` — the
@@ -267,7 +267,7 @@ export function parseSearchReply(objects, cfg, companyName, lang) {
       listingIdentity: { ats_provider: 'successfactors-classic', board_slug: cfg.company, posting_id: String(coerceId(p.id)) },
     });
   }
-  const keys = rows.map(postingKey);
+  const keys = rows.map((p) => rowKey(postingKey(p), p));
   // `postings`: every slot the source sent, null ones included, for the walk's
   // progress (a full page of null slots is not an empty page).
   return { jobs, rawCount: results.postings.length, total, keys, postings: results.postings };
@@ -280,7 +280,8 @@ export function parseSearchReply(objects, cfg, companyName, lang) {
  */
 export function postingKey(p) {
   if (!p || typeof p !== 'object') return null;
-  return `${typeof p.id === 'string' || typeof p.id === 'number' ? p.id : ''}|${typeof p.title === 'string' ? p.title : ''}`;
+  const id = scalarId(p.id);
+  return id === null ? null : `${id}|${typeof p.title === 'string' ? p.title : ''}`;
 }
 
 /** @type {Provider} */

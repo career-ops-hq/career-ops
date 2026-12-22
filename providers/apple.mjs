@@ -5,7 +5,7 @@
 import { fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks, scalarId, malformedPage } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId, malformedPage, failedWalk } from './_paginate.mjs';
 
 // Apple provider — jobs.apple.com is a React Router SSR app with NO usable JSON API.
 //
@@ -295,7 +295,7 @@ export default {
         if (firstPageFailures === 0) firstPageError = err;
         firstPageFailures++;
         console.error(`⚠️  apple: ${entry.name} could not read ${base.team ? `team ${base.team}` : `"${base.search}"`}: ${err instanceof Error ? err.message : String(err)}`);
-        walks.push({ reason: 'fetch-error', fetched: byUrl.size });
+        walks.push(failedWalk(err, byUrl.size));
         continue;
       }
       if (walk.error !== undefined) {

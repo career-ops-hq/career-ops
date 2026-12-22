@@ -542,8 +542,11 @@ an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), a
 later page that fails or comes back without its row list (`fetch-error`,
 `malformed-page`; what was read is kept), and the board running out of time
 (`deadline`: no page is waited for past the point where the board must hand
-back what it read). A walk throws when its board
-is cancelled. A provider that catches it need not check: the scan takes every
+back what it read). That limit covers the whole read, not only the walk: past
+it the shared `sleep()`, `withRetry()` and every request through `ctx` end or
+are refused (`walkReason: 'deadline'`), so use those for your own pauses and
+detail requests, and keep what you have when one fails. A walk throws when its
+board is cancelled. A provider that catches it need not check: the scan takes every
 answer through `readBoard()` and drops a cancelled board's. A first-page failure, a failure with nothing read, and any
 failure under a health probe are rethrown unchanged. The helper also paces
 every page after the first (`delayMs`, else `ctx.pageDelayMs`) and retries a
@@ -561,8 +564,9 @@ pages already read. For a source that answers an empty board with no content at
 all (`{}`, a blank body), return `contentlessPage(index)`: an empty board as the
 first page, a failed page after rows. If posting links are present but no card
 parses, that is a malformed page on every page, not an empty one. An XML feed
-checks `isWholeElement(xml, 'channel')` before it counts rows: a body cut off
-part-way holds fewer rows and would read as a short last page.
+checks `isWholeElement(xml, 'channel', 'item')` before it counts rows: a body cut
+off part-way holds fewer rows and would read as a short last page, and a row that
+never closes swallows the next one.
 
 An empty page that still hands out a next cursor returns `continues: true`, so
 the walk follows and counts it; never loop inside `fetchPage`. A source whose
@@ -574,11 +578,16 @@ fallbacks (`row.id ?? row.slug`) share one key space and can collide.
 Progress is judged on `rows`, never on the postings you keep: a page of rows
 your parser drops is still a page with rows, and `rowId` keys each one (a row
 with no usable id is keyed by a stable fingerprint, so a re-served page reads
-as already seen). That is why `rows` and `rowId` are required: a walk cannot
+as already seen). Return null from `rowId` for a row with no id, never its text:
+only ids prove that a page of repeats is the board's end. That is why `rows` and `rowId` are required: a walk cannot
 end on a page of malformed rows, or run forever on rows keyed by position.
 `tests/pagination-caps-guard.test.mjs` fails a provider that names a page or
 job cap; `tests/providers/{name}.test.mjs` must read a fake board bigger than
 any count you might have been tempted to pick.
+
+Pass every cause you know of to `reportWalks()`, your own checks included, most
+serious first; a search whose first page failed goes in as `failedWalk(err, kept)`.
+Never call `markTruncated()` after it: the printed line would name another cause.
 
 Also say it in the return value, so `scan.mjs` can act on it: set
 `jobs.truncated = { reason, fetched?, total? }` on the returned array

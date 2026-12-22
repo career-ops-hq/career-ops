@@ -5,7 +5,6 @@ import { countryName } from './_country.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { fetchResponseWithRetry, fetchTextWithRetry } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 // VeloraHR provider (tracked_companies:) — career sites hosted by Velora HR, a
@@ -208,14 +207,14 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 0, fetchPage, idOf: (job) => job.url, rowId: (r) => r?.id, delayMs: INTER_PAGE_DELAY_MS,
     });
-    const jobs = reportWalks(walk.items, 'velorahr', entry.name, [walk.truncated]);
+    const jobs = walk.items;
 
     // An empty page while the reported total is not reached is an incomplete
     // read, not the end of the board.
-    if (walk.end === 'empty' && total !== null && offset < total) {
-      console.error(`⚠️  velorahr: ${entry.name} returned an empty page at offset ${offset} of ${total} reported offers — the list is incomplete`);
-      markTruncated(jobs, 'short-page', { fetched: jobs.length, total });
-    }
+    const short = walk.end === 'empty' && total !== null && offset < total
+      ? { reason: 'short-page', fetched: jobs.length, total: /** @type {number} */ (total), detail: `the source returned an empty page at offset ${offset} of ${total} reported offers` }
+      : null;
+    reportWalks(jobs, 'velorahr', entry.name, [short ?? walk.truncated]);
 
     // Total 0 is also the answer for an unknown site id: only the careers page
     // (404 when the id is wrong) tells a real empty board from a typo.

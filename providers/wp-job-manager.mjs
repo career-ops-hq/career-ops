@@ -111,7 +111,7 @@ function linkResolver(host) {
  * @returns {{ jobs: ReturnType<typeof parseWpJobFeedItems>, rawCount: number, rows: unknown[] }}
  */
 export function parseWpJobManagerFeed(xml, host) {
-  if (typeof xml !== 'string' || !/<rss\b/i.test(xml) || !isWholeElement(xml, 'channel')) {
+  if (typeof xml !== 'string' || !/<rss\b/i.test(xml) || !isWholeElement(xml, 'channel', 'item')) {
     let got = typeof xml;
     if (typeof xml === 'string') got = !xml.trim() ? 'an empty body' : /<html\b/i.test(xml) ? 'an HTML page' : /<rss\b/i.test(xml) ? 'an RSS body with no complete <channel>' : 'a non-RSS body';
     throw malformedPage(`wp-job-manager: expected an RSS job_feed from ${host}, got ${got}`);

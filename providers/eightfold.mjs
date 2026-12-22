@@ -539,7 +539,7 @@ export default {
     // Why the board is partial, for markTruncated: a rate limit (retry later),
     // a failed request, or a page that could not be read. The most actionable
     // reason wins.
-    /** @type {Set<'rate-limited'|'fetch-error'|'malformed-page'>} */
+    /** @type {Set<'rate-limited'|'fetch-error'|'deadline'|'malformed-page'>} */
     const partialReasons = new Set();
     // Walks the helper itself ended short (an entry max_pages/max_jobs sample,
     // or the safety ceiling): reported through reportWalks.
@@ -841,7 +841,8 @@ export default {
       } else if (failed) {
         const cause = failed instanceof Error ? failed.message : String(failed);
         console.error(`⚠️  eightfold: ${label} failed after ${read} jobs (${cause}) — the board is partial`);
-        partialReasons.add(/** @type {any} */ (failed)?.walkReason === 'malformed-page' ? 'malformed-page' : 'fetch-error');
+        const named = /** @type {any} */ (failed)?.walkReason;
+        partialReasons.add(named === 'malformed-page' || named === 'deadline' ? named : 'fetch-error');
       }
 
       if (rateLimited && query !== null) {
@@ -868,7 +869,7 @@ export default {
       // any single walk. The canonical `truncated` says which, so a caller can
       // tell "scan again later" from "the host failed"; the legacy
       // `eightfoldTruncated` tag stays for callers that read it.
-      const reason = ['rate-limited', 'fetch-error', 'malformed-page'].find((r) => partialReasons.has(/** @type {any} */ (r)));
+      const reason = ['rate-limited', 'fetch-error', 'deadline', 'malformed-page'].find((r) => partialReasons.has(/** @type {any} */ (r)));
       markTruncated(all, /** @type {string} */ (reason), {
         fetched: all.length,
         ...(fullWalkTotal === null ? {} : { total: fullWalkTotal }),

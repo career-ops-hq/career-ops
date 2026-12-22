@@ -12,7 +12,7 @@
 // and omitted for the unbounded "30+ Days Ago" form.
 
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
-import { boardTruncation, markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
+import { boardTruncation, markKeywordScope } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { paginate, reportWalks, entryForNextWalk } from './_paginate.mjs';
 
@@ -1905,17 +1905,20 @@ export default {
       // outranks a sample, and on the split path the root's source window
       // stands. A failed keyword leaves later keywords unread, so it comes first.
       const failure = { reason: STOP_REASON.FETCH_ERROR, fetched: jobs.length };
-      const cuts = useSplitPath
-        ? (failedRead ? [...walkCuts, failure] : walkCuts)
-        : (anyKeywordFetchError ? [failure, ...walkCuts] : walkCuts);
-      if (cuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, cuts);
       // A time-budget stop before the posting list was complete. Only such a
       // stop sets budgetExhausted, so a time stop during detail enrichment
-      // (every posting in hand) stays untagged. On the split path an earlier
-      // marker stands; the keyword path's budget also left keywords unqueried.
-      if (budgetExhausted && (!useSplitPath || !/** @type {any} */ (jobs).truncated)) {
-        markTruncated(jobs, 'time-budget', { fetched: jobs.length });
-      }
+      // (every posting in hand) stays untagged. On the split path the root's
+      // own cut comes first; on the keyword path the budget does, since it left
+      // keywords unqueried.
+      const outOfTime = {
+        reason: 'time-budget', fetched: jobs.length,
+        detail: `stopped at the ${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)} s time budget for one board`,
+      };
+      const late = budgetExhausted ? [outOfTime] : [];
+      const cuts = useSplitPath
+        ? [...walkCuts, ...(failedRead ? [failure] : []), ...late]
+        : [...late, ...(anyKeywordFetchError ? [failure] : []), ...walkCuts];
+      if (cuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, cuts);
     }
     // 'no-date-skip' hits many tenants in a full-directory scan (a company
     // with several Workday sites, like a1group or ashealthnet, triggers it

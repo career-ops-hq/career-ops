@@ -157,7 +157,7 @@ export default {
       const pageUrl = offset === 0 ? feedUrl : `${feedUrl}?offset=${offset}`;
       const lastStretch = Date.now() - startedAt >= retryUntilMs;
       const text = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' }, lastStretch ? { retries: 0 } : {});
-      if (!isWholeElement(text, 'channel')) {
+      if (!isWholeElement(text, 'channel', 'item')) {
         throw new Error(`teamtailor: ${pageUrl} is not a complete RSS feed (no closed <channel> in the response)`);
       }
       // Raw items, before malformed rows are dropped: a short page is the feed's
@@ -176,7 +176,7 @@ export default {
     // so, and marks the board partial. The feed can shift while it is walked:
     // a posting seen on an earlier page is kept once.
     const walk = await paginate(ctx, entry, {
-      start: 0, fetchPage, idOf: (job) => job.url, rowId: (item) => item, delayMs: INTER_PAGE_DELAY_MS,
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (item) => tagText(item, 'link') || null, delayMs: INTER_PAGE_DELAY_MS,
     });
     const jobs = walk.items;
 
@@ -205,7 +205,7 @@ function rawItems(xml) {
   if (typeof xml !== 'string') return [];
   const out = [];
   for (const m of xml.matchAll(/<item\b[^>]*?(?:\/>|>[\s\S]*?<\/item>)/gi)) {
-    out.push(tagText(m[0], 'link') || m[0]);
+    out.push(m[0]);
   }
   return out;
 }

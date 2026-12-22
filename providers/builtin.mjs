@@ -87,7 +87,7 @@
 // nothing to scan and fetch() returns [].
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks, aliasLimits } from './_paginate.mjs';
+import { paginate, reportWalks, aliasLimits, failedWalk } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 
 const DEFAULT_HOST = 'builtin.com';
@@ -564,7 +564,7 @@ export default {
         // The base's first page failed after retries. Recall-first: the other
         // bases still run, but this one is unread, so the result says so.
         console.error(`⚠️  builtin: ${label} ${base} failed (${/** @type {any} */ (err)?.message}) — keeping the other queries`);
-        walks.push({ reason: 'fetch-error', fetched: 0 });
+        walks.push(failedWalk(err, 0));
         continue;
       }
       if (walk.error) {

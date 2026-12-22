@@ -114,9 +114,8 @@ function toEpochMs(ts) {
  * @returns {string[] | null}
  */
 export function parseHitList(xml) {
-  if (typeof xml !== 'string' || !isWholeElement(xml, 'hits')) return null;
-  const hits = xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [];
-  return (xml.match(/<Hit\b/g) || []).length === hits.length ? hits : null;
+  if (typeof xml !== 'string' || !isWholeElement(xml, 'hits', 'Hit')) return null;
+  return xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [];
 }
 
 /**

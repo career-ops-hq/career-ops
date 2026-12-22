@@ -3,7 +3,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { replaceScriptStyleBlocks, stripHtmlComments } from './_html-to-text.mjs';
 import { fetchTextWithRetry, isRetryableError, sleep } from './_http.mjs';
-import { paginate, reportWalks, parsePage } from './_paginate.mjs';
+import { paginate, reportWalks, parsePage, rowKey } from './_paginate.mjs';
 
 // Avature provider — parses the public Avature career-site job list.
 // Auto-detects from a careers_url on `*.avature.net`; a branded custom domain
@@ -409,14 +409,14 @@ export default {
       const { articles, rejectedKeys } = parseArticlesDetailed(block, cfg.origin);
       if (articles[0]) return `a:${articles[0].id}`;
       if (rejectedKeys[0] !== undefined) return `r:${rejectedKeys[0]}`;
-      return `c:${block}`;
+      return null; // no id: the card is known by its content (rowKey)
     };
     const seenCards = new Set();
     // Count a page's cards not already seen (the self-heal's progress test).
     const absorb = (cards) => {
       let fresh = 0;
       for (const block of cards) {
-        const key = cardKey(block);
+        const key = rowKey(cardKey(block), block);
         if (seenCards.has(key)) continue;
         seenCards.add(key);
         fresh++;

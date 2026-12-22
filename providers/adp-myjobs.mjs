@@ -62,7 +62,6 @@ import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { paginate, reportWalks, rowKey } from './_paginate.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 
 const HOST = 'myjobs.adp.com';
 const API_BASE = `https://${HOST}/public/staffing/v1`;
@@ -299,7 +298,12 @@ export default {
 
     const walk = await paginate(ctx, entry, {
       start: 0, fetchPage, idOf: (job) => job._reqId, delayMs: INTER_PAGE_DELAY_MS,
-      rowId: (/** @type {any} */ row) => (row && REPEAT_MARK in row ? `repeat-at:${row[REPEAT_MARK]}` : coerceId(row?.reqId)),
+      // Two key spaces: a reqId is any string, the marker's included.
+      rowId: (/** @type {any} */ row) => {
+        if (row && typeof row === 'object' && REPEAT_MARK in row) return `repeat-at:${row[REPEAT_MARK]}`;
+        const id = coerceId(row?.reqId);
+        return id ? `req:${id}` : null;
+      },
     });
     const jobs = walk.items;
 
@@ -330,10 +334,8 @@ export default {
     }
 
     const result = jobs.map(({ _reqId, ...job }) => job);
-    reportWalks(result, 'adp-myjobs', entry.name, [walk.truncated]);
-    if (sawRepeat && !walk.truncated) {
-      markTruncated(result, 'repeated-page', { fetched: result.length, ...(total !== null ? { total } : {}) });
-    }
+    const repeated = sawRepeat ? { reason: 'repeated-page', fetched: result.length, ...(total !== null ? { total } : {}) } : null;
+    reportWalks(result, 'adp-myjobs', entry.name, [walk.truncated ?? repeated]);
     return /** @type {any} */ (result);
   },
 };

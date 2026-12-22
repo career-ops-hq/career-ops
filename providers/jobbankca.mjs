@@ -49,7 +49,7 @@ import { fetchTextWithRetry, BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs'
 import { attrsOf } from './_html-attrs.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
-import { paginate, reportWalks, isWholeElement, malformedPage } from './_paginate.mjs';
+import { paginate, reportWalks, isWholeElement, malformedPage, failedWalk } from './_paginate.mjs';
 
 const FEED_URL = 'https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed';
 const TRUSTED_HOST = 'www.jobbank.gc.ca';
@@ -246,7 +246,7 @@ export default {
         });
         // A body that is not a whole Atom feed is a failed page: cut off part-way,
         // it would count as a short last page.
-        if (!isWholeElement(xml, 'feed')) throw malformedPage(`jobbankca: page ${page} for "${keyword}" is not a complete Atom feed`);
+        if (!isWholeElement(xml, 'feed', 'entry')) throw malformedPage(`jobbankca: page ${page} for "${keyword}" is not a complete Atom feed`);
         const blocks = String(xml ?? '').match(/<entry\b[^>]*>[\s\S]*?<\/entry>/gi) || [];
         // Progress counts every feed entry, parsed or not. A short feed page
         // is the end of this keyword's results.
@@ -265,7 +265,7 @@ export default {
         if (probing) throw err;
         // The keyword's first page failed: recall-first, keep going.
         errors.push(`"${keyword}": ${(err && err.message) || err}`);
-        walks.push({ reason: 'fetch-error', fetched: 0 });
+        walks.push(failedWalk(err, 0));
         continue;
       }
       succeeded++;

@@ -165,12 +165,18 @@ export function currentAbortSignal() {
  * The scope itself cannot hold this rule. Work inside a scope goes on to use
  * the answer before the scope ends, and may handle its own timeout.
  *
+ * Reading also has a time limit here (currentReadLimit): past it every wait
+ * ends and every request is refused, wherever in the provider it is made, so
+ * the provider comes back with what it read before the watchdog discards it.
+ * Work on the answer afterwards is not reading and keeps the full deadline.
+ *
  * @template T
  * @param {() => Promise<T>} read - e.g. `() => provider.fetch(entry, ctx)`.
  * @returns {Promise<T>}
  */
 export async function readBoard(read) {
-  const answer = await read();
+  const store = storage.getStore();
+  const answer = await (store ? storage.run({ ...store, reading: true }, read) : read());
   currentAbortSignal()?.throwIfAborted();
   return answer;
 }
@@ -263,6 +269,52 @@ export function currentDeadline() {
  */
 export function currentReturnBy() {
   return boardTime('returnBy');
+}
+
+/**
+ * When the board being read has to stop reading (epoch ms), or null when no
+ * board is being read under a deadline. The shared waits and requests in
+ * _http.mjs end here, so a provider's own pauses, retries and detail requests
+ * keep to the same limit as a paginated walk.
+ * @returns {number | null}
+ */
+export function currentReadLimit() {
+  return storage.getStore()?.reading ? currentReturnBy() : null;
+}
+
+/** @returns {boolean} whether the board being read is out of reading time. */
+export function readTimeIsUp() {
+  const by = currentReadLimit();
+  return by !== null && Date.now() >= by;
+}
+
+/**
+ * Call `stop` once the board being read is out of reading time. The limit is
+ * read again when the timer fires, because pacer waits move it out.
+ * @param {() => void} stop
+ * @returns {() => void} cancels it; always call it when the work settles.
+ */
+export function onReadTimeUp(stop) {
+  if (currentReadLimit() === null) return () => {};
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const check = () => {
+    const left = Number(currentReadLimit()) - Date.now();
+    if (left > 0) timer = setTimeout(check, left);
+    else stop();
+  };
+  check();
+  return () => clearTimeout(timer);
+}
+
+/**
+ * The failure of work refused or cut off because the board is out of reading
+ * time. Not a cancel (the board still returns what it read) and never retried.
+ * @param {string} [what]
+ * @returns {Error & { deadlineExceeded: true, walkReason: 'deadline' }}
+ */
+export function readTimeUpError(what = 'the board ran out of its time budget') {
+  return Object.assign(new Error(what), { deadlineExceeded: /** @type {const} */ (true), walkReason: /** @type {const} */ ('deadline') });
 }
 
 /** Test hook: forget the cached import result. */

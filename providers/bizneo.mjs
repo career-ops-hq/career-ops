@@ -51,7 +51,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { paginate, reportWalks, malformedPage, pageRepeats } from './_paginate.mjs';
+import { paginate, reportWalks, malformedPage, pageRepeats, rowKey } from './_paginate.mjs';
 
 const INTER_PAGE_DELAY_MS = 250;
 // Key of the one progress row that carries a page's own number.
@@ -63,6 +63,8 @@ const POSTING_LINK_RE = /\bhref="(?:https?:\/\/[^\/"]+)?\/jobs\/[^\/"?#][^"]*"/i
 /** An opening `<a>` whose class list contains `job-card`, and everything up to its `</a>`. */
 const CARD_RE = /<a\b([^>]*\bclass="[^"]*\bjob-card\b[^"]*"[^>]*)>([\s\S]*?)<\/a>/gi;
 const HREF_RE = /\bhref="([^"]*)"/i;
+/** A raw card's own link as its walk id, apart from the page marker's; null without one. @param {string} card */
+const cardHref = (card) => { const href = HREF_RE.exec(card)?.[1]; return href ? `href:${href}` : null; };
 const TITLE_RE = /<div\b[^>]*\bclass="[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i;
 const DETAILS_RE = /<div\b[^>]*\bclass="[^"]*\bdetails\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i;
 const SPAN_RE = /<span\b[^>]*>([\s\S]*?)<\/span>/gi;
@@ -206,19 +208,19 @@ export default {
         return { rows: [], items: [], next: null }; // a page past the end
       }
       // A board that ignores `page` serves a list it already served: that page is the end.
-      const repeat = repeats(parsed.map((j) => j.url)) > 0;
+      // Judged on every card, parsed or not; the walk then ends it by its own rule.
+      const repeat = repeats(blocks.map((b) => rowKey(cardHref(b), b))) > 0;
       return {
         // The page number is progress next to the raw cards (see the header): a
         // page of only already-seen postings does not end the walk, a repeat does.
-        rows: [{ [PAGE_MARK]: page }, ...blocks],
+        rows: repeat ? blocks : [{ [PAGE_MARK]: page }, ...blocks],
         items: parsed,
         next: page + 1,
-        ...(repeat ? { end: 'repeat-page' } : {}),
       };
     };
     const walk = await paginate(ctx, entry, {
       start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
-      rowId: (/** @type {any} */ row) => (typeof row === 'string' ? HREF_RE.exec(row)?.[1] : `page:${row?.[PAGE_MARK]}`),
+      rowId: (/** @type {any} */ row) => (typeof row === 'string' ? cardHref(row) : `page:${row?.[PAGE_MARK]}`),
     });
     return reportWalks(walk.items, 'bizneo', entry?.name || host, [walk.truncated]);
   },

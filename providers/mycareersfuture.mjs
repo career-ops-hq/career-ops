@@ -46,7 +46,7 @@
 import { intInRange } from './_config-utils.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
 // Per-request page size sent as `limit`, not a pagination end: the server
 // rejects a larger one. Each keyword walk ends only on proof the search is
@@ -209,7 +209,7 @@ export default {
         if (probing) throw err;
         // Recall-first: tolerate a single failed keyword and keep going.
         errors.push(`"${keyword}": ${(err && err.message) || err}`);
-        walks.push({ reason: 'fetch-error', fetched: 0 });
+        walks.push(failedWalk(err, 0));
         continue;
       }
       if (walk.error) errors.push(`"${keyword}": ${(/** @type {any} */ (walk.error)?.message) || walk.error}`);

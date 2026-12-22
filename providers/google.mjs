@@ -4,8 +4,7 @@ import { coerceId } from './_ids.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
 // Google provider — Google Careers is server-rendered, so the results page HTML
 // contains every job link:
@@ -406,7 +405,8 @@ export default {
 
     const byId = new Map();
     let requestsMade = 0;
-    let fetchFailed = false;
+    /** @type {import('./_paginate.mjs').WalkTruncation | null} */
+    let fetchFailed = null;
     let unparsablePage = false;
     // Posting IDs the pages linked to, and the IDs of every card parsed from
     // them. Any linked ID that no card on any page returned is missing.
@@ -487,7 +487,7 @@ export default {
         // Otherwise, keep the jobs collected from successful queries, warn, and
         // move to the next query.
         if (probing || err === markupError) throw err;
-        fetchFailed = true;
+        fetchFailed ??= failedWalk(err, 0);
         if (firstPageFailures === 0) firstPageError = err;
         firstPageFailures += 1;
         const cause = err instanceof Error ? err.message : String(err);
@@ -496,7 +496,7 @@ export default {
       }
       if (walk.error !== undefined) {
         if (probing) throw walk.error;
-        fetchFailed = true;
+        fetchFailed ??= failedWalk(walk.error, 0);
         const cause = walk.error instanceof Error ? walk.error.message : String(walk.error);
         console.error(`⚠️  google: ${entry.name} stopped ${label} at page ${walk.pages + 1} (${byId.size + walk.items.filter((c) => !byId.has(c.id)).length} jobs so far): ${cause}`);
       }
@@ -528,20 +528,21 @@ export default {
     if (!probing && jobs.length > 0 && !jobs.some((j) => typeof j.postedAt === 'number')) {
       console.error(`⚠️  google: ${entry.name} returned ${jobs.length} jobs but no posting dates — the results page's data block may have changed, so max_posting_age_days cannot drop old Google postings`);
     }
-    jobs = reportWalks(jobs, 'google', entry.name, walks);
-    if (unparsablePage) {
-      jobs = markTruncated(jobs, 'unparsable-page', { fetched: jobs.length });
-    }
     const unread = [...linkedIds].filter((id) => !parsedIds.has(id)).length;
     if (unread > 0) {
       // Linked on a page, but no card on any page returned it: the walk went
       // on, but the result is not the whole board.
       console.error(`⚠️  google: ${entry.name} could not read ${unread} linked posting(s) (${jobs.length} read)`);
-      jobs = markTruncated(jobs, 'unread-postings', { fetched: jobs.length });
     }
-    if (fetchFailed) {
-      jobs = markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    }
+    // This provider's own findings, most serious first, then the walks' cuts:
+    // one choice for the printed line and the mark.
+    const fetched = jobs.length;
+    jobs = reportWalks(jobs, 'google', entry.name, [
+      ...(fetchFailed ? [{ ...fetchFailed, fetched }] : []),
+      ...(unread > 0 ? [{ reason: 'unread-postings', fetched, detail: `${unread} linked posting(s) could not be read` }] : []),
+      ...(unparsablePage ? [{ reason: 'unparsable-page', fetched, detail: 'a results page links to postings but no card on it could be parsed' }] : []),
+      ...walks,
+    ]);
     if (unrestrictedPageReturned) return jobs;
     return Object.assign(jobs, {
       queryScope: { config: 'google.queries', queries: queriesToRun.map(String).filter(q => q.trim()) },

@@ -3,7 +3,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { isClassicCareerUrl } from './successfactors-classic.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
-import { entryForNextWalk, paginate, reportWalks } from './_paginate.mjs';
+import { entryForNextWalk, paginate, reportWalks, failedWalk } from './_paginate.mjs';
 import { boardTruncation } from '../lib/board-truncation.mjs';
 
 // SAP SuccessFactors provider — Recruiting Marketing (RMK, ex-jobs2web) career
@@ -483,7 +483,10 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
   }
   if (!probe && !succeededOnce && firstErr) throw firstErr;
   if (probe && jobs.length === 0) return jobs;
-  if (firstErr && succeededOnce && !walks.some((w) => w?.reason === 'fetch-error')) walks.push({ reason: 'fetch-error', fetched: jobs.length });
+  if (firstErr && succeededOnce) {
+    const failed = failedWalk(firstErr, jobs.length);
+    if (!walks.some((w) => w?.reason === failed.reason)) walks.push(failed);
+  }
   return reportWalks(jobs, 'successfactors', entry.name, walks);
 }
 
