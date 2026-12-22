@@ -313,12 +313,12 @@ for (const body of [
 }
 
 // "Extend" and "offer" end a refusal only with an invitation or a meeting.
-for (const wish of ['extend our apologies for cancelling your phone screen', 'offer our apologies for cancelling your phone screen', 'offer you feedback on your phone screen']) {
+for (const wish of ['extend our apologies for cancelling your phone screen', 'offer our apologies for cancelling your phone screen', 'offer you feedback on your phone screen', 'extend our sincere thanks for your phone screen']) {
   expectNotInterview(`a refusal with "and would like to ${wish}"`, {
     body_snippet: `We cannot invite you to our office and would like to ${wish}.`,
   });
 }
-for (const wish of ['extend a formal invitation to a video interview', 'offer you a video interview', 'offer you another time for a video interview']) {
+for (const wish of ['extend a formal invitation to a video interview', 'offer you a video interview', 'offer you another time for a video interview', 'offer you a second video interview', 'offer you a 30-minute video interview']) {
   expectInterview(`a refused office visit beside "and would like to ${wish}"`, {
     body_snippet: `We cannot invite you to our office and would like to ${wish}.`,
   });
@@ -330,6 +330,10 @@ for (const [until, action] of [
   ['we\u2019ve reviewed your assessment', false],
   ['our hiring team has finished reviewing your assessment', false],
   ['your assessment for the phone screen has been reviewed', false],
+  ['our review of your assessment is finished', false],
+  ['the hiring manager has reviewed your assessment', false],
+  ['the assessment is finished', true],
+  ['your assessment is finished', true],
   ['we receive your completed assessment', true],
   ['your assessment has been completed', true],
   ['we have reviewed the assessment you still need to complete', true],
