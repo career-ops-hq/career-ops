@@ -7379,13 +7379,15 @@ for (const f of cliWrappers) {
   }
 }
 if (!fileExists('GEMINI.md')) {
-  fail('Missing legacy Gemini context guard: GEMINI.md');
+  fail('Missing Gemini CLI context file: GEMINI.md');
 } else {
   const geminiContext = readFile('GEMINI.md');
   if (/^@(?:\.\/)?AGENTS\.md/m.test(geminiContext)) {
     fail('GEMINI.md imports AGENTS.md and duplicates Antigravity context');
+  } else if (!/Read `AGENTS\.md`[^.]* in full/.test(geminiContext)) {
+    fail('GEMINI.md does not tell Gemini CLI to read AGENTS.md, which Gemini CLI does not load by default');
   } else {
-    pass('GEMINI.md is a no-op context guard for Antigravity');
+    pass('GEMINI.md points Gemini CLI to AGENTS.md without importing it');
   }
 }
 
