@@ -2920,7 +2920,13 @@ export async function mergeTracker(options = {}) {
         // merged/ no re-run would see it. Compared after the move, when a new
         // write lands on a new pending file; one already there is newer still.
         // merged/ then gets the version that was applied.
-        if (readFileSync(archived, 'utf-8') === readContents.get(file)) continue;
+        let current;
+        try {
+          current = readFileSync(archived, 'utf-8');
+        } catch {
+          continue; // a relative link does not resolve from merged/: archived unread, as before
+        }
+        if (current === readContents.get(file)) continue;
         try {
           putBackUnlessNewer(archived, pending);
         } catch (err) {

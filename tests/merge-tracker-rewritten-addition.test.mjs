@@ -143,6 +143,19 @@ test('an addition that is a link leaves its source as the worker wrote it', { sk
   } finally { ws.close(); }
 });
 
+test('an addition that is a relative link is archived as before', { skip: process.platform === 'win32' && 'symlinks need privileges' }, () => {
+  const ws = workspace();
+  try {
+    writeFileSync(join(ws.pending, '..', 'source.txt'), addition('4.2'));
+    rmSync(ws.pending);
+    symlinkSync('source.txt', ws.pending);
+    const r = ws.merge();
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(ws.row(), /4\.2\/5/);
+    assert.match(r.out, /Moved 1 TSVs to merged/);
+  } finally { ws.close(); }
+});
+
 test('an unchanged addition is archived as before', () => {
   const ws = workspace();
   try {
