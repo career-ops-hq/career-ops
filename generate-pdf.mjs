@@ -3021,6 +3021,31 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
         const rewriteCssUrls = (css, resolve) => {
           const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
           const isNameChar = (ch) => /[A-Za-z0-9_-]/.test(ch) || ch.charCodeAt(0) >= 0x80;
+          // The end of a CSS identifier starting at `from`: a backslash escape
+          // (up to six hex digits and one trailing space, or any other single
+          // character) is part of the name, so `\url(` and `\75 rl(` scan as
+          // one name that ends right before `(`.
+          const identEnd = (text, from) => {
+            let k = from;
+            while (k < text.length) {
+              if (text[k] === '\\') {
+                let h = k + 1;
+                let hex = 0;
+                while (h < text.length && hex < 6 && /[0-9a-fA-F]/.test(text[h])) { h++; hex++; }
+                if (hex > 0) { k = h < text.length && isSpace(text[h]) ? h + 1 : h; continue; }
+                const next = text[k + 1];
+                if (next === undefined || next === '\n' || next === '\r' || next === '\f') break;
+                k += 2; continue;
+              }
+              if (!isNameChar(text[k])) break;
+              k++;
+            }
+            return k;
+          };
+          // An identifier's name with its escapes decoded, so the spelling the
+          // author used (`\url`, `\75 rl`) compares as `url`; the emitted CSS
+          // keeps that spelling, only the contents of the token change.
+          const identName = (raw) => cssUnescape(raw).toLowerCase();
           const stringEnd = (text, start) => {
             const quote = text[start];
             let k = start + 1;
@@ -3146,9 +3171,8 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
                 i = k; continue;
               }
               if (isNameChar(ch) || ch === '\\') {
-                let k = i;
-                while (k < text.length && (isNameChar(text[k]) || text[k] === '\\')) k++;
-                const name = text.slice(i, k).toLowerCase();
+                const k = identEnd(text, i);
+                const name = identName(text.slice(i, k));
                 if (text[k] === '(' && name === 'url') {
                   const token = urlToken(text, k);
                   if (token) {

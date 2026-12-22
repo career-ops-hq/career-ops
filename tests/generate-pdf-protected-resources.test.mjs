@@ -207,6 +207,8 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
       #b { content: "see url(photo.png)"; }
       /* url(photo.png) in a comment */
       #c { background-image: image-set("photo.png" 1x, "photo2.png" 2x); }
+      #e { background-image: \\url(photo.png); }
+      #f { background-image: \\75 rl(photo.png); }
       @import "theme.css";
     </style></head><body>
       <p id="a">a</p><p id="b">b</p>
@@ -241,6 +243,8 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
     assert.ok(scratch.includes('#b { content: "see url(photo.png)"; }'), 'a url( inside a string is not a URL token');
     assert.ok(scratch.includes('/* url(photo.png) in a comment */'), 'a url( inside a comment is not a URL token');
     assert.ok(scratch.includes(`image-set("${href('photo.png')}" 1x, "${href('photo2.png')}" 2x)`), 'image-set string candidates are rewritten');
+    assert.ok(scratch.includes(`#e { background-image: \\url("${href('photo.png')}"); }`), 'an escaped identifier \\url( names the url() token and keeps its spelling');
+    assert.ok(scratch.includes(`#f { background-image: \\75 rl("${href('photo.png')}"); }`), 'a hex-escaped identifier \\75 rl( names the url() token and keeps its spelling');
     assert.ok(scratch.includes(`@import "${href('theme.css')}";`), 'the @import string is rewritten');
     assert.ok(scratch.includes(`style="background-image: url(&quot;${href('photo.png')}&quot;); content: 'url(photo.png)'"`), 'an inline style rewrites its url() and leaves the string alone');
     assert.ok(scratch.includes(`<image id="img" xlink:href="${href('photo.svg')}"`), 'an SVG <image> xlink:href is rewritten');
