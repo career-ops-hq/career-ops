@@ -18,7 +18,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEDUP = join(HERE, '..', 'dedup-tracker.mjs');
@@ -41,9 +41,12 @@ function run(lines) {
         CAREER_OPS_TRACKER: tracker,
         CAREER_OPS_FOLLOWUPS: join(dir, 'follow-ups.md'),
         CAREER_OPS_PROFILE: join(dir, 'profile.yml'),
+        // A promotion takes a session-activity claim; keep it out of an
+        // exported activity directory.
+        CAREER_OPS_ACTIVITY_DIR: join(dir, 'activity'),
       },
     });
-    assert.ok(!exitedNonZero(r), describeSpawn(r, 'dedup-tracker failed'));
+    assert.ok(!r.error && !r.signal && r.status === 0, describeSpawn(r, 'dedup-tracker failed'));
     const rows = readFileSync(tracker, 'utf-8').split('\n').filter((l) => /^\|\s*\d+\s*\|/.test(l));
     let followups = '';
     try { followups = readFileSync(join(dir, 'follow-ups.md'), 'utf-8'); } catch { /* none seeded */ }
