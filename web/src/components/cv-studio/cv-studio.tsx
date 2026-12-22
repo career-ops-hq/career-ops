@@ -16,7 +16,7 @@ import { CoverageMeter } from "./coverage-meter";
 
 export type StudioReference = { jd: ReactNode; report: ReactNode };
 
-type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
+type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
 type SaveState =
   | { kind: "idle" }
@@ -33,6 +33,7 @@ const REASONS: Record<string, { title: string; body: string }> = {
 
 const STALE = "This CV was regenerated in another tab. Reload the Studio.";
 const KEEPALIVE_BYTES = 60_000;
+const CHANGED = "These edits were changed in another tab, so your latest changes here are not saved. Reload the Studio to continue from the other tab's version.";
 const SAVE_ERRORS: Record<string, string> = { stale: STALE, busy: "This CV is already being saved. Wait for that save to finish." };
 
 export function CvStudio({ n, reference }: { n: string; reference: StudioReference }) {
@@ -137,8 +138,14 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
   const postingJsonRef = useRef<string | null>(null);
   const tabRef = useRef(Math.random().toString(36).slice(2, 12));
   const revRef = useRef(0);
+  const revisionRef = useRef(data.revision); // the stored edits this tab last read or wrote
   const [, rerender] = useState(0);
   const showStatus = useCallback(() => rerender((n) => n + 1), []);
+  // The file holds another tab's edits, so nothing on this screen counts as saved, even after an undo.
+  const showChanged = useCallback(() => {
+    autosaveUncertainRef.current = true;
+    setAutosaveError(CHANGED);
+  }, []);
 
   const putEdits = useCallback(
     (payload: StudioEdits, keepalive: boolean) => {
@@ -148,12 +155,15 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
       savingJsonRef.current = serialized;
       showStatus();
       revRef.current += 1;
-      send("PUT", { edits: payload, tab: tabRef.current, rev: revRef.current }, keepalive)
-        .then((r) => {
+      send("PUT", { edits: payload, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current }, keepalive)
+        .then(async (r) => {
+          const body = (await r.json().catch(() => ({}))) as { error?: string; revision?: string };
+          if (body.revision) revisionRef.current = body.revision;
           if (savingJsonRef.current !== serialized) return;
           savingJsonRef.current = null;
           if (!r.ok) {
-            setAutosaveError(r.status === 409 ? STALE : "Autosave failed. Your latest changes are not saved yet.");
+            if (body.error === "changed") showChanged();
+            else setAutosaveError(SAVE_ERRORS[body.error ?? ""] ?? "Autosave failed. Your latest changes are not saved yet.");
             showStatus();
             return;
           }
@@ -175,7 +185,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
           showStatus();
         });
     },
-    [showStatus, send],
+    [showChanged, showStatus, send],
   );
 
   useEffect(() => {
@@ -217,8 +227,9 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     postingJsonRef.current = serialized;
     try {
       revRef.current += 1;
-      const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current });
-      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; error?: string; superseded?: boolean };
+      const r = await send("POST", { op: "save", edits: sent, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current });
+      const body = (await r.json()) as { pdf?: string; indexed?: boolean; warnings?: string[]; error?: string; superseded?: boolean; revision?: string };
+      if (body.revision) revisionRef.current = body.revision;
       const wrote = postWroteEdits(r.status, body.superseded === true, body.error);
       // Drop the in-flight Save for apply before the follow-up PUT. Otherwise
       // the same payload looks like it is already on the wire and is skipped.
@@ -227,6 +238,11 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
         savedJsonRef.current = serialized;
         autosaveUncertainRef.current = false;
         setAutosaveError(null);
+      }
+      if (body.error === "changed") {
+        showChanged();
+        publishStatus({ kind: "idle" });
+        return;
       }
       if (shouldPutAfterPost(wrote, serialized, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
       if (body.superseded) {
@@ -251,7 +267,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
       if (postingJsonRef.current === serialized) postingJsonRef.current = null;
       publishStatus({ kind: "failed", error: "Saving failed. Is the dashboard still running?" });
     }
-  }, [edits, putEdits, send]);
+  }, [edits, putEdits, send, showChanged]);
 
   useEffect(() => {
     const undoShortcut = (event: KeyboardEvent) => {
@@ -270,11 +286,15 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     const epoch = statusEpoch.current;
     recordEdit({ type: "reset" });
     setSave({ kind: "idle" });
-    void send("POST", { op: "restore-full-pdf" }).then(async (r) => {
+    void send("POST", { op: "restore-full-pdf", tab: tabRef.current, revision: revisionRef.current }).then(async (r) => {
       if (!ownsStatus(epoch, statusEpoch.current)) return;
+      const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string; error?: string };
+      if (!ownsStatus(epoch, statusEpoch.current)) return;
+      if (body.error === "changed") {
+        showChanged();
+        return;
+      }
       if (!r.ok) throw new Error("restore-full-pdf failed");
-      const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string };
-      if (!ownsStatus(epoch, statusEpoch.current)) return;
       if (body.reason === "missing") {
         setSave({ kind: "failed", error: "Reset cleared the preview. Apply still has the shortened PDF, because the full PDF is not on disk." });
         return;
@@ -285,7 +305,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
       if (!ownsStatus(epoch, statusEpoch.current)) return;
       setSave({ kind: "failed", error: "Reset cleared the preview. Apply may still have the shortened PDF." });
     });
-  }, [recordEdit, send]);
+  }, [recordEdit, send, showChanged]);
 
   const changed = doc.sections.flatMap((s) => s.items.flatMap((i) => i.bullets)).filter((b) => b.change !== "same").length;
   const pdfHref = `/api/cv-pdf?n=${encodeURIComponent(data.reportNum)}`;

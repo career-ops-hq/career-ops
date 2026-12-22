@@ -36,7 +36,7 @@ export function missingDataFolderMessage(): string | null {
 export type PdfExportFailure = { ok: false; error: string };
 
 export type StudioLoad =
-  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
+  | { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; revision: string; stale: boolean; hasBase: boolean; pdfExport: PdfExportFailure | null }
   | { ok: false; reason: "no-report" | "no-tailored-cv" | "unreadable-layout" };
 
 type KeywordMatch = { extractKeywords: (report: string) => string[]; keywordCount: (keyword: string, text: string) => number };
@@ -150,15 +150,29 @@ export async function loadStudio(n: string): Promise<StudioLoad> {
   const sourceHash = crypto.createHash("sha256").update(html).digest("hex").slice(0, 16);
   const doc = buildStudioDoc({ tree, base, keywords, sourceHash, keywordsIn, itemText, fixedText });
 
+  const { raw, edits, stale } = readEdits(id.reportNum, sourceHash);
+  const pdfExport = stale ? null : readPdfExport(raw);
+  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, revision: editsRevision(edits), stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+}
+
+function readEdits(reportNum: string, sourceHash: string) {
   let raw: unknown = null;
   try {
-    raw = JSON.parse(fs.readFileSync(editsPath(id.reportNum), "utf8"));
+    raw = JSON.parse(fs.readFileSync(editsPath(reportNum), "utf8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  const { edits, stale } = parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false };
-  const pdfExport = stale ? null : readPdfExport(raw);
-  return { ok: true, reportNum: id.reportNum, company: companyOf(reportText, id.slug), file: path.relative(path.join(careerOpsRoot(), "output"), file).split(path.sep).join("/"), tree, doc, edits, stale, hasBase: base.entries.length > 0 || base.summary !== null, pdfExport };
+  return { raw, ...(parseEdits(raw, sourceHash) ?? { edits: emptyEdits(sourceHash), stale: false }) };
+}
+
+/** Short id of a set of edits. A save sends back the one it started from, so a second tab cannot replace edits it never saw. */
+export function editsRevision(edits: StudioEdits): string {
+  return crypto.createHash("sha256").update(JSON.stringify(edits)).digest("hex").slice(0, 16);
+}
+
+/** The revision on disk right now. Synchronous, so the caller can compare it and write with no await in between. */
+export function storedEditsRevision(reportNum: string, sourceHash: string): string {
+  return editsRevision(readEdits(reportNum, sourceHash).edits);
 }
 
 function readPdfExport(raw: unknown): PdfExportFailure | null {
