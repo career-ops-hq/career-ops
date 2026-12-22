@@ -28,6 +28,7 @@ const PLACES = [
   ['Perth WA, AU', 'Australia'],
   ['Toronto, ON, CA - Austin, TX', 'Canada'],
   ['Chennai, TN, 600001, IN', 'India'],
+  ['Chennai, TN, 600001 (Hybrid), IN', 'India'],
   ['Toronto, ON, M5V 2T6, CA', 'Canada'],
 ];
 

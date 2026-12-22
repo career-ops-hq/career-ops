@@ -538,7 +538,12 @@ const SLOT_REGIONS = new Map(Object.entries({
 // ("M5V 2T6") or British ("SW1A 1AA") shape.
 const POSTCODE_PART = /^\s*(?:\d[\d -]{2,9}|[a-z]\d[a-z] ?\d[a-z]\d|[a-z]{1,2}\d[a-z\d]? ?\d[a-z]{2})\s*$/i;
 function foreignSlotEvidence(slot, code) {
-  const head = slot.head.split(',').filter((part) => !POSTCODE_PART.test(part));
+  // Work-mode words come off each part before the postcode test, so "600001
+  // (Hybrid)" is a postcode too; the city test reads the part as written.
+  const head = slot.head.split(',').filter((part) => {
+    const bare = withoutWorkModeWords(part);
+    return bare && !POSTCODE_PART.test(bare);
+  });
   const region = withoutWorkModeWords(head.at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
   // Only the address the slot ends: the city and its region, the two parts
