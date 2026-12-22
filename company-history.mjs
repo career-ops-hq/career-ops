@@ -28,15 +28,8 @@
  *   - tracker:       resolveTrackerPath() -> data/applications.md
  *   - follow-ups:    data/follow-ups.md
  *   - scan-history:  data/scan-history.tsv (-> detectReposts clusters)
- *   - status-log:    ./funnel-velocity.mjs, loaded ONLY via a dynamic
- *                     `await import(...)` in try/catch. The module ships on
- *                     main, but the optional applied-date/median helpers this
- *                     hook probes for are not part of its export surface, so
- *                     the statusLog source still reports false. The try-path is
- *                     written defensively so it degrades the same way whether
- *                     the module is absent OR present-but-shaped differently
- *                     than expected: every extraction from it is guarded by
- *                     `typeof x === 'function'`.
+ *   - status-log:    status-log.tsv next to the tracker, for the date a row
+ *                     became Applied
  *
  * Run: node company-history.mjs                    (JSON to stdout)
  *      node company-history.mjs --summary           (human-readable cards)
@@ -67,6 +60,7 @@ import {
   daysBetween,
   addDays,
   normalizeStatus,
+  statusLogAppliedDates,
 } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
@@ -350,60 +344,11 @@ export function loadRepostClusters(rootDir = DATA_ROOT, overridePath, portalsPat
   return { clusters: detectReposts(scoped, undefined, undefined, aggregators), aggregators, loaded: true };
 }
 
-// Dynamic-only dependency: funnel-velocity.mjs ships on main, but the
-// applied-date/median helpers probed below are not part of its export surface.
-// Loaded exclusively through a try/catch'd dynamic import so a missing (or
-// differently-shaped) module never crashes this script. Every extraction
-// below is guarded with typeof checks for the same reason — the module may be
-// absent in a bare install, or present but without these optional helpers.
-export async function loadStatusLogSource() {
-  let mod = null;
-  try {
-    mod = await import('./funnel-velocity.mjs');
-  } catch {
-    return { loaded: false, appliedDateByNum: new Map(), medianResponseDays: null };
-  }
-  if (!mod || typeof mod !== 'object') {
-    return { loaded: false, appliedDateByNum: new Map(), medianResponseDays: null };
-  }
-
-  // `loaded` reports whether this source can actually PRODUCE data, not merely
-  // whether the import resolved. The merged funnel-velocity.mjs exports neither
-  // optional helper, so when no usable helper is present the source is inert and
-  // must report absent — otherwise callers treat empty enrichment as loaded.
-  const hasAppliedHelper = typeof mod.getAppliedDateObservations === 'function';
-  const hasMedianHelper = typeof mod.computeMedianResponseDays === 'function';
-  if (!hasAppliedHelper && !hasMedianHelper) {
-    return { loaded: false, appliedDateByNum: new Map(), medianResponseDays: null };
-  }
-
-  const appliedDateByNum = new Map();
-  try {
-    if (hasAppliedHelper) {
-      const observations = mod.getAppliedDateObservations();
-      if (Array.isArray(observations)) {
-        for (const obs of observations) {
-          if (obs && Number.isFinite(obs.num) && obs.appliedDate) {
-            appliedDateByNum.set(obs.num, obs.appliedDate);
-          }
-        }
-      }
-    }
-  } catch {
-    // Defensive: an unexpected shape must not crash aggregation.
-  }
-
-  let medianResponseDays = null;
-  try {
-    if (hasMedianHelper) {
-      const value = mod.computeMedianResponseDays();
-      if (typeof value === 'number' && Number.isFinite(value)) medianResponseDays = value;
-    }
-  } catch {
-    // Defensive: an unexpected shape must not crash aggregation.
-  }
-
-  return { loaded: true, appliedDateByNum, medianResponseDays };
+// The day each row became Applied, from the ledger next to the tracker.
+export function loadStatusLogSource(rootDir = DATA_ROOT) {
+  const path = join(dirname(resolveTrackerPath(rootDir)), 'status-log.tsv');
+  if (!existsSync(path)) return { loaded: false, appliedDateByNum: new Map() };
+  return { loaded: true, appliedDateByNum: statusLogAppliedDates(readFileSync(path, 'utf-8')) };
 }
 
 // --- Follow-up counts joined by appNum ---
@@ -416,16 +361,16 @@ export function buildFollowupCountsByAppNum(followupRows) {
   return counts;
 }
 
-// --- Applied-date resolution (priority: status-log -> notes -> tracker date column) ---
+// --- Applied-date resolution (priority: notes -> status-log -> tracker date column) ---
+//
+// Notes rank above the ledger, as in followup-cadence.mjs: a transition logged
+// without --on carries the day it was logged, not the day it was sent.
 export function resolveAppliedDate(row, statusLogAppliedByNum) {
-  const fromLog = statusLogAppliedByNum instanceof Map ? statusLogAppliedByNum.get(row.num) : undefined;
-  // Only let a status-log date take precedence when it actually parses —
-  // otherwise one malformed optional observation would erase valid
-  // notes/tracker evidence (computeResponsiveness skips unparsable dates).
-  if (fromLog && parseDate(fromLog)) return { dateStr: fromLog, dateBasis: 'status-log' };
-
   const fromNotes = parseAppliedDate(row.notes);
   if (fromNotes) return { dateStr: fromNotes, dateBasis: 'notes' };
+
+  const fromLog = statusLogAppliedByNum instanceof Map ? statusLogAppliedByNum.get(row.num) : undefined;
+  if (fromLog && parseDate(fromLog)) return { dateStr: fromLog, dateBasis: 'status-log' };
 
   return { dateStr: row.date, dateBasis: 'evaluation-date' };
 }
@@ -1274,22 +1219,13 @@ async function runSelfTest() {
     check(result.companies[0].postingChurn.label === 'no-scan-data', 'churn axis reports no-scan-data when scan-history is absent');
   }
 
-  // --- funnel-velocity loader is honestly inert against the merged module ---
+  // --- status-log source: absent file degrades, and the median stays null ---
   {
-    // The merged funnel-velocity.mjs imports fine but exports neither optional
-    // helper (getAppliedDateObservations / computeMedianResponseDays), so the
-    // loader must report the statusLog source ABSENT — no applied-date
-    // observations, null median — rather than claiming loaded just because the
-    // import resolved. Assert the ACTUAL loader result against the real module.
-    const statusLog = await loadStatusLogSource();
-    check(statusLog.loaded === false, 'loadStatusLogSource reports statusLog absent when the merged module exports no usable helper');
-    check(statusLog.appliedDateByNum instanceof Map && statusLog.appliedDateByNum.size === 0, 'loadStatusLogSource yields an empty appliedDateByNum against the merged module');
-    check(statusLog.medianResponseDays === null, 'loadStatusLogSource yields null medianResponseDays against the merged module');
+    const statusLog = loadStatusLogSource(join(tmpdir(), 'company-history-no-such-root'));
+    check(statusLog.loaded === false && statusLog.appliedDateByNum.size === 0, 'loadStatusLogSource against a nonexistent root degrades gracefully');
 
-    // Downstream contract: computeResponsiveness surfaces a null median when the
-    // loader supplied none.
     const result = computeResponsiveness([row(80, 'NoStatusLogCo', 'Applied', '2026-05-01')], new Map(), { now: NOW, silenceWindowDays: 28 });
-    check(result.medianResponseDays === null, 'medianResponseDays is null when not supplied (statusLog absent)');
+    check(result.medianResponseDays === null, 'medianResponseDays is null when not supplied');
   }
 
   // --- --company lookup: known company returns card; unknown returns no-history shape ---
@@ -1832,7 +1768,7 @@ if (isMainModule(import.meta.url)) {
       const tracker = loadTrackerRows(DATA_ROOT);
       const followups = loadFollowupRows(DATA_ROOT, followupsOverride);
       const scanHistory = loadRepostClusters(DATA_ROOT, scanHistoryOverride, undefined, company);
-      const statusLog = await loadStatusLogSource();
+      const statusLog = loadStatusLogSource(DATA_ROOT);
 
       // parseArgs already validated the flag as a positive integer.
       const silenceWindowDays = silenceWindowArg !== undefined
@@ -1852,7 +1788,6 @@ if (isMainModule(import.meta.url)) {
             statusLog: statusLog.loaded,
           },
           statusLogAppliedByNum: statusLog.appliedDateByNum,
-          medianResponseDays: statusLog.medianResponseDays,
         },
         { silenceWindowDays, includeStale },
       );
