@@ -201,6 +201,8 @@ for (const [label, text, expected] of [
   ['a date before "however" and a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nOn ${SOON} at 11:00, however, we cannot invite you to interview.`, 'unknown'],
   ['a quoted invitation under a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Re: Invitation to interview\n\nWe cannot invite you to interview after all.\n\n> Your interview for the Backend Engineer role is on ${SOON} at 10:00.`, 'unknown'],
   ['a confirmed Date: label above a withdrawal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nYour interview has been confirmed\nDate: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
+  ['a confirmed When: label above a withdrawal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nYour interview has been confirmed\nWhen: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
+  ['a confirmed When: label above a withdrawal, under an Interview subject', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Interview\n\nYour interview has been confirmed\nWhen: ${SOON} at 10:00\n\nUnfortunately we cannot invite you to interview after all.`, 'unknown'],
 ]) {
   const r = analyzeInvite(text, [], { clarificationDraft: false });
   if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
