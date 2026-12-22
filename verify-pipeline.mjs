@@ -145,7 +145,14 @@ const lines = content.split('\n');
 // a fix to the shared module left verify-pipeline reading a different layout
 // than merge-tracker wrote — the drift tracker-parse.mjs exists to prevent, and
 // the same half-application #1291 was filed for.
-const COLMAP = resolveColumns(lines);
+//
+// allowIndentation: the row loop below reads indented rows, because set-status
+// and merge-tracker write them (#9269). Detecting the header without the same
+// allowance skipped an indented header and fell back to the fixed nine-column
+// order, so a tracker with a Location column reported "Invalid score format:
+// \"Berlin\"" against a perfectly good row - the row was read, its columns were
+// not.
+const COLMAP = resolveColumns(lines, { allowIndentation: true });
 const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
