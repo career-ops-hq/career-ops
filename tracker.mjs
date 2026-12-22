@@ -985,7 +985,11 @@ function pairPreviousRows(previous, apps) {
 }
 
 function reportDiagnostics(diag, ctx) {
-  const total = Object.values(diag).reduce((a, b) => a + b, 0);
+  // Counters only. `strayPipeRows` holds the rows themselves, and adding an
+  // array to a number turns the total into a string: a clean file summed to
+  // "00" (reported as corrupt) and a folded row to "1[object Object]0",
+  // which `sync --check` read as zero and passed (CodeRabbit review, #9745).
+  const total = Object.values(diag).filter(v => typeof v === 'number').reduce((a, b) => a + b, 0);
   if (total === 0) {
     ctx.error('No corruption detected — index matches the markdown cleanly.');
     return 0;
