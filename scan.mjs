@@ -6914,9 +6914,18 @@ async function main() {
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
   const indexHeldJobs = indexCap.heldJobs();
+  // The postings are saved by now. A side file that cannot be written must not
+  // turn the scan into a failed one with no receipt.
+  const saveOrWarn = async (file, save) => {
+    try {
+      await save();
+    } catch (err) {
+      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
+    }
+  };
   // Read, merge and write under the lock, so two scans (or a scan and
   // --index-held-add) running at once never drop each other's rows.
-  if (!dryRun) await withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
+  if (!dryRun) await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
@@ -6925,7 +6934,7 @@ async function main() {
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
     }
-  });
+  }));
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
   // stretch_years hands them back on the next scan. Once per posting.
@@ -7283,7 +7292,12 @@ async function main() {
     healthRecords.push({ timestamp: nowStr, company: t.name, status });
   }
 
-  const pastHealth = loadPortalHealth();
+  let pastHealth = [];
+  try {
+    pastHealth = loadPortalHealth();
+  } catch (err) {
+    console.warn(`⚠️  could not read ${path.basename(PORTAL_HEALTH_PATH)}: ${err.message}. Failure streaks count from this run.`);
+  }
   const currentStreaks = computeConsecutiveFailures([...pastHealth, ...healthRecords]);
   const partialStreaks = computePartialStreaks([...pastHealth, ...healthRecords]);
 
@@ -7401,7 +7415,7 @@ async function main() {
   // Persist this run's counters (#1604) — guarded exactly like the other
   // writes; a --dry-run must leave no trace.
   if (!dryRun) {
-    await appendPortalHealth(healthRecords);
+    await saveOrWarn(PORTAL_HEALTH_PATH, () => appendPortalHealth(healthRecords));
     // Locked on the same file the migration locks, for the reason the sibling
     // append at appendToScanHistory already gives: two writers interleaving a
     // read-modify-write on an append-only TSV silently drop each other's rows.
@@ -7409,7 +7423,7 @@ async function main() {
     // run finishing mid-migration is written into a file that is then replaced
     // by a snapshot taken before it, and the row is gone from the live file and
     // from the .bak. Measured at ~9ms of exposure, and reproduced.
-    await withPipelineLock(SCAN_RUNS_PATH, () => appendScanRunSummary({
+    await saveOrWarn(SCAN_RUNS_PATH, () => withPipelineLock(SCAN_RUNS_PATH, () => appendScanRunSummary({
       timestamp: new Date().toISOString(), status: 'completed',
       companies: summaryCompanies, boards: summaryBoards, found: totalFound,
       filteredTitle: totalFilteredTitle, filteredTier: totalFilteredTier,
@@ -7422,7 +7436,7 @@ async function main() {
       filteredVisa: totalFilteredVisa,
       filteredPostedDate: totalFilteredPostedDate,
       filteredCountryEligibility: totalFilteredCountryEligibility,
-    }));
+    })));
   }
   // The run completed (or was a dry run) — disarm the failure row.
   registerRunFailureSnapshot(null);
@@ -7469,7 +7483,7 @@ async function main() {
   // the receipt's failure code, so the outage is visible. Only when all failed:
   // a few dead boards are routine, and every run would turn red. An empty
   // config tried nothing and still exits 0. This runs after the bookkeeping
-  // above, so the scan-runs and portal-health rows are already written; the
+  // above, so the scan-runs and portal-health rows are written by now; the
   // message goes to stderr last, where a scheduler reads the cause.
   const attempted = targets.filter(t => !t._index).length + resolveErrors.length;
   const everyTargetFailed = attempted > 0 && failedTargets + resolveErrors.length === attempted;
