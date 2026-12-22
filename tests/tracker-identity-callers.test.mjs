@@ -91,6 +91,19 @@ test('a #section on a report link names the same report', t => {
   assert.deepEqual(dedup(t, [applied('[42](reports/042-data.md#evaluation)'), applied('[42](reports/042-platform.md#evaluation)')]), [1, 2]);
 });
 
+test('a removed row\'s report stays in Notes unless it is the kept row\'s own file', t => {
+  const kept = (a, b) => dedupRows(t, [{ Report: a, Score: '4.5/5' }, { Report: b, Score: '4.0/5' }]);
+  const own = '[42](reports/042-fernhollow-data.md)';
+  // Two files that reuse one number are two reports.
+  const other = kept(own, '[42](reports/042-fernhollow-platform.md)');
+  assert.equal(other.length, 1);
+  assert.match(other[0], /also evaluated in \[42\]\(reports\/042-fernhollow-platform\.md\)/);
+  // One file is one report, with or without a #section.
+  const same = kept(own, '[42](reports/042-fernhollow-data.md#evaluation)');
+  assert.equal(same.length, 1);
+  assert.doesNotMatch(same[0], /also evaluated in/);
+});
+
 test('a posting URL is read from a report linked with a #section', t => {
   // Evaluated rows, so only the two different URLs can keep them apart.
   const rows = [

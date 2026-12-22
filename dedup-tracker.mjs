@@ -531,8 +531,7 @@ for (const companyEntries of groups.values()) {
     const lastLink = reports.at(-1)?.link;
     for (let k = 1; k < cluster.length; k++) {
       const dupReport = String(cluster[k].report || '').trim();
-      const dupReportNum = reportNumOf(dupReport);
-      if (dupReportNum !== null && dupReportNum !== reportNumOf(keeper.report)) {
+      if (reportNumOf(dupReport) !== null && !ids.sameReport(cluster[k], keeper)) {
         const reportNote = `also evaluated in ${dupReport}`;
         if (!hasNoteSegment(mergedNotes, reportNote)) {
           // A bare final `Report: [1](…)` marker is accepted only while it
