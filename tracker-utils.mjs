@@ -834,26 +834,30 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * `renameSyncWithRetry`). If the write or rename ultimately fails, the temporary
  * file is cleaned up before the original error is rethrown.
  *
- * The replacement is a NEW file, so it takes the process umask rather than the
- * original's permissions. Pass `mode` to carry them over: it is applied to the
- * temporary file before the rename, so the destination is never observable with
- * wider permissions than it had.
+ * The replacement is a NEW file, so it would take the process umask rather than
+ * the original's permissions: a 0600 tracker or contacts.tsv would come back as
+ * 0644 under umask 022, readable by other local accounts. The mode the target
+ * already had is kept unless the caller passes `mode` (which wins, so an
+ * explicit mode still sets new files). It is applied to the temporary file
+ * before the rename, so the destination is never observable with wider
+ * permissions than it had.
  *
  * @param {string} path - Final file path to replace.
  * @param {string} content - Complete file content to write.
  * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode } = {}) {
+export function writeFileAtomic(path, content, { mode: explicitMode } = {}) {
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
+    const mode = explicitMode ?? existingFileMode(path);
     if (mode === undefined) {
       writeFileSync(tmpPath, content, { flush: true });
     } else {
-      // Creation honours the umask, so it can only narrow `mode`; chmod then
+      // Creation honours the umask, so it can only narrow the mode; chmod then
       // sets it exactly.
       writeFileSync(tmpPath, content, { mode, flush: true });
       chmodSync(tmpPath, mode);
@@ -862,6 +866,16 @@ export function writeFileAtomic(path, content, { mode } = {}) {
   } catch (err) {
     rmSync(tmpPath, { force: true });
     throw err;
+  }
+}
+
+// The permission bits of the file that is about to be replaced, or undefined
+// for a path that does not exist yet (a new file keeps the umask default).
+function existingFileMode(path) {
+  try {
+    return statSync(path).mode & 0o7777;
+  } catch {
+    return undefined;
   }
 }
 
