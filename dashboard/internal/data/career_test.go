@@ -1040,18 +1040,24 @@ func TestParseApplicationsKeepsNumberOfTabRowWithOddOpening(t *testing.T) {
 
 // The number of a row that opens with a pipe and a tab is one tracker-parse.mjs
 // does not read, so such a row is read as it always was: at its place under any
-// column order, and not at all when it is a cell short.
+// column order, and not at all when it is a cell short. A tab behind the closing
+// pipe does not make up for a missing cell either.
 func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
 	tempDir, _ := writeTracker(t, strings.Join([]string{
 		"| Company | # | Role | Score | Status |",
 		"|---------|---|------|-------|--------|",
 		"|\tExample Co\t7\tEngineer\t4/5\tApplied",
+		"|\u00a0\tOther Ltd\t9\tEngineer\t4/5\tApplied",
 		"|\tSample Inc\t8\tEngineer\t4/5\t",
+		"| Closed Corp\t10\tEngineer\t4/5|\t",
 		"",
 	}, "\n"))
 	apps := mustParseApplications(t, tempDir)
-	if len(apps) != 1 {
-		t.Fatalf("expected 1 application, got %d", len(apps))
+	if len(apps) != 2 {
+		t.Fatalf("expected 2 applications, got %d: %+v", len(apps), apps)
+	}
+	if got := apps[1]; got.Number != 9 || got.Company != "Other Ltd" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d %q %q, want #9 Other Ltd / Applied", got.Number, got.Company, got.Status)
 	}
 	if got := apps[0]; got.Number != 7 || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
 		t.Errorf("row parsed as #%d %q %q %q, want #7 Example Co / Engineer / Applied", got.Number, got.Company, got.Role, got.Status)

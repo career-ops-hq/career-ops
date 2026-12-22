@@ -858,18 +858,19 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 // test-fixtures/tracker-row-split-parity.json pins both readers to one table.
 //
 // Pass the line as read from the file: in a tab-delimited row a tab at the end
-// opens an empty last cell. A row with a tab right after the opening pipe is
-// trimmed at both ends, so that tab opens no cell. tracker-parse.mjs reads no
-// number in such a row, so none that it cannot address is added here.
+// opens an empty last cell. Two shapes are trimmed at both ends, so the tab there
+// opens no cell: a tab right after the opening pipe, and one behind the closing
+// pipe. tracker-parse.mjs skips a row that is complete only with such a tab, and
+// set-status.mjs could not address it.
 func splitTrackerRow(line string) []string {
-	line = strings.TrimRightFunc(strings.TrimLeftFunc(line, unicode.IsSpace), func(r rune) bool {
-		return r != '\t' && unicode.IsSpace(r)
-	})
+	spaceNotTab := func(r rune) bool { return r != '\t' && unicode.IsSpace(r) }
+	line = strings.TrimRightFunc(strings.TrimLeftFunc(line, unicode.IsSpace), spaceNotTab)
 	var fields []string
 	if strings.Contains(line, "\t") && strings.Count(line, "|") <= 2 {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
-		if strings.HasPrefix(strings.TrimLeft(line, " "), "\t") {
+		if strings.HasPrefix(strings.TrimLeftFunc(line, spaceNotTab), "\t") ||
+			strings.HasSuffix(strings.TrimSpace(line), "|") {
 			line = strings.TrimSpace(line)
 		}
 		for _, p := range strings.Split(line, "\t") {
