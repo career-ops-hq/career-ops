@@ -14,7 +14,7 @@ console.log('\ndiscard-analytics — discard log parsing + aggregation');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'discard-analytics.mjs')).href);
-  const { parseDiscardLog, aggregateDiscards, renderSummary } = mod;
+  const { parseDiscardLog, aggregateDiscards, renderSummary, discardDay } = mod;
   const check = (label, cond) => (cond ? pass(label) : fail(label));
 
   // Fixture reasons are the shapes real writers produce: batch-runner.sh's
@@ -55,7 +55,13 @@ try {
   check('duplicate reasons are merged', agg.byReason.length === 3);
   check('reasons are counted and sorted descending', agg.byReason[0][0] === 'below-min-score' && agg.byReason[0][1] === 3);
   check('domains are extracted from URLs', agg.byDomain.some(([d]) => d === 'boards.greenhouse.io'));
-  check('days are bucketed and sorted ascending', agg.byDay[0][0] === '2026-08-25' && agg.byDay[1][0] === '2026-08-26');
+  // Days are the local calendar day of each UTC instant, so the expected
+  // buckets come from discardDay(), not from the timestamp's first ten
+  // characters: in Honolulu 2026-08-26T09:00Z is still 2026-08-25.
+  const expectedDays = [...new Set(entries.map((e) => discardDay(e.timestamp)))].sort();
+  check('days are bucketed and sorted ascending',
+    JSON.stringify(agg.byDay.map(([d]) => d)) === JSON.stringify(expectedDays)
+    && agg.byDay.reduce((n, [, c]) => n + c, 0) === entries.length);
   check('every discarded URL is listed, whatever its reason', agg.byUrl.length === 5);
 
   // ── "dumb" list: URLs with their reason, no rule inference ──
@@ -94,8 +100,9 @@ try {
   check('summary period can use chronological bounds', renderSummary(nonMonotonic, 10, nonMonotonic.byDay[0][0], nonMonotonic.byDay[nonMonotonic.byDay.length - 1][0]).includes('Period: 2026-08-25 to 2026-08-27'));
 
   // ── filters (mirror the CLI's --since / --reason behaviour) ──
-  const filteredDate = entries.filter((e) => e.timestamp >= '2026-08-26');
-  check('--since keeps only later entries', filteredDate.length === 1);
+  const filteredDate = entries.filter((e) => discardDay(e.timestamp) >= '2026-08-26');
+  check('--since keeps only later entries',
+    filteredDate.length === entries.filter((e) => discardDay(e.timestamp) === '2026-08-26').length);
   const filteredReason = entries.filter((e) => e.reason.toLowerCase().includes('dealbreaker'));
   check('--reason keeps only matches', filteredReason.length === 2);
 } catch (err) {
