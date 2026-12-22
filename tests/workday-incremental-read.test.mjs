@@ -1,27 +1,30 @@
 // tests/workday-incremental-read.test.mjs — the Workday provider reads a board
-// only down to the first page made entirely of postings scan-history already
-// has (ctx.isKnownPosting), unless it is the board's full-read day
-// (ctx.fullRead). The request count is the guard: an unchanged board must cost
-// one request, not one per page, because every page re-read on every run is
-// what a shared Cloudflare edge challenges, and a challenge refuses every
-// Workday board for the rest of the run.
+// only down to the first page made entirely of postings the caller says are
+// covered (ctx.isKnownPosting), and says what each read proves
+// (jobs.boardRead). Below that, the coverage record that decides when a caller
+// may say so (lib/incremental-read.mjs openBoardCoverage).
+//
+// The request count is the guard: an unchanged board must cost one request, not
+// one per page, because every page re-read on every run is what a shared
+// Cloudflare edge challenges, and a challenge refuses every Workday board for
+// the rest of the run.
 //
 // What this does NOT catch: a tenant that does not sort newest-first, or that
 // backdates a new posting below known ones (that posting is found on the
-// board's next full-read day, not this run); and a stop page the real CXS
+// board's next full read, not this run); and a stop page the real CXS
 // API pads with postings this suite cannot model.
 //
 // Run: node --test tests/workday-incremental-read.test.mjs
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import workday, { resetWorkdayRetryBudgets, workdayDedupKey } from '../providers/workday.mjs';
+import workday, { resetWorkdayRetryBudgets } from '../providers/workday.mjs';
 import { boardTruncation } from '../lib/board-truncation.mjs';
 import {
   boardRotationKey,
   isFullReadDay,
-  knownPostingPredicate,
-  observedKeyFn,
+  openBoardCoverage,
+  postingKey,
   resolveFullReadEveryDays,
 } from '../lib/incremental-read.mjs';
 
@@ -58,16 +61,12 @@ function fakeTenant(postings) {
   };
 }
 
-// The predicate scan.mjs builds: scan-history keys under the provider's own
-// stable id. Recorded under a DIFFERENT title slug than the board shows now,
-// so a retitled posting must still read as known.
-function knownUpTo(oldestKnownCount) {
-  const keyOf = observedKeyFn([workday]);
-  const keys = new Set();
-  for (let n = 1; n <= oldestKnownCount; n++) {
-    keys.add(keyOf(`https://${HOST}/careers/job/USA/Old-Title-${n}_${reqId(n)}`));
-  }
-  return knownPostingPredicate(keys, keyOf);
+// Covered under a DIFFERENT title slug than the board shows now, so a retitled
+// posting must still read as known.
+const oldUrl = (n) => `https://${HOST}/careers/job/USA/Old-Title-${n}_${reqId(n)}`;
+function knownUpTo(count) {
+  const keys = new Set(Array.from({ length: count }, (_, i) => postingKey(workday, oldUrl(i + 1))));
+  return (job) => keys.has(postingKey(workday, job.url));
 }
 
 async function read(postings, extraCtx) {
@@ -83,7 +82,7 @@ test('an unchanged board costs one request, not one per page', async () => {
   const { jobs, pages } = await read(postings, { isKnownPosting: knownUpTo(200) });
   assert.equal(pages, 1);
   assert.equal(jobs.length, PAGE);
-  assert.ok(jobs.incrementalRead, 'the board reports it was read incrementally');
+  assert.equal(jobs.boardRead, 'known-stop');
   assert.equal(boardTruncation(jobs), null, 'an incremental stop is not a partial read');
 });
 
@@ -109,7 +108,7 @@ test('a page with one new posting among known ones does not stop the read', asyn
   assert.deepEqual(offsets, [0, 20, 40]);
 });
 
-test('a new posting below the first all-known page is left for the full-read day', async () => {
+test('a new posting below the first all-known page is left for the next full read', async () => {
   const postings = board(60);
   const known = knownUpTo(60);
   // Only posting 30 (page 1) is new, so page 0 is all known and the read stops
@@ -117,20 +116,15 @@ test('a new posting below the first all-known page is left for the full-read day
   const isKnownPosting = (job) => !job.url.endsWith(`_${reqId(30)}`) && known(job);
   const { offsets } = await read(postings, { isKnownPosting });
   assert.deepEqual(offsets, [0]);
-  const { offsets: full } = await read(postings, { isKnownPosting, fullRead: true });
+  const { offsets: full } = await read(postings, {});
   assert.deepEqual(full, [0, 20, 40, 60]); // 3 full pages + the empty page that proves the end
-});
-
-test('the full-read day reads every page', async () => {
-  const { pages } = await read(board(200), { isKnownPosting: knownUpTo(200), fullRead: true });
-  assert.equal(pages, FULL_200);
 });
 
 test('a caller with no predicate (scan-ats-full, verify-portals) keeps the full read', async () => {
   const { jobs, pages } = await read(board(200), {});
   assert.equal(pages, FULL_200);
   assert.equal(jobs.length, 200);
-  assert.equal(jobs.incrementalRead, undefined);
+  assert.equal(jobs.boardRead, 'whole');
 });
 
 test('a first scan of a board (nothing known) reads it all', async () => {
@@ -138,13 +132,28 @@ test('a first scan of a board (nothing known) reads it all', async () => {
   assert.equal(pages, FULL_200);
 });
 
-test('the known key is the stable requisition id, not the URL slug', () => {
-  const keyOf = observedKeyFn([workday]);
-  const a = keyOf(`https://${HOST}/careers/job/USA/Old-Title_${reqId(7)}`);
-  const b = workdayDedupKey({ url: `https://${HOST}/careers/job/Remote/New-Title_${reqId(7)}` });
+test('the posting key is the stable requisition id, not the URL slug', () => {
+  const a = postingKey(workday, oldUrl(7));
   assert.ok(a);
-  assert.equal(a, b);
-  assert.equal(keyOf('https://boards.greenhouse.io/acme/jobs/123'), null, 'non-incremental providers contribute nothing');
+  assert.equal(a, postingKey(workday, `https://${HOST}/careers/job/USA/New-Title_${reqId(7)}`));
+  assert.equal(postingKey({ ...workday, incremental: false }, oldUrl(7)), null);
+});
+
+test('a read that left anything unread proves nothing', async () => {
+  const postings = board(80);
+  const failing = async (url, opts) => {
+    const { offset, limit } = JSON.parse(opts.body);
+    if (offset >= 20) throw Object.assign(new Error('HTTP 403'), { status: 403 });
+    return { total: 80, facets: [], jobPostings: postings.slice(offset, offset + limit) };
+  };
+  const cut = await workday.fetch(entry, { fetchJson: failing, sleep: async () => {} });
+  assert.equal(cut.length, PAGE);
+  assert.equal(cut.boardRead, undefined, 'a failed page');
+  const tenant = fakeTenant(postings);
+  const sample = await workday.fetch({ ...entry, max_pages: 2 }, { fetchJson: tenant.fetchJson, sleep: async () => {} });
+  assert.equal(sample.boardRead, undefined, 'the entry own max_pages sample');
+  const probe = await workday.fetch(entry, { fetchJson: tenant.fetchJson, sleep: async () => {}, maxPages: 1 });
+  assert.equal(probe.boardRead, undefined, 'a health probe');
 });
 
 test('rotation: over one cycle every board gets exactly one full-read day', () => {
@@ -162,4 +171,91 @@ test('full_read_every_days: 1 turns incremental reads off; junk falls back to th
   assert.equal(isFullReadDay('x', '2026-12-15', 1), true);
   assert.equal(resolveFullReadEveryDays({ scan_history: { full_read_every_days: 'soon' } }), 7);
   assert.equal(resolveFullReadEveryDays({}), 7);
+});
+
+// ── The coverage record ──────────────────────────────────────────────
+const DAY = '2026-12-15';
+const plusDays = (n) => new Date(Date.parse(DAY) + n * 86_400_000).toISOString().slice(0, 10);
+// A board whose rotation day is none of the days used below.
+const quiet = Array.from({ length: 200 }, (_, i) => ({ name: 'Acme', careers_url: `https://t${i}.wd5.myworkdayjobs.com/careers` }))
+  .find((e) => [0, 1, 2, 3].every((d) => !isFullReadDay(boardRotationKey(e, 'workday'), plusDays(d), 7)));
+
+function run(data, { today = DAY, since = null, historySize = 100, settings = { a: 1 }, due = () => [], everyDays = 7 } = {}) {
+  const store = { forProvider: () => ({ get: (k) => data.get(k), set: (k, v) => data.set(k, JSON.parse(JSON.stringify(v))) }), save: async () => {} };
+  return openBoardCoverage({
+    store, today, everyDays, since, historySize, settingsOf: () => settings,
+    dueUrls: due,
+  });
+}
+const readOf = (boardRead, ns) => Object.assign(ns.map((n) => ({ url: oldUrl(n) })), boardRead ? { boardRead } : {});
+async function covered(opts) {
+  const data = new Map();
+  const c = run(data, opts);
+  assert.equal(c.knownPostings(quiet, workday), null, 'no record: full read');
+  c.noteRead(quiet, workday, readOf('whole', [1, 2, 3]));
+  await c.commit({ historySize: 100, undecidedUrls: [] });
+  return data;
+}
+
+test('coverage: a committed whole read covers its postings and no others', async () => {
+  const known = run(await covered(), { today: plusDays(1) }).knownPostings(quiet, workday);
+  assert.ok(known({ url: oldUrl(2) }));
+  assert.ok(!known({ url: oldUrl(4) }));
+});
+
+test('coverage: every way the proof can lapse gives a full read', async () => {
+  const lapses = {
+    'changed settings': { settings: { a: 2 } },
+    'an earlier date bound': { since: '2026-12-01' },
+    'no date bound': { since: null },
+    'history shrank': { historySize: 99 },
+    'a covered posting came due': { due: () => [oldUrl(3)] },
+    'a cycle without a full read': { today: plusDays(7) },
+    'a clock set back': { today: plusDays(-1) },
+    'incremental reads off': { everyDays: 1 },
+  };
+  const base = { today: plusDays(1), since: '2026-12-11' };
+  const data = await covered({ since: '2026-12-10' });
+  assert.ok(run(data, base).knownPostings(quiet, workday), 'the baseline stands');
+  for (const [why, change] of Object.entries(lapses)) {
+    assert.equal(run(data, { ...base, ...change }).knownPostings(quiet, workday), null, why);
+  }
+  assert.ok(run(data, { ...base, due: () => [oldUrl(9)] }).knownPostings(quiet, workday), 'a due posting this board does not list');
+});
+
+test('coverage: a posting still due after a whole read is not read again for it, one taken up is', async () => {
+  // Posting 2 stays due (another rule keeps it out); posting 3 was due and the
+  // read took it up, so when it comes due again it counts again.
+  let calls = 0;
+  const data = await covered({ due: () => (calls++ === 0 ? [oldUrl(2), oldUrl(3)] : [oldUrl(2)]) });
+  assert.ok(run(data, { due: () => [oldUrl(2)] }).knownPostings(quiet, workday));
+  assert.equal(run(data, { due: () => [oldUrl(2), oldUrl(3)] }).knownPostings(quiet, workday), null);
+});
+
+test('coverage: partial, uncommitted and undecided reads leave the old record as it was', async () => {
+  const data = await covered();
+  const before = JSON.stringify([...data]);
+  const next = () => { const c = run(data, { today: plusDays(1) }); c.knownPostings(quiet, workday); return c; };
+  const partial = next();
+  partial.noteRead(quiet, workday, readOf(undefined, [4, 5]));
+  await partial.commit({ historySize: 120, undecidedUrls: [] });
+  assert.equal(JSON.stringify([...data]), before, 'partial');
+  next().noteRead(quiet, workday, readOf('known-stop', [4, 3]));
+  assert.equal(JSON.stringify([...data]), before, 'a run that died before commit');
+  const undecided = next();
+  undecided.noteRead(quiet, workday, readOf('known-stop', [4, 3]));
+  await undecided.commit({ historySize: 120, undecidedUrls: [oldUrl(4)] });
+  assert.equal(JSON.stringify([...data]), before, 'undecided');
+});
+
+test('coverage: a known-stop extends the record but keeps the day of the last whole read', async () => {
+  const data = await covered();
+  const c = run(data, { today: plusDays(2) });
+  c.knownPostings(quiet, workday);
+  c.noteRead(quiet, workday, readOf('known-stop', [4, 3]));
+  await c.commit({ historySize: 120, undecidedUrls: [] });
+  const [record] = data.values();
+  assert.equal(record.read_on, DAY);
+  const known = run(data, { today: plusDays(3), historySize: 120 }).knownPostings(quiet, workday);
+  for (const n of [1, 2, 3, 4]) assert.ok(known({ url: oldUrl(n) }), `posting ${n}`);
 });

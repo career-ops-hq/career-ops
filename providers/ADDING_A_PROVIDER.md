@@ -109,12 +109,15 @@ export default {
   `providers/consider.mjs` does not use it). A provider never reads or writes
   files itself. Returns a normalized `Job[]`.
 - `incremental: true` — optional, for a provider whose API lists postings
-  newest-first and that has a stable `dedupKey`. scan.mjs then passes
-  `ctx.isKnownPosting(job)` (scan-history already has the posting, any
-  status) and `ctx.fullRead` (this board's full-read day in the
-  `scan_history.full_read_every_days` rotation, or `--full-read`). Stop paging
-  at the first non-empty page whose postings are all known, unless
-  `ctx.fullRead` is set, and do not mark that stop as truncated. Reference:
+  newest-first and that has a stable `dedupKey`. When an earlier scan read the
+  board whole under the settings still in force, scan.mjs passes
+  `ctx.isKnownPosting(job)` (that read covered the posting); otherwise it
+  passes nothing and the board is read in full. Stop paging at the first
+  non-empty page whose postings are all known, and do not mark that stop as
+  truncated. Set `jobs.boardRead` to `'known-stop'` for such a read, to
+  `'whole'` for one that reached the board's end or the `ctx.sinceMs` bound,
+  and leave it unset when anything went unread: it is the proof the next
+  scan's stop rests on. Reference:
   `providers/workday.mjs`, contract in `lib/incremental-read.mjs`.
 - `Job` — `title`, `url` (required, absolute — this is the dedup key),
   `company`, `location`; optional `postedAt` (epoch ms) and `description`.

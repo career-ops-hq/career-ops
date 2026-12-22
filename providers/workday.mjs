@@ -12,7 +12,7 @@
 // and omitted for the unbounded "30+ Days Ago" form.
 
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
-import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
+import { boardTruncation, markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -32,7 +32,7 @@ const STOP_REASON = {
   WINDOW: 'source-window',
   ENTRY_LIMIT: 'entry-limit',
   SAFETY_CEILING: 'safety-ceiling',
-  // Stopped at the first page whose postings scan-history already has
+  // Stopped at the first page whose postings an earlier whole read covered
   // (lib/incremental-read.mjs). Every posting newer than that page was read.
   KNOWN_STOP: 'known-stop',
 };
@@ -1167,7 +1167,7 @@ export function resolveWorkdaySearchTerms(entry) {
 export default {
   id: 'workday',
 
-  // Sorted newest-first; fetch() honors ctx.isKnownPosting / ctx.fullRead.
+  // Sorted newest-first; fetch() honors ctx.isKnownPosting and sets jobs.boardRead.
   incremental: true,
 
   detect(entry) {
@@ -1217,12 +1217,12 @@ export default {
     const probe = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
     // Incremental read (lib/incremental-read.mjs). Postings come newest-first,
-    // so once a whole page is postings an earlier scan recorded, every later
-    // page is older still and was read before: stop there. The stable posting
+    // so once a whole page is postings an earlier whole read covered, every
+    // later page is older still and was covered too: stop there. The stable posting
     // id decides (workdayDedupKey via ctx.isKnownPosting), never the "Posted N
-    // Days Ago" label, which jitters and stops at "30+". ctx.fullRead (the
-    // board's rotation day) and callers that pass no predicate read in full.
-    const isKnownPosting = !probe && ctx?.fullRead !== true && typeof ctx?.isKnownPosting === 'function'
+    // Days Ago" label, which jitters and stops at "30+". The caller passes the
+    // predicate only when the stop is proven safe; without it, read in full.
+    const isKnownPosting = !probe && typeof ctx?.isKnownPosting === 'function'
       ? ctx.isKnownPosting
       : null;
     const pageAllKnown = (pageJobs) => isKnownPosting !== null && pageJobs.length > 0
@@ -1236,9 +1236,6 @@ export default {
     const useSplitPath = terms.length <= 1;
     const queryLabel = terms.length === 1 ? `keyword "${terms[0]}" ` : '';
 
-    // Requests spent on the posting list (every query, every page), reported
-    // on an incremental read. Not a bound: the walk ends on the board's own end.
-    let pagesSpent = 0;
     // Set when the time budget stopped the posting list before it was complete.
     let budgetExhausted = false;
 
@@ -1317,7 +1314,6 @@ export default {
           if (overTimeBudget()) throw Object.assign(new Error('workday: soft time budget spent'), { budget: true });
           if (boardAborted()) throw Object.assign(new Error('workday: board cancelled'), { aborted: true });
         }
-        pagesSpent++;
         let json;
         try {
           json = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(offset, appliedFacets, searchText) }, pagePolicy);
@@ -1336,8 +1332,8 @@ export default {
           facets = Array.isArray(json?.facets) ? json.facets : [];
         }
         // A documented early end, page by page: postings come newest-first, so
-        // a page wholly past --since, or wholly made of postings scan-history
-        // already has, ends the walk with everything newer already read.
+        // a page wholly past --since, or wholly made of postings an earlier
+        // whole read covered, ends the walk with everything newer already read.
         let end;
         if (pageIsPastWindow(pageJobs, sinceMs)) end = 'since-bound';
         else if (pageAllKnown(pageJobs)) end = 'seen';
@@ -1910,9 +1906,13 @@ export default {
     if (terms.length > 0 && keywordScope.length > 0) {
       markKeywordScope(jobs, 'keywords', keywordScope);
     }
-    // Not a truncation: nothing the board lists past the stop page is new.
-    // Reported so the scan can say how many boards it read incrementally.
-    if (anyKnownStop) /** @type {any} */ (jobs).incrementalRead = { pages: pagesSpent };
+    // What this read proves about the board (lib/incremental-read.mjs): set only
+    // when nothing went unread, so any partial read, whatever its cause, proves
+    // nothing. A known-stop is not a truncation: what it left was read before.
+    if (!probe && !boardAborted() && !anyKeywordNoDateSkip && !/** @type {any} */ (jobs).workdayNoDateSkip
+      && boardTruncation(jobs) === null) {
+      /** @type {any} */ (jobs).boardRead = anyKnownStop ? 'known-stop' : 'whole';
+    }
 
     return jobs;
   },

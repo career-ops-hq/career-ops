@@ -33,9 +33,12 @@
 
 # -- Incremental board reads (Workday) --
 # Workday boards list postings newest-first. By default a scan reads each such
-# board only down to the first page made entirely of postings scan-history
-# already has, so an unchanged board costs one request instead of every page.
-# Every board is still read in full once every full_read_every_days days (each
+# board only down to the first page made entirely of postings an earlier full
+# read covered, so an unchanged board costs one request instead of every page.
+# A board is read in full when it never was, when the last read was cut short,
+# when a setting that decides which postings are kept changed, and when a
+# posting it covers is due again (recheck_after_days, a cooldown that ended).
+# Every board is also read in full at least once every full_read_every_days days (each
 # board on its own day of the cycle), and `node scan.mjs --full-read` reads all
 # of them in full now. Set it to 1 to read every board in full on every run.
 #

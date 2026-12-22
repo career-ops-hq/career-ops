@@ -143,7 +143,7 @@ export { applyEntryResponseCap };
 // The web Explore source worker reads a provider's partial-read mark through scan.mjs's core.
 export { boardTruncation };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
-import { boardRotationKey, isFullReadDay, knownPostingPredicate, observedKeyFn, resolveFullReadEveryDays } from './lib/incremental-read.mjs';
+import { BOARD_COVERAGE_DIR, openBoardCoverage, resolveFullReadEveryDays } from './lib/incremental-read.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
 
@@ -4291,17 +4291,13 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
  *   records, from any status.
  * - `historyDates` (with `ageCutoff`): earliestHistoryDates' map, from any
  *   status, for the posting-age filter (#8748).
- * - `observedKeys` (with `observedKeyOf`): the stable posting key of every row,
- *   any status, for incremental board reads (lib/incremental-read.mjs). Only
- *   URLs `observedKeyOf` keys (incremental providers' postings) are kept.
  *
  * @param {(fn: (line: string) => void) => void} eachLine - Line source:
  *   forEachScanHistoryLine for a path, forEachScanHistoryTextLine for text.
- * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null, observedKeyOf?: ((url: string) => string|null)|null}} [want]
+ * @param {{attributeKeys?: Set<string>|null, fingerprints?: boolean, rows?: boolean, ageCutoff?: number|null}} [want]
  */
-function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null, observedKeyOf = null } = {}) {
+function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false, rows = false, ageCutoff = null } = {}) {
   const historyRows = [];
-  const observedKeys = new Set();
   const postingAttributes = new Map();
   const fingerprintHistory = [];
   const wantAttributes = attributeKeys && attributeKeys.size > 0;
@@ -4309,10 +4305,6 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
   eachLine((line) => {
     if (!line.trim()) return;
     if (ages) ages.add(line);
-    if (observedKeyOf) {
-      const key = observedKeyOf(scanHistoryCell(line, 'url').trim());
-      if (key) observedKeys.add(key);
-    }
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(scanHistoryCell(line, 'status') || 'added');
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
@@ -4327,7 +4319,23 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
       if (record) fingerprintHistory.push(record);
     }
   });
-  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map(), observedKeys };
+  return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
+}
+
+/**
+ * URLs with a row that once held the posting back and, under `policy`, no
+ * longer does: a cooldown that ended, or a row past the recheck window. Another
+ * row, pipeline.md or the tracker may still hold it (collectSeenUrls' `seen`).
+ *
+ * @param {Array<Record<string, string>>} historyRows - Non-observational rows.
+ * @param {{recheckAfterDays?: number|null, today?: string}} policy
+ * @returns {Set<string>}
+ */
+function releasedHistoryUrls(historyRows, policy) {
+  return new Set(historyRows
+    .filter((row) => row.url && row.url !== 'url'
+      && !shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status: row.status || 'added' }, policy))
+    .map((row) => row.url.trim()));
 }
 
 /**
@@ -4357,16 +4365,15 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
   applicationsPath = APPLICATIONS_PATH,
   includeLocation = false,
   ageCutoff = null,
-  observedKeyOf = null,
 } = {}) {
   const pipelineText = readIfExists(pipelinePath);
   const applicationsText = readIfExists(applicationsPath);
   // One streamed pass over the history, keeping only what the readers below
   // use (seen URLs, posting attributes, company roles, fingerprints). The file
   // is never held whole: at a few hundred MB that alone cost over a GB.
-  const { historyRows, postingAttributes, fingerprintHistory, historyDates, observedKeys } = readDedupHistory(
+  const { historyRows, postingAttributes, fingerprintHistory, historyDates } = readDedupHistory(
     (fn) => forEachScanHistoryLine(scanHistoryPath, fn),
-    { rows: true, fingerprints: true, ageCutoff, observedKeyOf, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
+    { rows: true, fingerprints: true, ageCutoff, attributeKeys: postingAttributeLookupKeys(applicationsText, pipelineText, localJdPostingUrl) },
   );
   const { seen, recheckEligible, identityPromotableUrls, variants: seenUrlVariants } = collectSeenUrls(
     { pipelineText, applicationsText, historyRows },
@@ -4392,7 +4399,7 @@ export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNorm
     resolveLocalRef: localJdPostingUrl,
     postingAttributes,
   });
-  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates, observedKeys };
+  return { seen, identityPromotableUrls, recheckEligible, seenUrlVariants, seenCompanyRoles, seenCompanyRoleBases, seenCompanyRoleRequisitions, locatedRequisitionsByBase, seenCompanyRoleLanguages, locatedLanguagesByBase, fingerprintHistory, historyDates, releasedUrls: releasedHistoryUrls(historyRows, policy) };
 }
 
 // Standard skeleton created on fresh install — matches the format documented
@@ -6026,20 +6033,10 @@ async function main() {
   const dedupIncludeLanguage = resolveDedupIncludeLanguage(config);
   const preferredLanguages = resolvePreferredLanguages(config);
   const preferredLanguageRank = preferredLanguages.length ? preferredLanguageRanker(preferredLanguages) : null;
-  // Incremental reads (lib/incremental-read.mjs): the stable key of every
-  // posting scan-history has seen on an incremental provider's boards, read in
-  // the same pass as the dedup sets. Each board still gets a full read once
-  // every scan_history.full_read_every_days days; --full-read forces one now.
-  const incrementalKeyOf = observedKeyFn(providers);
-  const fullReadEveryDays = args.includes('--full-read') ? 1 : resolveFullReadEveryDays(config);
   const dedupSnapshot = loadDedupSnapshot(historyPolicy, canonicalizeCompany, {
     includeLocation: dedupIncludeLocation,
     ageCutoff: postingAgeFilter.cutoff,
-    observedKeyOf: fullReadEveryDays > 1 ? incrementalKeyOf : null,
   });
-  const isKnownPosting = fullReadEveryDays > 1 && incrementalKeyOf
-    ? knownPostingPredicate(dedupSnapshot.observedKeys ?? new Set(), incrementalKeyOf)
-    : null;
   // #8748: the earliest date scan-history knows for a URL, for the age filter.
   const historyDates = dedupSnapshot.historyDates ?? new Map();
   const seenUrls = dedupSnapshot.seen;
@@ -6124,8 +6121,8 @@ async function main() {
   // company: see lib/board-truncation.mjs. Logged `partial`, never `reachable`.
   /** @type {Map<string, import('./lib/board-truncation.mjs').BoardTruncation>} */
   const partialTargets = new Map();
-  // Boards an incremental provider read only down to known postings, and the
-  // ones on their full-read day.
+  // Boards an incremental provider read only down to covered postings, and the
+  // ones it read whole. A partial read is neither.
   let incrementalBoards = 0;
   let fullReadBoards = 0;
   const queryScopedTargets = new Map();
@@ -6172,6 +6169,29 @@ async function main() {
 
   // Values providers resolve once and reuse on later scans (provider-id-cache.mjs).
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));
+  // Incremental reads (lib/incremental-read.mjs): which boards were read whole
+  // under the settings of this run, and so may stop at postings already
+  // covered. Each still gets a full read once every
+  // scan_history.full_read_every_days days; --full-read forces one now.
+  const fullReadEveryDays = args.includes('--full-read') ? 1 : resolveFullReadEveryDays(config);
+  // Everything that decides which postings are kept, except the lower date
+  // bound (`since`, compared rather than matched, as it moves every day). The
+  // config goes in whole, minus the other entries.
+  const { tracked_companies: _companies, job_boards: _boards, ...sharedConfig } = config;
+  const historySize = () => (existsSync(SCAN_HISTORY_PATH) ? statSync(SCAN_HISTORY_PATH).size : 0);
+  const coverage = openBoardCoverage({
+    store: openProviderIdCache(path.join(DATA_ROOT, BOARD_COVERAGE_DIR)),
+    today: date,
+    everyDays: fullReadEveryDays,
+    since: effectiveAfter ?? null,
+    historySize: historySize(),
+    settingsOf: (entry) => ({
+      sharedConfig,
+      entry: Object.fromEntries(Object.entries(entry).filter(([key]) => !key.startsWith('_'))),
+      blacklist, includeBlacklisted, windows, candidateCountry, experienceFilter, postedBefore,
+    }),
+    dueUrls: () => [...dedupSnapshot.releasedUrls].filter((url) => !seenUrls.has(seenJobKey(url))),
+  });
 
   // Fetch every target concurrently, but filter board copies only after all
   // employers have made their location decisions for this scan's URLs.
@@ -6207,6 +6227,7 @@ async function main() {
     let provider = company._provider;
     const st = boardStat(company);
     const observation = { requests: 0, successfulResponses: 0, lastStatus: null };
+    const isKnownPosting = coverage.knownPostings(company, provider);
     // includeUndated is deliberately ALWAYS true, independent of the window.
     // It does not mean "include undated postings in the results" — scan.mjs
     // already decides that downstream, where buildPostedDateFilter passes a
@@ -6244,11 +6265,9 @@ async function main() {
       // leaves the title out, since then no title is dropped.
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
       idCache: idCaches.forProvider(provider.id),
-      // Incremental read: stop at the first page of postings scan-history
-      // already has, except on this board's full-read day (rotation by date).
-      ...(isKnownPosting && provider.incremental === true
-        ? { isKnownPosting, fullRead: isFullReadDay(boardRotationKey(company, provider.id), date, fullReadEveryDays) }
-        : {}),
+      // Incremental read: present only when this board may stop at postings an
+      // earlier whole read covered.
+      ...(isKnownPosting ? { isKnownPosting } : {}),
     };
     applyEntryResponseCap(ctx, company);
     applyEntryTimeout(ctx, company);
@@ -6314,8 +6333,9 @@ async function main() {
       st.source += sourceDroppedTotal;
       for (const [reason, n] of Object.entries(sourceDropped)) st.sourceDetail[reason] = (st.sourceDetail[reason] || 0) + n;
       const truncation = boardTruncation(jobs);
-      if (/** @type {any} */ (jobs).incrementalRead) incrementalBoards++;
-      else if (ctx.fullRead === true) fullReadBoards++;
+      const { boardRead } = /** @type {any} */ (jobs);
+      if (boardRead === 'known-stop') incrementalBoards++;
+      else if (boardRead === 'whole') fullReadBoards++;
       if (jobs.queryScope) {
         queryScopedTargets.set(company, { company: company.name, provider: provider.id, ...jobs.queryScope });
       }
@@ -6642,6 +6662,7 @@ async function main() {
           key, baseKey, requisition, language, newLanguageVersion,
         });
       }
+      coverage.noteRead(company, provider, jobs);
       };
       if (company._index) {
         const read = jobs.indexRead || {};
@@ -7039,6 +7060,16 @@ async function main() {
     }
   }
 
+  // Every result is saved: this run's whole reads now count as coverage.
+  if (!dryRun) {
+    try {
+      await coverage.commit({ historySize: historySize(), undecidedUrls: droppedOffers.map((o) => o.url) });
+    } catch (err) {
+      // Losing a record costs a full read on the next scan, not this scan's results.
+      console.warn(`⚠️  could not save the board coverage records: ${err.message}`);
+    }
+  }
+
   // 7. Print summary
   printScanSummaryHeader('Portal Scan', date);
   const summaryCompanies = targets.filter(t => !t._isBoard).length;
@@ -7377,7 +7408,7 @@ async function main() {
     }
   }
   if (incrementalBoards > 0 || fullReadBoards > 0) {
-    console.log(`\nℹ️  Incremental reads: ${incrementalBoards} board(s) read down to postings already in scan-history; ${fullReadBoards} read in full on their rotation day (every ${fullReadEveryDays} days; --full-read reads all).`);
+    console.log(`\nℹ️  Incremental reads: ${incrementalBoards} board(s) read down to postings an earlier full read covered; ${fullReadBoards} read in full (first read, changed settings, or due every ${resolveFullReadEveryDays(config)} days; --full-read reads all).`);
   }
   const queryScoped = targets.flatMap(target => queryScopedTargets.has(target) ? [queryScopedTargets.get(target)] : []);
   if (queryScoped.length > 0) {
