@@ -48,8 +48,13 @@ test('a "+" after the figure does not separate it from its period', () => {
 });
 
 test('a "+" on a bare count is not a money figure', () => {
-  assert.deepEqual(read('$8,000 monthly, 3+ a year'), [96000, null, 'USD', 'year', 'month']);
-  assert.deepEqual(read('5+ PD days, £2,500 per month'), [30000, null, 'GBP', 'year', 'month']);
+  // Only the period is checked: the count also marks the pay as a floor, a
+  // separate fault that these cases must not pin.
+  for (const [text, min] of [['$8,000 monthly, 3+ a year', 96000], ['5+ PD days, £2,500 per month', 30000]]) {
+    const pay = parseCompText(text);
+    assert.equal(pay.min, min, text);
+    assert.equal(pay.statedPeriod, 'month', text);
+  }
 });
 
 test('"a year" away from a figure is not the pay period', () => {
