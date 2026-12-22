@@ -4253,9 +4253,12 @@ export function diagnoseCoverage(targetText) {
 // plugins" against a source's "Published 25 plugins" was blocked before the
 // round-2 change), so the caller keeps the scope counts out of the note only
 // when no source names the noun. See countInScopePhrase().
+// A word that places the number in a scope. Quantity words are not here:
+// "over 40 warehouses" and "up to 40 warehouses" state a count, not a scope the
+// sources cannot compare, so they fall through to the note like any other count.
 const COUNT_SCOPE_PREPOSITIONS = new Set([
-  'across', 'over', 'in', 'within', 'through', 'throughout', 'per', 'for', 'into',
-  'between', 'among', 'via', 'under', 'around', 'about', 'at', 'on', 'from', 'to', 'by',
+  'across', 'in', 'within', 'through', 'throughout', 'per', 'for', 'into',
+  'between', 'among', 'via', 'under', 'around', 'about', 'at', 'on', 'from', 'by',
 ]);
 
 function countShapeIsNotACount(clean, index) {

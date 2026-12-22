@@ -419,3 +419,23 @@ test('a scope count is compared when a source counts the same noun', (t) => {
   assert.deepEqual(inflated.invented, ['33 plugins']);
   assert.equal(verifyFacts('<p>Published over 25 plugins.</p>', opts).verdict, 'pass');
 });
+
+test('a quantity word is not a scope phrase: over 40 warehouses is noted, across 3 regions is not', (t) => {
+  // "over" and "to" state a quantity ("over 40 warehouses", "up to 40
+  // warehouses"), not a location the sources could not compare: the note must
+  // see them. "across 3 regions" keeps the scope exemption.
+  const opts = fileSources(t, { 'cv.md': '# Jane Doe\n\n- Ran campaigns using Salesforce.\n' });
+  const over = verifyFacts('<p>Operated over 40 warehouses using Salesforce.</p>', opts);
+  assert.equal(over.verdict, 'warn');
+  assert.deepEqual(over.unverifiableCounts, ['40 warehouses']);
+  const upTo = verifyFacts('<p>Grew the programme to up to 40 warehouses using Salesforce.</p>', opts);
+  assert.equal(upTo.verdict, 'warn');
+  assert.deepEqual(upTo.unverifiableCounts, ['40 warehouses']);
+  const region = verifyFacts('<p>Grew pipeline using Salesforce across 3 regions.</p>', opts);
+  assert.equal(region.verdict, 'pass');
+  assert.deepEqual(region.unverifiableCounts, []);
+  assert.deepEqual(
+    unreadCountClaims('Operated over 40 warehouses.').map(({ claim, scopeCount }) => [claim, scopeCount]),
+    [['40 warehouses', false]],
+  );
+});

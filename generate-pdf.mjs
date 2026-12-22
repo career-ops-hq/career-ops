@@ -55,6 +55,10 @@
  * not make the gate RUN: --skip-fact-check, or a workspace with no cv.md, still
  * means no gate, and combining the two is rejected rather than silently
  * honouring one over the other. A `block` verdict already fails without it.
+ * One `warn` stays a note under the flag: the unverifiable-count note (a
+ * number the lexicon-free reading could not compare, #9684). It is printed as
+ * always, and a run whose only warning is that note still completes — check
+ * the printed counts yourself before sending the PDF out.
  *
  * --allow-ask=<id> (repeatable, or comma-separated) names an ask-first cv.md
  * entry (`<!-- visibility: ask -->`) the candidate approved for this document, so
@@ -1855,7 +1859,8 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
  * @param {string} html - Normalized HTML, as it will be printed.
  * @param {string} label - Document name for the error and warning lines.
  * @param {string} [rawHtml] - HTML before ATS normalization, so an em dash is still visible.
- * @param {{strictFactCheck?: boolean, allowAsk?: string[]}} [options] - `strictFactCheck` makes a `warn` verdict fatal;
+ * @param {{strictFactCheck?: boolean, allowAsk?: string[]}} [options] - `strictFactCheck` makes a `warn` verdict fatal,
+ *   except a warning that is only the unverifiable-count note (see the header);
  *   `allowAsk` names the ask-first cv.md entries the candidate approved for this document.
  * @returns {Promise<void>} Resolves when the document passes, or only warns without strict mode.
  * @throws {Error} When the voice check or the fact gate rejects the document, or a warning is fatal under strict mode.
