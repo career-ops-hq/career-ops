@@ -1,57 +1,44 @@
 /**
- * triage.test.mjs — tests for the zero-token pending-queue triage (#1729).
+ * first-glance.test.mjs — tests for the zero-token first glance at the pending queue (#1729).
  *
  * Covers the pending-row parser (positional 1/3/4/5-column contract plus
  * labeled `posted:`/`note:` segments), title-fit scoring against
  * config/profile.yml targets, location assessment, bucket assignment, and the
- * end-to-end runTriage() flow against a temp pipeline/profile pair.
+ * end-to-end runFirstGlance() flow against a temp pipeline/profile pair.
  *
- * Run: node tests/triage.test.mjs
+ * Run: node tests/first-glance.test.mjs
  */
 
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
+import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
+import * as yaml from 'js-yaml';
+
+import { pass, fail } from './helpers.mjs';
 
 import {
   fitTokens,
-  parsePendingLine,
   parsePendingRows,
   loadTargets,
   loadLocationNeedles,
   matchTitle,
   assessLocation,
   bucketFor,
-  runTriage,
-} from '../triage.mjs';
+  runFirstGlance,
+} from '../first-glance.mjs';
 
-let passed = 0;
-let failed = 0;
-const failures = [];
+console.log('\nfirst-glance: zero-token sort of the pending queue (#1729)');
 
 function eq(label, actual, expected) {
   const a = JSON.stringify(actual);
   const e = JSON.stringify(expected);
-  if (a === e) {
-    passed++;
-  } else {
-    failed++;
-    failures.push(label);
-    console.log(`  FAIL: ${label}`);
-    console.log(`    expected: ${e}`);
-    console.log(`    actual:   ${a}`);
-  }
+  if (a === e) pass(label);
+  else fail(`${label}: expected ${e}, got ${a}`);
 }
 
-function ok(label, condition) {
-  if (condition) {
-    passed++;
-  } else {
-    failed++;
-    failures.push(label);
-    console.log(`  FAIL: ${label}`);
-  }
-}
+const ok = (label, condition) => (condition ? pass(label) : fail(label));
 
 // ── fitTokens ───────────────────────────────────────────────────────────────
 
@@ -62,7 +49,7 @@ eq('fitTokens drops seniority and mode words',
 
 // Short discriminating tokens like "ai"/"ml" must survive — they are the
 // whole signal in titles like "AI Engineer" (role-matcher's dedup tokenizer
-// deliberately drops them, which is why triage has its own).
+// deliberately drops them).
 eq('fitTokens keeps ai/ml', fitTokens('Senior AI Engineer'), ['ai', 'engineer']);
 
 // Multi-word specialties canonicalize to their short forms so
@@ -82,31 +69,36 @@ eq('fitTokens canonicalizes across multi-char separators',
 // Roman-numeral levels and stray articles are noise, not content.
 eq('fitTokens drops level numerals', fitTokens('Software Engineer II'), ['software', 'engineer']);
 
-// ── parsePendingLine ────────────────────────────────────────────────────────
+eq('fitTokens folds the spelled-out QA and UX names',
+  [fitTokens('Quality Assurance Engineer'), fitTokens('User Experience Designer')],
+  [['qa', 'engineer'], ['ux', 'designer']]);
+eq('fitTokens keeps C++ and C# apart from a bare developer',
+  [fitTokens('C++ Developer'), fitTokens('C# Developer')],
+  [['cpp', 'developer'], ['csharp', 'developer']]);
 
-eq('parse bare URL row',
-  parsePendingLine('- [ ] https://x.com/j/1'),
-  { url: 'https://x.com/j/1', company: '', title: '', location: '', comp: '', posted: '', note: '' });
+// ── row shapes ──────────────────────────────────────────────────────────────
 
-eq('parse 3-column row',
-  parsePendingLine('- [ ] https://x.com/j/2 | Acme | Backend Engineer'),
-  { url: 'https://x.com/j/2', company: 'Acme', title: 'Backend Engineer', location: '', comp: '', posted: '', note: '' });
+const one = line => parsePendingRows(`## Pending\n\n${line}\n`)[0] ?? null;
 
-eq('parse 4-column row (location)',
-  parsePendingLine('- [ ] https://x.com/j/3 | Acme | Backend Engineer | Berlin, Germany'),
-  { url: 'https://x.com/j/3', company: 'Acme', title: 'Backend Engineer', location: 'Berlin, Germany', comp: '', posted: '', note: '' });
-
-eq('parse 5-column row (comp) with labeled posted and note',
-  parsePendingLine('- [ ] https://x.com/j/4 | Acme | Backend Engineer | Remote | $100K-120K | posted: 2026-07-01 | note: curated'),
-  { url: 'https://x.com/j/4', company: 'Acme', title: 'Backend Engineer', location: 'Remote', comp: '$100K-120K', posted: '2026-07-01', note: 'curated' });
-
-// Labeled segments are labeled, not positional — they parse on short rows too.
-eq('labeled posted rides on a 3-column row',
-  parsePendingLine('- [ ] https://x.com/j/5 | Acme | Backend Engineer | posted: 2026-06-30').posted,
-  '2026-06-30');
-
-eq('non-checkbox line is rejected', parsePendingLine('some prose'), null);
-eq('checked row is rejected', parsePendingLine('- [x] https://x.com/j/6 | Acme | Done'), null);
+eq('bare URL row', one('- [ ] https://x.com/j/1'),
+  { url: 'https://x.com/j/1', company: '', title: '', location: '', posted: '' });
+eq('3-column row', one('- [ ] https://x.com/j/2 | Acme | Backend Engineer'),
+  { url: 'https://x.com/j/2', company: 'Acme', title: 'Backend Engineer', location: '', posted: '' });
+eq('5-column row with labeled segments',
+  one('- [ ] https://x.com/j/4 | Acme | Backend Engineer | Remote | $100K-120K | posted: 2026-07-01 | note: curated'),
+  { url: 'https://x.com/j/4', company: 'Acme', title: 'Backend Engineer', location: 'Remote', posted: '2026-07-01' });
+eq('a labeled segment is never read as the location',
+  one('- [ ] https://x.com/j/5 | Acme | Backend Engineer | posted: 2026-06-30'),
+  { url: 'https://x.com/j/5', company: 'Acme', title: 'Backend Engineer', location: '', posted: '2026-06-30' });
+eq('a labeled segment is never read as the company or title',
+  one('- [ ] https://x.com/j/5 | posted: 2026-06-30 | note: from a friend'),
+  { url: 'https://x.com/j/5', company: '', title: '', location: '', posted: '2026-06-30' });
+eq('an indented row and a cached JD are kept',
+  [one('  - [ ] https://x.com/j/6 | Acme | QA Engineer')?.url, one('- [ ] local:jds/acme.md | Acme | QA Engineer')?.url],
+  ['https://x.com/j/6', 'local:jds/acme.md']);
+eq('prose, checked and struck-out rows are not open postings',
+  [one('some prose'), one('- [x] https://x.com/j/6 | Acme | Done'), one('- [ ] ~~https://x.com/j/7 | Acme | Gone~~')],
+  [null, null, null]);
 
 // ── parsePendingRows ────────────────────────────────────────────────────────
 
@@ -130,7 +122,7 @@ eq('parsePendingRows only reads unchecked rows inside ## Pending',
   rows.map(r => r.url),
   ['https://x.com/j/1', 'https://x.com/j/2']);
 
-// Legacy Spanish marker still works (mirrors scan.mjs PENDING_MARKERS).
+// Legacy Spanish marker still works (lib/pipeline-sections.mjs).
 const legacyRows = parsePendingRows('## Pendientes\n\n- [ ] https://x.com/j/7 | Gamma | QA Engineer\n\n## Procesadas\n');
 eq('legacy ## Pendientes marker is honored', legacyRows.map(r => r.url), ['https://x.com/j/7']);
 
@@ -202,6 +194,17 @@ const genericTargets = loadTargets({ target_roles: { primary: ['Software Enginee
 eq('generic target matches its titled variants',
   matchTitle('Software Engineer II', genericTargets).level, 'strong');
 
+// CodeRabbit's case on #1814: shared generic words are not a strong match.
+const level = (target, title) => matchTitle(title, [{ title: target, fit: 'primary' }]).level;
+eq('generic-only overlap below full coverage is partial',
+  level('Software Engineering Manager', 'Operations Engineering Manager'), 'partial');
+eq('a shared "platform" does not make a strong match',
+  level('Data Platform Engineer', 'Mechanical Platform Engineer'), 'partial');
+eq('a shared "backend" is worth a glance', level('Backend Engineer', 'Backend Developer'), 'partial');
+eq('"engineer" alone is not overlap', level('Software Engineer', 'Backend Engineer'), 'none');
+eq('two thirds with a specific word is strong', level('AI/ML Engineer', 'ML Engineer'), 'strong');
+eq('a C++ target does not match every developer', level('C++ Developer', 'PHP Developer'), 'none');
+
 // ── assessLocation ──────────────────────────────────────────────────────────
 
 const needles = loadLocationNeedles(PROFILE_FIXTURE);
@@ -213,6 +216,9 @@ eq('missing location is unknown', assessLocation('', needles).status, 'unknown')
 eq('other city is a mismatch', assessLocation('Berlin, Germany', needles).status, 'mismatch');
 // Word-boundary matching: "CA" must not fire inside "Barcelona".
 eq('short needles do not fire mid-word', assessLocation('Barcelona, Spain', needles).status, 'mismatch');
+
+eq('a place that starts with a non-ASCII letter still matches',
+  assessLocation('Łódź, Poland', loadLocationNeedles({ location: { city: 'Łódź' } })).status, 'fit');
 
 // ── bucketFor ───────────────────────────────────────────────────────────────
 
@@ -235,17 +241,16 @@ eq('partial match -> maybe',
 eq('no title match -> skip',
   bucketFor({ level: 'none' }, FIT), 'skip');
 
-// ── runTriage end-to-end ────────────────────────────────────────────────────
+// ── runFirstGlance end-to-end ────────────────────────────────────────────────────
 
-import yaml from 'js-yaml';
 
-const tmp = mkdtempSync(join(tmpdir(), 'triage-test-'));
+const tmp = mkdtempSync(join(tmpdir(), 'first-glance-test-'));
 const pipelinePath = join(tmp, 'pipeline.md');
 const profilePath = join(tmp, 'profile.yml');
 const outPath = join(tmp, 'shortlist.md');
 
 writeFileSync(profilePath, yaml.dump(PROFILE_FIXTURE), 'utf-8');
-writeFileSync(pipelinePath, `## Pending
+const queue = `## Pending
 
 - [ ] https://x.com/j/1 | Acme | AI Engineer | Remote | posted: 2026-07-01
 - [ ] https://x.com/j/2 | Beta | Staff ML Engineer | San Francisco, CA | posted: 2026-07-08
@@ -255,12 +260,13 @@ writeFileSync(pipelinePath, `## Pending
 - [ ] https://x.com/j/6 | Epsilon | AI Engineer | Berlin, Germany
 
 ## Processed
-`, 'utf-8');
+`;
+writeFileSync(pipelinePath, queue, 'utf-8');
 
-const result = runTriage({ pipelinePath, profilePath, outPath, quiet: true });
+const result = runFirstGlance({ pipelinePath, profilePath, outPath, quiet: true });
 
-eq('runTriage succeeds', result.ok, true);
-eq('runTriage counts', result.counts, { worth: 2, maybe: 3, skip: 1 });
+eq('runFirstGlance succeeds', result.ok, true);
+eq('runFirstGlance counts', result.counts, { worth: 2, maybe: 3, skip: 1 });
 ok('shortlist file is written', existsSync(outPath));
 
 // Pull the trailing URL of every row in one shortlist section, in order.
@@ -287,14 +293,12 @@ eq('skip holds only the off-target title',
   sectionUrls(shortlist, 'Skip'),
   ['https://x.com/j/4']);
 
-// The triage must never touch the pipeline itself.
-eq('pipeline.md is left byte-identical',
-  readFileSync(pipelinePath, 'utf-8').includes('- [ ] https://x.com/j/1 | Acme | AI Engineer | Remote | posted: 2026-07-01'),
-  true);
+// It must never touch the pipeline itself.
+eq('pipeline.md is left byte-identical', readFileSync(pipelinePath, 'utf-8'), queue);
 
 // Re-run with an emptied queue overwrites the stale shortlist.
 writeFileSync(pipelinePath, '## Pending\n\n## Processed\n', 'utf-8');
-const emptyResult = runTriage({ pipelinePath, profilePath, outPath, quiet: true });
+const emptyResult = runFirstGlance({ pipelinePath, profilePath, outPath, quiet: true });
 eq('empty queue still succeeds', emptyResult.ok, true);
 eq('empty queue counts', emptyResult.counts, { worth: 0, maybe: 0, skip: 0 });
 const rewritten = readFileSync(outPath, 'utf-8');
@@ -303,35 +307,83 @@ eq('stale shortlist is overwritten on empty queue',
   [[], [], []]);
 
 // Graceful degradation: missing pipeline is a no-op, missing profile is an error.
-const noPipeline = runTriage({ pipelinePath: join(tmp, 'nope.md'), profilePath, outPath, quiet: true });
+const noPipeline = runFirstGlance({ pipelinePath: join(tmp, 'nope.md'), profilePath, outPath, quiet: true });
 eq('missing pipeline is a graceful no-op', { ok: noPipeline.ok, noop: noPipeline.noop }, { ok: true, noop: true });
 
-const noProfile = runTriage({ pipelinePath, profilePath: join(tmp, 'nope.yml'), outPath, quiet: true });
+const noProfile = runFirstGlance({ pipelinePath, profilePath: join(tmp, 'nope.yml'), outPath, quiet: true });
 eq('missing profile fails with guidance', noProfile.ok, false);
 
 const noTargets = (() => {
   const p = join(tmp, 'no-targets.yml');
   writeFileSync(p, yaml.dump({ candidate: { location: 'X' } }), 'utf-8');
-  return runTriage({ pipelinePath, profilePath: p, outPath, quiet: true });
+  return runFirstGlance({ pipelinePath, profilePath: p, outPath, quiet: true });
 })();
 eq('profile without target_roles fails with guidance', noTargets.ok, false);
 
 const badProfile = (() => {
   const p = join(tmp, 'bad.yml');
   writeFileSync(p, 'target_roles:\n  primary: [unclosed', 'utf-8');
-  return runTriage({ pipelinePath, profilePath: p, outPath, quiet: true });
+  return runFirstGlance({ pipelinePath, profilePath: p, outPath, quiet: true });
 })();
 eq('unparsable profile fails with invalid-profile reason',
   { ok: badProfile.ok, reason: badProfile.reason },
   { ok: false, reason: 'invalid-profile' });
 
+// ── command line, from a data root outside the checkout ─────────────────────
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const dataRoot = join(tmp, 'root');
+mkdirSync(join(dataRoot, 'data'), { recursive: true });
+mkdirSync(join(dataRoot, 'config'), { recursive: true });
+const rootShortlist = join(dataRoot, 'data', 'shortlist.md');
+const rootProfile = join(dataRoot, 'config', 'profile.yml');
+writeFileSync(join(dataRoot, 'data', 'pipeline.md'), queue);
+writeFileSync(rootProfile, yaml.dump(PROFILE_FIXTURE));
+writeFileSync(join(dataRoot, 'portals.yml'), `tracked_companies:
+  - name: Google keyword search
+    provider: google
+    google: {queries: ["data engineer"]}
+`);
+const env = { ...process.env, CAREER_OPS_ROOT: dataRoot };
+for (const key of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_PORTALS', 'CAREER_OPS_SCAN_HISTORY']) delete env[key];
+const node = (...args) => spawnSync(process.execPath, args, { cwd: tmp, env, encoding: 'utf-8' });
+
+const cli = node(join(ROOT, 'first-glance.mjs'), '--json');
+eq('CLI reads and writes under CAREER_OPS_ROOT',
+  { status: cli.status, counts: cli.status === 0 && JSON.parse(cli.stdout).counts, wrote: existsSync(rootShortlist) },
+  { status: 0, counts: { worth: 2, maybe: 3, skip: 1 }, wrote: true });
+eq('an unknown flag is refused', node(join(ROOT, 'first-glance.mjs'), '--jsn').status, 1);
+
+// ── scan.mjs --first-glance ─────────────────────────────────────────────────
+
+const stub = (name, body) => {
+  const file = join(tmp, name);
+  writeFileSync(file, `globalThis.fetch = async () => { ${body} };`);
+  return pathToFileURL(file).href;
+};
+const online = stub('online.mjs', "return new Response('<html><body>No results</body></html>', { headers: { 'content-type': 'text/html' } });");
+const offline = stub('offline.mjs', "throw new Error('offline');");
+const scan = (preload, ...flags) => {
+  rmSync(rootShortlist, { force: true });
+  // A board response cached by the previous scan would hide the offline stub.
+  rmSync(join(dataRoot, 'data', 'cache'), { recursive: true, force: true });
+  const r = node('--import', preload, join(ROOT, 'scan.mjs'), '--first-glance', ...flags);
+  return { ...r, wrote: existsSync(rootShortlist) };
+};
+
+const chained = scan(online);
+eq('scan --first-glance writes the shortlist', [chained.status, chained.wrote], [0, true]);
+const receipt = scan(online, '--json');
+ok('scan --json keeps stdout to the one receipt',
+  receipt.status === 0 && receipt.wrote && JSON.parse(receipt.stdout).version === 'careerops.scan.receipt@1');
+const dry = scan(online, '--dry-run');
+eq('a dry run writes no shortlist', [dry.status, dry.wrote], [0, false]);
+
+writeFileSync(rootProfile, 'candidate: {location: X}\n');
+const failedGlance = scan(online);
+const runs = readFileSync(join(dataRoot, 'data', 'scan-runs.tsv'), 'utf-8').trim().split('\n');
+eq('a failed first glance exits 1 and the scan still counts as completed',
+  [failedGlance.status, /\tfailed(\t|$)/.test(runs.at(-1))], [1, false]);
+eq('a failed scan keeps its own exit 2', scan(offline).status, 2);
+
 rmSync(tmp, { recursive: true, force: true });
-
-// ── summary ─────────────────────────────────────────────────────────────────
-
-console.log(`\ntriage tests: ${passed} passed, ${failed} failed`);
-if (failed > 0) {
-  console.log('Failures:');
-  for (const f of failures) console.log(`  - ${f}`);
-  process.exit(1);
-}

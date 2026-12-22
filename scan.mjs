@@ -33,6 +33,7 @@
  *   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
  *   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
+ *   node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --help                       # print this usage block and exit
  */
@@ -5344,7 +5345,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--first-glance', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5406,6 +5407,7 @@ const USAGE = `Usage:
   node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
+  node scan.mjs --first-glance               # then sort the pending queue into data/shortlist.md (first-glance.mjs)
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
@@ -5414,7 +5416,8 @@ const USAGE = `Usage:
   node scan.mjs --help                       # print this usage block and exit
 
 Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when
-every target it tried failed (with --json: when any target failed).`;
+every target it tried failed (with --json: when any target failed). With
+--first-glance, also 1 when the scan ran but the shortlist failed.`;
 
 // --throttle stays out of VALUE_FLAGS. An equals form that is not a positive
 // integer has to remain an unrecognized flag, which is what the existing
@@ -7431,6 +7434,24 @@ async function main() {
   console.log('→ Share results and get help: https://discord.gg/8pRpHETxa4');
   if (shareLine) console.log(`\n${shareLine}`);
 
+  // The scan is already saved, so a failure here only reaches the exit code,
+  // below, and must not reject main(): that would log the run as failed.
+  let firstGlanceFailed = false;
+  if (args.includes('--first-glance')) {
+    if (dryRun) {
+      console.log('\n(dry run — skipping --first-glance: nothing was written to the pipeline)');
+    } else {
+      console.log('');
+      try {
+        const { runFirstGlance } = await import('./first-glance.mjs');
+        firstGlanceFailed = !runFirstGlance().ok;
+      } catch (err) {
+        console.error(`Error: first-glance failed: ${err.message}`);
+        firstGlanceFailed = true;
+      }
+    }
+  }
+
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
       + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
@@ -7477,6 +7498,7 @@ async function main() {
     console.error(`Error: every scan target failed (${attempted} of ${attempted}); no board could be read. See the errors above.`);
     process.exitCode = 2;
   }
+  if (firstGlanceFailed && !process.exitCode) process.exitCode = 1;
 }
 
 // Only run main() when invoked directly (`node scan.mjs`), not when imported by tests.

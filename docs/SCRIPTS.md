@@ -42,7 +42,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run extract` | `browser-extract.mjs` | Headless read-only page extractor (opt-in `scan.extractor: cli`) — compact JSON for scan/JD; a posting whose ATS is in `JD_TEXT_API_ATS` (`liveness-api.mjs`) is first read without a browser, falling back to the page when that read is inconclusive, and an empty jd extraction exits 1 with `code: empty_text` (LinkedIn's sign-in wall in place of a LinkedIn posting: `code: sign_in_required`) |
 | `node fetch-jd.mjs <url>` | `fetch-jd.mjs` | JD text on stdout, read without a browser (including canonical and short-link Workable postings with description, requirements and benefits), for a posting whose ATS is in `JD_TEXT_API_ATS` (`liveness-api.mjs`) — exit 1 with empty stdout for any other ATS and for an inconclusive read, so a caller falls back to its browser/WebFetch path |
 | `npm run scan` | `scan.mjs` | Zero-token portal scanner |
-| `npm run triage` | `triage.mjs` | Zero-token first-glance triage of pending postings into a shortlist |
+| `npm run first-glance` | `first-glance.mjs` | Zero-token sort of pending postings into a shortlist, by title and location |
 | `npm run scan:full` | `scan-ats-full.mjs` | Reverse ATS discovery scanner |
 | `npm run scan:hn` | `scan-hn.mjs` | Hacker News "Who is hiring?" scanner, filtered by `hn_hiring.keywords` |
 | `npm run scan:interamt` | `scan-interamt.mjs` | Interamt.de scanner via Playwright (the board has no HTTP API). `--dry-run` writes nothing to the pipeline or scan history |
@@ -1288,43 +1288,46 @@ Defaults are unchanged, so a single-lane setup needs none of this. Note that the
 
 **Progress:** every 25 sources, and once at the end, the scan prints a line such as `[14:02:31] scan: 50/120 sources done` to stderr. It prints under `--quiet` too, so a long unattended scan never looks stalled, and it stays out of the `--json` receipt on stdout.
 
-**Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
+**Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found, or `--first-glance` could not write the shortlist (the scan results are kept).
 
 ---
 
-## triage
+## first-glance
 
-Zero-token first-glance triage of the pending queue (#1729). Judges every row in
-`data/pipeline.md`'s `## Pending` section on **title + location alone** — the two
-fields the scanner already wrote — against your `config/profile.yml` targets
-(`target_roles.primary` and `target_roles.archetypes`), and writes a grouped
-shortlist to `data/shortlist.md`. Pure Node: no network, no LLM, no JD read, and
-`data/pipeline.md` is left untouched.
+Zero-token first look at the pending queue (#1729). Sorts every open row in the
+`## Pending` section of `data/pipeline.md` by **title and location alone** against
+your `config/profile.yml` targets (`target_roles.primary` and
+`target_roles.archetypes`), and writes `data/shortlist.md`. No network, no LLM, no
+JD read, and `data/pipeline.md` is left untouched. It is not the `triage` mode,
+which reads each JD with an LLM and scores it.
 
-Buckets (same contract as the triage prompt proposed in #1729):
-
-- **Worth a look** — title clearly matches a primary/secondary target AND the
+- **Worth a look**: the title clearly matches a primary/secondary target and the
   location fits (remote, or your profile's city/country).
-- **Maybe** — partial title match, adjacent-tier match, a strong title whose
-  location is missing or needs relocation, or a bare pasted URL with no title.
-- **Skip** — title matches no target role. Location alone never sends a row here.
+- **Maybe**: a partial title match, an adjacent-tier match, a strong title whose
+  location is missing or elsewhere, or a pasted URL with no title.
+- **Skip**: the title matches no target role. Location alone never sends a row here.
 
-Title matching is deliberately literal (token overlap with a small
-canonicalization layer: `Machine Learning` = `ML`, `Front-End` = `Frontend`, …).
-To widen the net, add title variants to `target_roles` in your profile — that is
-a profile edit, not a code change.
+**Check Skip once before you trust it.** Matching is literal word overlap (with
+spellings such as `Machine Learning` = `ML` folded together), and generic words do
+not count alone. With `Software Engineer` as your only target, `Backend Engineer`
+goes to Skip, because it shares only "engineer", just like `Sales Engineer`. Add
+the title variants you want to `target_roles` in your profile.
 
-`data/shortlist.md` is derived and rewritten on every successful run — safe to
-delete. Error exits (bad profile, no targets) leave the previous shortlist in place.
+Any location that says "remote" counts as a fit, including `Remote - Germany` when
+you live elsewhere, so check eligibility before evaluating.
+
+`data/shortlist.md` is rewritten on every successful run and safe to delete. An
+error leaves the previous one in place. `CAREER_OPS_PIPELINE` and
+`CAREER_OPS_PROFILE` are honored, but parallel search lanes share the one shortlist.
 
 ```bash
-npm run triage                # triage ## Pending into data/shortlist.md
-node triage.mjs --json        # same pass, buckets as JSON on stdout
-node scan.mjs --triage        # chain it after a scan (ideal for scheduled runs)
+npm run first-glance             # sort ## Pending into data/shortlist.md
+node first-glance.mjs --json     # same pass, buckets also as JSON on stdout
+node scan.mjs --first-glance     # chain it after a scan (for scheduled runs)
 ```
 
-**Exit codes:** `0` shortlist written (or nothing to triage yet), `1` missing or
-invalid `config/profile.yml` / no `target_roles` configured.
+**Exit codes:** `0` shortlist written (or no pipeline yet), `1` the profile is
+missing, invalid or names no `target_roles`, or the shortlist could not be written.
 
 ---
 

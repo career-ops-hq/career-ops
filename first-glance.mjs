@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * triage.mjs — zero-token first-glance triage of the pending queue (#1729).
+ * first-glance.mjs — zero-token first look at the pending queue (#1729).
  *
  * An unattended `node scan.mjs` (see #1729) quietly piles URLs
  * into data/pipeline.md; a full evaluation of every one costs tokens. This is
@@ -11,7 +11,9 @@
  * data/shortlist.md. Pure Node, no network, no LLM: it never opens a URL,
  * never reads a JD, and leaves data/pipeline.md untouched.
  *
- * Buckets (same contract as the triage prompt proposed in #1729):
+ * Not `modes/triage.md`: that one reads each JD with an LLM and scores it.
+ *
+ * Buckets (same contract as the prompt in docs/AUTOMATION.md):
  *   ## Worth a look — title clearly matches a primary/secondary target AND
  *                     the location fits (remote, or your city/country).
  *   ## Maybe        — partial title match, adjacent-tier match, or a strong
@@ -22,128 +24,70 @@
  *
  * Widening the net is a profile edit, not a code change: every entry in
  * target_roles.primary and target_roles.archetypes[].name is a match target,
- * so add title variants there (e.g. "Backend Engineer" next to "Software
- * Engineer") to catch more spellings of the same job.
+ * so add title variants there. A target of "Software Engineer" alone sends
+ * "Backend Engineer" to Skip: the two share only the generic word "engineer",
+ * exactly like "Sales Engineer", and no rule here can tell those apart.
  *
  * Usage:
- *   node triage.mjs [--json]
- *   node scan.mjs --triage        # same pass, chained after a scan
+ *   node first-glance.mjs [--json]
+ *   node scan.mjs --first-glance  # same pass, chained after a scan
  *
  * Output: data/shortlist.md (derived, rewritten on every successful run —
  * safe to delete). `--json` prints the buckets as JSON for scripting instead
  * of the human summary.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { dirname, join } from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
-import yaml from 'js-yaml';
-import { ROLE_STOPWORDS, BASELINE_TOKENS } from './role-matcher.mjs';
-
-const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
-const PIPELINE_PATH = join(CAREER_OPS, 'data/pipeline.md');
-const PROFILE_PATH = process.env.CAREER_OPS_PROFILE || join(CAREER_OPS, 'config/profile.yml');
-const SHORTLIST_PATH = join(CAREER_OPS, 'data/shortlist.md');
-
-// Same section markers as scan.mjs, so both scripts read the same file the
-// same way (legacy Spanish names kept for pipelines created before the rename).
-const PENDING_MARKERS = ['## Pending', '## Pendientes'];
+import { BASELINE_TOKENS } from './role-matcher.mjs';
+import { GENERIC_TITLE_NOUNS, normalizeRoleTitle } from './prescore.mjs';
+import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
+import { writeFileAtomic } from './tracker-utils.mjs';
+import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
+import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
 
 // ── Title tokenization ──────────────────────────────────────────────────────
-//
-// role-matcher.mjs's roleTokens() is tuned for DEDUP (are two rows the same
-// opening?) and deliberately drops short broad tokens like "ai"/"ml". For FIT
-// (does this title resemble a target the user chose?) those tokens are the
-// whole signal in titles like "AI Engineer", so triage has its own tokenizer.
-// It shares ROLE_STOPWORDS so seniority/mode/location words never count as
-// content in either direction.
-
-// Multi-word specialties collapse to their common short form BEFORE
-// tokenization, so "Machine Learning Engineer" and "ML Engineer" (or
-// "Front-End" and "Frontend") produce identical tokens.
-const CANON_REPLACEMENTS = [
-  [/\bmachine[\s-]*learning\b/g, 'ml'],
-  [/\bartificial[\s-]*intelligence\b/g, 'ai'],
-  [/\bsite[\s-]*reliability[\s-]*engineer(ing)?\b/g, 'sre engineer'],
-  [/\bquality[\s-]*assurance\b/g, 'qa'],
-  [/\buser[\s-]*experience\b/g, 'ux'],
-  [/\buser[\s-]*interface\b/g, 'ui'],
-  [/\bdev[\s-]*ops\b/g, 'devops'],
-  [/\bfront[\s-]*end\b/g, 'frontend'],
-  [/\bback[\s-]*end\b/g, 'backend'],
-  [/\bfull[\s-]*stack\b/g, 'fullstack'],
-];
-
-// Filler that survives the shared stopword list once short tokens are kept:
-// articles/prepositions and level markers (roman numerals, sr/jr).
-const FIT_EXTRA_STOPWORDS = new Set([
-  'a', 'an', 'and', 'at', 'de', 'for', 'i', 'ii', 'iii', 'iv', 'v',
-  'in', 'jr', 'of', 'on', 'or', 'sr', 'the', 'to',
-]);
 
 /**
- * Tokenize a role title for fit matching: canonicalize known multi-word
- * specialties, lowercase, strip punctuation (keeping +/# so "c++"/"c#"
- * survive), and drop stopwords while KEEPING short content tokens.
+ * Distinct content tokens of a role title, from the normalizer prescore.mjs
+ * uses. C++ and C# are spelled out first: the normalizer strips punctuation and
+ * one-letter words, which would leave a "C++ Developer" target as a bare
+ * "developer" that matches every developer posting.
  *
  * @param {string} title - Raw role title.
- * @returns {string[]} Ordered content tokens.
+ * @returns {string[]} Ordered content tokens, without repeats.
  */
 export function fitTokens(title) {
-  let text = String(title ?? '').toLowerCase();
-  for (const [pattern, replacement] of CANON_REPLACEMENTS) {
-    text = text.replace(pattern, replacement);
-  }
-  return text
-    .replace(/[^a-z0-9+#\s]/g, ' ')
-    .split(/\s+/)
-    .filter(w => w && !ROLE_STOPWORDS.has(w) && !FIT_EXTRA_STOPWORDS.has(w));
+  const text = String(title ?? '').replace(/\bc\+\+/gi, 'cpp').replace(/\bc#/gi, 'csharp');
+  return [...new Set(normalizeRoleTitle(text).tokens)];
 }
 
 // ── Pending-queue parsing ───────────────────────────────────────────────────
 
-/**
- * Parse one pending checkbox row. Positional columns follow the 1/3/4/5-column
- * contract of modes/pipeline.md (url | company | title | location | comp);
- * `posted:`/`note:` are labeled segments that ride on any row shape.
- *
- * @param {string} line - One line from the ## Pending section.
- * @returns {{url:string,company:string,title:string,location:string,comp:string,posted:string,note:string}|null}
- *          Parsed row, or null when the line is not an unchecked checkbox row.
- */
-export function parsePendingLine(line) {
-  const m = /^\s*- \[ \] (.+)$/.exec(line);
-  if (!m) return null;
-
-  const positional = [];
-  let posted = '';
-  let note = '';
-  for (const cell of m[1].split('|').map(c => c.trim())) {
-    if (/^posted:/i.test(cell)) posted = cell.replace(/^posted:\s*/i, '');
-    else if (/^note:/i.test(cell)) note = cell.replace(/^note:\s*/i, '');
-    else positional.push(cell);
-  }
-
-  const [url = '', company = '', title = '', location = '', comp = ''] = positional;
-  return { url, company, title, location, comp, posted, note };
-}
+const LABELED_RE = /^(?:posted|trust|yrs|note|rank):/i;
 
 /**
- * Extract the parsed rows of the ## Pending section (bounded by the next `## `
- * heading), tolerating the legacy Spanish marker like scan.mjs does.
+ * The open rows of the Pending section. An indented row still counts: here it
+ * is a posting to look at, not a dedup key.
  *
  * @param {string} text - Full pipeline.md content.
- * @returns {ReturnType<typeof parsePendingLine>[]} Unchecked pending rows in file order.
+ * @returns {{url:string,company:string,title:string,location:string,posted:string}[]} Rows in file order.
  */
 export function parsePendingRows(text) {
-  const marker = PENDING_MARKERS.find(mk => text.includes(mk));
-  if (!marker) return [];
-  const start = text.indexOf(marker) + marker.length;
-  const nextSection = text.indexOf('\n## ', start);
-  const section = nextSection === -1 ? text.slice(start) : text.slice(start, nextSection);
-  // Strip carriage returns before splitting — pipeline.md is hand-edited, so a
-  // Windows editor can save it CRLF (same normalization as scan.mjs's blacklist parser).
-  return section.replace(/\r/g, '').split('\n').map(parsePendingLine).filter(Boolean);
+  const rows = [];
+  for (const entry of pipelineEntries(String(text ?? '').replace(/^\uFEFF/, ''))) {
+    if (entry.section !== 'pending' || entry.checked) continue;
+    const posting = entryPosting({ ...entry, indented: false });
+    if (!posting) continue;
+    // On a short row a labeled segment sits where the company or title would be.
+    const urlIndex = entry.cells.indexOf(posting.url);
+    const [company, title] = entry.cells.slice(urlIndex + 1, urlIndex + 3).map(c => (LABELED_RE.test(c) ? '' : c));
+    const posted = entry.cells.find(c => /^posted:/i.test(c))?.replace(/^posted:\s*/i, '') ?? '';
+    rows.push({ url: posting.url, company: company ?? '', title: title ?? '', location: posting.location, posted });
+  }
+  return rows;
 }
 
 // ── Profile targets and location preferences ────────────────────────────────
@@ -196,7 +140,8 @@ export function loadLocationNeedles(profile) {
     const s = String(part ?? '').trim();
     if (s.length >= 2) needles.add(s.toLowerCase());
   }
-  return [...needles].map(n => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
+  // Not \b, which is ASCII-only and never matches next to a letter like "Ł".
+  return [...needles].map(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
 }
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
@@ -204,11 +149,17 @@ export function loadLocationNeedles(profile) {
 const LEVEL_RANK = { strong: 2, partial: 1, none: 0 };
 const FIT_RANK = { primary: 3, secondary: 2, adjacent: 1 };
 
+// Neither shared list has "engineering", so "Operations Engineering Manager"
+// would otherwise count as specific overlap with "Software Engineering Manager".
+const isSpecific = (token, generic) => token !== 'engineering' && !generic.has(token);
+
 /**
  * Judge how well a posting title fits the user's targets. Coverage is the
  * fraction of a target's content tokens present in the posting title:
- *   strong  — coverage >= 2/3 (the posting title contains the target)
- *   partial — a shared non-baseline token, or coverage > 1/2
+ *   strong  — every target token, or >= 2/3 of them including one outside
+ *             BASELINE_TOKENS
+ *   partial — over 1/2, or one shared token outside GENERIC_TITLE_NOUNS (the
+ *             shorter list: a shared "backend" is worth a glance, not a strong match)
  *   none    — overlap is absent or purely generic ("engineer", "manager"...)
  *
  * @param {string} title - Posting title from the pending row.
@@ -222,16 +173,15 @@ export function matchTitle(title, targets) {
   let best = { level: 'none' };
   let bestScore = -1;
   for (const target of targets) {
-    const targetTokens = [...new Set(fitTokens(target.title))];
+    const targetTokens = fitTokens(target.title);
     if (targetTokens.length === 0) continue;
 
     const overlap = targetTokens.filter(t => postingTokens.has(t));
     const coverage = overlap.length / targetTokens.length;
-    const hasDiscriminating = overlap.some(t => !BASELINE_TOKENS.has(t));
 
     let level = 'none';
-    if (coverage >= 2 / 3) level = 'strong';
-    else if (hasDiscriminating || coverage > 0.5) level = 'partial';
+    if (coverage === 1 || (coverage >= 2 / 3 && overlap.some(t => isSpecific(t, BASELINE_TOKENS)))) level = 'strong';
+    else if (coverage > 0.5 || overlap.some(t => isSpecific(t, GENERIC_TITLE_NOUNS))) level = 'partial';
     if (level === 'none') continue;
 
     const score = LEVEL_RANK[level] * 100 + FIT_RANK[target.fit] * 10 + coverage;
@@ -246,7 +196,9 @@ export function matchTitle(title, targets) {
 const REMOTE_RE = /\b(remote|anywhere|worldwide|distributed|wfh)\b|work from home/i;
 
 /**
- * Assess a posting location against the profile needles.
+ * Assess a posting location against the profile needles. Remote always fits,
+ * "Remote - Germany" included: demoting by country would need an alias table,
+ * since "Remote, US" does not contain a profile's "United States".
  *
  * @param {string} location - Location cell from the pending row (may be '').
  * @param {RegExp[]} needles - From loadLocationNeedles().
@@ -324,13 +276,14 @@ const BUCKET_HEADINGS = { worth: 'Worth a look', maybe: 'Maybe', skip: 'Skip' };
 
 function formatShortlist(buckets, generatedAt, total) {
   const lines = [
-    '# Shortlist — first-glance triage of pending postings',
+    '# Shortlist — first glance at pending postings',
     '',
-    `Generated by \`node triage.mjs\` on ${generatedAt} — ${total} pending row(s) judged`,
+    `Generated by \`node first-glance.mjs\` on ${generatedAt} — ${total} pending row(s) judged`,
     'on title + location only, against `config/profile.yml`. No JD was read and no',
     'tokens were spent. Derived file: rewritten on every successful run, safe to delete.',
     '',
-    'Next: evaluate the "Worth a look" rows with `/career-ops pipeline`.',
+    'Next: give `/career-ops` the URL of each "Worth a look" row you like.',
+    '`/career-ops pipeline` evaluates every pending row, not only those.',
   ];
   for (const key of ['worth', 'maybe', 'skip']) {
     const entries = [...buckets[key]].sort(byPostedDesc);
@@ -344,7 +297,7 @@ function formatShortlist(buckets, generatedAt, total) {
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 /**
- * Run the triage pass. Prints progress unless quiet; never throws for the
+ * Run the first-glance pass. Prints progress unless quiet; never throws for the
  * expected missing-file cases.
  *
  * @param {object} [opts]
@@ -355,10 +308,10 @@ function formatShortlist(buckets, generatedAt, total) {
  * @param {boolean} [opts.json] - Print the buckets as JSON instead of a summary.
  * @returns {{ok:boolean, noop?:boolean, reason?:string, counts?:{worth:number,maybe:number,skip:number}, outPath?:string}}
  */
-export function runTriage({
-  pipelinePath = PIPELINE_PATH,
-  profilePath = PROFILE_PATH,
-  outPath = SHORTLIST_PATH,
+export function runFirstGlance({
+  pipelinePath = resolvePipelinePath(getCareerOpsRoot()),
+  profilePath = getProfilePath(),
+  outPath = join(getCareerOpsRoot(), 'data', 'shortlist.md'),
   quiet = false,
   json = false,
 } = {}) {
@@ -366,18 +319,19 @@ export function runTriage({
   const complain = quiet ? () => {} : (...a) => console.error(...a);
 
   if (!existsSync(pipelinePath)) {
-    say('No pipeline file yet — nothing to triage. Run `node scan.mjs` first.');
+    if (json) console.log(JSON.stringify({ counts: { worth: 0, maybe: 0, skip: 0 }, worth: [], maybe: [], skip: [] }, null, 2));
+    else say('No pipeline file yet — nothing to look at. Run `node scan.mjs` first.');
     return { ok: true, noop: true };
   }
 
   if (!existsSync(profilePath)) {
-    complain('Error: config/profile.yml not found. Copy config/profile.example.yml there and fill in target_roles.');
+    complain(`Error: ${profilePath} not found. Copy config/profile.example.yml there and fill in target_roles.`);
     return { ok: false, reason: 'missing-profile' };
   }
 
   let profile;
   try {
-    profile = yaml.load(readFileSync(profilePath, 'utf-8')) || {};
+    profile = loadYaml(readFileSync(profilePath, 'utf-8')) || {};
   } catch (err) {
     complain(`Error: could not parse ${profilePath}: ${err.message}`);
     return { ok: false, reason: 'invalid-profile' };
@@ -385,7 +339,7 @@ export function runTriage({
 
   const targets = loadTargets(profile);
   if (targets.length === 0) {
-    complain('Error: no target roles in config/profile.yml. Fill in target_roles.primary (and optionally target_roles.archetypes) so the triage has something to match against.');
+    complain(`Error: no target roles in ${profilePath}. Fill in target_roles.primary (and optionally target_roles.archetypes) so first-glance has something to match against.`);
     return { ok: false, reason: 'no-targets' };
   }
 
@@ -405,22 +359,32 @@ export function runTriage({
   const counts = { worth: buckets.worth.length, maybe: buckets.maybe.length, skip: buckets.skip.length };
   const generatedAt = new Date().toISOString().slice(0, 10);
   mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, formatShortlist(buckets, generatedAt, rows.length), 'utf-8');
+  writeFileAtomic(outPath, formatShortlist(buckets, generatedAt, rows.length));
 
   if (json) {
     // JSON goes to stdout unconditionally — it IS the output when requested.
     console.log(JSON.stringify({ generated: generatedAt, counts, ...buckets }, null, 2));
   } else {
-    say(`Triaged ${rows.length} pending row(s): ${counts.worth} worth a look, ${counts.maybe} maybe, ${counts.skip} skip.`);
+    say(`First glance at ${rows.length} pending row(s): ${counts.worth} worth a look, ${counts.maybe} maybe, ${counts.skip} skip.`);
     say(`→ Shortlist written to ${outPath}`);
-    if (counts.worth > 0) say('→ Evaluate the "Worth a look" rows with /career-ops pipeline.');
+    if (counts.worth > 0) say('→ Give /career-ops the URL of each "Worth a look" row you like (/career-ops pipeline evaluates every pending row).');
   }
   return { ok: true, counts, outPath };
 }
 
-// Only run when invoked directly (`node triage.mjs`), not when imported.
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const result = runTriage({ json: args.includes('--json') });
-  process.exit(result.ok ? 0 : 1);
+  const USAGE = `Usage: node first-glance.mjs [--json]
+  Sorts the Pending rows of data/pipeline.md into data/shortlist.md by title and
+  location, against config/profile.yml. No network, no tokens.
+  --json  also print the buckets as JSON on stdout
+  Exit status: 0 shortlist written (or no pipeline yet), 1 the profile is missing,
+  invalid or names no target roles, or the shortlist could not be written.`;
+  validateFlags(args, ['--json', '--help', '-h'], USAGE, { rejectPositionals: true });
+  try {
+    if (!runFirstGlance({ json: hasFlag(args, '--json') }).ok) process.exitCode = 1;
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exitCode = 1;
+  }
 }
