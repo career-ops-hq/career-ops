@@ -177,6 +177,8 @@ test('a slot rules out only the city it ends, and only when it names a country',
   const uk = homeCountryCodes(['United Kingdom']);
   assert.equal(namesPlaceOutsideHome('London - Paris, Île-de-France, FR', uk), false, 'London before the dash is still England');
   assert.equal(namesPlaceOutsideHome('London, ON, CA', uk), true);
+  assert.equal(namesPlaceOutsideHome('London, ON - Canada, CA', uk), true, 'a country name after the dash is no second place');
+  assert.equal(namesPlaceOutsideHome('London, ON - CA, CA', uk), true);
   assert.equal(namesPlaceOutsideHome('Madrid, MD - Remote, ES', us), true);
   assert.equal(namesPlaceOutsideHome('Remote - Toronto, ON, CA', us), true);
 });
