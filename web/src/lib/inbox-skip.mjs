@@ -24,7 +24,8 @@ const unlocked = (_pipelinePath, run) => run();
  * @param {string} pipelinePath absolute path to data/pipeline.md
  * @param {string} url posting URL or `local:jds/` reference
  * @param {boolean} done
- * @param {{ lockModule?: string, timeoutMs?: number }} [options]
+ * @param {{ lockModule?: string, timeoutMs?: number, line?: number }} [options]
+ *   line: only that line may be flipped (an undo naming the row a Skip closed)
  * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
  */
@@ -32,9 +33,10 @@ export async function setInboxSkip(pipelinePath, url, done, options = {}) {
   // A posting URL or a `local:jds/` reference (a pasted JD's row, #7854).
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
+  const row = { line: options.line };
 
   const lockModule = options.lockModule;
-  if (!lockModule) return setInboxSkipWithLock(pipelinePath, parsed, done, unlocked);
+  if (!lockModule) return setInboxSkipWithLock(pipelinePath, parsed, done, unlocked, {}, row);
 
   const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);
   if (typeof mod.withPipelineLock !== "function") {
@@ -43,5 +45,5 @@ export async function setInboxSkip(pipelinePath, url, done, options = {}) {
   return setInboxSkipWithLock(pipelinePath, parsed, done, mod.withPipelineLock, {
     timeoutMs: options.timeoutMs ?? (Number(process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS) || 5_000),
     retryMs: 50,
-  });
+  }, row);
 }

@@ -14,6 +14,7 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { describeSpawn } from '../../../tests/helpers/describe-spawn.mjs';
+import { applyInboxSkip } from '../../../lib/inbox-skip.mjs';
 import * as yaml from 'js-yaml';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -51,10 +52,21 @@ function withRoot(run) {
 
 const offer = (id, over = {}) => ({ company: 'Acme', title: 'Data Analyst ' + id, source: 'fixture', url: 'https://boards.greenhouse.io/acme/jobs/' + id, ...over });
 
+// rows name what an undo has to reopen: the row's URL spelling and its line in
+// pipeline.md. Most cases below assert the URLs and the count; the line-scoped
+// undo has its own test.
+function assertSkipped(result, skipped, urls) {
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.skipped, skipped);
+  assert.deepEqual(out.rows.map((row) => row.url), urls);
+  assert.ok(out.rows.every((row) => Number.isInteger(row.line) && row.line >= 0), 'each row carries its line');
+  return out;
+}
+
 test('a posting with no pipeline row is written closed, and no scan-history row is recorded', () => withRoot((root) => {
   const result = call(root, { offers: [offer('1')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip writes a closed row'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ["https://boards.greenhouse.io/acme/jobs/1"] });
+  assertSkipped(result, 1, ["https://boards.greenhouse.io/acme/jobs/1"]);
   const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/1 \| Acme \| Data Analyst 1$/m);
   assert.equal(fs.existsSync(path.join(root, 'data/scan-history.tsv')), false, 'skip records no scan-history row');
@@ -70,7 +82,8 @@ test('a posting already in the pipeline under another spelling of its link close
   ].join('\n'));
   const result = call(root, { offers: [offer('2')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the existing row'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ["https://boards.greenhouse.io/acme/jobs/2?gh_src=abc123"] });
+  const out = assertSkipped(result, 1, ["https://boards.greenhouse.io/acme/jobs/2?gh_src=abc123"]);
+  assert.equal(out.rows[0].line, 4, "the line the row sits on");
   const text = fs.readFileSync(platform, 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/2\?gh_src=abc123 \| Acme \| Data Analyst 2$/m);
   assert.equal(text.split('\n').filter((line) => line.includes('greenhouse.io/acme/jobs/2')).length, 1, 'no second row for the same posting');
@@ -88,7 +101,7 @@ test('a row already closed, ticked or struck through, counts as skipped and the 
   fs.writeFileSync(platform, before);
   const result = call(root, { offers: [offer('3'), offer('4')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip leaves closed rows alone'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 2, rows: [] });
+  assertSkipped(result, 2, []);
   assert.equal(fs.readFileSync(platform, 'utf8'), before);
 }));
 
@@ -105,7 +118,7 @@ test('a role the workplace-geography policy keeps out of the Inbox can still be 
 
   const result = call(root, { offers: [blocked] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip works outside the policy'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ["https://boards.greenhouse.io/acme/jobs/5"] });
+  assertSkipped(result, 1, ["https://boards.greenhouse.io/acme/jobs/5"]);
   const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/5 \| Acme \| Data Analyst 5/m);
 }));
@@ -113,7 +126,7 @@ test('a role the workplace-geography policy keeps out of the Inbox can still be 
 test('an offer without an http(s) posting URL writes nothing', () => withRoot((root) => {
   const result = call(root, { offers: [{ company: 'Acme', title: 'X', url: 'javascript:alert(1)' }] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip drops a non-posting URL'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 0, rows: [] });
+  assertSkipped(result, 0, []);
   assert.equal(fs.existsSync(path.join(root, 'data/pipeline.md')), false);
 }));
 
@@ -128,7 +141,8 @@ test('a closed row for the posting does not hide an open row of the same posting
   ].join('\n'));
   const result = call(root, { offers: [offer('6')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the open row'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ["https://boards.greenhouse.io/acme/jobs/6"] });
+  const out = assertSkipped(result, 1, ["https://boards.greenhouse.io/acme/jobs/6"]);
+  assert.equal(out.rows[0].line, 5, "the open row, not the struck-through one above it");
   const text = fs.readFileSync(platform, 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/6 \| Acme \| Data Analyst 6$/m);
 }));
@@ -145,8 +159,51 @@ test('a posting the pipeline holds as a local:jds/ row is closed by that referen
   ].join('\n'));
   const result = call(root, { offers: [offer('7')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the cached-JD row'));
-  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ['local:jds/acme-7.md'] });
+  const out = assertSkipped(result, 1, ['local:jds/acme-7.md']);
+  assert.equal(out.rows[0].line, 4);
   const text = fs.readFileSync(platform, 'utf8');
   assert.match(text, /^- \[x\] local:jds\/acme-7\.md \| Acme \| Data Analyst 7$/m);
   assert.equal(text.split('\n').filter((line) => line.includes('acme-7')).length, 1, 'no second row for the posting');
+}));
+
+test('the undo reopens the line Skip closed and leaves an already checked row with the same URL checked', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [x] https://boards.greenhouse.io/acme/jobs/8 | Acme | Data Analyst 8',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/8 | Acme | Data Analyst 8 (re-posted)', '',
+    '## Processed', '',
+  ].join('\n'));
+  const result = call(root, { offers: [offer('8')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the open duplicate'));
+  const out = assertSkipped(result, 1, ['https://boards.greenhouse.io/acme/jobs/8']);
+  assert.equal(out.rows.length, 1, 'only the open row was closed');
+  assert.equal(out.rows[0].line, 5);
+  const closed = fs.readFileSync(platform, 'utf8');
+  assert.match(closed.split('\n')[4], /^- \[x\]/, 'the row the user had checked is untouched');
+  assert.match(closed.split('\n')[5], /^- \[x\]/);
+
+  const undo = applyInboxSkip(closed, 'https://boards.greenhouse.io/acme/jobs/8', false, { line: out.rows[0].line });
+  assert.equal(undo.ok, true);
+  assert.equal(undo.changed, 1);
+  assert.match(undo.text.split('\n')[4], /^- \[x\]/, 'the already checked row stays checked');
+  assert.match(undo.text.split('\n')[5], /^- \[ \]/, 'the row Skip closed is open again');
+}));
+
+test('an unchecked row only outside the Pending section is not a row Skip can close', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  const before = [
+    '# Pipeline — Pending URLs', '', '## Pending', '', '## Watching', '',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/9 | Acme | Data Analyst 9', '',
+    '## Processed', '',
+  ].join('\n');
+  fs.writeFileSync(platform, before);
+  const result = call(root, { offers: [offer('9')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip reports the missing Pending row'));
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.skipped, 0);
+  assert.match(out.error, /no Pending pipeline row to close/);
+  assert.equal(fs.readFileSync(platform, 'utf8'), before, 'the file is left alone');
 }));

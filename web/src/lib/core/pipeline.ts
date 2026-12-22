@@ -117,6 +117,25 @@ process.stdin.on("end", async () => {
   });
 }
 
+/** One pipeline row a Skip closed: its URL (or `local:jds/` reference — the
+ *  row's own spelling) and the line it sits on, so the undo reopens that row
+ *  and not another one that happens to carry the same URL. */
+export type SkipRow = { url: string; line: number };
+export type SkipResult = { skipped: number; rows: SkipRow[]; error?: string; code?: string };
+
+function skipRows(value: unknown): SkipRow[] {
+  if (!Array.isArray(value)) return [];
+  const rows: SkipRow[] = [];
+  for (const row of value) {
+    if (!row || typeof row !== "object") continue;
+    const { url, line } = row as { url?: unknown; line?: unknown };
+    if (typeof url === "string" && Number.isInteger(line) && (line as number) >= 0) {
+      rows.push({ url, line: line as number });
+    }
+  }
+  return rows;
+}
+
 /**
  * "Skip" from Explore — the third answer to a discovered offer, next to
  * "Add to pipeline" and "Evaluate". A skipped role leaves the results card and
@@ -133,8 +152,6 @@ process.stdin.on("end", async () => {
  * alone. The workplace-geography policy does not apply: it decides what may be
  * added, not whether a role can be ruled out.
  */
-export type SkipResult = { skipped: number; rows: string[]; error?: string; code?: string };
-
 export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipResult> {
   // The core's posting-URL rule (lib/inbox-skip.mjs postingUrl, the same one the
   // Inbox Skip applies): an http(s) URL with a host and no credentials.
@@ -166,7 +183,7 @@ export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipRes
 import { appendToPipeline, PIPELINE_PATH, localJdPostingUrl } from ${JSON.stringify(scanUrl)};
 import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
 import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
-import { setInboxSkip } from ${JSON.stringify(inboxSkipUrl)};
+import { inboxRowTarget, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
 import { withPipelineLock } from ${JSON.stringify(lockUrl)};
 import { existsSync, readFileSync } from "node:fs";
 let input = "";
@@ -181,49 +198,66 @@ process.stdin.on("end", async () => {
     // row (local:jds/...), by the URL that file's frontmatter records — the
     // same rule the scanner's own dedup uses (keysInPipeline in scan.mjs).
     const rowUrl = (row) => entryUrl(row) || (entryLocalRef(row) ? localJdPostingUrl(entryLocalRef(row)) : null);
-    const rowTarget = (row) => entryUrl(row) || entryLocalRef(row) || "";
-    const rowsFor = (key) => (key ? pipelineEntries(read()).filter((e) => keyOf(rowUrl(e)) === key) : []);
     const isClosed = (row) => row.finished || row.expired;
+    // What the writer can flip: a row in the Skip scope lib/inbox-skip.mjs
+    // edits (the first Pending section — skipScope) whose checkbox cell names
+    // the posting (inboxRowTarget, the writer's own match). The same scope
+    // decides which rows count as open here, so the selection, the write and
+    // the result cannot disagree: an unchecked row outside the Pending section
+    // is not a row this Skip can close.
+    const rowTarget = (row) => inboxRowTarget(row.cells[0]) || "";
+    const rowsFor = (text, key) => (key ? pipelineEntries(text).filter((e) => keyOf(rowUrl(e)) === key) : []);
+    const openRows = (rows, scope) => rows.filter((row) => scope[row.index] && !isClosed(row));
 
-    // Closed rows (ticked or struck through) are left alone. A posting whose
-    // rows are all closed is already skipped; one with any open row gets that
-    // row closed; one with no row at all is written first, then closed.
+    const before = read();
+    const scopeBefore = skipScope(before);
     const append = [];
     let skipped = 0;
     for (const offer of offers) {
-      const rows = rowsFor(keyOf(offer.url));
-      if (rows.length > 0 && rows.every(isClosed)) { skipped += 1; continue; }
-      if (rows.length === 0) append.push(offer);
+      const rows = rowsFor(before, keyOf(offer.url));
+      if (rows.length === 0) { append.push(offer); continue; }
+      const inScope = rows.filter((row) => scopeBefore[row.index]);
+      // Closed in the scope the writer edits is skipped; with no row there, a
+      // posting closed elsewhere (under Processed, struck through) counts as
+      // skipped too, and one still open elsewhere is left for the final error.
+      if (inScope.length > 0 ? inScope.every(isClosed) : rows.every(isClosed)) skipped += 1;
     }
     if (append.length) await appendToPipeline(append);
 
     // Re-read: an appended row carries the writer's own spelling of the URL.
-    const close = new Set();
+    const after = read();
+    const scopeAfter = skipScope(after);
+    const close = new Map();
     for (const offer of offers) {
-      for (const row of rowsFor(keyOf(offer.url))) {
-        if (!isClosed(row)) close.add(rowTarget(row));
+      for (const row of openRows(rowsFor(after, keyOf(offer.url)), scopeAfter)) {
+        const target = rowTarget(row);
+        if (!target) continue;
+        if (!close.has(target)) close.set(target, []);
+        close.get(target).push(row.index);
       }
     }
     let closed = 0;
     const rowsClosed = [];
-    for (const url of close) {
-      if (!url) continue;
-      const out = await setInboxSkip(PIPELINE_PATH, url, true, withPipelineLock);
+    for (const [target, lines] of close) {
+      const out = await setInboxSkip(PIPELINE_PATH, target, true, withPipelineLock);
       if (!out.ok) {
         const error = out.error === "busy"
           ? "Your pipeline file is being updated. Try Skip again in a moment."
-          : "could not close " + url + ": " + out.error;
+          : "could not close " + target + ": " + out.error;
         process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error, code: out.error }));
         return;
       }
-      if (out.changed > 0) rowsClosed.push(url);
-      closed += out.changed;
+      if (out.changed > 0) {
+        closed += out.changed;
+        for (const line of lines) rowsClosed.push({ url: target, line });
+      }
     }
     if (closed === 0 && skipped === 0) {
-      process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "could not close " + offers[0].url + ": no pipeline row to close" }));
+      process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "could not close " + offers[0].url + ": no Pending pipeline row to close" }));
       return;
     }
-    // rows lists what an undo has to reopen: each row's own spelling of its URL.
+    // rows lists what an undo has to reopen: the row's own spelling of its URL
+    // and the line it sits on.
     process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
   } catch (e) {
     process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: String((e && e.message) || e) }));
@@ -249,7 +283,7 @@ process.stdin.on("end", async () => {
       try {
         const answer = JSON.parse(last) as { skipped?: unknown; rows?: unknown; error?: unknown; code?: unknown };
         if (typeof answer.skipped === "number") {
-          const rows = Array.isArray(answer.rows) ? answer.rows.filter((row): row is string => typeof row === "string") : [];
+          const rows = skipRows(answer.rows);
           const code = typeof answer.code === "string" ? answer.code : undefined;
           resolve({
             skipped: answer.skipped,

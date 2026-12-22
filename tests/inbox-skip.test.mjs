@@ -59,6 +59,32 @@ try {
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));
   check('a URL only under Processed is unmatched', applyInboxSkip(FIXTURE, DONE, true).error === 'unmatched');
 
+  // #9687: an undo can name the row it closes (line index), so a second row
+  // with the same URL keeps the state the user gave it.
+  const TWIN = [
+    '## Pending', '',
+    `- [x] ${BETA} | Beta | Platform Engineer`,
+    `- [ ] ${BETA} | Beta | Platform Engineer`,
+    '',
+  ].join('\n');
+  const twinClosed = applyInboxSkip(TWIN, BETA, true);
+  check('a skip closes only the twin that was open',
+    twinClosed.ok && twinClosed.changed === 1 && twinClosed.text === TWIN.replace(`- [ ] ${BETA}`, `- [x] ${BETA}`));
+  const twinUndo = applyInboxSkip(twinClosed.text, BETA, false, { line: 3 });
+  check('an undo naming the line reopens that row and leaves the checked twin checked',
+    twinUndo.ok && twinUndo.matched === 1 && twinUndo.changed === 1
+      && twinUndo.text.split('\n')[2] === `- [x] ${BETA} | Beta | Platform Engineer`
+      && twinUndo.text.split('\n')[3] === `- [ ] ${BETA} | Beta | Platform Engineer`);
+  check('a line that is not a Pending row with that URL is unmatched',
+    applyInboxSkip(twinClosed.text, BETA, false, { line: 0 }).error === 'unmatched'
+      && applyInboxSkip(twinClosed.text, BETA, false, { line: 99 }).error === 'unmatched');
+  check('the whole-file undo still reopens both twins', applyInboxSkip(twinClosed.text, BETA, false).changed === 2);
+  const { skipScope } = await import(pathToFileURL(join(ROOT, 'lib', 'inbox-skip.mjs')).href);
+  const scope = skipScope(FIXTURE);
+  check('skipScope flags the Pending section rows only: not the heading, not Processed',
+    scope.length === FIXTURE.split('\n').length && scope[4] === true && scope[5] === true
+      && scope[2] === false && scope[10] === false);
+
   // #8959: the file is rebuilt byte for byte. Choosing one terminator for the
   // whole file rewrote every LF line of a CRLF file on a one-character change.
   const MIXED = `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] ${ACME} | Acme | Staff\r\n- [ ] ${BETA} | Beta | Platform\n`;

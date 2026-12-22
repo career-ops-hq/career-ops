@@ -129,16 +129,35 @@ function candidateLines(lines) {
 }
 
 /**
+ * Which line indexes of a pipeline.md text a Skip or undo may change: the
+ * candidateLines() scope above, addressed by line index (text.split("\n")).
+ * A caller that selects rows itself — Explore's Skip picks the rows it closes
+ * and hands them back for the undo — uses this, so its selection is the
+ * writer's own row scope instead of a second reading of the file.
+ *
+ * @param {string} text pipeline.md contents
+ * @returns {boolean[]} one flag per line of text.split("\n")
+ */
+export function skipScope(text) {
+  return candidateLines(String(text ?? "").split("\n"));
+}
+
+/**
  * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`.
  *
  * @param {string} text pipeline.md contents
  * @param {string} url posting URL or `local:jds/` reference (inboxRowTarget)
  * @param {boolean} done true = Skip (`[x]`), false = undo (`[ ]`)
+ * @param {{ line?: number }} [options] line: an index into the file's lines
+ *   (text.split("\n")). When given, only that line may be flipped — the undo of
+ *   an Explore Skip names the row it closed, so a second, already-checked row
+ *   with the same URL keeps its state.
  * @returns {{ ok: true, text: string, matched: number, changed: number } | { ok: false, error: string }}
  */
-export function applyInboxSkip(text, url, done) {
+export function applyInboxSkip(text, url, done, options = {}) {
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
+  const only = Number.isInteger(options?.line) ? options.line : null;
 
   // Split on the line terminators themselves, keeping each one, so the file is
   // rebuilt byte for byte: choosing ONE terminator for the whole file (the
@@ -155,6 +174,7 @@ export function applyInboxSkip(text, url, done) {
   let changed = 0;
 
   for (let i = 0; i < lines.length; i++) {
+    if (only !== null && i !== only) continue;
     if (!candidate[i]) continue;
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
@@ -228,10 +248,12 @@ function atomicWrite(file, content) {
  * @param {(path: string, fn: () => unknown, options: object) => Promise<unknown>} withLock
  *   the core's withPipelineLock (pipeline-lock.mjs)
  * @param {{ timeoutMs?: number, retryMs?: number, maxWaitMs?: number }} [lockOptions]
+ * @param {{ line?: number }} [rowOptions] passed to applyInboxSkip: flip only
+ *   that line (an undo naming the exact row a Skip closed)
  * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
  */
-export async function setInboxSkip(pipelinePath, url, done, withLock, lockOptions = {}) {
+export async function setInboxSkip(pipelinePath, url, done, withLock, lockOptions = {}, rowOptions = {}) {
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
 
@@ -243,7 +265,7 @@ export async function setInboxSkip(pipelinePath, url, done, withLock, lockOption
       if (err && err.code === "ENOENT") return { ok: false, error: "not-found" };
       throw err;
     }
-    const result = applyInboxSkip(md, parsed, done);
+    const result = applyInboxSkip(md, parsed, done, rowOptions);
     if (!result.ok) return result;
     if (result.changed > 0) atomicWrite(pipelinePath, result.text);
     return result;

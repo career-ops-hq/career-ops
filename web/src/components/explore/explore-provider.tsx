@@ -83,15 +83,20 @@ export type SourceState = {
   unreachable?: number;
 };
 
+/** A pipeline row a Skip closed: its URL spelling and its line in pipeline.md.
+ *  The undo names both, so it reopens that row and leaves a second, already
+ *  checked row with the same URL as it was. */
+export type SkipRow = { url: string; line: number };
+
 /** What one Explore Skip did, for the notice that offers "Move to Inbox".
- *  `rows` are the pipeline row URLs the click closed — a posting can have
- *  several spellings — and is empty when every row was already closed
- *  (nothing to reopen). */
+ *  `rows` are the pipeline rows the click closed — a posting can have several
+ *  spellings — and is empty when every row was already closed (nothing to
+ *  reopen). */
 export type SkipNotice = {
   url: string;
   company: string;
   title: string;
-  rows: string[];
+  rows: SkipRow[];
   busy?: boolean;
   error?: string;
 };
@@ -519,7 +524,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offers: [offer] }),
       });
-      const d = (await r.json().catch(() => null)) as { skipped?: number; rows?: string[]; error?: string; code?: string } | null;
+      const d = (await r.json().catch(() => null)) as { skipped?: number; rows?: unknown; error?: string; code?: string } | null;
       if (!d || d.error || !r.ok) {
         setError(d?.code === "busy"
           ? msg("Your pipeline file is being updated. Try Skip again in a moment.")
@@ -529,8 +534,15 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       if (!d.skipped) return false;
       setError(null);
       setSkipped((s) => new Set([...s, offer.url]));
-      // Every row the skip changed, so Move to Inbox reopens all of them.
-      const rows = Array.isArray(d.rows) ? d.rows.filter((row): row is string => typeof row === "string") : [];
+      // Every row the skip changed, so Move to Inbox reopens all of them —
+      // each by its URL and line, so an already checked row with the same URL
+      // is left alone.
+      const rows: SkipRow[] = Array.isArray(d.rows)
+        ? d.rows.filter((row): row is SkipRow =>
+            !!row && typeof row === "object"
+            && typeof (row as SkipRow).url === "string"
+            && Number.isInteger((row as SkipRow).line))
+        : [];
       setSkipNotice({ url: offer.url, company: offer.company, title: offer.title, rows });
       // The closed row leaves the Inbox and the pipeline counts: refresh the
       // server-rendered views the way an Add does.
@@ -560,10 +572,18 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     if (!notice || notice.rows.length === 0 || notice.busy) return;
     setSkipNotice({ ...notice, busy: true, error: undefined });
     const pending = [...notice.rows];
+    let reopened = 0;
+    const refresh = () => {
+      router.refresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
+      }
+    };
     try {
       while (pending.length > 0) {
-        await queueInboxSkip(skipChains.current, pending[0], false);
+        await queueInboxSkip(skipChains.current, pending[0].url, false, undefined, { line: pending[0].line });
         pending.shift();
+        reopened += 1;
       }
       setSkipped((s) => {
         const next = new Set(s);
@@ -571,15 +591,15 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       setSkipNotice((current) => (current && current.url === notice.url ? null : current));
-      router.refresh();
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
-      }
+      refresh();
     } catch (e) {
       const error = e instanceof Error ? e.message : "Could not undo this skip. Please try again.";
       setSkipNotice((current) => (current && current.url === notice.url
         ? { ...notice, rows: pending, busy: false, error }
         : current));
+      // Rows before the failure did reopen: the Inbox and the pipeline counts
+      // must hear about them too, even though the rest stay for the retry.
+      if (reopened > 0) refresh();
     }
   }, [router, skipNotice]);
 

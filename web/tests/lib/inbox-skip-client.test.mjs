@@ -136,3 +136,15 @@ for (const body of [null, {}, { ok: false }, { ok: true }, { ok: true, done: tru
     await assert.rejects(queueInboxSkip(new Map(), url, false, async () => Response.json(body)), /Could not confirm/);
   });
 }
+
+test("an undo that names a line sends it; a plain toggle sends no line", async () => {
+  const seen = [];
+  const request = async (endpoint, options) => {
+    const body = JSON.parse(options.body);
+    seen.push(body);
+    return ok(body.done);
+  };
+  await queueInboxSkip(new Map(), url, false, request, { line: 7 });
+  await queueInboxSkip(new Map(), url, false, request);
+  assert.deepEqual(seen, [{ url, done: false, line: 7 }, { url, done: false }]);
+});
