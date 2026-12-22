@@ -2829,12 +2829,20 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     }
   }
 
-  // applications.md — extract URLs from report links and any inline URLs
-  for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) {
-    const key = seenJobKey(match[0]);
+  // applications.md — each row's URL cell, read whole (extractCellUrl, #3516).
+  // The inline scan below stops at the first `)`, which cuts a URL with
+  // parentheses (a Workday slug such as `…Engineer-(Remote)_R1234`) short.
+  const pinTrackerUrl = (url) => {
+    const key = seenJobKey(url);
     seen.add(key);
-    recordUrlVariant(variants, key, languageFormsFromUrl(match[0]));
+    recordUrlVariant(variants, key, languageFormsFromUrl(url));
+  };
+  for (const { url } of trackerRoleRows(applicationsText)) {
+    if (/^https?:\/\//i.test(url)) pinTrackerUrl(url);
   }
+
+  // Every inline URL as before, for Notes and lines outside the table.
+  for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) pinTrackerUrl(match[0]);
 
   // Counted against the finished set: a released row that applications.md or an
   // actionable pipeline row pinned again is not eligible, and saying so keeps the
