@@ -171,3 +171,46 @@ test("/api/inbox/skip skips, undoes and refuses as before, with the checkout's l
   });
   assert.equal(fs.readdirSync(path.join(data, "data")).join(","), "pipeline.md", "a temp file or lock was left behind");
 });
+
+test("an undo takes the long row text Skip returned for a long URL", async () => {
+  const data = tempDir("inbox-skip-long-row-");
+  fs.mkdirSync(path.join(data, "data"));
+  const file = path.join(data, "data", "pipeline.md");
+  const url = "https://boards.greenhouse.io/acme/jobs/" + "1".repeat(1990);
+  const open = `- [ ] ${url} | Acme | Platform Engineer`;
+  const closed = `- [x] ${url} | Acme | Platform Engineer`;
+  assert.ok(url.length <= 2048 && closed.length > 2000, "fixture: a valid URL whose row passes 2000 chars");
+  fs.writeFileSync(file, ["## Pending", "", open, ""].join("\n"));
+
+  await withRoots(ROOT, data, async () => {
+    assert.deepEqual(await post({ url }), { status: 200, body: { ok: true, done: true, matched: 1, changed: 1 } });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", closed, ""].join("\n"));
+    assert.deepEqual(await post({ url, done: false, row: closed }), {
+      status: 200, body: { ok: true, done: false, matched: 1, changed: 1 },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", open, ""].join("\n"));
+  });
+});
+
+test("an undo names which identical row it means with at, and at must be a whole number", async () => {
+  const data = tempDir("inbox-skip-at-");
+  fs.mkdirSync(path.join(data, "data"));
+  const file = path.join(data, "data", "pipeline.md");
+  const row = `- [x] ${BETA} | Beta | Platform Engineer | NYC`;
+  const open = row.replace("- [x]", "- [ ]");
+  fs.writeFileSync(file, ["## Pending", "", row, open, ""].join("\n"));
+
+  await withRoots(ROOT, data, async () => {
+    // Two lines carry the URL, so two match; Skip closes only the open one.
+    assert.deepEqual(await post({ url: BETA }), { status: 200, body: { ok: true, done: true, matched: 2, changed: 1 } });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, row, ""].join("\n"));
+    // at: 1 is the copy Skip just closed (the second identical line).
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1 }), {
+      status: 200, body: { ok: true, done: false, matched: 1, changed: 1 },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, open, ""].join("\n"));
+    assert.deepEqual(await post({ url: BETA, done: false, at: -1 }), { status: 400, body: { error: "at must be the row's ordinal" } });
+    assert.deepEqual(await post({ url: BETA, done: false, at: 1.5 }), { status: 400, body: { error: "at must be the row's ordinal" } });
+    assert.deepEqual(await post({ url: BETA, done: false, at: "1" }), { status: 400, body: { error: "at must be the row's ordinal" } });
+  });
+});

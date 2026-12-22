@@ -142,24 +142,41 @@ export function skipScope(text) {
   return candidateLines(String(text ?? "").split("\n"));
 }
 
+/** What names a checkbox row: the line with the checkbox state left out. */
+function rowIdentity(line) {
+  const m = String(line).match(CHECKBOX_LINE);
+  return m ? `${m[1]}[]${m[3]}` : String(line);
+}
+
 /**
  * Flip `- [ ]` ↔ `- [x]` on Pending rows whose job URL equals `url`.
  *
  * @param {string} text pipeline.md contents
  * @param {string} url posting URL or `local:jds/` reference (inboxRowTarget)
  * @param {boolean} done true = Skip (`[x]`), false = undo (`[ ]`)
- * @param {{ row?: string }} [options] row: the exact line a Skip closed — the
- *   line as it stands in the file after the flip, checkbox included. When
- *   given, only a line equal to it may be flipped: the undo of an Explore Skip
- *   names the row it closed, so a second, already-checked row with the same URL
- *   keeps its state. A line number would be the wrong identity — adding or
- *   removing a row above (reconcile) moves another row into the old index.
- * @returns {{ ok: true, text: string, matched: number, changed: number } | { ok: false, error: string }}
+ * @param {{ row?: string, at?: number }} [options] row: the line a Skip closed —
+ *   the line as it stands in the file after the flip, checkbox included. When
+ *   given, only the row with that text (minus its checkbox state) may be
+ *   flipped: the undo of an Explore Skip names the row it closed, so a second,
+ *   already-checked row with the same URL keeps its state. A line number would
+ *   be the wrong identity — adding or removing a row above (reconcile) moves
+ *   another row into the old index. The checkbox is not part of the identity
+ *   either: an undo whose write landed but whose answer was lost retries with
+ *   the checked text, finds the row now unchecked and changes nothing
+ *   (matched, changed 0). `at`: which of identical rows (same identity, so
+ *   same text, before and after the flip) this one is — the n-th (0-based) in
+ *   the file. Two copies of one URL row are only one row when `at` names it.
+ * @returns {{ ok: true, text: string, matched: number, changed: number,
+ *   rows: { row: string, at: number }[] } | { ok: false, error: string }}
+ *   rows: the lines the change wrote — as they stand in text now, with `at`
+ *   the ordinal to hand back as the row handle.
  */
 export function applyInboxSkip(text, url, done, options = {}) {
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
   const onlyRow = typeof options?.row === "string" && options.row !== "" ? options.row : null;
+  const onlyIdentity = onlyRow === null ? null : rowIdentity(onlyRow);
+  const onlyAt = Number.isInteger(options?.at) && options.at >= 0 ? options.at : null;
 
   // Split on the line terminators themselves, keeping each one, so the file is
   // rebuilt byte for byte: choosing ONE terminator for the whole file (the
@@ -174,9 +191,17 @@ export function applyInboxSkip(text, url, done, options = {}) {
   const want = done ? "x" : " ";
   let matched = 0;
   let changed = 0;
+  const rows = [];
+  // `at` counts identical rows in the file as it stands — the checkbox is not
+  // part of the identity, so flipping one row never moves another's ordinal.
+  const identityCounts = new Map();
 
   for (let i = 0; i < lines.length; i++) {
-    if (onlyRow !== null && lines[i] !== onlyRow) continue;
+    const identity = rowIdentity(lines[i]);
+    const at = identityCounts.get(identity) ?? 0;
+    identityCounts.set(identity, at + 1);
+    if (onlyIdentity !== null && identity !== onlyIdentity) continue;
+    if (onlyAt !== null && at !== onlyAt) continue;
     if (!candidate[i]) continue;
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
@@ -186,7 +211,9 @@ export function applyInboxSkip(text, url, done, options = {}) {
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
     if (currentlyDone === done) continue;
-    parts[lineOffsets[i]] = `${m[1]}[${want}]${rest}`;
+    const line = `${m[1]}[${want}]${rest}`;
+    parts[lineOffsets[i]] = line;
+    rows.push({ row: line, at });
     changed += 1;
   }
 
@@ -196,6 +223,7 @@ export function applyInboxSkip(text, url, done, options = {}) {
     text: parts.join(""),
     matched,
     changed,
+    rows,
   };
 }
 

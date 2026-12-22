@@ -59,7 +59,7 @@ function assertSkipped(result, skipped, urls) {
   const out = JSON.parse(result.stdout);
   assert.equal(out.skipped, skipped);
   assert.deepEqual(out.rows.map((row) => row.url), urls);
-  assert.ok(out.rows.every((row) => typeof row.row === 'string' && row.row.startsWith('- [x] ')), 'each row carries the line it wrote');
+  assert.ok(out.rows.every((row) => typeof row.row === 'string' && row.row.startsWith('- [x] ') && Number.isInteger(row.at) && row.at >= 0), 'each row carries the line it wrote and its ordinal');
   return out;
 }
 

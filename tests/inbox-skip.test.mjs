@@ -79,6 +79,34 @@ try {
     twinUndo.ok && twinUndo.matched === 1 && twinUndo.changed === 1
       && twinUndo.text.split('\n')[3] === `- [x] ${BETA} | Beta | Platform Engineer`
       && twinUndo.text.split('\n')[4] === `- [ ] ${BETA} | Beta | Platform Engineer (re-posted)`);
+  // The undo's write landed but its answer was lost: the retry still names the
+  // checked line while the row is unchecked. Identity ignores the checkbox, so
+  // the retry matches that row and changes nothing — not `unmatched`.
+  const retryUndo = applyInboxSkip(twinUndo.text, BETA, false, { row: TWIN_ROW });
+  check('an undo retried after its write landed matches the row and changes nothing',
+    retryUndo.ok && retryUndo.matched === 1 && retryUndo.changed === 0
+      && retryUndo.text === twinUndo.text);
+  check('a Skip names the lines it wrote, as they stand in the returned text',
+    twinClosed.ok && twinClosed.rows.length === 1 && twinClosed.rows[0].row === TWIN_ROW
+      && twinClosed.rows[0].at === 0);
+  // Identical rows: the same URL, company and role once checked by the user and
+  // once open. Skip closes the open copy; its handle carries `at`, the ordinal
+  // of that line among identical lines, so the undo reopens only that copy.
+  const DUP = ['## Pending', '', `- [x] ${BETA} | Beta | Engineer`, `- [ ] ${BETA} | Beta | Engineer`, ''].join('\n');
+  const dupSkip = applyInboxSkip(DUP, BETA, true);
+  check('a skip over identical rows closes the open copy and names the second',
+    dupSkip.ok && dupSkip.changed === 1 && dupSkip.rows.length === 1 && dupSkip.rows[0].at === 1);
+  const dupHandle = dupSkip.rows[0];
+  const dupUndo = applyInboxSkip(dupSkip.text, BETA, false, { row: dupHandle.row, at: dupHandle.at });
+  check('the undo reopens only the copy at that ordinal, not the checked twin',
+    dupUndo.ok && dupUndo.changed === 1
+      && dupUndo.text.split('\n')[2] === `- [x] ${BETA} | Beta | Engineer`
+      && dupUndo.text.split('\n')[3] === `- [ ] ${BETA} | Beta | Engineer`);
+  const dupRetry = applyInboxSkip(dupUndo.text, BETA, false, { row: dupHandle.row, at: dupHandle.at });
+  check('the undo retry after that stays on the same copy and changes nothing',
+    dupRetry.ok && dupRetry.changed === 0 && dupRetry.text === dupUndo.text);
+  check('the same handle without its ordinal matches both identical copies',
+    applyInboxSkip(dupSkip.text, BETA, false, { row: dupHandle.row }).changed === 2);
   check('a row name that is not a Pending row with that URL is unmatched',
     applyInboxSkip(twinClosed.text, BETA, false, { row: '## Pending' }).error === 'unmatched'
       && applyInboxSkip(twinClosed.text, BETA, false, { row: `- [x] ${BETA} | nobody` }).error === 'unmatched');

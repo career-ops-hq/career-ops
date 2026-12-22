@@ -58,18 +58,19 @@ export function restoreSkippedUrls(urls, persist, onRestored) {
  * @param {string} url
  * @param {boolean} done
  * @param {typeof fetch} [request]
- * @param {{ row?: string }} [options] row: the pipeline line to flip (an
- *   Explore undo names the row its Skip closed; the inbox toggle flips every
- *   matching row)
+ * @param {{ row?: string, at?: number }} [options] row: the pipeline line to
+ *   flip (an Explore undo names the row its Skip closed; the inbox toggle flips
+ *   every matching row); at: which of identical rows it is (0-based)
  * @returns {Promise<void>}
  */
 export function queueInboxSkip(chains, url, done, request = fetch, options = {}) {
   const row = typeof options.row === "string" && options.row !== "" ? options.row : undefined;
+  const at = Number.isInteger(options.at) && options.at >= 0 ? options.at : undefined;
   const next = (chains.get(url) ?? Promise.resolve()).then(async () => {
     const response = await request("/api/inbox/skip", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, done, ...(row === undefined ? {} : { row }) }),
+      body: JSON.stringify({ url, done, ...(row === undefined ? {} : { row }), ...(at === undefined ? {} : { at }) }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
