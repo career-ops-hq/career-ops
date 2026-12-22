@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // NoFluffJobs provider — hits the public search posting API.
 // It intentionally returns only the core scanner job fields; richer skill and
@@ -174,6 +175,10 @@ export default {
     const maxPages = Number(entry.max_pages || MAX_PAGES);
     /** @type {Map<string, { slug: string, job: any }>} */
     const byKey = new Map();
+    // The loop ends without a `break` only when it ran out of pages, which is a
+    // short read whenever the search had more to give (#9861-adjacent: the
+    // board looks complete and portal-health logs it reachable).
+    let exhausted = false;
 
     for (let pageTo = 1; pageTo <= maxPages; pageTo++) {
       const { url, body } = buildRequest(entry, pageTo);
@@ -192,10 +197,15 @@ export default {
         byKey.set(group.key, group); // keeps the first-seen position on replacement
       }
       const totalPages = Number(json?.totalPages || 0);
-      if (totalPages && pageTo >= totalPages) break;
-      if (json.postings.length === 0) break;
+      if (totalPages && pageTo >= totalPages) { exhausted = true; break; }
+      if (json.postings.length === 0) { exhausted = true; break; }
     }
 
-    return [...byKey.values()].map(group => group.job);
+    const jobs = [...byKey.values()].map(group => group.job);
+    // A probe (verify-portals passes maxPages) reads one page on purpose, so a
+    // cap it chose itself is not a short read to report.
+    const probe = Number(ctx?.maxPages) > 0;
+    if (!exhausted && !probe) return markTruncated(jobs, 'page-cap', { fetched: jobs.length });
+    return jobs;
   },
 };

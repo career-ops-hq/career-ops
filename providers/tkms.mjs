@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // TKMS (thyssenkrupp Marine Systems) provider — the careers app at
 // jobs.tkmsgroup.com. Single-employer, but the backend is a shared job-board
@@ -166,6 +167,9 @@ export default {
     const maxPages = Math.min(resolveMaxPages(entry), probeMax);
     const jobs = [];
     const seen = new Set();
+    // Either cap — the page walk or MAX_JOBS — leaves postings unread, and
+    // `nextPage` says so: it is only null on the real last page.
+    let atCap = maxPages > 0;
 
     for (let page = 0; page < maxPages; page++) {
       if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
@@ -176,7 +180,7 @@ export default {
         body: JSON.stringify({ searchQuery: '', filter: {}, subclient: cfg.subclient, locale: cfg.locale, page }),
       });
       const { nextPage, rows } = parseQuery(json, cfg);
-      if (rows.length === 0) break;
+      if (rows.length === 0) { atCap = false; break; }
 
       let fresh = 0;
       for (const row of rows) {
@@ -188,9 +192,13 @@ export default {
         jobs.push(job);
         if (jobs.length >= MAX_JOBS) break;
       }
-      if (fresh === 0) break; // server looped / ignored page
+      if (fresh === 0) { atCap = false; break; } // server looped / ignored page
       if (jobs.length >= MAX_JOBS) break;
-      if (nextPage === null) break; // last page
+      if (nextPage === null) { atCap = false; break; } // last page
+    }
+    // A probe (verify-portals passes maxPages) reads one page on purpose.
+    if (atCap && !(Number(ctx?.maxPages) > 0)) {
+      return markTruncated(jobs, jobs.length >= MAX_JOBS ? 'job-cap' : 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },
