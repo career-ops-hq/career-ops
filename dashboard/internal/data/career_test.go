@@ -1038,6 +1038,26 @@ func TestParseApplicationsKeepsNumberOfTabRowWithOddOpening(t *testing.T) {
 	}
 }
 
+// The number of a row that opens with a pipe and a tab is one tracker-parse.mjs
+// does not read, so such a row is read as it always was: at its place under any
+// column order, and not at all when it is a cell short.
+func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
+	tempDir, _ := writeTracker(t, strings.Join([]string{
+		"| Company | # | Role | Score | Status |",
+		"|---------|---|------|-------|--------|",
+		"|\tExample Co\t7\tEngineer\t4/5\tApplied",
+		"|\tSample Inc\t8\tEngineer\t4/5\t",
+		"",
+	}, "\n"))
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 1 {
+		t.Fatalf("expected 1 application, got %d", len(apps))
+	}
+	if got := apps[0]; got.Number != 7 || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d %q %q %q, want #7 Example Co / Engineer / Applied", got.Number, got.Company, got.Role, got.Status)
+	}
+}
+
 // A pipe row with an empty # cell keeps its columns, also when the header has a
 // column of the user's own and the cell after # holds a number.
 func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {

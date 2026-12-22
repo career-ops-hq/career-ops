@@ -166,21 +166,6 @@
         "—",
         ""
       ]
-    },
-    {
-      "name": "legacy tab row whose # cell is empty",
-      "line": "| \t2026-09-10\tTabCo\tEngineer\t4/5\tApplied\t❌\t—\tseed",
-      "cells": [
-        "",
-        "2026-09-10",
-        "TabCo",
-        "Engineer",
-        "4/5",
-        "Applied",
-        "❌",
-        "—",
-        "seed"
-      ]
     }
   ]
 }
