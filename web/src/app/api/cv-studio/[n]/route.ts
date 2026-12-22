@@ -80,22 +80,11 @@ export async function POST(req: Request, { params }: RouteContext) {
     if (saving.has(load.reportNum)) return NextResponse.json({ error: "busy" }, { status: 409 });
     // The reset itself would be refused, so Apply keeps the PDF of the other tab's edits.
     if (changedElsewhere(load.reportNum, load.doc.sourceHash, body)) return refusal("changed");
-    const parsed = parseEdits(body.edits, load.doc.sourceHash);
-    const cleared = parsed && !parsed.stale ? parsed.edits : null;
     saving.add(load.reportNum);
     try {
-      // The cleared edits and the PDF Apply uses change together, or neither
-      // does: another tab can save while this waits for the index lock. A newer
-      // save from this same tab already holds the reset, so it is no reason to stop.
-      let revision: string | undefined;
-      const result = await restoreIndexedFullPdf(load.reportNum, () => {
-        if (!cleared) return !changedElsewhere(load.reportNum, load.doc.sourceHash, body);
-        const stored = store(load.reportNum, cleared, body);
-        if ("revision" in stored) revision = stored.revision;
-        return !("refused" in stored && stored.refused === "changed");
-      });
-      if (result.reason === "changed") return refusal("changed");
-      return NextResponse.json({ ...result, revision });
+      // Asked again under the index lock: another tab can save while this waits for it.
+      const result = await restoreIndexedFullPdf(load.reportNum, () => !changedElsewhere(load.reportNum, load.doc.sourceHash, body));
+      return result.reason === "changed" ? refusal("changed") : NextResponse.json(result);
     } catch (err) {
       if (err instanceof Error && err.name === "LockTimeoutError") return NextResponse.json({ error: "busy" }, { status: 409 });
       throw err;

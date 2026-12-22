@@ -80,7 +80,7 @@ test("a Studio tab that missed another tab's edit says so and does not replace i
   await second.getByRole("button", { name: "Undo", exact: true }).click();
   await settled(["s0i0b0"]);
 
-  // With an edited PDF in the index, Reset stores the cleared edits and the full PDF in one request.
+  // With an edited PDF in the index, Reset also points Apply back at the full one.
   const index = path.join(root, "data", "pdf-index.tsv");
   fs.mkdirSync(path.join(root, "data"), { recursive: true });
   for (const name of ["cv-fixture-alpha-2026-10-28.pdf", "cv-fixture-alpha-2026-10-28-edited.pdf"]) fs.writeFileSync(path.join(root, "output", name), "%PDF");
@@ -90,18 +90,44 @@ test("a Studio tab that missed another tab's edit says so and does not replace i
   useEdited();
   let answer = restored();
   await reset.click();
-  assert.equal(typeof (await (await answer).json()).revision, "string");
+  assert.deepEqual(await (await answer).json(), { restored: true });
   await settled([]);
   assert.doesNotMatch(fs.readFileSync(index, "utf8"), /-edited\.pdf/);
   await second.getByRole("button", { name: "Undo", exact: true }).click();
   await settled(["s0i0b0"]);
   // An undo clicked while Reset is still on its way is the last word.
   useEdited();
+  let release;
+  const undone = new Promise((resolve) => { release = resolve; });
+  await second.route("**/api/cv-studio/**", async (route) => {
+    if (route.request().method() === "POST") await undone;
+    await route.continue();
+  });
+  answer = restored();
+  const cleared = saved(second);
+  await reset.click();
+  assert.equal((await cleared).status(), 200);
+  await second.getByRole("button", { name: "Undo", exact: true }).click();
+  reply = saved(second);
+  release();
+  assert.equal((await answer).status(), 200);
+  assert.equal((await reply).status(), 200);
+  await settled(["s0i0b0"]);
+
+  assert.equal(await notice(second).count(), 0);
+
+  // A Reset refused because another tab saved leaves that tab's edits and the PDF alone.
+  useEdited();
+  await first.reload();
+  await first.getByRole("button", { name: "Show bullet", exact: true }).waitFor();
+  reply = saved(first);
+  await first.getByRole("button", { name: "Show bullet", exact: true }).click();
+  assert.equal((await reply).status(), 200);
+  const theirs = stored();
   answer = restored();
   await reset.click();
-  await second.getByRole("button", { name: "Undo", exact: true }).click();
-  await answer;
-  await second.waitForTimeout(1500);
-  await settled(["s0i0b0"]);
-  assert.equal(await notice(second).count(), 0);
+  assert.equal((await answer).status(), 409);
+  await notice(second).waitFor();
+  assert.deepEqual(stored(), theirs);
+  assert.match(fs.readFileSync(index, "utf8"), /-edited\.pdf/);
 });
