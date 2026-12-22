@@ -401,7 +401,11 @@ release_lock() {
       node --input-type=module -e 'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.env.PDF_SERVER_MODULE).href); await m.stopSharedPdfServer(process.env.PDF_SERVER_ROOT);' \
       >/dev/null 2>&1 || true
   fi
-  rm -f "$LOCK_FILE"
+  # This trap also fires for a run refused by acquire_lock and for --status,
+  # --watch and --dry-run, which never take the lock. Only remove our own.
+  if [[ "$(cat "$LOCK_FILE" 2>/dev/null || true)" == "$MAIN_PID" ]]; then
+    rm -f "$LOCK_FILE"
+  fi
 }
 
 trap release_lock EXIT

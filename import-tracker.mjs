@@ -135,9 +135,16 @@ function isoDate(y, m, d) {
 
 const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[ T,].*)?$/;
 
+// A spreadsheet's long date format leads with the weekday ("Tuesday, December 1, 2026"),
+// and a hand-typed date often carries an ordinal ("Dec 1st, 2026", "3rd Jul 2026").
+const WEEKDAY_PREFIX = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/i;
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const ORDINAL_DAY = /\b(\d{1,2})(?:st|nd|rd|th)\b/i;
+
 /**
  * Read a date the way trackers and spreadsheets export it.
- * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026".
+ * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026",
+ *   "Jul 3rd, 2026", "Friday, July 3, 2026".
  * @param {boolean} dayFirst - How to read a slash date.
  * @returns {string|null} YYYY-MM-DD, or null when the value is empty or unreadable.
  */
@@ -147,11 +154,16 @@ export function readSourceDate(raw, dayFirst) {
   if (m) return isoDate(m[1], +m[2], +m[3]);
   m = SLASH_DATE.exec(s);
   if (m) return dayFirst ? isoDate(m[3], +m[2], +m[1]) : isoDate(m[3], +m[1], +m[2]);
-  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(s);
-  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) return isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
-  m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(s);
-  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) return isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
-  return null;
+  const weekday = WEEKDAY_PREFIX.exec(s);
+  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1');
+  let iso = null;
+  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(named);
+  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
+  m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(named);
+  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
+  // A weekday that does not fall on the date means one of the two is a typo: no readable date.
+  if (iso && weekday && WEEKDAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()] !== weekday[1].slice(0, 3).toLowerCase()) return null;
+  return iso;
 }
 
 /**
