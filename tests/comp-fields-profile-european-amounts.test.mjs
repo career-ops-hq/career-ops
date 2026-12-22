@@ -53,3 +53,15 @@ test('the usual US spellings read as before', () => {
   assert.deepEqual(parseProfileAmount('$150K-$200K base, 401k'), { min: 150000, max: 200000 });
   assert.deepEqual(parseProfileAmount('$1,250.50'), { min: 1250.5, max: 1250.5 });
 });
+
+test('a currency code after each bound does not split the range', () => {
+  const range = { min: 70000, max: 80000 };
+  for (const text of ['70.000 EUR - 80.000 EUR', 'EUR 70.000 - EUR 80.000', '70000 USD - 80000 USD']) {
+    assert.deepEqual(parseProfileAmount(text), range, text);
+  }
+});
+
+test('three decimals after more than three digits stay decimals', () => {
+  assert.deepEqual(parseProfileAmount('$120000.000'), { min: 120000, max: 120000 });
+  assert.deepEqual(parseProfileAmount('70.000'), { min: 70000, max: 70000 });
+});
