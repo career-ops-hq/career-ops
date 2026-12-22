@@ -3,7 +3,7 @@ import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
-import { removeReportFile, reportInUse, reportRemovalDecision, trackerUnreadable } from "@/lib/orphan-report.mjs";
+import { removeReportFile, reportInUse, reportLinksInRow, reportRemovalDecision, trackerUnreadable } from "@/lib/orphan-report.mjs";
 import { readTrackerFile } from "@/lib/core/tracker-files.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -52,6 +52,18 @@ export async function POST(req: Request) {
     return Response.json({ error: "Another delete is already in progress — try again in a moment." }, { status: 409 });
   }
   if (!dryRun) deleting = true;
+
+  // Read the row's own report links before it goes: the CLI names only the
+  // Report cell, so a second report linked from another cell of the same row
+  // would otherwise stay behind unmentioned.
+  let rowReports: string[] = [];
+  if (!dryRun) {
+    try {
+      rowReports = reportLinksInRow(readTrackerFile(careerOpsRoot()), num);
+    } catch {
+      rowReports = [];
+    }
+  }
 
   const args = [rootScript("tracker"), "delete", "--num", num];
   if (dryRun) args.push("--dry-run");
@@ -160,12 +172,18 @@ export async function POST(req: Request) {
       else if (orphan && unreadable) removed = { removed: false, reason: "tracker-unreadable" };
       else if (orphan) removed = removeReportFile(root, orphan);
     }
+    // What stayed on disk from that row: everything it linked, minus the one
+    // report this request removed.
+    const normalize = (value: string) => value.trim().replace(/^(?:\.\.\/)+/, "");
+    const gone = removed?.removed && orphan ? normalize(orphan) : "";
+    const reportsKept = dryRun ? [] : rowReports.filter((link) => normalize(link) !== gone);
     return Response.json({
       ok: true,
       dryRun,
       orphanReport: orphan,
       reportRemoved: removed?.removed ?? false,
       reportRemoveReason: removed?.reason,
+      reportsKept,
     });
   } finally {
     if (!dryRun) deleting = false;

@@ -176,3 +176,35 @@ export function reportRemovalDecision({ orphan, previewed, deleteReport }) {
   if (deleteReport !== true || !stripDots(orphan)) return null;
   return stripDots(previewed) === stripDots(orphan) ? { remove: true } : { remove: false, reason: "changed" };
 }
+
+/**
+ * Every report a tracker row links, from the row itself. `tracker.mjs delete`
+ * names only the Report cell, so a row that also links a report from another
+ * cell would leave the second one behind unmentioned; this is what lets the
+ * panel say both were kept.
+ *
+ * @param {string | null | undefined} markdown - The tracker's contents, read
+ *   before the row is removed.
+ * @param {string | number} n - The application number the row starts with.
+ * @param {{ linkTargets?: (cell: string) => string[] }} [options]
+ * @returns {string[]} The report paths the row links, without a leading `../`.
+ */
+export function reportLinksInRow(markdown, n, { linkTargets = markdownLinkTargets } = {}) {
+  const wanted = String(n ?? "").trim();
+  if (!wanted) return [];
+  for (const line of String(markdown ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) continue;
+    const cells = trimmed.split("|").slice(1, -1);
+    if (cells.length === 0 || cells[0].trim() !== wanted) continue;
+    const links = [];
+    for (const cell of cells) {
+      for (const target of linkTargets(cell)) {
+        const named = stripDots(target);
+        if (named && !/^https?:\/\//i.test(named) && !links.includes(named)) links.push(named);
+      }
+    }
+    return links;
+  }
+  return [];
+}

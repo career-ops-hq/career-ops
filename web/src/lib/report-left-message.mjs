@@ -10,9 +10,14 @@
 
 /**
  * @param {unknown} reason - The route's `reportRemoveReason`.
- * @returns {string} An i18n key with the `{n}` and `{file}` placeholders.
+ * @param {string[]} [files] - The reports that stayed. More than one gets the
+ *   plural sentence, because a deleted row can link a report from more than one
+ *   cell and the CLI names only the Report cell.
+ * @returns {string} An i18n key with the `{n}` and `{file}` placeholders. For
+ *   the plural case `{file}` is the comma-joined list.
  */
-export function reportLeftMessage(reason) {
+export function reportLeftMessage(reason, files = []) {
+  if (Array.isArray(files) && files.length > 1) return "Application #{n} was removed. These reports were kept: {file}.";
   switch (reason) {
     case "missing":
       return "Application #{n} was removed. Its report file ({file}) was already gone.";

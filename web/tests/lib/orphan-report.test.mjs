@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { removeReportFile, reportInUse, reportPathInRoot, reportRemovalDecision, trackerUnreadable } from "../../src/lib/orphan-report.mjs";
+import { removeReportFile, reportInUse, reportLinksInRow, reportPathInRoot, reportRemovalDecision, trackerUnreadable } from "../../src/lib/orphan-report.mjs";
 
 function dataRoot() {
   // realpath: on macOS the temp folder is a link and paths start with /private.
@@ -189,4 +189,25 @@ test("a link whose parent folder resolves to reports/ itself is still removed", 
   assert.equal(removeReportFile(root, "reports/self/alias.md").removed, true);
   assert.equal(fs.existsSync(alias), false, "the link is gone");
   assert.equal(fs.existsSync(path.join(reports, "original.pdf")), true, "the PDF it pointed at stays");
+});
+
+test("a row that links two reports reports both, so both can be named", () => {
+  const markdown = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 44 | 2026-10-02 | Acme | Designer | 3.8/5 | Applied | [cv](../pdfs/44.pdf) | [44](../reports/044-acme.md) | also evaluated in [2](../reports/002-acme.md) |",
+  ].join("\n");
+  assert.deepEqual(reportLinksInRow(markdown, "44"), ["pdfs/44.pdf", "reports/044-acme.md", "reports/002-acme.md"]);
+  assert.deepEqual(reportLinksInRow(markdown, 44), ["pdfs/44.pdf", "reports/044-acme.md", "reports/002-acme.md"], "the number can arrive as a string or a number");
+  assert.deepEqual(reportLinksInRow(markdown, "45"), [], "a row that is not there links nothing");
+  assert.deepEqual(reportLinksInRow(null, "44"), []);
+});
+
+test("the row's own links skip http destinations", () => {
+  const markdown = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 7 | 2026-10-02 | Acme | Designer | 3.8/5 | Applied | — | [7](../reports/007-acme.md) | [posting](https://acme.example/jobs/7) |",
+  ].join("\n");
+  assert.deepEqual(reportLinksInRow(markdown, "7"), ["reports/007-acme.md"]);
 });

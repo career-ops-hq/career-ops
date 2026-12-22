@@ -16,7 +16,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
   const [open, setOpen] = useState(false);
   const [orphan, setOrphan] = useState<string | null>(null);
   const [removeReport, setRemoveReport] = useState(false);
-  const [left, setLeft] = useState<string | null>(null);
+  const [left, setLeft] = useState<{ reason: string; files: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -61,9 +61,13 @@ export function DeleteFromTracker({ n }: { n: string }) {
       // The row is gone. If the report was asked for and stayed behind, say so
       // here: the delete control went with the row, so sending the user back to
       // repeat a delete that already happened would be wrong.
-      if (removeReport && !d.reportRemoved) {
+      const kept = Array.isArray(d.reportsKept) ? d.reportsKept.filter((value: unknown): value is string => typeof value === "string") : [];
+      if ((removeReport && !d.reportRemoved) || kept.length > 0) {
         setBusy(false);
-        setLeft(typeof d.reportRemoveReason === "string" ? d.reportRemoveReason : "failed");
+        setLeft({
+          reason: typeof d.reportRemoveReason === "string" ? d.reportRemoveReason : "unlink-failed",
+          files: kept.length ? kept : orphan ? [orphan] : [],
+        });
         return;
       }
       router.push("/pipeline");
@@ -77,7 +81,12 @@ export function DeleteFromTracker({ n }: { n: string }) {
   if (left) {
     return (
       <div className="rounded-lg border border-amber-400/30 bg-amber-500/[0.06] p-3 text-xs">
-        <p className="text-foreground">{t(reportLeftMessage(left), { n, file: orphan ?? "" })}</p>
+        <p className="text-foreground">
+          {t(reportLeftMessage(left.reason, left.files), {
+            n,
+            file: left.files.length > 1 ? left.files.join(", ") : left.files[0] ?? orphan ?? "",
+          })}
+        </p>
         <button
           onClick={() => {
             router.push("/pipeline");

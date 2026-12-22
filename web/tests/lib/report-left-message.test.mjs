@@ -31,3 +31,11 @@ test("the module has no Node imports, so a client component can import it", asyn
   const source = fs.readFileSync(path.join(import.meta.dirname, "../../src/lib/report-left-message.mjs"), "utf8");
   assert.doesNotMatch(source, /^import /m, "no imports at all, so no node:fs can ride along");
 });
+
+test("more than one kept report gets the plural sentence, and one keeps the reason's own", () => {
+  const plural = reportLeftMessage("in-use", ["reports/044-acme.md", "reports/002-acme.md"]);
+  assert.equal(plural, "Application #{n} was removed. These reports were kept: {file}.");
+  assert.equal(reportLeftMessage("in-use", ["reports/044-acme.md"]), reportLeftMessage("in-use"), "one file reads exactly as before");
+  assert.equal(reportLeftMessage("in-use", []), reportLeftMessage("in-use"));
+  assert.equal(reportLeftMessage("in-use", "not an array"), reportLeftMessage("in-use"), "a non-array is ignored");
+});
