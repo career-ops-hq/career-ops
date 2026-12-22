@@ -3013,18 +3013,165 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
         // stays valid (`url(/tmp/cv(1)/photo.png)` would be a bad URL token).
         const cssQuote = (value) => '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
           .replace(/\n/g, '\\a ').replace(/\r/g, '\\d ').replace(/\f/g, '\\c ') + '"';
+        // Rewrite only real CSS URL tokens — url(), an @import string and an
+        // image-set() string candidate. CSS is scanned, not pattern-matched,
+        // so a string (`content: "see url(logo.png)"`) and a comment stay as
+        // written, while a quoted url() may hold parentheses and URL( names
+        // the same function as url(.
         const rewriteCssUrls = (css, resolve) => {
-          // Quoted url() may hold parentheses, so the quoted forms are matched
-          // before the bare one; URL( and Url( are the same function in CSS.
-          let out = css.replace(/url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|((?:[^()\s'"\\]|\\[\s\S])*))\s*\)/gi, (match, dq, sq, bare) => {
-            const next = resolve(cssUnescape(dq ?? sq ?? bare ?? ''));
-            return next ? `url(${cssQuote(next)})` : match;
-          });
-          out = out.replace(/@import(\s+)(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)')/gi, (match, lead, dq, sq) => {
-            const next = resolve(cssUnescape(dq ?? sq ?? ''));
-            return next ? `@import${lead}${cssQuote(next)}` : match;
-          });
-          return out;
+          const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+          const isNameChar = (ch) => /[A-Za-z0-9_-]/.test(ch) || ch.charCodeAt(0) >= 0x80;
+          const stringEnd = (text, start) => {
+            const quote = text[start];
+            let k = start + 1;
+            while (k < text.length) {
+              const ch = text[k];
+              if (ch === '\\') { k += 2; continue; }
+              if (ch === quote) return k + 1;
+              if (ch === '\n' || ch === '\r' || ch === '\f') return k;
+              k++;
+            }
+            return k;
+          };
+          // { end, raw } for the url( token whose '(' is at open, or null when
+          // it is not a well-formed url token (left as the author wrote it).
+          const urlToken = (text, open) => {
+            let k = open + 1;
+            while (k < text.length && isSpace(text[k])) k++;
+            if (text[k] === '"' || text[k] === "'") {
+              const end = stringEnd(text, k);
+              if (end - 1 <= k || text[end - 1] !== text[k]) return null;
+              let t = end;
+              while (t < text.length && isSpace(text[t])) t++;
+              if (text[t] !== ')') return null;
+              return { end: t + 1, raw: text.slice(k + 1, end - 1) };
+            }
+            const from = k;
+            while (k < text.length && text[k] !== ')' && !isSpace(text[k])) {
+              if (text[k] === '\\') { k += 2; continue; }
+              if (text[k] === '"' || text[k] === "'" || text[k] === '(') return null;
+              k++;
+            }
+            const raw = text.slice(from, k);
+            while (k < text.length && isSpace(text[k])) k++;
+            if (text[k] !== ')') return null;
+            return { end: k + 1, raw };
+          };
+          // Index of the ')' closing the '(' at open, or -1.
+          const groupEnd = (text, open) => {
+            let k = open + 1;
+            let depth = 1;
+            while (k < text.length) {
+              const ch = text[k];
+              if (ch === '/' && text[k + 1] === '*') {
+                const end = text.indexOf('*/', k + 2);
+                if (end < 0) return -1;
+                k = end + 2; continue;
+              }
+              if (ch === '"' || ch === "'") { k = stringEnd(text, k); continue; }
+              if (ch === '\\') { k += 2; continue; }
+              if (ch === '(') depth++;
+              else if (ch === ')') { depth--; if (depth === 0) return k; }
+              k++;
+            }
+            return -1;
+          };
+          const emit = (raw) => {
+            const next = resolve(cssUnescape(raw));
+            return next ? cssQuote(next) : null;
+          };
+          // image-set( "a.png" 1x, url(b.png) 2x ): a candidate may name its
+          // image with a bare string, which is a URL token of its own.
+          const rewriteImageSet = (args) => {
+            const parts = [];
+            let depth = 0;
+            let from = 0;
+            let k = 0;
+            while (k < args.length) {
+              const ch = args[k];
+              if (ch === '/' && args[k + 1] === '*') {
+                const end = args.indexOf('*/', k + 2);
+                k = end < 0 ? args.length : end + 2; continue;
+              }
+              if (ch === '"' || ch === "'") { k = stringEnd(args, k); continue; }
+              if (ch === '\\') { k += 2; continue; }
+              if (ch === '(') depth++;
+              else if (ch === ')' && depth > 0) depth--;
+              else if (ch === ',' && depth === 0) { parts.push(args.slice(from, k)); from = k + 1; }
+              k++;
+            }
+            parts.push(args.slice(from));
+            return parts.map((part) => {
+              let k = 0;
+              while (k < part.length) {
+                if (isSpace(part[k])) { k++; continue; }
+                if (part[k] === '/' && part[k + 1] === '*') {
+                  const end = part.indexOf('*/', k + 2);
+                  k = end < 0 ? part.length : end + 2; continue;
+                }
+                break;
+              }
+              if (part[k] !== '"' && part[k] !== "'") return rewriteCss(part);
+              const end = stringEnd(part, k);
+              const next = emit(part.slice(k + 1, Math.max(k + 1, end - 1)));
+              return part.slice(0, k) + (next || part.slice(k, end)) + rewriteCss(part.slice(end));
+            }).join(',');
+          };
+          const rewriteCss = (text) => {
+            let out = '';
+            let i = 0;
+            let importNext = false;
+            while (i < text.length) {
+              const ch = text[i];
+              if (ch === '/' && text[i + 1] === '*') {
+                const end = text.indexOf('*/', i + 2);
+                const stop = end < 0 ? text.length : end + 2;
+                out += text.slice(i, stop); i = stop; continue;
+              }
+              if (ch === '"' || ch === "'") {
+                const end = stringEnd(text, i);
+                if (importNext) {
+                  const next = emit(text.slice(i + 1, Math.max(i + 1, end - 1)));
+                  out += next || text.slice(i, end);
+                  importNext = false;
+                } else out += text.slice(i, end);
+                i = end; continue;
+              }
+              if (isSpace(ch)) { out += ch; i++; continue; }
+              if (ch === '@') {
+                let k = i + 1;
+                while (k < text.length && isNameChar(text[k])) k++;
+                out += text.slice(i, k);
+                importNext = text.slice(i + 1, k).toLowerCase() === 'import';
+                i = k; continue;
+              }
+              if (isNameChar(ch) || ch === '\\') {
+                let k = i;
+                while (k < text.length && (isNameChar(text[k]) || text[k] === '\\')) k++;
+                const name = text.slice(i, k).toLowerCase();
+                if (text[k] === '(' && name === 'url') {
+                  const token = urlToken(text, k);
+                  if (token) {
+                    const next = emit(token.raw);
+                    out += text.slice(i, k + 1) + (next || text.slice(k + 1, token.end - 1)) + ')';
+                    i = token.end; importNext = false; continue;
+                  }
+                }
+                if (text[k] === '(' && (name === 'image-set' || name === '-webkit-image-set')) {
+                  const close = groupEnd(text, k);
+                  if (close > 0) {
+                    out += text.slice(i, k + 1) + rewriteImageSet(text.slice(k + 1, close)) + ')';
+                    i = close + 1; importNext = false; continue;
+                  }
+                }
+                out += text.slice(i, k);
+                i = k; importNext = false; continue;
+              }
+              out += ch; i++; importNext = false; continue;
+            }
+            return out;
+          };
+          return rewriteCss(String(css));
         };
         // srcset separates candidates by commas, but a URL token runs to the
         // first whitespace, so a data: URL keeps its commas instead of being
@@ -3076,6 +3223,15 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           if (style) element.setAttribute('style', rewriteCssUrls(style, absolute));
         }
         for (const style of parsed.querySelectorAll('style')) style.textContent = rewriteCssUrls(style.textContent, absolute);
+        // An SVG <image> or <feImage> names its file through the xlink
+        // namespace (xlink:href), which getAttribute('href') does not see.
+        const xlinkNs = 'http://www.w3.org/1999/xlink';
+        for (const element of parsed.querySelectorAll('*')) {
+          const xlinkHref = element.getAttributeNS ? element.getAttributeNS(xlinkNs, 'href') : null;
+          if (!xlinkHref) continue;
+          const next = absolute(xlinkHref);
+          if (next) element.setAttributeNS(xlinkNs, 'xlink:href', next);
+        }
         const doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) + '\n' : '';
         return doctype + parsed.documentElement.outerHTML;
       }, { html, baseHref: pathToFileURL(baseDir + sep).href });

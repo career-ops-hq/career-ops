@@ -183,3 +183,70 @@ test('a strict overflow draft is published through the protected writer', {
     assert.deepEqual(readFileSync(join(root, 'cv.overflow.pdf')), THREE_PAGES);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:href', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) {
+    if (toolRequired('browser')) throw error;
+    t.skip(`Chromium unavailable: ${error.message.split('\n')[0]}`);
+    return;
+  }
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-css-'));
+  const inputDir = join(root, 'input');
+  let scratch = '';
+  try {
+    mkdirSync(inputDir);
+    for (const name of ['photo.png', 'photo2.png']) writeFileSync(join(inputDir, name), Buffer.from('x'));
+    writeFileSync(join(inputDir, 'photo.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red"/></svg>');
+    writeFileSync(join(inputDir, 'theme.css'), 'p { color: green; }');
+    const html = `<!doctype html><html><head><style>
+      #a { background-image: url(photo.png); }
+      #b { content: "see url(photo.png)"; }
+      /* url(photo.png) in a comment */
+      #c { background-image: image-set("photo.png" 1x, "photo2.png" 2x); }
+      @import "theme.css";
+    </style></head><body>
+      <p id="a">a</p><p id="b">b</p>
+      <div id="d" style="background-image: url(photo.png); content: 'url(photo.png)'"></div>
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+        <image id="img" xlink:href="photo.svg" width="1" height="1"/>
+        <filter><feImage id="fei" xlink:href="photo.svg"/></filter>
+      </svg>
+    </body></html>`;
+    await renderHtmlToPdf(html, join(root, 'cv.pdf'), {
+      workspaceRoot: root, baseDir: inputDir, noClobber: true, format: 'a4',
+      launchBrowser: async () => ({
+        async newContext(options) {
+          const context = await browser.newContext(options);
+          const newPage = context.newPage.bind(context);
+          context.newPage = async () => {
+            const page = await newPage();
+            const goto = page.goto.bind(page);
+            page.goto = async (url, options) => {
+              scratch = readFileSync(fileURLToPath(url), 'utf8');
+              return goto(url, options);
+            };
+            return page;
+          };
+          return context;
+        },
+        async close() {},
+      }),
+    });
+    const href = (name) => pathToFileURL(join(inputDir, name)).href;
+    assert.ok(scratch.includes(`#a { background-image: url("${href('photo.png')}"); }`), 'a relative url() is rewritten');
+    assert.ok(scratch.includes('#b { content: "see url(photo.png)"; }'), 'a url( inside a string is not a URL token');
+    assert.ok(scratch.includes('/* url(photo.png) in a comment */'), 'a url( inside a comment is not a URL token');
+    assert.ok(scratch.includes(`image-set("${href('photo.png')}" 1x, "${href('photo2.png')}" 2x)`), 'image-set string candidates are rewritten');
+    assert.ok(scratch.includes(`@import "${href('theme.css')}";`), 'the @import string is rewritten');
+    assert.ok(scratch.includes(`style="background-image: url(&quot;${href('photo.png')}&quot;); content: 'url(photo.png)'"`), 'an inline style rewrites its url() and leaves the string alone');
+    assert.ok(scratch.includes(`<image id="img" xlink:href="${href('photo.svg')}"`), 'an SVG <image> xlink:href is rewritten');
+    assert.ok(scratch.includes(`<feImage id="fei" xlink:href="${href('photo.svg')}"`), 'an SVG <feImage> xlink:href is rewritten');
+  } finally {
+    await browser.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
