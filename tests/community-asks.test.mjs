@@ -238,12 +238,15 @@ test('the texts keep their promises', () => {
   assert.ok(manifesto.includes(MANIFESTO_URL));
   assert.ok(manifesto.endsWith("I won't ask about the manifesto again."));
   assert.doesNotMatch(manifesto, /\d/, 'the manifesto ask carries no count');
-  // "collects nothing about you" is only true while the disclaimer says so.
-  if ([first, veteran].some((star) => star.includes('collects nothing'))) {
-    const legal = readFileSync(join(ROOT, 'LEGAL_DISCLAIMER.md'), 'utf8');
-    assert.match(legal, /We do not collect analytics, telemetry, or usage data of any kind/,
-      'LEGAL_DISCLAIMER.md changed: revisit the star line in community-asks.mjs in the same PR');
+  // "has no telemetry" is only true while the disclaimer says so. "Collects
+  // nothing" is not true: with the career-ops Map on, its server gets filters.
+  const legal = readFileSync(join(ROOT, 'LEGAL_DISCLAIMER.md'), 'utf8');
+  for (const star of [first, veteran]) {
+    assert.ok(star.includes('has no telemetry'));
+    assert.ok(!star.includes('collects nothing'));
   }
+  assert.match(legal, /We do not collect analytics or usage data from the tool/,
+    'LEGAL_DISCLAIMER.md changed: revisit the star line in community-asks.mjs in the same PR');
 });
 
 test('the star drawing is printed whole, in its own block, and only with the star', () => {
@@ -271,4 +274,48 @@ test('the markers are user data that updates never ship or replace', () => {
   assert.equal(SYSTEM_PATHS.some((p) => p.replace(/\\/g, '/').startsWith('data/')
     && !p.endsWith('.gitkeep')), false);
   assert.match(readFileSync(join(ROOT, 'DATA_CONTRACT.md'), 'utf8'), /`data\/\.community-asks\/`/);
+});
+
+// A --root or --now with no operand used to fall back to the default root or the
+// real clock, so `off --root` wrote the opt-out marker somewhere the caller never
+// named. Commands someone asked for by name now refuse; `next` stays silent.
+function runRaw(root, args) {
+  const r = spawnSync(NODE, [SCRIPT, ...args], { cwd: root, env: childEnv({ CAREER_OPS_ROOT: root }), encoding: 'utf8' });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+for (const args of [['off', '--root'], ['status', '--root'], ['off', '--root', '--now', at(0)], ['off', '--root=']]) {
+  test(`${args.join(' ')} is refused and writes nothing`, () => {
+    const root = workspace(1);
+    const r = runRaw(root, args);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /--root requires a value/);
+    assert.equal(r.out, '');
+    assert.equal(existsSync(join(root, 'data', '.community-asks')), false);
+  });
+}
+
+for (const args of [['status', '--now'], ['status', '--now=garbage'], ['off', '--now', 'garbage']]) {
+  test(`${args.join(' ')} is refused`, () => {
+    const root = workspace(1);
+    const r = runRaw(root, [...args, '--root', root]);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /--now (requires a value|is not a date)/);
+    assert.equal(existsSync(join(root, 'data', '.community-asks')), false);
+  });
+}
+
+test('next stays silent and exits 0 with a bad --root or --now', () => {
+  const root = workspace(1);
+  for (const args of [['next', '--root'], ['next', '--now'], ['next', '--now', 'garbage', '--root', root]]) {
+    const r = runRaw(root, args);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.err, '');
+  }
+});
+
+test('--root=<dir> and --root <dir> both still name the root', () => {
+  const root = workspace(1);
+  assert.equal(JSON.parse(runRaw(root, ['status', `--root=${root}`]).out).root, root);
+  assert.equal(JSON.parse(runRaw(root, ['status', '--root', root]).out).root, root);
 });

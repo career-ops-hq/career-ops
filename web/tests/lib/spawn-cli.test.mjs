@@ -7,19 +7,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
 import { CAPS } from "../../src/lib/worker-capabilities.mjs";
+import { claudeCliArgs } from "../../src/lib/claude-invocation.mjs";
+import { CLAUDE_TIER_MODELS } from "../../src/lib/spend-tier-model.mjs";
 
 // Fencing is required at every call site (#2507). These cases are about stdin,
 // not permissions, so they name a runtime with no verified fencing mechanism:
 // its argv is passed through untouched, keeping the spawned command line exactly
 // what each case wrote. (claude would be wrong here — it now VERIFIES the argv
 // carries a deny list, which a bare `node -e` script does not.)
-const PASSTHROUGH = { cliId: "gemini", capabilities: CAPS.localReadOnly };
+const PASSTHROUGH = { cliId: "qwen", capabilities: CAPS.localReadOnly };
 
 test("spawnHeadlessCli closes stdin so a headless CLI can start", async () => {
   // Given: a child that only speaks once its stdin has reached EOF — a stand-in
@@ -114,7 +116,7 @@ test("spawnHeadlessCli refuses to spawn without a fencing declaration", () => {
 
   assert.throws(() => spawnHeadlessCli(...spawnArgs), /without \{cliId, capabilities\}/);
   assert.throws(() => spawnHeadlessCli(...spawnArgs, {}), /without \{cliId, capabilities\}/);
-  assert.throws(() => spawnHeadlessCli(...spawnArgs, { cliId: "gemini" }), /without \{cliId, capabilities\}/);
+  assert.throws(() => spawnHeadlessCli(...spawnArgs, { cliId: "qwen" }), /without \{cliId, capabilities\}/);
   assert.throws(() => spawnHeadlessCli(...spawnArgs, { capabilities: CAPS.localReadOnly }), /without \{cliId, capabilities\}/);
 });
 
@@ -366,4 +368,33 @@ test("spawnHeadlessCli starts a supported Pi with its fence applied", posixOnly,
   assert.deepEqual(argv.slice(0, 2), ["--tools", "read,grep,find,ls"]);
   assert.ok(argv.includes("--no-approve"));
   assert.deepEqual(argv.slice(-2), ["-p", "PROMPT"]);
+});
+
+test("a comment-only profile.yml does not stop a Claude spawn", posixOnly, async (t) => {
+  // Given a data root whose config/profile.yml holds only comments, which
+  // js-yaml 5 refuses to parse as a document, and a stand-in claude binary
+  // that reports the model it was started with
+  const root = mkdtempSync(join(tmpdir(), "spawn-comment-profile-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "config"));
+  writeFileSync(join(root, "config", "profile.yml"), "# Riverbend Labs profile\n# spend_tier: economy\n");
+  const bin = join(root, "claude");
+  writeFileSync(bin, `#!${process.execPath}\nprocess.stdout.write(process.env.ANTHROPIC_MODEL ?? "");\n`);
+  chmodSync(bin, 0o755);
+  const env = { ...process.env };
+  delete env.ANTHROPIC_MODEL;
+  delete env.CAREER_OPS_PROFILE;
+
+  // When a fenced Claude worker is spawned from that root
+  const child = spawnHeadlessCli(bin, claudeCliArgs({ kind: "pdf", prompt: "PROMPT" }), { cwd: root, env }, {
+    cliId: "claude",
+    capabilities: CAPS.localReadOnly,
+  });
+  let stdout = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  const code = await new Promise((resolve) => child.on("close", resolve));
+
+  // Then it runs on the standard tier, as with no profile at all
+  assert.equal(code, 0);
+  assert.equal(stdout, CLAUDE_TIER_MODELS.standard);
 });

@@ -169,7 +169,7 @@ Eğer bir turun `Conducted by` (Görüşmeyi Yapan) kısmı bilinmiyorsa, süre,
 
 Yukarıdaki örnek yaygın bir örüntüyü gösterir ancak bir varsayılan değildir. Her turu yukarıdaki gerçek araştırmadan sınıflandır — özellikle 2. tur genellikle `hiring-manager` değil, `peer-tech`tir.
 
-## Adım 3 — Tur Tur Dağılım
+## Adım 3 — Tur Tur Dağılımı
 
 Araştırmada keşfedilen her tur için:
 

@@ -53,10 +53,19 @@ const tokenMapPath = process.env.PII_TOKEN_MAP?.trim()
   ? path.resolve(process.env.PII_TOKEN_MAP.trim())
   : path.join(root, TOKEN_MAP_NAME);
 
-/** True when `target` is `dir` itself or inside it. */
+/** True when `target` is `dir` itself or inside it ("..notes" is a child, not a parent). */
 function isInside(dir, target) {
   const rel = path.relative(dir, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** True when `rel` is the token map under another name (a symbolic link to it). */
+function isTokenMapAlias(rel) {
+  try {
+    return fs.realpathSync(path.resolve(root, rel)) === fs.realpathSync(tokenMapPath);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -82,7 +91,16 @@ function resolvesInsideRoot(rel) {
  * file dropped from the config is still restored.
  */
 function workspaceFiles(config, map) {
-  const files = [...USER_FILES];
+  // A link to the token map is never a workspace file, whatever its name: scrub
+  // would read the map and rewrite it as a file. Each one is reported once.
+  const aliases = new Set();
+  const isAlias = (rel, label) => {
+    if (!isTokenMapAlias(rel)) return false;
+    if (!aliases.has(rel)) console.warn(`[privacy] WARNING: ${label} "${rel}" is the token map; skipped.`);
+    aliases.add(rel);
+    return true;
+  };
+  const files = USER_FILES.filter((f) => !isAlias(f, 'default file'));
   // Paths the user listed: a missing one is reported, a missing default is not.
   const listed = new Set();
   // Every extra path, from the config or from a token map, stays inside the data
@@ -95,6 +113,7 @@ function workspaceFiles(config, map) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
       return;
     }
+    if (isAlias(rel, `${source} entry`)) return;
     if (source === 'workspace_files') listed.add(rel);
     if (files.includes(rel)) return;
     // The default files may be links on purpose (a cv.md kept elsewhere); an

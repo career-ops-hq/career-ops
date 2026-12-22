@@ -19,6 +19,8 @@
  *                                     # Apply update after explicit confirmation.
  *                                     # Default channel: the newest published
  *                                     # release tag, not main's current tip.
+ *   node update-system.mjs apply --confirm --expect-ref career-ops-v2.0.0
+ *                                     # Stop if the offered target changed.
  *   node update-system.mjs apply --force --confirm
  *                                     # …and overwrite system files this
  *                                     # install edited locally (#2337). Without
@@ -32,7 +34,12 @@
  *                                     # the default branch (#3846). Without it
  *                                     # the update is applied and staged there,
  *                                     # and the commit is left to you.
- *   node update-system.mjs rollback   # Rollback last update
+ *   node update-system.mjs rollback   # Rollback last update; refuses over
+ *                                     # uncommitted edits to the files it
+ *                                     # restores
+ *   node update-system.mjs rollback --force
+ *                                     # …and overwrite them, saving a copy in
+ *                                     # .git/career-ops/rollback/<run>/
  *   node update-system.mjs dismiss [--version X.Y.Z]
  *                                     # Don't ask again about this release;
  *                                     # a newer one asks again
@@ -411,6 +418,7 @@ export const USER_PATHS = [
   '.env',
   'cv.md',
   'config/profile.yml',
+  'config/privacy.yml',
   'modes/_profile.md',
   'modes/_custom.md',
   'modes/_brief.md',
@@ -2041,6 +2049,37 @@ export function pruneStaleTargetRefs(ctx = {}) {
   return pruned;
 }
 
+/** Newest updater backup branches kept after a finished update. */
+const BACKUP_BRANCH_RETENTION = 3;
+
+/**
+ * Delete the updater's own backup branches beyond the newest `keep`, then the
+ * target refs paired with them. A name that is not strictly the updater's, a
+ * branch checked out in any worktree, and the branch rollback would restore are
+ * never deleted.
+ * @param {{git?: Function}} [ctx] - Test seam; defaults to the ROOT-bound runner.
+ * @param {number} [keep] - How many newest backups to retain (minimum 1).
+ * @returns {string[]} Deleted branch names.
+ */
+export function pruneOldBackupBranches(ctx = {}, keep = BACKUP_BRANCH_RETENTION) {
+  const runGit = ctx.git || git;
+  const backups = runGit('for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)%09%(worktreepath)', 'refs/heads/backup-pre-update-*')
+    .split('\n')
+    .map((line) => line.split('\t'))
+    .filter(([name]) => BACKUP_BRANCH_RE.test(name));
+  // A stable sort, so equal timestamps keep the order rollback() lists them in.
+  backups.sort(([a], [b]) => backupTimestamp(b) - backupTimestamp(a));
+  const rollbackTarget = rollbackBackupBranch(backups.map(([name]) => name).join('\n'), runGit);
+  const deleted = [];
+  for (const [name, checkedOutAt] of backups.slice(Math.max(1, keep))) {
+    if (checkedOutAt || name === rollbackTarget) continue;
+    runGit('branch', '-D', name);
+    deleted.push(name);
+  }
+  if (deleted.length > 0) pruneStaleTargetRefs(ctx);
+  return deleted;
+}
+
 function backupTimestamp(branchName) {
   const match = branchName.match(/-(\d{8}T\d{6}Z)$/);
   if (!match) return 0;
@@ -2070,10 +2109,10 @@ function newestBackupBranch(branches, accept = () => true) {
 
 // A newer backup with no paired target (a retry that died before the fetch
 // pinned one) must not hide an older backup that still can name its release.
-function rollbackBackupBranch(branches) {
+function rollbackBackupBranch(branches, runGit = git) {
   const paired = newestBackupBranch(branches, (branch) => {
     try {
-      git('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
+      runGit('show-ref', '--verify', '--quiet', targetRefForBackup(branch));
       return branch;
     } catch {
       // This backup has no paired target. Try the next older one.
@@ -5483,9 +5522,27 @@ export function newerThanTarget(local, targetRef) {
  *   tag verbatim (e.g. `career-ops-v1.32.0`) or the literal `main`.
  */
 export async function resolveTargetRef(argv, env, ctx = {}) {
+  // A session offer can go stale before confirmation. Compare it with the
+  // normal channel resolution so the flag can never select a tag to install.
+  const expected = argvFlagValue(argv, '--expect-ref');
+  if (expected !== undefined) {
+    if (argv.filter(arg => arg === '--expect-ref' || arg.startsWith('--expect-ref=')).length > 1) {
+      throw new Error('Supply --expect-ref only once.');
+    }
+    if (expected !== 'main' && !RELEASE_TAG_RE.test(expected)) {
+      throw new Error('--expect-ref needs main or a career-ops-vX.Y.Z release tag.');
+    }
+  }
+  const checkOffer = (resolved) => {
+    if (expected !== undefined && expected !== resolved) {
+      throw new Error(`Update target changed from ${expected} to ${resolved}. Check again and confirm the new target.`);
+    }
+    return resolved;
+  };
+
   const runCurlGet = ctx.curlGet || curlGet;
   if (resolveChannel(argv, env) === 'main') {
-    return 'main';
+    return checkOffer('main');
   }
 
   const releaseRaw = await runCurlGet(RELEASES_API, [
@@ -5527,7 +5584,7 @@ export async function resolveTargetRef(argv, env, ctx = {}) {
       'Retry, or run with --channel main to update from the latest commit on main instead.',
     );
   }
-  return tagName;
+  return checkOffer(tagName);
 }
 
 // ── DISMISS MARKER ──────────────────────────────────────────────
@@ -5586,6 +5643,112 @@ function readDismissMarker() {
   return existsSync(path) ? readFileSync(path, 'utf-8') : null;
 }
 
+// ── WEB COMPONENT (#3269) ───────────────────────────────────────
+//
+// web/ is a release component of its own (the `web` package in
+// release-please-config.json, tagged web-vX.Y.Z) and is deliberately in no
+// updater manifest, so apply() never touches it: an install keeps the web/ it
+// was cloned with while the core moves on, and the scheduled-scan service keeps
+// running that web/'s runner. Updating web/ is a separate decision. check()
+// only reports it, by comparing the version in the installed web/package.json
+// with the one the target ref ships. release-please writes that field for each
+// web release, so it names the web release, unlike VERSION or HEAD.
+
+const RAW_REPO_BASE = 'https://raw.githubusercontent.com/career-ops-hq/career-ops';
+const WEB_PACKAGE_JSON = 'web/package.json';
+
+/**
+ * The X.Y.Z version a web/package.json text declares, or '' when it declares
+ * none that compareVersions() can read (unparseable JSON, no version, a
+ * pre-release or any other shape).
+ *
+ * @param {string|null} text
+ * @returns {string}
+ */
+export function webPackageVersion(text) {
+  let pkg = null;
+  try { pkg = JSON.parse(String(text)); } catch { return ''; }
+  const version = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+  return isComparableVersion(version) ? version : '';
+}
+
+/**
+ * The web/ installed in a code root: absent, present with a readable version,
+ * or present with a `detail` saying why its version cannot be read. The code
+ * root, never the data root: web/ ships with the code (#3269).
+ *
+ * @param {string} [root]
+ * @returns {{present: false} | {present: true, version: string, detail?: string}}
+ */
+export function installedWebVersion(root = ROOT) {
+  if (!existsSync(join(root, 'web'))) return { present: false };
+  const file = join(root, WEB_PACKAGE_JSON);
+  let text;
+  try {
+    text = readFileSync(file, 'utf-8');
+  } catch (err) {
+    return { present: true, version: '', detail: `${WEB_PACKAGE_JSON}: ${err.code || err.message}` };
+  }
+  const version = webPackageVersion(text);
+  return version ? { present: true, version } : { present: true, version: '', detail: `${WEB_PACKAGE_JSON} declares no X.Y.Z version` };
+}
+
+/**
+ * Whether the installed web/ is behind the web/ that `targetRef` ships.
+ *
+ *   absent   no web/ in the code root (an install from before web/ existed,
+ *            or one without it): nothing to report, and no network call
+ *   current  the installed version is the one the target ships
+ *   stale    the installed version is older: apply() will not change that
+ *   ahead    the installed version is newer (a checkout ahead of the target)
+ *   unknown  a version could not be read on one side; `detail` says which.
+ *            Never reported as stale: there is no evidence either way.
+ *
+ * One read of the target's web/package.json, over the same curl check() uses.
+ * Never throws.
+ *
+ * @param {string} targetRef - `main` or a career-ops release tag.
+ * @param {{root?: string, curlGet?: typeof curlGet}} [ctx] - test seams.
+ * @returns {Promise<{status: 'absent'} | {status: 'current'|'stale'|'ahead', local: string, remote: string, ref: string}
+ *   | {status: 'unknown', ref: string, local?: string, detail: string}>}
+ */
+export async function webComponentStatus(targetRef, ctx = {}) {
+  const installed = installedWebVersion(ctx.root || ROOT);
+  if (!installed.present) return { status: 'absent' };
+  const ref = targetRef;
+  if (!installed.version) return { status: 'unknown', ref, detail: installed.detail };
+  const local = installed.version;
+  let url;
+  try {
+    url = `${RAW_REPO_BASE}/${refspecForTarget(targetRef)}/${WEB_PACKAGE_JSON}`;
+  } catch (err) {
+    return { status: 'unknown', ref, local, detail: err.message };
+  }
+  let failure = '';
+  const raw = await (ctx.curlGet || curlGet)(url, [], (reason) => { failure = reason; });
+  if (raw === null) return { status: 'unknown', ref, local, detail: `curl ${WEB_PACKAGE_JSON}: ${failure || 'failed'}` };
+  const remote = webPackageVersion(raw);
+  if (!remote) return { status: 'unknown', ref, local, detail: `${WEB_PACKAGE_JSON} at ${ref} declares no X.Y.Z version` };
+  const order = compareVersions(local, remote);
+  return { status: order < 0 ? 'stale' : (order > 0 ? 'ahead' : 'current'), local, remote, ref };
+}
+
+/**
+ * The stderr notice check() prints when web/ is stale, or '' otherwise.
+ * stdout stays the single JSON line agents parse; this is for a person who
+ * ran the command in a terminal.
+ *
+ * @param {{web?: {status: string, local?: string, remote?: string, ref?: string}}} result
+ * @returns {string}
+ */
+export function webStaleNotice(result) {
+  const web = result?.web;
+  if (web?.status !== 'stale') return '';
+  return `career-ops update check: web/ is behind. Installed web ${web.local}; ${web.ref} ships web ${web.remote}.\n` +
+    `update-system.mjs apply does not update web/, so it stays at ${web.local} after an update too (#3269).\n` +
+    'How to bring it up to date: docs/SCRIPTS.md, section update:check.\n';
+}
+
 // ── CHECK ───────────────────────────────────────────────────────
 
 /**
@@ -5636,23 +5799,34 @@ async function latestRelease(runCurlGet) {
  *
  * `--force` ignores the dismiss marker: the user asked to check.
  *
+ * Whenever a target was resolved (up-to-date, dismissed, update-available),
+ * the answer also carries `web`: webComponentStatus() for the same target
+ * (#3269). `status` stays about the core; `web` says whether web/ is behind.
+ * An offer names its own target_ref even without web/. On main the latest
+ * release notes can describe a different target entirely.
+ *
  * @param {string[]} argv
  * @param {NodeJS.ProcessEnv} env
- * @param {{curlGet?: typeof curlGet, gitRemoteVersion?: typeof gitRemoteVersion, localVersion?: () => string, readMarker?: () => (string|null)}} [ctx] - test seams.
+ * @param {{curlGet?: typeof curlGet, gitRemoteVersion?: typeof gitRemoteVersion, localVersion?: () => string, readMarker?: () => (string|null), root?: string}} [ctx] - test seams; `root` is the code root whose web/ is compared.
  */
 export async function checkStatus(argv, env, ctx = {}) {
   const runCurlGet = ctx.curlGet || curlGet;
   const local = (ctx.localVersion || localVersion)();
   const localSha = (ctx.localShortSha || localShortSha)();
   const marker = argv.includes('--force') ? null : parseDismissMarker((ctx.readMarker || readDismissMarker)());
-  if (resolveChannel(argv, env) === 'main') return checkMainChannel(local, marker, runCurlGet, localSha, ctx.gitRemoteVersion || gitRemoteVersion);
+  const webCtx = { root: ctx.root, curlGet: runCurlGet };
+  if (resolveChannel(argv, env) === 'main') return checkMainChannel(local, marker, runCurlGet, localSha, ctx.gitRemoteVersion || gitRemoteVersion, webCtx);
 
   const latest = await latestRelease(runCurlGet);
   if (latest.status !== 'ok') return { status: latest.status, local, ...(localSha ? { local_sha: localSha } : {}), ...(latest.tag ? { tag: latest.tag } : {}), ...(latest.detail ? { detail: latest.detail } : {}) };
   const remote = latest.version;
-  if (compareVersions(local, remote) >= 0) return { status: 'up-to-date', local, remote, ...(localSha ? { local_sha: localSha } : {}) };
-  if (dismissalCovers(marker, remote, latest.publishedAt)) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}) };
-  return { status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}), reason: 'version-changed', changelog: latest.changelog.slice(0, 500) };
+  const web = await webComponentStatus(latest.tagName, webCtx);
+  if (compareVersions(local, remote) >= 0) return { status: 'up-to-date', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
+  if (dismissalCovers(marker, remote, latest.publishedAt)) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
+  return {
+    status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}),
+    target_ref: latest.tagName, reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web,
+  };
 }
 
 /**
@@ -5661,8 +5835,9 @@ export async function checkStatus(argv, env, ctx = {}) {
  * apply() uses on this channel) before reporting "offline".
  *
  * @param {(() => ReturnType<typeof gitRemoteVersion>)} runGitProbe - gitRemoteVersion, or a test double.
+ * @param {{root?: string, curlGet?: typeof curlGet}} [webCtx] - passed to webComponentStatus().
  */
-async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe) {
+async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe, webCtx = {}) {
   let remote = '';
   let releaseVersion = '';
   let changelog = '';
@@ -5680,14 +5855,16 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
   // up-to-date (#7095): the user asked for main, and an unknown main commit is
   // not proof the install matches it. The main-ref lookup runs alongside the
   // version sources, not after them: sequentially, a black-holed network paid
-  // the curl budget twice before the git fallback even started.
-  const [rawVersion, releaseRaw, remoteCommit] = await Promise.all([
+  // the curl budget twice before the git fallback even started. main's
+  // web/package.json (#3269) is read alongside them for the same reason.
+  const [rawVersion, releaseRaw, remoteCommit, web] = await Promise.all([
     runCurlGet(RAW_VERSION_URL, [], (reason) => { failed.version = reason; }),
     runCurlGet(RELEASES_API, [
       '--header', 'Accept: application/vnd.github.v3+json',
       '--header', 'User-Agent: career-ops-update-checker',
     ], (reason) => { failed.releases = reason; }),
     upstreamRefCommit('refs/heads/main', runCurlGet),
+    webComponentStatus('main', webCtx),
   ]);
   try { localCommit = gitQuiet('rev-parse', 'HEAD'); } catch { /* no git checkout */ }
 
@@ -5801,18 +5978,19 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
   const mainCommitUnresolved = Boolean(localCommit) && !remoteCommit;
 
   if (compareVersions(local, remote) >= 0 && !systemTreeDrift && !mainCommitUnresolved) {
-    return { status: 'up-to-date', local, remote, local_commit: localCommit || undefined, ...(localSha ? { local_sha: localSha } : {}), remote_commit: remoteCommit || undefined };
+    return { status: 'up-to-date', local, remote, local_commit: localCommit || undefined, ...(localSha ? { local_sha: localSha } : {}), remote_commit: remoteCommit || undefined, web };
   }
 
   // A "no" to v{remote} (drift at the same version included) holds until a
   // newer version; no release date on this channel, so a legacy timestamp
   // marker keeps covering.
-  if (dismissalCovers(marker, remote, '')) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}) };
+  if (dismissalCovers(marker, remote, '')) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
 
   return {
     status: 'update-available',
     local,
     remote,
+    target_ref: 'main',
     reason: systemTreeDrift
       ? 'system-files-changed'
       : (compareVersions(local, remote) < 0 ? 'version-changed' : 'main-commit-unresolved'),
@@ -5820,6 +5998,7 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     ...(localSha ? { local_sha: localSha } : {}),
     remote_commit: remoteCommit || undefined,
     changelog: changelog.slice(0, 500),
+    web,
   };
 }
 
@@ -5853,7 +6032,10 @@ async function check() {
     return;
   }
 
-  console.log(JSON.stringify(await checkStatus(process.argv, process.env)));
+  const result = await checkStatus(process.argv, process.env);
+  console.log(JSON.stringify(result));
+  const webNotice = webStaleNotice(result);
+  if (webNotice) writeSync(process.stderr.fd, webNotice);
 }
 
 // ── .gitignore RECONCILE ────────────────────────────────────────
@@ -7545,6 +7727,13 @@ async function apply() {
     }
     console.log(`Updated ${updated.length} system paths.${skippedBranchCommit ? ' Staged, not committed (see above).' : ''}`);
     console.log(`Rollback available: node update-system.mjs rollback`);
+    try {
+      const deleted = pruneOldBackupBranches();
+      if (deleted.length > 0) console.log(`Removed ${deleted.length} old backup branch(es); kept the newest ${BACKUP_BRANCH_RETENTION}.`);
+    } catch (err) {
+      // Retention housekeeping must not turn a finished update into a failed one.
+      console.error(`Updater warning: could not remove old backup branches (${err.message}).`);
+    }
 
   } finally {
     // Remove lock
@@ -7685,6 +7874,133 @@ function nonDirectoryAncestor(path, root = ROOT) {
   return null;
 }
 
+/** Whether anything, a dangling symlink included, exists at `path`. */
+function lexists(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
+/**
+ * Why rollback must leave `file` alone, or '' when it may write or remove it.
+ * Through a symlinked parent a checkout or rm could reach outside the repo;
+ * below a regular file there is nothing to reach; a directory where a file
+ * was would take its children with it.
+ *
+ * @param {string} file - Repo-relative path.
+ * @param {string} [root=ROOT]
+ * @returns {string}
+ */
+function rollbackSkipReason(file, root = ROOT) {
+  const symlink = symlinkedAncestor(file, root);
+  if (symlink) return `has symlinked parent ${symlink}; leaving it untouched`;
+  const nonDirectory = nonDirectoryAncestor(file, root);
+  if (nonDirectory) return `has non-directory parent ${nonDirectory}; leaving it untouched`;
+  const absolute = join(root, file);
+  if (existsSync(absolute) && lstatSync(absolute).isDirectory()) {
+    return 'is now a directory; leaving it and its children untouched';
+  }
+  return '';
+}
+
+/**
+ * Files with uncommitted changes that rollback would overwrite or delete.
+ * Rollback checks `restoreFiles` out of the backup branch, which replaces any
+ * edit and any untracked or ignored file at those paths, and `git rm`s tracked
+ * target-only files. An untracked target-only file is left alone, so it is not
+ * at risk. A rename's origin is gone from disk and holds nothing to lose.
+ *
+ * @param {{code: string, path: string, renameOrigin?: boolean}[]} statusEntries - gitStatusEntries(),
+ *   plus a `!!` entry for each ignored file on disk at a restore path.
+ * @param {string[]} restoreFiles - Paths rollback checks out of the backup.
+ * @param {string[]} removableFiles - Target-only paths rollback may remove.
+ * @param {Set<string>} [updateOwned] - stagedUpdateOwnedFiles(): uncommitted
+ *   changes that are a withheld update's own, which rollback exists to undo.
+ * @returns {string[]} Sorted repo-relative paths.
+ */
+export function rollbackDirtyFiles(statusEntries, restoreFiles, removableFiles, updateOwned = new Set()) {
+  const restore = new Set(restoreFiles);
+  const removable = new Set(removableFiles);
+  const dirty = new Set();
+  for (const { code, path, renameOrigin } of statusEntries) {
+    if (renameOrigin) continue;
+    if (updateOwned.has(path) && code !== '??' && code !== '!!') continue;
+    if (restore.has(path) || (removable.has(path) && code !== '??')) dirty.add(path);
+  }
+  return [...dirty].sort();
+}
+
+/**
+ * Files a withheld update (apply off the default branch, #3846) staged and
+ * nobody has changed since: the snapshot at STAGED_UPDATE_REF delivered them,
+ * and the index and the worktree both still match it. Their uncommitted
+ * change is the update itself, so rollback may undo it without --force. A
+ * path apply preserved as a local edit is never the update's own. Any read
+ * that fails returns an empty set, so every change still blocks.
+ *
+ * Unlike stagedUpdateBaseline(), this answers per file and needs both sides
+ * to match: an index match alone would let an edit made on top through.
+ *
+ * @param {{git?: Function, gitRaw?: Function}} [ctx] - test seams.
+ * @returns {Set<string>}
+ */
+export function stagedUpdateOwnedFiles(ctx = {}) {
+  const runGit = ctx.git || gitQuiet;
+  const runRaw = ctx.gitRaw || gitRaw;
+  try {
+    const ref = runGit('rev-parse', '--verify', '--quiet', `${STAGED_UPDATE_REF}^{commit}`).trim();
+    if (!ref) return new Set();
+    const marker = runGit('log', '-1', '--format=%B', ref)
+      .split('\n').find((line) => line.startsWith('Career-Ops-Preserved: '));
+    const preserved = new Set(marker ? JSON.parse(marker.slice('Career-Ops-Preserved: '.length)) : []);
+    const names = (...args) => runRaw(...args).split('\0').filter(Boolean);
+    const changedSince = new Set([
+      ...names('diff-index', '--cached', '--name-only', '-z', ref, '--'),
+      ...names('diff', '--name-only', '-z', ref, '--'),
+    ]);
+    return new Set(names('diff-tree', '--no-commit-id', '--name-only', '-r', '-z', ref)
+      .filter((file) => !preserved.has(file) && !changedSince.has(file)));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Copy the files `rollback --force` is about to overwrite into a new
+ * directory of their own, at their repo-relative paths. Each run gets its own
+ * directory, so a later rollback never replaces an earlier run's copies. The
+ * directory sits inside the git directory, which holds no user-layer file.
+ * A symlink is saved as a symlink. A deleted file has nothing to copy and is
+ * skipped.
+ *
+ * @param {string[]} files - rollbackDirtyFiles().
+ * @param {{root?: string, now?: Date}} [ctx] - test seams.
+ * @returns {{dir: string, saved: string[]}}
+ */
+export function saveRollbackBackups(files, ctx = {}) {
+  const root = ctx.root || ROOT;
+  const parent = join(gitIn(root, 'rev-parse', '--absolute-git-dir'), 'career-ops', 'rollback');
+  mkdirSync(parent, { recursive: true });
+  const stamp = (ctx.now || new Date()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const dir = mkdtempSync(join(parent, `${stamp}-`));
+  const saved = [];
+  for (const file of files) {
+    const source = join(root, ...file.split('/'));
+    if (!lexists(source)) continue;
+    const dest = join(dir, ...file.split('/'));
+    mkdirSync(dirname(dest), { recursive: true });
+    // A link is saved as the link, so a retargeted or dangling one survives.
+    if (lstatSync(source).isSymbolicLink()) symlinkSync(readlinkSync(source), dest);
+    else copyFileSync(source, dest, fsConstants.COPYFILE_EXCL);
+    saved.push(file);
+  }
+  return { dir, saved };
+}
+
 function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
@@ -7805,30 +8121,6 @@ function rollback() {
       ...targetFiles.filter((file) => backupTreeFileSet.has(file) && !backupFileSet.has(file)),
     ];
 
-    const restored = [];
-    for (const file of restoreFiles) {
-      try {
-        const symlink = symlinkedAncestor(file);
-        if (symlink) {
-          console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
-        }
-        const nonDirectory = nonDirectoryAncestor(file);
-        if (nonDirectory) {
-          console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
-        }
-        if (existsSync(join(ROOT, file)) && lstatSync(join(ROOT, file)).isDirectory()) {
-          console.error(`Rollback warning: ${file} is now a directory; leaving it and its children untouched.`);
-          continue;
-        }
-        git('--literal-pathspecs', 'checkout', latest, '--', file);
-        restored.push(file);
-      } catch (err) {
-        throw new Error(`could not restore ${file}: ${err.message}`);
-      }
-    }
-
     const removalCandidates = [];
     if (targetPairAvailable) {
       for (const file of targetFiles) {
@@ -7844,28 +8136,85 @@ function rollback() {
     // wrote it. The update's checkout stages what it writes, so an untracked
     // file there may be the user's own, kept by apply or never reached by it.
     // Rollback cannot tell, and removing it could lose bytes no backup holds.
-    const trackedFileSet = removalCandidates.length > 0
-      ? new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean))
-      : new Set();
+    // Restoring never changes which removal candidates are tracked: those
+    // paths are absent from the backup tree the checkout reads.
+    const trackedFileSet = new Set(gitRaw('ls-files', '-z').split('\0').filter(Boolean));
+
+    // Why rollback leaves a path untouched, read before anything is written,
+    // so the dirty check below counts only files rollback will change.
+    const skipReasons = new Map();
+    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
+      try {
+        const reason = rollbackSkipReason(file);
+        if (reason) skipReasons.set(file, reason);
+      } catch (err) {
+        throw new Error(`could not inspect ${file}: ${err.message}`);
+      }
+    }
+    const willTouch = (file) => !skipReasons.has(file);
+
+    // Checkout and `git rm` replace uncommitted edits without a word, so stop
+    // before the first write unless the user said to go ahead.
+    // Status omits ignored files, and checkout replaces one at a restore path
+    // as readily as any other untracked file, so read the disk for those. On a
+    // case-insensitive disk a path can resolve to a tracked file spelled
+    // differently; status already reports that file's changes.
+    const restoreTargets = restoreFiles.filter(willTouch);
+    const trackedFolded = new Set([...trackedFileSet].map(foldedPath));
+    const untrackedOnDisk = restoreTargets
+      .filter((file) => !trackedFolded.has(foldedPath(file)) && lexists(join(ROOT, file)))
+      .map((path) => ({ code: '!!', path }));
+    // An update apply left staged is uncommitted too, and undoing it is what
+    // rollback is for: only changes made on top of it block.
+    const dirty = rollbackDirtyFiles(
+      [...gitStatusEntries(), ...untrackedOnDisk],
+      restoreTargets,
+      removalCandidates.filter(willTouch),
+      stagedUpdateOwnedFiles(),
+    );
+    if (dirty.length > 0) {
+      if (!process.argv.includes('--force')) {
+        throw new Error(
+          `uncommitted changes to ${dirty.length} system file(s) rollback would overwrite: ${dirty.join(', ')}. `
+          + 'Nothing was changed. Commit or stash them, or re-run with --force to save a copy of each and roll back anyway.',
+        );
+      }
+      const { dir, saved } = saveRollbackBackups(dirty);
+      console.log(`Saved ${saved.length} file(s) with uncommitted changes to ${dir} before overwriting them.`);
+    }
+
+    const restored = [];
+    const checkoutArgs = ['--literal-pathspecs', 'checkout', latest, '--'];
+    const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;
+    for (const candidates of argvBatches(restoreFiles, { budget: checkoutBudget })) {
+      const batch = [];
+      for (const file of candidates) {
+        const skip = skipReasons.get(file);
+        if (skip) {
+          console.error(`Rollback warning: ${file} ${skip}.`);
+          continue;
+        }
+        batch.push(file);
+      }
+      if (batch.length === 0) continue;
+      try {
+        git(...checkoutArgs, ...batch);
+      } catch (err) {
+        throw new Error(`could not restore checkout batch: ${err.message}`);
+      }
+      restored.push(...batch);
+    }
+
     const removed = [];
     for (const file of removalCandidates) {
       const absolute = join(ROOT, file);
       try {
-        const symlink = symlinkedAncestor(file);
-        if (symlink) {
-          console.error(`Rollback warning: ${file} has symlinked parent ${symlink}; leaving it untouched.`);
-          continue;
-        }
         // Same guard as the restore loop. With a regular file where a parent
         // directory used to be, there is nothing to remove at this path, and
         // recording it as removed would misreport what rollback did.
-        const nonDirectory = nonDirectoryAncestor(file);
-        if (nonDirectory) {
-          console.error(`Rollback warning: ${file} has non-directory parent ${nonDirectory}; leaving it untouched.`);
-          continue;
-        }
-        if (existsSync(absolute) && lstatSync(absolute).isDirectory()) {
-          console.error(`Rollback warning: ${file} became a directory; leaving it and its children untouched.`);
+        const skip = skipReasons.get(file);
+        if (skip) {
+          console.error(`Rollback warning: ${file} ${skip}.`);
           continue;
         }
         if (!trackedFileSet.has(file)) {
@@ -8102,7 +8451,7 @@ if (isCli) {
       case 'rollback': rollback(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

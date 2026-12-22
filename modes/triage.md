@@ -138,3 +138,7 @@ TRIAGE: SKIP | Hooli | VP, Engineering | 0/5 | Page says the listing was removed
 - Do not generate cover letters, STAR stories, or application answers
 - If you are uncertain whether a DQ applies, score conservatively and note it
 - Triage produces INTERNAL assessments only — no employer-facing content
+
+## Review brief compensation
+
+After changing compensation in `config/profile.yml`, if the candidate already uses `modes/_brief.md`, run `node cv-sync-check.mjs --review-brief-comp`. Ask which rows cover the same market and contract and whether the candidate wants to update them. For a custom section heading, review the compensation lines with the candidate directly.

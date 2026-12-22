@@ -10,6 +10,7 @@ import { CoMark } from "@/components/co-mark";
 import { AssistantConsole } from "@/components/assistant-console";
 import { MobileNav, translateNavChip, translateNavLabel } from "@/components/mobile-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LanguageToggle } from "@/components/language-toggle";
 import { useT } from "@/components/i18n-provider";
 import { BackToTop } from "@/components/back-to-top";
 import { CommandPalette } from "@/components/command-palette";
@@ -58,22 +59,25 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
       <MobileNav followupsEnabled={followupsEnabled} />
       <div className="flex min-h-screen">
         <aside className={cn("sticky top-0 hidden print:hidden h-screen w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface/30 p-4", !collapsed && "md:flex")}>
-          <Link href="/" className="mb-5 flex shrink-0 items-center gap-2.5 px-1">
+          <Link href="/" className="mb-8 flex items-center gap-2.5 px-1">
             <CoMark size={32} />
             <span className={`${instrumentSerif.className} relative -top-px text-2xl font-normal tracking-tight text-landing`}>
               career-ops
             </span>
           </Link>
-          <div className="mb-3 flex shrink-0 items-center gap-1 px-1">
+          <div className="mb-4 flex items-center gap-1 px-1">
             <button type="button" onClick={toggleSidebar} aria-label={t("Hide sidebar")} title={t("Hide sidebar")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <PanelLeftClose className="size-4" />
             </button>
             <button type="button" onClick={cycleWidth} aria-label={t("Change page width")} title={t("Page width: small / medium / full")} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-foreground">
               <MoveHorizontal className="size-4" />
             </button>
+            <LanguageToggle className="p-2 text-muted hover:bg-surface-hover hover:text-foreground" />
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex min-h-32 flex-1 flex-col gap-0.5 overflow-y-auto">
+          {/* The links scroll on their own, so the footer (usage meter, theme) keeps
+              its place above the room Ask and the version pill take at md-tall. */}
+          <nav className="flex min-h-0 flex-col gap-1 overflow-y-auto">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (
@@ -81,7 +85,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
                   key={href}
                   href={href}
                   className={cn(
-                    "flex items-center gap-3 rounded-md px-3 py-1.5 text-sm transition-colors",
+                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
                     active
                       ? "bg-brand-soft text-brand-text"
                       : "text-muted hover:bg-surface-hover hover:text-foreground",
@@ -101,7 +105,7 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
 
           <WorkerPills />
 
-          <div className="mt-auto shrink-0 space-y-3 pb-16 pt-4 md-tall:pb-40">
+          <div className="mt-auto space-y-3 pb-16 pt-4 md-tall:pb-40">
             <UsageMeter />
             <ThemeToggle showLabel />
           </div>
@@ -112,7 +116,10 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <PanelLeftOpen className="size-4" />
           </button>
         )}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-hidden focus:outline-none">{children}</main>
+        {/* With no sidebar beside it (below md, or hidden), the version pill and Ask float
+            over the main column: leave room under the page so its last rows scroll clear
+            of them (#9377). Phones already get it from PageFrame's max-sm:pb-24. */}
+        <main id="main-content" tabIndex={-1} className={cn("flex-1 overflow-x-hidden focus:outline-none", collapsed ? "sm:pb-12 md-tall:pb-32" : "sm:max-md:pb-12")}>{children}</main>
         <div className="print:hidden">
           <AssistantConsole />
           <BackToTop />

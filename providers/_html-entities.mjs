@@ -73,7 +73,17 @@ const NAMED_ENTITIES = {
   // reads the full table in _html-entity-table.mjs, not this one.
   colon: ':', sol: '/',
   Tab: '\t', NewLine: '\n',
-  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201C', rdquo: '\u201D', middot: '·', euro: '€',
+  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201C', rdquo: '\u201D', middot: '·', euro: '€', bull: '•', trade: '™', minus: '−',
+  // The Latin-1 SYMBOLS, not just the letters above. `&pound;60,000` and `&yen;8,000,000` are
+  // how a posting writes a salary, and a decoder that leaves them as written puts
+  // `&pound;60,000` in the JD text, the report and the comp fields. lib/jd-parse.mjs decoded
+  // these before it moved onto this table (CodeRabbit on #8958).
+  cent: '¢', pound: '£', yen: '¥', curren: '¤', brvbar: '¦', sect: '§',
+  uml: '¨', copy: '©', ordf: 'ª', not: '¬', shy: '­', reg: '®',
+  macr: '¯', plusmn: '±', sup2: '²', sup3: '³', acute: '´', micro: 'µ',
+  para: '¶', cedil: '¸', sup1: '¹', ordm: 'º', frac14: '¼', frac12: '½',
+  frac34: '¾', iquest: '¿', times: '×', divide: '÷', iexcl: '¡',
+  eth: 'ð', ETH: 'Ð', thorn: 'þ', THORN: 'Þ',
 };
 
 // HTML maps the numeric references 0x80-0x9F to windows-1252; five of them have no mapping and stay C1 controls.
@@ -122,7 +132,9 @@ function isEmittableCodePoint(code) {
 // The default mode: a reference with its semicolon, the decimal and hex forms as separate
 // alternatives. An HTML parser also decodes a numeric reference in an attribute value with no
 // semicolon (`&#58//x` is `://x`), so a caller that inspects an attribute needs `bareNumeric`.
-const STRICT_REF = /&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g;
+// A name may contain digits after its first letter: `&frac12;`, `&sup2;`, `&there4;` are real
+// references, and a letters-only class left them undecoded in every strict-mode caller.
+const STRICT_REF = /&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g;
 // Attribute mode reads the whole WHATWG table (_html-entity-table.mjs). A name decodes when it
 // ends in a semicolon and is in the table. Otherwise the longest legacy name that prefixes it
 // decodes with no semicolon, unless an alphanumeric or `=` follows it (`&amp=1`, `&ampx` and

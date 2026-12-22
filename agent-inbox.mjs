@@ -42,7 +42,7 @@ import { fileURLToPath } from 'url';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
@@ -206,19 +206,24 @@ function optAll(name) {
 
 async function add() {
   // `--supersede <prefix>` is a flag of `add`, not part of the request, so it is
-  // taken out of the arguments before they are joined into the item text.
+  // taken out of the arguments before they are joined into the item text. Both
+  // spellings are read through lib/cli-flags.mjs. Found with indexOf() before,
+  // `--supersede=<prefix>` was joined into the request text instead, and the
+  // pending items it named stayed pending. Every occurrence is checked and taken
+  // out; the first one's prefix is used.
   const args = process.argv.slice(3);
   let supersede = null;
-  const flag = args.indexOf('--supersede');
-  if (flag >= 0) {
-    const value = args[flag + 1];
+  let at;
+  while ((at = args.findIndex((arg) => hasFlag([arg], '--supersede'))) !== -1) {
+    const spaced = args[at] === '--supersede';
+    const value = spaced ? args[at + 1] : flagValue([args[at]], '--supersede');
     if (value === undefined || value.startsWith('--') || !value.trim()) {
       fail('--supersede needs a prefix, e.g. add "follow-up alert: 5 overdue" --supersede "follow-up alert:"');
     }
     // Keep the prefix literal: trimming "digest: " to "digest:" would also match
     // and resolve a pending "digest:x".
-    supersede = value;
-    args.splice(flag, 2);
+    supersede ??= value;
+    args.splice(at, spaced ? 2 : 1);
   }
   const text = oneLine(args.join(' '));
   if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');

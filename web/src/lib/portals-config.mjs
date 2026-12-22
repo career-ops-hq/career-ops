@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 /**
  * A configuration error that lets the route distinguish a broken user-layer
@@ -69,7 +70,7 @@ export function loadPortalsDocument(file, templateFile) {
 
   let parsed;
   try {
-    parsed = yaml.load(source);
+    parsed = loadYaml(source);
   } catch (error) {
     throw new PortalsConfigError(
       seeded ? "portals template contains invalid YAML" : "portals.yml contains invalid YAML",
@@ -184,8 +185,8 @@ export function patchPortalFiltersText(source, roles, locations) {
   if (!lines) return null;
   const text = lines.join(eol);
   try {
-    const expected = mergePortalFilters(/** @type {Record<string, unknown>} */ (yaml.load(source)), roles, locations);
-    return isDeepStrictEqual(yaml.load(text), expected) ? text : null;
+    const expected = mergePortalFilters(/** @type {Record<string, unknown>} */ (loadYaml(source)), roles, locations);
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
   } catch {
     return null;
   }
