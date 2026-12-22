@@ -57,6 +57,8 @@ try {
     ['Anthropic raises Series E at $61.5B post-money valuation', ''],
     ["CodeRabbit's new funding round values it at $550M", ''],
     ['Acme hits $1.25T valuation', ''],
+    ['Anthropic eyes $1.4T IPO valuation', ''],
+    ['Acme valued by Series A investors at $2B', ''],
     // The raised amount stays when the valuation follows it.
     ['OpenAI raises $110B on $730B pre-money valuation', '$110B'],
     ['Anthropic Raises $3.5B - Valued at 61.5 Billion', '$3.5B'],
@@ -64,6 +66,13 @@ try {
     // "value" with no price after it is an ordinary word.
     ['Value-based care startup Acme raises $40M', '$40M'],
     ['Acme gains in value, raises $50M', '$50M'],
+    ['Value-based care startup Acme closes Series A at $20M', '$20M'],
+    ['Value investing app Acme closes Series A at $20M', '$20M'],
+    ['Acme valuation doubles thanks to $20M Series B', '$20M'],
+    ['Acme valuation doubles as it raises up to $50M', '$50M'],
+    // A period or comma after the figure ends its clause, and is not part of it.
+    ['Acme raises $10,000,000. Valuation hits $100M', '$10,000,000'],
+    ['Acme raises $10,000,000, valuation hits $100M', '$10,000,000'],
     // The unit is a whole word: "$10,500,000 before" is not "$10,500,000 b".
     ['Acme raises $10,500,000 before launch', '$10,500,000'],
   ];

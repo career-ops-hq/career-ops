@@ -381,11 +381,14 @@ export function extractCompanyFromFundingTitle(title) {
 // as the valuation is not the amount raised. The words around it say which it
 // is: "$1.8B valuation", "$730B pre-money", "valued at $12B", "valuing the
 // startup over $1B", "valuation leaps to $5.2B".
-const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|valuation)|-valued)\b/i;
-const VALUATION_BEFORE_RE = /\b(?:valu(?:ed|es?|ing)\b[^$.,;:!?]{0,60}\b(?:at|over|above)|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b[^$.,;:!?]{0,40}\bto)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$/i;
+const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|(?:ipo\s+)?valuation)|-valued)\b/i;
+// Up to the figure, neither a word that starts a funding clause ("closes Series A at
+// $20M") nor "thanks to" may come in between, and "value-based" is no valuation.
+const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ed|ing)|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed))\b)[^$.,;:!?])`;
+const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
 
 function raisedAmount(raw) {
-  for (const match of raw.matchAll(/\$[\d,.]+(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
+  for (const match of raw.matchAll(/\$[\d,.]*\d(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
     const end = match.index + match[0].length;
     if (VALUATION_AFTER_RE.test(raw.slice(end, end + 40))) continue;
     if (VALUATION_BEFORE_RE.test(raw.slice(Math.max(0, match.index - 120), match.index))) continue;
