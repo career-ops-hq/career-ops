@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,6 +130,26 @@ test('reconcile and sync-batch-input read a CAREER_OPS_PIPELINE lane outside the
   const synced = runTool('sync-batch-input.mjs', root, ['--dry-run', '--input', join(root, 'batch', 'batch-input.tsv'), '--state', state], { CAREER_OPS_PIPELINE: pipeline });
   assert.equal(synced.status, 0, describeSpawn(synced));
   assert.match(synced.stdout, /jobs\.example\.com\/open/);
+});
+
+test('reconcile writes through a symlinked CAREER_OPS_PIPELINE to its target', { skip: process.platform === 'win32' && 'file symlinks need a privilege on Windows' }, (t) => {
+  const { root } = sandbox(t, '');
+  const lane = mkdtempSync(join(tmpdir(), 'career-ops-lane-'));
+  t.after(() => rmSync(lane, { recursive: true, force: true }));
+  const target = join(lane, 'pipeline.md');
+  writeFileSync(target, pipelineIn('Pending', 'Processed'));
+  const link = join(root, 'lane-link.md');
+  symlinkSync(target, link);
+  const state = join(root, 'batch', 'batch-state.tsv');
+  writeFileSync(state, `id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n1\t${DONE}\tcompleted\t2026-10-01\t2026-10-01\t7\t4.1\t-\t0\n`);
+  writeFileSync(join(root, 'reports', '007-acme-2026-10-01.md'), '**Score:** 4.1/5\n**PDF:** not generated\n');
+  const result = runTool('reconcile-pipeline.mjs', root, ['--state', state], { CAREER_OPS_PIPELINE: link });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
+  const out = readFileSync(target, 'utf8');
+  assert.deepEqual(section(out, '## Pending'), [`- [ ] ${OPEN} | Initech | Analyst`]);
+  const report = section(out, '## Processed')[0].match(/\]\(([^)]+)\)/)[1];
+  assert.ok(existsSync(join(realpathSync(lane), report)), `the report link opens from the target's directory: ${report}`);
 });
 
 test('sync-batch-input reads a Dutch pending section', () => {

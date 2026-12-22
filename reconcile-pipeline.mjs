@@ -29,7 +29,7 @@
  * Run: node reconcile-pipeline.mjs [--dry-run] [--refilter] [--state <path>] [--pipeline <path>]
  */
 
-import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, copyFileSync, lstatSync, realpathSync, statSync, appendFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
@@ -115,6 +115,13 @@ if (!existsSync(PIPELINE_FILE)) {
   console.log('No pipeline.md found — nothing to reconcile.');
   process.exit(0);
 }
+
+// A symlinked inbox (a lane file linked in) is written at its target: renaming
+// over the link would swap it for a copy and leave the inbox stale. Report links
+// are relative to that target, with the data root resolved the same way.
+const INBOX_IS_LINK = lstatSync(PIPELINE_FILE).isSymbolicLink();
+const PIPELINE_TARGET = INBOX_IS_LINK ? realpathSync(PIPELINE_FILE) : PIPELINE_FILE;
+const LINK_ROOT = INBOX_IS_LINK ? realpathSync(CAREER_OPS) : CAREER_OPS;
 
 // Loaded only on --refilter: it pulls in scan.mjs and reads portals.yml.
 let refilter = null;
@@ -309,7 +316,7 @@ function reconcile() {
     const pdf = resolvePdf(reportFile);
     const num = parseInt(done.reportNum, 10);
 
-    const reportLink = normalizeReportLink(`[${num}](reports/${reportFile})`, dirname(PIPELINE_FILE), CAREER_OPS);
+    const reportLink = normalizeReportLink(`[${num}](reports/${reportFile})`, dirname(PIPELINE_TARGET), LINK_ROOT);
     movedProcLines.push(formatPipelineRow([reportLink, url, company, role, score, `PDF ${pdf}`], { checked: true }));
     moved.push({ url, company, role, num, score });
     procUrls.add(key);
@@ -384,7 +391,7 @@ function reconcile() {
     }
   }
   copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
-  writeFileAtomic(PIPELINE_FILE, newContent);
+  writeFileAtomic(PIPELINE_TARGET, newContent);
   console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
   if (refiltered.length) console.log(`🗒️  ${refiltered.length} removal${refiltered.length === 1 ? '' : 's'} logged to ${DISCARD_LOG}`);
 }
