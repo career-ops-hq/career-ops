@@ -2500,21 +2500,65 @@ check_evidence_freshness() {
   echo ""
 }
 
+# A run stopped before its final merge leaves its tracker rows waiting, and with
+# nothing left to process no later run would merge them. The merge takes every
+# waiting row, so it holds off while an offer is unfinished: its worker may have
+# outlived the stopped run and write its row at any moment. That is a `processing`
+# offer, or a `rate_limited` one, which keeps that status while its retry runs.
+# A run without filters picks up such an offer and merges at its end. One that
+# has left the input file never finishes, so it counts only if its row is waiting.
+merge_leftover_results() {
+  local tsv found=false id report_num listed
+  for tsv in "$TRACKER_DIR"/*.tsv; do
+    [[ -f "$tsv" ]] && { found=true; break; }
+  done
+  [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
+  while IFS=$'\t' read -r id report_num listed; do
+    if [[ "$listed" == "yes" ]]; then
+      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+      echo "Run batch-runner.sh without filters to finish it and merge them."
+      return 0
+    fi
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished and is no longer in $INPUT_FILE."
+      echo "Run node merge-tracker.mjs to merge them as they are."
+      return 0
+    done
+  done < <(awk -F '\t' '
+    FNR == NR { if ($2 != "") listed[$1] = 1; next }
+    $3 == "processing" || $3 == "rate_limited" {
+      print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
+    }' "$INPUT_FILE" "$STATE_FILE")
+  echo "Merging results that an earlier run left in $TRACKER_DIR."
+  merge_tracker
+}
+
 # Merge tracker additions into applications.md
 merge_tracker() {
-  echo ""
-  echo "=== Merging tracker additions ==="
-  node "$PROJECT_DIR/merge-tracker.mjs"
-  # A dealbreaker SKIP row holds its report number until it is merged. The
-  # tracker row now holds it for reserve-report-num.mjs, so drop the sentinel.
+  # A dealbreaker SKIP row holds its report number until it is merged. Note the
+  # rows waiting now: an earlier run's skip no longer owns its number, and
+  # another evaluation may have reserved it since.
+  local mid mstatus mnum merror held="" merge_rc=0
   if [[ -f "$STATE_FILE" ]]; then
-    local mid mstatus mnum merror
     while IFS=$'\t' read -r mid _ mstatus _ _ mnum _ merror _; do
-      if [[ "$mid" != "id" && "$mstatus" == "skipped" && "$merror" == dealbreaker:* ]]; then
-        release_report_num "$mnum"
+      if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
+        held+="$mid"$'\t'"$mnum"$'\n'
       fi
     done < "$STATE_FILE"
   fi
+  echo ""
+  echo "=== Merging tracker additions ==="
+  node "$PROJECT_DIR/merge-tracker.mjs" || merge_rc=$?
+  # The tracker row now holds the number for reserve-report-num.mjs, so drop the
+  # sentinel. A row the merge refused is still waiting and still needs it.
+  while IFS=$'\t' read -r mid mnum; do
+    if [[ -n "$mid" && ! -f "$TRACKER_DIR/$mid.tsv" ]]; then
+      release_report_num "$mnum"
+    fi
+  done <<< "$held"
+  # A failed merge can still have taken some rows, so stop only after the release.
+  (( merge_rc == 0 )) || return "$merge_rc"
   echo ""
   echo "=== Reconciling pipeline.md ==="
   node "$PROJECT_DIR/reconcile-pipeline.mjs" || echo "⚠️  Pipeline reconcile had issues (see above)"
@@ -2866,6 +2910,9 @@ main() {
 
   if (( pending_count == 0 )); then
     echo "No offers to process."
+    if [[ "$DRY_RUN" != "true" ]]; then
+      merge_leftover_results
+    fi
     print_summary
     exit 0
   fi
