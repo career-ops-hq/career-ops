@@ -81,6 +81,19 @@ async function queryCsv(sb) {
   });
 }
 
+async function exportMd(sb) {
+  let stdout = '';
+  let stderr = '';
+  const code = await runTracker('export', [], {
+    mdPath: canonicalizeTrackerPath(sb.tracker),
+    dbPath: sb.db,
+    stdout: { write: (s) => { stdout += s; } },
+    stderr: { write: (s) => { stderr += s; } },
+  });
+  assert.equal(code, 0, stderr);
+  return stdout;
+}
+
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 const SEPARATOR = '|---|---|---|---|---|---|---|---|---|---|';
 
@@ -95,6 +108,10 @@ describe('a stray pipe in a Notes cell', () => {
     const [row] = await queryCsv(sb);
     assert.equal(row.notes, 'asked about C | C++', 'the whole note survives, pipe included');
     assert.equal(row.report, 'reports/1-acme.md', 'the report link stays in its column');
+    const exported = await exportMd(sb);
+    // The export escapes the folded pipe as U+2502, so the note reads as one
+    // cell and the URL, Via and Location stay in their own cells.
+    assert.match(exported, /\| asked about C \u2502 C\+\+ \| https:\/\/acme\.test\/jobs\/1 \|/, 'the note keeps its text and the URL keeps its own cell');
     assert.match(stderr, /stray pipe/i, 'sync names the row instead of reporting a clean file');
   });
 
@@ -111,6 +128,13 @@ describe('a stray pipe in a Notes cell', () => {
     const [row] = await queryCsv(sb);
     assert.equal(row.notes, 'asked about C | C++', 'the whole note survives, pipe included');
     assert.equal(row.report, 'reports/1-acme.md', 'the report link stays in its column');
+    // Every column after Notes, asserted cell by cell through the export: the
+    // fold must not move the URL, Via or Location into the note or into each
+    // other (#9745 review, point 1).
+    const exported = await exportMd(sb);
+    assert.match(exported,
+      /\| asked about C \u2502 C\+\+ \| https:\/\/acme\.test\/jobs\/1 \| LinkedIn \| Berlin, DE \|/,
+      'the note keeps its text and every column after it keeps its own value');
     assert.match(stderr, /stray pipe/i, 'sync names the row instead of reporting a clean file');
   });
 
@@ -179,7 +203,27 @@ describe('a stray pipe in a Notes cell', () => {
     assert.equal(row.notes, 'asked about C++');
     assert.doesNotMatch(stderr, /stray pipe/i, 'a clean row is not reported as a stray pipe');
     assert.doesNotMatch(stderr, /more cells than the header/i, 'a clean row is not reported as ragged');
-    assert.match(stderr, /No corruption detected/i, 'the clean file is reported clean');
+    assert.match(stderr, /No corruption detected — index matches the markdown cleanly\./, 'the clean file gets the clean diagnostic');
     assert.doesNotMatch(stderr, /Corruption detected in/i, 'and not as corrupt');
+  });
+
+  test('a row from a later table is not counted as a stray pipe', async () => {
+    // The tracker allows a second table under its own header. Its rows are
+    // indexed against the first table's columns by design, so the fold has no
+    // business rewriting them and the diagnostic has no business calling the
+    // user's second table corrupt (#9745 review, tracker.mjs:629).
+    const sb = sandbox('second-table', [HEADER, SEPARATOR].join('\n'), '');
+    writeFileSync(sb.tracker, [
+      HEADER, SEPARATOR,
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | asked about C++ | https://acme.test/jobs/1 |',
+      '',
+      '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+      '|---|---|---|---|---|---|---|---|---|---|',
+      '| 2 | 2026-12-02 | Beta | Data Engineer | 4.0/5 | Applied | ✅ | [2](reports/2-beta.md) | remote|hybrid | https://beta.test/jobs/2 |',
+      '',
+    ].join('\n'));
+    const { stderr } = await sync(sb);
+    assert.doesNotMatch(stderr, /stray pipe/i, 'the second table is not reported as stray pipes');
+    assert.match(stderr, /No corruption detected — index matches the markdown cleanly\./, 'and the file is still called clean');
   });
 });
