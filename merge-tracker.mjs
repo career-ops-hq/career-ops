@@ -23,7 +23,7 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'fs';
+import { copyFileSync, constants as fsConstants, linkSync, readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
@@ -150,6 +150,21 @@ function writeTrackerReplacing(file, nextText) {
   }
   writeFileAtomic(file, nextText);
   return backedUp;
+}
+
+// Give `from` the name `to` as well, never replacing a file that is already there.
+function putBackUnlessNewer(from, to) {
+  try {
+    try {
+      linkSync(from, to);
+    } catch (err) {
+      if (err.code === 'EEXIST') throw err;
+      // No hard links here (exFAT, some network drives).
+      copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
+    }
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+  }
 }
 
 // Executable hooks live beside this script even when user data is redirected
@@ -2895,6 +2910,7 @@ export async function mergeTracker(options = {}) {
       if (!existsSync(MERGED_DIR)) mkdirSync(MERGED_DIR, { recursive: true });
       const archivable = tsvFiles.filter(f => !failedAdditions.includes(f) && !refusedAdditions.includes(f));
       const rewrittenAdditions = [];
+      let strandedAdditions = 0;
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
         const archived = join(MERGED_DIR, file);
@@ -2905,11 +2921,18 @@ export async function mergeTracker(options = {}) {
         // write lands on a new pending file; one already there is newer still.
         // merged/ then gets the version that was applied.
         if (readFileSync(archived, 'utf-8') === readContents.get(file)) continue;
+        try {
+          putBackUnlessNewer(archived, pending);
+        } catch (err) {
+          console.warn(`⚠️  ${file} changed while this merge ran, and the new version could not go back to ${ADDITIONS_DIR} (${err.message}). It is at ${archived}: move it back, then run merge-tracker again`);
+          strandedAdditions += 1;
+          continue;
+        }
         rewrittenAdditions.push(file);
-        if (!existsSync(pending)) renameSyncWithRetry(archived, pending);
-        writeFileSync(archived, readContents.get(file));
+        // A rename, not a write in place: `archived` may be a link to the new version.
+        writeFileAtomic(archived, readContents.get(file));
       }
-      console.log(`\n✅ Moved ${archivable.length - rewrittenAdditions.length} TSVs to merged/`);
+      console.log(`\n✅ Moved ${archivable.length - rewrittenAdditions.length - strandedAdditions} TSVs to merged/`);
       if (rewrittenAdditions.length > 0) {
         console.warn(
           `⚠️  ${rewrittenAdditions.length} addition(s) changed while this merge ran: ${rewrittenAdditions.join(', ')}. `

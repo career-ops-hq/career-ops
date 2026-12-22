@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { NODE, ROOT, rmSync } from './helpers.mjs';
@@ -34,12 +34,14 @@ function workspace() {
   writeFileSync(pending, addition('4.2'));
   return {
     pending, archived,
-    merge(hook) {
+    merge(hook, extra = '') {
       const preload = join(work, 'writer.cjs');
       if (hook) {
         writeFileSync(preload, `const fs = require('fs'); const rename = fs.renameSync;
 const isTracker = (p) => /applications\\.md$/.test(String(p)); const isArchive = (p) => /merged.1\\.tsv$/.test(String(p));
+const link = fs.linkSync; const copy = fs.copyFileSync;
 fs.renameSync = (from, to) => { ${hook} };
+${extra}
 require('module').syncBuiltinESMExports();
 `);
       }
@@ -85,6 +87,59 @@ test('a version written after the move is not replaced by the one it superseded'
       if (isArchive(to)) fs.writeFileSync(process.env.PENDING, process.env.THIRD);`);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
+  } finally { ws.close(); }
+});
+
+const REWRITE = 'rename(from, to); if (isTracker(to)) fs.writeFileSync(process.env.PENDING, process.env.SECOND);';
+const refuse = (code) => `() => { throw Object.assign(new Error('${code}'), { code: '${code}' }); }`;
+
+test('a version written just before the move back is kept', () => {
+  const ws = workspace();
+  try {
+    const r = ws.merge(REWRITE, `fs.linkSync = (from, to) => { fs.writeFileSync(process.env.PENDING, process.env.THIRD); return link(from, to); };`);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
+  } finally { ws.close(); }
+});
+
+test('the move back works without hard links', () => {
+  const ws = workspace();
+  try {
+    const r = ws.merge(REWRITE, `fs.linkSync = ${refuse('EPERM')};`);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.6'));
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
+  } finally { ws.close(); }
+});
+
+test('a version that cannot go back is named, and not replaced in merged/', () => {
+  const ws = workspace();
+  try {
+    const r = ws.merge(REWRITE, `fs.linkSync = ${refuse('EPERM')}; fs.copyFileSync = (from, to, mode) => (/1\\.tsv$/.test(String(to)) ? (${refuse('ENOSPC')})() : copy(from, to, mode));`);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(existsSync(ws.pending), false);
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.6'));
+    assert.match(r.out, /1\.tsv changed while this merge ran, and the new version could not go back .*move it back/);
+    assert.match(r.out, /Moved 0 TSVs to merged/);
+  } finally { ws.close(); }
+});
+
+test('an addition that is a link leaves its source as the worker wrote it', { skip: process.platform === 'win32' && 'symlinks need privileges' }, () => {
+  const ws = workspace();
+  try {
+    const source = join(ws.pending, '..', 'source.txt');
+    writeFileSync(source, addition('4.2'));
+    rmSync(ws.pending);
+    symlinkSync(source, ws.pending);
+    // The link moves to merged/ while a newer version is already pending.
+    const r = ws.merge(`rename(from, to);
+      if (isTracker(to)) fs.writeFileSync(process.env.PENDING, process.env.SECOND);
+      if (isArchive(to)) fs.writeFileSync(process.env.PENDING, process.env.THIRD);`);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(readFileSync(source, 'utf-8'), addition('4.6'));
+    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
   } finally { ws.close(); }
 });
 
