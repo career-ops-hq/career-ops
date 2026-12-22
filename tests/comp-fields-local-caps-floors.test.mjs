@@ -64,3 +64,15 @@ test('a cap or floor word before a removed schedule or bonus stays with it', () 
   assert.deepEqual(read('40 Stunden/Woche, bis zu 60.000 €'), { min: null, max: 60000, upTo: true, floorOnly: false });
   assert.deepEqual(read('5.000 € Antrittsprämie, ab 60.000 €'), { min: 60000, max: null, upTo: false, floorOnly: true });
 });
+
+test('a currency word between the cap or floor and the figure is part of the amount', () => {
+  const ceiling = { min: null, max: 60000, upTo: true, floorOnly: false };
+  const floor = { min: 50000, max: null, upTo: false, floorOnly: true };
+  assert.deepEqual(read('bis zu Euro 60.000'), ceiling);
+  assert.deepEqual(read('hasta euros 60.000'), ceiling);
+  assert.deepEqual(read('ab Euro 50.000'), floor);
+  assert.deepEqual(read('ab euros 50.000 brutto'), floor);
+  // The word does not carry a cap or a floor across a removed schedule.
+  assert.deepEqual(read('bis zu 40 Stunden/Woche Euro 60.000'), exact(60000));
+  assert.deepEqual(read('ab sofort, Euro 60.000'), exact(60000));
+});
