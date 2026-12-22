@@ -1405,16 +1405,25 @@ export function enforcePageBudget(pageCount, { maxPages = 2, strictPages = false
  * be writing it. 'wx' creates the file or fails with EEXIST in one step, so
  * two concurrent renders cannot both claim the same name.
  *
+ * With `noClobber` the draft is published through the same protected writer as
+ * the PDF itself: a rejected --strict-pages render must not be the one write
+ * that still opens the output directory by name after the anchor was pinned.
+ *
  * @param {string} outputPath - The PDF path the caller asked for.
  * @param {Buffer} pdfBuffer - The rendered PDF.
- * @returns {string} The draft path that was written.
+ * @param {{noClobber?: boolean, outputRoot?: string, outputAnchor?: object}} [options]
+ * @returns {Promise<string>} The draft path that was written.
  */
-function writeOverflowDraft(outputPath, pdfBuffer) {
+async function writeOverflowDraft(outputPath, pdfBuffer, { noClobber = false, outputRoot, outputAnchor } = {}) {
   const draftBase = outputPath.replace(/\.pdf$/i, '');
+  const publish = noClobber
+    ? (await import('./lib/workspace-output.mjs')).publishWorkspaceFile
+    : null;
   for (let n = 1; ; n++) {
     const candidate = n === 1 ? `${draftBase}.overflow.pdf` : `${draftBase}.overflow-${n}.pdf`;
     try {
-      writeFileSync(candidate, pdfBuffer, { flag: 'wx' });
+      if (publish) publish(candidate, pdfBuffer, outputRoot, outputAnchor);
+      else writeFileSync(candidate, pdfBuffer, { flag: 'wx' });
       return candidate;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
@@ -3008,7 +3017,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // returns before success logs and manifest publication, exit code 0.
     if (pageCount > budget.maxPages) {
       const hadPrevious = existsSync(outputPath);
-      const draftPath = writeOverflowDraft(outputPath, pdfBuffer);
+      const draftPath = await writeOverflowDraft(outputPath, pdfBuffer, { noClobber: opts.noClobber, outputRoot, outputAnchor: opts.outputAnchor });
       if (budget.strictPages) {
         try {
           enforcePageBudget(pageCount, budget);

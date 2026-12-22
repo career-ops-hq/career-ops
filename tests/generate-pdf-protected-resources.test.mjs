@@ -131,3 +131,42 @@ test('protected local images and styles retain browser base-URL semantics', {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a strict overflow draft is published through the protected writer', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async () => {
+  // A page tree that counts three pages: --max-pages=1 with --strict-pages
+  // rejects the render and keeps it as a sibling draft.
+  const THREE_PAGES = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'
+    + '2 0 obj\n<< /Type /Pages /Count 3 >>\nendobj\n%%EOF');
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-overflow-'));
+  try {
+    await assert.rejects(
+      () => renderHtmlToPdf('<p>CV</p>', join(root, 'cv.pdf'), {
+        workspaceRoot: root, noClobber: true, format: 'a4', maxPages: 1, strictPages: true,
+        launchBrowser: async () => ({
+          async newContext(options) {
+            assert.equal(options.javaScriptEnabled, false);
+            return {
+              async newPage() { return {
+                async route() {},
+                async evaluate(_callback, value) {
+                  if (!value) return;
+                  return '<!doctype html><html><head></head><body>CV</body></html>';
+                },
+                async goto() {},
+                async pdf() { return THREE_PAGES; },
+                async close() {},
+              }; },
+              async close() {},
+            };
+          },
+          async close() {},
+        }),
+      }),
+      /strict page budget/,
+    );
+    assert.equal(existsSync(join(root, 'cv.pdf')), false);
+    assert.deepEqual(readFileSync(join(root, 'cv.overflow.pdf')), THREE_PAGES);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
