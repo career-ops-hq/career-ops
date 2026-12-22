@@ -1384,7 +1384,7 @@ apply_ats_comp() {
 # in use while the tracker file beside it is not.
 quarantine_attempt_artifacts() {
   local reason="$1"
-  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside
+  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside n
   shopt -s nullglob
   # The tracker path is not a glob, so a missing file would still be a loop
   # item. A rate-limit failure often has no report yet. Move only what exists.
@@ -1396,7 +1396,8 @@ quarantine_attempt_artifacts() {
     [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
     mkdir -p "$retry_quarantine"
     aside="$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
-    while [[ -e "$aside" ]]; do aside="$aside.again"; done
+    n=1
+    while [[ -e "$aside" ]]; do n=$((n + 1)); aside="$retry_quarantine/$id-${reason}-$n-${retry_artifact##*/}"; done
     mv "$retry_artifact" "$aside"
   done
   shopt -u nullglob
@@ -1413,11 +1414,14 @@ report_in_tracker() {
   local num="$1" report rc tracker="$DATA_ROOT/data/applications.md"
   if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
     tracker="$(node --input-type=module -e '
+      import { statSync } from "node:fs";
       import { pathToFileURL } from "node:url";
       const { getCareerOpsRoot, rawTrackerPath } = await import(pathToFileURL(process.argv[1]).href);
       const tracker = rawTrackerPath(getCareerOpsRoot());
+      // Only a file that is certainly not there counts as missing.
+      try { statSync(tracker); } catch (err) { if (err.code !== "ENOENT") throw err; }
       process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
-    ' "$PROJECT_DIR/path-resolver.mjs")" || return 0
+    ' "$PROJECT_DIR/path-resolver.mjs" 2>/dev/null)" || return 0
   fi
   [[ -e "$tracker" ]] || return 1
   for report in "$REPORTS_DIR/$num-"*.md; do

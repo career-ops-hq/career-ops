@@ -40,7 +40,7 @@ function rerun(status, { leftovers, report, linked = '', unreadable = false, asi
       mkdirSync(join(root, linked, '..'), { recursive: true });
       writeFileSync(join(root, linked), '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n');
     }
-    if (unreadable) chmodSync(join(root, linked), 0o000);
+    if (unreadable) chmodSync(join(root, unreadable), 0o000);
     for (const name of aside) {
       mkdirSync(join(batch, 'logs', 'quarantine'), { recursive: true });
       writeFileSync(join(batch, 'logs', 'quarantine', name), 'an earlier attempt\n');
@@ -57,7 +57,10 @@ function rerun(status, { leftovers, report, linked = '', unreadable = false, asi
     assert.match(r.stdout + r.stderr, /Report-number reservation failed/, describeSpawn(r));
     const list = (dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)).sort() : []);
     verify({ additions: list('batch/tracker-additions'), reports: list('reports'), quarantine: list('batch/logs/quarantine') });
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (unreadable) chmodSync(join(root, unreadable), 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 for (const status of ['failed', 'processing']) {
@@ -87,14 +90,17 @@ test('a row still waiting beside a report in the tracker is set aside without it
 });
 
 test('a report stays when the tracker cannot be read', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'file modes do not apply' }, () => {
-  rerun('failed', { leftovers: ['1'], report: true, linked: DEFAULT_TRACKER, unreadable: true }, (now) => {
-    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
-  });
+  // The file itself, and the folder it is in.
+  for (const [linked, unreadable] of [[DEFAULT_TRACKER, DEFAULT_TRACKER], ['private/applications.md', 'private']]) {
+    rerun('failed', { leftovers: ['1'], report: true, linked, unreadable }, (now) => {
+      assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
+    });
+  }
 });
 
 test('a file already in quarantine is not replaced', () => {
   rerun('failed', { leftovers: ['1'], report: false, aside: ['1-rerun-001-1.tsv'] }, (now) => {
-    assert.deepEqual(now.quarantine, ['1-rerun-001-1.tsv', '1-rerun-001-1.tsv.again']);
+    assert.deepEqual(now.quarantine, ['1-rerun-001-1.tsv', '1-rerun-001-2-1.tsv']);
   });
 });
 
