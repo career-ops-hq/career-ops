@@ -97,12 +97,20 @@ try {
     '2026-08-25T10:00:00Z\thttps://example.com/job1\tdealbreaker: "no on-site"',
     '2026-08-26T10:00:00Z\thttps://example.com/job2\twrong domain',
   ].join('\n')));
-  check('summary period can use chronological bounds', renderSummary(nonMonotonic, 10, nonMonotonic.byDay[0][0], nonMonotonic.byDay[nonMonotonic.byDay.length - 1][0]).includes('Period: 2026-08-25 to 2026-08-27'));
+  check('summary period can use chronological bounds', renderSummary(nonMonotonic, 10, nonMonotonic.byDay[0][0], nonMonotonic.byDay[nonMonotonic.byDay.length - 1][0]).includes(`Period: ${discardDay('2026-08-25T10:00:00Z')} to ${discardDay('2026-08-27T10:00:00Z')}`));
 
   // ── filters (mirror the CLI's --since / --reason behaviour) ──
-  const filteredDate = entries.filter((e) => discardDay(e.timestamp) >= '2026-08-26');
+  // Noon UTC two days apart lands on three different local days in every zone
+  // from UTC-12 to UTC+14, so the bound drops the first entry wherever it runs.
+  const spread = parseDiscardLog([
+    '2026-08-24T12:00:00Z\thttps://example.com/job1\twrong domain',
+    '2026-08-26T12:00:00Z\thttps://example.com/job2\twrong domain',
+    '2026-08-28T12:00:00Z\thttps://example.com/job3\twrong domain',
+  ].join('\n'));
+  const sinceDay = discardDay('2026-08-26T12:00:00Z');
+  const filteredDate = spread.filter((e) => discardDay(e.timestamp) >= sinceDay);
   check('--since keeps only later entries',
-    filteredDate.length === entries.filter((e) => discardDay(e.timestamp) === '2026-08-26').length);
+    filteredDate.length === 2 && filteredDate.every((e) => e.url !== 'https://example.com/job1'));
   const filteredReason = entries.filter((e) => e.reason.toLowerCase().includes('dealbreaker'));
   check('--reason keeps only matches', filteredReason.length === 2);
 } catch (err) {

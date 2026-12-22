@@ -82,14 +82,15 @@ function compareTimestamps(a, b) {
  * (batch-runner.sh `date -u`, reconcile-pipeline toISOString), so the first ten
  * characters are the UTC day: east of Greenwich a morning discard read as
  * yesterday, west of it an evening one as tomorrow. --since is checked against
- * localToday(), so the day it filters on is the local one too. A bare date or
- * an unparseable timestamp keeps its leading text.
+ * localToday(), so the day it filters on is the local one too. The date and
+ * time may be split by T, t or a space, as Date.parse accepts all three. A bare
+ * date or an unparseable timestamp keeps its leading text.
  *
  * @param {string} timestamp
  * @returns {string} YYYY-MM-DD
  */
 export function discardDay(timestamp) {
-  const ms = /T\d/.test(timestamp) ? Date.parse(timestamp) : NaN;
+  const ms = /^\d{4}-\d{2}-\d{2}[Tt ]\d/.test(timestamp) ? Date.parse(timestamp) : NaN;
   return Number.isNaN(ms) ? timestamp.slice(0, 10) : localToday(new Date(ms));
 }
 

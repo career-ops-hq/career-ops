@@ -54,3 +54,13 @@ test('a log line without a time keeps its date as written', () => {
   assert.match(result.stdout, /^Total discards: 1$/m, describeSpawn(result));
   assert.match(result.stdout, /^Period: 2026-12-01 to 2026-12-01$/m);
 });
+
+test('a space or lowercase t between date and time is read as the same instant', () => {
+  const result = run('Asia/Tokyo', [
+    '2026-11-30 23:30:00Z\thttps://example.com/jobs/1\twrong domain', // Dec 1, 08:30 JST
+    '2026-11-30t23:30:00z\thttps://example.com/jobs/2\tbelow-min-score', // Dec 1, 08:30 JST
+  ], '2026-12-01');
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.match(result.stdout, /^Total discards: 2$/m, describeSpawn(result));
+  assert.match(result.stdout, /^Period: 2026-12-01 to 2026-12-01$/m);
+});
