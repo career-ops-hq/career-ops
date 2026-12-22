@@ -191,17 +191,24 @@ handle_result
     writeFileSync(state, 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
       + `1\t${URL}\tskipped\ts\te\t042\t-\tdealbreaker: "${RULE}"\t0\n`
       + '2\thttps://jobs.example.test/2\tcompleted\ts\te\t043\t4.1\t-\t0\n'
-      + '3\thttps://jobs.example.test/3\tskipped\ts\te\t044\t2.0\tbelow-min-score\t0\n');
+      + '3\thttps://jobs.example.test/3\tskipped\ts\te\t044\t2.0\tbelow-min-score\t0\n'
+      // Merged by an earlier run, so its number may be someone else's by now.
+      + `4\thttps://jobs.example.test/4\tskipped\ts\te\t041\t-\tdealbreaker: "${RULE}"\t0\n`);
     const project = join(work, 'project');
+    const additions = join(work, 'merge-additions');
     mkdirSync(project, { recursive: true });
-    for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) {
+    mkdirSync(additions, { recursive: true });
+    for (const id of [1, 2, 3]) writeFileSync(join(additions, `${id}.tsv`), skipRow());
+    for (const name of ['reconcile-pipeline', 'verify-pipeline']) {
       writeFileSync(join(project, `${name}.mjs`), `console.log('RAN ${name}');\n`);
     }
+    writeFileSync(join(project, 'merge-tracker.mjs'),
+      `import { rmSync } from 'node:fs';\nrmSync(${JSON.stringify(additions)}, { recursive: true });\nconsole.log('RAN merge-tracker');\n`);
     const script = join(work, 'merge.sh');
     writeFileSync(script, `set -euo pipefail
 STATE_FILE="${state}"
 PROJECT_DIR="${project}"
-TRACKER_DIR="${join(work, 'no-additions')}"
+TRACKER_DIR="${additions}"
 release_report_num() { echo "RELEASED:$1"; }
 ${functionCode('merge_tracker')}
 merge_tracker
@@ -235,7 +242,7 @@ release_report_num() { echo "RELEASED:$1"; }
 ${functionCode('merge_tracker')}
 merge_tracker
 `);
-      const env = { ...process.env, CAREER_OPS_ROOT: dir };
+      const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_ADDITIONS: additions };
       for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER']) delete env[k];
       const res = spawnSync(getBash(), [join(dir, 'merge.sh')], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
       assert.equal(res.status, 0, describeSpawn(res));
@@ -299,7 +306,7 @@ print_summary
         .replace('{role}', 'Product Designer').replace('{rule}', RULE).replace('{jd_line}', JD_LINE)
         .replaceAll('{{URL}}', URL).replaceAll('\\t', '\t');
       writeFileSync(join(dir, 'batch', 'tracker-additions', '1.tsv'), row);
-      const env = { ...process.env, CAREER_OPS_ROOT: dir };
+      const env = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_ADDITIONS: join(dir, 'batch', 'tracker-additions') };
       for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE', 'CAREER_OPS_TRACKER']) delete env[k];
       const res = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: dir, encoding: 'utf8', env });
       assert.equal(res.status, 0, describeSpawn(res));
