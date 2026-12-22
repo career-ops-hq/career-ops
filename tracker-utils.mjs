@@ -839,20 +839,28 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * temporary file before the rename, so the destination is never observable with
  * wider permissions than it had.
  *
+ * A symlink is followed. A rename onto the link's own path would replace the
+ * link with a regular file, so the file the user linked to stops getting
+ * updates and the new one comes back under the umask (#9765). The write lands on
+ * the real path instead, in that directory, and the link stays.
+ *
  * @param {string} path - Final file path to replace.
  * @param {string} content - Complete file content to write.
  * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
  * @returns {void}
  */
 export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
-  const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  // The real path, or the end of a dangling link chain, which an in-place write
+  // would have created. Same rule replaceUserFile() already writes by.
+  const target = userFileWriteTarget(path);
+  const tmpPath = join(dirname(target), `.${basename(target)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     // The rename replaces the file, so a fresh temp file would come back under
     // the umask and lose a mode the user narrowed (chmod 600 on
     // data/applications.md or data/contacts.tsv, which holds recruiters' phone
     // numbers). Keep the mode the target already had unless the caller names
     // one (#9726).
-    const mode = requestedMode ?? existingFileMode(path);
+    const mode = requestedMode ?? existingFileMode(target);
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
@@ -864,7 +872,7 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
       writeFileSync(tmpPath, content, { mode, flush: true });
       chmodSync(tmpPath, mode);
     }
-    renameSyncWithRetry(tmpPath, path);
+    renameSyncWithRetry(tmpPath, target);
   } catch (err) {
     rmSync(tmpPath, { force: true });
     throw err;
