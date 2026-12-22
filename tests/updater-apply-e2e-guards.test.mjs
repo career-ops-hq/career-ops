@@ -24,7 +24,7 @@
  * updater process, so no network is used on any platform.
  */
 import { execFileSync, spawnSync } from 'child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -335,7 +335,7 @@ cp.execSync = function (command) {
       const busy = tryAcquireDirLockSync(packLock, { staleMs: 30_000 });
       const r = forceApply(inst);
       const out = r.stdout + r.stderr;
-      if (r.status !== 0 && /template pack is being installed or removed/.test(out) && state(inst) === before && existsSync(packLock)) {
+      if (r.status !== 0 && /template pack is being installed or removed/.test(out) && out.includes('templates.lock.lock') && state(inst) === before && existsSync(packLock)) {
         pass('an update refuses to run while a template pack is being installed, and changes nothing (#5951)');
       } else {
         fail(`an update ran during a template pack install (status ${r.status}) ${tail(r)}`);
@@ -376,8 +376,26 @@ cp.execSync = function (command) {
     } else {
       fail(`a release file replaced an installed pack folder (status ${clash.status}, kept: ${existsSync(join(inst, PACK_FILE))}) ${tail(clash)}`);
     }
-    rmSync(join(inst, 'templates.lock'), { force: true });
     rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
+
+    // The pack folder moved elsewhere and linked back. The release writes another
+    // file into it, for which git would replace the link with a real folder.
+    if (process.platform !== 'win32') {
+      publish(next);
+      const moved = join(base, 'moved-pack');
+      mkdirSync(moved);
+      writeFileSync(join(moved, 'cv-template.e2e.html'), mine);
+      symlinkSync(moved, join(inst, PACK_DIR));
+      const linked = forceApply(inst);
+      if (linked.status !== 0 && /Cannot check out .*symlinked folder/.test(linked.stdout + linked.stderr)
+        && lstatSync(join(inst, PACK_DIR)).isSymbolicLink() && readFileSync(join(inst, PACK_FILE), 'utf-8') === mine && versionOf(inst) === installedVersion) {
+        pass('a release that writes into a symlinked pack folder is refused, and the link stays (#5951)');
+      } else {
+        fail(`a symlinked pack folder was replaced (status ${linked.status}) ${tail(linked)}`);
+      }
+      rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
+    }
+    rmSync(join(inst, 'templates.lock'), { force: true });
     reset(inst);
   }
 

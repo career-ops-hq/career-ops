@@ -3092,21 +3092,49 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
  * @param {string[]} otherPaths - Paths the update acts on: the target's files and the tracked ones.
  * @param {string} [root]
  * @returns {{existing: string[], aliases: string[]}} `existing`: pack files on
- *   disk. `aliases`: other paths that are one of them in another letter case,
- *   on a filesystem that ignores case.
+ *   disk. `aliases`: other paths that reach one of those same files, through
+ *   another letter case or a symlinked folder.
  */
 export function protectedPackFiles(packFiles, otherPaths, root = ROOT) {
   const stat = (file) => lstatSync(join(root, ...file.split('/')), { bigint: true, throwIfNoEntry: false });
   const existing = packFiles.filter((file) => stat(file));
+  if (existing.length === 0) return { existing, aliases: [] };
   const known = new Set(existing);
-  const byFold = new Map(existing.map((file) => [foldedPath(file), file]));
-  const aliases = [...new Set(otherPaths)].filter((file) => {
-    const mine = known.has(file) ? undefined : byFold.get(foldedPath(file));
-    if (!mine) return false;
-    const [a, b] = [stat(file), stat(mine)];
-    return Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
-  });
+  // A filesystem without file ids reports 0 for all of them, which identifies nothing.
+  const id = (file) => {
+    let s;
+    // A path that cannot be looked up, one below a regular file say, reaches no pack file.
+    try { s = stat(file); } catch { return null; }
+    return s && s.ino !== 0n ? `${s.dev}:${s.ino}` : null;
+  };
+  const ids = new Set(existing.map(id).filter(Boolean));
+  const aliases = [...new Set(otherPaths)].filter((file) => !known.has(file) && ids.has(id(file)));
   return { existing, aliases };
+}
+
+/**
+ * Why the checkout cannot run when a pack file sits behind a symlinked folder:
+ * git replaces the link with a real folder to write anything below it, and the
+ * pack file is then gone from its path. A target that writes nothing there is
+ * fine.
+ *
+ * @param {string[]} packFiles - Installed pack files that are on disk.
+ * @param {string[]} preservedPaths - Paths the checkout leaves out.
+ * @param {string[]} upstreamFiles - Every file in the target tree.
+ * @param {string} [root]
+ * @returns {string | null}
+ */
+export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles, root = ROOT) {
+  const links = new Set(packFiles.map((file) => symlinkedAncestor(file, root)).filter(Boolean));
+  const preserved = new Set(preservedPaths);
+  for (const link of links) {
+    const below = `${foldedPath(link)}/`;
+    const written = upstreamFiles.find((file) => !preserved.has(file) && foldedPath(file).startsWith(below));
+    if (written) {
+      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, or remove the pack, then run the update again.`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -3123,10 +3151,12 @@ async function lockTemplateInstalls() {
   if (!existsSync(join(ROOT, 'lib', 'templates-install.mjs'))) return () => {};
   const { tryAcquireDirLockSync, releaseOrWarn } = await import('./lib/dir-lock.mjs');
   const { canonicalLockPath } = await import('./lib/lock-path.mjs');
+  const lockDir = `${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`;
   /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
-  let held = tryAcquireDirLockSync(`${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`, { staleMs: 30_000 });
+  let held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
   if (!held) {
-    throw new Error('A template pack is being installed or removed, or a backup is copying one. No system file was updated; run the update again when it has finished.');
+    throw new Error('A template pack is being installed or removed, or a backup is copying one. No system file was updated; '
+      + `run the update again when it has finished. If nothing is running, delete ${lockDir} first.`);
   }
   return () => {
     if (held) releaseOrWarn(held);
@@ -7217,6 +7247,8 @@ async function apply() {
       const shipped = new Set(configuredVariantRemoteFiles);
       const kept = packPreserved.filter((file) => shipped.has(file));
       if (kept.length > 0) console.log(`Keeping installed template pack file(s): ${kept.join(', ')}`);
+      const linked = symlinkedPackCollision(packProtected.existing, preservedPaths, upstreamTreeOutput.split('\0').filter(Boolean));
+      if (linked) throw new Error(linked);
     }
     // A preserved file is not checked out or staged, so a merge written into
     // it would be left uncommitted; it keeps its local version instead.

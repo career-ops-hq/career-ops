@@ -5,11 +5,11 @@
 // updater-apply-e2e-guards.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { installPack } from '../lib/templates-install.mjs';
-import { checkoutSystemPathsBatched, installedPackFiles, protectedPackFiles, staleSystemFiles } from '../update-system.mjs';
+import { checkoutSystemPathsBatched, installedPackFiles, protectedPackFiles, staleSystemFiles, symlinkedPackCollision } from '../update-system.mjs';
 import { hermeticGitRunner } from './helpers.mjs';
 
 const SHA = 'b'.repeat(40);
@@ -155,6 +155,35 @@ test('a target that spells the installed file in another letter case leaves it a
   assert.deepEqual(c.aliases, [shipped]);
   c.run();
   assert.equal(c.read(FILE), 'mine\n');
+});
+
+test('a path that reaches the installed file through a symlinked folder is protected with it', { skip: process.platform === 'win32' }, () => {
+  const root = checkout();
+  mkdirSync(join(root, 'templates/demo'));
+  writeFileSync(join(root, FILE), 'mine');
+  symlinkSync('demo', join(root, 'templates/old'));
+  const other = FILE.replace('demo', 'old');
+  assert.deepEqual(protectedPackFiles([FILE], [other, 'templates/none.html'], root), { existing: [FILE], aliases: [other] });
+});
+
+// Git replaces a symlinked folder with a real one when it writes below it, so
+// the pack file would vanish from its path without its own path being written.
+test('a symlinked folder above a pack file is refused only when the target writes there', { skip: process.platform === 'win32' }, () => {
+  for (const link of ['templates/demo', 'templates']) {
+    const root = mk();
+    const real = mk();
+    const inside = FILE.slice(link.length + 1);
+    mkdirSync(dirname(join(real, inside)), { recursive: true });
+    writeFileSync(join(real, inside), 'mine');
+    mkdirSync(dirname(join(root, link)), { recursive: true });
+    symlinkSync(real, join(root, link));
+    assert.match(symlinkedPackCollision([FILE], [FILE], [FILE, `${link}/new.html`], root), new RegExp(`^Cannot check out ${link}/new\\.html: `));
+    assert.equal(symlinkedPackCollision([FILE], [FILE], [FILE, 'modes/x.md'], root), null);
+  }
+  const plain = checkout();
+  mkdirSync(join(plain, 'templates/demo'));
+  writeFileSync(join(plain, FILE), 'mine');
+  assert.equal(symlinkedPackCollision([FILE], [FILE], ['templates/demo/new.html'], plain), null);
 });
 
 test('a pack file that is not on disk is not protected, so a release can still ship it', () => {
