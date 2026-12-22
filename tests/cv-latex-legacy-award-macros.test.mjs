@@ -453,3 +453,44 @@ function minimalTex(body) {
     ? pass('a \\begin{document} inside a macro body is not the boundary')
     : fail(`texMask kept the wrong boundary: ${JSON.stringify(masked)}`);
 }
+
+
+// --- Review round 5: conditionals, hook arguments and unused defaults
+{
+  const boxed = '\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}';
+
+  // \ifthenelse is not a primitive conditional: it has no \fi, so it must not
+  // raise the \if depth past the \fi that really closes the \iftrue.
+  const afterIfthenelse = `\\iftrue\\else\\ifthenelse{\\boolean{a}}{x}{y}\\fi${boxed}`;
+  definesTexCommand(afterIfthenelse, 'resumeAwardHeading')
+    ? pass('an \\ifthenelse does not swallow the \\fi that ends an \\iftrue arm')
+    : fail('\\ifthenelse raised the conditional depth past the real \\fi');
+
+  const falseArmIfthenelse = `\\iffalse\\ifthenelse{a}{b}{c}\\fi${boxed}`;
+  definesTexCommand(falseArmIfthenelse, 'resumeAwardHeading')
+    ? pass('an \\ifthenelse does not hide the definition after an \\iffalse block')
+    : fail('\\ifthenelse inside \\iffalse swallowed the code after \\fi');
+
+  // The true arm of an \iftrue can hold an skipped block of its own.
+  const nestedSkip = `\\iftrue\\iffalse${boxed}\\fi\\else\\fi`;
+  !definesTexCommand(nestedSkip, 'resumeAwardHeading')
+    ? pass('an \\iffalse block nested in the retained \\iftrue arm still hides its definition')
+    : fail('a definition inside a nested \\iffalse block was read as live');
+
+  // \AtBeginDocument is written over several lines in real templates.
+  const hookNextLine = `\\AtBeginDocument\n{${boxed}}`;
+  definesTexCommand(hookNextLine, 'resumeAwardHeading')
+    ? pass('a multi-line \\AtBeginDocument argument is a live definition')
+    : fail('a \\AtBeginDocument argument on the next line was treated as a local group');
+
+  const relaxNextLine = `\\relax\n{${boxed}}`;
+  !definesTexCommand(relaxNextLine, 'resumeAwardHeading')
+    ? pass('a brace after a line break that is not a hook still opens a local group')
+    : fail('a brace on the next line after \\relax was treated as an argument');
+
+  // A default the body never reads is discarded by TeX.
+  const unusedDefault = '\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{plain}\n\\awardRow';
+  !callsTexCommand(unusedDefault, 'resumeAwardHeading')
+    ? pass('a default the replacement text never reads with #1 is not a call')
+    : fail('a discarded optional default was read as a call');
+}
