@@ -872,14 +872,22 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
 }
 
 /**
- * The mode bits of the file at `path`, or undefined when there is none yet.
+ * The mode bits of the regular file at `path`, or undefined when there is no
+ * file there yet, or when the path is a symlink.
+ *
+ * A symlink is not inherited from: the rename replaces the link itself, not
+ * the file it points at, so the referent's mode says nothing about where the
+ * new file lands (a 644 referent behind a private directory would come back
+ * 644 in a traversable one). A link keeps the previous behaviour, the mode
+ * the umask gives a new file.
  *
  * @param {string} path
  * @returns {number|undefined}
  */
 function existingFileMode(path) {
   try {
-    return statSync(path).mode & 0o777;
+    const stat = lstatSync(path);
+    return stat.isFile() ? stat.mode & 0o777 : undefined;
   } catch {
     return undefined;
   }

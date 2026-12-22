@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, statSync, lstatSync, symlinkSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -55,4 +55,23 @@ test('a new file is created under the umask, not forced private or open', { skip
   t.after(() => process.umask(before));
   writeFileAtomic(file, 'row\n');
   assert.equal(modeOf(file), 0o644);
+});
+
+test('a symlinked target does not lend its referent mode to the replacement', { skip: SKIP }, (t) => {
+  const dir = scratch(t);
+  const referent = join(dir, 'shared-contacts.tsv');
+  const link = join(dir, 'contacts.tsv');
+  writeFileSync(referent, 'old\n');
+  chmodSync(referent, 0o644);
+  symlinkSync(referent, link);
+  const before = process.umask();
+  process.umask(0o077);
+  t.after(() => process.umask(before));
+  writeFileAtomic(link, 'new\n');
+  // The rename replaces the link itself, so the referent keeps its own mode
+  // and content, and the new regular file follows the umask.
+  assert.equal(lstatSync(link).isSymbolicLink(), false);
+  assert.equal(modeOf(link), 0o600);
+  assert.equal(modeOf(referent), 0o644);
+  assert.equal(readFileSync(referent, 'utf-8'), 'old\n');
 });
