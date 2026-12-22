@@ -201,6 +201,25 @@ test('an empty Machine Summary fence takes the fields inside it', () => {
   assert.deepEqual(readShiftFields(out), fields);
 });
 
+test('a fence that closes on the next line stays closed', () => {
+  const fields = parseShiftFields('Day shift');
+  for (const nl of ['\n', '\r\n']) {
+    const md = '# R\n\n## Machine Summary\n\n```yaml\n```\n'.replace(/\n/g, nl);
+    const out = writeShiftFields(md, fields);
+    assert.ok(out.endsWith(`shift_raw: "Day shift"${nl}\`\`\`${nl}`), JSON.stringify(out.slice(-40)));
+    assert.deepEqual(readShiftFields(out), fields);
+    assert.deepEqual(readShiftFields(writeShiftFields(out, fields)), fields, 'a second write reads back');
+  }
+});
+
+test('an indented mapping takes the fields at its own indent', () => {
+  const md = '# R\n\n## Machine Summary\n\n  ```yaml\n  company: "Acme"\n  advertised_comp: null\n  ```\n';
+  const fields = parseShiftFields('Day shift');
+  const out = writeShiftFields(md, fields);
+  assert.match(out, /\n  advertised_comp: null\n  shift_class: "day"\n/);
+  assert.deepEqual(readShiftFields(out), fields);
+});
+
 test('a rule is judged by the classes it forbids', () => {
   const evening = parseShiftFields('Evening shift');
   assert.equal(shiftDealbreaker(['no nights'], evening).state, 'clear');
