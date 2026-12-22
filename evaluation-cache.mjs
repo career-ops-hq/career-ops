@@ -11,6 +11,8 @@ import { canonicalizeTrackerPath, getCareerOpsRoot } from './path-resolver.mjs';
 import { acquireTrackerLock, trackerLockDirFor, renameSyncWithRetry } from './tracker-utils.mjs';
 import { resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import * as identity from './listing-fingerprint.mjs';
 
@@ -235,8 +237,9 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
   }
   const files = reportFiles(reportsDir);
   if (!files.length) return miss('no-cached-facts');
-  // The same lock debrief-sync takes: both replace the whole report, so they
-  // have to compare and replace one at a time rather than under separate locks.
+  // The same lock debrief-sync takes, so no dealbreaker lands while the sweep
+  // runs. Commands that do not take it, such as saving application answers, are
+  // kept out by each report's own lock, held around its replacement below.
   let lock;
   try {
     lock = await acquireTrackerLock(trackerLockDirFor(trackerFileFor(reportsDir)), { timeoutMs: 5000 });
@@ -260,6 +263,8 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
     // the only closure marker and revive another still-fresh copy.
     let skipped = [];
     const stamped = [];
+    // Shared by all reports: the tracker lock is held while this waits.
+    let reportWaitMs = 5_000;
     for (const record of records) {
       // A record whose block cannot be replaced keeps the tombstone it already
       // has; rewriting it would fail the whole sweep, and dropping it would let
@@ -297,7 +302,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
         continue;
       }
       const start = record.parsed.rawStart;
-      // debrief-sync writes the same report under a different lock. If it
+      // Another command can change the report before this one has its lock. If it
       // recorded a dealbreaker since this read, writing the copy taken before it
       // would erase the confirmed dealbreaker while leaving its tracker note in
       // place, so the write is refused and the conflict named.
@@ -306,70 +311,81 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       // Test seam: lets a test play the other writer at the moment the stamp is
       // about to land. Production callers never pass it.
       if (beforeStamp) await beforeStamp(record.path);
-      let currentMarkdown;
+      let reportLock;
+      const asked = Date.now();
       try {
-        currentMarkdown = readFileSync(record.path, 'utf8');
+        reportLock = await acquireReportLock(record.path, { timeoutMs: Math.max(100, reportWaitMs) });
       } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        // The report was removed while the sweep ran. That is partial progress,
-        // not a failure: the copies already stamped stay stamped.
-        skipped.push({ path: record.path, reason: 'the report was removed while the invalidation ran' });
+        if (error.code !== 'LOCK_TIMEOUT') throw error;
+        skipped.push({ path: record.path, reason: 'another command is changing the report; run it again' });
         continue;
-      }
-      const current = machineSummary(currentMarkdown);
-      const currentMeta = current?.summary?.job_facts_cache;
-      if (!current || !isObject(currentMeta) || currentMeta.schema_version !== 1
-          || Object.keys(currentMeta).some(k => !CACHE_FIELDS.includes(k))) {
-        // The cache block was removed or rewritten since the snapshot: this copy
-        // is no longer enrolled, so stamping it would restore an enrollment the
-        // correction removed.
-        skipped.push({ path: record.path, reason: 'the cache block was removed or rewritten while the invalidation ran' });
-        continue;
-      }
-      if (summaryState(current.summary) !== summaryState(record.parsed.summary)) {
-        // Some copies are already stamped and this one is not: say which is
-        // which, so a caller can tell a clean sweep from a partial one instead
-        // of reading a generic failure.
-        const skippedPaths = skipped.map(entry => entry.path);
-        const remaining = records.map(r => r.path).filter(path => path !== record.path && !stamped.includes(path) && !skippedPaths.includes(path));
-        return {
-          status: 'invalidated-partial',
-          invalidated_at: invalidatedAt,
-          stamped,
-          not_stamped: [record.path, ...remaining, ...skippedPaths],
-          skipped,
-          reason: 'another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again',
-        };
-      }
-      let currentUpdated;
+      } finally { reportWaitMs -= Date.now() - asked; }
       try {
-        currentUpdated = stampCacheBlock(current.raw, current.summary, {
-          ...currentMeta,
-          invalidated_at: invalidatedAt,
-        });
-      } catch (error) {
-        // The copy changed into a layout this writer cannot replace after the
-        // scan: skipped, so the copies stamped before it stay stamped.
-        skipped.push({ path: record.path, reason: 'the cache block could not be replaced safely' });
-        continue;
-      }
-      const currentStart = current.rawStart;
-      const temp = `${record.path}.${randomUUID()}.tmp`;
-      let mode;
-      try {
-        mode = lstatSync(record.path).mode & 0o777;
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        skipped.push({ path: record.path, reason: 'the report was removed while the invalidation ran' });
-        continue;
-      }
-      try {
-        writeFileSync(temp, currentMarkdown.slice(0, currentStart) + currentUpdated + currentMarkdown.slice(currentStart + current.raw.length), { flag: 'wx', mode: 0o600 });
-        // Reports contain private fit: an atomic rewrite must not widen access.
-        chmodSync(temp, mode);
-        renameSyncWithRetry(temp, record.path);
-        stamped.push(record.path);
-      } finally { rmSync(temp, { force: true }); }
+        let currentMarkdown;
+        try {
+          currentMarkdown = readFileSync(record.path, 'utf8');
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          // The report was removed while the sweep ran. That is partial progress,
+          // not a failure: the copies already stamped stay stamped.
+          skipped.push({ path: record.path, reason: 'the report was removed while the invalidation ran' });
+          continue;
+        }
+        const current = machineSummary(currentMarkdown);
+        const currentMeta = current?.summary?.job_facts_cache;
+        if (!current || !isObject(currentMeta) || currentMeta.schema_version !== 1
+            || Object.keys(currentMeta).some(k => !CACHE_FIELDS.includes(k))) {
+          // The cache block was removed or rewritten since the snapshot: this copy
+          // is no longer enrolled, so stamping it would restore an enrollment the
+          // correction removed.
+          skipped.push({ path: record.path, reason: 'the cache block was removed or rewritten while the invalidation ran' });
+          continue;
+        }
+        if (summaryState(current.summary) !== summaryState(record.parsed.summary)) {
+          // Some copies are already stamped and this one is not: say which is
+          // which, so a caller can tell a clean sweep from a partial one instead
+          // of reading a generic failure.
+          const skippedPaths = skipped.map(entry => entry.path);
+          const remaining = records.map(r => r.path).filter(path => path !== record.path && !stamped.includes(path) && !skippedPaths.includes(path));
+          return {
+            status: 'invalidated-partial',
+            invalidated_at: invalidatedAt,
+            stamped,
+            not_stamped: [record.path, ...remaining, ...skippedPaths],
+            skipped,
+            reason: 'another writer changed this report (a dealbreaker or a closure marker) while the invalidation ran; run it again',
+          };
+        }
+        let currentUpdated;
+        try {
+          currentUpdated = stampCacheBlock(current.raw, current.summary, {
+            ...currentMeta,
+            invalidated_at: invalidatedAt,
+          });
+        } catch (error) {
+          // The copy changed into a layout this writer cannot replace after the
+          // scan: skipped, so the copies stamped before it stay stamped.
+          skipped.push({ path: record.path, reason: 'the cache block could not be replaced safely' });
+          continue;
+        }
+        const currentStart = current.rawStart;
+        const temp = `${record.path}.${randomUUID()}.tmp`;
+        let mode;
+        try {
+          mode = lstatSync(record.path).mode & 0o777;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          skipped.push({ path: record.path, reason: 'the report was removed while the invalidation ran' });
+          continue;
+        }
+        try {
+          writeFileSync(temp, currentMarkdown.slice(0, currentStart) + currentUpdated + currentMarkdown.slice(currentStart + current.raw.length), { flag: 'wx', mode: 0o600 });
+          // Reports contain private fit: an atomic rewrite must not widen access.
+          chmodSync(temp, mode);
+          renameSyncWithRetry(temp, record.path);
+          stamped.push(record.path);
+        } finally { rmSync(temp, { force: true }); }
+      } finally { releaseOrWarn(reportLock); }
     }
     if (skipped.length) {
       return {
