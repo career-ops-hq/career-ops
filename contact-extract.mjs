@@ -59,7 +59,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { resolveTrackerPath, writeFileAtomic, normalizeCompany, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
+import { resolveTrackerPath, replaceUserFile, normalizeCompany, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -206,7 +206,9 @@ export async function appendContact(contact, contactsPath = CONTACTS_PATH, legac
     if (existingIndex >= 0) lines[existingIndex] = row;
     else lines.push(row);
 
-    writeFileAtomic(contactsPath, `${lines.join('\n')}\n`);
+    // Write through a symlink instead of replacing it, and keep the mode the
+    // linked file had: contacts.tsv holds recruiters' phone numbers (#9765).
+    replaceUserFile(contactsPath, `${lines.join('\n')}\n`);
     return lines.filter((line) => line.trim() && !line.trim().startsWith('#')).length;
   });
 }
