@@ -10,9 +10,17 @@
 // is checked twice: lexically here, and physically with safe-path's realInside
 // before anything is unlinked. A `reports/` that is itself a symlink still
 // works, because both sides of that comparison are real paths.
+//
+// Server-only (it reads the filesystem). The user-facing sentences live in
+// report-left-message.mjs, which the client component imports instead.
 import fs from "node:fs";
 import path from "node:path";
 import { realInside } from "./safe-path.mjs";
+
+// Every value here arrives from a JSON body or a file, so nothing is coerced:
+// String({toString: null}) throws, and that would throw after the row is gone.
+const asString = (value) => (typeof value === "string" ? value : "");
+const stripDots = (value) => asString(value).trim().replace(/^(?:\.\.\/)+/, "");
 
 /**
  * Resolve a tracker Report cell to the file it names, when that file is a
@@ -21,8 +29,8 @@ import { realInside } from "./safe-path.mjs";
  * Lexical only; removeReportFile adds the physical check before unlinking.
  *
  * @param {string} root - The career-ops data root.
- * @param {string | null | undefined} report - The cell's path, with or without
- *   its leading `../`, as `tracker.mjs delete` names it.
+ * @param {unknown} report - The cell's path, with or without its leading `../`,
+ *   as `tracker.mjs delete` names it.
  * @returns {string | null} The absolute path, or null when it is not a report
  *   inside the reports directory.
  */
@@ -31,7 +39,7 @@ export function reportPathInRoot(root, report) {
   // The cell is written relative to the tracker's folder (data/), so it can
   // arrive as ../reports/042-beta.md; the delete output already strips that, and
   // doing it here too keeps the resolver right for either form.
-  const named = String(report ?? "").trim().replace(/^(?:\.\.\/)+/, "");
+  const named = stripDots(report);
   if (!named) return null;
   const target = path.resolve(root, named);
   if (!target.startsWith(reports + path.sep)) return null;
@@ -43,50 +51,62 @@ export function reportPathInRoot(root, report) {
  * Remove the report a deleted row left behind.
  *
  * A directory symlink inside reports/ can point anywhere, so the lexical check
- * is not enough: the file is unlinked only at a path whose real location is
- * inside the real reports/ folder.
+ * is not enough: a plain file is unlinked only at a path whose real location is
+ * inside the real reports/ folder. A report that is itself a link is a
+ * different case and is removed as the link: following it would delete the file
+ * it points at and leave the link behind.
  *
  * @param {string} root - The career-ops data root.
- * @param {string | null | undefined} report - The path the delete named.
- * @param {{ unlink?: (file: string) => void, real?: (base: string, rel: string) => string | null, exists?: (file: string) => boolean }} [options]
+ * @param {unknown} report - The path the delete named.
+ * @param {{ unlink?: (file: string) => void, lstat?: (file: string) => { isSymbolicLink: () => boolean }, real?: (base: string, rel: string) => string | null }} [options]
  *   Injected so a test can prove the refusal paths never touch the filesystem.
- * @returns {{ removed: boolean, path?: string, reason?: "outside-reports" | "missing" | "unlink-failed" }}
+ * @returns {{ removed: boolean, path?: string, reason?: "outside-reports" | "missing" | "no-permission" | "unreadable" | "unlink-failed" }}
  */
-export function removeReportFile(root, report, { unlink = fs.unlinkSync, real = realInside, exists = fs.existsSync } = {}) {
+export function removeReportFile(root, report, { unlink = fs.unlinkSync, lstat = fs.lstatSync, real = realInside } = {}) {
   const target = reportPathInRoot(root, report);
   if (!target) return { removed: false, reason: "outside-reports" };
-  const reports = path.resolve(root, "reports");
-  const contained = real(reports, path.relative(reports, target));
-  if (!contained) {
-    // realInside answers null for a file that is not there as well as for one
-    // that leads outside; only the second is a refusal worth naming as one.
-    return exists(target) ? { removed: false, reason: "outside-reports" } : { removed: false, reason: "missing" };
-  }
+  let info;
   try {
-    unlink(contained);
-    return { removed: true, path: contained };
+    info = lstat(target);
   } catch (error) {
-    if (error?.code === "ENOENT") return { removed: false, reason: "missing" };
-    return { removed: false, reason: "unlink-failed" };
+    return { removed: false, reason: readFailure(error) };
   }
+  const reports = path.resolve(root, "reports");
+  const at = info.isSymbolicLink() ? target : real(reports, path.relative(reports, target));
+  if (!at) return { removed: false, reason: "outside-reports" };
+  try {
+    unlink(at);
+    return { removed: true, path: at };
+  } catch (error) {
+    const reason = readFailure(error);
+    return { removed: false, reason: reason === "unreadable" ? "unlink-failed" : reason };
+  }
+}
+
+function readFailure(error) {
+  const code = error?.code;
+  if (code === "ENOENT") return "missing";
+  if (code === "EACCES" || code === "EPERM") return "no-permission";
+  return "unreadable";
 }
 
 /**
- * What to tell the user when the row went but its report stayed. Each reason is
- * a different sentence, and none of them asks for the delete to be repeated:
- * the row is already gone by the time this is shown.
+ * Whether any other tracker row still links the report. The row being deleted is
+ * already gone from the file by the time this runs, so a remaining link is
+ * another application using the same report, and the file must stay.
  *
- * @param {string} reason - The route's `reportRemoveReason`.
- * @returns {string} An i18n key, with the `{n}` and `{file}` placeholders.
+ * @param {string | null | undefined} markdown - The tracker file's contents.
+ * @param {unknown} report - The report the delete named.
+ * @returns {boolean}
  */
-export function reportLeftMessage(reason) {
-  if (reason === "missing") return "Application #{n} was removed. Its report file ({file}) was already gone.";
-  if (reason === "changed")
-    return "Application #{n} was removed. Its report link changed while you were confirming, so {file} was left on disk.";
-  return "Application #{n} was removed, but its report file ({file}) could not be deleted. You can delete it from your reports folder.";
+export function reportInUse(markdown, report) {
+  const target = stripDots(report);
+  if (!target) return false;
+  for (const match of String(markdown ?? "").matchAll(/\]\(([^)]+)\)/g)) {
+    if (stripDots(match[1]) === target) return true;
+  }
+  return false;
 }
-
-const stripDots = (value) => String(value ?? "").trim().replace(/^(?:\.\.\/)+/, "");
 
 /**
  * Decide whether this delete may remove the report, before any file is touched.
@@ -99,11 +119,11 @@ const stripDots = (value) => String(value ?? "").trim().replace(/^(?:\.\.\/)+/, 
  * `deleteReport` must be the boolean `true`: the route's body type is
  * compile-time only, and the string "false" is truthy.
  *
- * @param {{ orphan: string | null | undefined, previewed: unknown, deleteReport: unknown }} input
+ * @param {{ orphan: unknown, previewed: unknown, deleteReport: unknown }} input
  * @returns {{ remove: boolean, reason?: "changed" } | null} null when the
  *   delete did not ask for the report at all.
  */
 export function reportRemovalDecision({ orphan, previewed, deleteReport }) {
-  if (deleteReport !== true || !orphan) return null;
+  if (deleteReport !== true || !stripDots(orphan)) return null;
   return stripDots(previewed) === stripDots(orphan) ? { remove: true } : { remove: false, reason: "changed" };
 }

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Trash2, Loader2 } from "lucide-react";
 import { useT } from "@/components/i18n-provider";
-import { reportLeftMessage } from "@/lib/orphan-report.mjs";
+import { reportLeftMessage } from "@/lib/report-left-message.mjs";
 
 // disc#9: remove a bogus tracker row (e.g. a job marked Evaluated after the CLI
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →

@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { reportLeftMessage } from "../../src/lib/report-left-message.mjs";
+
+const REASONS = ["missing", "changed", "in-use", "no-permission", "outside-reports", "unlink-failed"];
+
+test("every partial-removal reason gets its own sentence, and none asks for a retry", () => {
+  const messages = REASONS.map(reportLeftMessage);
+  assert.equal(new Set(messages).size, REASONS.length, "no two reasons read the same");
+  for (const message of messages) {
+    assert.match(message, /^Application #\{n\} was removed/, "the row is reported as gone");
+    assert.match(message, /\{file\}/, "the report is named");
+    assert.doesNotMatch(message, /try again|retry/i, "a completed delete is never offered again");
+  }
+  assert.match(reportLeftMessage("missing"), /already gone/);
+  assert.match(reportLeftMessage("changed"), /changed while you were confirming/);
+  assert.match(reportLeftMessage("in-use"), /still linked from another row/);
+  assert.match(reportLeftMessage("no-permission"), /not writable/);
+});
+
+test("an unknown reason falls back to the generic sentence", () => {
+  assert.equal(reportLeftMessage("something else"), reportLeftMessage("unlink-failed"));
+  assert.equal(reportLeftMessage(undefined), reportLeftMessage("unlink-failed"));
+  assert.equal(reportLeftMessage({ toString: null }), reportLeftMessage("unlink-failed"), "a non-string reason does not throw");
+});
+
+test("the module has no Node imports, so a client component can import it", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const source = fs.readFileSync(path.join(import.meta.dirname, "../../src/lib/report-left-message.mjs"), "utf8");
+  assert.doesNotMatch(source, /^import /m, "no imports at all, so no node:fs can ride along");
+});

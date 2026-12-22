@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { removeReportFile, reportLeftMessage, reportPathInRoot, reportRemovalDecision } from "../../src/lib/orphan-report.mjs";
+import { removeReportFile, reportInUse, reportPathInRoot, reportRemovalDecision } from "../../src/lib/orphan-report.mjs";
 
 function dataRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-report-"));
@@ -87,30 +87,52 @@ test("a reports/ folder that is itself a symlink keeps working", () => {
   assert.equal(fs.existsSync(file), false, "the report inside the linked folder is gone");
 });
 
-test("each partial-removal reason gets its own sentence, and none asks for a retry", () => {
-  const missing = reportLeftMessage("missing");
-  const changed = reportLeftMessage("changed");
-  const failed = reportLeftMessage("unlink-failed");
-  assert.equal(new Set([missing, changed, failed]).size, 3, "the three reasons read differently");
-  for (const message of [missing, changed, failed]) {
-    assert.match(message, /^Application #\{n\} was removed/, "the row is reported as gone");
-    assert.match(message, /\{file\}/, "the report is named");
-    assert.doesNotMatch(message, /try again|retry/i, "a completed delete is never offered again");
-  }
-  assert.match(missing, /already gone/);
-  assert.match(changed, /changed while you were confirming/);
-  assert.match(failed, /could not be deleted/);
-  assert.equal(reportLeftMessage("something else"), failed, "an unknown reason falls back to the generic sentence");
+test("a report that is itself a link is removed as the link, and the file it points at stays", () => {
+  const root = dataRoot();
+  const original = path.join(root, "reports", "original.pdf");
+  fs.writeFileSync(original, "%PDF-1.4\n");
+  const alias = path.join(root, "reports", "alias.md");
+  fs.symlinkSync(original, alias);
+  assert.equal(removeReportFile(root, "reports/alias.md").removed, true);
+  assert.equal(fs.existsSync(alias), false, "the link is gone");
+  assert.equal(fs.existsSync(original), true, "the file it pointed at is untouched");
 });
 
-test("only a boolean true asks for the report, and only for the one previewed", () => {
-  const orphan = "reports/042-beta.md";
-  assert.equal(reportRemovalDecision({ orphan, previewed: orphan, deleteReport: "false" }), null, 'the string "false" asks for nothing');
-  assert.equal(reportRemovalDecision({ orphan, previewed: orphan, deleteReport: "true" }), null, 'the string "true" is not the boolean either');
-  assert.equal(reportRemovalDecision({ orphan, previewed: orphan, deleteReport: 1 }), null);
-  assert.equal(reportRemovalDecision({ orphan: null, previewed: orphan, deleteReport: true }), null, "no report named, nothing to remove");
-  assert.deepEqual(reportRemovalDecision({ orphan, previewed: "../reports/042-beta.md", deleteReport: true }), { remove: true });
-  assert.deepEqual(reportRemovalDecision({ orphan, previewed: orphan, deleteReport: true }), { remove: true });
-  assert.deepEqual(reportRemovalDecision({ orphan, previewed: "reports/041-other.md", deleteReport: true }), { remove: false, reason: "changed" });
-  assert.deepEqual(reportRemovalDecision({ orphan, previewed: undefined, deleteReport: true }), { remove: false, reason: "changed" }, "an unbound request is refused");
+test("a value that is not a string is refused, not coerced", () => {
+  const root = dataRoot();
+  for (const report of [{ toString: null }, 42, null, undefined, ["reports/042-beta.md"]]) {
+    assert.equal(reportPathInRoot(root, report), null, `${JSON.stringify(report)} is not a path`);
+    assert.deepEqual(removeReportFile(root, report), { removed: false, reason: "outside-reports" });
+  }
+  assert.equal(reportRemovalDecision({ orphan: { toString: null }, previewed: { toString: null }, deleteReport: true }), null);
+});
+
+test("a permission failure is its own reason, not already-gone", () => {
+  const root = dataRoot();
+  fs.writeFileSync(path.join(root, "reports", "042-beta.md"), "# Beta\n");
+  const denied = (code) => {
+    const error = new Error(`${code}: permission denied`);
+    error.code = code;
+    throw error;
+  };
+  const lstat = () => denied("EACCES");
+  assert.deepEqual(removeReportFile(root, "reports/042-beta.md", { lstat }), { removed: false, reason: "no-permission" });
+  const unlink = () => denied("EPERM");
+  assert.deepEqual(removeReportFile(root, "reports/042-beta.md", { unlink }), { removed: false, reason: "no-permission" });
+  assert.equal(fs.existsSync(path.join(root, "reports", "042-beta.md")), true);
+});
+
+test("a report another row still links is left in place", () => {
+  const markdown = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 43 | 2026-10-02 | Beta | Designer | 3.8/5 | Applied | — | [43](../reports/042-beta.md) | same report |",
+    "| 44 | 2026-10-02 | Gamma | Analyst | 3.6/5 | Evaluated | — | | |",
+  ].join("\n");
+  assert.equal(reportInUse(markdown, "reports/042-beta.md"), true, "the other row links it");
+  assert.equal(reportInUse(markdown, "../reports/042-beta.md"), true, "the leading ../ does not change that");
+  assert.equal(reportInUse(markdown, "reports/041-other.md"), false);
+  assert.equal(reportInUse("", "reports/042-beta.md"), false);
+  assert.equal(reportInUse(null, "reports/042-beta.md"), false);
+  assert.equal(reportInUse(markdown, { toString: null }), false);
 });

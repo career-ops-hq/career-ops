@@ -3,7 +3,8 @@ import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
-import { removeReportFile, reportRemovalDecision } from "@/lib/orphan-report.mjs";
+import { removeReportFile, reportInUse, reportRemovalDecision } from "@/lib/orphan-report.mjs";
+import { readTrackerFile } from "@/lib/core/tracker-files.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -134,12 +135,16 @@ export async function POST(req: Request) {
     // Consent is bound to the report the dialog previewed, and only the boolean
     // true asks for the removal at all (see reportRemovalDecision).
     const decision = reportRemovalDecision({ orphan, previewed: body.report, deleteReport: body.deleteReport });
-    const removed =
-      !dryRun && decision
-        ? decision.remove && orphan
-          ? removeReportFile(careerOpsRoot(), orphan)
-          : { removed: false, reason: decision.reason ?? "changed" }
-        : null;
+    let removed: { removed: boolean; reason?: string } | null = null;
+    if (!dryRun && decision) {
+      const root = careerOpsRoot();
+      if (!decision.remove) removed = { removed: false, reason: decision.reason ?? "changed" };
+      // Another row can point at the same report (a re-application to the same
+      // posting). The row is gone from the file by now, so any remaining link is
+      // someone else's and the file stays.
+      else if (orphan && reportInUse(readTrackerFile(root), orphan)) removed = { removed: false, reason: "in-use" };
+      else if (orphan) removed = removeReportFile(root, orphan);
+    }
     return Response.json({
       ok: true,
       dryRun,
