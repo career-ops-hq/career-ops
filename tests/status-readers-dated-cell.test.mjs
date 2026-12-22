@@ -110,7 +110,9 @@ test('tracker sync keeps a dated cell in Notes, so export does not lose the date
   }
   // A cell with no date and no text after its state loses nothing to export,
   // so its Notes stay as the user wrote them.
-  for (const id of ['1', '13', '14', '15']) assert.doesNotMatch(byId.get(id).notes, /\[sync:/, `row ${id}`);
+  for (const [id, , notes] of ROWS.filter(([id]) => ['1', '13', '14', '15'].includes(id))) {
+    assert.equal(byId.get(id).notes, notes, `row ${id}`);
+  }
   const exported = run(root, ['export']);
   assert.equal(exported.status, 0, describeSpawn(exported));
   assert.match(exported.stdout, /\| 5 \|.*Applied - 2026-08-03/);
