@@ -35,6 +35,12 @@ test('English keeps its rate, punctuation and symbols included', () => {
   assert.equal(estimateTokens('Caf\u00e9'), 2);
 });
 
+test('a character outside the basic plane counts once', () => {
+  // U+20000 is a Han character and U+10400 a letter; each is two UTF-16 units.
+  assert.equal(estimateTokens('\u{20000}'.repeat(100)), 100);
+  assert.equal(estimateTokens('\u{10400}'.repeat(100)), 50);
+});
+
 test('a Chinese prompt that does not fit is over budget, and the window named is enough', () => {
   const [sentence, tokens] = SAMPLES['zh-TW'];
   const jdText = sentence.repeat(500);
