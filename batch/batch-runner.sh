@@ -2438,6 +2438,29 @@ check_evidence_freshness() {
   echo ""
 }
 
+# A run stopped before its final merge leaves its tracker rows waiting, and with
+# nothing left to process no later run would merge them. The merge takes every
+# waiting row, so it holds off while one belongs to an offer the runner has not
+# judged: its worker may have outlived the stopped run. That is a `processing`
+# offer, or a `rate_limited` one, which keeps that status while its retry runs.
+merge_leftover_results() {
+  local tsv found=false id report_num
+  for tsv in "$TRACKER_DIR"/*.tsv; do
+    [[ -f "$tsv" ]] && { found=true; break; }
+  done
+  [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
+  while IFS=$'\t' read -r id report_num; do
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+      echo "Run batch-runner.sh without filters to finish it. If it is no longer in $INPUT_FILE, run node merge-tracker.mjs to merge them as they are."
+      return 0
+    done
+  done < <(awk -F '\t' '$3 == "processing" || $3 == "rate_limited" { print $1 "\t" ($6 == "" ? "-" : $6) }' "$STATE_FILE")
+  echo "Merging results that an earlier run left in $TRACKER_DIR."
+  merge_tracker
+}
+
 # Merge tracker additions into applications.md
 merge_tracker() {
   echo ""
@@ -2804,6 +2827,9 @@ main() {
 
   if (( pending_count == 0 )); then
     echo "No offers to process."
+    if [[ "$DRY_RUN" != "true" ]]; then
+      merge_leftover_results
+    fi
     print_summary
     exit 0
   fi
