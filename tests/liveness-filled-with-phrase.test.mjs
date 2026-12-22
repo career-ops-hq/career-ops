@@ -59,7 +59,36 @@ test('the description is still read when the phrase ends before a person noun', 
     'This role is filled with opportunities for candidates to learn.',
     'This role is filled with a passion for mentoring candidates.',
     'This role is filled with challenges. Candidates should apply.',
+    // A page writes the stop in its own element, so the text arrives with a
+    // space in front of it (review on #9738).
+    'This role is filled with challenges . Candidates should apply.',
   ]) {
     assert.equal(classify(body), 'active', body);
   }
+});
+
+test('a person noun written against punctuation is still the person who filled it', () => {
+  for (const body of [
+    // HR boilerplate writes the plural as "(s)".
+    'The vacancy was filled with an internal candidate(s).',
+    'The vacancy was filled with candidate(s) from the internal pool.',
+    // A dash against the noun does not move it into another clause.
+    'The position was filled with an internal candidate—thank you for your interest.',
+  ]) {
+    assert.equal(classify(body), 'expired', body);
+  }
+});
+
+test('a page full of descriptions is read in linear time', () => {
+  // Review on #9738: every skipped description tokenized the rest of the page.
+  const time = (repeats) => {
+    const body = 'The role is filled with opportunities, and candidates will learn from mentors. '.repeat(repeats);
+    const started = performance.now();
+    classify(body);
+    return performance.now() - started;
+  };
+  const small = Math.max(time(400), 1);
+  const large = time(1600);
+  // Four times the copy may take four times as long, not sixteen.
+  assert.ok(large / small < 10, `phrase scan scaled superlinearly: ${Math.round(small)} ms for 400 descriptions, ${Math.round(large)} ms for 1600`);
 });

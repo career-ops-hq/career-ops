@@ -118,29 +118,57 @@ const FILLED_WITH_PERSON = /^(?:candidates?|applicants?|hires?)$/i;
 // The same reach the lookahead window had: four modifiers between the determiner
 // and the person noun.
 const FILLED_WITH_MODIFIER_LIMIT = 4;
-const FILLED_WITH_LEAD = /^\s+with\b\s*/i;
+const FILLED_WITH_LEAD = /\s+with\b\s*/iy;
+// A token runs to the next space, and a dash is a boundary of its own so a
+// person noun written against one still reads ("candidate—thank you for your
+// interest").
+const FILLED_WITH_TOKEN = /[^\s\u2014\u2013]+/g;
+const FILLED_WITH_PARENTHETICAL_PLURAL = /\(s\)/gi;
 const FILLED_WITH_BOUNDARY = /[.!?;:\u2026]/;
 const FILLED_WORD_EDGES = [/^[^\p{L}\p{N}]+/u, /[^\p{L}\p{N}]+$/u];
+// A determiner, four modifiers, the person noun and room for stray punctuation
+// tokens. The scan stops there, so a page full of descriptions is read in
+// linear time instead of tokenizing the rest of the page at every match.
+const FILLED_WITH_TOKEN_LIMIT = 12;
 
 /**
  * Whether "filled" opens a description of what the role holds rather than the
  * person who took it.
  *
- * @param {string} after - The text starting immediately after "filled".
+ * @param {string} text - The text the pattern ran over.
+ * @param {number} start - The index immediately after "filled".
  * @returns {boolean}
  */
-function filledWithDescribesWork(after) {
-  const lead = FILLED_WITH_LEAD.exec(after);
+function filledWithDescribesWork(text, start) {
+  FILLED_WITH_LEAD.lastIndex = start;
+  const lead = FILLED_WITH_LEAD.exec(text);
   // "has been filled." states the closure itself; only "filled with ..." can be
   // a description of the work.
   if (!lead) return false;
-  const words = after.slice(lead[0].length).split(/\s+/);
+  FILLED_WITH_TOKEN.lastIndex = FILLED_WITH_LEAD.lastIndex;
   let modifiers = 0;
-  for (let index = 0; index < words.length; index += 1) {
-    const raw = words[index];
-    const word = raw.replace(FILLED_WORD_EDGES[0], '').replace(FILLED_WORD_EDGES[1], '').toLowerCase();
-    if (!word) continue;
-    if (index === 0 && FILLED_WITH_DETERMINERS.has(word)) continue;
+  let first = true;
+  for (let read = 0; read < FILLED_WITH_TOKEN_LIMIT; read += 1) {
+    const token = FILLED_WITH_TOKEN.exec(text);
+    if (!token) break;
+    const raw = token[0];
+    const word = raw
+      .replace(FILLED_WITH_PARENTHETICAL_PLURAL, '')
+      .replace(FILLED_WORD_EDGES[0], '')
+      .replace(FILLED_WORD_EDGES[1], '')
+      .toLowerCase();
+    // A token that is only punctuation ends the phrase when it can end a
+    // sentence ("challenges . Candidates", which a page writes when the stop
+    // sits in its own element).
+    if (!word) {
+      if (FILLED_WITH_BOUNDARY.test(raw)) return true;
+      continue;
+    }
+    if (first && FILLED_WITH_DETERMINERS.has(word)) {
+      first = false;
+      continue;
+    }
+    first = false;
     if (FILLED_WITH_PERSON.test(word)) return false;
     if (FILLED_WITH_PHRASE_STOPS.has(word)) return true;
     // A sentence or clause ends the phrase: the next sentence's person noun is
@@ -163,8 +191,7 @@ function filledWithDescribesWork(after) {
 function readsFilledWithDescription(text, match) {
   const filled = /\bfilled\b/i.exec(match[0]);
   if (!filled) return false;
-  const after = match[0].slice(filled.index + filled[0].length) + text.slice(match.index + match[0].length);
-  return filledWithDescribesWork(after);
+  return filledWithDescribesWork(text, match.index + filled.index + filled[0].length);
 }
 
 const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
