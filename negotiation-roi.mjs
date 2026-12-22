@@ -97,16 +97,25 @@ const FREQUENCY_MAP = {
 // annualizes at the wrong rate. The two unambiguous ones have their own rows.
 // The rest match nothing here ("bi-monthly" is every two months or twice a
 // month), so the frequency comes from --frequency/--occurrences or not at all.
+// The count check guards every form of a bare cadence ("twice every week",
+// "five times each day"). It names the count words rather than any word before
+// "times", so "we review response times weekly" still reads weekly.
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|few|several|multiple|many|dozen)\s+times)[\s-]*)`;
+const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
   { re: /\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/i, key: 'biweekly' },
   { re: /\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/i, key: 'semimonthly' },
   { re: /\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/i, key: 'semiannually' },
-  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bdaily\b|\bevery\s+day\b|\beach\s+day\b/i, key: 'daily' },
-  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/i, key: 'weekly' },
-  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/i, key: 'monthly' },
-  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\bquarterly\b|\bevery\s+quarter\b/i, key: 'quarterly' },
-  { re: /(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|two|three|four|several|multiple)\s+times)[\s-]*)\b(?:annually|yearly)\b|\bevery\s+year\b|\bonce\s+a\s+year\b/i, key: 'annually' },
+  { re: counted(/\bdaily\b|\bevery\s+day\b|\beach\s+day\b/), key: 'daily' },
+  { re: counted(/\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/), key: 'weekly' },
+  { re: counted(/\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/), key: 'monthly' },
+  { re: counted(/\bquarterly\b|\bevery\s+quarter\b/), key: 'quarterly' },
+  { re: counted(/\b(?:annually|yearly)\b|\bevery\s+year\b|\bonce\s+a\s+year\b/), key: 'annually' },
 ];
+
+// Hyphen look-alikes (U+2010-U+2015, minus sign, small/fullwidth hyphen-minus)
+// read as "-", so "semi\u2013monthly" with an en dash is semi-monthly.
+const DASH_LIKE_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 
 const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 
@@ -245,8 +254,9 @@ export function verifyClaim(claim, cvText) {
  * @returns {{ occurrencesPerYear: number, source: string } | null}
  */
 export function resolveFrequency(storyText, opts) {
+  const text = storyText.replace(DASH_LIKE_RE, '-');
   for (const { re, key } of FREQUENCY_TEXT_PATTERNS) {
-    if (re.test(storyText)) {
+    if (re.test(text)) {
       return { occurrencesPerYear: FREQUENCY_MAP[key], source: `story text ("${key}")` };
     }
   }

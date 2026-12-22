@@ -35,6 +35,44 @@ test('a counted cadence with no single reading is not guessed', () => {
   assert.equal(resolveFrequency('It ran twice weekly.', { occurrencesPerYear: 104 }).occurrencesPerYear, 104);
 });
 
+test('a Unicode dash reads like a hyphen in a counted cadence', () => {
+  // U+2010 hyphen, U+2011 non-breaking hyphen, U+2012 figure dash,
+  // U+2013 en dash, U+2014 em dash, U+2212 minus sign.
+  for (const d of ['\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2212']) {
+    assert.equal(per(`It ran semi${d}monthly.`), 24, `semi U+${d.codePointAt(0).toString(16)} monthly`);
+    assert.equal(per(`It ran semi${d}annually.`), 2, `semi U+${d.codePointAt(0).toString(16)} annually`);
+    assert.equal(per(`It ran half${d}yearly.`), 2, `half U+${d.codePointAt(0).toString(16)} yearly`);
+    assert.equal(per(`It ran bi${d}weekly.`), 26, `bi U+${d.codePointAt(0).toString(16)} weekly`);
+    assert.equal(per(`It ran bi${d}monthly.`), null, `bi U+${d.codePointAt(0).toString(16)} monthly`);
+  }
+});
+
+test('every spelled-out count in front of a cadence is a count', () => {
+  const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'twenty', 'few', 'several', 'multiple', 'many', 'dozen'];
+  for (const w of words) {
+    for (const c of ['daily', 'weekly', 'monthly', 'quarterly', 'annually', 'yearly']) {
+      assert.equal(per(`It ran ${w} times ${c}.`), null, `${w} times ${c}`);
+    }
+  }
+  // "times" as a noun is not a count: the cadence still reads.
+  assert.equal(per('We review response times weekly.'), 52);
+  assert.equal(per('Lead times monthly went down.'), 12);
+});
+
+test('the count check covers every form of a cadence', () => {
+  const counted = [
+    'It ran twice every week.', 'It ran two times each week.', 'It ran five times every day.',
+    'It ran three times each day.', 'It ran twice every month.', 'It ran four times each month.',
+    'It ran twice every quarter.', 'It ran three times every year.', 'It ran 3 times every week.',
+  ];
+  for (const t of counted) assert.equal(per(t), null, t);
+  // A counted form leaves the CLI count in charge.
+  assert.equal(resolveFrequency('It ran two times each week.', { occurrencesPerYear: 104 }).occurrencesPerYear, 104);
+  // The uncounted forms keep their rates.
+  const bare = { 'It ran every day.': 260, 'It ran each week.': 52, 'It ran every month.': 12, 'It ran every quarter.': 4, 'It ran every year.': 1, 'It ran once a year.': 1 };
+  for (const [t, n] of Object.entries(bare)) assert.equal(per(t), n, t);
+});
+
 test('the bare cadences keep their rates', () => {
   const cases = { 'It ran daily.': 260, 'It ran weekly.': 52, 'It ran bi-weekly.': 26, 'It ran monthly.': 12, 'It ran once a month.': 12, 'It ran quarterly.': 4, 'It ran annually.': 1, 'It ran yearly.': 1 };
   for (const [t, n] of Object.entries(cases)) assert.equal(per(t), n, t);
