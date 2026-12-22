@@ -298,6 +298,48 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  test('a new application that reuses a deleted row\'s number starts with no history', () => {
+    const sb = sandbox([ACME, BETA, GAMMA]);
+    try {
+      sync(sb);
+      edit(sb, GAMMA, GAMMA.replace('| Applied |', '| Interview |'));
+      sync(sb);
+      edit(sb, GAMMA.replace('| Applied |', '| Interview |'), DELTA.replace('| 45 |', '| 44 |'));
+      sync(sb);
+      assert.deepEqual(history(sb, 44), { company: 'Delta', events: ['Evaluated'] });
+    } finally {
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  test('a sync that overlaps an export indexes the exported file, not the one before it', async (t) => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { runTracker } = await import('../tracker.mjs');
+    const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+    // The export runs to completion just before this sync gets the write lock.
+    const exec = DatabaseSync.prototype.exec;
+    let exported = false;
+    t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      if (!exported && sql === 'BEGIN IMMEDIATE') {
+        exported = true;
+        run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
+      }
+      return exec.call(this, sql);
+    });
+    const quiet = { write: () => true };
+    try {
+      const code = await runTracker('sync', [], {
+        mdPath: sb.tracker, dbPath: join(sb.dir, 'data', 'applications.db'), stdout: quiet, stderr: quiet,
+      });
+      assert.equal(code, 0);
+      assert.ok(exported);
+      assert.deepEqual(history(sb, 45), { company: 'Beta', events: ['Applied', 'Interview*'] });
+    } finally {
+      t.mock.restoreAll();
+      rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   // Makes the index look like one built before num_cell existed.
   async function dropNumCell(sb) {
     const { DatabaseSync } = await import('node:sqlite');

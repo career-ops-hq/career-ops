@@ -713,9 +713,9 @@ export function removeRowByNum(content, num) {
 // never modified — normalization lives only in the derived index, and the
 // diagnostics tell the user what to fix at the source (normalize-statuses.mjs,
 // dedup-tracker.mjs).
-function parseTracker(states, ctx) {
+function parseTracker(states, content) {
   const diag = { mojibake: 0, scoreInStatus: 0, unknownStatus: 0, badId: 0, badDate: 0, strayPipes: 0 };
-  const { rows, layout } = parseMarkdownRows(readFileSync(ctx.mdPath, 'utf-8'), diag);
+  const { rows, layout } = parseMarkdownRows(content.toString('utf-8'), diag);
 
   const usedIds = new Set();
   let maxId = 0;
@@ -771,8 +771,8 @@ function parseTracker(states, ctx) {
   return { apps, diag, layout };
 }
 
-function mdHash(ctx) {
-  return createHash('sha256').update(readFileSync(ctx.mdPath)).digest('hex');
+function mdHash(content) {
+  return createHash('sha256').update(content).digest('hex');
 }
 
 /**
@@ -884,9 +884,9 @@ function buildStatusHistory(app, observations, timeline, observed, today) {
  *    so for them equal counts are enough.
  * 3. Same number, company and role, when exactly one row on each side has them:
  *    a corrected date.
- * 4. Same id, when that number belongs to one row on both sides: the ledger
- *    names a row by its number, so a corrected company or role keeps its
- *    history.
+ * 4. Same number, date and either company or role, when that number belongs to
+ *    one row on both sides: a corrected company or role. The number alone is
+ *    not enough, since a deleted row's number can go to a new application.
  *
  * A previous row left unpaired has gone from the tracker or cannot be told
  * apart from another, and its events are dropped rather than given to a
@@ -940,7 +940,8 @@ function pairPreviousRows(previous, apps) {
   for (const a of apps) {
     const p = previousById.get(a.id);
     if (!p || previousOf.has(a.id) || paired.has(p.id)) continue;
-    if (ownsUniqueNumber(a.numCell, a.id, counts) && ownsUniqueNumber(p.num_cell, p.id, previousCounts)) pair(a, p);
+    if (a.date === p.date && (a.company === p.company || a.role === p.role)
+      && ownsUniqueNumber(a.numCell, a.id, counts) && ownsUniqueNumber(p.num_cell, p.id, previousCounts)) pair(a, p);
   }
   return previousOf;
 }
@@ -962,9 +963,11 @@ function reportDiagnostics(diag, ctx) {
   return total;
 }
 
-function syncIndex(db, states, ctx) {
-  const rebuildStarted = performance.now();
-  const { apps, diag, layout } = parseTracker(states, ctx);
+// The rebuild itself, inside syncIndex()'s transaction. The tracker is read once,
+// so the rows and the hash that marks the index fresh come from the same bytes.
+function rebuildIndex(db, states, ctx) {
+  const content = readFileSync(ctx.mdPath);
+  const { apps, diag, layout } = parseTracker(states, content);
   const parsedAt = performance.now();
   const ledger = readLedger(states, ctx);
   const timelines = foldObservations(ledger.observations);
@@ -984,70 +987,79 @@ function syncIndex(db, states, ctx) {
   const payProfile = readProfileTarget();
   const payInputs = payInputsHash(apps.map((a) => a.report), ctx.mdPath, payProfile);
 
-  // IMMEDIATE: the rebuild reads the previous rows and events before its first
-  // write, and a read transaction that later upgrades to write fails at once
-  // with SQLITE_BUSY when another sync wrote in between. Taking the write lock
-  // first makes an overlapping sync wait out busy_timeout instead.
+  // The observations only a sync made, read before the rebuild and handed to
+  // the row they belong to (see pairPreviousRows). Rows that left the
+  // markdown lose their events (the index never outlives its source).
+  const previous = db.prepare('SELECT id, num_cell, date, company, role FROM applications ORDER BY pos').all();
+  const observedByPrevious = new Map();
+  for (const { app_id, status, date, source } of db.prepare("SELECT app_id, status, date, source FROM status_events WHERE source <> 'ledger' ORDER BY id").all()) {
+    if (!observedByPrevious.has(app_id)) observedByPrevious.set(app_id, []);
+    observedByPrevious.get(app_id).push({ status, date, source });
+  }
+  const previousOf = pairPreviousRows(previous, apps);
+  db.exec('DELETE FROM status_events');
+  db.exec('DELETE FROM applications');
+
+  const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
+  const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(12 + payCols.length).fill('?').join(', ')})`);
+  const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
+  for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
+
+  // Status history, rebuilt per row from the ledger plus the observations
+  // only a sync made (see buildStatusHistory).
+  const insertEvent = db.prepare('INSERT INTO status_events (app_id, status, date, source) VALUES (?, ?, ?, ?)');
+  for (const a of apps) {
+    const events = buildStatusHistory(
+      a,
+      a.ledgerKey ? observationsByNum.get(a.id) ?? [] : [],
+      a.ledgerKey ? timelines.get(a.id) ?? [] : [],
+      observedByPrevious.get(previousOf.get(a.id)) ?? [],
+      today,
+    );
+    for (const e of events) insertEvent.run(a.id, e.status, e.date, e.source);
+  }
+
+  const setMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  setMeta.run('md_sha256', mdHash(content));
+  setMeta.run('ledger_sha256', ledger.hash);
+  setMeta.run('schema_version', SCHEMA_VERSION);
+  setMeta.run('pay_inputs_sha256', payInputs);
+  // The source layout, so export rebuilds this FILE rather than the default
+  // skeleton: the header and separator it read, the lines around the table,
+  // the lines inside it that no rebuilt table can hold, and the line ending.
+  // Empty strings mean "no table in the source", which exports as the
+  // canonical nine columns under the default title.
+  setMeta.run('md_header', layout?.header ?? '');
+  setMeta.run('md_separator', layout?.separator ?? '');
+  setMeta.run('md_prologue', JSON.stringify(layout?.prologue ?? []));
+  setMeta.run('md_epilogue', JSON.stringify(layout?.epilogue ?? []));
+  setMeta.run('md_interior', JSON.stringify(layout?.interior ?? []));
+  setMeta.run('md_eol', layout?.eol ?? '\n');
+  // pos of the first indexed row that belongs to a LATER table, or '' when
+  // every row belongs to the one export rebuilds.
+  setMeta.run('md_secondary_from', layout?.secondaryFrom == null ? '' : String(layout.secondaryFrom));
+  return { apps, diag, ledger, parsedAt, ledgeredAt };
+}
+
+function syncIndex(db, states, ctx) {
+  const rebuildStarted = performance.now();
+  // IMMEDIATE, before anything is read. A sync that read the tracker first and
+  // then waited for the lock would write those rows over the index of a newer
+  // file. And a transaction that starts with a read fails at once with
+  // SQLITE_BUSY when another sync wrote before its first write, where this one
+  // waits out busy_timeout.
   db.exec('BEGIN IMMEDIATE');
   db.exec('PRAGMA defer_foreign_keys = ON'); // full rebuild — FKs settle at commit
+  let rebuilt;
   try {
-    // The observations only a sync made, read before the rebuild and handed to
-    // the row they belong to (see pairPreviousRows). Rows that left the
-    // markdown lose their events (the index never outlives its source).
-    const previous = db.prepare('SELECT id, num_cell, date, company, role FROM applications ORDER BY pos').all();
-    const observedByPrevious = new Map();
-    for (const { app_id, status, date, source } of db.prepare("SELECT app_id, status, date, source FROM status_events WHERE source <> 'ledger' ORDER BY id").all()) {
-      if (!observedByPrevious.has(app_id)) observedByPrevious.set(app_id, []);
-      observedByPrevious.get(app_id).push({ status, date, source });
-    }
-    const previousOf = pairPreviousRows(previous, apps);
-    db.exec('DELETE FROM status_events');
-    db.exec('DELETE FROM applications');
-
-    const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
-    const insertApp = db.prepare(`INSERT INTO applications (id, pos, num_cell, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(12 + payCols.length).fill('?').join(', ')})`);
-    const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
-    for (const a of apps) insertApp.run(a.id, a.pos, a.numCell, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
-
-    // Status history, rebuilt per row from the ledger plus the observations
-    // only a sync made (see buildStatusHistory).
-    const insertEvent = db.prepare('INSERT INTO status_events (app_id, status, date, source) VALUES (?, ?, ?, ?)');
-    for (const a of apps) {
-      const events = buildStatusHistory(
-        a,
-        a.ledgerKey ? observationsByNum.get(a.id) ?? [] : [],
-        a.ledgerKey ? timelines.get(a.id) ?? [] : [],
-        observedByPrevious.get(previousOf.get(a.id)) ?? [],
-        today,
-      );
-      for (const e of events) insertEvent.run(a.id, e.status, e.date, e.source);
-    }
-
-    const setMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-    setMeta.run('md_sha256', mdHash(ctx));
-    setMeta.run('ledger_sha256', ledger.hash);
-    setMeta.run('schema_version', SCHEMA_VERSION);
-    setMeta.run('pay_inputs_sha256', payInputs);
-    // The source layout, so export rebuilds this FILE rather than the default
-    // skeleton: the header and separator it read, the lines around the table,
-    // the lines inside it that no rebuilt table can hold, and the line ending.
-    // Empty strings mean "no table in the source", which exports as the
-    // canonical nine columns under the default title.
-    setMeta.run('md_header', layout?.header ?? '');
-    setMeta.run('md_separator', layout?.separator ?? '');
-    setMeta.run('md_prologue', JSON.stringify(layout?.prologue ?? []));
-    setMeta.run('md_epilogue', JSON.stringify(layout?.epilogue ?? []));
-    setMeta.run('md_interior', JSON.stringify(layout?.interior ?? []));
-    setMeta.run('md_eol', layout?.eol ?? '\n');
-    // pos of the first indexed row that belongs to a LATER table, or '' when
-    // every row belongs to the one export rebuilds.
-    setMeta.run('md_secondary_from', layout?.secondaryFrom == null ? '' : String(layout.secondaryFrom));
+    rebuilt = rebuildIndex(db, states, ctx);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
   const committedAt = performance.now();
+  const { apps, diag, ledger, parsedAt, ledgeredAt } = rebuilt;
   if (DEBUG) {
     ctx.error(`tracker.mjs sync: indexed ${apps.length} applications in ${Math.round(committedAt - rebuildStarted)}ms `
       + `(parse ${Math.round(parsedAt - rebuildStarted)}ms, ledger ${Math.round(ledgeredAt - parsedAt)}ms, write ${Math.round(committedAt - ledgeredAt)}ms)`);
@@ -1063,7 +1075,7 @@ async function sync(args, ctx) {
   const states = loadStates(ctx);
 
   if (args.includes('--check')) {
-    const { apps, diag } = parseTracker(states, ctx);
+    const { apps, diag } = parseTracker(states, readFileSync(ctx.mdPath));
     ctx.error(`Parsed ${apps.length} data rows from ${ctx.mdPath}`);
     const issues = reportDiagnostics(diag, ctx);
     ctx.error('(--check — no index written)');
@@ -1102,7 +1114,7 @@ function ensureFresh(db, states, ctx) {
   // The pay columns also depend on each linked report and the profile's FX
   // rates, which the tracker hash does not see.
   const payInputs = db.prepare('SELECT value FROM meta WHERE key = ?').get('pay_inputs_sha256');
-  if (synced && synced.value === mdHash(ctx) && version?.value === SCHEMA_VERSION
+  if (synced && synced.value === mdHash(readFileSync(ctx.mdPath)) && version?.value === SCHEMA_VERSION
       && ledger?.value === readLedger(states, ctx).hash
       && payInputs?.value === payInputsHash(db.prepare('SELECT report FROM applications').all().map((r) => r.report), ctx.mdPath)) return;
   ctx.error(`(index stale — resyncing from ${ctx.mdPath})`);
