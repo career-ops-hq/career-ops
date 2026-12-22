@@ -771,6 +771,18 @@ async function notesForRepair(num, notes) {
   return parseAppliedDate(rest) ? rest : kept;
 }
 
+// Take back the pin of an undone move into Applied. An undo that was stopped
+// part-way may already have moved the old Status cell's text to the front of
+// Notes, where it reads as the user's own Applied date and hides a later one
+// the pin was set from. So a pin the whole Notes do not explain is tried once
+// more without that entry.
+async function retractUndonePin(notes, options) {
+  const result = await retractFollowupOnUndo(target.num, { trackerPath: APPS_FILE, authoredNotes: notes, ...options });
+  const first = String(notes ?? '').trim().split('; ')[0];
+  if (result.retracted || result.reason || !statusTextAfterDate(first)) return result;
+  return retractFollowupOnUndo(target.num, { trackerPath: APPS_FILE, authoredNotes: dropLeadingNote(notes, first), ...options });
+}
+
 // The change --undo takes back is the one a retraction line would pop: the
 // last surviving entry of this row's ledger replay. Read under the lock, so no
 // writer can append between this read and the retraction below.
@@ -791,11 +803,18 @@ if (flags.undo) {
   // pin and nothing in the ledger to undo. Repeating the command finishes that
   // undo. The pin is the evidence: once it is gone, a repeat goes one change
   // further, as before.
-  const retracted = observations.at(-1)?.to === '-' && statusKey(oldStatus) !== 'Applied'
+  // Only for a row still where that undo put it: a row that has moved on since
+  // may be a live application that needs its pin.
+  const retracted = observations.at(-1)?.to === '-'
     ? replayObservations(observations.slice(0, -1)).get(target.num)?.at(-1) : null;
-  if (retracted?.to === 'Applied') {
-    const pin = { trackerPath: APPS_FILE, since: retracted.date, authoredNotes: target.notes, quiet: true };
-    if ((await retractFollowupOnUndo(target.num, { ...pin, dryRun: true })).retracted) unfinishedUndo = { ...retracted, pin };
+  if (retracted?.to === 'Applied' && retracted.from !== 'Applied' && statusKey(oldStatus) === retracted.from) {
+    const probe = await retractUndonePin(target.notes, { since: retracted.date, dryRun: true, quiet: true });
+    // Unread, the pin may be there, and going one change further would hide it for good.
+    if (probe.reason === 'error') {
+      failWith(EXIT_USAGE, 'undo-not-finished',
+        `Cannot tell whether the last undo of #${target.num} left its follow-up pin: ${probe.error}`);
+    }
+    if (probe.retracted) unfinishedUndo = retracted;
   }
   if (unfinishedUndo) undone = null;
   else if (!undone) failWith(EXIT_NOT_FOUND, 'nothing-to-undo', `#${target.num} has no logged status change to undo`);
@@ -829,18 +848,22 @@ if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(ol
 if (flags.expectRow !== null && trackerRowIdentity(target) !== flags.expectRow) {
   failWith(EXIT_AMBIGUOUS, 'row-changed', `Tracker #${target.num} changed since review; review it again before retrying`);
 }
+// A repeated --undo writes although the status is already back, so there it is
+// checked too. The status on screen may still be the one the first run undid.
+const undoing = undone ?? unfinishedUndo;
+const reviewedStatuses = [statusKey(oldStatus), ...(undoing && statusKey(oldStatus) === undoing.from ? [undoing.to] : [])];
 if (flags.expectStatus !== null
-    && (flags.keepStatus || statusKey(oldStatus) !== newStatus)
-    && statusKey(oldStatus) !== statusKey(flags.expectStatus)) {
+    && (flags.keepStatus || undoing || statusKey(oldStatus) !== newStatus)
+    && !reviewedStatuses.includes(statusKey(flags.expectStatus))) {
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
     { currentStatus: oldStatus });
 }
 if (unfinishedUndo) {
-  const { pin, from, to, date } = unfinishedUndo;
+  const { from, to, date } = unfinishedUndo;
   // The removal takes the follow-ups lock and reads the row again itself.
   lock?.release();
-  const followupRetracted = await retractFollowupOnUndo(target.num, { ...pin, dryRun: flags.dryRun });
+  const followupRetracted = await retractUndonePin(target.notes, { since: date, dryRun: flags.dryRun, quiet: true });
   if (!followupRetracted.retracted) {
     failWith(EXIT_USAGE, 'undo-not-finished',
       `The last undo of #${target.num} left its follow-up pin, and it could not be removed now (${followupRetracted.reason ?? 'already gone'})`,
@@ -1175,10 +1198,8 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
 // the seeding above.
 let followupRetracted = null;
 if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
-  followupRetracted = await retractFollowupOnUndo(target.num, {
-    trackerPath: APPS_FILE,
+  followupRetracted = await retractUndonePin(authoredNotes, {
     since: undone.date,
-    authoredNotes,
     dryRun: flags.dryRun,
     quiet: flags.json,
   });
@@ -1223,7 +1244,7 @@ const result = {
   ...(followupSeeded ? { followupSeeded } : {}),
   ...(followupRetracted ? { followupRetracted } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
-  ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
+  ...((statusChanged || undone) && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),
   ...(statusLogRepair ? { statusLogRepair } : {}),
   tracker: APPS_FILE,

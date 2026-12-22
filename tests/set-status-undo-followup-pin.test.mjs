@@ -191,6 +191,66 @@ test('finishing a stopped undo still honours the review guards', () => {
   } finally { s.cleanup(); }
 });
 
+test('finishing a stopped undo checks the reviewed status', () => {
+  const s = stoppedUndo();
+  try {
+    const r = s.run(['--row', '7', '--undo', '--expect-status', 'Interview', '--json']);
+    assert.equal(r.status, 3, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'status-changed');
+    assert.equal(s.pins(7).length, 1);
+    // A page that still shows the undone status is retrying the same undo.
+    const retry = s.run(['--row', '7', '--undo', '--expect-status', 'Applied', '--json']);
+    assert.equal(retry.status, 0, describeSpawn(retry));
+    assert.deepEqual(s.pins(7), []);
+  } finally { s.cleanup(); }
+});
+
+test('a row that moved on after a stopped undo keeps its pin', () => {
+  const s = stoppedUndo();
+  try {
+    const tracker = join(s.dir, 'data', 'applications.md');
+    writeFileSync(tracker, readFileSync(tracker, 'utf-8').replace('| Evaluated |', '| Interview |'));
+    const log = s.log();
+    const r = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 2, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'nothing-to-undo');
+    assert.equal(s.pins(7).length, 1);
+    assert.equal(s.log(), log);
+  } finally { s.cleanup(); }
+});
+
+test('a repeat that cannot read the pin stops instead of stepping back an earlier change', () => {
+  const s = stoppedUndo('7\t2026-02-02\tSKIP\tEvaluated\tset-status\t\n');
+  try {
+    const log = s.log();
+    const broken = join(s.dir, 'data', 'follow-ups-dir');
+    mkdirSync(broken);
+    const r = s.run(['--row', '7', '--undo', '--json'], { CAREER_OPS_FOLLOWUPS: broken });
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'undo-not-finished');
+    assert.equal(s.log(), log);
+  } finally { s.cleanup(); }
+});
+
+test('an undo stopped before the retraction still removes the pin when repeated', () => {
+  // The first run had put the old cell's text at the front of Notes; the pin
+  // was set from the Applied date behind it.
+  for (const [notes, due] of [['', '2026-02-10'], ['Applied 2026-01-30 via portal; Applied 2026-01-28', '2026-02-04']]) {
+    const s = sandbox({
+      status: 'Evaluated', notes, ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n',
+      followups: `- next #7 ${due} (set 2026-02-03)\n`,
+    });
+    try {
+      const r = s.run(['--row', '7', '--undo', '--json']);
+      assert.equal(r.status, 0, describeSpawn(r));
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.changed, false);
+      assert.equal(out.statusLogged, true);
+      assert.deepEqual(s.pins(7), [], notes);
+    } finally { s.cleanup(); }
+  }
+});
+
 test('undo --dry-run reports the pin it would remove and writes nothing', () => {
   const followups = `${LOGGED}\n- next #7 2026-02-10 (set 2026-02-03)\n`;
   const s = sandbox({ status: 'Applied', ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n', followups });

@@ -115,6 +115,17 @@ test('undo finishes one that was stopped before it logged the retraction', () =>
   } finally { s.cleanup(); }
 });
 
+test('undo of a row already back still checks the reviewed status', () => {
+  const s = sandbox('Evaluated', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n');
+  try {
+    const before = s.log();
+    const r = s.run('--row', '7', '--undo', '--expect-status', 'Interview', '--json');
+    assert.equal(r.status, 3, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'status-changed');
+    assert.equal(s.log(), before);
+  } finally { s.cleanup(); }
+});
+
 test('undo with no logged change fails without writing', () => {
   const s = sandbox('Applied');
   try {
