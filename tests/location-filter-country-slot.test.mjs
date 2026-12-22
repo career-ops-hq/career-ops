@@ -145,3 +145,24 @@ test('a foreign slot does not take a US state written beside it', () => {
     assert.equal(filter(location), false, `${location} stays blocked`);
   }
 });
+
+// An unassigned code is still a slot unless it is a US state code; places joined
+// by "or" are read one by one; a slotted city is no other country's city; and a
+// work mode inside the region part does not keep the region as a US state.
+test('a slot stays authoritative beside alternatives, unassigned codes and work modes', () => {
+  const modena = buildLocationFilter({ always_allow: ['United States'], block: ['Modena'] });
+  assert.equal(modena('Modena, MO, EU'), false, 'MO before an EU slot is no Missouri');
+  const usRemote = buildLocationFilter({ allow: ['Remote', 'United States'] });
+  for (const location of ['Toronto, Canada or San Francisco, CA', 'San Francisco, CA or Toronto, Canada', 'Toronto, ON, CA and Austin, TX']) {
+    assert.equal(usRemote(location, undefined, 'Engineer - Remote'), true, location);
+  }
+  const ukRemote = buildLocationFilter({ allow: ['Remote', 'United Kingdom'] });
+  assert.equal(ukRemote('London, ON, CA', undefined, 'Engineer - Remote'), false, 'London, Ontario is not England');
+  assert.equal(ukRemote('London, England', undefined, 'Engineer - Remote'), true);
+  const home = homeCountryCodes(['United States']);
+  for (const location of ['Madrid, MD - Remote, ES', 'Madrid, MD (Remote), ES']) {
+    assert.equal(namesPlaceOutsideHome(location, home), true, location);
+  }
+  assert.equal(countrySlot('Modena, MO, EU')?.code, 'eu');
+  assert.equal(countrySlot('Arlington, VA, DC'), null, 'DC is no country');
+});
