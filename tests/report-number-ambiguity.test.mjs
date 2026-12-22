@@ -24,7 +24,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { slugFromReport, findReportName } from '../lib/output-names.mjs';
+import { slugFromReport, findReportName, findReportNames, reportSlugs } from '../lib/output-names.mjs';
 import { locateApplyReport } from '../apply-scope.mjs';
 
 function reportsFixture(names) {
@@ -96,4 +96,54 @@ test('findReportName matches a zero-padded file for an unpadded row number', () 
 test('findReportName refuses a number that names two reports', () => {
   const names = ['042-acme-2026-01-01.md', '042-globex-2026-02-02.md'];
   assert.equal(findReportName(42, names), null);
+});
+
+// A reservation sentinel is not a report. reserve-report-num.mjs writes
+// `042-RESERVED.md` beside the report before the worker runs and removes it on
+// `--release`, so for the whole length of a run every single report has a
+// second file carrying its number. Counting that pair as two made a number
+// that names exactly one report unresolvable.
+test('a reservation sentinel beside the report keeps the number resolvable', () => {
+  const names = ['042-acme-2026-01-01.md', '042-RESERVED.md'];
+  const root = reportsFixture(names);
+  try {
+    assert.equal(findReportName(42, names), '042-acme-2026-01-01.md', 'the sentinel made one report look like two');
+    assert.deepEqual(findReportNames(42, names), ['042-acme-2026-01-01.md']);
+    assert.equal(slugFromReport(42, join(root, 'reports')), 'acme');
+    const located = locateApplyReport(root, '42', { exists: () => false, list: () => names });
+    assert.equal(located.ok, true, 'the reservation refused a number that names one report');
+    assert.equal(located.path, join(root, 'reports', '042-acme-2026-01-01.md'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('locateApplyReport ignores a stray backup beside the report', () => {
+  const names = ['042-acme-2026-01-01.md', '042-acme-2026-01-01.md.bak'];
+  const root = reportsFixture(names);
+  try {
+    const located = locateApplyReport(root, '42', { exists: () => false, list: () => names });
+    assert.equal(located.ok, true, 'a backup refused a number that names one report');
+    assert.equal(located.path, join(root, 'reports', '042-acme-2026-01-01.md'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The shared-number case has to be distinguishable from the missing one:
+// check-output-names.mjs said "no report numbered 042" when two files carry it.
+test('reportSlugs counts every report so a shared number is not called missing', () => {
+  const root = reportsFixture(['042-acme-2026-01-01.md', '042-globex-2026-02-02.md']);
+  try {
+    assert.deepEqual(reportSlugs(42, join(root, 'reports')), ['acme', 'globex']);
+    assert.equal(slugFromReport(42, join(root, 'reports')), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  const empty = reportsFixture(['043-globex-2026-02-02.md']);
+  try {
+    assert.deepEqual(reportSlugs(42, join(empty, 'reports')), []);
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
 });

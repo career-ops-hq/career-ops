@@ -7,7 +7,7 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
-import { findReportName } from './lib/output-names.mjs';
+import { findReportName, findReportNames } from './lib/output-names.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 // CAREER_OPS_BATCH_STATE overrides the batch-state.tsv path — the same override
@@ -119,6 +119,14 @@ for (let i = 0; i < toProcess.length; i++) {
   // tracker stores as `042-…` for an unpadded row number, and returns nothing
   // when two reports share the number instead of picking the first.
   const matchingReport = findReportName(job.reportNum, reports);
+  // A shared number resolves to nothing, so the worker would run with no report
+  // and the run would give no reason for it. Say which files carry the number.
+  if (!matchingReport) {
+    const shared = findReportNames(job.reportNum, reports);
+    if (shared.length > 1) {
+      console.log(`  Report: ${shared.length} reports carry number ${job.reportNum} (${shared.join(', ')}); none is passed to the worker until one of them is removed or renumbered`);
+    }
+  }
   // Absolute, for the same reason as modes/pdf.md below: with a split data
   // root, a bare `reports/...` points the worker at the code checkout, where
   // the report does not exist.
