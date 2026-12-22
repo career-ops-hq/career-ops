@@ -160,3 +160,18 @@ test('--expect-status refuses a plain row when the expected cell named a later s
   assert.match(r.stdout, /status-changed/);
   assert.equal(statusCell(f), 'Evaluated');
 });
+
+test('--expect-status accepts the later state a cell names', t => {
+  const f = fixture(t, 'Evaluated 2026-12-01, Rejected');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--json', '--expect-status', 'Rejected']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.equal(statusCell(f), 'Interview');
+});
+
+test('--expect-status refuses a stale retry that would rewrite "Evaluated <date>, Interview"', t => {
+  const f = fixture(t, 'Evaluated 2026-12-01, Interview');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--json', '--expect-status', 'Offer']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /status-changed/);
+  assert.equal(statusCell(f), 'Evaluated 2026-12-01, Interview');
+});

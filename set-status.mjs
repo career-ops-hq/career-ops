@@ -828,12 +828,14 @@ if (flags.expectPostingUrl !== null
 // Both sides are read the same way, so the dashboard, which sends the displayed
 // cell, passes for an unchanged row.
 const effectiveState = value => resolveCanonicalState(stateTextAfterDate(value), states) ?? statusKey(value);
-// A retry is exempt only when the row is already in effect what was asked for:
-// `Discarded 2026-12-01, Applied` is Applied, and a stale discard must not land.
+// A retry is exempt only when it would change no state: the cell already leads
+// with the requested one and means it too. `Discarded 2026-12-01, Applied` is
+// Applied, so a stale discard must not land, and `Evaluated 2026-12-01,
+// Interview` would be rewritten and logged as a new move to Interview.
+const alreadyThere = statusKey(oldStatus) === newStatus && effectiveState(oldStatus) === newStatus;
 if (flags.expectStatus !== null
-    && (flags.keepStatus || effectiveState(oldStatus) !== newStatus)
-    && (statusKey(oldStatus) !== statusKey(flags.expectStatus)
-      || effectiveState(oldStatus) !== effectiveState(flags.expectStatus))) {
+    && (flags.keepStatus || !alreadyThere)
+    && effectiveState(oldStatus) !== effectiveState(flags.expectStatus)) {
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
     { currentStatus: oldStatus });
