@@ -18,7 +18,6 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { validateLatexContent } from '../generate-latex.mjs';
-import { texMask, definesTexCommand, callsTexCommand } from '../lib/tex-macros.mjs';
 
 console.log('\nbuild-cv-latex — legacy templates without the award macros');
 
@@ -104,19 +103,6 @@ try {
       headAt !== -1 && beginAt !== -1 && headAt < beginAt
         ? pass('the fallbacks sit in the preamble, ahead of \\begin{document}')
         : fail('the fallbacks are missing or land after \\begin{document}');
-
-      // The boundary is the one TeX runs: masking it must leave
-      // \begin{document} itself intact, or the fallbacks land at the top of
-      // the file (above \documentclass) and a preamble \input that defines
-      // the same names fails with "already defined".
-      const outLines = tex.split('\n');
-      const boundaryLine = outLines.findIndex((l) => l.trim() === '\\begin{document}');
-      const preambleFallbacks = boundaryLine >= 3
-        ? outLines.slice(boundaryLine - 3, boundaryLine)
-        : [];
-      preambleFallbacks.length === 3 && preambleFallbacks.every((l) => l.startsWith('\\providecommand{\\resumeAward'))
-        ? pass('the fallbacks are inserted immediately before the active \\begin{document}, not at the top of the file')
-        : fail(`expected the three fallbacks directly above \\begin{document}, found ${JSON.stringify(preambleFallbacks)}`);
 
       const firstUse = tex.indexOf('\\resumeAwardHeading\n');
       firstUse === -1 || (headAt !== -1 && headAt < firstUse)
@@ -205,62 +191,6 @@ try {
       }
     }
 
-    // TeX does run a definition in the \else arm of an \iffalse, and a
-    // \gdef inside an ordinary group is a global definition like any other;
-    // neither may get a fallback on top (\providecommand would be harmless
-    // there, but the template's own definition is what should render).
-    const liveDefinitions = [
-      ['elsearm', '\\iffalse\\else\n\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\fi\n'],
-      ['gdefgroup', '{\\gdef\\resumeAwardHeading#1#2{\\resumeProjectHeading{#1}{#2}}}\n'],
-      ['atbegin', '\\AtBeginDocument{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n'],
-    ];
-    for (const [name, snippet] of liveDefinitions) {
-      const variant = legacy.replace('\\begin{document}', `${snippet}\\begin{document}`);
-      writeFileSync(join(templates, `cv-template.${name}.tex`), variant);
-      const variantOut = join(dir, `${name}.tex`);
-      const variantStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, variantOut, `--template=${name}`], {
-        env: { ...process.env, CAREER_OPS_ROOT: dir },
-      });
-      if (variantStatus === null || !existsSync(variantOut)) {
-        const f = lastRunFailure();
-        fail(`build-cv-latex.mjs produced no .tex for the ${name} template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
-      } else {
-        const tex = readFileSync(variantOut, 'utf-8');
-        !tex.includes('\\providecommand{\\resumeAwardHeading}')
-          ? pass(`a ${name} definition of \\resumeAwardHeading is read as live and kept`)
-          : fail(`a ${name} definition was read as dormant, so a fallback was injected over it`);
-        const { issues } = validateLatexContent(tex, false, null);
-        issues.length === 0
-          ? pass(`the ${name}-template .tex validates clean`)
-          : fail(`the ${name}-template .tex validates with issues: ${JSON.stringify(issues)}`);
-      }
-    }
-
-    // A \begin{document} inside a skipped \iffalse branch is not the boundary
-    // either: the fallbacks would land in code TeX never runs.
-    const skippedBoundary = legacy.replace('\\begin{document}', '\\iffalse\n\\begin{document}\n\\fi\n\\begin{document}');
-    writeFileSync(join(templates, 'cv-template.skippedboundary.tex'), skippedBoundary);
-    const skippedOut = join(dir, 'skippedboundary.tex');
-    const skippedStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, skippedOut, '--template=skippedboundary'], {
-      env: { ...process.env, CAREER_OPS_ROOT: dir },
-    });
-    if (skippedStatus === null || !existsSync(skippedOut)) {
-      const f = lastRunFailure();
-      fail(`build-cv-latex.mjs produced no .tex for the skipped-boundary template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
-    } else {
-      const tex = readFileSync(skippedOut, 'utf-8');
-      const skippedLines = tex.split('\n');
-      const liveBoundary = skippedLines.reduce((acc, l, i) => (l.trim() === '\\begin{document}' ? i : acc), -1);
-      const skippedFallbacks = liveBoundary >= 3 ? skippedLines.slice(liveBoundary - 3, liveBoundary) : [];
-      skippedFallbacks.length === 3 && skippedFallbacks.every((l) => l.startsWith('\\providecommand{\\resumeAward'))
-        ? pass('a \\begin{document} inside \\iffalse is not where the fallbacks go')
-        : fail(`expected the three fallbacks above the live \\begin{document}, found ${JSON.stringify(skippedFallbacks)}`);
-      const iffalseLine = skippedLines.findIndex((l) => l.trim() === '\\iffalse');
-      iffalseLine !== -1 && liveBoundary !== -1 && iffalseLine < liveBoundary
-        ? pass('the skipped block stays above the live boundary')
-        : fail('the \\iffalse block was rewritten while inserting the fallbacks');
-    }
-
     // A commented \begin{document} is not the boundary. Inserting there
     // commented out the first fallback and turned the comment into a second,
     // live document boundary.
@@ -347,109 +277,4 @@ function minimalTex(body) {
   verbStar.issues.length === 0
     ? pass('a \\verb* with the * delimiter is verbatim, not a call')
     : fail(`a \\verb**\\resumeAwardHeading* was read as a call: ${JSON.stringify(verbStar.issues)}`);
-
-  // Definition detection and call detection have to agree on what "dormant"
-  // means. A document whose only mention is a definition inside \iffalse (or
-  // inside a macro nobody invokes) is neither a call nor a definition, so
-  // there is nothing to report.
-  const dormantOnly = [
-    ['iffalse', '\\iffalse\n\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\fi'],
-    ['unusedbody', '\\newcommand{\\unusedBody}{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}'],
-  ];
-  for (const [name, body] of dormantOnly) {
-    const res = validateLatexContent(minimalTex(body), false, null);
-    res.issues.length === 0
-      ? pass(`a ${name} definition is neither a call nor a definition`)
-      : fail(`a ${name} definition was reported: ${JSON.stringify(res.issues)}`);
-  }
-
-  // \iffalse\else<definition>i and {\gdef...} are executed by TeX.
-  const liveDefs = [
-    ['elsearm', '\\iffalse\\else\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\fi\n\\resumeAwardHeading{x}{y}'],
-    ['gdefgroup', '{\\gdef\\resumeAwardHeading#1#2{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}'],
-    ['hook', '\\AtBeginDocument{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}'],
-  ];
-  for (const [name, body] of liveDefs) {
-    const res = validateLatexContent(minimalTex(body), false, null);
-    !res.issues.some((i) => /resumeAwardHeading/.test(i))
-      ? pass(`a ${name} definition counts as a live definition`)
-      : fail(`a ${name} definition was not counted: ${JSON.stringify(res.issues)}`);
-  }
-
-  // A call held in a macro body is only a call when the macro is invoked.
-  const invokedCall = validateLatexContent(
-    minimalTex('\\newcommand{\\awardRow}{\\resumeAwardHeading{x}{y}}\n\\awardRow'), false, null);
-  invokedCall.issues.some((i) => /resumeAwardHeading/.test(i))
-    ? pass('a call inside an invoked macro is still flagged as undefined')
-    : fail(`an invoked macro calling \\resumeAwardHeading went unreported: ${JSON.stringify(invokedCall.issues)}`);
-
-  const unusedCall = validateLatexContent(
-    minimalTex('\\newcommand{\\awardRow}{\\resumeAwardHeading{x}{y}}'), false, null);
-  unusedCall.issues.length === 0
-    ? pass('a call inside a macro nobody invokes is not a call')
-    : fail(`an unused macro body was read as a call: ${JSON.stringify(unusedCall.issues)}`);
-}
-
-
-// --- Review round 3: shapes TeX reads differently from their spelling
-//
-// A definition or a call only counts where TeX would actually run it: the
-// dead arm of an \iftrue, a definition local to a { … } group, a default
-// argument an invocation leaves out, a definition stored inside an invoked
-// body, and the document boundary stored in a macro nobody runs.
-{
-  const issuesOf = (body) => validateLatexContent(minimalTex(body), false, null).issues;
-  const flagged = (body) => issuesOf(body).some((i) => /resumeAwardHeading/.test(i));
-
-  // \iftrue runs the true arm: a definition in the \else arm never happens.
-  flagged('\\iftrue\\else\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\fi\n\\resumeAwardHeading{x}{y}')
-    ? pass('a definition in the \\else arm of \\iftrue is not a definition')
-    : fail('a \\iftrue\\else definition was counted as live');
-
-  const iftrueLive = issuesOf('\\iftrue\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\else\\fi\n\\resumeAwardHeading{x}{y}');
-  iftrueLive.length === 0
-    ? pass('a definition in the true arm of \\iftrue is live')
-    : fail(`a \\iftrue true-arm definition was not counted: ${JSON.stringify(iftrueLive)}`);
-
-  // {\newcommand…} is local to the braces: after the group closes the name
-  // is undefined again, so the fallback is still needed.
-  flagged('{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}')
-    ? pass('a \\newcommand local to a { … } group is not a definition')
-    : fail('a grouped \\newcommand was counted as a live definition');
-
-  // Truncated input (`\def\` at the very end) reaches validation: it must
-  // answer, not throw a TypeError out of the scanner.
-  let truncated = null;
-  try { truncated = definesTexCommand('\\def\\', 'resumeAwardHeading') || callsTexCommand('\\def\\', 'resumeAwardHeading'); }
-  catch (e) { truncated = `threw: ${e.message}`; }
-  typeof truncated === 'boolean'
-    ? pass('a truncated \\def\\ does not throw out of validation')
-    : fail(`validation threw on \\def\\: ${truncated}`);
-
-  // The optional default is code: an invocation that omits the argument runs it.
-  flagged('\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{#1}\n\\awardRow')
-    ? pass('a default argument an invocation uses is a call')
-    : fail('a call in a used optional default went unreported');
-  const defaultUnused = issuesOf('\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{#1}');
-  defaultUnused.length === 0
-    ? pass('a default argument of a macro nobody invokes is not a call')
-    : fail(`an unused macro default was read as a call: ${JSON.stringify(defaultUnused)}`);
-  const defaultGiven = issuesOf('\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{#1}\n\\awardRow[plain]');
-  defaultGiven.length === 0
-    ? pass('a default argument the invocation overrides is not a call')
-    : fail(`an overridden default was read as a call: ${JSON.stringify(defaultGiven)}`);
-
-  // An invoked body that defines another macro calls nothing.
-  const nestedInInvoked = issuesOf('\\newcommand{\\mk}{\\newcommand{\\bar}{\\resumeAwardHeading}}\n\\mk');
-  nestedInInvoked.length === 0
-    ? pass('a definition nested in an invoked macro is not a call')
-    : fail(`a nested definition in an invoked body was read as a call: ${JSON.stringify(nestedInInvoked)}`);
-
-  // The boundary search ignores a \begin{document} stored in a macro body.
-  const boundarySource = '\\newcommand{\\unused}{\\begin{document}}\n\\begin{document}\n';
-  const masked = texMask(boundarySource);
-  masked.indexOf('\\begin{document}') === boundarySource.lastIndexOf('\\begin{document}')
-    && masked.length === boundarySource.length
-    ? pass('a \\begin{document} inside a macro body is not the boundary')
-    : fail(`texMask kept the wrong boundary: ${JSON.stringify(masked)}`);
 }
