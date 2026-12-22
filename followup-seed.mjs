@@ -576,8 +576,8 @@ export async function clearNextPin(appNum, options = {}) {
  *
  * Under the followups lock it re-reads the row and keeps the pin when the row
  * is Applied again: a concurrent move back into Applied may already have
- * counted on it. A dry run skips that check, since the tracker still shows the
- * status the undo has not written.
+ * counted on it. A dry run and `beforeWrite` skip that check, since the tracker
+ * still shows the status the undo has not written.
  *
  * @param {number} appNum
  * @param {object} options
@@ -586,6 +586,7 @@ export async function clearNextPin(appNum, options = {}) {
  * @param {string} [options.trackerPath]
  * @param {string} [options.followupsPath]
  * @param {string} [options.profilePath] - profile.yml with cadence overrides.
+ * @param {boolean} [options.beforeWrite] - The undo has not written the row yet, and holds the tracker lock.
  * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
  * @param {number} [options.lockTimeoutMs]
  * @param {string} [options.lockDir]
@@ -623,7 +624,7 @@ export async function retractSeededPin(appNum, options = {}) {
   return withFollowupsLock(followupsPath, () => {
     if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
     const row = readTrackerRows(trackerPath).find((r) => r.num === appNum);
-    if (row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
+    if (!options.beforeWrite && row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
     const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
     if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
     return { retracted: pins.length > 0, pins };

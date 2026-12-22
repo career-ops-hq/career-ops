@@ -137,122 +137,93 @@ test('the removal keeps the pin when the row is Applied again by the time it run
   } finally { s.cleanup(); }
 });
 
-// A move into Applied, then an undo stopped after the retraction was logged.
-function stoppedUndo(earlier = '') {
-  const s = sandbox({ status: 'Evaluated', ledger: earlier || null });
-  assert.equal(s.run(['--row', '7', 'Applied']).status, 0);
-  const pin = s.followupsText();
-  assert.equal(s.run(['--row', '7', '--undo']).status, 0);
-  writeFileSync(join(s.dir, 'data', 'follow-ups.md'), pin);
-  return { ...s, log: () => readFileSync(join(s.dir, 'data', 'status-log.tsv'), 'utf-8') };
+// A move into Applied, ready to undo. `earlier` is what the ledger held before.
+function applied({ earlier = '7\t2026-02-02\tSKIP\tEvaluated\tset-status\t\n', status = 'Applied', notes = '', due = '2026-02-10' } = {}) {
+  const s = sandbox({
+    status, notes, ledger: `${earlier}7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n`,
+    followups: `- next #7 ${due} (set 2026-02-03)\n`,
+  });
+  const read = (name) => readFileSync(join(s.dir, 'data', name), 'utf-8');
+  // Run with `patch`, the body of a preload script that can use fs.
+  const runPatched = (patch, args) => {
+    const preload = join(s.dir, 'preload.cjs');
+    writeFileSync(preload, `const fs = require('fs'); const rename = fs.renameSync;\n${patch}\nrequire('module').syncBuiltinESMExports();\n`);
+    return s.run(args, { NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"` });
+  };
+  return { ...s, runPatched, state: () => [read('applications.md'), read('status-log.tsv'), s.followupsText()] };
 }
 
-test('repeating an undo that was stopped before the pin removal removes the pin', () => {
-  const s = stoppedUndo();
-  try {
-    assert.equal(s.pins(7).length, 1);
-    const log = s.log();
-    const preview = s.run(['--row', '7', '--undo', '--dry-run', '--json']);
-    assert.equal(preview.status, 0, describeSpawn(preview));
-    assert.equal(s.pins(7).length, 1);
-    const r = s.run(['--row', '7', '--undo', '--json']);
-    assert.equal(r.status, 0, describeSpawn(r));
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.changed, false);
-    assert.equal(out.newStatus, 'Evaluated');
-    assert.equal(out.followupRetracted.retracted, true);
-    assert.deepEqual(s.pins(7), []);
-    assert.equal(s.log(), log);
-    const again = s.run(['--row', '7', '--undo', '--json']);
-    assert.equal(JSON.parse(again.stdout).code, 'nothing-to-undo');
-  } finally { s.cleanup(); }
-});
-
-test('finishing a stopped undo does not step back an earlier change', () => {
-  const s = stoppedUndo('7\t2026-02-02\tSKIP\tEvaluated\tset-status\t\n');
-  try {
-    const r = s.run(['--row', '7', '--undo', '--json']);
-    assert.equal(r.status, 0, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).newStatus, 'Evaluated');
-    assert.deepEqual(s.pins(7), []);
-    const next = s.run(['--row', '7', '--undo', '--json']);
-    assert.equal(next.status, 0, describeSpawn(next));
-    assert.equal(JSON.parse(next.stdout).newStatus, 'SKIP');
-  } finally { s.cleanup(); }
-});
-
-test('finishing a stopped undo still honours the review guards', () => {
-  const s = stoppedUndo();
-  try {
-    const r = s.run(['--row', '7', '--undo', '--expect-row', '0'.repeat(64), '--json']);
-    assert.equal(r.status, 3, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).code, 'row-changed');
-    assert.equal(s.pins(7).length, 1);
-  } finally { s.cleanup(); }
-});
-
-test('finishing a stopped undo checks the reviewed status', () => {
-  const s = stoppedUndo();
-  try {
-    const r = s.run(['--row', '7', '--undo', '--expect-status', 'Interview', '--json']);
-    assert.equal(r.status, 3, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).code, 'status-changed');
-    assert.equal(s.pins(7).length, 1);
-    // A page that still shows the undone status is retrying the same undo.
-    const retry = s.run(['--row', '7', '--undo', '--expect-status', 'Applied', '--json']);
-    assert.equal(retry.status, 0, describeSpawn(retry));
-    assert.deepEqual(s.pins(7), []);
-  } finally { s.cleanup(); }
-});
-
-test('a row that moved on after a stopped undo keeps its pin', () => {
-  const s = stoppedUndo();
-  try {
-    const tracker = join(s.dir, 'data', 'applications.md');
-    writeFileSync(tracker, readFileSync(tracker, 'utf-8').replace('| Evaluated |', '| Interview |'));
-    const log = s.log();
-    const r = s.run(['--row', '7', '--undo', '--json']);
-    assert.equal(r.status, 2, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).code, 'nothing-to-undo');
-    assert.equal(s.pins(7).length, 1);
-    assert.equal(s.log(), log);
-  } finally { s.cleanup(); }
-});
-
-test('a repeat that cannot read the pin stops instead of stepping back an earlier change', () => {
-  const s = stoppedUndo('7\t2026-02-02\tSKIP\tEvaluated\tset-status\t\n');
-  try {
-    const log = s.log();
-    const broken = join(s.dir, 'data', 'follow-ups-dir');
-    mkdirSync(broken);
-    const r = s.run(['--row', '7', '--undo', '--json'], { CAREER_OPS_FOLLOWUPS: broken });
-    assert.equal(r.status, 1, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).code, 'undo-not-finished');
-    assert.equal(s.log(), log);
-  } finally { s.cleanup(); }
-});
-
-test('an undo stopped before the retraction still removes the pin when repeated', () => {
-  // The first run had put the old cell's text at the front of Notes; the pin
-  // was set from the Applied date behind it.
-  for (const [notes, due] of [
-    ['', '2026-02-10'],
-    ['Applied 2026-01-30 via portal; Applied 2026-01-28', '2026-02-04'],
-    ['Applied 2026-01-30; via portal; Applied 2026-01-28', '2026-02-04'],
-  ]) {
-    const s = sandbox({
-      status: 'Evaluated', notes, ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n',
-      followups: `- next #7 ${due} (set 2026-02-03)\n`,
-    });
+test('an undo stopped after any of its writes is finished by running it again', () => {
+  const cases = [
+    {},
+    // The old cell's text moves to the front of Notes; the pin's date is behind it.
+    { status: 'Applied 2026-01-30 via portal', notes: 'Applied 2026-01-28', due: '2026-02-04' },
+    // A date the user chose: it stays.
+    { notes: 'Applied 2026-01-30; Applied 2026-01-28', due: '2026-02-04' },
+  ];
+  for (const options of cases) {
+    const whole = applied(options);
     try {
-      const r = s.run(['--row', '7', '--undo', '--json']);
-      assert.equal(r.status, 0, describeSpawn(r));
-      const out = JSON.parse(r.stdout);
-      assert.equal(out.changed, false);
-      assert.equal(out.statusLogged, true);
-      assert.deepEqual(s.pins(7), [], notes);
-    } finally { s.cleanup(); }
+      assert.equal(whole.run(['--row', '7', '--undo']).status, 0);
+      for (const file of ['follow-ups.md', 'applications.md']) {
+        const s = applied(options);
+        try {
+          const stop = `fs.renameSync = (from, to) => { rename(from, to); if (String(to).endsWith('${file}')) process.kill(process.pid, 'SIGKILL'); };`;
+          const stopped = s.runPatched(stop, ['--row', '7', '--undo']);
+          // The chosen date stays, so that undo never writes follow-ups.md.
+          if (options.notes?.includes(';') && file === 'follow-ups.md') continue;
+          assert.notEqual(stopped.status, 0, describeSpawn(stopped));
+          const again = s.run(['--row', '7', '--undo', '--json']);
+          assert.equal(again.status, 0, describeSpawn(again));
+          assert.equal(JSON.parse(again.stdout).newStatus, 'Evaluated');
+          assert.deepEqual(s.state(), whole.state(), `${file} ${JSON.stringify(options)}`);
+        } finally { s.cleanup(); }
+      }
+    } finally { whole.cleanup(); }
   }
+});
+
+test('a reminder set after an undo is not taken for one the undo left', () => {
+  const s = applied();
+  try {
+    assert.equal(s.run(['--row', '7', '--undo']).status, 0);
+    const chosen = '- next #7 2026-02-10 (set 2026-02-04)\n';
+    writeFileSync(join(s.dir, 'data', 'follow-ups.md'), chosen);
+    const r = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).newStatus, 'SKIP');
+    assert.equal(s.followupsText(), chosen);
+  } finally { s.cleanup(); }
+});
+
+test('an undo that cannot write the tracker leaves the row with its follow-up', () => {
+  const s = applied();
+  try {
+    const r = s.runPatched(`fs.renameSync = (from, to) => {
+      if (String(to).endsWith('applications.md')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      rename(from, to);
+    };`, ['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'write-failure');
+    assert.equal(s.pins(7).length, 1);
+    assert.match(s.pins(7)[0], /^- next #7 2026-02-10 /);
+  } finally { s.cleanup(); }
+});
+
+test('a pin seeded while the undo runs is removed too', () => {
+  const s = applied();
+  try {
+    const followups = join(s.dir, 'data', 'follow-ups.md').replaceAll('\\', '/');
+    writeFileSync(followups, '');
+    // The seeder of a move into Applied that is still running, just before the row changes.
+    const r = s.runPatched(`fs.renameSync = (from, to) => {
+      if (String(to).endsWith('applications.md')) fs.writeFileSync('${followups}', '- next #7 2026-02-10 (set 2026-02-03)\\n');
+      rename(from, to);
+    };`, ['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).followupRetracted.retracted, true);
+    assert.deepEqual(s.pins(7), []);
+  } finally { s.cleanup(); }
 });
 
 test('undo --dry-run reports the pin it would remove and writes nothing', () => {
