@@ -639,7 +639,7 @@ export function urlAlreadyPresent(text, url) {
 function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
   const none = { capture: null, files: [] };
   const lines = readFileSync(pipelinePath, 'utf-8').split('\n');
-  const at = lines.findIndex((line) => /^\s*-\s*\[ \](?!\s*~~)/.test(line) && samePosting(rowUrl(line), url));
+  const at = lines.findIndex((line) => /^\s*-\s*\[ \](?!\s*(?:#\d+\s*\|\s*)?~~)/.test(line) && samePosting(rowUrl(line), url));
   if (at < 0) return none;
 
   let queuedUrl;
