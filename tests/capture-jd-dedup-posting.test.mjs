@@ -64,6 +64,11 @@ test('the CLI writes no second row and no second capture', () => {
   assert.deepEqual(captures, []);
 });
 
+test('a URL in a later cell of a local-ref row is not that row\'s posting', () => {
+  const row = '- [ ] local:jds/2026-12-08_acme_engineer_1a2b3c4d5e6f7a8b.md | Acme | Engineer | note: https://example.com/jobs/9\n';
+  assert.equal(urlAlreadyPresent(row, 'https://example.com/jobs/9'), false);
+});
+
 test('a stored URL with an upper-case scheme is the same posting', () => {
   assert.equal(urlAlreadyPresent('- [ ] HTTPS://example.com/jobs/1 | Acme | Engineer\n', 'HTTPS://example.com/jobs/1'), true);
 });

@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  entryLabels, entryLocalRef, entryPosting, entryUrl, formatPipelineRow, parsePipelineEntry, pipelineEntries,
+  entryLabels, entryLocalRef, entryPosting, entryPostingRef, entryUrl, formatPipelineRow, parsePipelineEntry, pipelineEntries,
   pipelineSection, pipelineUrls, setEntryChecked,
 } from '../lib/pipeline-md.mjs';
 import { defaultPipelinePath, resolvePipelinePath } from '../path-resolver.mjs';
@@ -170,6 +170,14 @@ test('a non-ASCII capture name is a local JD reference; a path is not', () => {
   assert.equal(entryLocalRef(parsePipelineEntry(`- [ ] ${ref} | 株式会社アクメ | Engineer`)), ref);
   assert.equal(entryLocalRef(parsePipelineEntry('- [ ] local:jds/../secrets.md | Acme')), null);
   assert.equal(entryLocalRef(parsePipelineEntry('- [ ] local:jds/a b.md | Acme')), null);
+});
+
+test('entryPostingRef names the first URL or local ref, not one in a later cell', () => {
+  const ref = 'local:jds/2026-12-08_acme_engineer_1a2b3c4d5e6f7a8b.md';
+  assert.equal(entryPostingRef(parsePipelineEntry(`- [ ] ${ref} | Acme | Engineer | note: see https://jobs.example.com/9`)), ref);
+  assert.equal(entryPostingRef(parsePipelineEntry('- [x] [7](reports/007-acme.md) | https://jobs.example.com/1 | Acme')), 'https://jobs.example.com/1');
+  assert.equal(entryPostingRef(parsePipelineEntry('- [ ] [posting](https://jobs.example.com/2) | Acme')), 'https://jobs.example.com/2');
+  assert.equal(entryPostingRef(parsePipelineEntry('- [ ] Acme | Engineer')), null);
 });
 
 test('entryLabels reads labeled cells after the first, with or without a space', () => {
