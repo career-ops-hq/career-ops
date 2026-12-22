@@ -7,6 +7,9 @@ name: Publish the cv-visual image
 # those jobs can compute it and an edited Dockerfile never matches an old image.
 #
 # The jobs pull without a token: the package has to be public.
+#
+# No concurrency group: it would drop a queued publish when a newer one arrives,
+# and that Dockerfile version would never get its image. Each has its own tag.
 on:
   push:
     branches: [main]
@@ -15,10 +18,6 @@ on:
       - 'tests/cv-visual/Dockerfile'
   # To publish again after a failed run.
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
