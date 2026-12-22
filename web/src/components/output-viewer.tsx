@@ -4,6 +4,7 @@ import { Children, isValidElement, useEffect, useMemo, useRef, useState } from "
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { parseTaskItems, tickKey, countDone, pickForCompany, matchesCompany, MAX_TASK_TEXT } from "@/lib/prep.mjs";
+import { createPrepProgress, editTasks } from "@/lib/prep-progress.mjs";
 import { noMarkdownImages } from "@/lib/markdown-options.mjs";
 import { ChevronRight, Folder, FolderOpen, FileText, FileCode, FileType, Download, PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from "lucide-react";
 
@@ -97,51 +98,21 @@ export function OutputViewer() {
 
   // Progress: the server file is the truth. If it cannot be read (damaged file),
   // saving is switched off so ticking a box never overwrites it.
-  const progRef = useRef<Progress>(prog);
-  const canSave = useRef(false);
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const [progress] = useState(() => createPrepProgress({ onChange: setProg, onSave: setProgError }));
   useEffect(() => {
-    fetch("/api/prep-progress")
-      .then(async (r) => {
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.error || "Could not read your saved progress.");
-        const p = { ticks: d.ticks ?? {}, tasks: d.tasks ?? {} };
-        progRef.current = p;
-        canSave.current = true;
-        setProg(p);
-        setCanEdit(true);
-      })
+    progress
+      .load()
+      .then(() => setCanEdit(true))
       .catch((e) => setProgError(e instanceof Error ? e.message : "Could not read your saved progress."))
       .finally(() => setLoaded(true));
-  }, []);
-  // Writes run one after another, each sending the latest state, so an older
-  // request can never land after a newer one.
+  }, [progress]);
   // Resolves true only once the server has accepted the save, so a caller can keep what the
   // user typed when it fails.
-  const mutate = (fn: (p: Progress) => Progress): Promise<boolean> => {
-    if (!canSave.current) return Promise.resolve(false);
-    const next = fn(progRef.current);
-    progRef.current = next;
-    setProg(next);
-    const saved = chain.current.then(() =>
-      fetch("/api/prep-progress", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) })
-        .then((r) => {
-          setProgError(r.ok ? "" : "Could not save your progress.");
-          return r.ok;
-        })
-        .catch(() => {
-          setProgError("Could not save your progress.");
-          return false;
-        }),
-    );
-    chain.current = saved;
-    return saved;
-  };
+  const { mutate } = progress;
   const isDone = (file: string, t: string, mark: boolean) => prog.ticks[tickKey(file, t)] ?? mark;
   const toggleTick = (file: string, t: string, to: boolean) => mutate((p) => ({ ...p, ticks: { ...p.ticks, [tickKey(file, t)]: to } }));
   const own = company && Object.hasOwn(prog.tasks, company) ? prog.tasks[company] : null;
   const myTasks = Array.isArray(own) ? own : [];
-  const setTasks = (list: Task[]): Promise<boolean> => (company ? mutate((p) => ({ ...p, tasks: { ...p.tasks, [company]: list } })) : Promise.resolve(false));
   const items = parseTaskItems(text);
   const itemsDone = sel ? countDone(sel, items, prog.ticks) : 0;
 
@@ -191,9 +162,9 @@ export function OutputViewer() {
           {myTasks.map((t) => (
             <label key={t.id} className="group flex items-start gap-2 py-0.5 text-sm">
               <input type="checkbox" checked={t.done} disabled={!canEdit} className="mt-1 accent-[var(--color-brand)]"
-                onChange={(e) => setTasks(myTasks.map((x) => (x.id === t.id ? { ...x, done: e.target.checked } : x)))} />
+                onChange={(e) => { const done = e.target.checked; void mutate(editTasks(company, (list) => list.map((x) => (x.id === t.id ? { ...x, done } : x)))); }} />
               <span className={`flex-1 ${t.done ? "text-faint line-through" : ""}`}>{t.text}</span>
-              <button onClick={() => setTasks(myTasks.filter((x) => x.id !== t.id))} className="text-faint opacity-0 hover:text-foreground focus:opacity-100 group-hover:opacity-100" title="Remove" aria-label={`Remove task ${t.text}`}>
+              <button onClick={() => mutate(editTasks(company, (list) => list.filter((x) => x.id !== t.id)))} className="text-faint opacity-0 hover:text-foreground focus:opacity-100 group-hover:opacity-100" title="Remove" aria-label={`Remove task ${t.text}`}>
                 <Trash2 className="size-3.5" />
               </button>
             </label>
@@ -208,9 +179,10 @@ export function OutputViewer() {
             setBusy(true);
             // The same id on a retry replaces the failed attempt instead of adding a second task.
             const id = (draftId.current ??= String(Date.now()));
+            const add = editTasks(forCompany, (list) => [...list.filter((x) => x.id !== id), { id, text, done: false }]);
             let saved = false;
             try {
-              saved = await setTasks([...myTasks.filter((x) => x.id !== id), { id, text, done: false }]);
+              saved = await mutate(add);
             } finally {
               submitting.current = false;
               setBusy(false);
@@ -220,11 +192,8 @@ export function OutputViewer() {
               // Clear the box only after the save worked, and only if nothing newer was typed meanwhile.
               setNewTask((cur) => (cur.trim() === text ? "" : cur));
             } else {
-              // Not saved: take the task back out so the list matches what is on disk. The draft stays for a retry.
-              const cur = progRef.current;
-              const list = Array.isArray(cur.tasks[forCompany]) ? cur.tasks[forCompany].filter((x) => x.id !== id) : [];
-              progRef.current = { ...cur, tasks: { ...cur.tasks, [forCompany]: list } };
-              setProg(progRef.current);
+              // Not saved: take the task back out, unless a later save already carried it. The draft stays for a retry.
+              progress.drop(add);
             }
           }}>
             <input value={newTask} onChange={(e) => setNewTask(e.target.value)} placeholder="Add a task…" aria-label="New prep task" maxLength={MAX_TASK_TEXT} disabled={!canEdit || busy}
