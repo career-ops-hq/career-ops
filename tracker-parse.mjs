@@ -373,7 +373,27 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   if (parts.length < width) return null;
   const num = parseInt(parts[colmap.num], 10);
   if (isNaN(num)) return null;
-  const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
+  // A pipe typed into a free-text cell splits it into extra cells, and every
+  // column to its right moves one place: `asked about C|C++` in Notes left the
+  // URL cell holding `C++`, which `extractCellUrl` then reads as no URL at all.
+  // Notes is the column users type prose into, so the extra cells fold back
+  // there and the columns the layout declares to its right keep their own
+  // values. Same repair tracker.mjs's own parser makes (#9704); this is the
+  // shared reader, so every script that goes through it sees the same row.
+  let cells = parts;
+  const notesAt = colmap.notes;
+  if (notesAt != null && parts.length > width) {
+    const trailing = Math.max(...Object.values(colmap)) - notesAt;
+    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
+    if (trailing >= 0 && tailStart > notesAt) {
+      cells = [
+        ...parts.slice(0, notesAt),
+        parts.slice(notesAt, tailStart).join(' | '),
+        ...parts.slice(tailStart),
+      ];
+    }
+  }
+  const at = (k) => (colmap[k] != null ? (cells[colmap[k]] ?? '') : '');
   const row = {
     num,
     date: at('date'),
