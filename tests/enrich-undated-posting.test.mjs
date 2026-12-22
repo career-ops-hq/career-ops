@@ -76,3 +76,11 @@ test('enrichUndatedPosting stops after failed reads in a row, and an answer rese
   assert.equal(await run(Array(10).fill({ status: 404 })), 10, 'a posting that is gone is an answer');
   assert.equal(await run(Array(10).fill({ status: 503 })), MAX_FAILED_READS_IN_A_ROW);
 });
+
+test('reads.answered tells whether this posting page was read', async () => {
+  const reads = { failedInARow: 0 };
+  const seen = async (enrichDate, job = {}) => { await enrichUndatedPosting({ enrichDate }, job, {}, reads); return reads.answered; };
+  assert.equal(await seen(async () => {}), true);
+  assert.equal(await seen(async () => {}, { postedAt: 1 }), false, 'a dated posting is not read');
+  assert.equal(await seen(async () => { throw Object.assign(new Error('gone'), { status: 404 }); }), false);
+});

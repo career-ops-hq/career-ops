@@ -4257,6 +4257,12 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
   return readDedupHistory((fn) => forEachScanHistoryLine(historyPath, fn), { fingerprints: true }).fingerprintHistory;
 }
 
+/** What a dropped posting's row holds once its page was read and named no place. */
+const NO_PLACE_ON_PAGE = '(none)';
+
+/** False for a blank location, or the "N/A" that iCIMS lists. */
+const namesPlace = (location) => !/^(?:n\/?a)?$/i.test(String(location ?? '').trim());
+
 /**
  * Stream scan-history once and keep what the dedup readers use, instead of
  * parsing every row of a file that is mostly observational rows (#2695's
@@ -4294,7 +4300,10 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
     const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
     if (places && observational && status !== 'skipped_title') {
       const place = scanHistoryCell(line, 'location').trim();
-      if (place) skippedPlaces.set(seenJobKey(scanHistoryCell(line, 'url').trim()), place);
+      const key = seenJobKey(scanHistoryCell(line, 'url').trim());
+      // A blank row says nothing: its page may have failed to load.
+      if (place === NO_PLACE_ON_PAGE) skippedPlaces.delete(key);
+      else if (namesPlace(place)) skippedPlaces.set(key, place);
     }
     const keepRow = rows && !observational;
     const keepFingerprint = fingerprints && scanHistoryCell(line, 'fingerprint').trim() !== '';
@@ -4541,10 +4550,11 @@ function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
   const recorded = keysInScanHistory(eachLine, status, policy, candidates);
   const written = new Set();
   const fresh = [];
+  const observational = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
   for (const offer of offers) {
     const key = offerWriteKey(offer);
-    // `placeLearned`: see unrecordedOffers.
-    if (!key || written.has(key) || (recorded.has(key) && !offer.placeLearned)) continue;
+    // `placeLearned`: see unrecordedOffers. A row that counts as seen is never repeated.
+    if (!key || written.has(key) || (recorded.has(key) && !(observational && offer.placeLearned))) continue;
     written.add(key);
     fresh.push(offer);
   }
@@ -4669,7 +4679,8 @@ export async function appendToScanHistory(offers, date, status = 'added', {
     const recorded = fresh.filter(o => offerPostingUrl(o));
     if (recorded.length === 0) return 0;
 
-    const lines = recorded.map(o => formatScanHistoryRow(o, date, status)).join('\n') + '\n';
+    const forgets = OBSERVATIONAL_SCAN_HISTORY_STATUSES.has(status);
+    const lines = recorded.map(o => formatScanHistoryRow(forgets && o.placeForgotten ? { ...o, location: NO_PLACE_ON_PAGE } : o, date, status)).join('\n') + '\n';
 
     appendLedgerRows(historyPath, lines);
     return recorded.length;
@@ -6406,7 +6417,7 @@ async function main() {
         // the page again. Once the filter allows it, the page is read for its place now.
         const placeKey = seenJobKey(offerPostingUrl(job) || job.url);
         const storedPlace = skippedPlaces.get(placeKey) ?? '';
-        const listGivesPlace = !/^(?:n\/?a)?$/i.test(String(job.location ?? '').trim());
+        const listGivesPlace = namesPlace(job.location);
         const remembersPlaces = typeof provider.enrichDate === 'function';
         const knownPlace = remembersPlaces && !listGivesPlace ? storedPlace : '';
         const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
@@ -6430,9 +6441,14 @@ async function main() {
           if (knownPlace || job.location !== listedLocation) {
             locationKept = locationFilter(job.location, job.url, job.title, job);
             placeLearned = job.location !== listedLocation && normalizeScanScalar(job.location) !== storedPlace;
+            // The page was read and names no place now, so the remembered one is dropped.
+            if (knownPlace && detailReads.answered && !namesPlace(job.location)) {
+              job.placeForgotten = true;
+              placeLearned = true;
+            }
           }
         }
-        if (placeLearned) skippedPlaces.set(placeKey, normalizeScanScalar(job.location));
+        if (placeLearned) skippedPlaces.set(placeKey, namesPlace(job.location) ? normalizeScanScalar(job.location) : '');
         // Another filter may still drop a posting that moved. Its row then has to carry
         // the new place too, or the next scan would go by the old one.
         const movedPlace = placeLearned && storedPlace !== '';
@@ -6625,6 +6641,7 @@ async function main() {
           source: sourceName,
           tracked: Boolean(careersUrlDomain),
           careersUrlDomain,
+          placeLearned: movedPlace, // for the experience and apply-control rows
         };
         // #8148 `flag` mode: ride the existing labeled `note:` column of the pipeline
         // line, after any note the provider already set.

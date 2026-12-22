@@ -16,7 +16,7 @@ const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([n
 
 // One scan per entry of `laterFilters` follows in the same folder; `reads` counts each scan's page reads.
 // `brokenParser` scans one iCIMS company through a local parser that always fails.
-function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false, args = [] } = {}) {
+function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false, args = [], firstSeen = '', jd = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'enrich-after-filters-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -44,8 +44,8 @@ function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false, args 
       "const jobs = JSON.parse(readFileSync(new URL('./jobs.json', import.meta.url), 'utf-8'));",
       'provider.locationCountryCodes = icims.locationCountryCodes;',
       'const scanNo = Number(process.env.TEST_SCAN_NO); provider.fetch = async () => jobs.map((j) => ({ ...j, location: Array.isArray(j.location) ? j.location[Math.min(scanNo, j.location.length) - 1] : j.location }));',
-      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; if (job.location) job.locationCountryCodes = icims.locationCountryCodes(job.location); job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
-      "globalThis.fetch = async () => { throw new Error('Unexpected network request'); };",
+      "provider.enrichDate = async (job) => { appendFileSync(new URL('./enriched.log', import.meta.url), job.url + '\\n'); if (job.pageFails || scanNo >= job.pageFailsFrom) throw new Error('timeout'); const place = [].concat(job.pageLocation ?? []); const reads = readFileSync(new URL('./enriched.log', import.meta.url), 'utf-8').split('\\n').filter((u) => u === job.url).length; if (place.length && (!job.location || job.location === 'N/A')) job.location = place[Math.min(reads, place.length) - 1]; if (job.location) job.locationCountryCodes = icims.locationCountryCodes(job.location); job.postedAt = job.pagePosted ? Date.parse(job.pagePosted) : Date.now(); };",
+      `globalThis.fetch = async () => { if (${JSON.stringify(jd)}) return new Response(${JSON.stringify(jd)}, { headers: { 'content-type': 'application/json' } }); throw new Error('Unexpected network request'); };`,
       '',
     ].join('\n'));
     let scanNo = 0;
@@ -63,6 +63,9 @@ function scan(filterYaml, jobs, laterFilters = [], { brokenParser = false, args 
       r = run();
       if (r.status !== 0) break;
       reads.push(readLog().length - before);
+      // Backdates the rows, so a later scan knows the posting is old.
+      const file = join(dir, 'data', 'scan-history.tsv');
+      if (firstSeen && existsSync(file)) writeFileSync(file, readFileSync(file, 'utf-8').replace(/\t\d{4}-\d{2}-\d{2}\t/g, `\t${firstSeen}\t`));
     }
     const enriched = readLog();
     const read = (name) => (existsSync(join(dir, 'data', name)) ? readFileSync(join(dir, 'data', name), 'utf-8') : '');
@@ -255,4 +258,57 @@ test("a two-letter entry does not read another provider's country field", async 
   const usStates = buildLocationFilter({ always_allow: ['Chicago', 'IL'], block: ['Israel'] });
   assert.equal(usStates('Tel Aviv, Israel', '', 'Engineer', { country: 'IL' }), false);
   assert.equal(buildLocationFilter({ block: ['CA'] })('Toronto, Ontario', '', 'Engineer', { country: 'CA' }), true);
+});
+
+test('a remembered place is dropped once the page names none', () => {
+  const content = ['content_filter:', '  positive: [Rust]'];
+  // Scan 1 learns Toronto. In scan 2 the page has no place and the content filter drops the posting.
+  const r = scan(block('Canada'), [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', '', ''], description: 'We write Go here.' })], [content, block('Canada')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.reads, [1, 1, 1], r.history);
+  assert.match(r.pipeline, /role\/1\b/);
+});
+
+test('a place the page no longer names adds one row, not one on every scan', () => {
+  const strict = ['location_filter:', '  allow: [Canada]', '  strict: true'];
+  const r = scan(block('Canada'), [job(1, { location: '', pageLocation: ['Toronto, ON, Canada', '', '', ''] })], [strict, strict, strict]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_location'), 2, r.history);
+});
+
+test('a page that could not be read does not clear the remembered place', () => {
+  // Scan 2 allows Toronto, fails to read the page and drops the posting for its age, known from history.
+  const old = '2026-01-01';
+  const r = scan(block('Canada'), [job(1, { location: ['', 'N/A', 'N/A'], pageLocation: 'Toronto, ON, Canada', pageFailsFrom: 2 })],
+    [['max_posting_age_days: 30'], block('Canada')], { firstSeen: old });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_age'), 1, r.history);
+  assert.deepEqual(r.reads, [1, 1, 0], r.history);
+  assert.doesNotMatch(r.pipeline, /role\/1\b/);
+});
+
+test('the experience filter keeps the remembered place current, even with a row of its own', () => {
+  const years = ['experience_filter:', '  enabled: true', '  action: drop', '  years: 2'];
+  const url = 'https://boards.greenhouse.io/acme/jobs/1234567';
+  const jd = JSON.stringify({ id: 1234567, title: 'Engineer', absolute_url: url, location: { name: '' }, content: `<p>${'We build tools for teams. '.repeat(20)}</p><p>Requirements: minimum of 9 years of experience.</p>` });
+  // Scan 1: Toronto, dropped for the years. Scan 2: Berlin. Scan 3: no place. Scan 4 blocks Germany.
+  const r = scan(years, [job(1, { url, location: '', pageLocation: ['Toronto, ON, Canada', 'Berlin, BE, Germany', '', ''] })], [years, years, years, block('Germany')], { jd });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(historyRows(r, 'skipped_experience'), 3, r.history);
+  assert.deepEqual(r.reads, [1, 1, 1, 1, 1]);
+  assert.match(r.pipeline, /jobs\/1234567\b/);
+});
+
+test('a learned place never repeats a row that counts as seen', async () => {
+  const { appendToScanHistory } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const dir = mkdtempSync(join(tmpdir(), 'learned-row-'));
+  try {
+    const historyPath = join(dir, 'scan-history.tsv');
+    const offer = { ...job(1), source: 'x', placeLearned: true };
+    for (const status of ['added', 'added', 'skipped_experience', 'skipped_experience']) await appendToScanHistory([offer], '2026-01-01', status, { historyPath, historyPolicy: {} });
+    const rows = readFileSync(historyPath, 'utf-8').trim().split('\n').slice(1).map((line) => line.split('\t')[5]);
+    assert.deepEqual(rows, ['added', 'skipped_experience', 'skipped_experience']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

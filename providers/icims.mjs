@@ -271,10 +271,10 @@ export default {
     const closesAt = pickClosesAt(nodes);
     if (closesAt) job.closesAt = closesAt;
     if (!String(job.location || '').trim() || /^n\/?a$/i.test(String(job.location).trim())) {
-      const loc = pickLocation(nodes);
-      if (loc) {
-        job.location = loc;
-        job.locationCountryCodes = locationCountryCodes(loc);
+      const { location, countries } = pickLocation(nodes);
+      if (location) {
+        job.location = location;
+        job.locationCountryCodes = locationCountryCodes(countries);
       }
     }
   },
@@ -285,8 +285,9 @@ export default {
 };
 
 // Not CA: Canada was already spelled out here, so a CA entry has only matched California.
+// Not GE: pickLocation keeps that code in the text, so "Georgia" is the US state.
 function locationCountryCodes(location) {
-  return countryCodesOfPlaces(location).filter(code => code !== 'CA');
+  return countryCodesOfPlaces(location).filter(code => code !== 'CA' && code !== 'GE');
 }
 
 // From flattened JSON-LD nodes, build "Locality, Region, Country" out of each
@@ -296,9 +297,11 @@ function locationCountryCodes(location) {
 // real address. Partial addresses are kept: the country alone is already enough
 // for location_filter to decide. iCIMS emits ISO country codes, but the filter
 // matches the words a human wrote in portals.yml ("Canada", "Germany"), so the
-// code becomes the country's name.
+// code becomes the country's name. Georgia keeps its code, because the name is also a
+// US state. `countries` holds what addressCountry gave, never a region or a city.
 function pickLocation(nodes) {
   const found = new Set();
+  const countries = new Set();
   for (const node of nodes) {
     if (!node || typeof node !== 'object' || !node.jobLocation) continue;
     const places = Array.isArray(node.jobLocation) ? node.jobLocation : [node.jobLocation];
@@ -312,15 +315,17 @@ function pickLocation(nodes) {
         return !s || /^unavailable$/i.test(s) ? '' : s;
       };
       const country = clean(addr.addressCountry);
+      const name = countryNameFromIso(country) || country;
+      if (name) countries.add(name);
       const parts = [
         clean(addr.addressLocality),
         clean(addr.addressRegion),
-        countryNameFromIso(country) || country,
+        name === 'Georgia' ? 'GE' : name,
       ].filter(Boolean);
       if (parts.length) found.add(parts.join(', '));
     }
   }
-  return [...found].join('; ') || null;
+  return { location: [...found].join('; '), countries: [...countries].join('; ') };
 }
 
 function jobPostingType(node) {
