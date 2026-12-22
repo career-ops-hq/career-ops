@@ -683,16 +683,19 @@ function decodeHtmlEntity(entity, decimal, hex, name, markup) {
 // the `0em` lengths outvoted a short CV's English in the language check
 // ("em" is Portuguese). Comments go too, since a comment runs from an
 // unescaped `%` to the end of the line. Only a LaTeX document is treated this
-// way: everywhere else `%` is a percent sign.
+// way: everywhere else `%` is a percent sign. The comment pattern reads the
+// text as TeX tokens, a backslash and the character after it first, so `\%`
+// stays a percent sign while the `%` in `\\%` (a line break, then a comment)
+// still starts a comment.
 const LATEX_DOCUMENT_RE = /\\documentclass\b|\\begin\{document\}/;
-const LATEX_COMMENT_RE = /(?<!\\)%.*$/gm;
+const LATEX_COMMENT_RE = /\\[\s\S]|%.*/g;
 const LATEX_BODY_RE = /\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/;
 
 /** The body of a LaTeX document without its comments; any other text unchanged. */
 export function latexBody(text) {
   const raw = String(text);
   if (!LATEX_DOCUMENT_RE.test(raw)) return raw;
-  const uncommented = raw.replace(LATEX_COMMENT_RE, '');
+  const uncommented = raw.replace(LATEX_COMMENT_RE, (token) => (token[0] === '%' ? '' : token));
   return LATEX_BODY_RE.exec(uncommented)?.[1] ?? uncommented;
 }
 
@@ -5449,7 +5452,7 @@ function blankSpan(span) {
 function sourceFileLines(path, text) {
   let visible = String(text);
   if (LATEX_DOCUMENT_RE.test(visible)) {
-    visible = visible.replace(LATEX_COMMENT_RE, '');
+    visible = visible.replace(LATEX_COMMENT_RE, (token) => (token[0] === '%' ? '' : token));
     const body = LATEX_BODY_RE.exec(visible);
     if (body) {
       const start = body.index + body[0].indexOf('{document}') + '{document}'.length;
