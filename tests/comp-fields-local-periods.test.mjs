@@ -295,6 +295,12 @@ test('an English cadence before a "pcm" figure is judged as before "per month"',
   assert.deepEqual(range('£30,000 - £36,000 a year, £2,500 pcm'), [30000, 36000, 'GBP', 'year']);
 });
 
+test('an open-ended figure keeps its "pcm"', () => {
+  assert.deepEqual(range('£2,500+ pcm'), [30000, null, 'GBP', 'year']);
+  assert.deepEqual(range('£2,000 - £2,500+ pcm'), [24000, 30000, 'GBP', 'year']);
+  assert.deepEqual(range('£45,000 a year, C++ PCM Engineer'), [45000, 45000, 'GBP', 'year']);
+});
+
 test('a "pcm" wrapped onto the next line stays with its band when bands are compared', () => {
   // Mixed units are refused whichever line the marker sits on.
   for (const text of [
