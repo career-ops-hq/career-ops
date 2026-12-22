@@ -537,7 +537,9 @@ const SLOT_REGIONS = new Map(Object.entries({
 function foreignSlotEvidence(slot, code) {
   const region = withoutWorkModeWords(slot.head.split(',').at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
-  return CITIES_OF_COUNTRY.get(code)?.test(fold(slot.head)) ?? false;
+  // Only the address the slot ends: the city and its region, the two parts
+  // before the code. "Vancouver, WA, San Francisco, CA" names a US Vancouver.
+  return CITIES_OF_COUNTRY.get(code)?.test(fold(slot.head.split(',').slice(-2).join(','))) ?? false;
 }
 export function placeCountryCodes(location) {
   if (typeof location !== 'string') return [];

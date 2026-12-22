@@ -50,6 +50,8 @@ const US_PLACES = [
   ['Indianapolis, Carmel, IN', 'India'],
   ['indianapolis, carmel, in', 'India'],
   ['Wilmington, New Castle, DE', 'Germany'],
+  // A known foreign city in an earlier US address is not the slot's city.
+  ['Vancouver, WA, San Francisco, CA', 'Canada'],
   // DC, US and SF before the code are US too, not a foreign region.
   ['Remote - NY, DC, CA', 'Canada'],
   ['Remote (TX, DC, DE)', 'Germany'],
