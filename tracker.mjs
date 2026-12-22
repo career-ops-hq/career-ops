@@ -1512,8 +1512,9 @@ async function exportMd(args, ctx) {
     // backup does not replace it.
     if (existsSync(writeTarget)) {
       const backupSuffix = writesTracker ? '.pre-export.bak' : '.bak';
-      copyFileSync(writeTarget, writeTarget + backupSuffix);
-      ctx.error(`Existing ${outPath} backed up to ${outPath}${backupSuffix}`);
+      const backupPath = writeTarget + backupSuffix;
+      copyFileSync(writeTarget, backupPath);
+      ctx.error(`Existing ${outPath} backed up to ${backupPath}`);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
     else writeFileAtomic(outPath, out);
