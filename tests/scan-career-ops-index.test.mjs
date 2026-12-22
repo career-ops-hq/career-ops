@@ -83,12 +83,16 @@ const PRELOAD = [
   '};',
 ].join('\n');
 
+/** The date each search in the logged requests asks from. */
+const sinceDates = (requests) => requests.flatMap((r) => r.match(/"first_seen_since":"([^"]+)"/)?.[1] ?? []);
+const firstSince = (requests) => sinceDates(requests)[0];
+
 /** Host of a logged request line, "METHOD url body". */
 function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'] }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'], pause = 0 }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -141,6 +145,8 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   // The held file as the scan left it, before any follow-up run moves it.
   const heldPath = join(dir, 'data', 'career-ops-map-held.jsonl');
   const held = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  // Dates in requests have one-second steps; a test that compares them waits past one.
+  if (pause) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   const later = then.map((argv) => spawn(argv));
   const heldAfter = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
   const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
@@ -301,7 +307,9 @@ test('index: a 429 in the middle of a read is one line, not an error: the offers
   for (const opts of [{ args: ['--dry-run', '--json'] }, { args: ['--json'], dirs: ['data/.career-ops-map-recheck.jsonl'] }]) {
     const run = runScan({ index: 'on', extraEnv, ...opts });
     assert.equal(run.result.status, 0, describeSpawn(run.result));
-    assert.equal(run.savedState, null);
+    // The failed list keeps the day the search started from, and no cursor.
+    const kept = opts.dirs ? [{ since: firstSince(run.indexRequests) }] : [];
+    assert.deepEqual(Object.values(run.savedState?.searches ?? {}), kept);
     assert.match(run.result.stderr, /^⚠️ {2}career-ops Map: busy right now; kept the 50 offers it had read\.$/m);
     assert.doesNotMatch(run.result.stderr, /next scan (will|goes on)/);
   }
@@ -379,7 +387,8 @@ test('index: a recheck list that cannot be read keeps the searches where they we
   assert.equal(real.result.status, 0, describeSpawn(real.result));
   assert.match(real.result.stderr, /could not read data\/\.career-ops-map-recheck\.jsonl/);
   assert.match(real.result.stderr, /searches keep their place/);
-  assert.equal(real.savedState, null, 'no bound moved: the next scan asks for this read again');
+  assert.equal(real.savedState.last_catalog_built_at, undefined);
+  assert.deepEqual(Object.values(real.savedState.searches), [{ since: firstSince(real.indexRequests) }], 'no bound moved: the next scan asks for this read again');
 });
 
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
@@ -580,6 +589,7 @@ test('index_per_company: held offers that could not be saved are not called save
     extraEnv: { FAKE_HELD_FULL_ONCE: '1' },
     args: ['--json'],
     then: [['--json']],
+    pause: 1100,
   });
   assert.equal(result.status, 0, describeSpawn(result));
   assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
@@ -590,10 +600,10 @@ test('index_per_company: held offers that could not be saved are not called save
   assert.equal(held, null);
   const [again] = later;
   assert.equal(again.status, 0, describeSpawn(again));
-  // Nothing remembered the first read, so both scans asked the Map for the same span.
-  const since = indexRequests.flatMap((r) => r.match(/"first_seen_since":"([^"]+)"/)?.[1] ?? []).map((d) => Date.parse(d));
+  // The first read kept its place, so both scans asked the Map from the same second.
+  const since = sinceDates(indexRequests);
   assert.equal(since.length, 2);
-  assert.ok(Math.abs(since[1] - since[0]) < 5 * 60_000, `asked from ${since}`);
+  assert.equal(since[1], since[0]);
   assert.ok(savedState, 'the second scan moved the place on');
   // The company's kept offer is in the pipeline now, so this one fits under the limit.
   assert.ok(`${pipeline}${heldAfter ?? ''}`.includes(MORE_URL), describeSpawn(again));

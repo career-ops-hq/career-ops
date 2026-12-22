@@ -249,15 +249,16 @@ test('--json keeps a failed board when another entry with the same name recovers
 // Each case fails one file operation that comes after the jobs are saved: on the
 // file itself, or on its lock. The Map's held list has no offers here, so only its
 // lock is touched; tests/scan-career-ops-index.test.mjs fails its write.
-for (const { file, calls, warning, runRow, lock = false } of [
+for (const { file, calls, warning, runRow, lock = false, partial = false } of [
   { file: 'portal-health.tsv', calls: ['writeFileSync', 'appendFileSync', 'openSync'], warning: 'save', runRow: true },
   { file: 'scan-runs.tsv', calls: ['writeFileSync', 'appendFileSync', 'openSync'], warning: 'save', runRow: false },
+  { file: 'scan-runs.tsv', calls: ['appendFileSync'], warning: 'save', runRow: false, partial: true },
   { file: 'portal-health.tsv', calls: ['mkdirSync'], warning: 'save', runRow: true, lock: true },
   { file: 'scan-runs.tsv', calls: ['mkdirSync'], warning: 'save', runRow: false, lock: true },
   { file: 'portal-health.tsv', calls: ['readFileSync'], warning: 'read', runRow: true },
   { file: 'career-ops-map-held.jsonl', calls: ['mkdirSync'], warning: 'save', runRow: true, lock: true },
 ]) {
-  test(`a scan that cannot ${warning} ${file}${lock ? ' (its lock)' : ''} still reports the jobs it saved`, (t) => {
+  test(`a scan that cannot ${warning} ${file}${lock ? ' (its lock)' : ''}${partial ? ' (after its bytes are written)' : ''} still reports the jobs it saved`, (t) => {
     const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const url = 'https://job-boards.greenhouse.io/acme/jobs/1';
@@ -269,7 +270,10 @@ for (const name of ${JSON.stringify(calls)}) {
   const call = fs[name];
   fs[name] = (path, ...rest) => {
     const reads = name === 'openSync' && (rest[0] === undefined || rest[0] === 'r');
-    if (!reads && String(path).includes('${file}') && String(path).includes('.lock') === ${lock}) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    if (!reads && String(path).includes('${file}') && String(path).includes('.lock') === ${lock}) {
+      if (${partial}) call(path, ...rest);
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    }
     return call(path, ...rest);
   };
 }

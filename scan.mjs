@@ -6927,6 +6927,13 @@ async function main() {
   let indexContinues = false;
   if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed ? INDEX_RECHECK_FILE : INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
+    try {
+      // A first read starts a week back from now. Keep that day, or a later
+      // retry would start later and miss the oldest offers.
+      writeIndexState(DATA_ROOT, { searches: nextIndexProgress(indexPlan.searches, [], null, indexState.searches) });
+    } catch (err) {
+      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
+    }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
       writeIndexState(DATA_ROOT, {
