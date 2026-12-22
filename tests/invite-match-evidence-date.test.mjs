@@ -45,6 +45,16 @@ test('"not cancelled" keeps the date', () => {
   assert.equal(dateFor(`Subject: Your interview with Acme\n\nYour interview on ${dotted} at 14:00 is confirmed and was not cancelled.`), iso);
 });
 
+test('German "nicht abgesagt" and a conditional keep the date', () => {
+  const subject = 'Betreff: Einladung zum Vorstellungsgespräch';
+  assert.equal(dateFor(`${subject}\n\nIhr Vorstellungsgespräch am ${dotted} um 14:00 Uhr wurde nicht abgesagt.`), iso);
+  assert.equal(dateFor(`${subject}\n\nIhr Vorstellungsgespräch ist am ${dotted} um 14:00 Uhr. Falls Sie den Termin verschieben möchten, melden Sie sich.`), iso);
+});
+
+test('a date the interview is "rescheduled from" is not written', () => {
+  assert.equal(dateFor(`Subject: Invitation to interview\n\nYour interview has been rescheduled from ${dotted} at 14:00. A new date will follow.`), null);
+});
+
 test('an invite with no date has none', () => {
   assert.equal(dateFor('Subject: Invitation to interview\n\nWe would like to invite you to an interview. When are you available?'), null);
 });
