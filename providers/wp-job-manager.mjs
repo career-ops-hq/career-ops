@@ -35,7 +35,7 @@
 
 import { fetchTextWithRetry } from './_http.mjs';
 import { parseWpJobFeedItems, wpJobFeedItems } from './_wp-job-feed.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, isWholeElement, malformedPage } from './_paginate.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 /** The most the provider asks for per request; the plugin honours it. */
@@ -102,8 +102,8 @@ function linkResolver(host) {
 
 /**
  * Parse one page of the feed. A well-formed RSS channel with no items is an
- * empty page (`[]`, `rawCount: 0`). A body that is not an RSS channel (an HTML
- * page, an error, nothing) throws, so a broken board does not read as empty.
+ * empty page (`[]`, `rawCount: 0`). A body that is not a whole RSS channel (an HTML
+ * page, an error, a feed cut off part-way, nothing) throws, so a broken board does not read as empty.
  * Items present but none usable also throws: the links are not where the entry
  * says the board is.
  * @param {unknown} xml
@@ -111,10 +111,10 @@ function linkResolver(host) {
  * @returns {{ jobs: ReturnType<typeof parseWpJobFeedItems>, rawCount: number, rows: unknown[] }}
  */
 export function parseWpJobManagerFeed(xml, host) {
-  if (typeof xml !== 'string' || !/<rss\b/i.test(xml) || !/<channel\b/i.test(xml)) {
+  if (typeof xml !== 'string' || !/<rss\b/i.test(xml) || !isWholeElement(xml, 'channel')) {
     let got = typeof xml;
-    if (typeof xml === 'string') got = !xml.trim() ? 'an empty body' : /<html\b/i.test(xml) ? 'an HTML page' : 'a non-RSS body';
-    throw new Error(`wp-job-manager: expected an RSS job_feed from ${host}, got ${got}`);
+    if (typeof xml === 'string') got = !xml.trim() ? 'an empty body' : /<html\b/i.test(xml) ? 'an HTML page' : /<rss\b/i.test(xml) ? 'an RSS body with no complete <channel>' : 'a non-RSS body';
+    throw malformedPage(`wp-job-manager: expected an RSS job_feed from ${host}, got ${got}`);
   }
   const blocks = wpJobFeedItems(xml);
   const jobs = parseWpJobFeedItems(blocks, linkResolver(host));

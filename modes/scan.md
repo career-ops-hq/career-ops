@@ -422,7 +422,8 @@ accept is still unfetched. Undated postings are the one exception — see below.
 
 Notes:
 
-- **Off by default.** Without a window every board is read to its own end (an
+- **Off by default.** Without a window no board stops on a date (Workday
+  boards can still stop early on known postings, see below; an
   entry `max_pages` / `max_jobs` in `portals.yml` is only an explicit sample,
   reported as a partial read), so a default window would silently shorten every
   existing config. (`scan-ats-full.mjs` *does* default `--since` to 3 days — it

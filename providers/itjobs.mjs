@@ -14,18 +14,9 @@
 // `limit=1000` returned 714 items, the same "714 ofertas" the site shows, newest
 // first, one request of about 400 KB. The feed also takes the site's search
 // filters (`q`, `location`, `company`), but the whole board fits in that one
-// request, so the provider reads all of it and leaves filtering to scan.mjs.
-// ITJobs also has a keyed JSON API; the feed needs no key, so it is what this
-// provider reads.
-//
-// NO PAGING. `limit` is the feed's only size control and it has no way past
-// it: measured live 2026-12-16, `limit=3` with `page=2`, `offset=3` or
-// `start=3` each returned the same newest 3 items as `limit=3` alone. So the
-// one request is the whole interface. When it comes back full (FEED_WINDOW
-// items), the feed may hold more that no request can reach, and the board is
-// reported partial as 'source-window' (never 'page-cap': nothing here chose to
-// stop). The feed takes no filter either, so no entry setting reaches the
-// rest; the partial line says so rather than advising a narrower entry.
+// request, so the provider reads all of it and leaves filtering to scan.mjs
+// (`page` is ignored). ITJobs also has a keyed JSON API; the feed
+// needs no key, so it is what this provider reads.
 //
 // ITEM SHAPE. `<title>` is the role. `<description>` is a short CDATA block of
 // "Label: value" lines separated by <br />, the same on every item:
@@ -53,15 +44,11 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
-import { reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
-/**
- * Items the one feed request asks for (`limit`): the size of the source's only
- * window, well above the whole board (714 on 2026-11-23). A full window is a
- * reported 'source-window' partial read, since the feed serves nothing past it.
- */
-const FEED_WINDOW = 5000;
-const FEED_URL = `https://feeds.itjobs.pt/feed/emprego?limit=${FEED_WINDOW}`;
+/** Above the whole board (714 on 2026-11-23); reaching it means the board outgrew it. */
+const FEED_LIMIT = 5000;
+const FEED_URL = `https://feeds.itjobs.pt/feed/emprego?limit=${FEED_LIMIT}`;
 const POSTING_HOSTS = new Set(['www.itjobs.pt', 'itjobs.pt']);
 
 /** Modelo de trabalho → workplaceType. */
@@ -197,13 +184,9 @@ export default {
     // Fixed literal host; redirect:'error' keeps the request on it.
     const xml = await ctx.fetchText(FEED_URL, { redirect: 'error' });
     const { jobs, rawCount } = parseItjobsFeed(xml);
-    // A health probe only asks whether the feed answers: it reports nothing.
-    if (rawCount >= FEED_WINDOW && ctx?.maxPages == null) {
-      reportWalks(jobs, 'itjobs', entry?.name, [{
-        reason: 'source-window',
-        fetched: jobs.length,
-        detail: `the feed serves no item past the newest ${FEED_WINDOW} and has no paging parameter`,
-      }]);
+    if (rawCount >= FEED_LIMIT) {
+      console.error(`⚠️  itjobs: ${entry?.name || 'entry'} read ${rawCount} items, the feed limit; the board may have more`);
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },

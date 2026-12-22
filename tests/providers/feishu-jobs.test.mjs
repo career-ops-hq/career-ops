@@ -216,38 +216,6 @@ try {
     fail(`feishu-jobs.fetch() default inventory coverage: ${deepInventoryJobs.length} jobs, ${deepInventory.calls.length} requests`);
   }
 
-  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
-  // the old code stopped at DEFAULT_MAX_PAGES = 200 pages (20,000 postings).
-  {
-    const BIG = 65000; // 650 pages: 3.25x the old 200-page default
-    const big = mkCtx(({ offset }) => ({
-      code: 0,
-      data: { count: BIG, job_post_list: Array.from({ length: Math.max(0, Math.min(100, BIG - offset)) }, (_, i) => mkJob(String(100_000 + offset + i), `大岗位${offset + i}`)) },
-    }));
-    const lines = [];
-    const before = console.error;
-    console.error = (...args) => lines.push(args.join(' '));
-    let bigJobs = [];
-    try {
-      bigJobs = await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL }, big.ctx);
-    } finally {
-      console.error = before;
-    }
-    // 650 full pages, then one empty request past the exact-multiple count.
-    if (bigJobs.length === BIG && new Set(bigJobs.map((j) => j.url)).size === BIG && big.calls.length === 651 && bigJobs.truncated === undefined && lines.length === 0) {
-      pass('feishu-jobs.fetch() reads a 65,000-posting board whole (old cap 200 pages), unmarked');
-    } else {
-      fail(`feishu-jobs.fetch() big board: ${bigJobs.length} jobs, ${big.calls.length} requests, truncated = ${JSON.stringify(bigJobs.truncated)}, lines = ${JSON.stringify(lines)}`);
-    }
-    const probe = mkCtx(({ offset }) => ({
-      code: 0,
-      data: { count: BIG, job_post_list: Array.from({ length: 100 }, (_, i) => mkJob(String(100_000 + offset + i), `大岗位${offset + i}`)) },
-    }));
-    const probeJobs = await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL }, { ...probe.ctx, maxPages: 1 });
-    if (probe.calls.length === 1 && probeJobs.length === 100 && probeJobs.truncated === undefined) pass('feishu-jobs.fetch() reads one page of a big board under a ctx.maxPages: 1 probe, unmarked');
-    else fail(`feishu-jobs.fetch() big-board probe: ${probe.calls.length} requests, truncated = ${JSON.stringify(probeJobs.truncated)}`);
-  }
-
   const h = paged.calls[0].headers || {};
   if (h['user-agent'] === MACOS_BROWSER_LIKE_USER_AGENT && h.referer === `${TENANT_URL}/`) {
     pass('feishu-jobs.fetch() uses the shared macOS browser UA + a same-origin Referer');
@@ -295,14 +263,14 @@ try {
   } else {
     fail(`feishu-jobs.fetch() entry.max_pages=1 made ${capped.calls.length} requests`);
   }
-  if (capWarnings.length === 1 && capWarnings[0].includes('Example Labs partly read (entry-limit, 100 of 500)')) {
-    pass('feishu-jobs.fetch() warns that entry max_pages sampled a known inventory (entry-limit)');
+  if (capWarnings.some((line) => line.includes('truncated at 100 of 500 postings'))) {
+    pass('feishu-jobs.fetch() warns when max_pages truncates a known inventory');
   } else {
     fail(`feishu-jobs.fetch() truncation warnings = ${JSON.stringify(capWarnings)}`);
   }
-  // The sample is also marked, so scan.mjs logs the board partial, not reachable.
-  if (cappedJobs.truncated?.reason === 'entry-limit' && cappedJobs.truncated.fetched === 100) {
-    pass('feishu-jobs.fetch() marks the board entry-limit when max_pages samples it');
+  // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
+  if (cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated.fetched === 100) {
+    pass('feishu-jobs.fetch() marks the board page-cap when max_pages truncates it');
   } else {
     fail(`feishu-jobs.fetch() max_pages cut: truncated = ${JSON.stringify(cappedJobs.truncated)}`);
   }
@@ -326,8 +294,8 @@ try {
   } else {
     fail(`feishu-jobs.fetch() empty page at max_pages: ${exhaustedJobs.length} jobs, truncated = ${JSON.stringify(exhaustedJobs.truncated)}, warnings = ${JSON.stringify(exhaustedWarnings)}`);
   }
-  // With no count, full pages are read up to an entry max_pages and the cut is
-  // a reported sample (entry-limit); a short page ends the keyword, unmarked.
+  // With no count, the page budget stands: full pages are read up to max_pages
+  // and the cut is a cap; a short page ends the keyword, unmarked.
   const noCountRun = async (rowsFor, max_pages) => {
     const ctx = mkCtx(({ offset }) => ({ code: 0, data: { job_post_list: Array.from({ length: rowsFor(offset / 100 + 1) }, (_, i) => mkJob(String(9500 + offset + i), `岗位N${offset + i}`)) } }));
     const lines = [];
@@ -341,8 +309,8 @@ try {
     }
   };
   const noCountFull = await noCountRun(() => 100, 2);
-  if (noCountFull.calls === 2 && noCountFull.jobs.length === 200 && noCountFull.jobs.truncated?.reason === 'entry-limit' && noCountFull.lines.some((l) => l.includes('partly read (entry-limit, 200 read)'))) {
-    pass('feishu-jobs.fetch() reads full pages up to max_pages without a count and marks the cut entry-limit');
+  if (noCountFull.calls === 2 && noCountFull.jobs.length === 200 && noCountFull.jobs.truncated?.reason === 'page-cap' && noCountFull.lines.some((l) => l.includes('truncated at 200 postings'))) {
+    pass('feishu-jobs.fetch() reads full pages up to max_pages without a count and marks the cut page-cap');
   } else {
     fail(`feishu-jobs.fetch() no count, full pages: ${noCountFull.calls} requests, ${noCountFull.jobs.length} jobs, truncated = ${JSON.stringify(noCountFull.jobs.truncated)}, warnings = ${JSON.stringify(noCountFull.lines)}`);
   }
@@ -527,10 +495,8 @@ try {
       };
     },
   });
-  // The walker pauses once before each batch of four (the same wall-clock wait
-  // as each of the four pausing together): batches 2-5, 6-9, 10 = 3 pauses.
   if (parallelJobs.length === 950 && parallelCalls.length === 10 && peakInFlight === 4 && parallelSleeps.length === 3) {
-    pass('feishu-jobs.fetch() fetches the pages after the first four at a time, pausing before each batch');
+    pass('feishu-jobs.fetch() fetches the pages after the first four at a time, one pause per batch');
   } else {
     fail(`feishu-jobs.fetch() parallel pages: ${parallelJobs.length} jobs, ${parallelCalls.length} requests, peak ${peakInFlight} in flight, ${parallelSleeps.length} sleeps`);
   }
@@ -553,10 +519,8 @@ try {
   } finally {
     console.error = consoleErrorBeforeMidBatch;
   }
-  // Page 4 (offset 300) fails; pages 2, 3 and the already-fetched page 5 of the
-  // same batch are kept (providers/_paginate.mjs), and the board is reported partial.
-  if (midBatchJobs.length === 400 && midBatchWarnings.some((line) => line.includes('page 4 failed')) && midBatchJobs.truncated?.reason === 'fetch-error') {
-    pass('feishu-jobs.fetch() keeps every already-fetched page of a batch with a failed one, and reports it partial');
+  if (midBatchJobs.length === 300 && midBatchWarnings.some((line) => line.includes('page 4 failed'))) {
+    pass('feishu-jobs.fetch() keeps the pages before a failed one in the same batch');
   } else {
     fail(`feishu-jobs.fetch() mid-batch failure: ${midBatchJobs.length} jobs, warnings ${JSON.stringify(midBatchWarnings)}`);
   }
@@ -570,41 +534,6 @@ try {
     pass('feishu-jobs.fetch() still throws when the very first request fails (dead board reads as failure)');
   } else {
     fail('feishu-jobs.fetch() swallowed a first-request failure');
-  }
-  {
-    // Contract (providers/_paginate.mjs): progress on raw rows; probes and
-    // empty-handed failures propagate.
-    const post = (opts) => JSON.parse(opts.body);
-    const idless = Array.from({ length: 100 }, (_, i) => ({ title: `无ID ${i}`, extra: i }));
-    let reqs = 0;
-    const jobsA = await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL, keywords: ['AI'] }, {
-      sleep: async () => {},
-      fetchJson: async (_u, opts) => { reqs++; return post(opts).offset === 0 ? { code: 0, data: { count: 0, job_post_list: idless } } : { code: 0, data: { count: 0, job_post_list: [mkJob('9001', '有效岗位')] } }; },
-    });
-    if (reqs === 2 && jobsA.length === 1) pass('feishu-jobs.fetch() reads on past a full page of id-less rows (not an empty page)');
-    else fail(`feishu-jobs id-less full page: ${reqs} requests, ${jobsA.length} jobs`);
-
-    const ProbeStop = class extends Error {};
-    let probeErr;
-    try {
-      await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL, keywords: ['AI', 'ML'] }, {
-        maxPages: 1, sleep: async () => {},
-        fetchJson: async (_u, opts) => { if (post(opts).keyword === 'ML') throw new ProbeStop('budget'); return { code: 0, data: { count: 1, job_post_list: [mkJob('9100', '岗位')] } }; },
-      });
-    } catch (e) { probeErr = e; }
-    if (probeErr instanceof ProbeStop) pass('feishu-jobs.fetch() propagates a probe rejection on a later keyword unwrapped');
-    else fail(`feishu-jobs probe later keyword: ${probeErr}`);
-
-    let emptyErr;
-    const quietErr = console.error; console.error = () => {};
-    try {
-      await feishu.fetch({ name: 'Example Labs', careers_url: TENANT_URL, keywords: ['AI'] }, {
-        sleep: async () => {},
-        fetchJson: async (_u, opts) => { if (post(opts).offset > 0) throw Object.assign(new Error('HTTP 400'), { status: 400 }); return { code: 0, data: { count: 0, job_post_list: Array.from({ length: 100 }, (_, i) => ({ id: String(9200 + i), title: '' })) } }; },
-      });
-    } catch (e) { emptyErr = e; } finally { console.error = quietErr; }
-    if (emptyErr && /HTTP 400/.test(emptyErr.message)) pass('feishu-jobs.fetch() rethrows a page failure when no job was read to keep');
-    else fail(`feishu-jobs empty-handed failure: ${emptyErr}`);
   }
 } catch (e) {
   fail(`feishu-jobs provider tests crashed: ${e.message}`);

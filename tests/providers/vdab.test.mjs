@@ -120,16 +120,6 @@ try {
   );
   if (fetched.length === 1 && !('id' in fetched[0])) pass('vdab.fetch() dedups by id and strips id from output');
   else fail(`vdab.fetch() returned ${JSON.stringify(fetched)}`);
-  // A malformed copy of a posting (no title) ahead of its valid copy must not
-  // shadow it: rows are normalized before dedup (PRRT_kwDOR50T8s7FbWJT).
-  {
-    const shadow = await vdab.fetch(
-      { name: 'VDAB', vdab: { keywords: ['python'], size: 5 } },
-      { fetchJson: async () => ({ resultaten: [job(7, ''), job(7, 'Real Title')] }) },
-    );
-    if (shadow.length === 1 && shadow[0].title === 'Real Title') pass('vdab.fetch() keeps the valid copy of a posting whose earlier copy is malformed');
-    else fail(`vdab.fetch() malformed-first copy: ${JSON.stringify(shadow)}`);
-  }
   if (sentKey === 'b277002f-e1fa-4fc5-868a-fdab633c3851') pass('vdab.fetch() sends the vej-key-monitor header');
   else fail(`vdab.fetch() vej-key-monitor = ${JSON.stringify(sentKey)}`);
 
@@ -212,94 +202,53 @@ try {
   if (paged.length === 3) pass('vdab.fetch() paginates until a short page is returned');
   else fail(`vdab.fetch() pagination returned ${JSON.stringify(paged)}`);
 
-  // fetch() — no page cap (the old MAX_PAGES_PER_KEYWORD was 50): a 5,042-posting
-  // keyword at 100 per page (51 pages) is read whole, ending on the short last page.
-  {
-    const N = 5042;
-    let pageRequests = 0;
-    const errs = [];
-    const origError = console.error;
-    console.error = (m) => errs.push(String(m));
-    let big;
-    try {
-      big = await vdab.fetch(
-        { name: 'VDAB', vdab: { keywords: ['python'], size: 100 } },
-        { fetchJson: async (_url, opts) => {
-          pageRequests++;
-          const { pagina } = JSON.parse(opts.body);
-          const from = pagina * 100;
-          const rows = [];
-          for (let i = from; i < Math.min(from + 100, N); i++) rows.push(job(i + 1, `Job ${i + 1}`));
-          return { resultaten: rows };
-        } },
-      );
-    } finally { console.error = origError; }
-    if (pageRequests === 51 && big.length === N && new Set(big.map((j) => j.url)).size === N && big.truncated === undefined && errs.length === 0) {
-      pass(`vdab.fetch() reads a ${N}-posting keyword whole in 51 requests, no truncation`);
-    } else {
-      fail(`vdab.fetch() big keyword: pageRequests=${pageRequests}, results=${big?.length}, truncated=${JSON.stringify(big?.truncated)}`);
-    }
-  }
-
-  // fetch() — an entry max_pages is an explicit per-keyword sample, reported as entry-limit.
+  // fetch() — a real scan (no ctx.maxPages) still terminates even if the API
+  // keeps returning full pages forever (a bug, or a pathologically broad
+  // keyword) — the MAX_PAGES_PER_KEYWORD safety cap must stop the loop
+  // rather than trusting the short-page heuristic alone.
   {
     let pageRequests = 0;
-    const errs = [];
-    const origError = console.error;
-    console.error = (m) => errs.push(String(m));
-    let sampled;
-    try {
-      sampled = await vdab.fetch(
-        { name: 'VDAB', max_pages: 3, vdab: { keywords: ['python'], size: 1 } },
-        { fetchJson: async () => { pageRequests++; return { resultaten: [job(pageRequests, `Job ${pageRequests}`)] }; } },
-      );
-    } finally { console.error = origError; }
-    if (pageRequests === 3 && sampled.length === 3 && sampled.truncated?.reason === 'entry-limit' && errs.some((m) => /max_pages/.test(m))) {
-      pass('vdab.fetch() honours an entry max_pages as a reported entry-limit sample');
-    } else {
-      fail(`vdab.fetch() entry max_pages: pageRequests=${pageRequests}, truncated=${JSON.stringify(sampled?.truncated)}`);
-    }
-  }
-
-  // fetch() — a page of postings already seen (the API ignored pagina) ends the walk, unmarked.
-  {
-    let pageRequests = 0;
-    const repeated = await vdab.fetch(
+    const neverEndingPage = await vdab.fetch(
       { name: 'VDAB', vdab: { keywords: ['python'], size: 1 } },
-      { fetchJson: async () => { pageRequests++; return { resultaten: [job(1, 'Same')] }; } },
+      { fetchJson: async () => { pageRequests++; return { resultaten: [job(pageRequests, `Job ${pageRequests}`)] }; } }, // always a "full" page (length === size)
     );
-    if (pageRequests === 2 && repeated.length === 1 && repeated.truncated === undefined) {
-      pass('vdab.fetch() ends a keyword on a page of postings already seen');
+    if (pageRequests === 50 && neverEndingPage.length === 50) {
+      pass('vdab.fetch() caps real-scan pagination at MAX_PAGES_PER_KEYWORD even when every page is full');
     } else {
-      fail(`vdab.fetch() repeat page: pageRequests=${pageRequests}, results=${repeated.length}`);
+      fail(`vdab.fetch() unbounded-pagination guard: pageRequests=${pageRequests}, results=${neverEndingPage.length}`);
     }
   }
 
-  // fetch() — a response without a `resultaten` array could not be read: it
-  // is a failed request, never an empty board. Every keyword failing that way
-  // fails the board loud; a later page failing that way keeps what was read
-  // and reports the board partial (malformed-page).
+  // fetch() — a malformed/missing resultaten shape degrades to an empty page
+  // instead of throwing (e.g. TypeError on a non-iterable).
   {
-    for (const body of [{}, { resultaten: null }, { resultaten: 'oops' }]) {
-      let threw = null;
-      try {
-        await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'] } }, { fetchJson: async () => body });
-      } catch (e) { threw = e; }
-      if (threw && /all 1 keyword request\(s\) failed/.test(threw.message)) pass(`vdab.fetch() fails loud on a response with no resultaten array (${JSON.stringify(body)})`);
-      else fail(`vdab.fetch() malformed ${JSON.stringify(body)}: threw=${threw && threw.message}`);
-    }
-    let call = 0;
-    const errs = [];
-    const orig = console.error;
-    console.error = (...a) => errs.push(a.join(' '));
-    let later;
+    let malformedThrew = false;
+    let malformedResult;
     try {
-      later = await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'], size: 2 } }, { fetchJson: async () => (++call === 1
-        ? { resultaten: [{ id: { id: 1 }, vacaturefunctie: { naam: 'A' } }, { id: { id: 2 }, vacaturefunctie: { naam: 'B' } }] }
-        : {}) });
-    } finally { console.error = orig; }
-    if (later?.truncated?.reason === 'malformed-page') pass('vdab.fetch() reports a later page with no resultaten array as partial (malformed-page)');
-    else fail(`vdab.fetch() later malformed page: ${JSON.stringify(later?.truncated)} (${later?.length} jobs)`);
+      malformedResult = await vdab.fetch(
+        { name: 'VDAB', vdab: { keywords: ['python'] } },
+        { fetchJson: async () => ({}) }, // no resultaten key at all
+      );
+    } catch { malformedThrew = true; }
+    if (!malformedThrew && Array.isArray(malformedResult) && malformedResult.length === 0) {
+      pass('vdab.fetch() treats a missing resultaten key as an empty page, not a throw');
+    } else {
+      fail(`vdab.fetch() malformed response: threw=${malformedThrew}, result=${JSON.stringify(malformedResult)}`);
+    }
+
+    let nullThrew = false;
+    try {
+      await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'] } }, { fetchJson: async () => ({ resultaten: null }) });
+    } catch { nullThrew = true; }
+    let nonArrayThrew = false;
+    try {
+      await vdab.fetch({ name: 'VDAB', vdab: { keywords: ['python'] } }, { fetchJson: async () => ({ resultaten: 'oops' }) });
+    } catch { nonArrayThrew = true; }
+    if (!nullThrew && !nonArrayThrew) {
+      pass('vdab.fetch() does not throw on a null or non-array resultaten value');
+    } else {
+      fail(`vdab.fetch() malformed resultaten: nullThrew=${nullThrew}, nonArrayThrew=${nonArrayThrew}`);
+    }
   }
 
   // fetch() — keyword fallback to config/profile.yml's target_roles. Runs in

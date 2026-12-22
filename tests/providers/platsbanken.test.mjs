@@ -401,64 +401,16 @@ try {
     else fail(`platsbanken.fetch() returned ${fetched.length} rows for 2 keywords sharing one ad (expected 3)`);
   }
 
-  // ── fetch(): no page cap — a keyword is read to the source's own end ──
-  {
-    // Old: 5 pages per keyword by default (21 max). A keyword with 1,850 hits
-    // (19 pages, ~4x the old default) is read whole and ends on its short page.
-    const N = 1850;
-    let requests = 0;
-    const errs = [];
-    const origErr = console.error;
-    console.error = (...a) => errs.push(a.join(' '));
-    let jobs;
-    try {
-      jobs = await platsbanken.fetch(
-        { provider: 'platsbanken', name: 'Whole', platsbanken: { keywords: ['x'] } },
-        { sleep: async () => {}, fetchJson: async (url) => { requests += 1; const off = Number(new URL(url).searchParams.get('offset')); const n = Math.max(0, Math.min(100, N - off)); return { total: { value: N }, hits: Array.from({ length: n }, (_, i) => ad({ id: String(10_000_000 + off + i) })) }; } },
-      );
-    } finally { console.error = origErr; }
-    if (jobs.length === N && requests === 19 && !jobs.truncated && errs.length === 0) pass('platsbanken.fetch() reads a 1,850-hit keyword whole in 19 requests (no page cap)');
-    else fail(`platsbanken.fetch() whole keyword: ${jobs.length} rows, ${requests} requests, ${JSON.stringify(jobs.truncated)}`);
-  }
-
-  // ── fetch(): the source's result window is reported, not read as the end ──
-  {
-    // Measured: offset 2000 still serves 100 hits, offset 2100 serves 0 with a
-    // plain 200, while total.value says 39,433.
-    let requests = 0;
-    const errs = [];
-    const origErr = console.error;
-    console.error = (...a) => errs.push(a.join(' '));
-    let jobs;
-    try {
-      jobs = await platsbanken.fetch(
-        { provider: 'platsbanken', name: 'Window', platsbanken: { keywords: ['x'] } },
-        { sleep: async () => {}, fetchJson: async (url) => { requests += 1; const off = Number(new URL(url).searchParams.get('offset')); return { total: { value: 39433 }, hits: off > 2000 ? [] : Array.from({ length: 100 }, (_, i) => ad({ id: String(20_000_000 + off + i) })) }; } },
-      );
-    } finally { console.error = origErr; }
-    const text = errs.join('\n');
-    if (jobs.length === 2100 && requests === 22 && jobs.truncated?.reason === 'source-window' && jobs.truncated.total === 39433) pass('platsbanken.fetch() reports the offset-2000 window as source-window (2100 of 39433), not as the keyword\'s end');
-    else fail(`platsbanken.fetch() window: ${jobs.length} rows, ${requests} requests, ${JSON.stringify(jobs.truncated)}`);
-    if (/"x" hit the source's result window at 2100 rows \(21 pages\)/.test(text) && /narrow the keyword/.test(text) && !/max_pages/.test(text)) pass('platsbanken.fetch() names the source window and advises narrowing the keyword');
-    else fail(`platsbanken.fetch() window message: ${JSON.stringify(text)}`);
-  }
-
-  // ── fetch(): an empty page below the measured window is the keyword's end,
-  // even when a stale total says one more hit remains (PRRT_kwDOR50T8s7FbWI6). ──
+  // ── fetch(): entry.max_pages is clamped to the source's own ceiling ──
   {
     let requests = 0;
-    const errs = [];
-    const origErr = console.error;
-    console.error = (...a) => errs.push(a.join(' '));
-    let jobs;
-    try {
-      jobs = await platsbanken.fetch(
-        { provider: 'platsbanken', name: 'Stale', platsbanken: { keywords: ['x'] } },
-        { sleep: async () => {}, fetchJson: async (url) => { requests += 1; const off = Number(new URL(url).searchParams.get('offset')); return { total: { value: 101 }, hits: off >= 100 ? [] : Array.from({ length: 100 }, (_, i) => ad({ id: String(30_000_000 + i) })) }; } },
-      );
-    } finally { console.error = origErr; }
-    if (jobs.length === 100 && requests === 2 && !jobs.truncated && errs.length === 0) pass('platsbanken.fetch() reads an empty page below the window as the end, despite a stale total');
-    else fail(`platsbanken.fetch() stale total: ${jobs.length} rows, ${requests} requests, ${JSON.stringify(jobs.truncated)}`);
+    await platsbanken.fetch(
+      // Every page full, so only the cap can stop the walk.
+      { provider: 'platsbanken', name: 'Cap', platsbanken: { keywords: ['x'] }, max_pages: 100 },
+      { sleep: async () => {}, fetchJson: async () => { requests += 1; return response(Array.from({ length: 100 }, (_, i) => ad({ id: `9${requests}${String(i).padStart(6, '0')}` }))); } },
+    );
+    if (requests === 21) pass('platsbanken.fetch() clamps entry.max_pages (100) to MAX_PAGES_CAP (21, the source\'s offset-2000 ceiling)');
+    else fail(`platsbanken.fetch() made ${requests} requests with max_pages:100 (expected 21)`);
   }
 
   // ── fetch(): ctx.maxPages caps entry.max_pages, not the other way around,
@@ -521,8 +473,7 @@ try {
     });
     // The marker below only reaches scan.mjs; the person scanning has to be
     // told which keyword was not read, and why.
-    const named = warnings.filter((w) => /"bad": network error/.test(w));
-    if (named.length === 1 && /Partial failure/.test(named[0]) && !warnings.some((w) => /"good"/.test(w)) && warnings.some((w) => /partly read \(fetch-error/.test(w))) {
+    if (warnings.length === 1 && /Partial failure/.test(warnings[0]) && /"bad": network error/.test(warnings[0]) && !/"good"/.test(warnings[0])) {
       pass('platsbanken.fetch() warns once, naming the entry and the failed keyword, when the board comes back partial');
     } else {
       fail(`a failed keyword should be named in one warning, got ${JSON.stringify(warnings)}`);
@@ -551,28 +502,21 @@ try {
     }
   }
 
-  // A later keyword's failure outranks an earlier keyword's entry-limit
-  // sample: the sample was asked for, the failure was not, and calling the
-  // read a sample would hide the keyword that was never read.
+  // The first cause seen still wins: a cap hit by the first keyword is not
+  // overwritten by a later keyword's failure.
   {
-    const origErr = console.error;
-    console.error = () => {};
-    let fetched;
-    // Restored even if fetch() rejects, so later suites keep stderr (PRRT_kwDOR50T8s7FbWLB).
-    try {
-      fetched = await platsbanken.fetch(
-        { provider: 'platsbanken', name: 'Cap then failure', platsbanken: { keywords: ['capped', 'bad'] }, max_pages: 1 },
-        {
-          sleep: async () => {},
-          fetchJson: async (url) => {
-            if (new URL(url).searchParams.get('q') === 'bad') throw new Error('network error');
-            return response(Array.from({ length: 100 }, (_, i) => ad({ id: `6${i}` })));
-          },
+    const fetched = await platsbanken.fetch(
+      { provider: 'platsbanken', name: 'Cap then failure', platsbanken: { keywords: ['capped', 'bad'] }, max_pages: 1 },
+      {
+        sleep: async () => {},
+        fetchJson: async (url) => {
+          if (new URL(url).searchParams.get('q') === 'bad') throw new Error('network error');
+          return response(Array.from({ length: 100 }, (_, i) => ad({ id: `6${i}` })));
         },
-      );
-    } finally { console.error = origErr; }
-    if (fetched.truncated?.reason === 'fetch-error') pass('platsbanken.fetch(): a later keyword failure is reported over an earlier entry-limit sample');
-    else fail(`a failure should outrank a sample: got ${JSON.stringify(fetched.truncated)}`);
+      },
+    );
+    if (fetched.truncated?.reason === 'page-cap') pass('platsbanken.fetch(): the first truncation cause seen wins over a later keyword failure');
+    else fail(`first cause should win: got ${JSON.stringify(fetched.truncated)}`);
   }
 
   // A probe whose keywords all answer stays unmarked.
@@ -653,20 +597,53 @@ try {
     const entryCapText = await captureStderr(async () => {
       entryCapJobs = await platsbanken.fetch(
         { provider: 'platsbanken', name: 'CapEntry', platsbanken: { keywords: ['x'] }, max_pages: 2 },
-        { sleep: async () => {}, fetchJson: async (url) => ({ ...fullPages(url), total: { value: 5000 } }) },
+        { sleep: async () => {}, fetchJson: async (url) => fullPages(url) },
       );
     });
-    // An entry max_pages is an explicit sample: the marker goes to scan.mjs,
-    // which logs the board `partial` in data/portal-health.tsv, and a human is told.
-    if (entryCapJobs?.truncated?.reason === 'entry-limit' && entryCapJobs.truncated.fetched === 200 && entryCapJobs.truncated.total === 5000) {
-      pass('platsbanken.fetch() marks the board truncated (entry-limit, 200 of 5000) when the entry max_pages stops the walk');
+    // The warning goes to a human; the marker goes to scan.mjs, which then logs
+    // the board `partial` in data/portal-health.tsv instead of `reachable`.
+    if (entryCapJobs?.truncated?.reason === 'page-cap' && entryCapJobs.truncated.fetched === 200) {
+      pass('platsbanken.fetch() marks the board truncated (page-cap) when the entry cap stops the walk');
     } else {
-      fail(`entry-limit truncation should set jobs.truncated = { reason: 'entry-limit', fetched: 200, total: 5000 }, got ${JSON.stringify(entryCapJobs?.truncated)}`);
+      fail(`entry-cap truncation should set jobs.truncated = { reason: 'page-cap', fetched: 200 }, got ${JSON.stringify(entryCapJobs?.truncated)}`);
     }
-    if (/CapEntry partly read \(entry-limit, 200 of 5000\)/.test(entryCapText)) {
-      pass('platsbanken.fetch() announces the entry limit with the rows collected (200), not the last page\'s (100)');
+    if (/raise max_pages on this entry/.test(entryCapText) && /CapEntry/.test(entryCapText)) {
+      pass('platsbanken.fetch() warns to raise max_pages when the entry cap truncates the walk');
     } else {
-      fail(`entry-limit truncation was not announced: ${JSON.stringify(entryCapText)}`);
+      fail(`entry-cap truncation was not announced: ${JSON.stringify(entryCapText)}`);
+    }
+    // Both numbers answer "how much did the scan actually collect", so they must
+    // be the keyword's running totals (2 pages x 100 rows), never the last
+    // page's own count — a warning that under-reports is worse than none.
+    if (/200 rows for "x"/.test(entryCapText)) {
+      pass("the entry-cap warning reports the keyword's collected rows (200), not the last page's (100)");
+    } else {
+      fail(`entry-cap warning reported the wrong row count: ${JSON.stringify(entryCapText)}`);
+    }
+
+    // At the source's own ceiling the advice has to change: raising max_pages
+    // cannot buy a page Platsbanken does not serve.
+    let sourceCapJobs;
+    const sourceCapText = await captureStderr(async () => {
+      sourceCapJobs = await platsbanken.fetch(
+        { provider: 'platsbanken', name: 'CapSource', platsbanken: { keywords: ['x'] }, max_pages: 21 },
+        { sleep: async () => {}, fetchJson: async (url) => fullPages(url) },
+      );
+    });
+    if (sourceCapJobs?.truncated?.reason === 'source-cap') {
+      pass("platsbanken.fetch() marks the board truncated (source-cap) at the source's offset-2000 ceiling");
+    } else {
+      fail(`source-ceiling truncation should set jobs.truncated.reason = 'source-cap', got ${JSON.stringify(sourceCapJobs?.truncated)}`);
+    }
+    if (/offset ceiling/.test(sourceCapText) && !/raise max_pages/.test(sourceCapText)) {
+      pass('platsbanken.fetch() names the source ceiling instead of advising raise max_pages when the source is the limit');
+    } else {
+      fail(`source-ceiling truncation message wrong: ${JSON.stringify(sourceCapText)}`);
+    }
+    if (/2100 rows \(21 pages\)/.test(sourceCapText)) {
+      pass("the source-ceiling warning reports the keyword's collected rows (2100 over 21 pages), not the last page's (100)");
+    } else {
+      fail(`source-ceiling warning reported the wrong row count: ${JSON.stringify(sourceCapText)}`);
     }
 
     let probeJobs;

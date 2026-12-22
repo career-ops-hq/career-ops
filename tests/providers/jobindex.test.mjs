@@ -309,38 +309,16 @@ try {
   }
 
   {
-    // No page cap: 5,000 postings (250 full pages: 10x the old 25-page default and the old
-    // 250-page hard cap) plus a short page are read whole, ending on the short page.
     let n = 0;
-    const errs = [];
-    const origError = console.error;
-    console.error = (m) => errs.push(String(m));
-    let out;
-    try {
-      out = await jobindex.fetch(entry, { sleep: noSleep, fetchText: async () => { const k = n++; return k < 250 ? page(20, 20 * k) : page(7, 20 * k); } });
-    } finally { console.error = origError; }
-    if (n === 251 && out.length === 5007 && new Set(out.map((j) => j.url)).size === 5007 && out.truncated === undefined && errs.length === 0) pass('fetch() reads a 5,007-posting search whole in 251 requests and marks nothing');
-    else fail(`fetch() big search: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
-  }
-
-  {
-    // A page that repeats items already read (the feed ignored `page`) ends the walk: proof, not partial.
-    let n = 0;
-    const out = await jobindex.fetch(entry, { sleep: noSleep, fetchText: async () => { n++; return page(20); } });
-    if (n === 2 && out.length === 20 && out.truncated === undefined) pass('fetch() ends on a page of items already seen');
-    else fail(`fetch() repeat page: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
+    const out = await jobindex.fetch(entry, { sleep: noSleep, fetchText: async () => page(20, 20 * n++) });
+    if (n === 25 && out.length === 500 && out.truncated?.reason === 'page-cap') pass('fetch() stops at its own DEFAULT_MAX_PAGES and marks the board page-cap');
+    else fail(`fetch() cap: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
   }
 
   {
     let n = 0;
-    const origError = console.error;
-    const errs = [];
-    console.error = (m) => errs.push(String(m));
-    let out;
-    try {
-      out = await jobindex.fetch({ ...entry, max_pages: 2 }, { sleep: noSleep, fetchText: async () => page(20, 20 * n++) });
-    } finally { console.error = origError; }
-    if (n === 2 && out.length === 40 && out.truncated?.reason === 'entry-limit' && errs.some((m) => /max_pages/.test(m))) pass('fetch() honours entry.max_pages as a reported entry-limit sample');
+    const out = await jobindex.fetch({ ...entry, max_pages: 2 }, { sleep: noSleep, fetchText: async () => page(20, 20 * n++) });
+    if (n === 2 && out.truncated?.reason === 'page-cap') pass('fetch() honours entry.max_pages');
     else fail(`fetch() max_pages: ${n} calls`);
   }
 

@@ -37,18 +37,25 @@
 // Every non-ASCII character in the feed is an entity, and the card HTML is
 // entity-escaped once more inside the XML.
 
-import { fetchTextWithRetry } from './_http.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const ORIGIN = 'https://www.it-jobbank.dk';
 const FEED_PATH = '/jobsoegning.rss';
 const ALLOWED_HOSTS = new Set(['www.it-jobbank.dk', 'it-jobbank.dk']);
-// The bare host ('/') reads the whole board, like an empty search.
+// The bare host ('/') reads the whole board, like an empty search; max_pages
+// caps it, with the usual warning.
 const SEARCH_PATHS = new Set(['/', '/jobsoegning', '/jobsoegning/', '/jobsoegning.rss']);
 
 /** Measured page size; a shorter page is the last one. */
 const PAGE_SIZE = 25;
+
+/** 500 postings by default; a search wider than that is cut with a warning. */
+const DEFAULT_MAX_PAGES = 20;
+
+/** Hard ceiling on a configured `max_pages`. */
+const MAX_PAGES_CAP = 250;
 
 /** No Crawl-delay is stated; the usual spacing between pages. */
 const INTER_PAGE_DELAY_MS = 250;
@@ -159,7 +166,7 @@ function classText(card, cls) {
  * not pair up (a page cut short), or when it has items and none is recognised
  * (neither an own ad nor a collected posting).
  * @param {string} xml
- * @returns {{ jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], rawCount: number, rawItems: string[], collected: number, noEmployer: number, unrecognised: number }}
+ * @returns {{ jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], rawCount: number, collected: number, noEmployer: number, unrecognised: number }}
  */
 export function parseItJobbankFeed(xml) {
   const body = String(xml ?? '');
@@ -227,7 +234,14 @@ export function parseItJobbankFeed(xml) {
   if (items.length && !jobs.length && !collected && !noEmployer) {
     throw new Error(`itjobbank: ${items.length} feed item(s) but none recognised — the feed format may have changed`);
   }
-  return { jobs, rawCount: items.length, rawItems: items, collected, noEmployer, unrecognised };
+  return { jobs, rawCount: items.length, collected, noEmployer, unrecognised };
+}
+
+/** @param {{ max_pages?: unknown }} entry */
+function resolveMaxPages(entry) {
+  const v = entry?.max_pages;
+  if (Number.isInteger(v) && /** @type {number} */ (v) > 0) return Math.min(/** @type {number} */ (v), MAX_PAGES_CAP);
+  return DEFAULT_MAX_PAGES;
 }
 
 /** @type {Provider} */
@@ -244,29 +258,46 @@ export default {
   },
 
   async fetch(entry, ctx) {
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const entryMax = resolveMaxPages(entry);
+    const maxPages = Math.min(entryMax, probing ? ctx.maxPages : Infinity);
     buildFeedUrl(entry?.careers_url, 1); // config errors throw before any request
 
+    /** @type {Map<string, any>} */
+    const byUrl = new Map();
     const stats = { dropped: {} };
-    const walk = await paginate(ctx, entry, {
-      start: 1,
-      idOf: (job) => job.url,
-      delayMs: INTER_PAGE_DELAY_MS,
-      // A feed item is keyed by its own text: a repeated page repeats its items' XML.
-      rowId: (/** @type {string} */ item) => item,
-      // A failed or broken later page keeps the pages already read (reported
-      // partial); a first-page failure, or any failure under a probe, throws.
-      fetchPage: async (page) => {
-        const { jobs, rawCount, rawItems, collected, noEmployer, unrecognised } = parseItJobbankFeed(
-          await fetchTextWithRetry(ctx, buildFeedUrl(entry?.careers_url, page), { redirect: 'error' }),
-        );
-        if (collected) stats.dropped.collected = (stats.dropped.collected || 0) + collected;
-        if (noEmployer) stats.dropped.no_employer = (stats.dropped.no_employer || 0) + noEmployer;
-        if (unrecognised) stats.dropped.unrecognised = (stats.dropped.unrecognised || 0) + unrecognised;
-        return { rows: rawItems, items: jobs, next: rawCount < PAGE_SIZE ? null : page + 1 };
-      },
-    });
+    let stop = 'cap';
+    for (let page = 1; page <= maxPages; page++) {
+      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      let parsed;
+      try {
+        parsed = parseItJobbankFeed(await fetchTextWithRetry(ctx, buildFeedUrl(entry?.careers_url, page), { redirect: 'error' }));
+      } catch (err) {
+        if (page === 1 || probing) throw err;
+        stop = 'fetch-error'; // a failed or broken later page: keep the pages already read
+        break;
+      }
+      const { jobs, rawCount, collected, noEmployer, unrecognised } = parsed;
+      if (collected) stats.dropped.collected = (stats.dropped.collected || 0) + collected;
+      if (noEmployer) stats.dropped.no_employer = (stats.dropped.no_employer || 0) + noEmployer;
+      if (unrecognised) stats.dropped.unrecognised = (stats.dropped.unrecognised || 0) + unrecognised;
+      for (const job of jobs) if (!byUrl.has(job.url)) byUrl.set(job.url, job);
+      if (rawCount < PAGE_SIZE) {
+        stop = 'complete';
+        break;
+      }
+    }
+
+    const jobs = [...byUrl.values()];
     // Read by scan.mjs for the per-source summary; not part of the job list.
-    Object.defineProperty(walk.items, 'providerStats', { value: stats, enumerable: false });
-    return reportWalks(walk.items, 'itjobbank', entry?.name || 'entry', [walk.truncated]);
+    Object.defineProperty(jobs, 'providerStats', { value: stats, enumerable: false });
+    if (stop === 'fetch-error') {
+      console.error(`⚠️  itjobbank: ${entry?.name || 'entry'} stopped on a failed or broken page; kept ${jobs.length} posting(s) from the pages already read`);
+      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+    } else if (stop === 'cap' && !probing) {
+      console.error(`⚠️  itjobbank: ${entry?.name || 'entry'} truncated at max_pages=${entryMax} (${jobs.length} postings) — raise max_pages on this entry or narrow the search`);
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
+    }
+    return jobs;
   },
 };

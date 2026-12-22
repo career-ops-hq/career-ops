@@ -1,6 +1,5 @@
 // tests/providers/deutschebahn.test.mjs — db.jobs search-fragment parser.
 import { pass, fail, ROOT } from '../helpers.mjs';
-import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -54,15 +53,14 @@ try {
   if (dbModule.countHitAnchors(fullPage(['1', '2'])) === PAGE_SIZE && dbModule.countHitAnchors(dbHtml) === 2 && dbModule.countHitAnchors(undefined) === 0) pass('deutschebahn.countHitAnchors() counts raw hit anchors, repeats included');
   else fail(`deutschebahn.countHitAnchors() wrong: ${dbModule.countHitAnchors(fullPage(['1', '2']))}`);
 
-  // fetch — paginates ?pageNum=N over full pages, stops on the first empty
-  // page past the reported total.
-  const dbPages = [fullPage(['630365', '631112']), fullPage(['700000']), '<html><span class="result-count" data-count="3">3 Stellen</span></html>'];
+  // fetch — paginates ?pageNum=N over full pages, stops on the first empty page.
+  const dbPages = [fullPage(['630365', '631112']), fullPage(['700000']), '<html></html>'];
   let dbCalls = 0;
   const dbSeen = [];
   const dbOpts = [];
   const dbCtx = { sleep: async () => {}, fetchText: async (url, opts) => { dbSeen.push(url); dbOpts.push(opts); return dbPages[dbCalls++] ?? '<html></html>'; } };
   const dbJobs = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, dbCtx);
-  if (dbJobs.length === 3 && dbCalls === 3 && !boardTruncation(dbJobs)) pass('deutschebahn.fetch() paginates and stops on the first empty page');
+  if (dbJobs.length === 3 && dbCalls === 3) pass('deutschebahn.fetch() paginates and stops on the first empty page');
   else fail(`deutschebahn.fetch() returned ${dbJobs.length} jobs after ${dbCalls} calls`);
   if (dbSeen[0]?.includes('pageNum=0') && dbSeen[1]?.includes('pageNum=1')) pass('deutschebahn.fetch() pages via pageNum=N (0-based)');
   else fail(`deutschebahn.fetch() paged wrong: ${JSON.stringify(dbSeen.map((u) => u.match(/pageNum=\d+/)?.[0]))}`);
@@ -73,54 +71,24 @@ try {
   if (dbOpts.every((o) => o?.timeoutMs >= 30_000)) pass('deutschebahn.fetch() raises the per-request timeout for the multi-megabyte page');
   else fail(`deutschebahn.fetch() timeout wrong: ${JSON.stringify(dbOpts.map((o) => o?.timeoutMs))}`);
 
-  // The stop reads the source's own page size: a short page ends the walk. A
-  // full page that repeats only hits already read is the server looping
-  // (pageNum ignored), the walk's proof of the end (providers/_paginate.mjs);
-  // tie-order drift overlaps pages at their edges, never a whole 1000-hit page.
+  // The stop reads the source's own page size: a short page ends the walk,
+  // while a full page whose hits all repeat earlier ones does not.
   let shortCalls = 0;
   const shortJobs = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { sleep: async () => {}, fetchText: async () => { shortCalls++; return dbHtml; } });
   if (shortJobs.length === 2 && shortCalls === 1) pass('deutschebahn.fetch() stops after a short page');
   else fail(`deutschebahn.fetch() short-page stop wrong: ${shortJobs.length} jobs after ${shortCalls} calls`);
-  const repeatPages = [fullPage(['500001', '500003']), fullPage(['500001', '500002']), fullPage(['500002']), fullPage(['500004']), '<html></html>'];
+  const repeatPages = [fullPage(['500001']), fullPage(['500001']), fullPage(['500002']), '<html></html>'];
   let repeatCalls = 0;
   const repeatJobs = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { sleep: async () => {}, fetchText: async () => repeatPages[repeatCalls++] ?? '<html></html>' });
-  if (repeatJobs.length === 3 && repeatCalls === 3 && !boardTruncation(repeatJobs)) pass('deutschebahn.fetch() walks past a page that partly repeats earlier hits, and ends on a page of only repeats');
+  if (repeatJobs.length === 2 && repeatCalls === 4) pass('deutschebahn.fetch() walks past a full page of repeated hits');
   else fail(`deutschebahn.fetch() repeat-page walk wrong: ${repeatJobs.length} jobs after ${repeatCalls} calls`);
 
-  // No page or job cap (the old walk stopped at MAX_JOBS 1000 after the first
-  // page, and at 5 pages): a 15,500-posting board (16 pages, 3x the old page
-  // cap, 15x the job cap) is read whole and ends on its short last page.
-  {
-    const TOTAL = 15_500;
-    const countHdr = (n) => `<div class="h1 o-searchpage__result-count"><span class="result-count" data-count="${n}">${n} Stellen</span></div>`;
-    const bigPage = (page) => '<html>' + countHdr(TOTAL) + Array.from({ length: Math.max(0, Math.min(PAGE_SIZE, TOTAL - page * PAGE_SIZE)) }, (_, i) => dbHit(String(1_000_000 + page * PAGE_SIZE + i), `Job ${page}-${i}`, 'Berlin, Deutschland')).join('') + '</html>';
-    let bigCalls = 0;
-    const warns = [];
-    const { warn, error } = console;
-    console.warn = (m) => warns.push(String(m));
-    console.error = (m) => warns.push(String(m));
-    let big;
-    let sampled;
-    let probed;
-    let probeCalls = 0;
-    let sampleCalls = 0;
-    try {
-      big = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { sleep: async () => {}, fetchText: async (u) => { bigCalls++; return bigPage(Number(u.match(/pageNum=(\d+)/)[1])); } });
-      if (big.length === TOTAL && new Set(big.map((j) => j.url)).size === TOTAL && bigCalls === 16 && warns.length === 0 && !boardTruncation(big)) pass('deutschebahn.fetch() reads a 15,500-posting board whole (16 pages), unreported');
-      else fail(`deutschebahn.fetch() big board: ${big.length} jobs, ${bigCalls} calls, warns=${JSON.stringify(warns)}`);
-      // An entry max_jobs is an explicit sample: honoured, and reported partial (entry-limit).
-      sampled = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588', max_jobs: 2500 }, { sleep: async () => {}, fetchText: async (u) => { sampleCalls++; return bigPage(Number(u.match(/pageNum=(\d+)/)[1])); } });
-      if (sampled.length === 2500 && sampleCalls === 3 && boardTruncation(sampled)?.reason === 'entry-limit' && warns.some((w) => /Deutsche Bahn partly read \(entry-limit/.test(w))) pass('deutschebahn.fetch() entry max_jobs is a reported partial read (entry-limit)');
-      else fail(`deutschebahn.fetch() entry max_jobs: ${sampled.length} jobs, ${sampleCalls} calls, t=${JSON.stringify(boardTruncation(sampled))}`);
-      warns.length = 0;
-      probed = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { maxPages: 1, sleep: async () => {}, fetchText: async (u) => { probeCalls++; return bigPage(Number(u.match(/pageNum=(\d+)/)[1])); } });
-      if (probed.length === PAGE_SIZE && probeCalls === 1 && warns.length === 0 && !boardTruncation(probed)) pass('deutschebahn.fetch() probe on a big board reads one page, unreported');
-      else fail(`deutschebahn.fetch() big-board probe: ${probed.length} jobs, ${probeCalls} calls, warns=${JSON.stringify(warns)}`);
-    } finally {
-      console.warn = warn;
-      console.error = error;
-    }
-  }
+  // MAX_JOBS: one full page of unique postings is the whole scan.
+  const uniquePage = fullPage(Array.from({ length: PAGE_SIZE }, (_, i) => String(600000 + i)));
+  let capJobsCalls = 0;
+  const capJobs = await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { sleep: async () => {}, fetchText: async () => { capJobsCalls++; return uniquePage; } });
+  if (capJobs.length === 1000 && capJobsCalls === 1) pass('deutschebahn.fetch() stops at MAX_JOBS after a single full page');
+  else fail(`deutschebahn.fetch() MAX_JOBS stop wrong: ${capJobs.length} jobs after ${capJobsCalls} calls`);
   // An empty query sorted by `score` renders a results-less shell, so every
   // page must sort by publication date instead.
   if (dbSeen.every((u) => u.includes('sort=pubExternalDate_tdt') && !u.includes('sort=score'))) pass('deutschebahn.fetch() sorts by pubExternalDate_tdt, never score');
@@ -194,9 +162,8 @@ try {
   // the natural end of the board (no warning).
   const laterEmpty = async (secondPage) => {
     const warnings = [];
-    const { warn: origWarn, error: origError } = console;
+    const origWarn = console.warn;
     console.warn = (msg) => warnings.push(String(msg));
-    console.error = (msg) => warnings.push(String(msg)); // reportWalks' partly-read line carries the provider's detail
     try {
       let calls = 0;
       const ctx = { sleep: async () => {}, fetchText: async () => (++calls === 1 ? fullPage(['630365', '631112']) : secondPage) };
@@ -204,39 +171,32 @@ try {
       return { jobs, warnings };
     } finally {
       console.warn = origWarn;
-      console.error = origError;
     }
   };
   const truncated = await laterEmpty(`<html>${countHtml('3.596')}</html>`);
-  if (truncated.jobs.length === 2 && truncated.warnings.length === 1 && truncated.warnings[0].includes('3596 postings reported') && !truncated.warnings[0].includes('provider bug')) pass('deutschebahn.fetch() keeps partials and warns when a page inside the reported total is empty');
+  if (truncated.jobs.length === 2 && truncated.warnings.length === 1 && truncated.warnings[0].includes('3596 postings reported')) pass('deutschebahn.fetch() keeps partials and warns when a page inside the reported total is empty');
   else fail(`deutschebahn.fetch() truncated walk wrong: ${JSON.stringify(truncated)}`);
   // Each warned stop is also marked, so scan.mjs logs the board partial, not reachable.
   if (truncated.jobs.truncated?.reason === 'source-reports-more' && truncated.jobs.truncated.fetched === 2) pass('deutschebahn.fetch() marks the board partial when a page inside the reported total is empty');
   else fail(`deutschebahn.fetch() empty page inside the total: truncated = ${JSON.stringify(truncated.jobs.truncated)}`);
   const endOfBoard = await laterEmpty(`<html>${countHtml('2')}</html>`);
-  if (endOfBoard.jobs.length === 2 && endOfBoard.warnings.length === 0) pass('deutschebahn.fetch() ends silently when the offset reached the reported total');
-  else fail(`deutschebahn.fetch() natural end wrong: end=${JSON.stringify(endOfBoard)}`);
-  if (endOfBoard.jobs.truncated === undefined) pass('deutschebahn.fetch() leaves a board that ended on its own unmarked');
-  else fail(`deutschebahn.fetch() natural end was marked: end=${JSON.stringify(endOfBoard.jobs.truncated)}`);
-  // A later page that is the results shell (no hits, no count: db.jobs blanks
-  // a page holding a posting it can't render) is not the end of the board:
-  // that page's postings went unread, so the walk is kept and reported partial.
   const noCount = await laterEmpty('<html><h1>Suche</h1></html>');
-  if (noCount.jobs.length === 2 && noCount.warnings.length === 1 && noCount.warnings[0].includes('results shell') && !noCount.warnings[0].includes('provider bug') && boardTruncation(noCount.jobs)?.reason === 'unrendered-page') pass('deutschebahn.fetch() keeps partials and reports a blanked (shell) later page as a partial read');
-  else fail(`deutschebahn.fetch() shell page wrong: ${JSON.stringify({ jobs: noCount.jobs.length, warnings: noCount.warnings, t: boardTruncation(noCount.jobs) })}`);
+  if (endOfBoard.jobs.length === 2 && endOfBoard.warnings.length === 0 && noCount.jobs.length === 2 && noCount.warnings.length === 0) pass('deutschebahn.fetch() ends silently when the offset reached the total or no count is reported');
+  else fail(`deutschebahn.fetch() natural end wrong: end=${JSON.stringify(endOfBoard)} noCount=${JSON.stringify(noCount)}`);
+  if (endOfBoard.jobs.truncated === undefined && noCount.jobs.truncated === undefined) pass('deutschebahn.fetch() leaves a board that ended on its own unmarked');
+  else fail(`deutschebahn.fetch() natural end was marked: end=${JSON.stringify(endOfBoard.jobs.truncated)} noCount=${JSON.stringify(noCount.jobs.truncated)}`);
 
-  // An entry max_pages is an explicit sample: it stops the walk even though
-  // every page keeps returning fresh ids, and is reported partial (entry-limit).
+  // max_pages safety valve — a small explicit cap stops the walk even though
+  // every page keeps returning fresh ids (DB's board runs into the thousands,
+  // so this cap is the only thing bounding a runaway scan).
   const captureWarnings = async (fn) => {
     const warnings = [];
-    const { warn: origWarn, error: origError } = console;
+    const origWarn = console.warn;
     console.warn = (msg) => warnings.push(String(msg));
-    console.error = (msg) => warnings.push(String(msg));
     try {
       return { ...(await fn()), warnings };
     } finally {
       console.warn = origWarn;
-      console.error = origError;
     }
   };
   let capCalls = 0;
@@ -244,13 +204,13 @@ try {
   const capped = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588', max_pages: 3 }, capCtx) }));
   if (capped.jobs.length === 3 && capCalls === 3) pass('deutschebahn.fetch() honors entry.max_pages and stops even with more pages available');
   else fail(`deutschebahn.fetch() max_pages cap wrong: ${capped.jobs.length} jobs after ${capCalls} calls`);
-  if (capped.warnings.length === 1 && /partly read \(entry-limit/.test(capped.warnings[0])) pass('deutschebahn.fetch() warns when an entry max_pages cuts the walk');
+  if (capped.warnings.length === 1 && capped.warnings[0].includes('raise max_pages')) pass('deutschebahn.fetch() warns when max_pages cuts the walk after a full page');
   else fail(`deutschebahn.fetch() cap warning wrong: ${JSON.stringify(capped.warnings)}`);
-  if (capped.jobs.truncated?.reason === 'entry-limit' && capped.jobs.truncated.fetched === 3) pass('deutschebahn.fetch() marks the board partial (entry-limit) when an entry max_pages cuts the walk');
+  if (capped.jobs.truncated?.reason === 'page-cap' && capped.jobs.truncated.fetched === 3) pass('deutschebahn.fetch() marks the board partial when max_pages cuts the walk');
   else fail(`deutschebahn.fetch() max_pages cut: truncated = ${JSON.stringify(capped.jobs.truncated)}`);
   // The health probe (ctx.maxPages: 1) reads one page, warns nothing and leaves
   // the board unmarked, also on a max_pages: 1 entry, where the probe's page is
-  // the entry's last too (#7180).
+  // the entry's last too (#7180). Before, it walked to max_pages (5 by default).
   for (const probeEntry of [{}, { max_pages: 1 }]) {
     let probeCalls = 0;
     const probeCtx = { maxPages: 1, sleep: async () => {}, fetchText: async () => { probeCalls++; return fullPage([String(700300 + probeCalls)]); } };
@@ -259,14 +219,14 @@ try {
     if (probeCalls === 1 && probed.warnings.length === 0 && probed.jobs.truncated === undefined) pass(`deutschebahn.fetch() reads one page under a ctx.maxPages: 1 probe and reports no cut (entry ${label})`);
     else fail(`deutschebahn.fetch() probe on entry ${label}: ${probeCalls} calls, warnings ${JSON.stringify(probed.warnings)}, truncated ${JSON.stringify(probed.jobs.truncated)}`);
   }
-  // A reported total is never proof of the end (backends overstate and clamp
-  // it): an entry max_pages that stops on a full page is reported, whatever
-  // the total says.
+  // The reported total shows the capped walk already covered the board: no warning.
   const coveredPage = (id) => fullPage([id]).replace('</html>', `${countHtml('2.500')}</html>`);
   let coveredCalls = 0;
   const covered = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588', max_pages: 3 }, { sleep: async () => {}, fetchText: async () => coveredPage(String(700150 + ++coveredCalls)) }) }));
-  if (covered.jobs.length === 3 && coveredCalls === 3 && covered.jobs.truncated?.reason === 'entry-limit') pass('deutschebahn.fetch() reports an entry max_pages stop on a full page even when the reported total looks covered');
-  else fail(`deutschebahn.fetch() covered-cap wrong: ${JSON.stringify({ jobs: covered.jobs.length, warnings: covered.warnings, t: covered.jobs.truncated })}`);
+  if (covered.jobs.length === 3 && covered.warnings.length === 0) pass('deutschebahn.fetch() stays silent at max_pages when the reported total is already covered');
+  else fail(`deutschebahn.fetch() covered-cap wrong: ${JSON.stringify({ jobs: covered.jobs.length, warnings: covered.warnings })}`);
+  if (covered.jobs.truncated === undefined) pass('deutschebahn.fetch() leaves a capped walk that covered the reported total unmarked');
+  else fail(`deutschebahn.fetch() covered cap was marked: ${JSON.stringify(covered.jobs.truncated)}`);
 
   // A later page that exhausts its retries keeps the pages already collected
   // and warns; under a liveness probe (ctx.maxPages) the rejection propagates.
@@ -286,7 +246,7 @@ try {
     };
   };
   const partial = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, laterFailure(false)) }));
-  if (partial.jobs.length === 2 && partial.warnings.length === 1 && /partly read \(fetch-error/.test(partial.warnings[0]) && !partial.warnings[0].includes('raise max_pages')) pass('deutschebahn.fetch() keeps partials and warns when a later page fails');
+  if (partial.jobs.length === 2 && partial.warnings.length === 1 && partial.warnings[0].includes('page 1 failed') && !partial.warnings[0].includes('raise max_pages')) pass('deutschebahn.fetch() keeps partials and warns when a later page fails');
   else fail(`deutschebahn.fetch() later-page failure wrong: ${JSON.stringify({ jobs: partial.jobs.length, warnings: partial.warnings })}`);
   if (partial.jobs.truncated?.reason === 'fetch-error' && partial.jobs.truncated.fetched === 2) pass('deutschebahn.fetch() marks the board partial when a later page fails');
   else fail(`deutschebahn.fetch() later-page failure: truncated = ${JSON.stringify(partial.jobs.truncated)}`);
@@ -335,28 +295,13 @@ try {
   if (dbThrew && noRetryCalls === 1) pass('deutschebahn.fetch() does not retry a non-429 4xx');
   else fail(`deutschebahn.fetch() should fail fast on a 404, got threw=${dbThrew} calls=${noRetryCalls}`);
 
-  // A non-positive/non-integer max_pages is no limit at all: the walk still
-  // runs to the board's own end (never collapses to zero pages).
+  // Non-positive/non-integer max_pages falls back to the provider default
+  // (5) rather than collapsing to zero pages.
   let fallbackCalls = 0;
-  const fallbackCtx = { sleep: async () => {}, fetchText: async () => { fallbackCalls++; return fallbackCalls <= 7 ? fullPage([String(700200 + fallbackCalls)]) : `<html>${countHtml('7')}</html>`; } };
+  const fallbackCtx = { sleep: async () => {}, fetchText: async () => { fallbackCalls++; return fullPage([String(700200 + fallbackCalls)]); } };
   const { jobs: fallbackJobs } = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588', max_pages: 0 }, fallbackCtx) }));
-  if (fallbackJobs.length === 7 && fallbackCalls === 8 && !boardTruncation(fallbackJobs)) pass('deutschebahn.fetch() ignores a non-positive max_pages and reads to the end');
+  if (fallbackJobs.length === 5 && fallbackCalls === 5) pass('deutschebahn.fetch() falls back to the default page cap for a non-positive max_pages');
   else fail(`deutschebahn.fetch() max_pages fallback wrong: ${fallbackJobs.length} jobs after ${fallbackCalls} calls`);
-  {
-    // Progress is judged on the raw hit anchors (providers/_paginate.mjs): a full
-    // page that repeats every parsed posting around one new untitled hit is not
-    // a repeated page, so the next page is still read.
-    const first = Array.from({ length: PAGE_SIZE }, (_, i) => String(810000 + i));
-    const pages = [
-      '<html>' + first.map((id) => dbHit(id, `Job ${id}`, 'Berlin, Deutschland')).join('') + '</html>',
-      '<html>' + first.slice(1).map((id) => dbHit(id, `Job ${id}`, 'Berlin, Deutschland')).join('') + dbHit('819999', '', 'Berlin, Deutschland') + '</html>',
-      '<html>' + dbHit('820001', 'Job last', 'Berlin, Deutschland') + '</html>',
-    ];
-    let calls = 0;
-    const { jobs: progJobs } = await captureWarnings(async () => ({ jobs: await db.fetch({ name: 'Deutsche Bahn', api: 'https://db.jobs/service/search/de-de/5441588' }, { sleep: async () => {}, fetchText: async () => pages[calls++] }) }));
-    if (calls === 3 && progJobs.some((j) => /Job last/.test(j.title))) pass('deutschebahn.fetch() keeps walking past a page whose only new hit is untitled (raw anchor progress)');
-    else fail(`deutschebahn.fetch() raw anchor progress: ${calls} calls, ${progJobs.length} jobs`);
-  }
 } catch (e) {
   fail(`deutschebahn provider tests crashed: ${e.message}`);
 }

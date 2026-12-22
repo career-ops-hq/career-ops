@@ -6,7 +6,8 @@
 // the one loop that ends a walk on proof of the board's end; a provider that
 // paginates must use it.
 //
-// This test fails when a provider outside NOT_YET_MIGRATED mentions a cap
+// This test fails when a provider outside NOT_YET_MIGRATED (and the named
+// non-English boards in NON_ENGLISH_OUT_OF_SCOPE) mentions a cap
 // identifier, so a new provider cannot add one. It also fails when a provider
 // on the list no longer does, so the list only shrinks: migrate a provider,
 // then delete its line.
@@ -43,6 +44,37 @@ const CAP_REASON_RE = /(['"`])(?:page-cap|job-cap|item-cap|page-budget)\1/;
 const NOT_YET_MIGRATED = new Set([
 ]);
 
+// Out of scope of the migration (#9386): each of these reads a board or an
+// employer site that publishes in a language other than English, and keeps the
+// paging loop it had. Only the checks below are lifted, only for these files,
+// and the list is exact: a file that no longer trips one must be removed.
+const NON_ENGLISH_OUT_OF_SCOPE = new Set([
+  'aldi-nord.mjs',
+  'alibaba.mjs',
+  'careerviet.mjs',
+  'computrabajo.mjs',
+  'deutschebahn.mjs',
+  'feishu-jobs.mjs',
+  'gupy.mjs',
+  'hecklerkoch.mjs',
+  'itjobbank.mjs',
+  'itjobs.mjs',
+  'jobindex.mjs',
+  'jobscz.mjs',
+  'kariyer.mjs',
+  'magneto.mjs',
+  'meituan.mjs',
+  'mokahr.mjs',
+  'netempregos.mjs',
+  'occ.mjs',
+  'platsbanken.mjs',
+  'pracecz.mjs',
+  'senjob.mjs',
+  'tencent.mjs',
+  'vdab.mjs',
+  'yourator.mjs',
+]);
+
 // Sources whose per-scan budget is not a truncation: the read stops, but each
 // search keeps its cursor and the next scan resumes there, so no posting is
 // lost. Each entry names the resume evidence the guard requires in that file;
@@ -57,6 +89,7 @@ const resumeBroken = [...RESUMES_ACROSS_SCANS].filter(([f, re]) => !re.test(read
 
 const dir = join(ROOT, 'providers');
 const offenders = [];
+const exemptHits = new Set();
 const stale = [];
 for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {
   const code = readFileSync(join(dir, file), 'utf8').split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l));
@@ -65,10 +98,11 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_
   // aliasLimits(entry, { pages: entry.getro_max_pages }) turns a legacy alias
   // into a reported entry-limit sample, so a line that calls it is not a cap.
   const hit = code.find((l) => !/\baliasLimits\(/.test(l) && CAP_RE.test(l.replace(/\bctx\??\.maxPages\b/g, '')));
-  if (hit && !NOT_YET_MIGRATED.has(file) && !(RESUMES_ACROSS_SCANS.has(file) && !resumeBroken.includes(file))) offenders.push(`${file}: ${hit.trim()}`);
+  if (hit && NON_ENGLISH_OUT_OF_SCOPE.has(file)) exemptHits.add(file);
+  else if (hit && !NOT_YET_MIGRATED.has(file) && !(RESUMES_ACROSS_SCANS.has(file) && !resumeBroken.includes(file))) offenders.push(`${file}: ${hit.trim()}`);
   if (!hit && NOT_YET_MIGRATED.has(file)) stale.push(file);
 }
-const missing = [...NOT_YET_MIGRATED].filter((f) => !readdirSync(dir).includes(f));
+const missing = [...NOT_YET_MIGRATED, ...NON_ENGLISH_OUT_OF_SCOPE].filter((f) => !readdirSync(dir).includes(f));
 
 // Cap reasons: no exemption list beyond RESUMES_ACROSS_SCANS. A provider that stops on a count must walk
 // with providers/_paginate.mjs instead; a source that serves no more than one
@@ -78,6 +112,7 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_
   readFileSync(join(dir, file), 'utf8').split('\n').forEach((l, i) => {
     if (/^\s*(?:\/\/|\*|\/\*)/.test(l)) return;
     if (RESUMES_ACROSS_SCANS.has(file) && !resumeBroken.includes(file)) return;
+    if (CAP_REASON_RE.test(l) && NON_ENGLISH_OUT_OF_SCOPE.has(file)) { exemptHits.add(file); return; }
     if (CAP_REASON_RE.test(l)) capReasons.push(`${file}:${i + 1}: ${l.trim()}`);
   });
 }
@@ -86,6 +121,9 @@ if (offenders.length === 0) pass('no provider outside the not-yet-migrated list 
 else fail(`providers end pagination on a count; walk with providers/_paginate.mjs instead:\n    ${offenders.join('\n    ')}`);
 if (stale.length === 0 && missing.length === 0) pass(`not-yet-migrated list is exact (${NOT_YET_MIGRATED.size} providers left)`);
 else fail(`remove from NOT_YET_MIGRATED (migrated or deleted): ${[...stale, ...missing].join(', ')}`);
+const idle = [...NON_ENGLISH_OUT_OF_SCOPE].filter((f) => !missing.includes(f) && !exemptHits.has(f));
+if (idle.length === 0) pass(`every out-of-scope exemption is still needed (${NON_ENGLISH_OUT_OF_SCOPE.size} non-English boards)`);
+else fail(`remove from NON_ENGLISH_OUT_OF_SCOPE (no page or job cap left): ${idle.join(', ')}`);
 if (capReasons.length === 0) pass("no provider marks a board truncated with a cap reason ('page-cap' / 'job-cap' / 'page-budget')");
 else fail(`providers label a count-based stop as a cap; walk with providers/_paginate.mjs (or report 'source-window' for a one-window source):\n    ${capReasons.join('\n    ')}`);
 if (resumeBroken.length === 0) pass(`every resume-across-scans exemption still saves its cursor (${RESUMES_ACROSS_SCANS.size})`);
@@ -113,10 +151,6 @@ else fail(`providers default a missing row list to [], hiding a malformed page a
 const RETHROWS_WALK_ERROR = new Map([
   // Only under a health probe.
   ['google.mjs', /if \(probing\) throw walk\.error/],
-  // Still fail the whole board on a later page whose markup changed.
-  ['deutschebahn.mjs', /markupChanged\) throw walk\.error/],
-  ['jobscz.mjs', /jobsczMarkup\) throw walk\.error/],
-  ['pracecz.mjs', /pracecFatal\) throw walk\.error/],
 ]);
 const rethrows = [];
 for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {

@@ -2002,33 +2002,33 @@ search_queries:
 #   careers_url: https://careers.tencent.com/search.html  # any https://careers.tencent.com URL
 #   keywords: ["AI", "大模型"]   # each keyword is a separate server-side query, results deduped;
 #                                # omit keywords to pull the whole board
-#   # max_pages: 100       # optional sample per keyword (100 posts/page), reported as a partial read
+#   max_pages: 100         # optional per-keyword page cap (100 posts/page, default 100)
 #   enabled: true
 #
 # - name: 美团 (Meituan)
 #   careers_url: https://zhaopin.meituan.com/web/social   # any https://zhaopin.meituan.com URL
 #   keywords: ["AI", "大模型"]   # each keyword is a separate server-side query, results deduped;
 #                                # omit keywords to pull the whole board
-#   # max_pages: 100       # optional sample per keyword (100 posts/page), reported as a partial read
+#   max_pages: 100         # optional per-keyword page cap (100 posts/page, default 100)
 #   enabled: true
 #
 # - name: 阿里巴巴 (Alibaba)
 #   careers_url: https://talent.alibaba.com/off-campus/position-list   # any https://talent.alibaba.com URL
 #   keywords: ["AI", "大模型"]   # each keyword is a separate server-side query, results deduped;
 #                                # omit keywords to pull the whole board
-#   # max_pages: 100       # optional sample per keyword (100 posts/page), reported as a partial read
+#   max_pages: 100         # optional per-keyword page cap (100 posts/page, default 100)
 #   enabled: true
 #
 # - name: Example Feishu Jobs Co
 #   careers_url: https://exampleco.jobs.feishu.cn
 #   keywords: ["AI", "大模型"]
-#   # max_pages: 20        # optional sample per keyword (100 posts/page), reported as a partial read
+#   max_pages: 20          # optional per-keyword page cap (100 posts/page)
 #   enabled: true
 #
 # - name: Example MokaHR Co
 #   careers_url: https://app.mokahr.com/social-recruitment/exampleco/123456
 #   keywords: ["AI", "大模型"]
-#   # max_pages: 10        # optional sample per keyword (50 posts/page), reported as a partial read
+#   max_pages: 10          # optional per-keyword page cap (20 posts/page)
 #   enabled: true
 #
 # - name: Example Workable Co
@@ -2356,9 +2356,8 @@ search_queries:
 #                                         # 10420 Tech & IT, 19000 Data Analytics & Research, 12297 Finance &
 #                                         # Controlling, 10421 store sales (most postings), 10424 logistics
 #     locales: [de-DE]                    # optional; default: every locale of the host (www.aldi.be: nl-BE, fr-BE)
-#   # max_pages: 1                        # optional sample of list requests per locale, reported as a partial
-#                                         # read (page 1 = the first 10 postings); a whole list is about 2
-#                                         # requests per locale, since the API returns pages cumulatively
+#   max_pages: 500                        # optional, 10 postings/page (default 500, max 1000); a whole list is
+#                                         # 2 requests per locale, since the API returns pages cumulatively
 #   enabled: true
 #
 # - name: Atlassian                      # single-company; every posting is embedded in the server-rendered jobs page
@@ -2509,24 +2508,24 @@ search_queries:
 #                                         # default — a built-in list would be one
 #                                         # user's search profile, not a board default.
 #   states: ["nuevo-leon", "jalisco"]     # optional; omit to scan nationwide
-#   # max_pages: 3                        # optional sample (20 jobs/page), reported as a partial read
+#   max_pages: 3                          # optional page cap (20 jobs/page, default 3, max 10)
 #   enabled: true                         # 750ms pacing between pages
 #
 # - name: Example Computrabajo Co         # LatAm general board, one host per country
 #   careers_url: https://co.computrabajo.com/trabajo-de-sistemas  # auto-detected; any search URL
-#   # max_pages: 3                        # optional sample (20 cards/page), reported as a partial read
-#   # max_jobs: 15                        # optional sample, reported as a partial read
+#   max_pages: 3                          # optional; default 3 is also the cap (crawl kept tight)
+#   max_jobs: 15                          # optional; default 15 is also the cap
 #   enabled: true                         # random 2-5s pause between pages
 #
 # - name: Example Magneto365 Co           # Colombia general board
 #   careers_url: https://www.magneto365.com/co/trabajos/buscar/tecnologia  # auto-detected; any search URL
-#   # max_pages: 5                        # optional sample (20 jobs/page), reported as a partial read
-#   # max_jobs: 100                       # optional sample, reported as a partial read
+#   max_pages: 5                          # optional page cap (20 jobs/page, default 5, max 20)
+#   max_jobs: 100                         # optional (default 100, max 500)
 #   enabled: true                         # random 1-2s pause between pages
 #
 # - name: Example Net-Empregos            # Portuguese general board, many employers
 #   careers_url: https://www.net-empregos.com/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0  # auto-detected; a category, area or search page
-#   # max_pages: 50                       # optional sample (18 jobs/page), reported as a partial read
+#   max_pages: 50                         # optional page cap (18 jobs/page, default 50, max 200)
 #   enabled: true                         # 1.5s pacing between pages
 #
 # - name: Example Bulldogjob              # Polish tech board, many employers
@@ -2536,7 +2535,7 @@ search_queries:
 #
 # - name: Example Jobindex                # Danish general board, many employers
 #   careers_url: https://www.jobindex.dk/jobsoegning?q=python  # auto-detected; filters as query parameters; q matches any word: quote a phrase
-#   # max_pages: 25                       # optional sample (20 jobs/page), reported as a partial read
+#   max_pages: 25                         # optional page cap (20 jobs/page, default 25, max 250)
 #   jobindex:                             # optional: link the employer's own posting where the ad has one
 #     fetchDetails: true                  # one request per title-matched posting
 #     detailLimit: 25                     # default 25, max 100
@@ -2544,7 +2543,7 @@ search_queries:
 #
 # - name: Example it-jobbank              # Danish IT board, many employers
 #   careers_url: https://www.it-jobbank.dk/jobsoegning?geoareaid=15182  # auto-detected; filters as query parameters
-#   # max_pages: 20                       # optional sample (25 jobs/page), reported as a partial read
+#   max_pages: 20                         # optional page cap (25 jobs/page, default 20, max 250)
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: The Hub                         # Nordic/EU startup board
@@ -2591,7 +2590,7 @@ search_queries:
 #     workplace_types: [remote, hybrid]  # optional: remote / hybrid / on-site
 #     # job_types: [vacancy_type_effective]  # optional: platform job-type ids
 #     # state: São Paulo  # optional state filter
-#   # max_pages: 5        # optional sample per keyword (100 jobs/page), reported as a partial read
+#   max_pages: 5          # optional page cap per keyword (100 jobs/page, default 5, max 100)
 #   enabled: true
 #
 # - name: Arbeitsagentur — AI Roles      # German federal jobs API
@@ -2670,7 +2669,7 @@ search_queries:
 #     # keywords optional: falls back to config/profile.yml's target_roles
 #     # (primary[] + archetypes[].name) when omitted.
 #     keywords: ["software engineer", "systemutvecklare"]  # explicit override
-#   # max_pages: 5        # optional sample (100 ads/page), reported as a partial read
+#   max_pages: 5          # optional page cap (100 ads/page, default 5, max 21)
 #   # Keywords scope the source rather than decorate it: the JobTech Dev API
 #   # stops serving at offset 2000, so the unfiltered board (39,433 ads,
 #   # measured 2026-10-12) cannot be walked past 2,100 rows — each keyword gets
@@ -2912,13 +2911,13 @@ search_queries:
 # - name: Yourator                        # Taiwanese startup/digital-roles board
 #   provider: yourator
 #   careers_url: https://www.yourator.co/jobs
-#   # max_pages: 120                      # optional sample, reported as a partial read
+#   max_pages: 120                        # optional page cap (default 120, max 500)
 #   enabled: true
 #
 # - name: Kariyer.net                     # Turkish board-wide aggregator (public JSON gateway, no auth)
 #   provider: kariyer
 #   careers_url: https://www.kariyer.net/is-ilanlari
-#   # max_pages: 50                       # optional sample, reported as a partial read
+#   max_pages: 50                         # optional page cap (default 50, max 100)
 #   kariyer:
 #     fetchDetails: false                 # optional: fetch each posting's JD text
 #     detailLimit: 25                     # 1..100, default 25
@@ -4682,7 +4681,7 @@ job_boards:
     # jobscz:
     #   keywords: ["backend developer", "vývojář"]   # optional
     #   location: praha                               # optional site slug
-    # max_pages: 10   # optional sample per keyword, reported as a partial read
+    # max_pages: 10
 
   - name: Prace.cz
     provider: pracecz
@@ -4690,7 +4689,7 @@ job_boards:
     # pracecz:
     #   keywords: ["backend developer", "vývojář"]   # optional
     #   location: brno                                # optional site slug
-    # max_pages: 10   # optional sample per keyword, reported as a partial read
+    # max_pages: 10
 
   # -- Indonesia job boards (provider: jobstreet / glints / kalibrr / techinasia) --
 

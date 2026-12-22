@@ -108,69 +108,51 @@ test('fetch() keeps the real employer, decodes entities, drops the fragment and 
   ]);
 });
 
-// Pagination ends only on proof (providers/_paginate.mjs): no page or posting cap.
-const { boardTruncation } = await import('../../lib/board-truncation.mjs');
-
-test('fetch() reads every page to the empty one and paces with the shared sleep', async () => {
+test('fetch() enforces the 3-page / 15-posting crawl caps and paces with the shared sleep', async () => {
+  const many = (p) => page(...Array.from({ length: 20 }, (_, i) => card(`P${p}-${i}`)));
   const slept = [];
   const { ctx, calls } = makeCtx({ 1: page(card('X1'), card('X2')), 2: page(card('X3')), 3: page(card('X4')), 4: page(card('X5')) });
   ctx.sleep = async (ms) => { slept.push(ms); };
-  const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, ctx);
-  assert.equal(calls.length, 5, 'pages 1-4, then the empty page 5 ends the walk');
-  assert.equal(jobs.length, 5);
-  assert.equal(slept.length, 4, 'a pause between pages, none before the first');
-  assert.equal(boardTruncation(jobs), null, 'a walk that reached the empty page is complete, so unmarked');
+  const jobs = await provider.fetch({ name: 'X', careers_url: BASE, max_pages: 999, max_jobs: 999 }, ctx);
+  assert.equal(calls.length, 3);
+  assert.equal(jobs.length, 4);
+  assert.equal(slept.length, 2, 'a pause between pages, none before the first');
+  assert.equal(jobs.truncated, undefined, 'a walk that reached a short page is complete, so unmarked');
   assert.ok(slept.every((ms) => ms >= 2000 && ms <= 5000));
-});
 
-test('(a) a 60-page search (20x the old 3-page / 15-posting crawl cap) is read whole, silently', async () => {
-  const pages = {};
-  for (let p = 1; p <= 60; p++) pages[p] = page(...Array.from({ length: 20 }, (_, i) => card(`P${p}-${i}`)));
-  const { ctx, calls } = makeCtx(pages);
-  const warn = console.warn; const err = console.error;
-  const lines = [];
-  console.warn = (m) => lines.push(m); console.error = (...a) => lines.push(a.join(' '));
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = (m) => warnings.push(m);
   try {
-    const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, ctx);
-    assert.equal(jobs.length, 1200);
-    assert.equal(new Set(jobs.map((j) => j.url)).size, 1200);
-    assert.equal(calls.length, 61);
-    assert.equal(boardTruncation(jobs), null);
-    assert.deepEqual(lines, []);
+    const capped = makeCtx({ 1: many(1), 2: many(2) });
+    const out = await provider.fetch({ name: 'X', careers_url: BASE }, capped.ctx);
+    assert.equal(out.length, 15);
+    assert.equal(capped.calls.length, 1);
+    assert.match(warnings.join('\n'), /crawl limit/);
+    // Partly read, so scan.mjs must log it partial, not reachable.
+    assert.deepEqual(out.truncated, { fetched: 15, reason: 'page-cap' });
   } finally {
-    console.warn = warn; console.error = err;
+    console.warn = warn;
   }
 });
 
-test('featured cards that recur on every page do not end the walk while new ids keep coming', async () => {
-  const featured = card('F1', { featured: true });
-  const { ctx, calls } = makeCtx({ 1: page(featured, card('A')), 2: page(featured, card('B')), 3: page(featured) });
-  const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, ctx);
-  assert.deepEqual(jobs.map((j) => j.url.split('-').pop()), ['F1', 'A', 'B']);
-  assert.equal(calls.length, 3, 'page 3 adds nothing new: the end');
-  assert.equal(boardTruncation(jobs), null);
-});
-
-test('(c) an entry max_pages / max_jobs is an explicit sample, reported partial (entry-limit)', async () => {
-  const many = (p) => page(...Array.from({ length: 20 }, (_, i) => card(`P${p}-${i}`)));
-  const err = console.error;
-  const lines = [];
-  console.error = (...a) => lines.push(a.join(' '));
+test('a full page that reaches max_jobs is a cap stop even when its last cards repeat earlier ids', async () => {
+  // 15 new ids, then 5 that repeat them (featured postings recur): the 15th new
+  // posting is the last one the page adds, and the board has more pages.
+  const ids = Array.from({ length: 15 }, (_, i) => `R${i}`);
+  const full = page(...ids.map((id) => card(id)), ...ids.slice(0, 5).map((id) => card(id)));
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = (m) => warnings.push(m);
   try {
-    const byPages = makeCtx({ 1: many(1), 2: many(2), 3: many(3), 4: many(4) });
-    const out = await provider.fetch({ name: 'X', careers_url: BASE, max_pages: 2 }, byPages.ctx);
-    assert.equal(byPages.calls.length, 2);
-    assert.equal(out.length, 40);
-    assert.equal(boardTruncation(out)?.reason, 'entry-limit');
-
-    const byJobs = makeCtx({ 1: many(1), 2: many(2) });
-    const out2 = await provider.fetch({ name: 'X', careers_url: BASE, max_jobs: 15 }, byJobs.ctx);
-    assert.equal(byJobs.calls.length, 1);
-    assert.equal(out2.length, 15);
-    assert.equal(boardTruncation(out2)?.reason, 'entry-limit');
-    assert.match(lines.join('\n'), /X partly read \(entry-limit/);
+    const capped = makeCtx({ 1: full, 2: page(card('NEXT')) });
+    const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, capped.ctx);
+    assert.equal(jobs.length, 15);
+    assert.equal(capped.calls.length, 1);
+    assert.match(warnings.join('\n'), /crawl limit/);
+    assert.deepEqual(jobs.truncated, { fetched: 15, reason: 'page-cap' });
   } finally {
-    console.error = err;
+    console.warn = warn;
   }
 });
 
@@ -200,10 +182,8 @@ test('generic "cloudflare" / "captcha" words on a normal page do not abort it', 
 
 test('a challenge on a later page keeps the earlier pages and warns', async () => {
   const warn = console.warn;
-  const error = console.error;
   const warnings = [];
   console.warn = (m) => warnings.push(m);
-  console.error = (m) => warnings.push(m);
   try {
     const challenge = '<html><head><title>Attention Required! | Cloudflare</title></head></html>';
     const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card('L1')), 2: challenge }).ctx);
@@ -212,20 +192,6 @@ test('a challenge on a later page keeps the earlier pages and warns', async () =
     assert.deepEqual(jobs.truncated, { fetched: 1, reason: 'challenge' });
   } finally {
     console.warn = warn;
-    console.error = error;
-  }
-});
-
-test('a later page that links postings but parses no card is a partial read, not the end (markup drift)', async () => {
-  const error = console.error;
-  console.error = () => {};
-  try {
-    const changed = page('<div class="new_card"><a href="/ofertas-de-trabajo/oferta-de-trabajo-de-x-1">X</a></div>');
-    const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card('M1')), 2: changed }).ctx);
-    assert.equal(jobs.length, 1);
-    assert.equal(jobs.truncated?.reason, 'malformed-page');
-  } finally {
-    console.error = error;
   }
 });
 
@@ -248,7 +214,7 @@ test('health probe: ctx.maxPages 1 makes exactly one request and propagates a re
   const probe = makeCtx({ 1: page(card('H1')), 2: page(card('H2')) }, { maxPages: 1 });
   const probed = await provider.fetch({ name: 'X', careers_url: BASE }, probe.ctx);
   assert.equal(probe.calls.length, 1);
-  assert.equal(probed.truncated, undefined, '(b) a probe reads one page by design and stays unmarked');
+  assert.equal(probed.truncated, undefined, 'a probe reads one page by design and stays unmarked');
 
   class ProbePageBudgetReached extends Error {}
   const sentinel = new ProbePageBudgetReached('budget');

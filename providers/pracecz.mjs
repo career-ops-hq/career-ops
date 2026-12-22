@@ -13,7 +13,7 @@
 //       # keywords optional: falls back to config/profile.yml's target_roles.
 //       keywords: ["backend developer", "vývojář"]
 //       location: brno    # optional; the site's own slug (praha, brno, …)
-//     max_pages: 10       # optional explicit sample per keyword, reported as a partial read
+//     max_pages: 10       # optional page cap per keyword
 //
 // Measured 2026-10-20:
 //   - robots.txt: `User-Agent: *` disallows /auth/ /muj/ /asmt/ /hledat/
@@ -33,14 +33,16 @@
 //     modules (`JobCard-module-scss-module__ki5xOq__JobCard`) that change on
 //     every rebuild.
 
-import { fetchTextWithRetry } from './_http.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const SEARCH_URL = 'https://www.prace.cz/nabidky/';
 const POSTING_URL_BASE = 'https://www.prace.cz/nabidka/';
 const PAGE_SIZE = 40;
+const DEFAULT_MAX_PAGES = 10;
+const MAX_PAGES_CAP = 1500; // hard ceiling even for a user override
 const INTER_PAGE_DELAY_MS = 1000;
 const NOT_FOUND = 'pracecz: currentPageItems/totalItems not found — page markup changed?';
 
@@ -66,30 +68,6 @@ export function parsePraceCzConfig(entry) {
 export function buildSearchUrl(keyword, page, location) {
   const path = location ? `${encodeURIComponent(location)}/` : '';
   return `${SEARCH_URL}${path}?q=${encodeURIComponent(keyword)}${page > 1 ? `&page=${page}` : ''}`;
-}
-
-/**
- * Whether a refused page request is prace.cz's own past-the-last-page
- * redirect: a 3xx whose Location is the same search (same path and query
- * words) at an earlier page. Anything else (a challenge, a login, another
- * search) is not proof of the end.
- * @param {any} err
- * @param {string} keyword
- * @param {number} page
- * @param {string | undefined} location
- * @returns {boolean}
- */
-export function isLastPageRedirect(err, keyword, page, location) {
-  const status = err?.status;
-  if (typeof status !== 'number' || status < 300 || status >= 400 || typeof err?.location !== 'string') return false;
-  const asked = new URL(buildSearchUrl(keyword, page, location));
-  let to;
-  try { to = new URL(err.location, asked); } catch { return false; }
-  if (to.origin !== asked.origin || to.pathname !== asked.pathname) return false;
-  if (to.searchParams.getAll('q').join('\u0000') !== keyword) return false;
-  const p = to.searchParams.get('page');
-  const landed = p === null ? 1 : (/^\d+$/.test(p) ? Number(p) : NaN);
-  return Number.isInteger(landed) && landed >= 1 && landed < page;
 }
 
 /**
@@ -210,77 +188,65 @@ export default {
 
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
+    const configured =
+      Number.isInteger(entry?.max_pages) && entry.max_pages > 0
+        ? Math.min(entry.max_pages, MAX_PAGES_CAP)
+        : DEFAULT_MAX_PAGES;
+
+    const maxPages = probing ? Math.min(configured, ctx.maxPages) : configured;
+
     /** @type {Map<string, Job>} */
     const byId = new Map();
     const errors = [];
-    // One entry per keyword, in order: a keyword whose page 1 failed is a
-    // fetch-error walk like any other, so reportWalks ranks it over a later
-    // keyword's entry-limit sample.
-    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
-    const walks = [];
+    // Why part of the board went unread, first cause first; null while it is whole.
+    let partialReason = null;
 
-    /** A response the parser cannot read: the markup changed, never a partial read. */
-    const fatal = (/** @type {unknown} */ err) => Object.assign(/** @type {Error} */ (err), { pracecFatal: true });
     for (const keyword of keywords) {
-      /** @param {number} page @param {number} index */
-      const fetchPage = async (page, index) => {
+      let total = 0;
+      let lastPage = 1;
+      let rows = 0;
+      for (let page = 1; page <= lastPage; page++) {
+        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+
         let html;
         try {
-          // redirect:'manual': a 3xx is never followed, but its Location is
-          // read, so the source's own last-page redirect is told apart from a
-          // redirect anywhere else (a challenge, a login, a moved search).
-          html = await fetchTextWithRetry(ctx, buildSearchUrl(keyword, page, location), { redirect: 'manual' });
+          html = await fetchTextWithRetry(ctx, buildSearchUrl(keyword, page, location), { redirect: 'error' });
         } catch (err) {
-          // A page past the last redirects to the last page of the SAME
-          // search: the source's own "no such page", so the walk has reached
-          // the end. Any other redirect is a failed page.
-          if (index > 0 && isLastPageRedirect(err, keyword, page, location)) return { rows: [], items: [], next: null };
-          throw err;
+          if (probing) throw err;
+          const message = (err && /** @type {Error} */ (err).message) || err;
+          partialReason ??= 'fetch-error';
+          if (page === 1) errors.push([keyword, message]);
+          else {
+            console.error(`⚠️  pracecz: "${keyword}" page ${page} failed (${message}) — kept ${rows} offers`);
+          }
+          break;
         }
-        let totalItems;
-        let items;
-        try {
-          ({ totalItems, items } = extractResults(html));
-        } catch (err) {
-          throw fatal(err);
-        }
-        /** @type {Array<{ id: string, job: Job }>} */
-        const kept = [];
+
+        const { totalItems, items } = extractResults(html);
         for (const item of items) {
           const job = normalizeItem(item);
-          if (job) kept.push({ id: String(item.metadata.advertId), job });
+          if (!job) continue;
+          rows++;
+          const id = String(item.metadata.advertId);
+          if (!byId.has(id)) byId.set(id, job);
         }
-        if (index === 0 && totalItems > 0 && !kept.length) {
-          throw fatal(new Error(`pracecz: "${keyword}" reports ${totalItems} offers but none parsed — page markup changed?`));
+        if (page === 1 && totalItems > 0 && !rows) {
+          throw new Error(`pracecz: "${keyword}" reports ${totalItems} offers but none parsed — page markup changed?`);
         }
-        // Progress counts every row the source returned, id or not, so rows
-        // normalization drops do not read as "no new ids" or as empty. A short
-        // page, counted in the source's items, is the natural end.
-        return { rows: items, items: kept, total: totalItems, next: items.length < PAGE_SIZE ? null : page + 1 };
-      };
+        if (!items.length) break;
 
-      let walk;
-      try {
-        walk = await paginate(ctx, entry, {
-          start: 1, fetchPage, idOf: (row) => row.id,
-          rowId: (/** @type {any} */ item) => item?.metadata?.advertId,
-          delayMs: INTER_PAGE_DELAY_MS,
-        });
-      } catch (err) {
-        // A page-1 failure (any failure under a probe) — the probe needs it unwrapped.
-        if (probing) throw err;
-        if (/** @type {any} */ (err)?.pracecFatal) throw err;
-        errors.push([keyword, (err && /** @type {Error} */ (err).message) || err]);
-        walks.push({ reason: 'fetch-error', fetched: 0 });
-        continue;
+        if (page === 1) {
+          total = totalItems;
+          lastPage = Math.min(Math.ceil(total / PAGE_SIZE), maxPages);
+        }
+        // A short page is the board's natural end even when the total read on
+        // page 1 promised more (it can shrink mid-walk): the cut needs a full
+        // page, counted in the source's items before normalization drops any.
+        if (page === maxPages && items.length >= PAGE_SIZE && Math.ceil(total / PAGE_SIZE) > maxPages && !probing) {
+          console.error(`⚠️  pracecz: ${entryName} truncated at max_pages=${maxPages} (${rows} of ${total} offers for "${keyword}") — narrow the keyword, set pracecz.location, or raise max_pages`);
+          partialReason ??= 'page-cap';
+        }
       }
-      if (/** @type {any} */ (walk.error)?.pracecFatal) throw walk.error;
-      if (walk.error) {
-        const message = (walk.error && /** @type {Error} */ (walk.error).message) || walk.error;
-        console.error(`⚠️  pracecz: "${keyword}" page ${walk.pages + 1} failed (${message}) — kept ${walk.items.length} offers`);
-      }
-      walks.push(walk.truncated);
-      for (const { id, job } of walk.items) if (!byId.has(id)) byId.set(id, job);
     }
 
     if (errors.length === keywords.length) {
@@ -292,9 +258,10 @@ export default {
 
     const jobs = [...byId.values()];
     // Part of the board was never read: a keyword failed on page 1 while another
-    // answered, a later page failed, or an entry max_pages sampled a keyword.
-    // scan.mjs takes a board's health from the returned array, so the result
-    // says so; unmarked, the board is logged reachable as if fully read.
-    return reportWalks(jobs, 'pracecz', entryName, walks);
+    // answered, a later page failed, or max_pages cut a keyword the source says
+    // has more. scan.mjs takes a board's health from the returned array, so the
+    // result says so; unmarked, the board is logged reachable as if fully read.
+    if (partialReason) markTruncated(jobs, partialReason, { fetched: jobs.length });
+    return jobs;
   },
 };

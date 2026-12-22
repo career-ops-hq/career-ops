@@ -1897,11 +1897,15 @@ export default {
     // Multi-keyword: a fetch error leaves later keywords unqueried, which is
     // the partial read that matters most, so it wins the canonical marker.
     if (!probe) {
-      // On the split path a failed slice is marked first: a sample never
-      // replaces it (markTruncated), so max_pages is not blamed for it.
-      const readFailed = useSplitPath ? failedRead : anyKeywordFetchError;
-      if (readFailed) markTruncated(jobs, STOP_REASON.FETCH_ERROR, { fetched: jobs.length });
-      if ((useSplitPath || !readFailed) && walkCuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, walkCuts);
+      // A failed read goes through reportWalks with the walks' own cuts, so the
+      // printed line and the mark always name the same cause: a failure
+      // outranks a sample, and on the split path the root's source window
+      // stands. A failed keyword leaves later keywords unread, so it comes first.
+      const failure = { reason: STOP_REASON.FETCH_ERROR, fetched: jobs.length };
+      const cuts = useSplitPath
+        ? (failedRead ? [...walkCuts, failure] : walkCuts)
+        : (anyKeywordFetchError ? [failure, ...walkCuts] : walkCuts);
+      if (cuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, cuts);
       // A time-budget stop before the posting list was complete. Only such a
       // stop sets budgetExhausted, so a time stop during detail enrichment
       // (every posting in hand) stays untagged. On the split path an earlier

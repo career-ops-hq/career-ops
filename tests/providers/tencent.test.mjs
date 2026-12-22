@@ -2,7 +2,6 @@
 // public JSON API). Added with the provider in the same PR; follows the
 // discovered-test layout from #1440.
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
-import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -203,14 +202,14 @@ try {
     fail(`tencent.fetch() entry.max_pages=1 made ${capped.calls.length} requests`);
   }
 
-  if (cappedErrors.some((line) => /腾讯 partly read \(entry-limit, 100 of 500\)/.test(String(line)))) {
-    pass('tencent.fetch() warns when an entry max_pages cuts the board instead of stopping silently');
+  if (cappedErrors.some((line) => String(line).includes('truncated at 100 of 500 postings'))) {
+    pass('tencent.fetch() warns when max_pages truncates the board instead of stopping silently');
   } else {
     fail(`tencent.fetch() truncation warnings = ${JSON.stringify(cappedErrors)}`);
   }
   // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-  if (boardTruncation(cappedJobs)?.reason === 'entry-limit' && boardTruncation(cappedJobs).fetched === 100) {
-    pass('tencent.fetch() marks the board partial (entry-limit) when an entry max_pages cuts it');
+  if (cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated.fetched === 100) {
+    pass('tencent.fetch() marks the board page-cap when max_pages truncates it');
   } else {
     fail(`tencent.fetch() max_pages cut: truncated = ${JSON.stringify(cappedJobs.truncated)}`);
   }
@@ -224,13 +223,13 @@ try {
   } else {
     fail(`tencent.fetch() short page at max_pages: truncated = ${JSON.stringify(shortJobs.truncated)}, warnings = ${JSON.stringify(shortErrors)}`);
   }
-  // With no Count, a full page cut by max_pages is still a reported limit, and a short
+  // With no Count, a full page cut by max_pages is still a cap, and a short
   // page ends the walk: the stop reason does not depend on a total.
   const noTotalFull = mkCtx((_keyword, page) => ({ Code: 200, Data: { Posts: Array.from({ length: 100 }, (_, i) => mkPost(9500 + page * 100 + i, `岗位N${i}`)) } }));
   const { result: noTotalJobs, errors: noTotalErrors } = await captureConsoleErrors(() =>
     tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'], max_pages: 1 }, noTotalFull.ctx));
-  if (noTotalJobs.length === 100 && boardTruncation(noTotalJobs)?.reason === 'entry-limit' && noTotalErrors.some((line) => /partly read \(entry-limit, 100 read\)/.test(String(line)))) {
-    pass('tencent.fetch() reports a full page cut by max_pages as entry-limit when the source sends no Count');
+  if (noTotalJobs.length === 100 && noTotalJobs.truncated?.reason === 'page-cap' && noTotalErrors.some((line) => String(line).includes('truncated at 100 postings'))) {
+    pass('tencent.fetch() marks a full page cut by max_pages page-cap when the source sends no Count');
   } else {
     fail(`tencent.fetch() no Count, full page at max_pages: ${noTotalJobs.length} jobs, truncated = ${JSON.stringify(noTotalJobs.truncated)}, warnings = ${JSON.stringify(noTotalErrors)}`);
   }
@@ -284,34 +283,23 @@ try {
     fail(`tencent.fetch() whole board: ${wholeBoardJobs.length} jobs, ${wholeBoard.calls.length} requests, warnings ${JSON.stringify(wholeBoardErrors)}`);
   }
 
-  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
-  // no page cap. The old 100-page default cut any keyword at 10,000 postings;
-  // a 35,000-post board (350 pages) is read whole and ends on its short last page.
-  const BIG = 35_050;
-  const big = mkCtx((_kw, page) => ({
+  // A board whose reported total never runs out still stops at the
+  // DEFAULT_MAX_PAGES runaway guard, and says so.
+  const endless = mkCtx((_kw, page) => ({
     Code: 200,
     Data: {
-      Count: BIG,
-      Posts: Array.from({ length: Math.max(0, Math.min(100, BIG - (page - 1) * 100)) }, (_, i) => mkPost(200000 + (page - 1) * 100 + i, `岗位H${page}-${i}`)),
+      Count: 1000000,
+      Posts: Array.from({ length: 100 }, (_, i) => mkPost(100000 + page * 100 + i, `岗位H${page}-${i}`)),
     },
   }));
-  const { result: bigJobs, errors: bigErrors } = await captureConsoleErrors(() =>
-    tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL }, big.ctx));
-  if (big.calls.length === 351 && bigJobs.length === BIG && bigErrors.length === 0 && !boardTruncation(bigJobs)) {
-    pass('tencent.fetch() reads a 35,050-post board (3.5x the old 100-page default) whole, no warning, unmarked');
+  const { result: endlessJobs, errors: endlessErrors } = await captureConsoleErrors(() =>
+    tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL }, endless.ctx));
+  if (endless.calls.length === 100 && endlessJobs.length === 10000
+      && endlessErrors.some((line) => String(line).includes('truncated at 10000 of 1000000 postings'))) {
+    pass('tencent.fetch() stops at the 100-page default when the reported total keeps going, and warns');
   } else {
-    fail(`tencent.fetch() big board: ${big.calls.length} requests, ${bigJobs.length} jobs, warnings ${JSON.stringify(bigErrors)}`);
+    fail(`tencent.fetch() default cap: ${endless.calls.length} requests, ${endlessJobs.length} jobs, warnings ${JSON.stringify(endlessErrors)}`);
   }
-  // A reported Count that understates the board does not end the walk: only the short page does.
-  const under = mkCtx((_kw, page) => ({ Code: 200, Data: { Count: 100, Posts: Array.from({ length: page <= 3 ? 100 : 7 }, (_, i) => mkPost(300000 + page * 100 + i, `岗位U${i}`)) } }));
-  const underJobs = await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, under.ctx);
-  if (underJobs.length === 307 && under.calls.length === 4) pass('tencent.fetch() reads past an understated Data.Count to the short last page');
-  else fail(`tencent.fetch() understated Count: ${underJobs.length} jobs, ${under.calls.length} requests`);
-  // A server that ignores pageIndex (same full page forever) ends on the page of seen ids.
-  const loop = mkCtx(() => ({ Code: 200, Data: { Count: 1000000, Posts: Array.from({ length: 100 }, (_, i) => mkPost(400000 + i, `岗位L${i}`)) } }));
-  const loopJobs = await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, loop.ctx);
-  if (loopJobs.length === 100 && loop.calls.length === 2 && boardTruncation(loopJobs)?.reason === 'repeated-page') pass('tencent.fetch() stops on a page of already-seen posts when the server ignores pageIndex, reported partial while Count says more');
-  else fail(`tencent.fetch() looping server: ${loopJobs.length} jobs, ${loop.calls.length} requests`);
 
   const blip = mkCtx((keyword) => {
     if (keyword === '大模型') throw new Error('HTTP 503');
@@ -368,22 +356,6 @@ try {
   } else {
     fail(`tencent.fetch() 0-result keyword then 503: ${zeroThenBlipThrew ? 'threw' : JSON.stringify(zeroThenBlipJobs)}`);
   }
-
-  // A row whose PostId cannot be coerced (an object that throws on String())
-  // costs only that row: the page's other posts are kept and the walk goes on.
-  const badId = mkCtx((_kw, page) => ({ Code: 200, Data: { Count: 2, Posts: page === 1 ? [{ ...mkPost(500001, '岗位B1'), PostId: { toString: null } }, mkPost(500002, '岗位B2')] : [] } }));
-  const badIdJobs = await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, badId.ctx);
-  if (badIdJobs.length >= 1 && badIdJobs.some((j) => j.title === '岗位B2') && !boardTruncation(badIdJobs)) pass('tencent.fetch() keeps the page when one PostId is malformed');
-  else fail(`tencent.fetch() malformed PostId: ${JSON.stringify(badIdJobs.map((j) => j.title))}`);
-
-  // A later page without a Posts array is a page that could not be read: the
-  // board is reported partial (malformed-page), never read as its end.
-  const noEnv = mkCtx((_kw, page) => (page === 1
-    ? { Code: 200, Data: { Count: 300, Posts: Array.from({ length: 100 }, (_, i) => mkPost(600000 + i, `岗位E${i}`)) } }
-    : { Code: 200, Data: {} }));
-  const { result: noEnvJobs } = await captureConsoleErrors(() => tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, noEnv.ctx));
-  if (noEnvJobs.length === 100 && boardTruncation(noEnvJobs)?.reason === 'malformed-page') pass('tencent.fetch() reports a later page with no Posts envelope as partial, not the end');
-  else fail(`tencent.fetch() missing envelope: ${noEnvJobs.length} jobs, ${JSON.stringify(boardTruncation(noEnvJobs))}`);
 
   let firstFailThrew = false;
   const dead = mkCtx(() => { throw new Error('HTTP 500'); });

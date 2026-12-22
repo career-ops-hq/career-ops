@@ -223,15 +223,16 @@ try {
     else fail(`paginate malformed id: ${w.items.length}, end=${w.end}`);
   }
 
-  // 15. Id-less rows get a stable key: a re-served page of them ends the walk,
-  // a page of different id-less rows is progress.
+  // 15. Id-less rows get a stable key: a repeated page of them stops the walk,
+  // partial because no id proves they are the same postings; different id-less
+  // rows are progress.
   {
     const calls = { n: 0 };
     const same = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => { calls.n++; return { items: [{ title: 'a' }, { title: 'b' }], next: o + 1 }; } });
     const diff = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => (o < 5 ? { items: [{ title: `t${o}` }], next: o + 1 } : { items: [], next: null }) });
-    if (same.end === 'no-new-ids' && calls.n === 2 && diff.end === 'empty' && diff.items.length === 5
+    if (same.truncated?.reason === 'repeated-page' && calls.n === 2 && diff.end === 'empty' && diff.items.length === 5
       && rowFingerprint({ a: 1, b: 2 }) === rowFingerprint({ b: 2, a: 1 }) && rowFingerprint({ a: 1n }) !== rowFingerprint({ a: 2n }))
-      pass('paginate: id-less rows are keyed by a stable fingerprint, so a re-served page ends the walk and new rows still count');
+      pass('paginate: id-less rows are keyed by a stable fingerprint, so a repeated page stops the walk (partial) and new rows still count');
     else fail(`paginate fingerprint: same=${same.end}/${calls.n}, diff=${diff.end}/${diff.items.length}`);
   }
   // 16. A page without a row list is a failed page, never an empty board.

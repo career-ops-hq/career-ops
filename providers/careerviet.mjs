@@ -44,8 +44,7 @@ import { citySlug } from './_city-slug.mjs';
 // exactly like itviec.mjs — a broken parser must look like a broken board,
 // never a market with no jobs.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 
@@ -54,9 +53,11 @@ export { visibleText } from './_html-to-text.mjs';
 const TRUSTED_HOST = 'careerviet.vn';
 const BASE_URL = 'https://careerviet.vn/viec-lam';
 
-/* The listing is read to its proven end (providers/_paginate.mjs): a page that
- * parses to no cards, or a page of only already-seen postings. No page count
- * ends the walk; `max_pages` on the entry is an explicit, reported sample. */
+/** Pages run ~50 postings; 10 covers the freshest slice of the board. */
+const DEFAULT_MAX_PAGES = 10;
+
+/** Hard ceiling on a configured `max_pages`, so one entry cannot sweep forever. */
+const MAX_PAGES_CAP = 50;
 
 /**
  * Pacing between pages of the SAME board. No 429 was observed while probing
@@ -259,16 +260,6 @@ export function assertParsedSomething(html, url) {
   );
 }
 
-/**
- * Every job-item card id on a listing page, parsed or not: the walk's
- * progress rows (providers/_paginate.mjs).
- * @param {string} html
- * @returns {string[]}
- */
-export function listingCardIds(html) {
-  return [...String(html ?? '').matchAll(new RegExp(CARD_SPLIT_RE.source, 'g'))].map((m) => m[1]);
-}
-
 /** @type {Provider} */
 export default {
   id: 'careerviet',
@@ -278,10 +269,23 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    // `ctx.maxPages` is verify-portals' health probe (it passes 1): paginate()
-    // bounds it silently. `max_pages` on the entry is a reported sample.
-    /** @param {number} page */
-    const fetchPage = async (page) => {
+    // `max_pages` on the portals entry is the user's setting; `ctx.maxPages` is a
+    // caller-side bound — verify-portals' health probe passes 1. Same shape as itviec.mjs.
+    const entryMaxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
+      ? Math.min(entry.max_pages, MAX_PAGES_CAP)
+      : DEFAULT_MAX_PAGES;
+    const maxPages = Math.min(
+      entryMaxPages,
+      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
+    );
+
+    /** @type {any[]} */
+    const jobs = [];
+    const seen = new Set();
+
+    for (let page = 1; page <= maxPages; page++) {
+      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+
       const url = assertCareerVietUrl(buildListUrl(entry, page));
       const html = await fetchTextWithRetry(ctx, url, {
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
@@ -289,19 +293,22 @@ export default {
       });
 
       const parsed = parseListingPage(html);
-      // Any page that parses to nothing while it still carries job cards is a
-      // markup change: page 1 fails the board, a later page is a reported
-      // 'malformed-page' partial read. A page with no card at all is the end.
       if (parsed.length === 0) {
-        try {
-          assertParsedSomething(html, url);
-        } catch (err) {
-          throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
-        }
+        // Page 1 parsing to nothing is a hard failure; a later page running dry
+        // is just the end of the board.
+        if (page === 1) assertParsedSomething(html, url);
+        break;
       }
-      return { rows: listingCardIds(html), items: parsed, next: page + 1 };
-    };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
-    return reportWalks(walk.items, 'careerviet', entry?.name, [walk.truncated]);
+
+      const before = seen.size;
+      for (const job of parsed) {
+        if (seen.has(job.url)) continue;
+        seen.add(job.url);
+        jobs.push(job);
+      }
+      if (seen.size === before) break;
+    }
+
+    return jobs;
   },
 };

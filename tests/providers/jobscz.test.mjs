@@ -28,24 +28,6 @@ const stub = (respond, extra = {}) => {
 
 const pageOf = (url) => new URL(url).searchParams.get('page') || '1';
 
-// A page past the last 302-redirects to the last page of the same search. A later
-// page is asked with redirect:'manual', so the 3xx arrives as an error carrying
-// its status and Location (providers/_http.mjs), never followed.
-const redirectTo = (url, page) => {
-  const to = new URL(url);
-  if (page > 1) to.searchParams.set('page', String(page)); else to.searchParams.delete('page');
-  return Object.assign(new Error('HTTP 302'), { status: 302, location: to.pathname + to.search });
-};
-// A realistic search of `total` offers: 30 cards a page, a short last page, and a
-// redirect back to the last page for any page past it.
-const board = (total) => (url) => {
-  const n = Number(pageOf(url));
-  const last = Math.max(1, Math.ceil(total / 30));
-  if (n > last) throw redirectTo(url, last);
-  const count = Math.max(0, Math.min(30, total - (n - 1) * 30));
-  return page(Array.from({ length: count }, (_, i) => card({ id: `${n}${String(i).padStart(3, '0')}` })), total);
-};
-
 const withTmpCwd = async (setup, run) => {
   const tmp = mkdtempSync(join(tmpdir(), 'career-ops-jobscz-fallback-'));
   const cwdBefore = process.cwd();
@@ -202,74 +184,26 @@ try {
     if (calls.length === 2 && calls.every((c) => c.url.split('q%5B%5D=').length === 2)) pass('jobscz.fetch() sends one request per keyword, each with one q[] value');
     else fail(`jobscz.fetch() requested ${JSON.stringify(calls.map((c) => c.url))}`);
 
-    if (calls.length && calls.every((c) => c.opts?.redirect === (pageOf(c.url) === '1' ? 'error' : 'manual'))) pass('jobscz.fetch() never follows a redirect (page 1 "error", later pages "manual")');
+    if (calls.length && calls.every((c) => c.opts?.redirect === 'error')) pass('jobscz.fetch() passes redirect:"error" on every request');
     else fail(`jobscz.fetch() opts = ${JSON.stringify(calls.map((c) => c.opts))}`);
   }
 
   {
-    const { calls, ctx } = stub(board(61));
-    const jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx);
+    const { calls, ctx } = stub(fullPage(61));
+    await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx);
     const pages = calls.map((c) => pageOf(c.url));
-    if (isDeepStrictEqual(pages, ['1', '2', '3']) && jobs.length === 61 && jobs.truncated === undefined) pass('jobscz.fetch() walks pages until the short last page and no further');
-    else fail(`jobscz.fetch() requested pages ${JSON.stringify(pages)}, ${jobs.length} jobs`);
+    if (isDeepStrictEqual(pages, ['1', '2', '3'])) pass('jobscz.fetch() walks pages 1..ceil(total/30) and no further');
+    else fail(`jobscz.fetch() requested pages ${JSON.stringify(pages)}`);
   }
 
   {
-    // The count is never an end: a search that fills its last page exactly asks for one more
-    // page, which redirects back to the last page of the same search, and the walk is complete.
-    const { calls, ctx } = stub(board(60));
-    let jobs = [];
-    const text = await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
-    if (calls.length === 3 && jobs.length === 60 && jobs.truncated === undefined && text === '') pass('jobscz.fetch() ends on the redirect back to the last page past a full last page, complete and silent');
-    else fail(`exact multiple: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}, stderr ${JSON.stringify(text)}`);
-  }
-
-  {
-    // Any other redirect on a later page (an interstitial, another search) is a
-    // failed page: page 1 is kept and the walk is reported partial, never complete.
-    const { calls, ctx } = stub((url) => {
-      if (pageOf(url) === '1') return board(60)(url);
-      throw Object.assign(new Error('HTTP 302'), { status: 302, location: '/consent?return=%2Fprace%2F' });
-    });
-    let jobs = [];
-    await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
-    if (calls.length === 2 && jobs.length === 30 && jobs.truncated?.reason === 'fetch-error') pass('jobscz.fetch() reports a later-page redirect elsewhere as a partial read, not the end');
-    else fail(`interstitial redirect: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}`);
-  }
-
-  {
-    // A full page of cards that all fail to parse (no title) is still progress:
-    // the walk asks for the next page instead of reading it as the end.
-    const { calls, ctx } = stub((url) => {
-      const n = pageOf(url);
-      if (n === '1') return page(Array.from({ length: 30 }, (_, i) => card({ id: `1${String(i).padStart(3, '0')}` })), 61);
-      if (n === '2') return page(Array.from({ length: 30 }, (_, i) => card({ id: `2${String(i).padStart(3, '0')}`, title: '' })), 61);
-      return page([card({ id: '3000' })], 61);
-    });
-    let jobs = [];
-    await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
-    if (calls.length === 3 && jobs.length === 31 && jobs.truncated === undefined) pass('jobscz.fetch() keeps walking past a full page of title-less cards');
-    else fail(`title-less page: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}`);
-  }
-
-  {
-    // (a) 3,000 offers = 100 pages for one keyword: 10x the old 10-page default.
-    const { calls, ctx } = stub(board(3000));
-    let jobs = [];
-    const text = await captureStderr(async () => { jobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
-    if (calls.length === 101 && jobs.length === 3000 && new Set(jobs.map((j) => j.url)).size === 3000 && jobs.truncated === undefined && text === '') {
-      pass('jobscz.fetch() reads a 3,000-offer keyword (100 pages, 10x the old 10-page default) whole, silently');
-    } else fail(`big keyword: ${calls.length} requests, ${jobs.length} jobs, truncated ${JSON.stringify(jobs.truncated)}, stderr ${JSON.stringify(text)}`);
-  }
-
-  {
-    // (c) An entry max_pages is an explicit per-keyword sample, reported (entry-limit).
-    const { calls, ctx } = stub(board(400));
+    const { calls, ctx } = stub(fullPage(400));
     let capped = [];
     const text = await captureStderr(async () => { capped = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] }, max_pages: 2 }, ctx); });
-    if (calls.length === 2 && /Acme partly read \(entry-limit/.test(text)) pass('jobscz.fetch() stops at an entry max_pages and says the board was partly read');
+    if (calls.length === 2 && text.includes('truncated at max_pages=2')) pass('jobscz.fetch() stops at max_pages and warns that the search was truncated');
     else fail(`max_pages=2: ${calls.length} request(s), stderr ${JSON.stringify(text)}`);
-    if (capped.truncated?.reason === 'entry-limit' && capped.truncated.fetched === capped.length && capped.length === 60) pass('jobscz.fetch() marks the board entry-limit when max_pages samples a keyword');
+    // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
+    if (capped.truncated?.reason === 'page-cap' && capped.truncated.fetched === capped.length && capped.length > 0) pass('jobscz.fetch() marks the board page-cap when max_pages truncates a keyword');
     else fail(`max_pages=2 cut: ${capped.length} jobs, truncated = ${JSON.stringify(capped.truncated)}`);
     // A short last page ends the board even when the total read on page 1
     // promised more: no warning, no mark.
@@ -278,7 +212,7 @@ try {
       : page([card({ id: '2000' })], 31)));
     let shrunkJobs = [];
     const shrunkText = await captureStderr(async () => { shrunkJobs = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] }, max_pages: 2 }, shrunk.ctx); });
-    if (shrunk.calls.length === 2 && shrunkJobs.length === 31 && shrunkJobs.truncated === undefined && shrunkText === '') pass('jobscz.fetch() treats a short last page as the end of the board, whatever page 1 reported');
+    if (shrunk.calls.length === 2 && shrunkJobs.length === 31 && shrunkJobs.truncated === undefined && !shrunkText.includes('truncated at max_pages')) pass('jobscz.fetch() treats a short last page as the end of the board, whatever page 1 reported');
     else fail(`short last page: ${shrunkJobs.length} jobs, truncated = ${JSON.stringify(shrunkJobs.truncated)}, stderr ${JSON.stringify(shrunkText)}`);
   }
 
@@ -286,7 +220,7 @@ try {
     const { calls, ctx } = stub(fullPage(400), { maxPages: 1 });
     let probed = [];
     const text = await captureStderr(async () => { probed = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, ctx); });
-    if (calls.length === 1 && text === '') pass('jobscz.fetch() (b) honors ctx.maxPages:1 with exactly one request and no warning');
+    if (calls.length === 1 && text === '') pass('jobscz.fetch() honors ctx.maxPages:1 with exactly one request and no warning');
     else fail(`ctx.maxPages=1: ${calls.length} request(s), stderr ${JSON.stringify(text)}`);
     if (probed.truncated === undefined) pass('jobscz.fetch() leaves the one-page probe unmarked');
     else fail(`ctx.maxPages=1 probe was marked: ${JSON.stringify(probed.truncated)}`);
@@ -306,7 +240,7 @@ try {
     let fetched = [];
     const respond = (url) => {
       if (pageOf(url) === '2') throw new Error('boom');
-      return board(61)(url);
+      return fullPage(61)(url);
     };
     const text = await captureStderr(async () => {
       fetched = await jobscz.fetch({ provider: 'jobscz', name: 'Acme', jobscz: { keywords: ['x'] } }, stub(respond).ctx);

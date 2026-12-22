@@ -1,12 +1,12 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks, rowFingerprint } from './_paginate.mjs';
 
 // kariyer.net — Turkey's largest job board (operator: Kariyer.net Elektronik
 // Yayıncılık ve İletişim Hizmetleri A.Ş., named in the site's own footer).
@@ -74,17 +74,13 @@ import { paginate, reportWalks, rowFingerprint } from './_paginate.mjs';
 //    those three repeat on every page. They are real postings, so they are not
 //    dropped — they are de-duplicated by URL like any other repeat.
 //
-// The walk ends only on proof the board is done (providers/_paginate.mjs): a
-// page shorter than `size`, an empty page, or a page of postings already read.
-// The source's `totalJobCount` never ends the loop. The gateway clamps
-// `currentPage` above 100 server-side (it re-serves page 100), so a page with
-// nothing new while `totalJobCount` reports more than was read is the gateway
-// refusing to page further: that walk is reported as a 'source-window' partial
-// read, never returned as the whole board. A failed later page, or an entry
-// `max_pages` (an explicit sample), is reported partial the same way, with the
-// canonical `jobs.truncated = { reason, fetched, total }` marker, so scan.mjs
-// logs the board `partial` instead of `reachable`; a health probe (ctx.maxPages)
-// and a naturally-ended walk are never marked.
+// The walk stops on the board's own natural end (a page shorter than `size`,
+// then an empty one) and is bounded by this provider's own page ceiling; the
+// source's `totalJobCount` is never what decides the loop. A walk the ceiling
+// or a failed page cuts short carries the canonical
+// `jobs.truncated = { reason, fetched, total }` marker (`markTruncated()` in
+// `lib/board-truncation.mjs`), so scan.mjs logs the board `partial` instead of
+// `reachable`; a health probe and a naturally-ended walk are never marked.
 //
 // --- URL / dedup key --------------------------------------------------------
 //
@@ -146,6 +142,12 @@ const DETAIL_URL = `${API_ORIGIN}/job`;
 // was observed to truncate mid-body, and a small page size multiplies the
 // request count for no gain.
 const PAGE_SIZE = 2000;
+// Safety bound, not a coverage setting: 50 pages × 2,000 rows = 100,000
+// postings, ~4.4× the board measured on 2026-11-16.
+const DEFAULT_MAX_PAGES = 50;
+// The gateway clamps `currentPage` above 100 server-side, so a larger
+// `max_pages` on the entry cannot buy more than this.
+const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 200;
 const REQUEST_TIMEOUT_MS = 30_000;
 const DETAIL_PACE_MS = 250;
@@ -334,6 +336,13 @@ function assertKariyerApiUrl(url) {
   return url;
 }
 
+/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
+function resolveMaxPages(entry) {
+  const v = entry?.max_pages;
+  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
+  return DEFAULT_MAX_PAGES;
+}
+
 /** @param {any} entry */
 function parseConfig(entry) {
   const cfg = entry?.kariyer || {};
@@ -386,77 +395,102 @@ export default {
   async fetch(entry, ctx) {
     assertKariyerApiUrl(SEARCH_URL);
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const entryMaxPages = resolveMaxPages(entry);
+    // ctx.maxPages is verify-portals' "first page only" health probe — it always
+    // wins over the entry's own bound.
+    const maxPages = Math.min(entryMaxPages, probing ? ctx.maxPages : Number.POSITIVE_INFINITY);
     const label = text(entry?.name) || 'kariyer.net';
-    // Raw row ids already read, for telling the gateway's page clamp from the board's end.
-    const rawSeen = new Set();
+    const jobs = [];
+    const seen = new Set();
+    let stopReason = 'complete';
+    /** @type {number|undefined} */
+    let reportedTotal;
 
-    /** A raw row's source id, else null (the walk then fingerprints it). @param {any} item */
-    const rawId = (item) => (item && typeof item === 'object' ? coerceId(item.id) : null);
-    const walk = await paginate(ctx, entry, {
-      start: 1,
-      idOf: (job) => job.url,
-      // Every raw row counts as progress, kept or not (the 3 promoted pins
-      // repeat on every page and dedupe by URL).
-      rowId: rawId,
-      // While probing, a ctx.fetch* rejection (e.g. ProbePageBudgetReached)
-      // propagates unwrapped (_paginate.mjs), so verify-portals reads it as
-      // "live, count unknown". A first page that cannot be fetched always
-      // throws: returning [] would read as a live but empty board.
-      delayMs: INTER_PAGE_DELAY_MS,
-      fetchPage: async (page) => {
-        const json = await fetchJsonWithRetry(ctx, SEARCH_URL, {
+    for (let page = 1; page <= maxPages; page++) {
+      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+
+      let json;
+      try {
+        json = await fetchJsonWithRetry(ctx, SEARCH_URL, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ currentPage: page, size: PAGE_SIZE, ...SEARCH_SORT }),
           redirect: 'error',
           timeoutMs: REQUEST_TIMEOUT_MS,
         });
+      } catch (err) {
+        // While probing, a ctx.fetch* rejection (e.g. ProbePageBudgetReached)
+        // must propagate unwrapped so verify-portals reads it as "live, count
+        // unknown" rather than a broken board.
+        if (probing) throw err;
+        // A first page that cannot be fetched has nothing to keep, and
+        // returning [] would read as a live but empty board: fail loud.
+        if (page === 1) throw err;
+        stopReason = 'fetch-error';
+        console.error(`⚠️  kariyer: ${label} — page ${page} failed after retries (${err?.message}); keeping ${jobs.length} postings`);
+        break;
+      }
 
-        const items = json?.data?.jobs?.items;
-        if (!Array.isArray(items)) {
-          const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
-          throw new Error(
-            `kariyer: unexpected response on page ${page} — expected { data: { jobs: { items: [...] } } }, got keys: [${got}]`,
-          );
-        }
+      const items = json?.data?.jobs?.items;
+      if (!Array.isArray(items)) {
+        const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
+        throw new Error(
+          `kariyer: unexpected response on page ${page} — expected { data: { jobs: { items: [...] } } }, got keys: [${got}]`,
+        );
+      }
 
-        // The source's own board size, carried into the truncation marker so a
-        // partial read says how much of the board it reached. Never an end.
-        const pageTotal = json?.data?.totalJobCount;
-        const total = Number.isFinite(pageTotal) ? pageTotal : null;
+      // The source's own board size, carried into the truncation marker so a
+      // partial read says how much of the board it reached.
+      const pageTotal = json?.data?.totalJobCount;
+      if (Number.isFinite(pageTotal)) reportedTotal = pageTotal;
 
-        // The same keys the walk reads progress by.
-        const ids = items.map((item) => rawId(item) ?? rowFingerprint(item));
-        const fresh = ids.filter((id) => !rawSeen.has(id)).length;
-        for (const id of ids) rawSeen.add(id);
-        if (page > 1 && items.length > 0 && fresh === 0 && total !== null && total > rawSeen.size) {
-          throw Object.assign(
-            new Error(`kariyer: page ${page} re-served rows already read while totalJobCount reports ${total} (${rawSeen.size} read): the gateway clamps currentPage`),
-            { walkReason: 'source-window' },
-          );
-        }
+      for (const item of items) {
+        const job = normalizeKariyerJob(item, label);
+        if (!job) continue;
+        if (seen.has(job.url)) continue; // the 3 promoted pins repeat on every page
+        seen.add(job.url);
+        jobs.push(job);
+      }
 
-        /** @type {any[]} */
-        const jobsOnPage = [];
-        for (const item of items) {
-          const job = normalizeKariyerJob(item, label);
-          if (job) jobsOnPage.push(job);
-        }
-        // The stop condition reads the row count the SOURCE returned for this
-        // page, before de-duplication and before malformed rows are dropped.
-        return { rows: items, items: jobsOnPage, total, next: items.length < PAGE_SIZE ? null : page + 1 };
-      },
-    });
-    if (walk.error && !(/** @type {any} */ (walk.error)?.walkReason)) {
-      const message = walk.error instanceof Error ? walk.error.message : String(walk.error);
-      console.error(`⚠️  kariyer: ${label} — page ${walk.pages + 1} failed after retries (${message}); keeping ${walk.items.length} postings`);
+      // The stop conditions read the row count the SOURCE returned for this
+      // page, before de-duplication and before malformed rows are dropped.
+      const rawCount = items.length;
+      if (rawCount === 0) break; // natural end of the board
+      if (rawCount < PAGE_SIZE) break; // short final page wins over the ceiling
+      if (page === maxPages) {
+        // A full page at the ceiling is only a truncation when the source's own
+        // total says more postings exist. Reaching that total means the whole
+        // board was read and the boundary page merely happened to be full — a
+        // board whose size is an exact multiple of PAGE_SIZE.
+        if (!(Number.isFinite(reportedTotal) && jobs.length >= reportedTotal)) stopReason = 'cap';
+      }
+    }
+
+    // The warning is tied to the entry's own bound, never to a ctx.maxPages
+    // probe cap: a health probe truncating on purpose is not a misconfiguration.
+    // With max_pages: 1 on the entry, maxPages === entryMaxPages holds under
+    // the probe too, so the probe is excluded by name (#7180).
+    if (stopReason === 'cap' && maxPages === entryMaxPages && !probing) {
+      // Past MAX_PAGES_CAP the gateway clamps `currentPage` anyway, so the
+      // "raise max_pages" advice would be a dead end there.
+      const advice = maxPages < MAX_PAGES_CAP
+        ? 'raise max_pages on this entry for more'
+        : `the gateway clamps currentPage at ${MAX_PAGES_CAP}, so a higher max_pages cannot help — raise PAGE_SIZE in the provider instead`;
+      console.error(`⚠️  kariyer: ${label} truncated at max_pages=${maxPages} (${jobs.length} postings) — ${advice}`);
     }
 
     // Canonical partial-read signal (`lib/board-truncation.mjs`): a board cut
-    // short by a failed page, the gateway's page clamp or an entry max_pages is
+    // short by the page ceiling or by a page that failed after retries is
     // logged `partial` in the portal-health ledger instead of `reachable`, and
-    // named in the run summary.
-    const jobs = reportWalks(walk.items, 'kariyer', label, [walk.truncated]);
+    // named in the run summary. A health probe is not a truncation — it stops
+    // below the cap by design, and a failure there throws — so it never marks,
+    // and neither does a walk that ended on the board's own short/empty page.
+    if (!probing && (stopReason === 'cap' || stopReason === 'fetch-error')) {
+      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', {
+        fetched: jobs.length,
+        ...(reportedTotal === undefined ? {} : { total: reportedTotal }),
+      });
+    }
 
     const { fetchDetails, detailLimit } = parseConfig(entry);
     if (!fetchDetails || probing) return jobs;

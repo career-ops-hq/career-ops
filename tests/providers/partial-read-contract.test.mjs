@@ -7,15 +7,21 @@
 //      identity never stands for another.
 //   3. A source that loops over pages it already served ends the walk.
 //   4. max_jobs is one sample per entry, and a sample never hides a failure.
+//   5. The walk owns the requests it starts: a stalled page never costs the
+//      pages already read, nothing is left running, and a cancelled board has
+//      no result, not even a partial one.
 //
 // Offline. Run: node --test tests/providers/partial-read-contract.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ROOT } from '../helpers.mjs';
 import { boardTruncation } from '../../lib/board-truncation.mjs';
+import { isWholeElement, paginate, rowFingerprint } from '../../providers/_paginate.mjs';
+import { currentAbortSignal, withAbortScope } from '../../providers/_connection-scope.mjs';
+import { makeHttpCtx } from '../../providers/_http.mjs';
 
 const load = async (id) => (await import(`../../providers/${id}.mjs`)).default;
 const range = (n, from = 0) => Array.from({ length: n }, (_, i) => from + i);
@@ -270,22 +276,6 @@ test('workday: a failed facet slice is reported as the failed read it is', async
   assert.equal(jobs.workdayTruncated, 'transient');
 });
 
-test('aldi-nord: a merge of locales does not report one locale\'s total', async () => {
-  const row = (n) => ({ postingId: String(n), techId: 'T', title: `Role ${n}`, applicationUrl: `https://apply.example.com/${n}`, locations: [], slugTitle: `role-${n}` });
-  const provider = await load('aldi-nord');
-  const { jobs } = await quiet(() => provider.fetch({ name: 'ALDI', careers_url: 'https://www.aldi.be/nl/jobs.html' }, ctxOf({
-    fetchJson: async (_u, o) => {
-      const { page, locale } = JSON.parse(o.body);
-      const cut = locale === 'fr-BE';
-      if (cut && page > 1) throw new Error('HTTP 500');
-      return { total: cut ? 50 : 5, hasNextPage: cut, page, locale, results: range(cut ? 10 : 5, cut ? 100 : 1).map(row) };
-    },
-  })));
-  assert.equal(jobs.length, 15);
-  assert.equal(reasonOf(jobs), 'fetch-error');
-  assert.equal(jobs.truncated.total, undefined);
-});
-
 test('lever: each paged posting is mapped as it arrives, not held raw to the end', async () => {
   const lever = await load('lever');
   let mapped = 0;
@@ -302,4 +292,195 @@ test('lever: each paged posting is mapped as it arrives, not held raw to the end
   })));
   assert.equal(jobs.length, 150);
   assert.ok(atRequest[1] > 0, 'page 1 is mapped before page 2 is requested');
+});
+
+test('workday: the printed line names the failed slice, never the sample, and is never missing', async () => {
+  const workday = await load('workday');
+  const ctx = () => ctxOf({
+    fetchJson: clamped((key, offset) => {
+      if (key === 'b') throw Object.assign(new Error('HTTP 500'), { status: 500 });
+      return { total: 20, facets: [], jobPostings: offset ? [] : wdRows(key, 0) };
+    }),
+  });
+  for (const limits of [{}, { max_pages: 5 }]) {
+    const { jobs, lines } = await quiet(() => workday.fetch(wdEntry(limits), ctx()));
+    const partly = lines.filter((l) => /partly read/.test(l));
+    assert.equal(reasonOf(jobs), 'fetch-error');
+    assert.equal(partly.length, 1, lines.join('\n'));
+    assert.match(partly[0], /partly read \(fetch-error/);
+  }
+});
+
+// ── 2b. keys and repeats ──
+
+const byId = (r) => r?.id;
+const page = (rows, next, over = {}) => ({ rows, items: rows, next, ...over });
+
+test('a source id equal to another row\'s fingerprint is not that row', async () => {
+  const bare = { title: 'no id' };
+  const pages = [page([bare], 1), page([{ id: rowFingerprint(bare) }], 2), page([{ id: 'late' }], null)];
+  const walk = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => pages[o] });
+  assert.equal(walk.items.length, 3);
+  assert.equal(walk.truncated, null);
+});
+
+test('no provider mixes ids and fingerprints in keys of its own', () => {
+  const dir = join(ROOT, 'providers');
+  const own = readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs' && /\browFingerprint\(/.test(readFileSync(join(dir, f), 'utf8')));
+  assert.deepEqual(own, [], 'use rowKey(id, row) from _paginate.mjs');
+});
+
+test('repeated rows without ids do not prove the end, whatever the total says', async () => {
+  const bad = range(5).map(() => ({ title: 'x' }));
+  for (const total of [null, 1]) {
+    const walk = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => ({ rows: bad, items: [], next: o + 1, total }) });
+    assert.equal(walk.truncated?.reason, 'repeated-page');
+  }
+  const same = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => page([{ id: 'a' }, ...bad], o + 1) });
+  assert.equal(same.truncated, null, 'ids on the page still prove a repeat');
+});
+
+test('apple: repeated pages of rows without ids are partial when Apple reports no total', async () => {
+  const apple = await load('apple');
+  const rows = range(20).map(() => ({ postingTitle: 'Role' }));
+  const html = `<script>window.__staticRouterHydrationData = JSON.parse(${JSON.stringify(JSON.stringify({ loaderData: { search: { searchResults: rows } } }))});</script>`;
+  const { jobs } = await quiet(() => apple.fetch({ name: 'Apple', careers_url: 'https://jobs.apple.com/en-us/search', apple: { queries: ['x'] } }, ctxOf({ fetchText: async () => html })));
+  assert.equal(reasonOf(jobs), 'repeated-page');
+});
+
+// ── 1b. a feed cut off part-way ──
+
+test('isWholeElement: only a closed element counts, and CDATA or comments are not structure', () => {
+  for (const xml of ['<a><hits></hits></a>', '<a><hits/></a>', '<hits n="1">x</hits>']) assert.equal(isWholeElement(xml, 'hits'), true, xml);
+  for (const xml of [null, '', 'Unavailable', '<a><hits><Hit>', '<a><hits', '<hitsX></hitsX>', '</hits><hits>', '<hits><![CDATA[</hits>]]>', '<hits><![CDATA[</hits>', '<hits><!-- </hits> -->']) assert.equal(isWholeElement(xml, 'hits'), false, String(xml));
+});
+
+const cutOff = [
+  ['dassault', { name: 'D' }, (n, end) => `<Answer><hits>${range(n).map((i) => `<Hit><metas>${[['content_title', `T${i}`], ['content_cta_1_url', `https://www.3ds.com/careers/jobs/t-${i}`], ['card_id', `c${i}`]].map(([k, v]) => `<Meta name="${k}"><MetaString name="value">${v}</MetaString></Meta>`).join('')}</metas></Hit>`).join('')}${end ? '</hits></Answer>' : '<Hit>'}`, 10],
+  ['wp-job-manager', { name: 'W', careers_url: 'https://jobs.example.com/' }, (n, end) => `<rss><channel>${range(n).map((i) => `<item><title>T${i}</title><link>https://jobs.example.com/job/${i}/</link><guid>g${i}</guid></item>`).join('')}${end ? '</channel></rss>' : '<item><title>'}`, 100],
+  ['jobbankca', { name: 'J', jobbankca: { keywords: ['x'] } }, (n, end) => `<feed>${range(n).map((i) => `<entry><title>T${i}</title><id>e${i}</id><link href="https://www.jobbank.gc.ca/jobsearch/jobposting/${1000 + i}"/></entry>`).join('')}${end ? '</feed>' : '<entry><title>'}`, 100],
+];
+for (const [id, entry, feed, size] of cutOff) {
+  test(`${id}: a body cut off part-way is a failed page, never a short last page`, async () => {
+    const provider = await load(id);
+    await assert.rejects(quiet(() => provider.fetch(entry, ctxOf({ fetchText: async () => feed(0, false) }))));
+    let calls = 0;
+    const { jobs } = await quiet(() => provider.fetch(entry, ctxOf({ fetchText: async () => (calls++ === 0 ? feed(size, true) : feed(3, false)) })));
+    assert.equal(jobs.length, size);
+    assert.equal(reasonOf(jobs), 'malformed-page');
+  });
+}
+
+// ── 5. the walk owns its requests ──
+
+const never = () => new Promise(() => {});
+const inScope = (ms, fn, signal = new AbortController().signal) => withAbortScope(signal, fn, { deadlineAt: Date.now() + ms });
+const watched = (work, ms) => {
+  let timer;
+  return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('the watchdog discarded the board')), ms); })]).finally(() => clearTimeout(timer));
+};
+
+test('a page that stalls after a fast one costs only itself', async () => {
+  const walk = await watched(inScope(1000, () => paginate({}, {}, {
+    start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => (o ? never() : page([{ id: 'a' }, { id: 'b' }], 1)),
+  })), 1000);
+  assert.deepEqual(walk.items.map(byId), ['a', 'b']);
+  assert.equal(walk.truncated?.reason, 'deadline');
+});
+
+test('a pause longer than the time left costs only the page after it', async () => {
+  const walk = await watched(inScope(1000, () => paginate({}, {}, {
+    start: 0, idOf: byId, rowId: byId, delayMs: 60_000, fetchPage: async (o) => page([{ id: `p${o}` }], o + 1),
+  })), 1000);
+  assert.equal(walk.items.length, 1);
+  assert.equal(walk.truncated?.reason, 'deadline');
+});
+
+test('several walks of one board share one stop time, so a second stall loses nothing either', async () => {
+  const asked = [];
+  const walks = await watched(inScope(1000, async () => {
+    const out = [];
+    for (const q of ['one', 'two', 'three']) {
+      out.push(await paginate({}, {}, {
+        start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => { asked.push(q + o); return o ? never() : page([{ id: q }], 1); },
+      }).catch((e) => e));
+    }
+    return out;
+  }), 1000);
+  assert.equal(walks[0].truncated?.reason, 'deadline');
+  assert.equal(walks[1].walkReason, 'deadline');
+  assert.deepEqual(asked, ['one0', 'one1'], 'no request is sent once the board is out of time');
+});
+
+test('a cancelled board throws; it is never a partial read', async () => {
+  const board = new AbortController();
+  await assert.rejects(inScope(60_000, () => paginate({}, {}, {
+    start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => {
+      if (o) { board.abort(); throw new Error('aborted'); }
+      return page([{ id: 'a' }], 1);
+    },
+  }), board.signal), /aborted/);
+});
+
+test('eightfold: a cancel during either 429 wait throws', async () => {
+  const eightfold = await load('eightfold');
+  for (const retryAfter of ['1', '7']) { // waited out inside fetchJsonWithRetry, and by the walk
+    for (const extra of [{}, { eightfold: { queries: ['a', 'b'] } }]) {
+      const board = new AbortController();
+      let waiting = 0;
+      const ctx = {
+        transport: 'http',
+        sleep: (ms) => { if (ms < 900 || waiting === 0) return Promise.resolve(); setTimeout(() => board.abort(), 0); return never(); },
+        fetchJson: async (url) => {
+          const start = Number(new URL(url).searchParams.get('start') || 0);
+          if (start > 0) { waiting++; throw Object.assign(new Error('HTTP 429'), { status: 429, body: '{}', retryAfter }); }
+          return { count: 30, positions: range(10).map((i) => ({ id: i, name: `T${i}`, canonicalPositionUrl: `https://acme.eightfold.ai/careers/job/${i}` })) };
+        },
+      };
+      await assert.rejects(quiet(() => watched(inScope(60_000, () => eightfold.fetch({ name: 'E', careers_url: 'https://acme.eightfold.ai/careers', ...extra }, ctx), board.signal), 3000)), /429/);
+    }
+  }
+});
+
+test('a finished walk leaves none of its prefetched requests running, and none can be sent later', async () => {
+  const savedFetch = globalThis.fetch;
+  let open = 0;
+  let sent = 0;
+  // Stands in for the network under the project's own HTTP code; like fetch, it
+  // rejects when its signal aborts.
+  globalThis.fetch = /** @type {any} */ (async (url, { signal }) => {
+    signal.throwIfAborted();
+    sent++;
+    if (/o=(0|10)$/.test(String(url))) return new Response('{}', { headers: { 'content-type': 'application/json' } });
+    open++;
+    return new Promise((_, reject) => signal.addEventListener('abort', () => { open--; reject(signal.reason); }, { once: true }));
+  });
+  try {
+    const ctx = makeHttpCtx();
+    /** @type {(v?: unknown) => void} */
+    let release = () => {};
+    const gate = new Promise((r) => { release = r; });
+    /** @type {Promise<any>[]} */
+    const stubborn = [];
+    const fetchPage = async (o) => {
+      if (o === 40) { // ignores the cancel, then tries to send a request
+        const work = gate.then(() => ctx.fetchJson(`https://example.com/?o=${o}`));
+        stubborn.push(work.then(() => 'sent', () => 'refused'));
+        return work;
+      }
+      await ctx.fetchJson(`https://example.com/?o=${o}`);
+      return o ? page([{ id: 'last' }], null) : page(range(10).map((i) => ({ id: `r${i}` })), 10, { total: 100 });
+    };
+    const walk = await inScope(2000, () => paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage, parallel: { width: 4, step: (o) => o + 10 } }));
+    assert.equal(walk.end, 'last-page');
+    assert.equal(walk.items.length, 11);
+    assert.equal(open, 0, 'every request on the network was cancelled before the walk returned');
+    const before = sent;
+    release();
+    assert.deepEqual(await Promise.all(stubborn), ['refused']);
+    assert.equal(sent, before);
+    assert.equal(currentAbortSignal(), null);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
 });

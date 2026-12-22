@@ -61,7 +61,7 @@ import { intInRange } from './_config-utils.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks, scalarId, rowFingerprint } from './_paginate.mjs';
+import { paginate, reportWalks, rowKey } from './_paginate.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const HOST = 'myjobs.adp.com';
@@ -266,9 +266,6 @@ export default {
     let sawRepeat = false; // a repeated page left a possible gap, even if later pages had new rows
     const seenReq = new Set();
 
-    /** Progress key of a raw list row: its reqId, else its content. */
-    const rowKey = (/** @type {any} */ row) => scalarId(coerceId(row?.reqId)) ?? rowFingerprint(row);
-
     /** @param {number} skip */
     const fetchPage = async (skip) => {
       lastSkip = skip;
@@ -279,7 +276,7 @@ export default {
       // Progress is judged on the raw rows (title-less rows included), so a
       // page of rejected rows is not read as the end.
       let fresh = 0;
-      for (const row of rows) { const k = rowKey(row); if (!seenReq.has(k)) { seenReq.add(k); fresh++; } }
+      for (const row of rows) { const k = rowKey(coerceId(row?.reqId), row); if (!seenReq.has(k)) { seenReq.add(k); fresh++; } }
       const next = skip + rawCount;
       // A short page is the last one, unless the source's own count says rows
       // are still ahead (the server clamped $top): then keep walking.

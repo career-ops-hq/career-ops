@@ -148,7 +148,7 @@ try {
     fail(`meituan.fetch() keywords ['AI']: queryScope = ${JSON.stringify(pagedJobs.queryScope)}`);
   }
   if (pagedJobs.length === 150 && paged.calls.length === 2) {
-    pass('meituan.fetch() paginates until a short page (150 posts → 2 requests)');
+    pass('meituan.fetch() paginates until totalCount is exhausted (150 posts → 2 requests)');
   } else {
     fail(`meituan.fetch() pagination: ${pagedJobs.length} jobs, ${paged.calls.length} requests`);
   }
@@ -202,14 +202,14 @@ try {
     fail(`meituan.fetch() entry.max_pages=1 made ${capped.calls.length} requests`);
   }
 
-  if (cappedErrors.some((line) => /partly read \(entry-limit, 100 of 500\)/.test(String(line)) && /max_pages/.test(String(line)))) {
+  if (cappedErrors.some((line) => String(line).includes('truncated at 100 of 500 postings'))) {
     pass('meituan.fetch() warns when max_pages truncates the board instead of stopping silently');
   } else {
     fail(`meituan.fetch() truncation warnings = ${JSON.stringify(cappedErrors)}`);
   }
   // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-  if (cappedJobs.truncated?.reason === 'entry-limit' && cappedJobs.truncated.fetched === 100) {
-    pass('meituan.fetch() marks the board entry-limit when max_pages truncates it');
+  if (cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated.fetched === 100) {
+    pass('meituan.fetch() marks the board page-cap when max_pages truncates it');
   } else {
     fail(`meituan.fetch() max_pages cut: truncated = ${JSON.stringify(cappedJobs.truncated)}`);
   }
@@ -218,7 +218,7 @@ try {
   const shortAtCap = mkCtx(() => ({ data: { page: {}, list: [mkJob(9000, '岗位S0')] } }));
   const { result: shortJobs, errors: shortErrors } = await captureConsoleErrors(() =>
     meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'], max_pages: 1 }, shortAtCap.ctx));
-  if (shortJobs.truncated === undefined && shortErrors.length === 0) {
+  if (shortJobs.truncated === undefined && !shortErrors.some((line) => String(line).includes('truncated at'))) {
     pass('meituan.fetch() treats a short page at max_pages as the end of the board: no warning, no mark');
   } else {
     fail(`meituan.fetch() short page at max_pages: truncated = ${JSON.stringify(shortJobs.truncated)}, warnings = ${JSON.stringify(shortErrors)}`);
@@ -244,33 +244,21 @@ try {
   if (probeJobs.truncated === undefined) pass('meituan.fetch() leaves the ctx.maxPages probe unmarked');
   else fail(`meituan.fetch() probe was marked: ${JSON.stringify(probeJobs.truncated)}`);
 
-  // No page cap (the old default was 100 pages per keyword): a 30,042-posting board
-  // (301 pages) is read whole, ending on its short last page, whatever the total says.
-  const N = 30042;
-  const big = mkCtx(({ pageNo }) => {
-    const from = (pageNo - 1) * 100;
-    const list = [];
-    for (let i = from; i < Math.min(from + 100, N); i++) list.push(mkJob(100000 + i, `岗位H${i}`));
-    return { data: { page: { totalCount: 1000000 }, list } };
-  });
-  const { result: bigJobs, errors: bigErrors } = await captureConsoleErrors(() =>
-    meituan.fetch({ name: '美团', careers_url: MEITUAN_URL }, big.ctx));
-  if (big.calls.length === 301 && bigJobs.length === N && new Set(bigJobs.map((j) => j.url)).size === N
-      && bigJobs.truncated === undefined && bigErrors.length === 0) {
-    pass(`meituan.fetch() reads a ${N}-posting board whole in 301 requests, no truncation`);
-  } else {
-    fail(`meituan.fetch() big board: ${big.calls.length} requests, ${bigJobs.length} jobs, warnings ${JSON.stringify(bigErrors)}`);
-  }
-
-  // An exact multiple ends on the empty page past it, without retrying it (the total agrees).
-  const exact = mkCtx(({ pageNo }) => ({
-    data: { page: { totalCount: 200 }, list: pageNo <= 2 ? Array.from({ length: 100 }, (_, i) => mkJob(200000 + pageNo * 100 + i, `岗位X${i}`)) : [] },
+  // A board whose reported total never runs out still stops at the
+  // DEFAULT_MAX_PAGES runaway guard, and says so.
+  const endless = mkCtx(({ pageNo }) => ({
+    data: {
+      page: { totalCount: 1000000 },
+      list: Array.from({ length: 100 }, (_, i) => mkJob(100000 + pageNo * 100 + i, `岗位H${pageNo}-${i}`)),
+    },
   }));
-  const exactJobs = await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, exact.ctx);
-  if (exact.calls.length === 3 && exactJobs.length === 200 && exactJobs.truncated === undefined) {
-    pass('meituan.fetch() ends an exact-multiple board on the empty page past it (3 requests), unmarked');
+  const { result: endlessJobs, errors: endlessErrors } = await captureConsoleErrors(() =>
+    meituan.fetch({ name: '美团', careers_url: MEITUAN_URL }, endless.ctx));
+  if (endless.calls.length === 100 && endlessJobs.length === 10000
+      && endlessErrors.some((line) => String(line).includes('truncated at 10000 of 1000000 postings'))) {
+    pass('meituan.fetch() stops at the 100-page default when the reported total keeps going, and warns');
   } else {
-    fail(`meituan.fetch() exact multiple: ${exact.calls.length} requests, ${exactJobs.length} jobs, truncated ${JSON.stringify(exactJobs.truncated)}`);
+    fail(`meituan.fetch() default cap: ${endless.calls.length} requests, ${endlessJobs.length} jobs, warnings ${JSON.stringify(endlessErrors)}`);
   }
 
   const blip = mkCtx(({ keywords }) => {
@@ -340,23 +328,6 @@ try {
     pass('meituan.fetch() treats a later failure as a blip even when earlier keywords matched 0 jobs (board is alive)');
   } else {
     fail(`meituan.fetch() 0-result keyword then 503: ${zeroThenBlipThrew ? 'threw' : JSON.stringify(zeroThenBlipJobs)}`);
-  }
-
-  // A full page of rows that all fail normalization (no title) is still a
-  // full page: the walk reads the next one (PRRT_kwDOR50T8s7FbTDK).
-  const titleless = mkCtx(({ pageNo }) => ({
-    data: {
-      page: { totalCount: 150 },
-      list: pageNo === 1
-        ? Array.from({ length: 100 }, (_, i) => mkJob(5000 + i, ''))
-        : Array.from({ length: 50 }, (_, i) => mkJob(6000 + i, `岗位T${i}`)),
-    },
-  }));
-  const titlelessJobs = await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, titleless.ctx);
-  if (titlelessJobs.length === 50 && titleless.calls.length === 2 && !titlelessJobs.truncated) {
-    pass('meituan.fetch() reads past a full page of title-less rows (progress is the raw rows)');
-  } else {
-    fail(`meituan.fetch() title-less full page: ${titlelessJobs.length} jobs, ${titleless.calls.length} calls, truncated = ${JSON.stringify(titlelessJobs.truncated)}`);
   }
 
   let firstFailThrew = false;

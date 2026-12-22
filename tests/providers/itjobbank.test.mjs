@@ -328,15 +328,15 @@ try {
 
   {
     let n = 0;
-    const out = await itjobbank.fetch(entry, { sleep: noSleep, fetchText: async () => page(n < 30 ? 25 : 0, 25 * n++) });
-    if (n === 31 && out.length === 750 && !out.truncated) pass('fetch() reads a board past the old 20-page default whole');
-    else fail(`fetch() big board: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
+    const out = await itjobbank.fetch(entry, { sleep: noSleep, fetchText: async () => page(25, 25 * n++) });
+    if (n === 20 && out.length === 500 && out.truncated?.reason === 'page-cap') pass('fetch() stops at its own DEFAULT_MAX_PAGES and marks the board page-cap');
+    else fail(`fetch() cap: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
   }
 
   {
     let n = 0;
     const out = await itjobbank.fetch({ ...entry, max_pages: 2 }, { sleep: noSleep, fetchText: async () => page(25, 25 * n++) });
-    if (n === 2 && out.length === 50 && out.truncated?.reason === 'entry-limit') pass('fetch() reports an entry max_pages sample as entry-limit');
+    if (n === 2 && out.truncated?.reason === 'page-cap') pass('fetch() honours entry.max_pages');
     else fail(`fetch() max_pages: ${n} calls`);
   }
 

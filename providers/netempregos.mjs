@@ -17,12 +17,8 @@
 // a page, `page=N` (1-based) walks them, and the page states the total
 // ("807 ofertas encontradas"). A page past the last says "Não encontrámos
 // nenhuma oferta" and has no results header. This provider keeps the URL's
-// path and query, drops any `page`, and walks the pages until the listing
-// proves its end (providers/_paginate.mjs): a short page, a page past the end
-// ("Não encontrámos nenhuma oferta"), or a page of already-seen cards. The
-// stated total is not an end (a listing that is an exact multiple of 18 costs
-// one request for the empty page past it), and there is no page count: an
-// entry `max_pages`/`max_jobs` is an explicit, reported sample. For the programming category
+// path and query, drops any `page`, and walks the pages until a short page or
+// until the cards read reach the stated total. For the programming category
 // (`categoria=5`) on 2026-11-26 the walk read 807 cards in 45 pages, the
 // total the page stated; 6 cards came twice, pushed one page on by ads posted
 // during the walk, and are kept once.
@@ -53,9 +49,9 @@
 // Those name no employer (Source Indexing Policy rule 1), so they are counted
 // in `providerStats` under `no_employer` and not returned.
 
-import { fetchTextWithRetry } from './_http.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 import { siteCookieFor } from '../lib/site-cookies.mjs';
 
 const ORIGIN = 'https://www.net-empregos.com';
@@ -67,6 +63,12 @@ const LISTING_PATH_RE = /^\/(?:pesquisa-empregos|empregos-[a-z0-9-]+)\.asp$/i;
 
 /** Measured page size; a shorter page is the last one. */
 const PAGE_SIZE = 18;
+
+/** 900 postings by default; a wider listing is cut with a warning. */
+const DEFAULT_MAX_PAGES = 50;
+
+/** Hard ceiling on a configured `max_pages`: 3,600 postings, 5 minutes at the pacing below. */
+const MAX_PAGES_CAP = 200;
 
 /**
  * Measured, not a guess. robots.txt states no Crawl-delay, but on 2026-11-26
@@ -165,15 +167,13 @@ function toEpochMs(value) {
  * Parse one Net-Empregos listing page. Exported for unit tests.
  * Returns the postings of the results, `rawCount` (cards in the results,
  * before any is dropped), `noEmployer` (cards naming no employer),
- * `unrecognised` (cards without a posting link or a title), `cards` (every
- * card as the source sent it, titleless and dropped-employer cards included:
- * the walk's progress rows, keyed by netEmpregosCardId) and `total` (the count the page states, or undefined on a
- * page with no results).
+ * `unrecognised` (cards without a posting link or a title) and `total` (the
+ * count the page states, or undefined on a page with no results).
  * Throws when the page is the site's login page, when it is not a listing
  * page, or when its results hold cards or posting links and no card could be
  * read (the markup changed).
  * @param {string} html
- * @returns {{ jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], rawCount: number, noEmployer: number, unrecognised: number, cards: string[], total?: number }}
+ * @returns {{ jobs: {title: string, url: string, company: string, location: string, postedAt?: number}[], rawCount: number, noEmployer: number, unrecognised: number, total?: number }}
  */
 export function parseNetEmpregosPage(html) {
   const body = String(html ?? '');
@@ -184,7 +184,7 @@ export function parseNetEmpregosPage(html) {
     throw new Error('netempregos: the site answered with its login page instead of the listing (it does this after many requests in a short time); try again later');
   }
   if (/N[ãa]o encontr[áa]mos nenhuma oferta/i.test(body)) {
-    return { jobs: [], rawCount: 0, noEmployer: 0, unrecognised: 0, cards: [] };
+    return { jobs: [], rawCount: 0, noEmployer: 0, unrecognised: 0 };
   }
   const header = body.match(/(\d[\d.]*)\s+ofertas?\s+encontradas?/i);
   if (!header || header.index === undefined) {
@@ -203,13 +203,10 @@ export function parseNetEmpregosPage(html) {
     throw new Error('netempregos: posting links but no cards in the results — the page markup may have changed');
   }
   const jobs = [];
-  /** @type {string[]} */
-  const cards = [];
   let noEmployer = 0;
   let unrecognised = 0;
   for (let i = 0; i < starts.length; i++) {
     const card = results.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : results.length);
-    cards.push(card);
     const link = card.match(/<h2\b[^>]*>\s*<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/i);
     const href = link ? decodeEntities(link[1] ?? link[2] ?? link[3] ?? '') : '';
     const title = link ? clean(link[4]) : '';
@@ -234,19 +231,14 @@ export function parseNetEmpregosPage(html) {
   if (starts.length && !jobs.length && !noEmployer) {
     throw new Error(`netempregos: ${starts.length} card(s) but none recognised — the page markup may have changed`);
   }
-  return { jobs, rawCount: starts.length, noEmployer, unrecognised, cards, total };
+  return { jobs, rawCount: starts.length, noEmployer, unrecognised, total };
 }
 
-/**
- * A raw card's posting url, whether or not the card has a title: the walk's
- * progress key (a card without a posting link falls back to its fingerprint).
- * @param {string} card
- * @returns {string | undefined}
- */
-export function netEmpregosCardId(card) {
-  const link = String(card).match(/<h2\b[^>]*>\s*<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-  const href = link ? decodeEntities(link[1] ?? link[2] ?? link[3] ?? '') : '';
-  return POSTING_HREF_RE.test(href) ? `${ORIGIN}${href}` : undefined;
+/** @param {{ max_pages?: unknown }} entry */
+function resolveMaxPages(entry) {
+  const v = entry?.max_pages;
+  if (Number.isInteger(v) && /** @type {number} */ (v) > 0) return Math.min(/** @type {number} */ (v), MAX_PAGES_CAP);
+  return DEFAULT_MAX_PAGES;
 }
 
 /** @type {Provider} */
@@ -263,36 +255,57 @@ export default {
   },
 
   async fetch(entry, ctx) {
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const entryMax = resolveMaxPages(entry);
+    const maxPages = Math.min(entryMax, probing ? ctx.maxPages : Infinity);
     buildPageUrl(entry?.careers_url, 1); // config errors throw before any request
 
+    /** @type {Map<string, any>} */
+    const byUrl = new Map();
     const stats = { dropped: {} };
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page, index) => {
-      const pageUrl = buildPageUrl(entry?.careers_url, page);
-      // Without the cookie the site's script sets, every page redirects to a
-      // cookie-setting page (lib/site-cookies.mjs), which redirect: 'error' refuses.
-      const html = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error', charset: CHARSET, headers: { cookie: siteCookieFor(pageUrl) } });
-      const { jobs, rawCount, noEmployer, unrecognised, cards, total } = parseNetEmpregosPage(html);
+    let stop = 'cap';
+    let stopError = '';
+    let cardsRead = 0; // every card, dropped ones too: the stated total counts them
+    for (let page = 1; page <= maxPages; page++) {
+      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      let parsed;
+      try {
+        const pageUrl = buildPageUrl(entry?.careers_url, page);
+        // Without the cookie the site's script sets, every page redirects to a
+        // cookie-setting page (lib/site-cookies.mjs), which redirect: 'error' refuses.
+        const html = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error', charset: CHARSET, headers: { cookie: siteCookieFor(pageUrl) } });
+        parsed = parseNetEmpregosPage(html);
+      } catch (err) {
+        if (page === 1 || probing) throw err;
+        stop = 'fetch-error'; // a failed or broken later page: keep the pages already read
+        stopError = err instanceof Error ? err.message : String(err);
+        break;
+      }
+      const { jobs, rawCount, noEmployer, unrecognised, total } = parsed;
+      cardsRead += rawCount;
       if (noEmployer) stats.dropped.no_employer = (stats.dropped.no_employer || 0) + noEmployer;
       if (unrecognised) stats.dropped.unrecognised = (stats.dropped.unrecognised || 0) + unrecognised;
-      // A short page is the last one; a page past the end has no cards.
-      // Progress is every card the source sent, titleless ones included.
-      return { rows: cards, items: jobs, total, next: rawCount < PAGE_SIZE ? null : page + 1 };
-    };
-    // A failed or broken later page (including the login page the site serves
-    // when it limits requests) keeps the pages already read, reported partial.
-    // The first page, and any page under a probe, throws unwrapped.
-    const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (job) => job.url, rowId: netEmpregosCardId, delayMs: INTER_PAGE_DELAY_MS,
-    });
-    const jobs = walk.items;
+      for (const job of jobs) if (!byUrl.has(job.url)) byUrl.set(job.url, job);
+      // A short page is the last one. So is a full page once the cards read
+      // reach the stated total: no request for a page past the end, which the
+      // site may answer with its login page, and a full page at the cap is
+      // not reported as truncated.
+      if (rawCount < PAGE_SIZE || (total !== undefined && cardsRead >= total)) {
+        stop = 'complete';
+        break;
+      }
+    }
+
+    const jobs = [...byUrl.values()];
     // Read by scan.mjs for the per-source summary; not part of the job list.
     Object.defineProperty(jobs, 'providerStats', { value: stats, enumerable: false });
-    if (walk.error) {
-      const stopError = walk.error instanceof Error ? walk.error.message : String(walk.error);
+    if (stop === 'fetch-error') {
       console.error(`⚠️  netempregos: ${entry?.name || 'entry'} stopped on a failed or broken page (${stopError}); kept ${jobs.length} posting(s) from the pages already read`);
+      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+    } else if (stop === 'cap' && !probing) {
+      console.error(`⚠️  netempregos: ${entry?.name || 'entry'} truncated at max_pages=${entryMax} (${jobs.length} postings) — raise max_pages on this entry or narrow the listing`);
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
-    reportWalks(jobs, 'netempregos', entry?.name || 'entry', [walk.truncated]);
     // A search (`chaves=`) returns only the postings that match its keywords.
     const keywords = parseListingUrl(entry?.careers_url).searchParams.get('chaves')?.trim();
     if (keywords) jobs.queryScope = { config: 'careers_url', queries: [keywords] };

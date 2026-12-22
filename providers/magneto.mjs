@@ -20,15 +20,19 @@
 // pages; only /{country}/empleos/{slug}-{ID} detail pages are postings.
 //
 // Pagination: `?paginator[page]=N`, the shape of the page's own pager links on
-// the measured page (only page 1 was fetched). The walk ends only on proof the
-// search is done (providers/_paginate.mjs): a page with no cards, or a page of
-// ids already seen. No page or job cap: an entry `max_pages` / `max_jobs` is an
-// explicit sample, reported as a partial read.
+// the measured page (only page 1 was fetched). The walk also stops as soon as
+// a page brings no new ids.
 
+import { boundedPositiveInt } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
+const DEFAULT_MAX_PAGES = 5;
+const MAX_PAGES_CAP = 20;
+const DEFAULT_MAX_JOBS = 100;
+const MAX_JOBS_CAP = 500;
+const OBSERVED_PAGE_SIZE = 20; // cards per page, measured 2026-10-23
 const PAGE_PARAM = 'paginator[page]';
 
 const ALLOWED_HOSTS = new Set(['www.magneto365.com', 'magneto365.com']);
@@ -72,32 +76,6 @@ export function buildPageUrl(listUrl, page) {
 }
 
 /**
- * The raw result cards (<article class="card-jobs ...">) of one search page,
- * before any is dropped for a missing title or link: the page's source rows.
- * @param {string} html
- * @returns {string[]}
- */
-export function rawCards(html) {
-  const out = [];
-  for (const chunk of String(html).split(/<article\b/i).slice(1)) {
-    const card = chunk.split(/<\/article>/i)[0];
-    // Only result cards; the page's detail-preview panel is an <article> too.
-    const openTag = card.slice(0, card.indexOf('>') + 1);
-    if (/card-jobs/.test(openTag)) out.push(card);
-  }
-  return out;
-}
-
-/**
- * The posting id a raw result card links to, if any (its progress key).
- * @param {string} card
- * @returns {string | undefined}
- */
-export function rawCardId(card) {
-  return String(card).match(/href="[^"]*\/[a-z]{2}\/empleos\/[a-z0-9-]+-(\d+)\/?"/i)?.[1];
-}
-
-/**
  * Parse the job cards out of one search page.
  * @param {string} html
  * @param {string} origin - e.g. https://www.magneto365.com
@@ -105,7 +83,11 @@ export function rawCardId(card) {
  */
 export function parseCards(html, origin) {
   const out = [];
-  for (const card of rawCards(html)) {
+  for (const chunk of String(html).split(/<article\b/i).slice(1)) {
+    const card = chunk.split(/<\/article>/i)[0];
+    // Only result cards; the page's detail-preview panel is an <article> too.
+    const openTag = card.slice(0, card.indexOf('>') + 1);
+    if (!/card-jobs/.test(openTag)) continue;
 
     let url = null;
     let id = '';
@@ -176,34 +158,68 @@ export default {
     // verify-portals' health probe sets ctx.maxPages: one page, no retries,
     // and a fetch rejection propagates unwrapped.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const entryMaxPages = boundedPositiveInt(entry.max_pages, DEFAULT_MAX_PAGES, MAX_PAGES_CAP);
+    const maxPages = probing ? Math.min(entryMaxPages, ctx.maxPages) : entryMaxPages;
+    const maxJobs = boundedPositiveInt(entry.max_jobs, DEFAULT_MAX_JOBS, MAX_JOBS_CAP);
 
-    /** @param {number} page */
-    const fetchPage = async (page) => {
+    const jobs = [];
+    const seen = new Set();
+    /** @type {'complete'|'cap'|'fetch-error'} */
+    let stopReason = 'complete';
+
+    for (let page = 1; page <= maxPages; page++) {
+      // Random 1-2 s pause between pages, never before the first one.
+      if (page > 1) await sleep(1000 + Math.random() * 1000, ctx);
+
       const pageUrl = buildPageUrl(listUrl, page);
-      const html = await fetchTextWithRetry(ctx, pageUrl, {
-        redirect: 'error',
-        headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
-      }, probing ? { retries: 0 } : {});
-      const rows = rawCards(html);
-      // A page that links postings but carries no result card is changed
-      // markup, on any page: a failed page (rows: null), never the board's end.
-      if (rows.length === 0 && POSTING_HREF_RE.test(html)) {
-        if (page === 1) throw new Error(`magneto: ${pageUrl} links postings but no job card parsed (markup change?)`);
-        return { rows: null, items: [] };
-      }
-      // No end signal in the markup: an empty page (no results, or past the
-      // last page) or a page of seen ids ends the walk.
-      return { rows, items: parseCards(html, listUrl.origin), next: page + 1 };
-    };
 
-    // Random 1-2 s pause between pages, never before the first one.
-    const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (card) => card.id, rowId: rawCardId,
-      delayMs: 1000 + Math.random() * 1000,
-    });
-    const jobs = walk.items.map((card) => ({ title: card.title, url: card.url, company: card.company, location: card.location }));
+      let html;
+      try {
+        html = await fetchTextWithRetry(ctx, pageUrl, {
+          redirect: 'error',
+          headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
+        }, probing ? { retries: 0 } : {});
+      } catch (err) {
+        if (probing || page === 1) throw err;
+        console.warn(`[magneto] ${entry.name}: page ${page} failed (${(err && err.message) || err}); keeping the ${jobs.length} posting(s) from earlier pages.`);
+        stopReason = 'fetch-error';
+        break;
+      }
+
+      const cards = parseCards(html, listUrl.origin);
+      if (cards.length === 0) {
+        if (page === 1 && POSTING_HREF_RE.test(html)) {
+          throw new Error(`magneto: ${pageUrl} links postings but no job card parsed (markup change?)`);
+        }
+        break; // page 1: a search with no results; later: past the last page
+      }
+
+      let fresh = 0;
+      for (const card of cards) {
+        if (seen.has(card.id)) continue;
+        seen.add(card.id);
+        fresh++;
+        if (jobs.length >= maxJobs) {
+          stopReason = 'cap';
+          break;
+        }
+        jobs.push({ title: card.title, url: card.url, company: card.company, location: card.location });
+      }
+      if (stopReason === 'cap' || fresh === 0) break;
+      // A full page that ends exactly on max_jobs, or the last allowed page, may hide more results.
+      if (!probing && cards.length >= OBSERVED_PAGE_SIZE && (jobs.length >= maxJobs || page === maxPages)) stopReason = 'cap';
+      if (stopReason === 'cap' || jobs.length >= maxJobs) break;
+    }
+
+    if (stopReason === 'cap') {
+      console.warn(`[magneto] ${entry.name}: stopped at max_pages ${maxPages} / max_jobs ${maxJobs}; the search has more results. Raise max_pages or max_jobs on this entry to read them.`);
+    }
     // A partly read board says so in the return value, so scan.mjs logs it
-    // `partial` instead of `reachable` (lib/board-truncation.mjs).
-    return reportWalks(jobs, 'magneto', entry.name, [walk.truncated]);
+    // `partial` instead of `reachable` (lib/board-truncation.mjs). stopReason
+    // already says why the walk stopped; it drives the marker as themuse.mjs does.
+    if (!probing && stopReason !== 'complete') {
+      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: jobs.length });
+    }
+    return jobs;
   },
 };

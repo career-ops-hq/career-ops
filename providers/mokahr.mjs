@@ -55,10 +55,8 @@
 //   - There is no reliable total-count field: `data.jobStats.total` stays 0
 //     even when jobs are clearly present and paginating correctly (verified
 //     across all three tenants) — it is not wired to job count. Pagination
-//     therefore ends when a page returns fewer jobs than requested (or none,
-//     or only ids already seen), not via a total field, and never on a fixed
-//     page count (providers/_paginate.mjs). An entry `max_pages` / `max_jobs`
-//     is an explicit sample per keyword, reported as a partial read.
+//     therefore stops the same way meituan.mjs does: when a page returns fewer
+//     jobs than requested, not via a total field.
 //   - The list payload's `jobDescription` field already carries the full JD
 //     as HTML — no per-job detail request needed (same idiom as
 //     alibaba/tencent/meituan/feishu-jobs).
@@ -84,8 +82,7 @@ import { createDecipheriv } from 'crypto';
 import { sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markKeywordScope } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 const API_PATH = '/api/outer/ats-apply/website/jobs/v2';
 // Explicit allowlist, not a `*.mokahr.com` wildcard: hire-r1-ats.mokahr.com is a
@@ -99,6 +96,7 @@ const ALLOWED_HOSTS = new Set(['app.mokahr.com', 'hire-r1.mokahr.com']);
 const AES_IV = Buffer.from('de7c21ed8d6f50fe', 'utf8');
 const MAX_LIMIT = 50; // hard server-side ceiling — see "Quirks" above
 const DEFAULT_KEYWORDS = ['']; // empty keyword = whole board, no topical bias
+const DEFAULT_MAX_PAGES = 10;  // 10 * MAX_LIMIT = 500 postings/keyword ceiling
 // Every request after the first pays it (same idiom as avature/workday/alibaba).
 const INTER_PAGE_DELAY_MS = 400;
 
@@ -240,76 +238,73 @@ export default {
     const keywords = Array.isArray(entry?.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
+    const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const maxPages = Math.min(entryMaxPages, Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity);
+
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
     let firstRequest = true;
     let succeededOnce = false;
-    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
-    const walks = [];
 
     for (const [keywordIndex, keyword] of keywords.entries()) {
-      // One walk per keyword to its proven end. A health probe (ctx.maxPages) is a
-      // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
-      let walk;
-      let failure = null;
-      try {
-        walk = await paginate(ctx, entry, {
-          start: 0,
-          idOf: (job) => job.url,
-          // Progress keys off the raw API rows, not the normalized jobs: the
-          // parser may drop a malformed row from an otherwise-full page, which
-          // must not hide every later page.
-          rowId: (/** @type {any} */ j) => j?.id,
-          delayMs: INTER_PAGE_DELAY_MS,
-          fetchPage: async (offset) => {
-            // Later pages are paced by paginate(); here only the pause before
-            // a keyword's first request.
-            if (firstRequest) firstRequest = false;
-            else if (offset === 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-            const envelope = /** @type {any} */ (await ctx.fetchJson(tenant.apiUrl, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                siteId: tenant.siteId,
-                orgId: tenant.orgId,
-                locale: 'zh-CN',
-                limit: MAX_LIMIT,
-                offset,
-                ...(keyword ? { keyword } : {}),
-              }),
-              redirect: 'error',
-            }));
-            const decrypted = unwrapMokaHrResponse(envelope);
-            if (decrypted?.success === false) {
-              throw new Error(`API error: ${decrypted.msg || decrypted.code || 'success=false'}`);
-            }
-            succeededOnce = true;
-            // No jobs array is a changed envelope (a failed page), not an empty keyword.
-            const rawJobs = Array.isArray(decrypted?.data?.jobs) ? decrypted.data.jobs : null;
-            if (!rawJobs) return { rows: null, items: [] };
-            const jobs = rawJobs.length ? parseMokaHrJobs(decrypted, entry.name || tenant.orgId, tenant.baseUrl) : [];
-            return { rows: rawJobs, items: jobs, next: rawJobs.length < MAX_LIMIT ? null : offset + rawJobs.length };
-          },
-        });
-      } catch (err) {
-        // A keyword's first page failed. A dead board still reads as a failure.
-        if (!succeededOnce) throw err;
-        failure = err;
-      }
-      if (walk) {
-        for (const job of walk.items) if (!seen.has(job.url)) seen.set(job.url, job);
-        walks.push(walk.truncated);
-        if (walk.error) failure = walk.error;
-      }
-      if (failure) {
-        console.error(`  ⚠ mokahr: keyword "${keyword}" failed (${/** @type {any} */ (failure)?.message}) — keeping the ${seen.size} jobs collected so far`);
-        // The rest of the board was never read: the result says so, so scan.mjs
-        // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-        if (!walk) walks.push({ reason: 'fetch-error', fetched: seen.size });
-        return markKeywordScope(reportWalks([...seen.values()], 'mokahr', entry.name, walks), 'keywords', keywords.slice(0, keywordIndex + 1));
+      for (let page = 1; page <= maxPages; page++) {
+        if (firstRequest) firstRequest = false;
+        else await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const offset = (page - 1) * MAX_LIMIT;
+
+        let envelope;
+        try {
+          envelope = /** @type {any} */ (await ctx.fetchJson(tenant.apiUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              siteId: tenant.siteId,
+              orgId: tenant.orgId,
+              locale: 'zh-CN',
+              limit: MAX_LIMIT,
+              offset,
+              ...(keyword ? { keyword } : {}),
+            }),
+            redirect: 'error',
+          }));
+        } catch (err) {
+          if (!succeededOnce) throw err;
+          console.error(`  ⚠ mokahr: keyword "${keyword}" page ${page} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+          // The rest of the board was never read: the result says so, so scan.mjs
+          // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
+          return markKeywordScope(markTruncated([...seen.values()], 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+        }
+
+        let decrypted;
+        try {
+          decrypted = unwrapMokaHrResponse(envelope);
+          if (decrypted?.success === false) {
+            throw new Error(`API error: ${decrypted.msg || decrypted.code || 'success=false'}`);
+          }
+        } catch (err) {
+          if (!succeededOnce) throw err;
+          console.error(`  ⚠ mokahr: keyword "${keyword}" page ${page} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+          // The rest of the board was never read: the result says so, so scan.mjs
+          // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
+          return markKeywordScope(markTruncated([...seen.values()], 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+        }
+
+        succeededOnce = true;
+        const rawJobs = Array.isArray(decrypted?.data?.jobs) ? decrypted.data.jobs : [];
+        if (rawJobs.length === 0) break;
+        const jobs = parseMokaHrJobs(decrypted, entry.name || tenant.orgId, tenant.baseUrl);
+
+        for (const job of jobs) {
+          if (!seen.has(job.url)) seen.set(job.url, job);
+        }
+
+        // Stop on the raw API page length, not the normalized job count: the
+        // parser may drop one malformed row from an otherwise-full page, which
+        // must not hide every later page.
+        if (rawJobs.length < MAX_LIMIT) break;
       }
     }
 
-    return markKeywordScope(reportWalks([...seen.values()], 'mokahr', entry.name, walks), 'keywords', keywords);
+    return markKeywordScope([...seen.values()], 'keywords', keywords);
   },
 };

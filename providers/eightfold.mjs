@@ -556,9 +556,6 @@ export default {
     // Errors thrown by an HTTP request (not by body validation): only these
     // are worth waiting out and asking again.
     const requestErrors = new WeakSet();
-    // Errors that must leave fetch() as they are, never be kept as a partial
-    // board (an abort that landed during a wait).
-    const mustThrow = new WeakSet();
     // A body that is not JSON is a verdict about the response, not a transient
     // failure: it must not spend the board's retry budget.
     const isTransientError = (/** @type {any} */ e) => !(e instanceof SyntaxError) && isRetryableError(e);
@@ -632,10 +629,7 @@ export default {
                 retryBudget.spentMs += waitMs;
                 transientAttempt += 1;
                 await abortableSleep(waitMs, ctx, currentAbortSignal());
-                if (currentAbortSignal()?.aborted) {
-                  if (err !== null && typeof err === 'object') mustThrow.add(err);
-                  throw err;
-                }
+                if (currentAbortSignal()?.aborted) throw err;
                 continue; // retry the same page
               }
             }
@@ -811,8 +805,10 @@ export default {
         // walk the way a 429 does: keep the pages read and say the board is
         // partial. (A query walk already keeps a failed query's pages and
         // moves on through the fetch-error path below.)
-        const transientExhausted = query === null && !probing && !currentAbortSignal()?.aborted && requestErrors.has(err) && isTransientError(err);
-        if (mustThrow.has(/** @type {any} */ (err))) {
+        const transientExhausted = query === null && !probing && requestErrors.has(err) && isTransientError(err);
+        // A cancelled board fails whatever the request was doing when the cancel
+        // landed (a wait here, or one inside fetchJsonWithRetry), never a partial.
+        if (currentAbortSignal()?.aborted) {
           throw err;
         } else if ((status === 429 || transientExhausted) && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
           // Large PCSX tenants rate-limit a sustained walk (measured: Microsoft
@@ -832,7 +828,7 @@ export default {
             if (firstPageFailures === 0) firstPageError = err;
             firstPageFailures += 1;
           }
-        } else if (query === null && !probing && read > 0 && !currentAbortSignal()?.aborted) {
+        } else if (query === null && !probing && read > 0) {
           // A later page of the full walk that failed or could not be read
           // costs only the rest of the board: the pages read are kept, as in
           // every walk (providers/_paginate.mjs).

@@ -5,7 +5,6 @@ import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
 
 // VDAB (Flanders' public employment service) provider — hits the public
 // vindeenjob search API directly (the same endpoint vdab.be's own frontend
@@ -65,11 +64,13 @@ const BUNDLE_RE = /https:\/\/www\.vdab\.be\/webapps\/vindeenjob\/main-[\w-]+\.js
 // requests at once. (arbeitsagentur.mjs had the same guard until its detail
 // endpoint stopped answering and the lookups went away entirely — #2494.)
 const DETAIL_BATCH = 5;
-// Each keyword walk ends only on proof its results are done
-// (providers/_paginate.mjs): a short page (fewer than `size` rows), an empty
-// page, or a page of postings already seen. An entry `max_pages` (per keyword)
-// is an explicit, reported sample; ctx.maxPages a silent probe bound; the
-// helper's safety ceiling stops (and reports) an API that returns full pages forever.
+// Real-scan safety cap (mirrors workday.mjs's DEFAULT_MAX_PAGES pattern):
+// fetchKeyword() otherwise only stops on a short page, trusting VDAB's
+// pagination to behave. At the max page size (100) this is ~5,000 postings
+// per keyword — far beyond any keyword's real volume observed live — so it
+// never fires in practice; it only guards against a runaway loop if the API
+// ever returned full pages indefinitely.
+const MAX_PAGES_PER_KEYWORD = 50;
 
 /**
  * @param {{ fetchText: (url: string, opts?: object) => Promise<string> }} ctx
@@ -254,32 +255,22 @@ export default {
     // probe as "live, partial" rather than "board is down"; recall-first
     // tolerance would swallow that sentinel's identity and misreport a live
     // board as missing. Real scans (ctx.maxPages unset) keep full
-    // recall-first tolerance and read every keyword to its end. paginate()
-    // reads ctx.maxPages itself.
+    // recall-first tolerance and paginate up to MAX_PAGES_PER_KEYWORD.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const pageLimit = probing ? ctx.maxPages : MAX_PAGES_PER_KEYWORD;
 
-    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
-    const walks = [];
     /** @param {string} trefwoord */
     const fetchKeyword = async (trefwoord) => {
-      const walk = await paginate(ctx, entry, {
-        start: 0,
-        // Rows are normalized before dedup, so a malformed copy of a posting
-        // cannot shadow its valid copy; progress is judged on the raw rows.
-        idOf: (job) => job.id,
-        rowId: (/** @type {any} */ r) => r?.id?.id,
-        fetchPage: async (pagina) => {
-          const body = buildSearchBody(trefwoord, { days, size, pagina });
-          // redirect:'error' prevents SSRF via server-side redirects.
-          const json = await postSearch(body);
-          // No `resultaten` array is a page that could not be read, not an empty one.
-          const rows = Array.isArray(json && json.resultaten) ? json.resultaten : null;
-          const items = (rows ?? []).map(normalizeJob).filter(Boolean);
-          return { rows, items, next: rows && rows.length < size ? null : pagina + 1 }; // short page → done
-        },
-      });
-      walks.push(walk.truncated);
-      return walk.items;
+      const out = [];
+      for (let pagina = 0; pagina < pageLimit; pagina++) {
+        const body = buildSearchBody(trefwoord, { days, size, pagina });
+        // redirect:'error' prevents SSRF via server-side redirects.
+        const json = await postSearch(body);
+        const page = Array.isArray(json && json.resultaten) ? json.resultaten : [];
+        out.push(...page);
+        if (page.length < size) break; // short page → done
+      }
+      return out;
     };
 
     const byId = new Map();
@@ -296,8 +287,9 @@ export default {
         errors.push(`"${kw}": ${(err && err.message) || err}`);
         continue;
       }
-      for (const job of raw) {
-        if (!byId.has(job.id)) byId.set(job.id, job);
+      for (const r of raw) {
+        const job = normalizeJob(r);
+        if (job && !byId.has(job.id)) byId.set(job.id, job);
       }
     }
 
@@ -334,9 +326,7 @@ export default {
     // A keyword that failed was never read, so the board is only partly read.
     // scan.mjs takes a board's health from the returned array: unmarked, it
     // logs the board reachable as if every keyword had answered.
-    reportWalks(jobs, 'vdab', entry.name, walks);
-    // A failed search outranks a sample on another (markTruncated keeps it over an entry-limit).
-    if (errors.length && (!jobs.truncated || jobs.truncated.reason === 'entry-limit')) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+    if (errors.length) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
     return jobs;
   },
 };

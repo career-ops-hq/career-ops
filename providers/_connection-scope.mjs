@@ -78,10 +78,10 @@ export async function withConnectionScope(fn, { agentOptions, signal, deadlineAt
   // (#5570). It is carried even when the pool itself is skipped, so cancellation
   // never depends on undici being present. The pace meter rides the same way.
   if (process.env.CAREER_OPS_CONNECTION_SCOPE === '0') {
-    return signal || paceMeter ? storage.run({ signal, deadlineAt, paceMeter }, fn) : fn();
+    return signal || paceMeter ? storage.run({ signal, ...boardTimes(deadlineAt), paceMeter }, fn) : fn();
   }
   const undici = await loadUndici();
-  if (!undici) return signal || paceMeter ? storage.run({ signal, deadlineAt, paceMeter }, fn) : fn();
+  if (!undici) return signal || paceMeter ? storage.run({ signal, ...boardTimes(deadlineAt), paceMeter }, fn) : fn();
   const resolvedAgentOptions = typeof agentOptions?.connect === 'function'
     ? agentOptions
     : (() => {
@@ -110,7 +110,7 @@ export async function withConnectionScope(fn, { agentOptions, signal, deadlineAt
     })();
   const agent = new undici.Agent(resolvedAgentOptions);
   try {
-    return await storage.run({ agent, fetch: undici.fetch, signal, deadlineAt, paceMeter }, fn);
+    return await storage.run({ agent, fetch: undici.fetch, signal, ...boardTimes(deadlineAt), paceMeter }, fn);
   } finally {
     await agent.destroy().catch(() => {});
   }
@@ -128,7 +128,7 @@ export async function withConnectionScope(fn, { agentOptions, signal, deadlineAt
  * @returns {T}
  */
 export function withAbortScope(signal, fn, { deadlineAt, paceMeter } = {}) {
-  return storage.run({ signal, deadlineAt, paceMeter }, fn);
+  return storage.run({ signal, ...boardTimes(deadlineAt), paceMeter }, fn);
 }
 
 /**
@@ -204,17 +204,45 @@ export function currentPaceMeter() {
 }
 
 /**
+ * Part of a board's time kept for handing back what was read. It is set aside
+ * once, when the board starts, so every walk of the board shares it: a second
+ * walk cannot spend what the first one left.
+ */
+const HANDBACK_SHARE = 0.1;
+
+/** @param {number | undefined} deadlineAt */
+function boardTimes(deadlineAt) {
+  if (!Number.isFinite(deadlineAt)) return {};
+  const at = /** @type {number} */ (deadlineAt);
+  return { deadlineAt: at, returnBy: at - Math.max(0, at - Date.now()) * HANDBACK_SHARE };
+}
+
+/** @param {'deadlineAt' | 'returnBy'} key */
+function boardTime(key) {
+  const store = storage.getStore();
+  const at = store?.[key];
+  if (!Number.isFinite(at)) return null;
+  return at + (store.paceMeter ? paceMeterWaitedMs(store.paceMeter) : 0);
+}
+
+/**
  * When the watchdog of the unit of work currently running will give up on it
- * (epoch ms), if it set one. A paginated walk reads it to stop and return
- * what it has read, marked partial, before the watchdog discards it all.
- * Time spent in the pacer queue extends it, as it extends the watchdog.
+ * (epoch ms), if it set one. Time spent in the pacer queue extends it, as it
+ * extends the watchdog.
  * @returns {number | null}
  */
 export function currentDeadline() {
-  const store = storage.getStore();
-  const at = store?.deadlineAt;
-  if (!Number.isFinite(at)) return null;
-  return at + (store.paceMeter ? paceMeterWaitedMs(store.paceMeter) : 0);
+  return boardTime('deadlineAt');
+}
+
+/**
+ * When the unit of work currently running has to stop reading (epoch ms) to
+ * return what it has before the watchdog discards it all. A paginated walk
+ * waits for no page past it. Extended like currentDeadline().
+ * @returns {number | null}
+ */
+export function currentReturnBy() {
+  return boardTime('returnBy');
 }
 
 /** Test hook: forget the cached import result. */

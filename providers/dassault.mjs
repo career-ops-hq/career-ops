@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, isWholeElement } from './_paginate.mjs';
 
 // Dassault Systèmes provider — hits the public Exalead "card search" API that
 // powers www.3ds.com/careers/jobs. Single-company provider (like ibm.mjs): the
@@ -106,11 +106,17 @@ function toEpochMs(ts) {
 }
 
 /**
- * Number of <Hit> rows the source returned, before parseHits rejects any.
- * @param {string} xml
+ * The raw <Hit> rows of a page, or null when the page has no readable list: an
+ * Exalead answer always carries its <hits> list, empty or not, so an answer
+ * without a whole one (an error document, a body cut off part-way), or with a
+ * <Hit> that never closes, is a failed page, never the board's end.
+ * @param {unknown} xml
+ * @returns {string[] | null}
  */
-export function countHits(xml) {
-  return typeof xml === 'string' ? (xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || []).length : 0;
+export function parseHitList(xml) {
+  if (typeof xml !== 'string' || !isWholeElement(xml, 'hits')) return null;
+  const hits = xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [];
+  return (xml.match(/<Hit\b/g) || []).length === hits.length ? hits : null;
 }
 
 /**
@@ -183,11 +189,8 @@ export default {
         redirect: 'error',
         headers: { accept: 'application/xml, text/xml, */*' },
       });
-      // An Exalead answer always carries its <hits> list, empty or not. A 200
-      // without one (an error document such as "Unavailable") is a failed page,
-      // never the board's end.
-      if (typeof xml !== 'string' || !/<hits\b/i.test(xml)) return { rows: null, items: [], next: null };
-      const hits = xml.match(/<Hit\b[\s\S]*?<\/Hit>/g) || [];
+      const hits = parseHitList(xml);
+      if (hits === null) return { rows: null, items: [], next: null };
       // The page size is Exalead's default, not one we send, so a short page is
       // not taken as the end: the walk ends on the empty page past the last hit
       // (or a page of only seen hits), one extra request.

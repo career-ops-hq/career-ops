@@ -41,8 +41,8 @@
 
 import { createHash } from 'node:crypto';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { sleep, withRetry, isRetryableError } from './_http.mjs';
-import { currentDeadline, withLinkedAbort } from './_connection-scope.mjs';
+import { abortableSleep, withRetry, isRetryableError } from './_http.mjs';
+import { currentAbortSignal, currentDeadline, currentReturnBy, withLinkedAbort } from './_connection-scope.mjs';
 
 /** Requests per walk after which a walk with no proof of its end is a failure. */
 export const SAFETY_CEILING_PAGES = 10_000;
@@ -137,6 +137,35 @@ export function pageRepeats() {
  */
 export function contentlessPage(index) {
   return { rows: /** @type {any} */ (index === 0 ? [] : null), items: [], next: null };
+}
+
+/**
+ * Whether an XML body holds a whole `<name>` element: opened and closed, or
+ * self-closing. A feed page passes this before its rows are counted: a body cut
+ * off part-way has fewer rows, which would read as a short last page, or as an
+ * empty one. Text inside CDATA and comments is not structure and is skipped.
+ * @param {unknown} xml
+ * @param {string} name - a plain element name.
+ * @returns {boolean}
+ */
+export function isWholeElement(xml, name) {
+  if (typeof xml !== 'string') return false;
+  let doc = '';
+  for (let at = 0; at < xml.length;) {
+    const cdata = xml.indexOf('<![CDATA[', at);
+    const comment = xml.indexOf('<!--', at);
+    const isCdata = cdata !== -1 && (comment === -1 || cdata < comment);
+    const from = isCdata ? cdata : comment;
+    if (from === -1) { doc += xml.slice(at); break; }
+    doc += xml.slice(at, from);
+    const close = isCdata ? ']]>' : '-->';
+    const to = xml.indexOf(close, from + 4);
+    if (to === -1) break; // cut off inside it: nothing after is structure
+    at = to + close.length;
+  }
+  const open = new RegExp(`<${name}(?=[\\s/>])[^<>]*>`, 'i').exec(doc);
+  if (!open) return false;
+  return open[0].endsWith('/>') || new RegExp(`</${name}\\s*>`, 'i').test(doc.slice(open.index));
 }
 
 /**
@@ -256,6 +285,19 @@ class MalformedPageError extends Error {
 }
 
 /**
+ * The key a raw row is counted by: its id, else its own content. The two kinds
+ * live in separate key spaces: a source may use any string as an id, a row's
+ * fingerprint included, so neither kind may ever equal the other.
+ * @param {unknown} rawId - what the source gives as this row's id, if anything.
+ * @param {unknown} row
+ * @returns {string}
+ */
+export function rowKey(rawId, row) {
+  const id = scalarId(rawId);
+  return id === null ? `row ${rowFingerprint(row)}` : `id ${id}`;
+}
+
+/**
  * Walk a paginated board to its proven end.
  *
  * Every walk gets, from this one place: progress and 'empty' judged on the raw
@@ -303,14 +345,13 @@ export async function paginate(ctx, entry, opts) {
   let total = null;
   let cursor = start;
   let pages = 0;
-  let slowest = 0;
   /** @type {Promise<Page<T, C>>[]} prefetched pages, in order, starting at `cursor` */
   const queue = [];
   /** @param {unknown} row */
   const progressKey = (row) => {
     let raw;
     try { raw = rowId(row); } catch { raw = undefined; }
-    return scalarId(raw) ?? rowFingerprint(row);
+    return { key: rowKey(raw, row), identified: scalarId(raw) !== null };
   };
   /** @param {T[]} rows */
   const keep = (rows) => {
@@ -333,7 +374,7 @@ export async function paginate(ctx, entry, opts) {
       if (!Array.isArray(page?.rows)) throw new MalformedPageError(i);
       return page;
     });
-    const deadlineAt = currentDeadline();
+    const deadlineAt = currentReturnBy();
     /** errors the provider's own fetch*WithRetry already retried, with its attempt count */
     const inner = new WeakMap();
     return withRetry(async () => {
@@ -359,27 +400,72 @@ export async function paginate(ctx, entry, opts) {
     });
   };
   /**
-   * Wait for `work`, but leave before the board's watchdog fires: at most half
-   * of the time left, so there is always time to return what was read.
-   * @template R
-   * @param {Promise<R>} work
-   * @returns {Promise<R | undefined>} undefined when the time ran out first.
+   * Every request of this walk runs under `ended`: aborting it cancels what the
+   * walk started, and nothing else on the board.
    */
-  const inTime = async (work) => {
-    const deadlineAt = currentDeadline();
-    if (deadlineAt === null) return work;
+  const ended = new AbortController();
+  const boardSignal = currentAbortSignal();
+  const stopped = boardSignal ? AbortSignal.any([boardSignal, ended.signal]) : ended.signal;
+  /** @type {Set<Promise<unknown>>} requests started and not settled */
+  const running = new Set();
+  /** The pause before a page, cut short when the walk or the board stops. */
+  const paced = () => (pause > 0 ? abortableSleep(pause, ctx ?? undefined, stopped) : null);
+  /**
+   * The one place a page request starts, so none escapes the walk's cancel, and
+   * none is sent once the walk or the board has stopped.
+   * @param {C} c @param {number} i @param {Promise<void> | null} wait
+   * @returns {Promise<Page<T, C>>}
+   */
+  const launch = (c, i, wait) => {
+    const work = withLinkedAbort(ended.signal, async () => {
+      if (wait) await wait;
+      stopped.throwIfAborted();
+      return request(c, i);
+    });
+    running.add(work);
+    work.catch(() => {}).then(() => running.delete(work)); // a failure is handled where the page is read
+    return work;
+  };
+  const LATE = Symbol('late');
+  /**
+   * Wait for `work` until `until()` (epoch ms, null = no limit), read again each
+   * time the timer fires because pacer waits move it.
+   * @template R
+   * @param {Promise<R>} work @param {() => number | null} until
+   * @returns {Promise<R | typeof LATE>}
+   */
+  const waitUntil = async (work, until) => {
+    if (until() === null) return work;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
-    const out = new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), Math.max(0, (deadlineAt - Date.now()) / 2)); });
-    try { return await Promise.race([work, out]); } finally { clearTimeout(timer); }
+    const late = new Promise((resolve) => {
+      const check = () => {
+        const left = Number(until()) - Date.now();
+        if (left > 0) timer = setTimeout(check, left);
+        else resolve(LATE);
+      };
+      check();
+    });
+    try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
   };
-  /** Cancels the pages this walk prefetched, and nothing else on the board. */
-  const prefetch = new AbortController();
-  /** End the walk's prefetched pages: none is waited for, or left running into the next walk. */
+  /** A page, waited for no longer than the board can afford. A probe waits as it always did. */
+  const inTime = (/** @type {Promise<Page<T, C>>} */ work) => waitUntil(work, () => (probe === null ? currentReturnBy() : null));
+  const outOfTime = () => {
+    const by = probe === null ? currentReturnBy() : null;
+    return by !== null && Date.now() >= by;
+  };
+  /**
+   * Cancel every request still running and wait for it to settle. A request
+   * that ignores the cancel cannot be stopped from here; it is waited for up to
+   * half of the time left to the watchdog, and without a watchdog to its end.
+   */
   const drain = async () => {
-    if (queue.length === 0) return;
-    prefetch.abort();
-    await inTime(Promise.allSettled(queue.splice(0)));
+    queue.length = 0;
+    if (running.size === 0) return;
+    ended.abort();
+    const deadlineAt = currentDeadline();
+    const until = deadlineAt === null ? null : Date.now() + Math.max(0, deadlineAt - Date.now()) / 2;
+    await waitUntil(Promise.allSettled([...running]), () => until);
   };
   /**
    * The one way a walk returns. An entry max_jobs sample is applied here, so it
@@ -397,6 +483,22 @@ export async function paginate(ctx, entry, opts) {
       truncated: reason === null ? null : /** @type {WalkTruncation} */ ({ reason, fetched: read.length, ...(total === null ? {} : { total }), ...(cut?.detail ? { detail: cut.detail } : {}) }),
     };
   };
+  /**
+   * Pages already requested when the walk stopped are a real part of the board:
+   * keep each that answers in time (the walk is still reported partial).
+   */
+  const keepSiblings = async () => {
+    while (queue.length > 0 && !(limitJobs !== null && items.length >= limitJobs)) {
+      try {
+        const sibling = await inTime(/** @type {Promise<Page<T, C>>} */ (queue.shift()));
+        if (sibling === LATE) continue; // the next may have answered already; drain() cancels this one
+        keep(Array.isArray(sibling?.items) ? sibling.items : []);
+        pages++;
+      } catch {
+        // a failed sibling adds nothing
+      }
+    }
+  };
   /** @param {string} reason @param {string} [detail] */
   const partial = (reason, detail) => finish(reason, { detail });
   /** @param {string} end */
@@ -406,34 +508,19 @@ export async function paginate(ctx, entry, opts) {
     // A probe only asks whether the board answers: no bound it meets is a partial read (#7180).
     if (limitPages !== null && pages >= limitPages) return probe !== null ? done('probe') : partial('entry-limit');
     if (pages >= ceiling) return partial('safety-ceiling');
-    // Stop before the board's watchdog fires, with time for one more page as
-    // slow as the slowest so far, so what was read is returned, not discarded.
-    const deadlineAt = currentDeadline();
-    if (probe === null && pages > 0 && deadlineAt !== null && Date.now() + 2 * slowest + pause >= deadlineAt) {
-      return partial('deadline');
-    }
+    // A cancelled board has no result, partial or whole: nobody is waiting for one.
+    if (boardSignal?.aborted) { await drain(); throw boardSignal.reason; }
     let page;
-    const began = Date.now();
     try {
-      if (pages > 0 && queue.length === 0 && pause > 0) await sleep(pause, ctx ?? undefined);
-      page = await (queue.shift() ?? request(cursor, pages));
+      // No page is waited for past the moment the board has to hand back what
+      // it read, so neither a stalled page nor a slow board can lose it.
+      const work = outOfTime() ? null : queue.shift() ?? launch(cursor, pages, pages > 0 ? paced() : null);
+      page = work === null ? LATE : await inTime(work);
     } catch (error) {
+      if (boardSignal?.aborted) { await drain(); throw error; }
       // A probe's answer, and a first page, are the provider's to report as they are.
       if (probe !== null || pages === 0) { await drain(); throw error; }
-      // Pages already in flight were requested before the failure; one that
-      // came back is a real part of the board, so keep it (the walk is still
-      // reported partial: the failed page's postings were not read).
-      while (queue.length > 0 && !(limitJobs !== null && items.length >= limitJobs)) {
-        try {
-          const sibling = await inTime(queue[0]);
-          if (sibling === undefined) break; // out of time: drain() cancels the rest
-          keep(Array.isArray(sibling?.items) ? sibling.items : []);
-          pages++;
-        } catch {
-          // a failed sibling adds nothing
-        }
-        queue.shift();
-      }
+      await keepSiblings();
       // Nothing read to keep: the failure is the whole answer.
       if (items.length === 0) { await drain(); throw error; }
       // A provider names a known refusal (e.g. 'source-window': the API will not
@@ -444,7 +531,12 @@ export async function paginate(ctx, entry, opts) {
       const detail = typeof (/** @type {any} */ (error))?.walkDetail === 'string' ? /** @type {any} */ (error).walkDetail : undefined;
       return { ...(await partial(reason, detail)), error };
     }
-    slowest = Math.max(slowest, Date.now() - began);
+    if (page === LATE) {
+      if (pages > 0) { await keepSiblings(); return partial('deadline'); }
+      // Nothing read by this walk: the provider decides, as for any first page.
+      await drain();
+      throw Object.assign(new Error('the board ran out of its time budget before the first page answered'), { deadlineExceeded: true, walkReason: 'deadline' });
+    }
     pages++;
     const rows = /** @type {unknown[]} */ (page.rows);
     if (Number.isFinite(page?.total) && /** @type {number} */ (page.total) >= 0) total = /** @type {number} */ (page.total);
@@ -457,9 +549,11 @@ export async function paginate(ctx, entry, opts) {
       return done('empty');
     }
     let fresh = 0;
+    let identified = false;
     for (const row of rows) {
-      const key = progressKey(row);
-      if (!seen.has(key)) { seen.add(key); fresh++; }
+      const k = progressKey(row);
+      identified ||= k.identified;
+      if (!seen.has(k.key)) { seen.add(k.key); fresh++; }
     }
     keep(Array.isArray(page?.items) ? page.items : []);
     // Over the entry's sample already: stop here (finish() trims to it).
@@ -473,7 +567,12 @@ export async function paginate(ctx, entry, opts) {
     // page of seen rows is the board's own tail.
     if (fresh === 0) {
       const more = page.next !== null && page.next !== undefined;
-      return more && total !== null && seen.size < total ? partial('repeated-page') : done(more ? 'no-new-ids' : 'last-page');
+      if (!more) return done('last-page');
+      if (total !== null && seen.size < total) return partial('repeated-page');
+      // Ids prove these are the same postings. Rows without one only look the
+      // same: two postings that lost their id can read alike, so the board's
+      // end is not proven, whatever the total says.
+      return identified ? done('no-new-ids') : partial('repeated-page', 'a page repeated rows that carry no id, so they may be other postings; the rest of the board was not read');
     }
     if (page.end) return done(String(page.end));
     if (page.next === null || page.next === undefined) return done('last-page');
@@ -489,13 +588,10 @@ export async function paginate(ctx, entry, opts) {
         limitPages === null ? Infinity : limitPages - pages,
         ceiling - pages,
       );
-      if (bound > 0 && pause > 0) await sleep(pause, ctx ?? undefined);
+      const wait = bound > 0 ? paced() : null; // one pause for the batch
       let c = cursor;
       for (let k = 0; k < bound; k++) {
-        const at = c;
-        const pending = withLinkedAbort(prefetch.signal, () => request(at, pages + k));
-        pending.catch(() => {}); // consumed (and rethrown) in order above
-        queue.push(pending);
+        queue.push(launch(c, pages + k, wait));
         c = parallel.step(c);
       }
     }
@@ -526,6 +622,10 @@ export function reportWalks(jobs, provider, name, walks) {
   const hit = /** @type {WalkTruncation[]} */ (walks.filter(Boolean));
   if (hit.length === 0) return jobs;
   const t = hit.find((w) => w.reason !== 'entry-limit') ?? hit[0];
+  // A failed read already marked on the jobs outranks a sample (markTruncated
+  // keeps it), so the line must not name the sample either.
+  const prior = /** @type {any} */ (jobs).truncated?.reason;
+  if (t.reason === 'entry-limit' && prior && prior !== 'entry-limit') return jobs;
   const total = walks.length === 1 ? t.total : undefined;
   const counts = total === undefined ? `${jobs.length} read` : `${jobs.length} of ${total}`;
   // A provider's own detail says what happened on that source (e.g. a feed with

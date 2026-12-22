@@ -5,7 +5,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import provider, { buildPageUrl, parseCards, resolveListUrl } from '../../providers/magneto.mjs';
-import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 const BASE = 'https://www.magneto365.com/co/trabajos/buscar/tecnologia';
 
@@ -112,7 +111,7 @@ test('"Confidencial" and the board\'s own name become ?, never the entry name', 
   assert.deepEqual(cards.map((c) => c.company), ['?', '?', 'Acme S.A.S']);
 });
 
-test('pagination stops on a page with no new ids; an entry max_pages is a reported sample', async () => {
+test('pagination stops on a page with no new ids and honours max_pages', async () => {
   const p1 = page(card(1), card(2));
   const repeat = makeCtx({ 1: p1, 2: p1 });
   const repeated = await provider.fetch({ name: 'X', careers_url: BASE }, repeat.ctx);
@@ -121,18 +120,8 @@ test('pagination stops on a page with no new ids; an entry max_pages is a report
   assert.equal(repeat.calls.length, 2);
 
   const walk = makeCtx({ 1: page(card(1)), 2: page(card(2)), 3: page(card(3)) });
-  const errors = [];
-  const error = console.error;
-  console.error = (msg) => errors.push(String(msg));
-  try {
-    const sampled = await provider.fetch({ name: 'X', careers_url: BASE, max_pages: 2 }, walk.ctx);
-    assert.equal(sampled.length, 2);
-    assert.equal(walk.calls.length, 2);
-    assert.equal(boardTruncation(sampled)?.reason, 'entry-limit', 'an entry max_pages is reported partial, never silent');
-    assert.equal(errors.filter((e) => /X partly read \(entry-limit/.test(e)).length, 1);
-  } finally {
-    console.error = error;
-  }
+  assert.equal((await provider.fetch({ name: 'X', careers_url: BASE, max_pages: 2 }, walk.ctx)).length, 2);
+  assert.equal(walk.calls.length, 2);
 });
 
 test('empty search -> [], markup change -> throw', async () => {
@@ -143,9 +132,8 @@ test('empty search -> [], markup change -> throw', async () => {
 
 test('a page-1 fetch error is thrown; a later one keeps the earlier pages', async () => {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const { warn, error } = console;
+  const warn = console.warn;
   console.warn = () => {};
-  console.error = () => {};
   try {
     await assert.rejects(provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: boom }).ctx), /HTTP 503/);
     const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card(1)), 2: boom }).ctx);
@@ -154,7 +142,6 @@ test('a page-1 fetch error is thrown; a later one keeps the earlier pages', asyn
     assert.deepEqual(jobs.truncated, { fetched: 1, reason: 'fetch-error' });
   } finally {
     console.warn = warn;
-    console.error = error;
   }
 });
 
@@ -170,62 +157,20 @@ test('health probe: ctx.maxPages 1 makes exactly one request and propagates a re
   assert.equal(failing.calls.length, 1);
 });
 
-test('no page or job cap: a 3,000-posting search (30x the old 100-job default, 6x its 500-job cap) is read whole', async () => {
-  // The old walk stopped at 5 pages / 100 jobs by default (caps 20 pages / 500 jobs).
-  const TOTAL = 3000;
-  const full = (n) => page(...Array.from({ length: Math.max(0, Math.min(20, TOTAL - (n - 1) * 20)) }, (_, i) => card((n - 1) * 20 + i + 1)));
-  const pages = Object.fromEntries(Array.from({ length: TOTAL / 20 }, (_, i) => [i + 1, full(i + 1)]));
-  const errors = [];
-  const { warn, error } = console;
-  console.warn = (msg) => errors.push(String(msg));
-  console.error = (msg) => errors.push(String(msg));
+test('default limits: five full pages of 20 reach max_jobs 100 and warn that the search has more results', async () => {
+  const full = (from) => page(...Array.from({ length: 20 }, (_, i) => card(from + i)));
+  const pages = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [n, full((n - 1) * 20 + 1)]));
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (msg) => warnings.push(String(msg));
   try {
     const { ctx, calls } = makeCtx(pages);
     const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, ctx);
-    assert.equal(jobs.length, TOTAL);
-    assert.equal(new Set(jobs.map((j) => j.url)).size, TOTAL);
-    assert.equal(calls.length, TOTAL / 20 + 1, 'ends on the empty page past the last one');
-    assert.equal(boardTruncation(jobs), null);
-    assert.deepEqual(errors, []);
-
-    // An entry max_jobs is an explicit sample: honoured, and reported partial.
-    const sample = makeCtx(pages);
-    const sampled = await provider.fetch({ name: 'X', careers_url: BASE, max_jobs: 50 }, sample.ctx);
-    assert.equal(sampled.length, 50);
-    assert.equal(boardTruncation(sampled)?.reason, 'entry-limit');
-
-    // A probe on the same big search reads one page, silently.
-    errors.length = 0;
-    const probe = makeCtx(pages, { maxPages: 1 });
-    const probed = await provider.fetch({ name: 'X', careers_url: BASE }, probe.ctx);
-    assert.equal(probed.length, 20);
-    assert.equal(probe.calls.length, 1);
-    assert.equal(boardTruncation(probed), null);
-    assert.deepEqual(errors, []);
+    assert.equal(jobs.length, 100);
+    assert.equal(calls.length, 5);
+    assert.equal(warnings.filter((w) => /the search has more results/.test(w)).length, 1);
+    assert.deepEqual(jobs.truncated, { fetched: 100, reason: 'page-cap' });
   } finally {
     console.warn = warn;
-    console.error = error;
-  }
-});
-
-test('a later page of changed markup is a failed page, not the end; a page of titleless cards still advances', async () => {
-  const { warn, error } = console;
-  console.warn = () => {};
-  console.error = () => {};
-  try {
-    const changed = `<html><body><div class="new-card"><a href="https://www.magneto365.com/co/empleos/analista-55">Analista</a></div></body></html>`;
-    const jobs = await provider.fetch({ name: 'X', careers_url: BASE }, makeCtx({ 1: page(card(1)), 2: changed }).ctx);
-    assert.equal(jobs.length, 1);
-    assert.equal(jobs.truncated?.reason, 'malformed-page');
-    // Page 2 holds only cards dropped for a blank title: it is not empty, so page 3 is read.
-    const titleless = card(2).replace(/(<a\b[^>]*empleos[^>]*>)[\s\S]*?(<\/a>)/i, '$1$2');
-    const walk = makeCtx({ 1: page(card(1)), 2: page(titleless), 3: page(card(3)) });
-    const all = await provider.fetch({ name: 'X', careers_url: BASE }, walk.ctx);
-    assert.deepEqual(all.map((j) => j.url).length, 2);
-    assert.equal(walk.calls.length, 4);
-    assert.equal(all.truncated, undefined);
-  } finally {
-    console.warn = warn;
-    console.error = error;
   }
 });

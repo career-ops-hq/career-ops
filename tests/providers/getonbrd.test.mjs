@@ -159,8 +159,9 @@ try {
       else fail(`getonbrd big feed: ${big.length} jobs, ${bigCalls.length} calls, ${JSON.stringify(errs)}`);
 
       // A feed that ignores ?page= (same full page every time) ends on the repeat.
+      const samePage = { data: Array.from({ length: 100 }, (_, i) => ({ id: `j${i}`, ...mkJob(i) })) };
       const loopCalls = [];
-      const looped = await getonbrd.fetch({ name: 'GOB' }, { fetchJson: async (url) => { loopCalls.push(url); return fullPage; } });
+      const looped = await getonbrd.fetch({ name: 'GOB' }, { fetchJson: async (url) => { loopCalls.push(url); return samePage; } });
       if (looped.length === 100 && loopCalls.length === 2 && !boardTruncation(looped))
         pass('getonbrd.fetch() ends a feed that ignores ?page= on the repeated page');
       else fail(`getonbrd loop: ${looped.length} jobs, ${loopCalls.length} calls`);

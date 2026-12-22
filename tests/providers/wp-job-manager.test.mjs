@@ -225,7 +225,7 @@ try {
   {
     const { ctx } = makeCtx([fullPage(1), '<html><body>Error establishing a database connection</body></html>']);
     const r = await captureConsoleErrors(async () => wpjm.fetch(ENTRY, ctx));
-    if (r.result.length === 100 && boardTruncation(r.result)?.reason === 'fetch-error' && /an HTML page/.test(r.errors.join('\n'))) {
+    if (r.result.length === 100 && boardTruncation(r.result)?.reason === 'malformed-page' && /an HTML page/.test(r.errors.join('\n'))) {
       pass('a later page that is not RSS keeps the earlier pages and warns');
     } else fail(`jobs=${r.result?.length} stderr=${r.errors.join('|')}`);
   }

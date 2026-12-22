@@ -1,8 +1,8 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Deutsche Bahn provider — single-company (pattern: ibm/dassault/rheinmetall).
 // DB's postings live in an Avature tenant (jobs.deutschebahngroup.careers,
@@ -17,15 +17,14 @@ import { paginate, reportWalks } from './_paginate.mjs';
 // Such a posting sorts first under `score` (an empty query) and under
 // ascending publication date, and last under descending date, so the walk
 // sorts newest-first (the order db.jobs's own Stellensuche link uses), which
-// pushes it to the last page. A later page that comes back as that shell is
-// reported as a partial read (the postings on it were not read), never as the
-// end of the board.
+// keeps it out of the pages MAX_JOBS reaches and keeps the most recent
+// postings.
 //
 // The order of postings that tie on the sort key (thousands share a
 // publication date) differs from one request to the next, under every sort
 // db.jobs offers, so consecutive pages overlap and skip postings at their
 // boundaries. A large page keeps those boundaries rare: db.jobs doesn't cap
-// the page size.
+// the page size, and one 1000-hit page covers MAX_JOBS in a single request.
 //
 // {searchId} is the DB search-config id (5441588 at time of writing) — it's
 // stable per portal, so we pin it via the api:/careers_url. Each result is:
@@ -39,12 +38,11 @@ import { paginate, reportWalks } from './_paginate.mjs';
 // (German thousands separator; data-count="0" on a genuinely empty search).
 //
 // The board is large (thousands of postings, mostly rail operations) — rely on
-// title/location filters. The walk ends only on proof the board is done
-// (providers/_paginate.mjs): a short page, an empty page past the reported
-// total, or a page of ids already seen. No page or job cap: an entry
-// `max_pages` / `max_jobs` is an explicit sample, reported as a partial read.
+// title/location filters; MAX_JOBS + max_pages bound the walk.
 
 const ITEMS_PER_PAGE = 1000; // see header: large pages keep tie-order drift rare
+const MAX_PAGES = 5; // safety cap on request count (5*1000 = 5000 postings)
+const MAX_JOBS = 1000; // cap total postings pulled
 const PAGE_DELAY_MS = 150; // polite pacing between page requests
 const PAGE_TIMEOUT_MS = 30_000; // a 1000-hit page is ~4MB and takes several seconds
 const SORT = 'pubExternalDate_tdt'; // newest first; see header for why not `score`
@@ -123,18 +121,8 @@ export function parseHits(html, origin) {
  * @param {string} html
  */
 export function countHitAnchors(html) {
-  return hitAnchors(html).length;
-}
-
-/**
- * Every hit anchor tag the page carries, before parseHits drops malformed or
- * repeated rows: the raw rows the walk judges progress and page size on.
- * @param {string} html
- * @returns {string[]}
- */
-export function hitAnchors(html) {
-  if (typeof html !== 'string') return [];
-  return html.match(/<a\b[^>]*class="[^"]*m-search-hit\b[^"]*"[^>]*>/gi) || [];
+  if (typeof html !== 'string') return 0;
+  return (html.match(/<a\b[^>]*class="[^"]*m-search-hit\b[^"]*"/gi) || []).length;
 }
 
 /**
@@ -160,7 +148,7 @@ export function parseResultCount(html) {
  */
 export function assertNoUnparsedHits(html, url) {
   if (!/href="[^"]*[?&](?:amp;)?jobId=\d+/.test(String(html ?? ''))) return;
-  throw Object.assign(new Error(`deutschebahn: ${url} still contains posting links but no hit could be parsed — the listing markup changed`), { markupChanged: true });
+  throw new Error(`deutschebahn: ${url} still contains posting links but no hit could be parsed — the listing markup changed`);
 }
 
 /**
@@ -203,6 +191,13 @@ export function assertEmptyFirstPage(html, url) {
   throw new Error(`deutschebahn: ${url} reports ${count} postings but no hit could be parsed — the listing markup changed`);
 }
 
+/** Resolve the page cap: positive integer `max_pages`, else default. */
+function resolveMaxPages(entry) {
+  const v = entry?.max_pages;
+  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
+  return MAX_PAGES;
+}
+
 /** @type {Provider} */
 export default {
   id: 'deutschebahn',
@@ -217,75 +212,106 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`deutschebahn: cannot resolve db.jobs search id for ${entry.name}`);
 
+    const maxPages = resolveMaxPages(entry);
     // verify-portals' and audit-portals' health probe sets ctx.maxPages (1): it
-    // only needs to know the board answers, so it reads that many pages
-    // (paginate() bounds it), each a multi-megabyte document, and a failed
-    // page under a probe throws unwrapped (verify-portals reads
-    // ProbePageBudgetReached by type).
+    // only needs to know the board answers, so it reads that many pages, each a
+    // multi-megabyte document, and never reports a max_pages cut. Kept apart
+    // from maxPages, which a probe on a max_pages: 1 entry would equal (#7180).
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
+    const jobs = [];
+    const seen = new Set();
 
     // Each page is a multi-megabyte HTML document; an occasional timeout/abort
     // on one is a transient blip, not a board failure — fetchTextWithRetry
     // absorbs it instead of failing the whole scan.
-    /** @param {number} page */
-    const fetchPage = async (page) => {
+
+    // Why the walk stopped: `cap` (max_pages ran out after a full page) unless
+    // an exit below names another reason.
+    let stopReason = 'cap';
+    let lastHtml = '';
+    for (let page = 0; page < pagesToFetch; page++) {
+      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
       const url = `${cfg.searchBase}?qli=true&query=&sort=${SORT}&itemsPerPage=${ITEMS_PER_PAGE}&pageNum=${page}`;
-      const html = await fetchTextWithRetry(ctx, url, { headers: { accept: 'text/html' }, redirect: 'error', timeoutMs: PAGE_TIMEOUT_MS });
+      let html;
+      try {
+        html = await fetchTextWithRetry(ctx, url, { headers: { accept: 'text/html' }, redirect: 'error', timeoutMs: PAGE_TIMEOUT_MS });
+      } catch (err) {
+        // A failed first page is a dead board, and a liveness probe needs the
+        // rejection unwrapped (verify-portals reads ProbePageBudgetReached by
+        // type) — both propagate. A later page that exhausts its retries
+        // keeps the pages already collected.
+        if (page === 0 || ctx?.maxPages) throw err;
+        console.warn(`deutschebahn: ${entry.name}: page ${page} failed (${err?.message ?? err}) — keeping the ${jobs.length} collected so far`);
+        stopReason = 'fetch-error';
+        break;
+      }
+      lastHtml = html;
       const rows = parseHits(html, cfg.origin);
-      const count = parseResultCount(html);
       if (rows.length === 0) {
+        stopReason = 'complete';
         if (page === 0) {
           assertEmptyFirstPage(html, url);
-          return { rows: [], items: [], next: null };
+        } else {
+          assertNoUnparsedHits(html, url);
+          // An empty page whose offset is still inside the reported total
+          // means the walk was cut short, not that the board ended. The
+          // pages already collected are kept (a mid-scan failure keeps
+          // partials); the warning keeps the truncation from passing as a
+          // complete board.
+          const count = parseResultCount(html);
+          if (count !== null && page * ITEMS_PER_PAGE < count) {
+            console.warn(`deutschebahn: ${entry.name}: page ${page} came back empty with ${count} postings reported — keeping the ${jobs.length} collected so far`);
+            stopReason = 'source-reports-more';
+          }
         }
-        assertNoUnparsedHits(html, url);
-        // A later page with no hits ends the board only when the source says
-        // so: its results header carries the total and the page's offset is
-        // past it. The results shell (no count: db.jobs blanks a page holding
-        // a posting it can't render) or an empty page inside the reported
-        // total means postings went unread: the walk is kept and reported
-        // partial, never passed off as the whole board.
-        if (count === null) {
-          throw Object.assign(new Error(`deutschebahn: page ${page} rendered the results shell`), {
-            walkReason: 'unrendered-page',
-            walkDetail: `page ${page} came back as the results shell (no hits, no count): db.jobs blanks a page holding a posting it can't render, so that page's postings went unread`,
-          });
-        }
-        if (page * ITEMS_PER_PAGE < count) {
-          throw Object.assign(new Error(`deutschebahn: page ${page} empty inside the reported total ${count}`), {
-            walkReason: 'source-reports-more',
-            walkDetail: `page ${page} came back empty with ${count} postings reported`,
-          });
-        }
-        return { rows: [], items: [], next: null }; // past the last page
+        break; // past the last page
+      }
+
+      for (const row of rows) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
       }
       // Postings the hit selector misses beside ones it matches: the parsed
       // rows stand (a partial gap is not a dead board), and the warning keeps
-      // the gap from passing silently.
+      // the gap from passing silently. Checked before either stop below.
       const missed = countMissedPostingLinks(html);
       if (missed > 0) {
         console.warn(`deutschebahn: ${entry.name}: page ${page} links ${missed} posting(s) no hit anchor carries — the hit markup may have a new variant`);
       }
-      // Progress and the short-page stop read the hit anchors the source
-      // returned, never the parsed or post-dedup rows: tie-order drift can make
-      // a full page repeat earlier parsed hits around a new untitled one while
-      // later pages still hold unseen postings.
-      const anchors = hitAnchors(html);
-      return { rows: anchors, items: rows, next: anchors.length < ITEMS_PER_PAGE ? null : page + 1, ...(count === null ? {} : { total: count }) };
-    };
-
-    // A failed first page is a dead board and propagates; a later page that
-    // exhausts its retries (or comes back blanked) keeps the pages already
-    // collected, reported partial (fetch-error, unrendered-page or
-    // source-reports-more) so scan.mjs logs it `partial`
-    // instead of `reachable` (lib/board-truncation.mjs). Under a probe any
-    // failure propagates unwrapped.
-    const walk = await paginate(ctx, entry, {
-      start: 0, fetchPage, idOf: (row) => row.id, delayMs: PAGE_DELAY_MS,
-      rowId: (/** @type {string} */ anchor) => anchor.match(/[?&](?:amp;)?jobId=(\d+)/)?.[1],
-    });
-    // A markup change is a broken scan on any page, never a partial read.
-    if (/** @type {any} */ (walk.error)?.markupChanged) throw walk.error;
-    const jobs = walk.items.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));
-    return reportWalks(jobs, 'deutschebahn', entry.name, [walk.truncated]);
+      if (jobs.length >= MAX_JOBS) {
+        stopReason = 'max-jobs';
+        break;
+      }
+      // The stop reads the hit count the source returned, never the parsed or
+      // post-dedup count: tie-order drift can make a full page repeat earlier
+      // hits while later pages still hold unseen postings.
+      if (countHitAnchors(html) < ITEMS_PER_PAGE) {
+        stopReason = 'complete'; // short page: the board ended
+        break;
+      }
+    }
+    // max_pages ran out on a full page: warn so a truncated board doesn't
+    // pass as complete, unless the reported total shows the walk already
+    // covered the whole board. A probe stopping at ctx.maxPages is not that.
+    let capCut = false;
+    if (stopReason === 'cap' && !probing) {
+      const count = parseResultCount(lastHtml);
+      if (count === null || maxPages * ITEMS_PER_PAGE < count) {
+        console.warn(`deutschebahn: ${entry.name}: stopped at ${maxPages} pages (${jobs.length} postings); raise max_pages on this entry`);
+        capCut = true;
+      }
+    }
+    const result = jobs.slice(0, MAX_JOBS);
+    // A partly read board says so in the return value, so scan.mjs logs it
+    // `partial` instead of `reachable` (lib/board-truncation.mjs). The stops
+    // marked are the ones warned about above: a later page that failed, an
+    // empty page inside the reported total, and max_pages cutting a larger
+    // board. A probe is never marked: it stops at ctx.maxPages on purpose, and
+    // a failed page under a probe throws instead of keeping partials.
+    const partial = stopReason === 'fetch-error' || stopReason === 'source-reports-more' ? stopReason : capCut ? 'page-cap' : null;
+    if (partial && !probing) markTruncated(result, partial, { fetched: result.length });
+    return result;
   },
 };

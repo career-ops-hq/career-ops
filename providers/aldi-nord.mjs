@@ -22,15 +22,11 @@
 // returns the first 10·N rows, and a page at or past the end returns all of
 // them with hasNextPage false. So a walk is never one request per 10 rows. The
 // provider asks for page 1 (the probe page, and the source's `total`), then for
-// the page that covers `total`: two list requests per locale on a full scan.
-// The walk ends only on proof the list is done (providers/_paginate.mjs):
-// hasNextPage false, or a response with no posting not already read. A
-// covering page that still reports more rows (the list grew between the two
-// requests, or `total` is too low, or there is no total) is followed by the
-// page at least twice as far, so a list of any size is read in a logarithmic
-// number of requests and never cut at a fixed count. A response that reports
-// more rows but adds none is kept and marked incomplete. A later response
-// with no more than 10 rows while page 1 was full means the parameter is no
+// the page that covers `total`, bounded by max_pages: two list requests per
+// locale on a full scan. A covering page that still reports more rows (the list
+// grew between the two requests, or `total` is too low) is kept with no third
+// request, and a warning says the board is incomplete. A second response with
+// no more than 10 rows while more were promised means the parameter is no
 // longer cumulative; the first page is kept and a warning says so.
 //
 // One posting page per row: https://{host}{detail path}{slugTitle}-{postingId}.html,
@@ -47,13 +43,10 @@
 //   aldi_nord:
 //     locales: [nl-BE]          # default: every locale of the host
 //     categories: ['10420']     # jobCategoryIds; default: all categories
-// An entry max_pages is an explicit, reported sample of that many list
-// requests per locale (each request can cover many 10-row pages).
+// max_pages counts 10-row pages (default DEFAULT_MAX_PAGES, at most MAX_PAGES_CAP).
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
 
 /**
  * The confirmed country sites: each host's locales and the path its job cards
@@ -72,15 +65,20 @@ export const SITES = Object.freeze({
 });
 
 const PAGE_SIZE = 10; // fixed by the API; size/limit fields in the body are ignored
+// 500 pages = 5,000 postings, above the list of www.aldi-nord.de, the largest
+// site, which comes back in one response of a few MB.
+const DEFAULT_MAX_PAGES = 500;
+// 1,000 pages = 10,000 postings, about 11 MB at the ~1.1 KB a row measured:
+// past ~9,000 postings the entry also needs max_response_mb.
+const MAX_PAGES_CAP = 1000;
 const INTER_REQUEST_DELAY_MS = 250;
 // One response can carry a whole country list of a few MB, so the default 10 s
 // is raised.
 const LIST_TIMEOUT_MS = 30_000;
 // Which reason the entry's marker keeps when its locales stopped differently:
 // a broken locale outranks a source that reported more rows, and that outranks
-// an entry limit, whose remedy is only a config change.
-/** @type {Readonly<Record<string, number>>} */
-const STOP_REASON_RANK = Object.freeze({ 'entry-limit': 1, 'source-reports-more': 2, 'not-cumulative': 3, 'fetch-error': 3, 'safety-ceiling': 3 });
+// a capped locale, whose remedy is only a config change.
+const STOP_REASON_RANK = Object.freeze({ cap: 1, 'source-reports-more': 2, 'not-cumulative': 3, 'fetch-error': 3 });
 
 /**
  * @param {unknown} raw
@@ -105,6 +103,13 @@ function entryUrl(entry) {
   if (typeof entry?.careers_url === 'string' && entry.careers_url) return entry.careers_url;
   if (typeof entry?.api === 'string' && entry.api) return entry.api;
   return null;
+}
+
+/** @param {any} entry */
+export function resolveMaxPages(entry) {
+  const v = entry?.max_pages;
+  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
+  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -231,7 +236,7 @@ export function parseQueryResponse(json, site) {
     jobs.push(job);
   }
   const total = Number.isInteger(json.total) && json.total >= 0 ? json.total : null;
-  return { jobs, rows, rawCount: rows.length, total, hasNextPage: json.hasNextPage === true };
+  return { jobs, rawCount: rows.length, total, hasNextPage: json.hasNextPage === true };
 }
 
 /** @type {Provider} */
@@ -250,8 +255,10 @@ export default {
     const company = text(entry?.name) || 'ALDI Nord';
     const apiUrl = `https://${host}/api/job/hr/query`;
 
+    const maxPages = resolveMaxPages(entry);
     const ctxMaxPages = Number(ctx?.maxPages);
     const probing = Number.isInteger(ctxMaxPages) && ctxMaxPages > 0;
+    const pageBudget = probing ? Math.min(maxPages, ctxMaxPages) : maxPages;
 
     /** @param {string} locale @param {number} page */
     const request = (locale, page) => fetchJsonWithRetry(ctx, apiUrl, {
@@ -262,94 +269,70 @@ export default {
       body: buildQueryBody(locale, categories, page),
     });
 
+    const jobs = [];
+    const seen = new Set();
+    /** @type {keyof typeof STOP_REASON_RANK | null} */
+    let truncatedReason = null;
     let requests = 0;
-    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} one per locale walk, null when read to its end */
-    const walkCuts = [];
-    /** @type {string[]} */
-    const reasons = [];
-    /** @type {import('./_types.js').Job[][]} */
-    const perLocale = [];
 
     // A probe only needs to know the board answers: the first locale is enough.
     for (const locale of probing ? locales.slice(0, 1) : locales) {
       const site = { host, detailPath: SITES[host][locale], locale, company };
-      /** @type {ReturnType<typeof parseQueryResponse> | null} */
-      let first = null;
-      /** @type {ReturnType<typeof parseQueryResponse> | null} */
-      let last = null;
-      /** @param {number} page */
-      const fetchPage = async (page) => {
-        requests++;
-        let result;
-        try {
-          result = parseQueryResponse(await request(locale, page), site);
-        } catch (err) {
-          // Page 1 is not caught by the helper: a locale whose first request
-          // fails is a broken board, not a short one. A probe's errors are its
-          // own budget, read by identity, so nothing is printed for them.
-          if (first && !probing) {
-            const hint = /** @type {any} */ (err)?.code === 'response_too_large' ? ' — set max_response_mb on this entry' : '';
-            console.error(`⚠️  aldi-nord: ${company} (${locale}) kept the first ${last?.rawCount ?? 0} of ${last?.total ?? '?'} postings: ${/** @type {any} */ (err)?.message ?? err}${hint}`);
-          }
-          throw err;
-        }
-        if (first && result.rawCount <= PAGE_SIZE && first.rawCount === PAGE_SIZE) {
-          console.error(`⚠️  aldi-nord: ${company} (${locale}) page ${page} returned no more rows than page 1 — the API no longer treats page as cumulative; kept the first ${first.rawCount} of ${first.total ?? '?'} postings`);
-          throw Object.assign(new Error('aldi-nord: page is not cumulative'), { notCumulative: true });
-        }
-        first ??= result;
-        last = { ...result, page };
-        // Ask next for the page covering the reported total, and never less
-        // than twice as far: a total that is missing or too low then costs a
-        // logarithmic number of requests, not one per 10 rows.
-        const covering = result.total !== null ? Math.ceil(result.total / PAGE_SIZE) : 0;
-        return {
-          // Progress is judged on every raw row (by postingId), so a response
-          // of unusable rows is not read as an empty list.
-          rows: result.rows,
-          items: result.jobs,
-          next: result.hasNextPage ? Math.max(covering, page * 2) : null,
-          total: result.total,
-        };
-      };
-
-      // Locales after the first are paced like any later request.
       if (requests > 0) await sleep(INTER_REQUEST_DELAY_MS, ctx);
-      const walk = await paginate(ctx, entry, {
-        start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_REQUEST_DELAY_MS,
-        rowId: (/** @type {any} */ row) => row?.postingId,
-      });
-      perLocale.push(walk.items);
-      // A walk that stopped on a page adding nothing while the source still
-      // says hasNextPage is one condition here, whatever the reported total
-      // says: the helper names it 'repeated-page' when the total is above the
-      // rows seen, and ends it 'no-new-ids' / 'empty' otherwise. This provider
-      // reads hasNextPage, the source's own word, so all three are the one
-      // 'source-reports-more' stop with its one message.
-      const stalled = (walk.end === 'no-new-ids' || walk.end === 'empty' || walk.truncated?.reason === 'repeated-page') && last?.hasNextPage;
-      const cut = walk.truncated && !stalled && !(/** @type {any} */ (walk.error)?.notCumulative) ? walk.truncated : null;
-      walkCuts.push(cut);
-      if (/** @type {any} */ (walk.error)?.notCumulative) {
-        reasons.push('not-cumulative');
-      } else if (cut) {
-        reasons.push(cut.reason);
-      } else if (!probing && stalled) {
-        // The source reports more rows but the response added none (or none at all).
-        reasons.push('source-reports-more');
-        console.error(`⚠️  aldi-nord: ${company} (${locale}) incomplete: page ${last.page} returned ${last.rawCount} postings (total ${last.total ?? '?'}) and the source reports more — the list grew during the scan, or its total is too low`);
+      requests++;
+      // Page 1 is not caught: a locale whose first request fails is a broken
+      // board, not a short one.
+      let result = parseQueryResponse(await request(locale, 1), site);
+      let page = 1;
+      /** @type {'complete' | keyof typeof STOP_REASON_RANK} */
+      let stopReason = 'complete';
+
+      if (result.hasNextPage && page < pageBudget) {
+        const covering = result.total !== null ? Math.ceil(result.total / PAGE_SIZE) : pageBudget;
+        const next = Math.min(Math.max(covering, page + 1), pageBudget);
+        await sleep(INTER_REQUEST_DELAY_MS, ctx);
+        requests++;
+        try {
+          const nextResult = parseQueryResponse(await request(locale, next), site);
+          if (nextResult.rawCount <= PAGE_SIZE && result.rawCount === PAGE_SIZE) {
+            stopReason = 'not-cumulative';
+            console.error(`⚠️  aldi-nord: ${company} (${locale}) page ${next} returned no more rows than page 1 — the API no longer treats page as cumulative; kept the first ${result.rawCount} of ${result.total ?? '?'} postings`);
+          } else {
+            result = nextResult;
+            page = next;
+          }
+        } catch (err) {
+          // verify-portals reads its own budget error by identity.
+          if (probing) throw err;
+          stopReason = 'fetch-error';
+          const hint = /** @type {any} */ (err)?.code === 'response_too_large' ? ' — set max_response_mb on this entry' : '';
+          console.error(`⚠️  aldi-nord: ${company} (${locale}) kept the first ${result.rawCount} of ${result.total ?? '?'} postings: ${/** @type {any} */ (err)?.message ?? err}${hint}`);
+        }
+      }
+
+      // A short or final page wins over the cap: only a full page that the
+      // source says is not the last is a truncation. A probe's own page
+      // budget is not the entry's cap and never warns.
+      if (!probing && stopReason === 'complete' && page === maxPages && result.hasNextPage && result.rawCount >= page * PAGE_SIZE) {
+        stopReason = 'cap';
+        console.error(`⚠️  aldi-nord: ${company} (${locale}) truncated at max_pages=${maxPages} (${result.rawCount} of ${result.total ?? '?'} postings) — narrow aldi_nord.categories or raise max_pages on this entry`);
+      }
+      // Below the cap, raising max_pages would not help: the walk asked for the
+      // page that covers `total`, and the source reports more rows after it.
+      if (!probing && stopReason === 'complete' && page < maxPages && result.hasNextPage) {
+        stopReason = 'source-reports-more';
+        console.error(`⚠️  aldi-nord: ${company} (${locale}) incomplete: page ${page} returned ${result.rawCount} postings (total ${result.total ?? '?'}) and the source reports more — the list grew during the scan, or its total is too low`);
+      }
+      if (stopReason !== 'complete' && (truncatedReason === null || STOP_REASON_RANK[stopReason] > STOP_REASON_RANK[truncatedReason])) truncatedReason = stopReason;
+
+      for (const job of result.jobs) {
+        if (seen.has(job.url)) continue;
+        seen.add(job.url);
+        jobs.push(job);
       }
     }
 
-    const jobs = [];
-    const seen = new Set();
-    for (const job of perLocale.flat()) {
-      if (seen.has(job.url)) continue;
-      seen.add(job.url);
-      jobs.push(job);
-    }
-    reportWalks(jobs, 'aldi-nord', company, walkCuts);
-    const worst = reasons.reduce((a, r) => (a === null || (STOP_REASON_RANK[r] ?? 3) > (STOP_REASON_RANK[a] ?? 3) ? r : a), /** @type {string | null} */ (null));
-    if (worst && /** @type {any} */ (jobs).truncated?.reason !== worst) markTruncated(jobs, worst, { fetched: jobs.length });
+    if (truncatedReason) /** @type {any} */ (jobs).aldiNordTruncated = truncatedReason;
     return jobs;
   },
 };

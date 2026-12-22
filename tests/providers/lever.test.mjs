@@ -624,7 +624,8 @@ try {
       slow.fetchJson = async (url) => { await new Promise((r) => setTimeout(r, 30)); return fast(url); };
       jobs = await withAbortScope(new AbortController().signal, () => lever.fetch(entry, slow), { deadlineAt: Date.now() + 700 });
       const dt = boardTruncation(jobs);
-      if (dt?.reason === 'deadline' && jobs.length > 0 && jobs.length < 10_000 && jobs.length === calls.n * 100 && /partly read \(deadline/.test(warns.join('\n'))) pass('lever paged read stops before the board deadline and keeps what it read (partial: deadline)');
+      if (dt?.reason === 'deadline' && jobs.length > 0 && jobs.length < 10_000 && // every page that answered is kept; one more may have been cut off in flight
+        [calls.n, calls.n - 1].includes(jobs.length / 100) && /partly read \(deadline/.test(warns.join('\n'))) pass('lever paged read stops before the board deadline and keeps what it read (partial: deadline)');
       else fail(`lever deadline wrong: ${jobs.length} jobs, ${calls.n} pages, t=${JSON.stringify(dt)}, warns=${JSON.stringify(warns)}`);
     } finally { console.error = origErr; console.warn = origWarn; }
   }

@@ -35,25 +35,24 @@
 //   - name: 字节跳动
 //     careers_url: https://jobs.bytedance.com
 //     keywords: ["AI", "大模型", "Agent"]
-//     # each keyword is read to its end (providers/_paginate.mjs): a short or
-//     # empty page, or a page of already-seen ids; an optional `max_pages` /
-//     # `max_jobs` is an explicit per-keyword sample, reported as a partial read
+//     max_pages: 200               # optional safety bound; pageSize 100
 //
 //   - name: MiniMax
 //     careers_url: https://vrfi1sk8a0.jobs.feishu.cn
 //     keywords: ["AI", "大模型"]
+//     max_pages: 5
 
 import { MACOS_BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markKeywordScope } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 const PAGE_SIZE = 100;
 const DEFAULT_KEYWORDS = [''];  // empty keyword = the whole board, no topical bias
+const DEFAULT_MAX_PAGES = 200;
 // Every request after the first pays it — across pages and keyword switches
 // (same idiom as avature/workday/alibaba).
 const INTER_PAGE_DELAY_MS = 300;
-// Pages fetched in parallel once page 1 has reported the keyword's count. Checked live 2026-10: 8
+// Pages fetched in parallel after the first one. Checked live 2026-10: 8
 // concurrent requests on jobs.bytedance.com and three rounds of 4 on the
 // vrfi1sk8a0.jobs.feishu.cn tenant all returned code 0.
 const PAGE_CONCURRENCY = 4;
@@ -146,18 +145,21 @@ export default {
     const keywords = Array.isArray(entry.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
+    const entryLimit = Number(entry.max_pages);
+    const probeLimit = Number(ctx?.maxPages);
+    const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0
+      ? entryLimit
+      : DEFAULT_MAX_PAGES;
+    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0
+      ? probeLimit
+      : Infinity;
+    const maxPages = Math.min(entryMaxPages, probeMaxPages);
+
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
     const companyName = entry.name || origin;
-    /** @param {string} keyword @param {number} offset @param {boolean} firstOfLaterKeyword */
-    const fetchPage = async (keyword, offset, firstOfLaterKeyword) => {
-      // The walker paces the pages of one keyword (delayMs below; a parallel
-      // batch waits it out together). The first page of a later keyword pays
-      // the same delay here, so every request after the first is paced.
-      if (firstOfLaterKeyword) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      // The page number rides on a failure, so a mid-batch error names the page
-      // that failed rather than the count of pages read before it.
-      const tag = (/** @type {any} */ err) => (err && typeof err === 'object' ? Object.assign(err, { feishuPage: offset / PAGE_SIZE + 1 }) : err);
+    const fetchPage = async (keyword, page) => {
+      const offset = (page - 1) * PAGE_SIZE;
       const json = /** @type {any} */ (await ctx.fetchJson(api, {
         method: 'POST',
         headers: {
@@ -168,64 +170,78 @@ export default {
         },
         body: JSON.stringify(keyword ? { limit: PAGE_SIZE, offset, keyword } : { limit: PAGE_SIZE, offset }),
         redirect: 'error',
-      }).catch((err) => { throw tag(err); }));
+      }));
       if (json?.code !== 0) {
-        throw tag(new Error(`API error: code=${json?.code}`));
+        throw new Error(`API error: code=${json?.code}`);
       }
-      // A response with no job_post_list is a failed page, never the end of the keyword.
-      const sourcePage = Array.isArray(json?.data?.job_post_list) ? json.data.job_post_list : null;
-      if (!sourcePage) return { rows: null, items: [], next: null };
-      const parsed = parseFeishuJobsResponse(json, companyName, origin);
-      return {
-        // Progress counts every row the API returned, kept or not; a row with no
-        // id is keyed by the walker's stable fingerprint, so a full page of
-        // id-less rows is neither an empty page nor new on every offset.
-        rows: sourcePage,
-        items: parsed.jobs,
-        total: parsed.total > 0 ? parsed.total : null,
-        // A short page is the end of the keyword.
-        next: sourcePage.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
-      };
+      return json;
     };
+    let firstRequest = true;
+    // Why part of the board went unread, first cause first; null while it is whole.
+    /** @type {'page-cap' | null} */
+    let partialReason = null;
 
-    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
-    const walks = [];
     for (const [keywordIndex, keyword] of keywords.entries()) {
       // Page 1 tells us the inventory size; the rest of the keyword's pages are
       // then fetched PAGE_CONCURRENCY at a time. Each request takes ~3s server
       // side, so a 5000-post board was ~150s sequential.
-      let walk;
-      try {
-        walk = await paginate(ctx, entry, {
-          start: 0,
-          fetchPage: (offset, index) => fetchPage(keyword, offset, index === 0 && keywordIndex > 0),
-          idOf: (job) => job.url,
-          rowId: (/** @type {any} */ p) => (p && typeof p === 'object' ? p.id : null),
-          delayMs: INTER_PAGE_DELAY_MS,
-          parallel: { width: PAGE_CONCURRENCY, step: (offset) => offset + PAGE_SIZE },
-        });
-      } catch (err) {
-        // A probe's rejection (verify-portals' page-budget stop included) goes
-        // back as it is, never turned into a fetch-error. A keyword with
-        // nothing to keep failing: with nothing read yet the board is broken;
-        // otherwise keep what earlier keywords collected.
-        if (Number(ctx?.maxPages) > 0 || seen.size === 0) throw err;
-        walk = { items: [], error: err, truncated: { reason: 'fetch-error', fetched: 0 } };
+      let page = 1;
+      let lastPage = 1;
+      let total = 0;
+      // Raw rows of the last page read: an empty or short page is the end of
+      // the board, not a cap stop.
+      let lastRawRows = 0;
+      while (page <= lastPage) {
+        const batch = page === 1
+          ? [1]
+          : Array.from({ length: Math.min(PAGE_CONCURRENCY, lastPage - page + 1) }, (_, i) => page + i);
+        if (firstRequest) firstRequest = false;
+        else await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const results = await Promise.allSettled(batch.map((p) => fetchPage(keyword, p)));
+        let exhausted = false;
+        for (let i = 0; i < batch.length; i++) {
+          const result = results[i];
+          if (result.status === 'rejected') {
+            const err = result.reason;
+            if (seen.size === 0) throw err;
+            console.error(`  ⚠ feishu-jobs: keyword "${keyword}" page ${batch[i]} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+            // The rest of the board was never read: the result says so, so scan.mjs
+            // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
+            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+          }
+          const json = result.value;
+          const sourcePage = Array.isArray(json?.data?.job_post_list) ? json.data.job_post_list : [];
+          const parsed = parseFeishuJobsResponse(json, companyName, origin);
+          lastRawRows = sourcePage.length;
+          if (sourcePage.length === 0) { exhausted = true; break; }
+          for (const job of parsed.jobs) {
+            if (!seen.has(job.url)) seen.set(job.url, job);
+          }
+          if (batch[i] === 1) {
+            total = parsed.total;
+            // With no count the page budget stands; a short page then ends the
+            // keyword below. A missing count used to leave a budget of zero pages.
+            lastPage = total > 0 ? Math.min(maxPages, Math.ceil(total / PAGE_SIZE)) : maxPages;
+          }
+          if (total <= 0 && sourcePage.length < PAGE_SIZE) { exhausted = true; break; }
+        }
+        if (exhausted) break;
+        page = batch[batch.length - 1] + 1;
       }
-      for (const job of walk.items) if (!seen.has(job.url)) seen.set(job.url, job);
-      walks.push(walk.truncated);
-      if (walk.error) {
-        const err = /** @type {Error} */ (walk.error);
-        console.error(`  ⚠ feishu-jobs: keyword "${keyword}" page ${/** @type {any} */ (err).feishuPage ?? '?'} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
-        // The rest of the board was never read: the result says so, so scan.mjs
-        // logs it partial instead of reachable (ADDING_A_PROVIDER.md), and the
-        // keywords after this one are not requested.
-        const partial = reportWalks([...seen.values()], 'feishu-jobs', entry.name || origin, walks);
-        return markKeywordScope(partial, 'keywords', keywords.slice(0, keywordIndex + 1));
+      // Postings left: the reported count says so, or, with no count, the page
+      // budget ran out on a full page.
+      const covered = Math.min(lastPage * PAGE_SIZE, total);
+      const moreLeft = total > 0 ? covered < total : true;
+      if (moreLeft && lastPage === maxPages && lastRawRows >= PAGE_SIZE && probeMaxPages > entryMaxPages) {
+        console.error(`  ⚠ feishu-jobs: keyword "${keyword}" truncated at ${total > 0 ? `${covered} of ${total}` : lastPage * PAGE_SIZE} postings — raise max_pages for complete coverage`);
+        partialReason ??= 'page-cap';
       }
     }
 
-    const result = reportWalks([...seen.values()], 'feishu-jobs', entry.name || origin, walks);
+    const result = [...seen.values()];
+    // A keyword max_pages cut is a page-cap stop: the warning above says so, and
+    // the result does too, so scan.mjs logs the board partial (lib/board-truncation.mjs).
+    if (partialReason) markTruncated(result, partialReason, { fetched: result.length });
     return markKeywordScope(result, 'keywords', keywords);
   },
 };

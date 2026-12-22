@@ -33,21 +33,20 @@
 // silent-zero failure is the whole risk of scraping and the reason for
 // `assertParsedSomething` below.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
 
 export { visibleText } from './_html-to-text.mjs';
 
 const TRUSTED_HOST = 'senjob.com';
 const LIST_URL = 'https://senjob.com/offres-d-emploi.php';
 
-// No page cap (pages are ~40 postings): the walk (providers/_paginate.mjs)
-// ends on the board's own proof — a page with no postings, or one that adds
-// nothing new (sticky postings repeat on every page). A `max_pages` /
-// `max_jobs` on the entry is an explicit sample, reported as a partial read;
-// the helper's safety ceiling, not a count here, stops a runaway source.
+/** Pages are ~40 postings; 10 covers the live board with room to spare. */
+const DEFAULT_MAX_PAGES = 10;
+
+/** Hard ceiling on a configured `max_pages`, so one entry cannot sweep forever. */
+const MAX_PAGES_CAP = 50;
 
 /**
  * Pacing between pages of the SAME board. senjob.com is a single small Apache
@@ -142,17 +141,6 @@ export function parseListingPage(html) {
 }
 
 /**
- * Every posting the page links to, as the source rendered it (its `_e_<id>`
- * posting id), kept by the parser or not: the walk's progress is judged on
- * these, so a page whose rows the parser drops still counts as progress.
- * @param {string} html
- * @returns {string[]}
- */
-export function postingRowIds(html) {
-  return [...new Set([...String(html ?? '').matchAll(/\/jobseekers\/[^"]*?_e_(\d+)\.html/gi)].map((m) => m[1]))];
-}
-
-/**
  * A listing page that parses to nothing is either a markup change or a block —
  * both are failures, and both must be reported. Returning [] would show up as a
  * board with no openings, which is indistinguishable from a healthy quiet board
@@ -180,8 +168,24 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    /** @param {number} page */
-    const fetchPage = async (page) => {
+    // `max_pages` on the portals entry is the user's setting; `ctx.maxPages` is a
+    // caller-side bound — verify-portals' health probe passes 1. Reading only the
+    // latter ignored the configuration entirely. Same shape as alibaba.mjs.
+    const entryMaxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
+      ? Math.min(entry.max_pages, MAX_PAGES_CAP)
+      : DEFAULT_MAX_PAGES;
+    const maxPages = Math.min(
+      entryMaxPages,
+      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
+    );
+
+    /** @type {any[]} */
+    const jobs = [];
+    const seen = new Set();
+
+    for (let page = 1; page <= maxPages; page++) {
+      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+
       const url = assertSenjobUrl(buildListUrl(page));
       const html = await fetchTextWithRetry(ctx, url, {
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
@@ -189,18 +193,24 @@ export default {
       });
 
       const parsed = parseListingPage(html);
-      // A page whose posting links parse to nothing is a markup change, on any
-      // page (a later one is kept partial by the helper); a page with no
-      // posting links at all is the end of the board (an empty page).
-      if (parsed.length === 0) assertParsedSomething(html, url);
-      // The board pins "sticky" postings to the top of every page, so a page
-      // that adds nothing new is the end of the run (the helper's no-new-ids).
-      return { items: parsed, rows: postingRowIds(html), next: page + 1 };
-    };
+      if (parsed.length === 0) {
+        // Page 1 parsing to nothing is a hard failure; a later page running dry
+        // is just the end of the board.
+        if (page === 1) assertParsedSomething(html, url);
+        break;
+      }
 
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
-    const jobs = walk.items;
-    reportWalks(jobs, 'senjob', entry?.name ?? 'Senjob', [walk.truncated]);
+      // The board pins "sticky" postings to the top of every page, so a page
+      // that adds nothing new is the end of the run, not a reason to keep going.
+      const before = seen.size;
+      for (const job of parsed) {
+        if (seen.has(job.url)) continue;
+        seen.add(job.url);
+        jobs.push(job);
+      }
+      if (seen.size === before) break;
+    }
+
     return jobs;
   },
 };

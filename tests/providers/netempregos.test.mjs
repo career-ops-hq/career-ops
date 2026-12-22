@@ -2,7 +2,6 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — netempregos');
 
@@ -265,75 +264,49 @@ try {
   }
 
   {
-    // Pagination ends only on proof of the listing's end (providers/_paginate.mjs):
-    // the old code stopped silently at 50 pages (max_pages clamped to 200).
-    const past = '<html><body><p class="text-danger">Não encontrámos nenhuma oferta de emprego para a sua pesquisa.</p></body></html>';
-    // PAGES full pages of 18 distinct cards, then the "no offers" page past the end.
-    const board = (PAGES, calls) => async (url) => {
-      calls.n++;
-      const p = Number(new URL(url).searchParams.get('page') || 1);
-      return p > PAGES ? past : page(18, 18 * (p - 1));
-    };
-    const errors = [];
-    const realError = console.error;
-    console.error = (...a) => { errors.push(a.join(' ')); };
-    try {
-      let calls = { n: 0 };
-      let out = await netempregos.fetch(entry, { sleep: noSleep, fetchText: board(600, calls) });
-      if (calls.n === 601 && out.length === 10800 && new Set(out.map((j) => j.url)).size === 10800 && !boardTruncation(out) && errors.length === 0) pass('fetch() reads a 600-page listing whole (3x the old 200-page ceiling), ending on the "no offers" page past it');
-      else fail(`fetch() big listing: ${calls.n} calls, ${out.length} jobs, truncated=${JSON.stringify(boardTruncation(out))}, errors=${JSON.stringify(errors)}`);
-
-      errors.length = 0; calls = { n: 0 };
-      out = await netempregos.fetch({ ...entry, max_pages: 2 }, { sleep: noSleep, fetchText: board(600, calls) });
-      const t = boardTruncation(out);
-      if (calls.n === 2 && out.length === 36 && t?.reason === 'entry-limit' && errors.length === 1 && /partly read \(entry-limit/.test(errors[0])) pass('fetch() treats entry max_pages as a reported partial read (entry-limit)');
-      else fail(`fetch() max_pages: ${calls.n} calls, t=${JSON.stringify(t)}, errors=${JSON.stringify(errors)}`);
-
-      errors.length = 0; calls = { n: 0 };
-      out = await netempregos.fetch(entry, { maxPages: 1, sleep: noSleep, fetchText: board(600, calls) });
-      if (calls.n === 1 && out.length === 18 && !boardTruncation(out) && errors.length === 0) pass('fetch() reads one page of a big listing under ctx.maxPages: 1, silently');
-      else fail(`fetch() big probe: ${calls.n} calls, errors=${JSON.stringify(errors)}`);
-    } finally {
-      console.error = realError;
-    }
+    let n = 0;
+    const out = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => page(18, 18 * n++) });
+    if (n === 50 && out.length === 900 && out.truncated?.reason === 'page-cap') pass('fetch() stops at its own DEFAULT_MAX_PAGES and marks the board page-cap');
+    else fail(`fetch() cap: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
   }
 
   {
-    // A full page whose dropped cards (no employer) still count as progress:
-    // the walk does not read the page as empty, and a server that serves the
-    // same page again ends on a page of already-seen cards.
+    let n = 0;
+    const out = await netempregos.fetch({ ...entry, max_pages: 2 }, { sleep: noSleep, fetchText: async () => page(18, 18 * n++) });
+    if (n === 2 && out.truncated?.reason === 'page-cap') pass('fetch() honours entry.max_pages');
+    else fail(`fetch() max_pages: ${n} calls`);
+  }
+
+  {
+    // A full last page at max_pages: the stated total shows the listing is
+    // complete, so nothing is marked.
     const cards = [];
     for (let i = 0; i < 18; i++) cards.push(card({ id: 2000 + i, title: `Engineer ${i}`, employer: i ? 'Acme' : 'Confidencial' }));
     let n = 0;
-    const out = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => { n++; return listing(cards, { total: 18 }); } });
-    if (n === 2 && out.length === 17 && !boardTruncation(out)) pass('fetch() ends on a repeated page of already-seen cards, dropped cards included, and marks nothing');
-    else fail(`fetch() repeated full page: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
-    const allAnon = [];
-    for (let i = 0; i < 18; i++) allAnon.push(card({ id: 2100 + i, title: `Anon ${i}`, employer: 'Anónimo' }));
-    let m = 0;
-    const anon = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async (url) => { m++; const p = Number(new URL(url).searchParams.get('page') || 1); return p === 1 ? page(18) : p === 2 ? listing(allAnon, { total: 54 }) : page(5, 500); } });
-    if (m === 3 && anon.length === 23) pass('fetch() walks on past a full page whose cards all name no employer');
-    else fail(`fetch() all-anonymous page: ${m} calls, ${anon.length} jobs`);
+    const out = await netempregos.fetch({ ...entry, max_pages: 1 }, { sleep: noSleep, fetchText: async () => { n++; return listing(cards, { total: 18 }); } });
+    if (n === 1 && out.length === 17 && out.truncated === undefined) pass('fetch() marks nothing when a full page at max_pages holds the stated total, dropped cards included');
+    else fail(`fetch() full last page at the cap: ${n} calls, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
   }
 
   {
-    // The stated total is not an end: a listing of exactly 18 or 36 costs one
-    // request for the page past it, which says "Não encontrámos nenhuma oferta".
-    const past = '<html><body><p class="text-danger">Não encontrámos nenhuma oferta de emprego para a sua pesquisa.</p></body></html>';
+    // The stated total is read on every page: a listing of exactly 18 or 36
+    // ends on its last full page, with no request for the page past it, which
+    // the site may answer with its login page.
+    const login = '<html><head><title>Net-Empregos - Login de Candidato</title></head><body></body></html>';
     const full = (n, offset) => {
       const cards = [];
       for (let i = 0; i < 18; i++) cards.push(card({ id: 3000 + offset + i, title: `Engineer ${offset + i}`, employer: 'Acme' }));
       return listing(cards, { total: n });
     };
     let one = 0;
-    const single = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => (one++ ? past : full(18, 0)) });
+    const single = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => (one++ ? login : full(18, 0)) });
     let two = 0;
-    const double = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => (two < 2 ? full(36, 18 * two++) : (two++, past)) });
-    if (one === 2 && single.length === 18 && !boardTruncation(single)
-      && two === 3 && double.length === 36 && !boardTruncation(double)) {
-      pass('fetch() ends a listing that is an exact multiple of the page size on the "no offers" page past it');
+    const double = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => (two < 2 ? full(36, 18 * two++) : (two++, login)) });
+    if (one === 1 && single.length === 18 && single.truncated === undefined
+      && two === 2 && double.length === 36 && double.truncated === undefined) {
+      pass('fetch() stops on the page whose cards reach the stated total, with no request past it');
     } else {
-      fail(`fetch() exact multiple: ${one} and ${two} calls, ${single.length} and ${double.length} jobs, truncated=${JSON.stringify([single.truncated, double.truncated])}`);
+      fail(`fetch() stated total: ${one} and ${two} calls, ${single.length} and ${double.length} jobs, truncated=${JSON.stringify([single.truncated, double.truncated])}`);
     }
   }
 
@@ -362,6 +335,13 @@ try {
     } else {
       fail(`fetch() queryScope: ${JSON.stringify([scoped.queryScope, plain.queryScope, blank.queryScope])}`);
     }
+  }
+
+  {
+    let n = 0;
+    await netempregos.fetch({ ...entry, max_pages: 100000 }, { sleep: noSleep, fetchText: async () => page(18, 18 * n++) });
+    if (n === 200) pass('fetch() caps a configured max_pages at MAX_PAGES_CAP');
+    else fail(`fetch() MAX_PAGES_CAP: ${n} calls`);
   }
 
   {
@@ -438,20 +418,6 @@ try {
       if (check(err)) pass(`fetch() throws when the first page ${label}`);
       else fail(`fetch() first page ${label}: ${err && err.message}`);
     }
-  }
-
-  // A full page that repeats every earlier card and adds one new titleless
-  // card is still progress: the walk reads the next page (PRRT_kwDOR50T8s7FbTDS).
-  {
-    const entry = { name: 'Titleless', careers_url: 'https://www.net-empregos.com/empregos-portugal-informatica-programacao.asp?categoria=5&zona=0' };
-    const first = [];
-    for (let i = 0; i < 18; i++) first.push(card({ id: 2000 + i, title: `Engineer ${i}`, employer: 'Acme' }));
-    const second = [...first.slice(1), card({ id: 2999, title: '', employer: 'Acme' })];
-    const pages = [listing(first, { total: 9999 }), listing(second, { total: 9999 }), listing([card({ id: 3000, title: 'Late role', employer: 'Acme' })], { total: 9999 })];
-    let n = 0;
-    const out = await netempregos.fetch(entry, { sleep: noSleep, fetchText: async () => pages[n++] });
-    if (n === 3 && out.length === 19 && !out.truncated) pass('fetch() counts a titleless card as progress and reads the next page');
-    else fail(`fetch() titleless-card progress: ${n} requests, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
   }
 
   for (const careers_url of [

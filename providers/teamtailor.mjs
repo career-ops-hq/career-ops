@@ -3,7 +3,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, resolveDefaultTimeoutMs } from './_http.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, isWholeElement } from './_paginate.mjs';
 import { SUBDOMAIN_RESERVED_LABELS } from '../lib/ats-board-url.mjs';
 /** @typedef {import('./_types.js').Provider} Provider */
 
@@ -157,7 +157,7 @@ export default {
       const pageUrl = offset === 0 ? feedUrl : `${feedUrl}?offset=${offset}`;
       const lastStretch = Date.now() - startedAt >= retryUntilMs;
       const text = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' }, lastStretch ? { retries: 0 } : {});
-      if (!isWholeChannel(text)) {
+      if (!isWholeElement(text, 'channel')) {
         throw new Error(`teamtailor: ${pageUrl} is not a complete RSS feed (no closed <channel> in the response)`);
       }
       // Raw items, before malformed rows are dropped: a short page is the feed's
@@ -197,14 +197,6 @@ export default {
     return reportWalks(jobs, 'teamtailor', company, [walk.truncated]);
   },
 };
-
-// Whether a feed page is a whole RSS channel: `<channel>…</channel>`, or a
-// self-closing `<channel/>`. The opening and closing tags are tested apart,
-// not with one regex spanning the body, so the check stays linear on a large page.
-function isWholeChannel(xml) {
-  if (typeof xml !== 'string') return false;
-  return /<channel\b[^>]*\/>/i.test(xml) || (/<channel\b/i.test(xml) && /<\/channel\s*>/i.test(xml));
-}
 
 // The raw items of a feed page, one identity string each: the link text, or the
 // whole block when the item has none. Counted before the parser drops anything,

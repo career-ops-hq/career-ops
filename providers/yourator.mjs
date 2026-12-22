@@ -1,8 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { paginate, reportWalks } from './_paginate.mjs';
-import { coerceId } from './_ids.mjs';
+import { sleep } from './_http.mjs';
 
 // Yourator provider — yourator.co, a Taiwanese job board focused on startups
 // and digital roles. Public JSON API, no auth, no cookie, no Referer:
@@ -53,10 +52,8 @@ import { coerceId } from './_ids.mjs';
 // than it looks: the board's ordering is not purely chronological, and the five
 // ad-carrying rows all landed in pages 1-18 of 88. A shallow default would have
 // captured 100% of the promoted rows and 11% of the board — precisely the
-// response bias rule 3 exists to prevent. There is no page cap: the walk ends
-// only on proof the board is done (providers/_paginate.mjs): hasMore:false, an
-// empty page, or a page of ids already seen. An entry `max_pages` is an
-// explicit sample, reported as a partial read.
+// response bias rule 3 exists to prevent. DEFAULT_MAX_PAGES is a safety bound
+// above the observed page count, not a coverage setting.
 //
 // Employer attribution. `company.brand` carries the real employer (151 distinct
 // companies across the board), not the aggregator's name, so tracker rows land
@@ -71,6 +68,10 @@ import { coerceId } from './_ids.mjs';
 const SITE_ORIGIN = 'https://www.yourator.co';
 const FEED_BASE = `${SITE_ORIGIN}/api/v4/jobs`;
 const TRUSTED_HOST = 'www.yourator.co';
+// Safety bound only — the loop stops on payload.hasMore. The live board was 88
+// pages on 2026-08-18; this leaves room to grow without silently truncating.
+const DEFAULT_MAX_PAGES = 120;
+const MAX_PAGES_CAP = 500;
 const PAGE_DELAY_MS = 200;
 
 /** @param {string} url */
@@ -86,6 +87,13 @@ function assertYouratorUrl(url) {
     throw new Error(`yourator: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
   }
   return url;
+}
+
+/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
+function resolveMaxPages(entry) {
+  const v = entry?.max_pages;
+  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
+  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -168,10 +176,13 @@ export default {
 
   async fetch(entry, ctx) {
     assertYouratorUrl(FEED_BASE);
+    // ctx.maxPages is verify-portals.mjs's "first page only" health probe — it
+    // always wins over the entry's own bound.
+    const maxPages = Math.min(resolveMaxPages(entry), ctx?.maxPages ?? Number.POSITIVE_INFINITY);
     const fallbackCompany = entry?.name;
+    const out = [];
 
-    /** @param {number} page */
-    const fetchPage = async (page) => {
+    for (let page = 1; page <= maxPages; page++) {
       const url = `${FEED_BASE}?page=${page}`;
       // redirect:'error' prevents SSRF via server-side redirects
       const json = await ctx.fetchJson(url, { redirect: 'error' });
@@ -181,27 +192,20 @@ export default {
           `yourator: unexpected API response on page ${page} — expected { payload: { jobs: [...] } }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
-      // Each kept row carries its board key, so two postings that share an
-      // employer URL stay two postings (the board never dedups by URL).
-      const key = (j, i) => String(coerceId(j?.id) || (typeof j?.path === 'string' && j.path) || `${page}:${i}`);
-      const items = [];
-      jobs.forEach((j, i) => {
-        const job = normalizeYouratorJob(j, fallbackCompany);
-        if (job) items.push({ key: key(j, i), job });
-      });
-      // `hasMore` is the API's own end-of-board signal: past the last page it
-      // answers with an empty array and hasMore:false. A short-page heuristic
-      // is deliberately NOT used: a single short intermediate page would
-      // silently truncate the board.
-      return { rows: jobs, items, next: json.payload.hasMore === true ? page + 1 : null };
-    };
-
-    // Progress is keyed on the raw row's own id, else its path; a row with
-    // neither is keyed by its content (never by its position on the page).
-    const walk = await paginate(ctx, entry, {
-      start: 1, fetchPage, idOf: (it) => it.key, delayMs: PAGE_DELAY_MS,
-      rowId: (j) => coerceId(j?.id) || (typeof j?.path === 'string' && j.path ? `path:${j.path}` : null),
-    });
-    return reportWalks(walk.items.map((it) => it.job), 'yourator', entry?.name, [walk.truncated]);
+      for (const j of jobs) {
+        const normalized = normalizeYouratorJob(j, fallbackCompany);
+        if (normalized) out.push(normalized);
+      }
+      // `hasMore` is the API's own end-of-board signal and the only stop
+      // condition: past the last page it answers with an empty array and
+      // hasMore:false. A short-page heuristic is deliberately NOT used — it
+      // cannot help (maxPages already bounds a runaway walk) and a single short
+      // intermediate page would silently truncate the board.
+      if (json.payload.hasMore !== true) break;
+      if (page < maxPages) {
+        await sleep(PAGE_DELAY_MS, ctx);
+      }
+    }
+    return out;
   },
 };

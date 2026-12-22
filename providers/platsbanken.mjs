@@ -39,15 +39,8 @@
 // query per keyword, and each keyword gets its own 2,100-row window. That is
 // the same recall-first shape arbeitsagentur.mjs (nationwide pass) and
 // jobbankca.mjs already ship for sources whose full inventory is not
-// reachable in one sweep. The window is surfaced, not hidden: a keyword walk
-// that comes back empty while the source's own `total.value` says more hits
-// remain is reported as a partial read ('source-window'), never as its end.
-// The window does not stop the walk: the walk reads until the source stops
-// serving (providers/_paginate.mjs), so a wider window is read whole. It only
-// classifies an empty page: past the measured window (SOURCE_WINDOW_OFFSET)
-// with hits still reported, it is the window; below it, it is the keyword's
-// end, whatever a stale `total.value` says ("reported totals do not prove
-// completion", and they do not prove a refusal either).
+// reachable in one sweep. The ceiling is surfaced, not hidden — see
+// `warnTruncated` below.
 //
 // MEASURED PAYLOAD (2026-10-12, a 100-row sample of the live feed):
 //   id / headline / webpage_url / publication_date / application_deadline /
@@ -72,10 +65,10 @@
 // `requisitionId` and `language` are left unset rather than guessed.
 
 import { closesAtIso } from '../lib/posting-close.mjs';
-import { fetchJsonWithRetry, BROWSER_LIKE_USER_AGENT } from './_http.mjs';
+import { fetchJsonWithRetry, BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const SEARCH_URL = 'https://jobsearch.api.jobtechdev.se/search';
 
@@ -85,19 +78,18 @@ const POSTING_URL_BASE = 'https://arbetsformedlingen.se/platsbanken/annonser/';
 /** Measured: `limit=100` is accepted and serves 100 rows while results remain. */
 const PAGE_SIZE = 100;
 
-// Each keyword is walked until the source proves its end (a short or empty
-// page, or a page of ids already seen); there is no page cap. Measured
-// 2026-10-12: the source stops serving at `offset` 2000 — page 21
-// (`offset=2000`) is the last page that returns rows and page 22
-// (`offset=2100`) returns 0 with a plain HTTP 200. That empty page is told
-// apart from the keyword's real end by the source's own `total.value`.
+/** Pages per keyword; 5 covers a common keyword (~500 ads) with room to spare. */
+const DEFAULT_MAX_PAGES = 5;
 
 /**
- * The last offset the source serves (measured 2026-10-12: `offset=2000`
- * answers, `offset=2100` answers 0). An empty page is read as the source's
- * result window only past it; never a stop rule.
+ * Hard ceiling on a configured `max_pages`.
+ *
+ * Not a taste call: the source stops serving at `offset` 2000, so page 21
+ * (`offset=2000`) is the last page that returns rows and page 22
+ * (`offset=2100`) returns 0 with a plain HTTP 200 — measured 2026-10-12. A
+ * larger cap would only buy silent empty requests.
  */
-const SOURCE_WINDOW_OFFSET = 2000;
+const MAX_PAGES_CAP = 21;
 
 /** Self-imposed pacing between pages past the first. See the header comment. */
 const INTER_PAGE_DELAY_MS = 1000;
@@ -249,6 +241,38 @@ export function parsePlatsbankenResponse(json) {
   return jobs;
 }
 
+/**
+ * Pages to walk for one keyword: the entry's own `max_pages`, clamped to
+ * MAX_PAGES_CAP, then capped further by a running health probe.
+ * @param {{ max_pages?: any }} entry
+ * @param {{ maxPages?: any }} ctx
+ * @returns {number}
+ */
+function resolveMaxPages(entry, ctx) {
+  const configured = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
+    ? Math.min(entry.max_pages, MAX_PAGES_CAP)
+    : DEFAULT_MAX_PAGES;
+  const probeCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+  return Math.min(configured, probeCap);
+}
+
+/**
+ * Say out loud that the walk ended on a ceiling rather than on the source's
+ * own end, so a partial list is not read as a complete one.
+ * @param {string} keyword
+ * @param {number} pages
+ * @param {number} rows
+ * @param {'entry'|'source'} ceiling
+ * @param {string} entryName
+ */
+function warnTruncated(keyword, pages, rows, ceiling, entryName) {
+  if (ceiling === 'source') {
+    console.error(`⚠️  platsbanken: "${keyword}" hit the source's 2000-offset ceiling at ${rows} rows (${pages} pages) — narrow the keyword for the rest (Platsbanken serves no page past offset 2000)`);
+    return;
+  }
+  console.error(`⚠️  platsbanken: ${entryName} truncated at max_pages=${pages} (${rows} rows for "${keyword}") — raise max_pages on this entry for more`);
+}
+
 /** @type {Provider} */
 export default {
   id: 'platsbanken',
@@ -268,9 +292,11 @@ export default {
       throw new Error(`platsbanken: entry "${entry?.name || '(unnamed)'}" has no platsbanken.keywords[] and no config/profile.yml target_roles to fall back to`);
     }
 
+    const maxPages = resolveMaxPages(entry, ctx);
     // A running health probe (verify-portals passes maxPages: 1) is asking
-    // "is this board alive", not "give me the board": its rejections propagate
-    // unwrapped and its bound is silent (providers/_paginate.mjs).
+    // "is this board alive", not "give me the board": it must not see pacing
+    // delays and must not receive truncation advice about a walk it never
+    // asked for.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     const entryName = entry?.name || '(unnamed)';
 
@@ -278,62 +304,69 @@ export default {
     const byUrl = new Map();
     const errors = [];
     let succeeded = 0;
-    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
-    const walks = [];
+    // Why the walk stopped short of a keyword's own end, if it did: the
+    // returned array says so (`jobs.truncated`) so scan.mjs logs the board
+    // `partial` instead of `reachable`. The first cause seen wins.
+    /** @type {'page-cap'|'source-cap'|'fetch-error'|null} */
+    let truncatedReason = null;
 
     for (const keyword of keywords) {
-      /** @param {number} page */
-      const fetchPage = async (page) => {
-        const json = await fetchJsonWithRetry(ctx, buildSearchUrl(keyword, page), {
-          headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
-          redirect: 'error',
-        });
-        const rawCount = rawHitCount(json);
-        const items = parsePlatsbankenResponse(json);
-        const total = Number(/** @type {any} */ (json)?.total?.value);
-        const offset = (page - 1) * PAGE_SIZE;
-        if (rawCount === 0 && offset > SOURCE_WINDOW_OFFSET && Number.isFinite(total) && total > offset) {
-          // The source answered an empty page while its own count says hits
-          // remain past this offset: it refuses to page further (its result
-          // window), which is not this keyword's end.
-          const err = /** @type {any} */ (new Error(`platsbanken: "${keyword}" serves no page past offset ${offset - PAGE_SIZE} (${total} hits reported)`));
-          err.walkReason = 'source-window';
-          throw err;
+      let keywordFailed = false;
+      // Rows this keyword has yielded so far. The truncation warning reports how
+      // much of the results the scan actually collected, so it needs this
+      // running total — the last page's own count answers a different question.
+      let keywordRows = 0;
+      for (let page = 1; page <= maxPages; page++) {
+        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+
+        const url = buildSearchUrl(keyword, page);
+        let json;
+        try {
+          json = await fetchJsonWithRetry(ctx, url, {
+            headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
+            redirect: 'error',
+          });
+        } catch (err) {
+          // Under a probe the rejection propagates unwrapped — the caller is
+          // classifying THIS failure, and a rewrapped error would hide the
+          // status/identity it is reading (`vdab.mjs` behaves the same).
+          if (probing) throw err;
+          if (page === 1) {
+            keywordFailed = true;
+            errors.push(`"${keyword}": ${(err && /** @type {Error} */ (err).message) || err}`);
+            // This keyword's share of the board was never read. When another
+            // keyword answered, the board is partial (#6820); when none did,
+            // the outage check below throws before this is used.
+            truncatedReason ??= 'fetch-error';
+          } else {
+            // A later page failing keeps the pages already collected: recall-first,
+            // the same trade arbeitsagentur.mjs and jobbankca.mjs make. The board
+            // is then only partly read.
+            truncatedReason ??= 'fetch-error';
+          }
+          break;
         }
-        return {
-          // Every raw hit counts as progress, kept or not: a full page with one
-          // bad row is still a full page. parsePlatsbankenResponse has already
-          // thrown on an envelope without a hits array.
-          rows: /** @type {any} */ (json).hits,
-          items,
-          next: rawCount < PAGE_SIZE ? null : page + 1, // short page — this keyword's own end
-          ...(Number.isFinite(total) && total >= 0 ? { total } : {}),
-        };
-      };
-      let walk;
-      try {
-        // A later page failing keeps the pages already collected: recall-first,
-        // the same trade arbeitsagentur.mjs and jobbankca.mjs make, reported partial.
-        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ h) => h?.id, delayMs: INTER_PAGE_DELAY_MS });
-      } catch (err) {
-        // Under a probe the rejection propagates unwrapped — the caller is
-        // classifying THIS failure (`vdab.mjs` behaves the same).
-        if (probing) throw err;
-        // This keyword's first page failed: its share of the board was never
-        // read. When another keyword answered, the board is partial (#6820);
-        // when none did, the outage check below throws.
-        errors.push(`"${keyword}": ${(err && /** @type {Error} */ (err).message) || err}`);
-        walks.push({ reason: 'fetch-error', fetched: 0 });
-        continue;
+
+        const rawCount = rawHitCount(json);
+        const pageJobs = parsePlatsbankenResponse(json);
+        for (const job of pageJobs) {
+          if (!byUrl.has(job.url)) byUrl.set(job.url, job);
+        }
+        keywordRows += pageJobs.length;
+
+        if (rawCount < PAGE_SIZE) break; // short page — this keyword's own end
+
+        if (page === maxPages && !probing) {
+          // Full page at the last page we were allowed: the walk stopped on a
+          // ceiling, not on the source. Which ceiling decides which advice is
+          // useful — raising max_pages cannot buy a page the source does not
+          // serve.
+          const ceiling = maxPages >= MAX_PAGES_CAP ? 'source' : 'entry';
+          warnTruncated(keyword, maxPages, keywordRows, ceiling, entryName);
+          truncatedReason ??= ceiling === 'source' ? 'source-cap' : 'page-cap';
+        }
       }
-      succeeded++;
-      for (const job of walk.items) {
-        if (!byUrl.has(job.url)) byUrl.set(job.url, job);
-      }
-      if (walk.truncated?.reason === 'source-window') {
-        console.error(`⚠️  platsbanken: "${keyword}" hit the source's result window at ${walk.items.length} rows (${walk.pages} pages) — narrow the keyword for the rest`);
-      }
-      walks.push(walk.truncated);
+      if (!keywordFailed) succeeded++;
     }
 
     // Total outage = every keyword's first request failed. A keyword that
@@ -349,6 +382,8 @@ export default {
       console.error(`⚠️  platsbanken: "${entryName}" returned partial results — ${errors.join('; ')}`);
     }
 
-    return reportWalks([...byUrl.values()], 'platsbanken', entryName, walks);
+    const jobs = [...byUrl.values()];
+    if (truncatedReason) markTruncated(jobs, truncatedReason, { fetched: jobs.length });
+    return jobs;
   },
 };

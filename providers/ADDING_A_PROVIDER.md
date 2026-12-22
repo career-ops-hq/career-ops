@@ -505,6 +505,10 @@ cannot know how big a board is: a `MAX_PAGES = 40` loop silently cut every
 board past 40 pages (SuccessFactors stopped one board at 884 of 1,116
 postings), and raising it per entry only moved the cliff.
 
+The boards listed in `NON_ENGLISH_OUT_OF_SCOPE`
+(`tests/pagination-caps-guard.test.mjs`) keep their own older loops. Do not
+copy one of those as a reference.
+
 ```js
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -525,7 +529,8 @@ return reportWalks(walk.items, 'myprovider', entry.name, [walk.truncated]);
 ```
 
 The walk ends only on proof the board is done: an empty page, a page of only
-already-seen ids (an offset the server ignores, or a board that wraps), or no
+already-seen ids (an offset the server ignores, or a board that wraps; a
+repeated page whose rows carry no id proves nothing and is partial), or no
 next page (`next: null`: no next token, or a short page). `end: '<reason>'`
 ends it for a documented, deliberate early stop (`--since`). A reported
 `total` is not an end (see below); it only sizes `parallel` prefetch.
@@ -535,8 +540,9 @@ marks on the result: the `SAFETY_CEILING_PAGES` (10,000 requests) guard
 against an endless source — a provider bug to fix, never a number to raise —,
 an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), a
 later page that fails or comes back without its row list (`fetch-error`,
-`malformed-page`; what was read is kept), and the board's watchdog deadline
-(`deadline`). A first-page failure, a failure with nothing read, and any
+`malformed-page`; what was read is kept), and the board running out of time
+(`deadline`: no page is waited for past the point where the board must hand
+back what it read). A cancelled board throws; it never returns a partial. A first-page failure, a failure with nothing read, and any
 failure under a health probe are rethrown unchanged. The helper also paces
 every page after the first (`delayMs`, else `ctx.pageDelayMs`) and retries a
 transient transport failure (not again if your `fetchPage` already used
@@ -552,7 +558,9 @@ is thrown with `malformedPage(message)`, or by wrapping your parser in
 pages already read. For a source that answers an empty board with no content at
 all (`{}`, a blank body), return `contentlessPage(index)`: an empty board as the
 first page, a failed page after rows. If posting links are present but no card
-parses, that is a malformed page on every page, not an empty one.
+parses, that is a malformed page on every page, not an empty one. An XML feed
+checks `isWholeElement(xml, 'channel')` before it counts rows: a body cut off
+part-way holds fewer rows and would read as a short last page.
 
 An empty page that still hands out a next cursor returns `continues: true`, so
 the walk follows and counts it; never loop inside `fetchPage`. A source whose
@@ -729,8 +737,7 @@ access path. When the source documents or announces the window (an in-band
 refusal, a known offset limit, a page that re-serves earlier rows while the
 total says more), throw from `fetchPage` with `walkReason: 'source-window'`
 so the walk is reported partial with that reason and the user is told to
-narrow the entry (`amazon.mjs`, `instahyre.mjs`, `platsbanken.mjs`,
-`kariyer.mjs`). An empty page past a window the provider cannot recognise
+narrow the entry (`amazon.mjs`, `instahyre.mjs`). An empty page past a window the provider cannot recognise
 still ends the walk as the board's end. Either way, don't let `max_pages` /
 `max_jobs` take the blame for a ceiling that was never local.
 

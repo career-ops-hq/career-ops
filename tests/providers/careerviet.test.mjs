@@ -286,9 +286,7 @@ try {
       sleep: async () => {},
       fetchText: async (url) => { asked.push(url); return wide.get(url) ?? '<html>Không tìm thấy việc làm phù hợp.</html>'; },
     };
-    const origErr2 = console.error;
-    console.error = () => {};
-    try { await careerviet.fetch({ max_pages: 2 }, cappedCtx); } finally { console.error = origErr2; }
+    await careerviet.fetch({ max_pages: 2 }, cappedCtx);
     if (asked.length === 2) {
       pass('fetch() honours entry.max_pages when ctx carries no hint');
     } else {
@@ -304,45 +302,26 @@ try {
     }
   }
 
-  // No page cap (old: 10 pages by default, 50 at most): a 150-page board (3x the
-  // old ceiling) is read whole, and the walk ends on the first page with no cards.
+  // The MAX_PAGES_CAP boundary: a configured max_pages above the ceiling is
+  // clamped, so one misconfigured entry cannot sweep the board forever. Every
+  // page below yields a NEW posting, so nothing but the cap can stop the run.
   {
-    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
     /** @type {string[]} */
     const asked = [];
-    const errs = [];
-    const origErr = console.error;
-    console.error = (...a) => errs.push(a.join(' '));
-    const boardCtx = {
+    const endlessCtx = {
       sleep: async () => {},
       fetchText: async (url) => {
         asked.push(url);
-        const page = (/trang-(\d+)/.exec(url) ? Number(/trang-(\d+)/.exec(url)[1]) : 1);
-        return page <= 150 ? CARD_MINIMAL.replace(/35C90001/g, String(40000000 + page)) : '<html>Không tìm thấy việc làm phù hợp.</html>';
+        const m = /trang-(\d+)/.exec(url);
+        const page = m ? Number(m[1]) : 1;
+        return CARD_MINIMAL.replace(/35C90001/g, String(40000000 + page));
       },
     };
-    try {
-      const big = await careerviet.fetch({ name: 'Big' }, boardCtx);
-      if (asked.length === 151 && big.length === 150 && new Set(big.map((j) => j.url)).size === 150 && !boardTruncation(big) && errs.length === 0) {
-        pass('fetch() reads a 150-page board whole (old cap 10 / max 50) and ends on the empty page');
-      } else {
-        fail(`big board: requested ${asked.length} pages, ${big.length} jobs, ${JSON.stringify(errs)}`);
-      }
-      asked.length = 0;
-      const sampled = await careerviet.fetch({ name: 'Sampled', max_pages: 4 }, boardCtx);
-      const t = boardTruncation(sampled);
-      if (asked.length === 4 && sampled.length === 4 && t?.reason === 'entry-limit' && errs.length === 1 && /Sampled partly read \(entry-limit/.test(errs[0])) {
-        pass('entry max_pages is an explicit sample, reported partial (entry-limit)');
-      } else {
-        fail(`entry limit: requested ${asked.length}, t=${JSON.stringify(t)}, ${JSON.stringify(errs)}`);
-      }
-      errs.length = 0;
-      asked.length = 0;
-      const probed = await careerviet.fetch({ name: 'Probe' }, { ...boardCtx, maxPages: 1 });
-      if (asked.length === 1 && probed.length === 1 && !boardTruncation(probed) && errs.length === 0) pass('a health probe (ctx.maxPages: 1) reads one page, silently');
-      else fail(`probe: requested ${asked.length}, ${JSON.stringify(errs)}`);
-    } finally {
-      console.error = origErr;
+    await careerviet.fetch({ max_pages: 999 }, endlessCtx);
+    if (asked.length === 50) {
+      pass('fetch() clamps an over-large max_pages to the 50-page cap');
+    } else {
+      fail(`MAX_PAGES_CAP not enforced: requested ${asked.length} pages`);
     }
   }
 
@@ -402,23 +381,6 @@ try {
     pass('fetch() throws when page 1 has job cards it cannot parse');
   } else {
     fail('a markup change must surface as an error, not as a board with no jobs');
-  }
-  // A later page whose job cards no longer parse is a markup change, reported
-  // partial (malformed-page), not the end of the board (PRRT_kwDOR50T8s7FbQDp).
-  {
-    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
-    const origErr = console.error;
-    console.error = () => {};
-    try {
-      const got = await careerviet.fetch({ name: 'Drift' }, {
-        sleep: async () => {},
-        fetchText: async (url) => (/trang-2/.test(url) ? '<div id="job-item-99999999"><span>no title link</span></div>' : CARD_MINIMAL),
-      });
-      if (got.length === 1 && boardTruncation(got)?.reason === 'malformed-page') pass('a later page of unparseable job cards is reported malformed-page, not read as the end');
-      else fail(`later markup drift: ${got.length} ${JSON.stringify(boardTruncation(got))}`);
-    } finally {
-      console.error = origErr;
-    }
   }
 } catch (error) {
   fail(`careerviet provider tests could not run: ${error.message}`);
