@@ -366,6 +366,40 @@ test('a failed tracker merge keeps the report and says the addition is pending',
   assert.ok(existsSync(path.join(root, 'batch', 'tracker-additions', '001-acme.tsv')));
 });
 
+test('a worker whose setup fails leaves no file and does not throw', async () => {
+  const root = scratch();
+  const calls = [];
+  const started = startEvaluation({
+    url: URL, dataRoot: root, jdText: JD, cli: 'claude', platform: 'linux', today: TODAY,
+    spawnFn: () => { throw new Error('spawn EACCES'); },
+  });
+  assert.deepEqual({ started: started.started, reason: started.reason }, { started: false, reason: 'spawn EACCES' });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
+});
+
+test('merge-tracker reads the folder the addition was written to, not an inherited override', async () => {
+  const root = scratch();
+  const elsewhere = mkdtempSync(path.join(sandbox, 'additions-'));
+  process.env.CAREER_OPS_ADDITIONS = elsewhere;
+  let outcome;
+  try {
+    ({ outcome } = await evaluate(root, { stdout: envelope(REPORT), mergeFn: (roots) => runMergeTracker({ ...roots, codeRoot: ROOT }) }));
+  } finally {
+    process.env.CAREER_OPS_ADDITIONS = '';
+  }
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  assert.match(readFileSync(path.join(root, 'data', 'applications.md'), 'utf-8'), /\| Acme \| Staff Platform Engineer \|/);
+});
+
+test('output past the gate check\'s limit saves nothing', async () => {
+  const root = scratch();
+  const { outcome } = await evaluate(root, { stdout: `${envelope(REPORT)}${'x'.repeat(2_000_001)}` });
+  assert.deepEqual(outcome, { ok: false, error: 'claude printed more than 2000000 bytes' });
+  assert.deepEqual(listDir(path.join(root, 'reports')), []);
+});
+
+// Stopping marks the server as shutting down for good, so these run last.
 test('stopping the server stops its workers and saves nothing', async () => {
   const root = scratch();
   const calls = [];
@@ -383,4 +417,12 @@ test('stopping the server stops its workers and saves nothing', async () => {
   assert.deepEqual(listDir(path.join(root, 'reports')), []);
   assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), [], 'the task file is removed');
   assert.match(log(root), /stopped when capture-server shut down/);
+});
+
+test('no read-only worker starts once shutdown has begun', async () => {
+  const root = scratch();
+  const { started, calls } = await evaluate(root, { stdout: envelope(REPORT) });
+  assert.deepEqual({ started: started.started, reason: started.reason }, { started: false, reason: 'capture-server is shutting down' });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
 });

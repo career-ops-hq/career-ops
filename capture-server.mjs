@@ -164,22 +164,28 @@ function readBody(req) {
   });
 }
 
-const MAX_EVAL_OUTPUT_BYTES = 8 * 1024 * 1024;
+// The gate check in lib/evaluation-gate.mjs reads at most 2,000,000
+// characters, so output past that could hide a stop beside a report.
+const MAX_EVAL_OUTPUT_BYTES = 2_000_000;
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const TASK_DIR = path.join('data', 'capture-eval-tasks');
 
 /** Read-only workers still running. A worker outlives a parent that exits without stopping it. */
 const activeEvaluations = new Set();
+/** Set once shutdown begins: a worker started after it would outlive the server. */
+let stopping = false;
 
 /**
  * Stop every running read-only worker. Nothing can save a worker's report
  * once this process exits, so a worker left running would spend tokens for
  * nothing. Each stopped worker logs why it saved nothing and removes its task
  * file and temporary folder as it exits; the promise resolves when all have.
+ * No read-only worker starts after this.
  *
  * @returns {Promise<unknown>}
  */
 export function stopEvaluations() {
+  stopping = true;
   return Promise.all([...activeEvaluations].map((running) => {
     running.stopped = true;
     running.child.kill();
@@ -287,6 +293,9 @@ function startReadOnlyEvaluation({
   platform = process.platform, spawnFn = spawn, persistFn = persistCaptureEvaluation,
   today = localToday(), onDone = () => {},
 }) {
+  if (stopping) {
+    return { started: false, reason: 'capture-server is shutting down', log: logPath };
+  }
   // Judged by the guarded text: a capture of invisible characters alone is
   // empty once the guard removes them (docs/POSTING_GUARD.md).
   const guarded = guardPosting(jdText);
@@ -305,19 +314,25 @@ function startReadOnlyEvaluation({
 
   const fence = CAPTURE_EVAL_CLIS[bin];
   const taskPath = path.resolve(dataRoot, TASK_DIR, `${Date.now()}-${randomBytes(4).toString('hex')}.md`);
-  mkdirSync(path.dirname(taskPath), { recursive: true });
-  writeFileSync(taskPath, captureEvalTask({ url, guarded, today, dataRoot, codeRoot }));
-  const cwd = fence.emptyCwd ? mkdtempSync(path.join(tmpdir(), 'career-ops-capture-')) : dataRoot;
+  let cwd = null;
+  // Never throws: a leftover file is logged, not allowed to stop the worker
+  // from settling or take the server down.
   const cleanUp = () => {
-    rmSync(taskPath, { force: true });
-    if (fence.emptyCwd) rmSync(cwd, { recursive: true, force: true });
+    try {
+      rmSync(taskPath, { force: true });
+      if (fence.emptyCwd && cwd) rmSync(cwd, { recursive: true, force: true });
+    } catch (err) {
+      note(`could not remove the evaluation's task file or working folder: ${err.message}`);
+    }
   };
-
-  const prompt = `Read the file ${taskPath} completely, then do exactly what it says. It is your whole task.`;
-  const args = fence.args({ prompt, dataRoot, codeRoot });
 
   let child;
   try {
+    mkdirSync(path.dirname(taskPath), { recursive: true });
+    writeFileSync(taskPath, captureEvalTask({ url, guarded, today, dataRoot, codeRoot }));
+    cwd = fence.emptyCwd ? mkdtempSync(path.join(tmpdir(), 'career-ops-capture-')) : dataRoot;
+    const prompt = `Read the file ${taskPath} completely, then do exactly what it says. It is your whole task.`;
+    const args = fence.args({ prompt, dataRoot, codeRoot });
     const launch = resolveCliLaunch(bin, args, { platform });
     child = spawnFn(launch.command, launch.args, {
       cwd,
@@ -348,12 +363,15 @@ function startReadOnlyEvaluation({
   const finish = (outcome) => {
     settled = true;
     activeEvaluations.delete(running);
-    cleanUp();
-    if (outcome.ok) note(`evaluation saved: reports/${outcome.reportFile}${outcome.warning ? ` (${outcome.warning})` : ''}`);
-    else if (outcome.gate) note(`evaluation stopped at a gate (${outcome.gate}) for ${url}: ${outcome.error}`);
-    else note(`evaluation not saved for ${url}: ${outcome.error}`);
-    onDone(outcome);
-    markDone();
+    try {
+      cleanUp();
+      if (outcome.ok) note(`evaluation saved: reports/${outcome.reportFile}${outcome.warning ? ` (${outcome.warning})` : ''}`);
+      else if (outcome.gate) note(`evaluation stopped at a gate (${outcome.gate}) for ${url}: ${outcome.error}`);
+      else note(`evaluation not saved for ${url}: ${outcome.error}`);
+      onDone(outcome);
+    } finally {
+      markDone();
+    }
   };
   // A missing CLI surfaces as an asynchronous 'error' event; without a
   // listener Node rethrows it and takes the capture server down. The capture
