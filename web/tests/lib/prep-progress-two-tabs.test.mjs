@@ -176,6 +176,30 @@ test("a task over the limit is refused, so the page doesn't show it as saved", a
   assert.equal(saved().tasks.acme.at(-1).id, "from a");
 });
 
+test("a full list from before another tab removed a task doesn't block a new one", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: { acme: Array.from({ length: 200 }, (_, i) => task(`t${i}`)) } }));
+  const a = await openPage();
+  const b = await openPage();
+  await a.mutate(editTasks("acme", (list) => list.filter((x) => x.id !== "t0")));
+  assert.equal(await b.mutate(addTask("acme", task("new"))), true);
+  assert.equal(saved().tasks.acme.length, 200);
+  assert.equal(saved().tasks.acme.at(-1).id, "new");
+});
+
+test("tasks for one company too many are refused, not dropped", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: Object.fromEntries(Array.from({ length: 499 }, (_, i) => [`co-${i}`, []])) }));
+  const a = await openPage();
+  const b = await openPage();
+  assert.equal(await a.mutate(addTask("from-a", task("1"))), true);
+  assert.equal(await b.mutate(addTask("from-b", task("2"))), false);
+  assert.match(b.error, /at most 500 companies/);
+  assert.equal(saved().tasks["from-a"].length, 1);
+});
+
 test("a save shows what the server kept, not what was sent", async (t) => {
   const { file, saved } = useRoot(t);
   fs.mkdirSync(path.dirname(file), { recursive: true });

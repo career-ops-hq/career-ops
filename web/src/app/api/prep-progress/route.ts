@@ -3,7 +3,7 @@ import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
-import { hasOversizedTask, hasTooManyTasks, MAX_TASK_TEXT, MAX_TASKS, normalizeProgress } from "@/lib/prep.mjs";
+import { hasOversizedTask, MAX_TASK_TEXT, normalizeProgress, taskLimitError } from "@/lib/prep.mjs";
 import { readJsonFile } from "@/lib/json-file.mjs";
 
 export const runtime = "nodejs";
@@ -50,9 +50,6 @@ export async function PUT(req: Request) {
   if (hasOversizedTask(body)) {
     return Response.json({ error: `A task is longer than ${MAX_TASK_TEXT} characters. Shorten it.` }, { status: 400 });
   }
-  if (hasTooManyTasks(body)) {
-    return Response.json({ error: `A company can have at most ${MAX_TASKS} tasks. Remove one first.` }, { status: 400 });
-  }
   // The body replaces the whole file, so a save made from an older version
   // would erase what another tab saved since. The viewer gets the newer
   // progress back and puts its own change on top (lib/prep-progress.mjs).
@@ -69,6 +66,9 @@ export async function PUT(req: Request) {
       return Response.json({ error: "Your progress changed in another tab.", ...saved }, { status: 409 });
     }
   }
+  // After the revision check: an older list may be full where the newer one has room.
+  const limit = taskLimitError(body);
+  if (limit) return Response.json({ error: limit }, { status: 400 });
   const next = withRevision(normalizeProgress(body));
   try {
     atomicWrite(file(), JSON.stringify({ ticks: next.ticks, tasks: next.tasks }, null, 2));

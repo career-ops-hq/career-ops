@@ -4,6 +4,8 @@
 // the same changes are applied on top of that. No Node imports: this runs in
 // the browser, and in a test with a stand-in for fetch.
 
+import { normalizeProgress } from "./prep.mjs";
+
 const PATH = "/api/prep-progress";
 // Each retry starts from the version just received, so a second conflict needs
 // another save in the same few milliseconds.
@@ -62,7 +64,7 @@ export function createPrepProgress({ fetcher = (url, init) => fetch(url, init), 
         // A reply that can't be read leaves the older revision in place. The next
         // save is then refused once and picks up the current progress.
         if (d.ticks) receive(d);
-        else base = next;
+        else base = normalizeProgress(next); // what the route keeps of it
         unsaved = unsaved.filter((change) => !sent.includes(change));
         show(); // a change dropped while this save carried it is on disk now
         return "";
