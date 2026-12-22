@@ -229,7 +229,8 @@ test('an undo that fails keeps the order of the pins, as the last one counts', (
   const seeded = '- next #7 2026-02-10 (set 2026-02-03)\n';
   const older = '- next #7 2026-02-08 (set 2026-02-01)\n';
   const chosen = '- next #7 2026-03-20 (set 2026-02-04) — call back\n';
-  for (const followups of [older + seeded, seeded + chosen, older + seeded + chosen]) {
+  // The file is the user's too, and #007 is read as 7.
+  for (const followups of [older + seeded, seeded + chosen, older + seeded + chosen, seeded.replace('#7', '#007')]) {
     const s = applied();
     try {
       writeFileSync(join(s.dir, 'data', 'follow-ups.md'), followups);
@@ -239,6 +240,32 @@ test('an undo that fails keeps the order of the pins, as the last one counts', (
       };`, ['--row', '7', '--undo', '--json']);
       assert.equal(r.status, 1, describeSpawn(r));
       assert.equal(s.followupsText(), followups);
+    } finally { s.cleanup(); }
+  }
+});
+
+test('a pin removed after the tracker write comes back too when the undo is not logged', () => {
+  const seeded = '- next #7 2026-02-10 (set 2026-02-03)\n';
+  const late = '- next #7 2026-02-10 (set 2026-02-04)\n';
+  for (const followups of [seeded, '']) {
+    const s = applied();
+    try {
+      const file = join(s.dir, 'data', 'follow-ups.md');
+      writeFileSync(file, followups);
+      const r = s.runPatched(`const { appendFileSync, openSync, writeFileSync } = fs;
+      const full = (to) => { if (String(to).endsWith('status-log.tsv')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); };
+      let seeded = false;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (String(to).endsWith('applications.md') && !seeded) { seeded = true; fs.appendFileSync(${JSON.stringify(file)}, ${JSON.stringify(late)}); }
+        full(to);
+      };
+      fs.appendFileSync = (to, ...rest) => { full(to); return appendFileSync(to, ...rest); };
+      fs.writeFileSync = (to, ...rest) => { full(to); return writeFileSync(to, ...rest); };
+      fs.openSync = (to, flags, ...rest) => { if (flags !== 'r') full(to); return openSync(to, flags, ...rest); };`, ['--row', '7', '--undo', '--json']);
+      assert.equal(r.status, 1, describeSpawn(r));
+      assert.match(r.stdout + r.stderr, /undo-not-logged/);
+      assert.equal(s.followupsText(), followups + late);
     } finally { s.cleanup(); }
   }
 });

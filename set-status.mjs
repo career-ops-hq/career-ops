@@ -985,7 +985,11 @@ try {
   // write above. Taken back before the retraction, for the reason given there.
   if (takesPin && !flags.dryRun && !followupRetracted.reason) {
     const late = await retractPin({});
-    if (late.retracted) followupRetracted = { ...late, pins: [...followupRetracted.pins, ...late.pins], before: followupRetracted.before ?? late.before };
+    if (late.retracted) {
+      const { pins, before } = followupRetracted;
+      // What the row had before either removal: the late pins came last.
+      followupRetracted = { ...late, pins: [...pins, ...late.pins], before: before ? [...new Set([...before, ...late.pins])] : late.before };
+    }
     else if (late.reason) followupRetracted = { ...late, ...followupRetracted };
   }
 

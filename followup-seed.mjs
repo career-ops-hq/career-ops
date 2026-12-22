@@ -427,7 +427,7 @@ export async function withFollowupsLock(followupsPath, fn, options = {}) {
 const PIN_LINE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-]\s*(.*))?\s*$/i;
 
 function pinLinePattern(appNum) {
-  return new RegExp(`^-\\s+next\\s+#${appNum}\\s`, 'i');
+  return new RegExp(`^-\\s+next\\s+#0*${appNum}\\s`, 'i'); // PIN_LINE reads #007 as 7 too
 }
 
 function lastPin(content, appNum) {
