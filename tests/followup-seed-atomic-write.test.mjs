@@ -57,5 +57,5 @@ test('the canonical writer fsyncs before renaming', () => {
   assert.match(trackerUtils, /writeFileSync\(tmpPath, content, \{ flush: true \}\)/);
   // And it carries the target's mode, which is the property the call sites
   // used to hand in by hand.
-  assert.match(trackerUtils, /const mode = exists \? statSync\(target\)\.mode & 0o777 : undefined;/);
+  assert.match(trackerUtils, /const mode = exists \? statSync\(target\)\.mode & 0o7777 : undefined;/);
 });
