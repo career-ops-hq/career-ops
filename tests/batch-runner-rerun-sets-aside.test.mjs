@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
@@ -22,7 +22,7 @@ const row = (id, status) => `${id}\thttp://localhost/${id}\t${status}\t-\t-\t00$
 
 // The fixture has no allocator, so the rerun stops at the report number: what is
 // checked is that the old attempt is out of the way before a new one starts.
-function rerun(status, { leftovers, report, linked = '', others = [] }, verify) {
+function rerun(status, { leftovers, report, linked = '', unreadable = false, aside = [], others = [] }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-rerun-aside-'));
   try {
     const batch = join(root, 'batch');
@@ -39,6 +39,11 @@ function rerun(status, { leftovers, report, linked = '', others = [] }, verify) 
       copyFileSync(join(ROOT, 'path-resolver.mjs'), join(root, 'path-resolver.mjs'));
       mkdirSync(join(root, linked, '..'), { recursive: true });
       writeFileSync(join(root, linked), '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n');
+    }
+    if (unreadable) chmodSync(join(root, linked), 0o000);
+    for (const name of aside) {
+      mkdirSync(join(batch, 'logs', 'quarantine'), { recursive: true });
+      writeFileSync(join(batch, 'logs', 'quarantine', name), 'an earlier attempt\n');
     }
     for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(join(root, `${name}.mjs`), '');
     writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho unexpected-worker >&2\nexit 99\n', { mode: 0o755 });
@@ -78,6 +83,18 @@ test('a relative CAREER_OPS_TRACKER is read from the checkout, not the working d
 test('a row still waiting beside a report in the tracker is set aside without it', () => {
   rerun('failed', { leftovers: ['1', '001-acme'], report: true, linked: DEFAULT_TRACKER }, (now) => {
     assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-001-acme.tsv', '1-rerun-001-1.tsv'] });
+  });
+});
+
+test('a report stays when the tracker cannot be read', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'file modes do not apply' }, () => {
+  rerun('failed', { leftovers: ['1'], report: true, linked: DEFAULT_TRACKER, unreadable: true }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
+  });
+});
+
+test('a file already in quarantine is not replaced', () => {
+  rerun('failed', { leftovers: ['1'], report: false, aside: ['1-rerun-001-1.tsv'] }, (now) => {
+    assert.deepEqual(now.quarantine, ['1-rerun-001-1.tsv', '1-rerun-001-1.tsv.again']);
   });
 });
 

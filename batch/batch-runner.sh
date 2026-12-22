@@ -1384,16 +1384,20 @@ apply_ats_comp() {
 # in use while the tracker file beside it is not.
 quarantine_attempt_artifacts() {
   local reason="$1"
-  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact
+  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside
   shopt -s nullglob
   # The tracker path is not a glob, so a missing file would still be a loop
   # item. A rate-limit failure often has no report yet. Move only what exists.
-  for retry_artifact in "${REPORTS_DIR:-}/$report_num-"*.md "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv"; do
+  # The tracker files go first: stopped in between, a row without its report
+  # would merge as a dead link, and a report without its row is only a leftover.
+  for retry_artifact in "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv" "${REPORTS_DIR:-}/$report_num-"*.md; do
     [[ -e "$retry_artifact" ]] || continue
     [[ "$retry_artifact" == *-RESERVED.md ]] && continue
     [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
     mkdir -p "$retry_quarantine"
-    mv "$retry_artifact" "$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+    aside="$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+    while [[ -e "$aside" ]]; do aside="$aside.again"; done
+    mv "$retry_artifact" "$aside"
   done
   shopt -u nullglob
 }
@@ -1403,10 +1407,10 @@ report_num_shared() {
   awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE"
 }
 
-# True when the tracker links to a report with this number, or cannot be asked.
+# True when the tracker links to a report with this number, or cannot be read.
 # path-resolver.mjs owns which file that is, as for the data root above.
 report_in_tracker() {
-  local num="$1" report tracker="$DATA_ROOT/data/applications.md"
+  local num="$1" report rc tracker="$DATA_ROOT/data/applications.md"
   if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
     tracker="$(node --input-type=module -e '
       import { pathToFileURL } from "node:url";
@@ -1415,9 +1419,13 @@ report_in_tracker() {
       process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
     ' "$PROJECT_DIR/path-resolver.mjs")" || return 0
   fi
+  [[ -e "$tracker" ]] || return 1
   for report in "$REPORTS_DIR/$num-"*.md; do
     [[ -e "$report" ]] || continue
-    grep -qsF -- "${report##*/}" "$tracker" && return 0
+    # grep: 0 is a match, 1 is none, more is a file it could not read.
+    rc=0
+    grep -qF -- "${report##*/}" "$tracker" 2>/dev/null || rc=$?
+    (( rc == 1 )) || return 0
   done
   return 1
 }
