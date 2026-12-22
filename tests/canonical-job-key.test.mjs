@@ -200,6 +200,7 @@ const SAME = [
       'https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou',
       'https://ACME.peopleforce.io/careers/v/235626-QA-Engineer/a/new',
       'http://acme.peopleforce.io/careers/v/235626/?utm_source=x',
+      'https://acme.peopleforce.io/careers/v/235626?gh_jid=999',
     ],
     'peopleforce:acme/235626',
   ],

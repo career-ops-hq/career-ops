@@ -486,6 +486,11 @@ export function canonicalJobKey(raw) {
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
+
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;
 
@@ -494,9 +499,6 @@ export function canonicalJobKey(raw) {
 
   const personio = personioJobId(u);
   if (personio) return `personio:${personio}`;
-
-  const peopleForce = peopleForceJobId(u);
-  if (peopleForce) return `peopleforce:${peopleForce}`;
 
   if (u.hostname === "jobs.ashbyhq.com") {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, "$1");
