@@ -25,6 +25,21 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<details>
+<summary><strong>Nytt i 2.0 · career-ops Map.</strong> Skanningen din kan nå søke i millioner av stillingsannonser fra titusenvis av selskaper. <em>Se den (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Søk sammen med oss alle.</strong> Map bygges fra <a href="employers/">et register</a> som alle kan legge til selskaper i: <a href="https://career-ops.org/map">fra nettet</a> eller <a href="employers/README.md">via pull request</a>. Hvert selskap blir gjennomgått før det kommer&nbsp;med.<br>
+<strong>Færre tokens.</strong> Stillingene fra Map kommer til deg via skanneskriptet, ikke ved at agenten din søker på&nbsp;nettet.<br>
+<strong>CV-en din sendes aldri til&nbsp;Map.</strong>
+</p>
+
+<p align="center">Slik får du den: <a href="#hurtigstart">installer career-ops nedenfor</a> og svar ja når den første skanningen din spør. · <a href="https://career-ops.org/map">Utforsk Map i&nbsp;nettleseren</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Laget av <a href="https://github.com/santifer"><strong>@santifer</strong></a>, sammen&nbsp;med&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.nb.md#builders">900+ bidragsytere</a></p>
@@ -154,7 +169,7 @@ Lim inn en stilling. Den forteller deg om kvelden er verdt det.
 - **Ikke deg?** Den vurderer stillingen opp mot den faktiske CV-en din og ber deg hoppe over en svak match. Du kan overstyre den.
 - **Verdt det?** Den skriver utkast til CV, søknadsbrev og svar. Du leser dem. Du sender dem.
 - **Hvem bør jeg snakke med?** Den finner personen og skriver utkast til meldingen. Den sender den aldri.
-- **Hvor havner alt?** Hver søknad blir liggende på maskinen din. Ingenting lastes opp til oss.
+- **Hvor havner alt?** CV-en din forlater aldri maskinen din, unntatt til AI-leverandøren du har valgt og arbeidsgiverne du søker hos. Ingenting om deg deles uten ditt ja. Detaljer under [Hva som forlater datamaskinen din](#hva-som-forlater-datamaskinen-din).
 - **Hva bør jeg lære?** Etter en rekke avslag setter den navn på hullet.
 
 De første kjøringene er ujevne. Den kjenner deg ikke ennå. Snakk med den: CV-en din, hva du vil, hva du sier nei til. Tenk på det som en rekrutterers første uke.
@@ -165,10 +180,32 @@ Første gang du starter den, spør den om alt dette i chatten. Ingenting å konf
 
 - **Sende inn en søknad automatisk.** Den skriver utkast til svaret i hvert felt; du går gjennom og klikker Send inn. Skriptet gjør aldri en POST (`prepare-application.mjs`).
 - **Sende e-post.** Bare utkast. Det finnes ingen e-posttransport noe sted i kodebasen.
-- **Ringe hjem.** Ingen telemetri, ingen backend hos oss. CV-en din går fra maskinen din til AI-leverandøren du har valgt, og ingen andre steder. Det eneste offentlige registeret er dette repositoryet: `HIRED.md` og issuene der.
+- **Dele noe om deg uten ditt ja.** CV-en og profilen din går fra maskinen din til AI-leverandøren du har valgt og til arbeidsgiverne du søker hos, og ingen andre steder. Å søke i det delte kartet er ditt valg: den spør først, sender bare søkefiltrene dine, og du kan slå det av med `index: off`. Det eneste offentlige registeret er dette repositoryet: `HIRED.md` og issuene der.
 - **Presse deg til å søke under 4,0/5.** Den ber deg la være. Du kan overstyre den, og den sier fra om det.
 
 Den omformulerer CV-en din; den skal aldri dikte den opp. En kontroll i koden stopper en PDF med tall eller fakta som verken står i CV-en din eller i `article-digest.md`, men den kan ennå ikke vurdere enhver omformulering. Les hver CV før du sender den. Detaljer under [Ofte stilte spørsmål](#ofte-stilte-spørsmål).
+
+## career-ops Map
+
+Det delte kartet over hvem som ansetter, bygget av dem som leter. Millioner av stillingsannonser fra jobbportalene til titusenvis av selskaper. Hver stilling lenker til den opprinnelige annonsen. Gratis, uten konto.
+
+- **Søk sammen med oss alle.** Første gang du skanner, spør career-ops: «Søke i career-ops Map også? Bare søkefiltrene dine sendes, aldri CV-en din.» Med Map ser skanningen din lenger enn selskapene på listen din. Se [Hva som forlater datamaskinen din](#hva-som-forlater-datamaskinen-din).
+- **Færre tokens.** Stillingene fra Map kommer til deg via skanneskriptet, ikke ved at agenten din søker på nettet.
+- **Velg selskaper til din egen liste.** `node employers-pick.mjs --name telefonica` viser de matchende jobbportalene i registeret som følger med career-ops. Legg til `--write` for å sette dem inn i `portals.yml`. Den bruker verken nettverk eller AI.
+- **Bygget fra et åpent register.** Map bygges fra [et register](employers/) som alle kan legge til selskaper i: [fra nettet](https://career-ops.org/map) eller [via pull request](employers/README.md). Hvert selskap blir gjennomgått før det kommer med.
+
+Se det på [career-ops.org/map](https://career-ops.org/map).
+
+## Hva som forlater datamaskinen din
+
+- **Til AI-leverandøren du har valgt:** det du ber den lese, inkludert CV-en din. Leverandørens personvernerklæring gjelder.
+- **Til det delte kartet, bare hvis du sier ja:** career-ops spør før den søker i kartet første gang (eller du setter `index: on`). Deretter sender hver skanning søkefiltrene dine: ordene i tittelfilteret ditt og, der du har satt dem, arbeidsstedstype, stillingstype og land, pluss datoen det skal søkes fra. Aldri CV-en, profilen eller søknadene dine. Serveren lagrer ikke teksten i søket ditt. For å håndheve bruksgrenser teller den forespørsler per adresse under et tilfeldig fingeravtrykk som endres hver dag; tellingene slettes hver dag. Hvis du bruker kartet, sjekker `doctor` også at serveren er oppe. Sett `index: off` for å stoppe; kjør `node scan.mjs --index-debug` for å skrive ut de nøyaktige forespørslene uten å sende dem.
+- **Til career-ops.org, bare hvis du deler selskaper:** etter en skanning med Map kan career-ops spørre om du vil dele jobbportalene du følger som registeret ikke har ennå (høyst én gang i måneden). Sier du ja, leser den først én side fra hver portal for å sjekke at den viser stillinger, og sender så adressen til hver portal til career-ops.org, og ingenting annet: ikke navnet ditt, CV-en din eller søket ditt. Som ethvert nettsted ser den IP-adressen din når du kobler til. Hvis det feiler, kan du i stedet åpne en offentlig pull request: der er brukernavnet ditt offentlig ved siden av selskapene du legger til, og commiten inneholder navnet og e-postadressen GitHub-kontoen din bruker. Se [Share a company you know](employers/README.md#share-a-company-you-know).
+- **Når du søker:** det du fyller inn i arbeidsgiverens skjema, går til den arbeidsgiveren. Du trykker Send inn.
+- **Til jobbportaler og andre tjenester:** forespørslene som trengs for det du ber om, sendt direkte fra maskinen din, inkludert eventuelle plugins du slår på. Webappen henter selskapslogoer fra Google: Google mottar domenet career-ops har eller gjetter for det selskapet (den kan prøve flere enn ett) og, som ved enhver forespørsel, IP-adressen din. Den spør også GitHub om det finnes en ny versjon, og installasjonen laster ned pakker fra npm og en nettleser til Playwright. I utviklingsmodus sjekker Next.js også npm for sin egen nyeste versjon.
+- **Til oss, ingenting annet.** Ingen analyse i verktøyet, ingen konto. Åpner du en lenke til career-ops.org, er det et vanlig nettbesøk, og nettstedet har sin egen analyse.
+
+Hvem som driver serveren og hvor lenge den beholder hva: [personvernerklæring](https://career-ops.org/privacy#index-server).
 
 ## Funksjoner
 
@@ -190,7 +227,7 @@ Den omformulerer CV-en din; den skal aldri dikte den opp. En kontroll i koden st
 | **Historiebank for intervjuer** | Samler STAR+Reflection-historier på tvers av vurderinger -- 5-10 hovedhistorier du kan tilpasse atferdsspørsmålene du får         |
 | **Forhandlingsmanus**    | Rammeverk for lønnsforhandling, svar på geografisk lønnsrabatt, bruk av konkurrerende tilbud                                             |
 | **Utkast til søknads-e-poster** | Formelle e-poster til rekrutterer, via anbefaling eller som åpen søknad, fra en rapport eller en innlimt annonse, med emnelinje, sjekkliste for vedlegg, dokumenterte matchpunkter og en kontaktblokk fra profilen din. Bare utkast -- career-ops sender, sender inn eller klikker aldri på noe. |
-| **Portalskanner**        | 100+ forhåndskonfigurerte selskaper (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + egne nettsøk på tvers av Ashby, Greenhouse, Lever, Wellfound |
+| **Portalskanner**        | Kommer med et register over 50 000+ selskaper: career-ops Map (valgfritt) søker i stillingsannonser fra dem for deg, og `employers-pick` legger hvilket som helst av dem til i din egen liste, som starter med 180+ forhåndskonfigurerte (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + egne nettsøk på tvers av Ashby, Greenhouse, Lever, Wellfound |
 | **Finn finansierte selskaper** | Skriptet `npm run company:funded` (gå gjennom først) viser nylig finansierte selskaper og kildediagnostikk fra strukturerte offentlige feeder, uten å endre dataene dine |
 | **Batchbehandling**      | Parallell vurdering med headless CLI-workers (`claude -p` / `opencode run`)                                                              |
 | **Dashbord-TUI**         | Terminalgrensesnitt for å bla gjennom, filtrere og sortere pipelinen din                                                                 |
@@ -399,7 +436,7 @@ Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*
 
 ## Forhåndskonfigurerte portaler
 
-Skanneren kommer med **100+ selskaper** klare til skanning og **35+ søk** på tvers av de store jobbportalene. Kopier `templates/portals.example.yml` til `portals.yml` og legg til dine egne:
+career-ops kommer med et register over **50 000+ selskaper**. career-ops Map (valgfritt) søker i stillingsannonser fra dem for deg; legg hvilket som helst av dem til i din egen liste med `employers-pick`. Listen din starter med **180+ selskaper** og **40+ søk** på tvers av de store jobbportalene. Kopier `templates/portals.example.yml` til `portals.yml` og legg til dine egne:
 
 **AI-laboratorier:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **Stemme-AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -587,7 +624,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops er et lokalt verktøy med åpen kildekode, IKKE en driftet tjeneste.** Ved å bruke denne programvaren erkjenner du følgende:
 
-1. **Du kontrollerer dataene dine.** CV-en din, kontaktinformasjonen og personopplysningene dine blir på maskinen din og sendes direkte til AI-leverandøren du velger (Anthropic, OpenAI osv.). Vi samler ikke inn, lagrer ikke og har ikke tilgang til noen av dataene dine.
+1. **Du kontrollerer dataene dine.** CV-en din, kontaktinformasjonen og personopplysningene dine blir på maskinen din og sendes direkte til AI-leverandøren du velger (Anthropic, OpenAI osv.) og til arbeidsgiverne du søker hos. Vi samler dem ikke inn og lagrer dem ikke. Hvis du velger å søke i career-ops Map, mottar serveren søkefiltrene dine, aldri CV-en din: se [Hva som forlater datamaskinen din](#hva-som-forlater-datamaskinen-din).
 2. **Du kontrollerer AI-en.** Standardpromptene instruerer AI-en om ikke å sende inn søknader automatisk, men AI-modeller kan oppføre seg uforutsigbart. Endrer du promptene eller bruker andre modeller, gjør du det på egen risiko. **Gå alltid gjennom AI-generert innhold for å sjekke at det stemmer, før du sender inn.**
 3. **Du følger tredjeparters vilkår.** Du må bruke dette verktøyet i samsvar med bruksvilkårene til karriereportalene du bruker (Greenhouse, Lever, Workday, LinkedIn osv.). Ikke bruk verktøyet til å spamme arbeidsgivere eller overbelaste ATS-systemer.
 4. **Ingen garantier.** Vurderinger er anbefalinger, ikke sannheter. AI-modeller kan hallusinere ferdigheter eller erfaring. Forfatterne er ikke ansvarlige for utfallet av jobbsøket, avslåtte søknader, kontobegrensninger eller andre konsekvenser.

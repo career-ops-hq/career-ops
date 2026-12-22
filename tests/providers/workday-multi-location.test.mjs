@@ -340,6 +340,8 @@ for (const [label, detailImpl] of [
     postedOn: 'Posted Today',
   }));
   let detailRequests = 0;
+  // A caller that quiets ctx.info (a default scan-ats-full sweep, #8848).
+  const quieted = [];
   const { result: jobs, errors } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url, opts) => {
     if (url.endsWith('/jobs')) {
       const offset = JSON.parse(opts?.body || '{}').offset || 0;
@@ -347,7 +349,7 @@ for (const [label, detailImpl] of [
     }
     detailRequests++;
     return DETAIL;
-  })));
+  }, { info: (message) => quieted.push(message) })));
   if (detailRequests === 200) pass('workday.fetch() stops at the 200-request detail cap');
   else fail(`workday.fetch() made ${detailRequests} detail requests, expected the cap to bind at 200`);
   const resolvedCount = jobs.filter((j) => j.location !== '3 Locations').length;
@@ -358,6 +360,11 @@ for (const [label, detailImpl] of [
     pass('the cap is reported out loud, with the number it left behind');
   } else {
     fail(`the cap was not reported: ${JSON.stringify(errors)}`);
+  }
+  if (!quieted.some((m) => m.includes('multi-location placeholder'))) {
+    pass('the cap line does not go through ctx.info, so a quiet caller still sees it');
+  } else {
+    fail(`the cap line was routed to ctx.info: ${JSON.stringify(quieted)}`);
   }
 }
 
@@ -481,10 +488,10 @@ for (const [label, detailImpl] of [
 // records anything. The ctx `extra` argument carries the counting sleep so the
 // assertion is driven by the real production code path.
 //
-// INTER_PAGE_DELAY_MS is 250 (workday.mjs). That value is not re-exported, but
-// the test can infer it from the observed calls: every call must be exactly 250.
+// INTER_PAGE_DELAY_MS is 150 (workday.mjs). That value is not re-exported, but
+// the test can infer it from the observed calls: every call must be exactly 150.
 {
-  const EXPECTED_DELAY_MS = 250; // matches INTER_PAGE_DELAY_MS in workday.mjs
+  const EXPECTED_DELAY_MS = 150; // matches INTER_PAGE_DELAY_MS in workday.mjs
   // Four placeholder postings: first costs zero sleeps, the next three each cost
   // one, for a total of three sleep calls — one fewer than the number attempted.
   const PAGE_WITH_PLACEHOLDERS = {

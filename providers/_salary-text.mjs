@@ -18,7 +18,7 @@
  * @param {string} numStr - The numeric run, currency already stripped.
  * @returns {string} The same number with `.` as its only separator.
  */
-function canonicalizeSeparators(numStr) {
+export function canonicalizeSeparators(numStr) {
   const lastComma = numStr.lastIndexOf(',');
   const lastDot = numStr.lastIndexOf('.');
 
@@ -54,6 +54,22 @@ function canonicalizeSeparators(numStr) {
   return numStr.replace(grouped, '$1').replace(sep, '.');
 }
 
+/**
+ * The text with every hyphen look-alike a posting may carry between two bounds
+ * written as an ASCII hyphen: the Unicode hyphen (U+2010), the non-breaking
+ * hyphen (U+2011) that word processors insert, the figure dash (U+2012), the
+ * minus sign (U+2212) and the small and full-width hyphen-minus. The range
+ * patterns accept only "-", the en dash and the em dash, so "80k" + U+2011 +
+ * "90k" read as nothing. Each character maps to one, so every offset into the
+ * text stays valid.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function unifyRangeDashes(raw) {
+  return String(raw ?? '').replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-');
+}
+
 const ISO_4217_CODES = new Set(Intl.supportedValuesOf('currency'));
 
 /**
@@ -86,7 +102,9 @@ const DOLLAR_FAMILY_PREFIX_RE = /(?<![A-Za-z])(?:US|CA|AU|NZ|HK|NT|MX|R|S|A|C)\$
 // Chinese spellings: 万/萬 (x10,000), "N薪" (months of pay per year), the
 // 年薪 / 月薪 period words, 税前 (gross) and the 人民币 / 元 currency words.
 const ZH_HINT_RE = /[万萬薪元]|人民币|人民幣|[税稅][前后後]|[\/／]\s*[年月]|每[年月]/;
-const ZH_MONTHS_RE = /[\s·•*×xX,]*(\d+)\s*薪/g;
+// A match starts only where the separator run or the figure starts: retried
+// from every digit of a long figure, the count read the text in quadratic time.
+const ZH_MONTHS_RE = /(?<![\s·•*×xX,])[\s·•*×xX,]*(?<!\d)(\d+)\s*薪/g;
 const ZH_ANNUAL_RE = /年薪|\/\s*年|每年/;
 const ZH_MONTHLY_RE = /月薪|\/\s*月|每月/;
 const ZH_UNIT = /** @type {Record<string, number>} */ ({ k: 1000, K: 1000, 万: 10000, 萬: 10000 });
@@ -154,12 +172,30 @@ function parseChineseAmount(raw) {
       : Number(canonicalizeSeparators(numStr));
     return Number.isFinite(n) ? n * (unit ? ZH_UNIT[unit] : 1) : null;
   };
-  const lo = toNum(bounds[1], bounds[2] || bounds[4]); // "60-80 万": 万 applies to both
-  const hi = bounds[3] === undefined ? lo : toNum(bounds[3], bounds[4] || bounds[2]);
+  const [lo, hi] = bounds[3] === undefined
+    ? [toNum(bounds[1], bounds[2]), toNum(bounds[1], bounds[2])]
+    : rangeBounds(toNum, bounds[1], bounds[2], bounds[3], bounds[4]); // "60-80 万": 万 applies to both
   if (lo === null || hi === null) return null;
   const factor = annual ? 1 : months ?? 1;
   const min = Math.min(lo, hi) * factor, max = Math.max(lo, hi) * factor;
   return { min, max, mid: (min + max) / 2 };
+}
+
+// A unit written on one bound of a range also applies to a bound that has none
+// ("80-90k", "60-80 万"), but not to one that is already written out in full:
+// "$90,000 - 120k" is $90,000 to $120,000, not $90 million, and "6000-1万" is
+// 6,000 to 10,000. The two bounds of a range are close in size, so a bound
+// with no unit takes the other's only when that brings the two closer; a tie
+// ("0k-120000") leaves it as written. So does a unit that cannot apply to it:
+// 万 takes a plain decimal only, so "6,000-1万" is 6,000 to 10,000.
+const boundSpread = (a, b) => Math.max(a, b) / Math.min(a, b);
+function rangeBounds(toNum, loText, loUnit, hiText, hiUnit) {
+  const shared = [toNum(loText, loUnit || hiUnit), toNum(hiText, hiUnit || loUnit)];
+  if (Boolean(loUnit) === Boolean(hiUnit)) return shared;
+  const own = [toNum(loText, loUnit), toNum(hiText, hiUnit)];
+  if (own.includes(null)) return shared;
+  if (shared.includes(null)) return own;
+  return boundSpread(...shared) < boundSpread(...own) ? shared : own;
 }
 
 /**
@@ -173,7 +209,7 @@ function parseChineseAmount(raw) {
  * @returns {{min: number, max: number, mid: number} | null}
  */
 export function parseAmount(raw) {
-  let s = String(raw ?? '').trim();
+  let s = unifyRangeDashes(raw).trim();
   if (!s || s === '?' || s === '-' || /^(n\/?a|null)$/i.test(s)) return null;
   if (ZH_HINT_RE.test(s)) return parseChineseAmount(s);
   // Decided on the whole string, before any label, bullet suffix or note is
@@ -210,9 +246,12 @@ export function parseAmount(raw) {
   // order. Other periods remain unparseable because callers must annualize them
   // from the JD's own inputs before treating them as annual gross.
   // "a year" ("$100,000 - $120,000 a year") and "p.a." close an annual
-  // figure the same way "per year" does.
+  // figure the same way "per year" does. A gross word may stand in front of
+  // any of them ("gross/year", "brutto jährlich", "brut par an", "lordo
+  // annuo"). On its own it states no period, and "4.000 € brutto" is often a
+  // monthly figure, so a bare gross word is not stripped.
   const stripAnnual = (value) => value.replace(
-    /\s*(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|(?:(?:gross|brutto)\s+)?(?:per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno)|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
+    /\s*(?:(?<![A-Za-z])(?:gross|brutto|brut|bruto|lordo)(?:\s+|\s*(?=\/)))?(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)|per\s+(?:year|yr|annum|jaar)|pro\s+jahr|im\s+jahr|par\s+an|al\s+a[ñn]o|por\s+a[ñn]o|por\s+ano|ao\s+ano|all['’]anno|a\s+(?:year|yr)|p\.\s*a\.?(?![a-z])|annual(?:ly)?|yearly|j[äa]hrlich|annuel(?:le|lement)?|anual(?:mente)?|jaarlijks|annuo|annuale|rocznie|[åa]rligen)\s*$/i,
     '',
   ).trim();
   s = stripAnnual(s);
@@ -265,8 +304,7 @@ export function parseAmount(raw) {
   };
   const range = s.match(new RegExp(`^([\\d.,]+)\\s*${UNIT_RE}?\\s*[-–—~〜]\\s*([\\d.,]+)\\s*${UNIT_RE}?$`, 'i'));
   if (range) {
-    const lo = toNum(range[1], range[2] || range[4]); // "80-90k": k applies to both
-    const hi = toNum(range[3], range[4] || range[2]);
+    const [lo, hi] = rangeBounds(toNum, range[1], range[2], range[3], range[4]); // "80-90k": k applies to both
     if (lo === null || hi === null) return null;
     const min = Math.min(lo, hi), max = Math.max(lo, hi);
     return { min, max, mid: (min + max) / 2 };
@@ -277,6 +315,24 @@ export function parseAmount(raw) {
     return v === null ? null : { min: v, max: v, mid: v };
   }
   return null;
+}
+
+// An annual marker that describes a review ("révision annuelle", "annual
+// review") is timing prose, not the pay period of the figure.
+const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
+const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
+const REVIEW_THEN_ANNUAL_RE = new RegExp(String.raw`\b${REVIEW_WORD}\s+(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu');
+const ANNUAL_THEN_REVIEW_RE = new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary\s+)?${REVIEW_WORD}\b`, 'giu');
+
+/**
+ * The text with review-timing phrases ("annual review", "révision annuelle")
+ * blanked out.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function withoutReviewTiming(raw) {
+  return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, ' ').replace(ANNUAL_THEN_REVIEW_RE, ' ');
 }
 
 /**
@@ -292,14 +348,7 @@ export function compensationPeriod(raw) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  // An annual marker that describes a review ("révision annuelle", "annual
-  // review") is timing prose, not the pay period of the figure.
-  const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
-  const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
-  const withoutReviewTiming = value
-    .replace(new RegExp(String.raw`\b${REVIEW_WORD}\s+(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu'), ' ')
-    .replace(new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary\s+)?${REVIEW_WORD}\b`, 'giu'), ' ');
-  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming)) return 'annual';
+  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';

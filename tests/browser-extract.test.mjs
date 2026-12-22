@@ -217,15 +217,18 @@ try {
     fail(`normalizeWorkdayJob => ${JSON.stringify(wd)}`);
   }
 
-  // canApply:false is a liveness signal and must reach the JD text.
+  // canApply:false is a closure, returned as one: no JD text a caller could
+  // score as live, and the served JD kept apart for the archive.
   const closed = normalizeWorkdayJob(
     { jobPostingInfo: { title: 'X', jobDescription: '<p>Body</p>', canApply: false } },
     'https://acme.wd5.myworkdayjobs.com/External/job/Loc/X_1',
   );
-  if (closed && closed.text.includes('Applications closed (canApply: false)')) {
-    pass('normalizeWorkdayJob surfaces canApply: false');
+  const closedNoBody = normalizeWorkdayJob({ jobPostingInfo: { title: 'X', canApply: false } }, 'https://acme.wd5.myworkdayjobs.com/External/job/Loc/X_1');
+  if (closed?.closed === true && closed.text === '' && closed.evidence === 'Workday canApply: false'
+      && closed.closedPostingText === 'Body' && closedNoBody?.closed === true) {
+    pass('normalizeWorkdayJob returns canApply: false as a structured closure, with or without a description');
   } else {
-    fail(`normalizeWorkdayJob canApply => ${JSON.stringify(closed)}`);
+    fail(`normalizeWorkdayJob canApply => ${JSON.stringify({ closed, closedNoBody })}`);
   }
 
 
@@ -246,7 +249,8 @@ try {
         && facts.jobPostingInfo.externalPath === info.externalPath
         && (state === 'boolean' ? facts.jobPostingInfo.canApply === value : !Object.hasOwn(facts.jobPostingInfo, 'canApply'))
         && !JSON.stringify(facts).includes('fictional-not-forwarded') && !Object.hasOwn(facts, 'open')
-        && normalized.text.includes('Applications closed') === (value === false)) {
+        && (value === false ? normalized.closed === true && normalized.text === ''
+          : !normalized.closed && normalized.text.includes('Own a fictional product.'))) {
       pass(`Workday parsed ${label} canApply and actual identity fields survive without inferred open status`);
     } else fail(`Workday ${label} source facts => ${JSON.stringify(normalized)}`);
   }
@@ -437,6 +441,27 @@ try {
     fail(`normalizeSmartRecruitersJob => ${JSON.stringify(sr)}`);
   }
 
+  // The street address lives only in the structured location object (the page
+  // renders it from there), so the Location line must carry it for a commute check.
+  const srAddr = normalizeSmartRecruitersJob(
+    JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'smartrecruiters-posting-address.json'), 'utf8')),
+    'https://jobs.smartrecruiters.com/ExampleHealth/744000160919709-medical-laboratory-scientist-blood-bank-full-time-days',
+  );
+  if (srAddr?.text.split('\n')[0] === 'Location: 251 E. Huron, Chicago, IL, United States') pass('normalizeSmartRecruitersJob puts the street address in front of fullLocation in the Location line');
+  else fail(`normalizeSmartRecruitersJob address => ${JSON.stringify(srAddr?.text.split('\n').slice(0, 2))}`);
+  const srAddrNoRegion = normalizeSmartRecruitersJob({ name: 'X', location: { address: '1 Main St', city: 'Bengaluru', country: 'in', fullLocation: 'Bengaluru, KA, India' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrNoRegion?.text.split('\n')[0] === 'Location: 1 Main St, Bengaluru, KA, India') pass('normalizeSmartRecruitersJob keeps a region that only fullLocation carries');
+  else fail(`normalizeSmartRecruitersJob address without region => ${JSON.stringify(srAddrNoRegion?.text.split('\n')[0])}`);
+  const srAddrNoFull = normalizeSmartRecruitersJob({ name: 'X', location: { address: '1 Main St', city: 'Bengaluru', country: 'in' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrNoFull?.text.split('\n')[0] === 'Location: 1 Main St, Bengaluru, in') pass('normalizeSmartRecruitersJob builds the line from fields when fullLocation is missing');
+  else fail(`normalizeSmartRecruitersJob address without fullLocation => ${JSON.stringify(srAddrNoFull?.text.split('\n')[0])}`);
+  const srAddrMulti = normalizeSmartRecruitersJob({ name: 'X', location: { address: '251 E. Huron\n  Suite 100', city: 'Chicago', fullLocation: 'Chicago, IL, United States' }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srAddrMulti?.text.split('\n')[0] === 'Location: 251 E. Huron Suite 100, Chicago, IL, United States') pass('normalizeSmartRecruitersJob folds a multi-line address onto one Location line');
+  else fail(`normalizeSmartRecruitersJob multi-line address => ${JSON.stringify(srAddrMulti?.text.split('\n').slice(0, 2))}`);
+  const srNoLoc = normalizeSmartRecruitersJob({ name: 'X', location: { remote: false, hybrid: false }, jobAd: { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } } }, 'https://x/1');
+  if (srNoLoc && !/Location:/.test(srNoLoc.text) && !/Chicago/.test(srNoLoc.text)) pass('normalizeSmartRecruitersJob writes no Location line and invents no city when the posting has none');
+  else fail(`normalizeSmartRecruitersJob no-location => ${JSON.stringify(srNoLoc)}`);
+
   const srNulls = [
     normalizeSmartRecruitersJob(null, 'https://x/1'),
     normalizeSmartRecruitersJob({ name: 'X' }, 'https://x/1'),
@@ -445,18 +470,19 @@ try {
   if (srNulls.every((v) => v === null)) pass('normalizeSmartRecruitersJob returns null without a description body');
   else fail(`normalizeSmartRecruitersJob nulls => ${JSON.stringify(srNulls)}`);
 
-  // A closed posting can still ship its ad. The marker carries `active: false`
-  // with the text, the way Workday carries `canApply: false`.
+  // A closed posting can still ship its ad. `active: false` is returned as a
+  // structured closure, the way Workday returns `canApply: false`.
   const srAd = { sections: { jobDescription: { title: 'Job Description', text: '<p>Own the API.</p>' } } };
   const srClosed = normalizeSmartRecruitersJob({ name: 'X', active: false, jobAd: srAd }, 'https://x/1');
   const srOpen = normalizeSmartRecruitersJob({ name: 'X', active: true, jobAd: srAd }, 'https://x/1');
   const srUnflagged = normalizeSmartRecruitersJob({ name: 'X', jobAd: srAd }, 'https://x/1');
-  if (srClosed?.text.startsWith('Applications closed (active: false)')
-      && srClosed.text.includes('Own the API.')
-      && srOpen?.text.includes('Own the API.')
-      && !srOpen.text.includes('Applications closed')
-      && srUnflagged?.text === srOpen.text) {
-    pass('normalizeSmartRecruitersJob keeps an inactive posting with an Applications closed marker; active or unflagged ones carry none');
+  const srClosedNoAd = normalizeSmartRecruitersJob({ name: 'X', active: false, jobAd: { sections: {} } }, 'https://x/1');
+  if (srClosed?.closed === true && srClosed.text === '' && srClosed.evidence === 'SmartRecruiters active: false'
+      && srClosed.closedPostingText.includes('Own the API.')
+      && srClosedNoAd?.closed === true
+      && srOpen?.text.includes('Own the API.') && !srOpen.closed
+      && srUnflagged?.text === srOpen.text && !srUnflagged.closed) {
+    pass('normalizeSmartRecruitersJob returns an inactive posting as a structured closure; active or unflagged ones are live JDs');
   } else {
     fail(`normalizeSmartRecruitersJob active flag => ${JSON.stringify({ srClosed, srOpen, srUnflagged })}`);
   }
@@ -478,9 +504,10 @@ try {
     fail(`normalizeZohoJob => ${JSON.stringify(zoho)}`);
   }
   const zohoLocked = normalizeZohoJob(zohoFixture('zoho-recruit-detail-locked.html'), '100000000009803001', ZOHO_URL);
-  if (zohoLocked?.text.includes('Location: New Britain, United States')
-      && zohoLocked.text.includes('Applications closed (the career site shows the posting as filled)')) {
-    pass('normalizeZohoJob surfaces a filled posting as closed');
+  if (zohoLocked?.closed === true && zohoLocked.text === ''
+      && zohoLocked.evidence === 'Zoho Recruit shows the posting as filled'
+      && zohoLocked.closedPostingText.includes('Location: New Britain, United States')) {
+    pass('normalizeZohoJob returns a filled posting as a structured closure');
   } else {
     fail(`normalizeZohoJob locked => ${JSON.stringify(zohoLocked)}`);
   }
@@ -547,6 +574,39 @@ try {
     pass('normalizeLeverJob falls back to the description HTML when descriptionPlain is empty');
   } else {
     fail(`normalizeLeverJob html intro => ${JSON.stringify(leverHtmlIntro)}`);
+  }
+
+  // The pay section sits between the lists and the closing copy on the
+  // rendered page. Some boards put the whole requirements block in it, so it
+  // has to come before the closing copy that compactText cuts first.
+  const leverPay = normalizeLeverJob(
+    {
+      text: 'Test Automation Engineer',
+      descriptionPlain: 'For our client we are looking for a tester.',
+      lists: [{ text: 'Tasks', content: '<li>Write tests</li>' }],
+      salaryDescriptionPlain: 'Your Profile\nStrong Selenium WebDriver experience',
+      additionalPlain: 'Why join us?',
+    },
+    'https://jobs.lever.co/acme/2',
+  );
+  const payAt = (needle) => (leverPay ? leverPay.text.indexOf(needle) : -1);
+  if (leverPay && payAt('Strong Selenium WebDriver experience') >= 0
+      && payAt('Write tests') >= 0 && payAt('Why join us?') >= 0
+      && payAt('Write tests') < payAt('Strong Selenium WebDriver experience')
+      && payAt('Strong Selenium WebDriver experience') < payAt('Why join us?')) {
+    pass('normalizeLeverJob puts the pay section between the lists and the additional text');
+  } else {
+    fail(`normalizeLeverJob pay section => ${JSON.stringify(leverPay)}`);
+  }
+
+  const leverPayHtml = normalizeLeverJob(
+    { text: 'X', descriptionPlain: 'Intro.', salaryDescriptionPlain: '', salaryDescription: '<div><b>Your Profile</b></div><ul><li>Java</li></ul>' },
+    'https://jobs.lever.co/acme/3',
+  );
+  if (leverPayHtml && leverPayHtml.text.includes('Your Profile') && leverPayHtml.text.includes('Java')) {
+    pass('normalizeLeverJob falls back to the salaryDescription HTML when salaryDescriptionPlain is empty');
+  } else {
+    fail(`normalizeLeverJob pay html => ${JSON.stringify(leverPayHtml)}`);
   }
 
   const leverNulls = [

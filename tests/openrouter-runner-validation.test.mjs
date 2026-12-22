@@ -477,7 +477,7 @@ test('cmdPipeline with { one: true } processes exactly one job without running s
     const dummyCtx = {
       shared: 'Shared context',
       profileMode: 'Profile context',
-      oferta: 'Oferta context',
+      evaluation: 'Oferta context',
       cv: 'CV context',
       profile: 'Candidate: Test',
     };

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { profilePatchError } from "@/lib/profile-patch.mjs";
 import path from "node:path";
 import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
@@ -84,7 +85,7 @@ export async function POST(req: Request) {
   if (!fs.existsSync(file)) {
     try {
       source = firstProfileText(fs.readFileSync(path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml"), "utf8"));
-      base = (yaml.load(source) as Record<string, unknown>) || {};
+      base = (loadYaml(source) as Record<string, unknown>) || {};
       seeded = Object.keys(base).length > 0;
     } catch {
       source = "";
@@ -94,7 +95,7 @@ export async function POST(req: Request) {
     let parsed: unknown;
     try {
       source = fs.readFileSync(file, "utf8");
-      parsed = yaml.load(source);
+      parsed = loadYaml(source);
     } catch {
       return Response.json({ error: "config/profile.yml exists but is not valid YAML — refusing to overwrite it." }, { status: 409 });
     }

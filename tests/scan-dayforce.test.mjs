@@ -10,8 +10,13 @@
 // mostly test the mock, not the scanner — those paths are exercised by the
 // live smoke test instead (see the task report, not this file).
 import test from 'node:test';
+import { seenJobKey } from '../scan.mjs';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   validateTenant,
   validateBoardCode,
@@ -29,13 +34,15 @@ import {
   joinLocations,
   buildJobDescriptionText,
   parseArgs,
+  loadConfig,
   scanBoard,
   scanBoardWithRetry,
+  foldBoardResult,
   detectChallenge,
   DayforceChallengeError,
   ALLOWED_HOST,
 } from '../scan-dayforce.mjs';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 test('importing the scanner ignores the caller argv', () => {
   const moduleUrl = new URL('../scan-dayforce.mjs', import.meta.url).href;
@@ -56,6 +63,50 @@ test('parseArgs reads CLI options only when explicitly called', () => {
   );
   assert.throws(() => parseArgs(['--tenant']), /--tenant requires a value/);
   assert.throws(() => parseArgs(['--tenant', '--debug']), /--tenant requires a value/);
+});
+
+test('parseArgs honors --tenant=value instead of scanning every board', () => {
+  // indexOf('--tenant') cannot see the `=` form: the value was silently
+  // dropped, singleTenant came back null, and the run scanned every board.
+  assert.deepStrictEqual(parseArgs(['--tenant=gnghcm']), { dryRun: false, debug: false, singleTenant: 'gnghcm' });
+  assert.deepStrictEqual(
+    parseArgs(['--dry-run', '--tenant=roots', '--debug']),
+    { dryRun: true, debug: true, singleTenant: 'roots' },
+  );
+  assert.throws(() => parseArgs(['--tenant=']), /--tenant requires a value/);
+  assert.throws(() => parseArgs(['--tenant=--debug']), /--tenant requires a value/);
+});
+
+test('every --tenant is checked, so a bad later one is not hidden by the first', () => {
+  for (const argv of [
+    ['--tenant', 'a', '--tenant'],
+    ['--tenant=a', '--tenant'],
+    ['--tenant', 'a', '--tenant', '--debug'],
+    ['--tenant=a', '--tenant='],
+    ['--tenant=a', '--tenant=--debug'],
+  ]) {
+    assert.throws(() => parseArgs(argv), /--tenant requires a value/, argv.join(' '));
+  }
+  assert.throws(() => parseArgs(['--tenant', 'a', '--tenant=b']), /more than once with different values/);
+  // The same tenant twice is harmless, and one flag still works in either form.
+  assert.strictEqual(parseArgs(['--tenant', 'a', '--tenant=a']).singleTenant, 'a');
+  assert.strictEqual(parseArgs(['--tenant', 'a', '--debug']).singleTenant, 'a');
+});
+
+test('the CLI accepts --tenant=value past flag validation', () => {
+  // End to end: validateFlags runs before main(), and rejected every `=` form of a
+  // flag it was not told takes a value. An empty value never reaches a scan, and
+  // must be reported by parseArgs(), not as an unrecognized flag.
+  const script = fileURLToPath(new URL('../scan-dayforce.mjs', import.meta.url));
+  for (const arg of ['--tenant=', '--tenant=--debug']) {
+    const result = spawnSync(process.execPath, [script, arg], { encoding: 'utf8' });
+    assert.strictEqual(result.status, 1, describeSpawn(result));
+    assert.doesNotMatch(result.stderr, /unrecognized flag/, describeSpawn(result));
+    assert.match(result.stderr, /--tenant requires a value/, describeSpawn(result));
+  }
+  const unknown = spawnSync(process.execPath, [script, '--tenant=x', '--bogus'], { encoding: 'utf8' });
+  assert.strictEqual(unknown.status, 1, describeSpawn(unknown));
+  assert.match(unknown.stderr, /unrecognized flag\(s\): --bogus/, describeSpawn(unknown));
 });
 
 test('validateTenant/validateBoardCode — alphanumeric + _/- only', () => {
@@ -439,4 +490,127 @@ test('buildJobDescriptionText — header/body/footer concatenation with any piec
     buildJobDescriptionText({ jobDescriptionFooter: 'Equal opportunity employer.' }),
     'Equal opportunity employer.'
   );
+});
+
+// ── Per-entry title_filter (#7244 for dayforce_boards) ───────────────
+
+test('normalizeBoardEntry keeps an entry title_filter object and drops other shapes', () => {
+  const filter = { positive: ['Project Coordinator'], negative: ['Director'] };
+  assert.deepStrictEqual(
+    normalizeBoardEntry({ name: 'Example Health', tenant: 'examplehealth', title_filter: filter }).title_filter,
+    filter,
+  );
+  assert.strictEqual('title_filter' in normalizeBoardEntry({ name: 'Example Health', tenant: 'examplehealth' }), false);
+  for (const bad of ['Project Coordinator', ['Project Coordinator'], null, 7]) {
+    assert.strictEqual('title_filter' in normalizeBoardEntry({ name: 'Example Health', tenant: 'examplehealth', title_filter: bad }), false);
+  }
+});
+
+test('loadConfig gives a board with its own title_filter its own title decision', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dayforce-entry-filter-'));
+  const portals = join(dir, 'portals.yml');
+  writeFileSync(portals, [
+    'title_filter:',
+    '  positive: ["Project Manager"]',
+    '  negative: ["Associate"]',
+    'dayforce_boards:',
+    '  - name: Plain Co',
+    '    tenant: plainco',
+    '  - name: Example Health',
+    '    tenant: examplehealth',
+    '    title_filter:',
+    '      positive: ["Project Coordinator", "Associate Project Manager"]',
+    '      negative: ["Director"]',
+    '  - name: Negatives Only Co',
+    '    tenant: negonly',
+    '    title_filter:',
+    '      negative: ["Contract"]',
+    '',
+  ].join('\n'));
+  // The scanner reads blacklist.md under the data root at import, so the load
+  // runs in a child with its own root and never sees the developer's data.
+  const probe = [
+    "import { loadConfig } from " + JSON.stringify(new URL('../scan-dayforce.mjs', import.meta.url).href) + ";",
+    "const { boards, filtersForBoard } = loadConfig(process.argv.at(-1));",
+    "const by = Object.fromEntries(boards.map(b => [b.tenant, filtersForBoard(b)]));",
+    "const titles = ['Project Manager', 'Project Coordinator', 'Associate Project Manager', 'Director, Project Coordinator', 'Contract Project Manager'];",
+    "const out = {};",
+    "for (const [t, f] of Object.entries(by)) out[t] = { gates: Object.fromEntries(titles.map(x => [x, f.titleGate(x)])), kw: f.matchedTitleKeywords('Project Coordinator') };",
+    "console.log(JSON.stringify(out));",
+  ].join('\n');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe, portals], {
+    encoding: 'utf8',
+    env: { ...process.env, CAREER_OPS_ROOT: dir },
+  });
+  assert.ok(!exitedNonZero(r) && r.status === 0, describeSpawn(r, 'loadConfig probe'));
+  const byTenant = JSON.parse(r.stdout.trim().split('\n').pop());
+  const gate = (tenant, title) => byTenant[tenant].gates[title];
+
+  assert.strictEqual(gate('plainco', 'Project Manager'), 'match');
+  assert.strictEqual(gate('plainco', 'Project Coordinator'), 'reject');
+  assert.strictEqual(gate('plainco', 'Associate Project Manager'), 'reject');
+
+  assert.strictEqual(gate('examplehealth', 'Project Coordinator'), 'match');
+  assert.strictEqual(gate('examplehealth', 'Associate Project Manager'), 'match');
+  assert.strictEqual(gate('examplehealth', 'Project Manager'), 'reject');
+  assert.strictEqual(gate('examplehealth', 'Director, Project Coordinator'), 'reject');
+  assert.deepStrictEqual(byTenant.examplehealth.kw, ['Project Coordinator']);
+
+  // An entry block with no positives keeps the global positives.
+  assert.strictEqual(gate('negonly', 'Project Manager'), 'match');
+  assert.strictEqual(gate('negonly', 'Contract Project Manager'), 'reject');
+  assert.strictEqual(gate('negonly', 'Associate Project Manager'), 'match');
+});
+
+test('foldBoardResult: one board rejecting a posting never blocks a later board that accepts it', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/1';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  for (const kind of ['contentSkipped', 'titleSkipped']) {
+    const acc = { seen: new Set(), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] };
+    foldBoardResult({ ...empty(), [kind]: [{ url, title: 'Platform Lead' }] }, 'Board A', acc);
+    foldBoardResult({ ...empty(), found: [{ url, title: 'Platform Lead' }] }, 'Board B', acc);
+    assert.strictEqual(acc.newOffers.length, 1, `${kind}: the accepting board's offer is admitted`);
+    assert.strictEqual(acc.dupeSkipped.length, 0, `${kind}: the offer is not a duplicate`);
+    assert.strictEqual(acc[kind].length, 0, `${kind}: an admitted posting is not also recorded as skipped`);
+  }
+});
+
+test('foldBoardResult: a posting rejected by every board stays skipped, and two admissions still dedup', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/2';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  const acc = { seen: new Set(), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] };
+  foldBoardResult({ ...empty(), contentSkipped: [{ url }] }, 'Board A', acc);
+  assert.strictEqual(acc.contentSkipped.length, 1);
+  foldBoardResult({ ...empty(), found: [{ url: `${url}-b` }] }, 'Board A', acc);
+  foldBoardResult({ ...empty(), found: [{ url: `${url}-b` }] }, 'Board B', acc);
+  assert.strictEqual(acc.newOffers.length, 1);
+  assert.strictEqual(acc.dupeSkipped.length, 1);
+});
+
+test('foldBoardResult: a later board skipping a posting an earlier board admitted records no skip', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/3';
+  const other = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/4';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  for (const kind of ['titleSkipped', 'locationSkipped', 'contentSkipped', 'countryEligibilitySkipped', 'visaSkipped']) {
+    const acc = { seen: new Set(), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] };
+    foldBoardResult({ ...empty(), found: [{ url, title: 'Platform Lead' }] }, 'Board A', acc);
+    foldBoardResult({ ...empty(), [kind]: [{ url, title: 'Platform Lead' }, { url: other, title: 'Office Clerk' }] }, 'Board B', acc);
+    assert.strictEqual(acc.newOffers.length, 1, `${kind}: the first board's offer stays admitted`);
+    assert.deepStrictEqual(acc[kind].map((s) => s.url), [other], `${kind}: only the posting no board admitted is recorded as skipped`);
+  }
+});
+
+test('foldBoardResult: a passing duplicate counts as admitted for skips from either board order', () => {
+  const url = 'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/5';
+  const empty = () => ({ titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], found: [] });
+  const fresh = () => ({ seen: new Set([seenJobKey(url)]), titleSkipped: [], locationSkipped: [], contentSkipped: [], countryEligibilitySkipped: [], visaSkipped: [], dupeSkipped: [], newOffers: [] });
+  const later = fresh();
+  foldBoardResult({ ...empty(), found: [{ url }] }, 'Board A', later);
+  foldBoardResult({ ...empty(), titleSkipped: [{ url }] }, 'Board B', later);
+  assert.strictEqual(later.dupeSkipped.length, 1);
+  assert.strictEqual(later.titleSkipped.length, 0, 'a skip after a passing duplicate is not recorded');
+  const earlier = fresh();
+  foldBoardResult({ ...empty(), titleSkipped: [{ url }] }, 'Board A', earlier);
+  foldBoardResult({ ...empty(), found: [{ url }] }, 'Board B', earlier);
+  assert.strictEqual(earlier.titleSkipped.length, 0, 'a skip before a passing duplicate is removed');
 });

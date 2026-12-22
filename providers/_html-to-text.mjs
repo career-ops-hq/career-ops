@@ -6,10 +6,6 @@
 // drifted across four files (#1555/#1639/#2623).
 import { decodeEntities } from './_html-entities.mjs';
 
-// Capped like alibaba full-text JDs: a 10 KB/posting body is
-// normal on these boards, and scan payloads must stay sane.
-export const DESCRIPTION_CAP = 4000;
-
 // A tag ends at an unquoted `>`. Attribute values may contain angle brackets,
 // so the common `<[^>]+>` shortcut can stop midway through a tag and expose
 // the remaining attributes as description text. Requiring content between the
@@ -207,13 +203,15 @@ function stripMarkup(content) {
  *
  * Exported for tests.
  *
+ * The whole text is returned: the description filters (content_filter,
+ * visa_filter, country eligibility) read the end of a JD too, where visa and
+ * location wording usually sits. The HTTP body cap in _http.mjs bounds the
+ * input size.
+ *
  * @param {unknown} content
- * @param {{cap?: number}} [options] - `cap`: maximum length of the result,
- *   DESCRIPTION_CAP by default. A provider that has always passed a JD
- *   through whole passes `Infinity`.
  * @returns {string}
  */
-export function htmlToText(content, { cap = DESCRIPTION_CAP } = {}) {
+export function htmlToText(content) {
   if (typeof content !== 'string' || !content) return '';
   // Strip literal markup before decoding: quote entities inside a quoted
   // attribute are data, and decoding them first would turn them into false
@@ -226,8 +224,7 @@ export function htmlToText(content, { cap = DESCRIPTION_CAP } = {}) {
   return stripMarkup(decodedTwice)
     .replace(/<(?=\/?[a-z!?])/gi, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, cap);
+    .trim();
 }
 
 /**

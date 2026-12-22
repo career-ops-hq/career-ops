@@ -67,18 +67,29 @@ func (m *appModel) reloadPipelineData() {
 	m.pipeline = m.pipeline.WithReloadedData(apps, metrics)
 	m.reloadPendingRows()
 	enrichArchetypes(m.careerOpsPath, apps, &m.pipeline)
-	m.statsMetrics = data.ComputeStatsMetrics(apps)
-	// Count only apps with a score so the header reflects evaluated offers.
-	m.evaluatedCount = 0
-	for _, a := range apps {
-		if a.Score > 0 {
-			m.evaluatedCount++
+	archetypes, profileErr := data.LoadProfileArchetypes(m.careerOpsPath)
+	if profileErr == nil {
+		m.statsMetrics = data.ComputeStatsMetrics(apps, archetypes)
+		// Count only apps with a score so the header reflects evaluated
+		// offers. It sits beside statsMetrics, so it stays with them.
+		m.evaluatedCount = 0
+		for _, a := range apps {
+			if a.Score > 0 {
+				m.evaluatedCount++
+			}
 		}
 	}
-	if historyErr != nil {
-		// Refresh current statuses, but retain historical metrics and surface
-		// the failed history read in the TUI after rebuilding the pipeline.
-		m.pipeline, _ = m.pipeline.Update(screens.PipelineHistoryFailedMsg{Err: historyErr.Error()})
+	// Refresh current statuses, but retain what a failed read feeds and say
+	// so in the TUI after rebuilding the pipeline.
+	if historyErr != nil || profileErr != nil {
+		var degraded screens.PipelineReloadDegradedMsg
+		if historyErr != nil {
+			degraded.HistoryErr = historyErr.Error()
+		}
+		if profileErr != nil {
+			degraded.ProfileErr = profileErr.Error()
+		}
+		m.pipeline, _ = m.pipeline.Update(degraded)
 	}
 }
 
@@ -739,36 +750,36 @@ func resolveEnvPath(envVal string) string {
 	return filepath.Clean(filepath.Join(root, trimmed))
 }
 
-func main() {
-	defaultPath := getRepoRoot()
-	if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_ROOT")); envPath != "" {
-		defaultPath = envPath
-	} else if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_DATA_DIR")); envPath != "" {
-		defaultPath = envPath
-	} else {
-		markerFile := filepath.Join(getRepoRoot(), ".career-ops-data")
-		if content, err := os.ReadFile(markerFile); err == nil {
-			trimmed := strings.TrimSpace(string(content))
-			if trimmed != "" {
-				if filepath.IsAbs(trimmed) {
-					defaultPath = filepath.Clean(trimmed)
-				} else {
-					defaultPath = filepath.Clean(filepath.Join(getRepoRoot(), trimmed))
-				}
-			}
+// flagWasSet reports whether name was given on the command line.
+func flagWasSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
 		}
-	}
-	pathFlag := flag.String("path", defaultPath, "Path to career-ops directory")
-	langFlag := flag.String("lang", "", "Language for UI (en, tr). Defaults to auto-detect/en.")
-	flag.Parse()
+	})
+	return set
+}
 
-	if *langFlag != "" {
-		i18n.SetLang(*langFlag)
-	} else if os.Getenv("LANG") != "" {
-		i18n.SetLang(os.Getenv("LANG"))
+func main() {
+	defaultPath, defaultErr := defaultDataRoot()
+	pathFlag := flag.String("path", defaultPath, "Path to career-ops directory")
+	langFlag := flag.String("lang", "", "Language for UI (en, tr, es, nb). Defaults to auto-detect/en.")
+	flag.Parse()
+	if defaultErr != nil && !flagWasSet("path") {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", defaultErr)
+		os.Exit(1)
 	}
 
 	careerOpsPath := *pathFlag
+
+	if *langFlag != "" {
+		i18n.SetLang(*langFlag)
+	} else if lang := profileOutputLanguage(careerOpsPath); lang != "" {
+		i18n.SetLang(lang)
+	} else if os.Getenv("LANG") != "" {
+		i18n.SetLang(os.Getenv("LANG"))
+	}
 
 	// Load applications
 	apps, trackerErr := data.ParseApplications(careerOpsPath)
@@ -799,7 +810,12 @@ func main() {
 	pm := screens.NewPipelineModel(t, apps, metrics, careerOpsPath, 120, 40)
 
 	enrichArchetypes(careerOpsPath, apps, &pm)
-	statsMetrics := data.ComputeStatsMetrics(apps)
+	archetypes, err := data.LoadProfileArchetypes(careerOpsPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	statsMetrics := data.ComputeStatsMetrics(apps, archetypes)
 
 	m := appModel{
 		pipeline:        pm,
@@ -824,4 +840,24 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// profileLanguageRe matches the `output:` key inside the top-level `language:`
+// block of config/profile.yml.
+var profileLanguageRe = regexp.MustCompile(`(?m)^language:\s*\n(?:[ \t]+.*\n|[ \t]*\n)*?[ \t]+output:[ \t]*["']?([A-Za-z_-]+)`)
+
+// profileOutputLanguage returns language.output from the candidate's
+// config/profile.yml, or "" when the file or the key is missing. The dashboard
+// then shows its labels in the same language as the reports. A light regex is
+// enough here: only one scalar is read, and any parse miss falls back to $LANG.
+func profileOutputLanguage(root string) string {
+	raw, err := os.ReadFile(filepath.Join(root, "config", "profile.yml"))
+	if err != nil {
+		return ""
+	}
+	m := profileLanguageRe.FindSubmatch(raw)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
 }

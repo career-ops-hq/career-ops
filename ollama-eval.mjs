@@ -3,7 +3,8 @@
  * ollama-eval.mjs — Ollama-powered Job Offer Evaluator for career-ops
  *
  * Local, free, private alternative to the Claude-based pipeline.
- * Reads evaluation logic from modes/oferta.md + modes/_shared.md,
+ * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
+ * market layers language.modes_dir selects, via lib/eval-mode-files.mjs),
  * reads the user's resume from cv.md, and evaluates a Job Description
  * passed as a CLI argument or file.
  *
@@ -30,13 +31,16 @@ import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -66,8 +70,6 @@ const DATA_ROOT = getCareerOpsRoot();
 // Paths
 // ---------------------------------------------------------------------------
 const PATHS = {
-  shared:  join(ROOT, 'modes', '_shared.md'),
-  oferta:  join(ROOT, 'modes', 'oferta.md'),
   cv:      join(DATA_ROOT, 'cv.md'),
   profile: join(DATA_ROOT, 'modes', '_profile.md'),
   custom:  join(DATA_ROOT, 'modes', '_custom.md'),
@@ -206,6 +208,11 @@ if (!jdText) {
   process.exit(1);
 }
 
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
+
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
 // satisfies a prefix test and merge-tracker.mjs:697 would then classify it as
@@ -306,13 +313,19 @@ try {
 // ---------------------------------------------------------------------------
 console.log('\n📂  Loading context files...');
 
-const sharedContext = readFile(PATHS.shared, 'modes/_shared.md');
-const ofertaLogic   = readFile(PATHS.oferta, 'modes/oferta.md');
 const cvContent     = readFile(PATHS.cv,     'cv.md');
 const profileContent = readFile(PATHS.profile, 'modes/_profile.md');
 // _custom.md is optional: an absent file is a valid end state, so no warning.
 const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
 const profileYml    = readFile(PATHS.profileYml, 'config/profile.yml');
+// language.modes_dir picks the market layers read on top of the English canon.
+const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
+for (const warning of modeFiles.warnings) console.warn(`⚠️   ${warning}`);
+const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
+  modeFiles,
+  (rel) => readFile(join(ROOT, rel), rel),
+);
+console.log(`🧭  Mode files: ${describeEvalModeFiles(modeFiles)}`);
 const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
 
 // ---------------------------------------------------------------------------
@@ -340,6 +353,16 @@ if (budgetReport.compressed) {
   console.log(`⚠️  Token budget: ${budgetReport.totalTokens} tokens exceeds ${budgetReport.budget} limit by ${budgetReport.totalTokens - budgetReport.budget}`);
 } else {
   console.log(`📊  Token budget: ${budgetReport.totalTokens} tokens (within ${budgetReport.budget} limit)`);
+}
+
+// An over-budget prompt is a request Ollama truncates: the report comes back
+// short or missing blocks, and it reads as a bad model rather than a bad
+// setting. Stop before the chat request and name the setting that would fit.
+// numCtx is also options.num_ctx below, so the window printed is the one sent.
+if (budgetReport.overBudget) {
+  console.error(`❌  The prompt is ${budgetReport.afterTokens} tokens after compression, ${budgetReport.afterTokens - budgetReport.budget} over the ${budgetReport.budget}-token budget.`);
+  console.error(`    OLLAMA_NUM_CTX is ${numCtx}; set it to at least ${budgetReport.neededMaxTokens}, or shorten the CV, the JD, or the mode files.`);
+  process.exit(1);
 }
 
 const systemPrompt = `You are career-ops, an AI-powered job search assistant.
@@ -386,7 +409,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+      { role: 'user',   content: `${posting.blockG}${untrustedInput(jdText)}` },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client
@@ -476,6 +499,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');

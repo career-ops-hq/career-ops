@@ -95,3 +95,11 @@ test('myworkdaysite.com postings resolve to the per-job CXS endpoint with or wit
   assert.equal(resolveAtsApi('https://wd5.myworkdaysite.com/recruiting/guidewire/external/job/Remote/Role..R1'), null);
   assert.equal(resolveAtsApi('http://wd5.myworkdaysite.com/recruiting/guidewire/external/job/Remote/Role_R1'), null);
 });
+
+test('Workday 429 and 5xx are uncertain, not a browser-fallback trigger', async () => {
+  for (const status of [429, 503]) {
+    const v = await withFetch(async () => new Response('busy', { status }), () => checkLivenessViaApi(posting));
+    assert.equal(v?.result, 'uncertain');
+    assert.equal(v?.code, 'workday_api_unavailable');
+  }
+});

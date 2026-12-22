@@ -291,17 +291,6 @@ try {
     pass('greenhouse.fetch() does not leak the raw content field into the normalized job');
   else fail('greenhouse.fetch() leaked raw content');
 
-  // No cap. The visa line usually closes a JD, and most Greenhouse bodies run
-  // past 4,000 characters, so a cut there hid it from visa_filter.
-  const visaLine = 'Visa sponsorship is not offered for this role.';
-  const longBody = await greenhouse.fetch(
-    { name: 'Acme', careers_url: 'https://job-boards.greenhouse.io/acme' },
-    { fetchJson: async () => ({ jobs: [{ id: 9, title: 'Long', absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/9', content: '&lt;p&gt;' + 'x'.repeat(5000) + '&lt;/p&gt;&lt;p&gt;' + visaLine + '&lt;/p&gt;' }] }) },
-  );
-  if (longBody[0]?.description?.length > 5000 && longBody[0].description.endsWith(visaLine))
-    pass('greenhouse.fetch() keeps the whole stripped description, including a visa line past 4000 chars');
-  else fail(`greenhouse.fetch() description length = ${longBody[0]?.description?.length}, ends with visa line = ${longBody[0]?.description?.endsWith(visaLine)}`);
-
   // Unit: contentToText contract on the shapes the API can produce.
   if (contentToText(null) === '' && contentToText(undefined) === '' && contentToText(42) === '' && contentToText('') === '')
     pass('contentToText() returns "" for missing / non-string / empty content');
@@ -785,6 +774,33 @@ try {
       } finally { console.warn = warn; console.error = err; }
     };
     const details = (calls) => calls.filter((c) => /\/jobs\/\d+$/.test(c.url));
+
+    // The fetchDetails hint is only offered where the opt-in would act: a title
+    // filter to narrow the reads to. The full ATS scan passes none.
+    const warnings = async (ctx) => {
+      const seen = [];
+      const warn = console.warn; const err = console.error;
+      console.warn = (m) => { seen.push(String(m)); }; console.error = () => {};
+      try {
+        await greenhouse.fetch({ name: 'Big', careers_url: 'https://job-boards.greenhouse.io/big' }, {
+          sleep: async () => {},
+          fetchJson: async (url) => {
+            if (url.includes('content=true')) throw tooLarge();
+            return structuredClone(listing);
+          },
+          ...ctx,
+        });
+      } finally { console.warn = warn; console.error = err; }
+      return seen.filter((m) => m.includes('board too large'));
+    };
+    const withFilter = await warnings({ titleWanted: (t) => /strategy/i.test(t) });
+    const noFilter = await warnings({});
+    if (withFilter.length === 1 && withFilter[0].includes('greenhouse.fetchDetails')
+      && noFilter.length === 1 && !noFilter[0].includes('fetchDetails')) {
+      pass('greenhouse.fetch() suggests fetchDetails for an oversized board only when a title filter would narrow the reads');
+    } else {
+      fail(`greenhouse oversized hint withFilter=${JSON.stringify(withFilter)} noFilter=${JSON.stringify(noFilter)}`);
+    }
 
     const on = await run(optIn);
     const strat = on.rows.find((r) => r.title === 'Strategy Manager');
