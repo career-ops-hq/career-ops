@@ -20,6 +20,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { ROOT } from './helpers.mjs';
+import { appendContact } from '../contact-extract.mjs';
+import { rekeyContacts } from '../lib/contacts-rekey.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
 const SEPARATOR = '|---|---|---|---|---|---|---|---|---|';
@@ -105,5 +107,42 @@ describe('a symlinked contacts.tsv', () => {
     assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
     assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
     assert.match(readFileSync(linked, 'utf8'), /ana@acme\.test/, 'the contact landed in the linked file');
+  });
+
+  test('rekeyContacts keeps the link and reports what it moved', async () => {
+    linkContacts(`${CONTACT}\n`);
+    const link = join(root, 'data', 'contacts.tsv');
+
+    const { moved } = await rekeyContacts(link, [{ from: 9, to: 7 }]);
+
+    assert.equal(moved, 1, 'the count it reports is the rows it rewrote');
+    assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
+    assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    assert.match(readFileSync(linked, 'utf8'), /\t7\tsaved/, 'and it is the linked file that changed');
+  });
+
+  test('appendContact writes through the link', async () => {
+    linkContacts(`${CONTACT}\n`);
+    const link = join(root, 'data', 'contacts.tsv');
+
+    const total = await appendContact({ name: 'Bo', company: 'Beta', email: 'bo@beta.test' }, link);
+
+    assert.equal(total, 2, 'both contacts are counted');
+    assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
+    assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    assert.match(readFileSync(linked, 'utf8'), /bo@beta\.test/, 'the new contact is in the linked file');
+  });
+
+  test('appendContact on a dangling link creates the referent, not a file at the link', async () => {
+    // article-digest.md and friends are linked before they exist; the write has
+    // to land where the link points instead of replacing the link with a file.
+    symlinkSync('../private/contacts.tsv', join(root, 'data', 'contacts.tsv'));
+    const link = join(root, 'data', 'contacts.tsv');
+
+    const total = await appendContact({ name: 'Bo', company: 'Beta', email: 'bo@beta.test' }, link);
+
+    assert.equal(total, 1, 'one contact written');
+    assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
+    assert.match(readFileSync(linked, 'utf8'), /bo@beta\.test/, 'the referent was created and holds the contact');
   });
 });
