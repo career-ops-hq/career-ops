@@ -44,6 +44,7 @@ try {
   const harness = join(work, 'result.sh');
   writeFileSync(harness, `set -euo pipefail
 cd "$(dirname "$0")"
+PROJECT_DIR=${JSON.stringify(ROOT)}
 REPORTS_DIR="$PWD/reports"
 TRACKER_DIR="$PWD/tracker-additions"
 LOGS_DIR="$PWD/logs"
@@ -58,6 +59,7 @@ append_recovery_record() { [[ -z "\${FAIL_STATE:-}" ]] || return 1; printf '%s\\
 sleep() { :; }
 ${functionCode('update_state_retrying')}
 ${functionCode('has_report_file')}
+${functionCode('tracker_addition_problem')}
 ${functionCode('log_discard')}
 release_report_num() { printf '%s' "$1" > released; }
 apply_ats_comp() { :; }
@@ -181,7 +183,7 @@ handle_result
   });
 
   check('normal completed reports are unchanged', () => {
-    const { fields } = handle({ status: 'completed', id: '1', score: 4.2, error: null }, { report: true });
+    const { fields } = handle({ status: 'completed', id: '1', score: 4.2, error: null }, { report: true, tsv: skipRow({ status: 'Evaluated', score: '4.2/5', notes: 'Fictional evaluation' }) });
     assert.equal(fields[2], 'completed');
     assert.deepEqual(fields.slice(5), ['042', '4.2', '-', '0']);
   });
