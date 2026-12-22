@@ -10,8 +10,11 @@ import { fail, pass, ROOT } from './helpers.mjs';
 
 console.log('\nGEMINI.md sends Gemini CLI to AGENTS.md (#9839)');
 
-if (/Read `AGENTS\.md`[^.]* in full/.test(readFileSync(join(ROOT, 'GEMINI.md'), 'utf-8'))) {
-  pass('GEMINI.md tells Gemini CLI to read AGENTS.md in full');
+// Both conditions count: with them swapped, Gemini CLI skips AGENTS.md and
+// Antigravity reads it twice.
+const geminiContext = readFileSync(join(ROOT, 'GEMINI.md'), 'utf-8');
+if (/^If `AGENTS\.md` is already in your context, ignore this file\.[^]*^If it is not,[^]*Read `AGENTS\.md`[^.]* in full/m.test(geminiContext)) {
+  pass('GEMINI.md tells an agent without AGENTS.md in context to read it in full');
 } else {
-  fail('GEMINI.md does not tell Gemini CLI to read AGENTS.md, which Gemini CLI does not load by default');
+  fail('GEMINI.md does not tell an agent without AGENTS.md in context to read it, and Gemini CLI does not load it by default');
 }

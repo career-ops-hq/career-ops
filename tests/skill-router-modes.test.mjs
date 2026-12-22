@@ -26,12 +26,19 @@ const documentedModes = [...new Set(
   [...skillModesTable.matchAll(/\|\s*`([a-z][a-z/-]*)[^`]*`[^|\n]*\|\s*$/gm)].map((m) => m[1]),
 )];
 
+// The routing table.
+// Rows may carry extra spacing; the two special rows (no arguments, a pasted JD)
+// are the only ones without a backticked input and mode.
+const routingSection = skill.split('## Mode Routing')[1]?.split('**Auto-pipeline')[0] ?? '';
+const routingRows = routingSection.split('\n').filter((line) => line.startsWith('|')).slice(2);
+const parsedRows = routingRows.map((row) => row.match(/^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|$/));
+
 if (documentedModes.length < 20) {
   fail(`could not read the AGENTS.md Skill Modes table (found ${documentedModes.length} modes)`);
 } else {
   // [input, mode] pairs. AGENTS.md names a mode by either one: `eu-swe` is the
   // input for `regional/eu-swe`, and the `inbox` alias is listed as `agent-inbox`.
-  const routes = [...skill.matchAll(/^\| `([^`]+)` \| `([^`]+)` \|$/gm)].map((m) => [m[1], m[2]]);
+  const routes = parsedRows.filter(Boolean).map((m) => [m[1], m[2]]);
   const unrouted = documentedModes.filter((m) => !routes.some((route) => route.includes(m)));
   if (unrouted.length === 0) {
     pass(`all ${documentedModes.length} modes in AGENTS.md Skill Modes have a row in the router's routing table`);
@@ -109,11 +116,6 @@ if (routedModes.length < 20) {
 // `{JD}` is the auto-pipeline line, not a mode name, so it is checked on its own.
 const menuLines = [...menu.matchAll(/^  \/career-ops (\S+)/gm)].map((m) => m[1]);
 const menuInputs = menuLines.filter((input) => input !== '{JD}');
-// Rows may carry extra spacing; the two special rows (no arguments, a pasted JD)
-// are the only ones without a backticked input and mode.
-const routingSection = skill.split('## Mode Routing')[1]?.split('**Auto-pipeline')[0] ?? '';
-const routingRows = routingSection.split('\n').filter((line) => line.startsWith('|')).slice(2);
-const parsedRows = routingRows.map((row) => row.match(/^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|$/));
 const unparsedRows = routingRows.filter((row, i) => !parsedRows[i] && !/^\|\s*(\(empty|JD text)/.test(row));
 const routeInputs = new Map(parsedRows.filter(Boolean).map((m) => [m[1], m[2]]));
 // A Map keeps one mode per input, so a second row for the same input would
