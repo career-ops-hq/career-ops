@@ -61,7 +61,8 @@ Exact values you list under `protected:` in `config/privacy.yml`. Matching is:
 - **digits-only** for numbers and phones, so `+1 555 010 0199`,
   `15550100199` and `(555) 010-0199` all match one entry;
 - **length-floored**: a value shorter than 5 characters (or 5 digits) is
-  ignored, because guarding it would block ordinary prose. Store salary as an
+  ignored, counted after runs of whitespace fold to one space (`"ab   c"` is
+  4 characters), because guarding it would block ordinary prose. Store salary as an
   absolute annual figure (`145000`) rather than a short form (`145`) so it stays
   guardable.
 

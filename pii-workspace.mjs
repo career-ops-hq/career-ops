@@ -235,34 +235,92 @@ function scrub(text, guard, map) {
     taken.push({ start: m.index, end: m.index + m[0].length, token: null });
   }
 
-  const sortedValues = [...guard.textValues].sort((a, b) => b.length - a.length);
-  for (const value of sortedValues) {
-    if (value.length < 5) continue;
-    const re = new RegExp(configuredTextPattern(value), 'gi');
+  const sortedValues = [...guard.textValues].sort((a, b) => b.length - a.length).filter((v) => v.length >= 5);
+  const patterns = sortedValues.map((value) => new RegExp(configuredTextPattern(value), 'gi'));
+  let order = 0;
+  const rejected = [];
+  patterns.forEach((re) => {
     let m;
     while ((m = re.exec(text)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
       if (overlaps(start, end)) {
+        rejected.push({ start, end });
         // Resume searching after candidate start to find later non-overlapping occurrences.
         re.lastIndex = start + 1;
         continue;
       }
-      const matched = m[0];
-      // Reuse an existing token only when the spelling and casing match exactly.
-      const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
-      let token;
-      if (existing) {
-        token = existing[0];
-      } else {
-        if (!Number.isSafeInteger(index + 1)) {
-          throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
-        }
-        // Use an identifier valid as an unquoted YAML scalar (no braces).
-        token = `PRIVACY_VALUE_${++index}`;
-        map[token] = matched;
+      taken.push({ start, end, value: true, order: order++ });
+    }
+  });
+
+  // A shorter value can overlap a longer one taken first and reach past it:
+  // with "Candidate is Jordan" and "Jordan Placeholder", skipping the name left
+  // "Placeholder" readable. Only a match the pass above rejected can be left
+  // partly readable: one whose non-whitespace text the value spans do not all
+  // cover is merged with the spans it overlaps into one span. A match that
+  // touches an existing token is left alone, since a token cannot be split.
+  if (rejected.length > 0) {
+    // Both lists hold non-overlapping spans, so sorted by start they are sorted
+    // by end too, and the first span ending after a position is a binary search.
+    const byStart = (a, b) => a.start - b.start;
+    const valueSpans = taken.filter((sp) => sp.value).sort(byStart);
+    const tokenSpans = taken.filter((sp) => !sp.value).sort(byStart);
+    const overlapping = (spans, start, end) => {
+      let lo = 0;
+      let hi = spans.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (spans[mid].end > start) hi = mid;
+        else lo = mid + 1;
       }
-      taken.push({ start, end, token });
+      const out = [];
+      for (let i = lo; i < spans.length && spans[i].start < end; i++) out.push(spans[i]);
+      return out;
+    };
+    const coversAll = (start, end, spans) => {
+      let at = start;
+      for (const sp of spans) {
+        if (sp.start > at && /\S/.test(text.slice(at, sp.start))) return false;
+        at = Math.max(at, sp.end);
+      }
+      return at >= end || !/\S/.test(text.slice(at, end));
+    };
+    const exposed = rejected.filter(({ start, end }) =>
+      overlapping(tokenSpans, start, end).length === 0 && !coversAll(start, end, overlapping(valueSpans, start, end)));
+    if (exposed.length > 0) {
+      // One sweep in start order joins every value span and exposed match that
+      // overlap into one span, which keeps the order of its earliest value span.
+      const merged = [];
+      for (const sp of [...valueSpans, ...exposed.map((r) => ({ ...r, value: true, order: Infinity }))].sort(byStart)) {
+        const last = merged.at(-1);
+        if (last && sp.start < last.end) {
+          last.end = Math.max(last.end, sp.end);
+          last.order = Math.min(last.order, sp.order);
+        } else {
+          merged.push({ ...sp });
+        }
+      }
+      taken.length = 0;
+      taken.push(...tokenSpans, ...merged);
+    }
+  }
+
+  // Tokens are allocated in the order the spans were first found, longest value
+  // first, as they were before merging existed.
+  for (const span of taken.filter((sp) => sp.value).sort((a, b) => a.order - b.order)) {
+    const matched = text.slice(span.start, span.end);
+    // Reuse an existing token only when the spelling and casing match exactly.
+    const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
+    if (existing) {
+      span.token = existing[0];
+    } else {
+      if (!Number.isSafeInteger(index + 1)) {
+        throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
+      }
+      // Use an identifier valid as an unquoted YAML scalar (no braces).
+      span.token = `PRIVACY_VALUE_${++index}`;
+      map[span.token] = matched;
     }
   }
 

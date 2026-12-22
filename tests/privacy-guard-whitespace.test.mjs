@@ -179,6 +179,39 @@ test('pii-workspace scrub tokenizes a wrapped name and restore puts the file bac
   assert.equal(rehydrate(scrubbed, map), text);
 });
 
+test('pii-workspace scrub leaves no part of a value an overlapping longer value took', () => {
+  const guard = guardFor(['Candidate is Jordan', NAME]);
+  for (const text of ['Candidate\nis Jordan Placeholder', 'Candidate is Jordan Placeholder', 'Candidate is Jordan\u00a0Placeholder.']) {
+    const map = {};
+    const scrubbed = scrub(text, guard, map);
+    assert.ok(!/jordan|placeholder|candidate/i.test(scrubbed), `${JSON.stringify(text)} -> ${scrubbed}`);
+    assert.equal(rehydrate(scrubbed, map), text);
+  }
+  // Separate occurrences keep separate tokens.
+  const map = {};
+  assert.equal(scrub(`${NAME} and Candidate is Jordan`, guard, map), 'PRIVACY_VALUE_2 and PRIVACY_VALUE_1');
+});
+
+test('redact mode writes a configured line break back escaped in response.text()', async () => {
+  const guard = guardFor(['Jordan\nPlaceholder']);
+  let forwarded = null;
+  const wrapped = wrapFetch(
+    async (_url, init) => {
+      forwarded = init?.body;
+      const wire = JSON.stringify({ echo: JSON.parse(forwarded).input });
+      return { ok: true, text: async () => wire, json: async () => JSON.parse(wire) };
+    },
+    { guard, redact: true },
+  );
+  const response = await wrapped('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    body: JSON.stringify({ input: `Cover letter by ${NAME}.` }),
+  });
+  assert.equal(JSON.parse(forwarded).input, 'Cover letter by {{PRIVACY_REDACTED_1}}.');
+  // The configured spelling comes back, escaped, so the raw text still parses.
+  assert.equal(JSON.parse(await response.text()).echo, 'Cover letter by Jordan\nPlaceholder.');
+});
+
 test('pii-workspace status counts a wrapped name as readable', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-ws-space-'));
   try {
