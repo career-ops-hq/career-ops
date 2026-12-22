@@ -1838,9 +1838,15 @@ to stderr, so the JSON on stdout still parses.
 
 The scanners use this file to know which postings you have already seen. **A posting
 whose row is dropped can come back as new** if its board still lists it and neither
-`data/pipeline.md` nor the tracker has it. Repost detection loses those rows too, so
-keep N above `--window` (90 days by default). To let old postings return without
-deleting anything, set `scan_history.recheck_after_days` in `portals.yml` instead.
+`data/pipeline.md` nor the tracker has it. Repost detection loses those rows too: at any
+N, a prune can drop the older half of a repost pair, and with N below `--window` (90 days
+by default) no pair can span the whole window. In `stats.mjs --prune`, a board whose
+matches were all dropped moves from "quiet" to "never produced".
+
+To let old postings return without deleting anything, set
+`scan_history.recheck_after_days` in `portals.yml` instead. It releases only `added`,
+`skipped_expired` and `skipped_dup` rows, and a URL still in `data/pipeline.md` or the
+tracker stays seen. The [scan](#scan) section has the full rule.
 
 ---
 
